@@ -102,11 +102,23 @@ function basename(path: string): string {
 }
 
 /** An icon-only button with a tooltip. */
-function IconButton({ label, onClick, children, className }: { label: string; onClick: () => void; children: ReactNode; className?: string }) {
+function IconButton({
+  label,
+  onClick,
+  children,
+  className,
+  disabled,
+}: {
+  label: string;
+  onClick: () => void;
+  children: ReactNode;
+  className?: string;
+  disabled?: boolean;
+}) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button variant="ghost" size="icon-sm" aria-label={label} className={cn("text-muted-foreground", className)} onClick={onClick}>
+        <Button variant="ghost" size="icon-sm" aria-label={label} className={cn("text-muted-foreground", className)} onClick={onClick} disabled={disabled}>
           {children}
         </Button>
       </TooltipTrigger>
@@ -446,7 +458,7 @@ function ThreadView({ thread, approvals }: { thread: Thread; approvals: Approval
             {thread.costUsd > 0 && <span className="tabular-nums">${thread.costUsd.toFixed(2)}</span>}
           </div>
         </div>
-        <IconButton label="Delete thread" onClick={() => setDeleting(true)} className="hover:bg-destructive/10 hover:text-destructive">
+        <IconButton label="Delete thread" onClick={() => setDeleting(true)} disabled={removing} className="hover:bg-destructive/10 hover:text-destructive">
           <Trash2 />
         </IconButton>
       </header>

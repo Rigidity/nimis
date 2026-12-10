@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { commit, isAlive, makeClone, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
@@ -51,6 +51,46 @@ describe("removeWorktree", () => {
     expect(await workAtRisk(path)).toMatch(/uncommitted changes/);
     await expect(removeWorktree(clone, path, "test/hidden-untracked")).rejects.toThrow();
     expect(existsSync(join(path, "new-file.txt"))).toBe(true);
+  });
+
+  it("sees files hidden only by personal ignore rules as at risk, but not ones the project ignores", async () => {
+    const dir = tempDir();
+    const { clone, path } = await worktreeFromOrigin(dir, "test/ignores");
+    writeFileSync(join(path, ".gitignore"), "node_modules/\n");
+    sh(path, "add", ".gitignore");
+    sh(path, "commit", "-qm", "Ignore node_modules");
+    mkdirSync(join(path, "node_modules"));
+    writeFileSync(join(path, "node_modules", "dep.js"), "x\n");
+    expect(await workAtRisk(path)).toBeNull();
+
+    // A global gitignore (the user's core.excludesFile)…
+    const globalIgnore = join(dir, "global-ignore");
+    writeFileSync(globalIgnore, "*.notes\n");
+    sh(clone, "config", "core.excludesFile", globalIgnore);
+    writeFileSync(join(path, "plan.notes"), "the agent's plan\n");
+    expect(await workAtRisk(path)).toMatch(/untracked files/);
+    rmSync(join(path, "plan.notes"));
+
+    // …and the repository's .git/info/exclude hide files from git status, but not from nimis.
+    writeFileSync(join(sh(clone, "rev-parse", "--git-common-dir"), "info", "exclude"), "scratch/\n");
+    mkdirSync(join(path, "scratch"));
+    writeFileSync(join(path, "scratch", "draft.md"), "draft\n");
+    expect(await workAtRisk(path)).toMatch(/untracked files/);
+  });
+
+  it("sees a bisect or a stopped rebase in the worktree as at risk", async () => {
+    const { path } = await worktreeFromOrigin(tempDir(), "test/in-progress");
+    commit(path, "a.txt", "a\n");
+    commit(path, "b.txt", "b\n");
+    sh(path, "bisect", "start");
+    sh(path, "bisect", "bad", "HEAD");
+    sh(path, "bisect", "good", "HEAD~2");
+    expect(await workAtRisk(path)).toMatch(/in progress/);
+    sh(path, "bisect", "reset");
+    expect(await workAtRisk(path)).toBeNull();
+
+    sh(path, "-c", "sequence.editor=sed -i.bak s/^pick/edit/", "rebase", "-q", "-i", "HEAD~1");
+    expect(await workAtRisk(path)).toMatch(/in progress/);
   });
 
   it("sees nothing at risk in a clean worktree on its branch", async () => {

@@ -83,13 +83,20 @@ export async function addWorktree(repo: string, path: string, branch: string, ba
 
 /**
  * Why removing a worktree would lose work, or null if nothing would be lost:
- * - uncommitted changes, including untracked files (listed whatever `status.showUntrackedFiles` says);
+ * - changes to tracked files;
+ * - untracked files, except those the project's own .gitignore files exclude. Files hidden only by
+ *   the user's personal ignores (core.excludesFile, .git/info/exclude) or by
+ *   `status.showUntrackedFiles=no` count, since `git worktree remove` would delete them;
  * - commits on a detached HEAD that no branch or tag contains (removing the worktree drops its
  *   HEAD and reflog, leaving them unreachable);
  * - a rebase, merge, cherry-pick or bisect in progress.
  */
 export async function workAtRisk(path: string): Promise<string | null> {
-  if ((await git(path, "status", "--porcelain", "--untracked-files=normal")) !== "") return "it has uncommitted changes";
+  if ((await git(path, "status", "--porcelain", "--untracked-files=no")) !== "") return "it has uncommitted changes";
+  // ls-files with only the project's .gitignore files, so personal ignore rules can't hide anything.
+  if ((await git(path, "ls-files", "--others", "--exclude-per-directory=.gitignore", "--directory")) !== "") {
+    return "it has uncommitted changes (untracked files the project's .gitignore doesn't cover)";
+  }
   for (const marker of ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "BISECT_LOG"]) {
     if (existsSync(await git(path, "rev-parse", "--path-format=absolute", "--git-path", marker))) return "a rebase, merge or bisect is in progress in it";
   }

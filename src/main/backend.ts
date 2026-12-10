@@ -66,8 +66,11 @@ export class Backend {
    * next start sees what was cut off and records it (see the constructor).
    */
   private quitting = false;
-  /** Threads being deleted; they take no new messages, so no session can start in a vanishing worktree. */
-  private deleting = new Set<string>();
+  /**
+   * Deletes in progress. These threads take no new messages, so no session can start in a vanishing
+   * worktree, and a second delete of the same thread shares the first one's outcome.
+   */
+  private deleting = new Map<string, Promise<{ keptBranch: string | null }>>();
 
   constructor(
     private store: Store,
@@ -376,14 +379,13 @@ export class Backend {
     if (title.trim()) this.update(threadId, { title: title.trim() });
   }
 
-  async deleteThread(threadId: string, removeWorktreeToo: boolean): Promise<{ keptBranch: string | null }> {
-    this.mustThread(threadId);
-    this.deleting.add(threadId);
-    try {
-      return await this.deleteThreadNow(threadId, removeWorktreeToo);
-    } finally {
-      this.deleting.delete(threadId);
-    }
+  deleteThread(threadId: string, removeWorktreeToo: boolean): Promise<{ keptBranch: string | null }> {
+    const inProgress = this.deleting.get(threadId);
+    if (inProgress) return inProgress;
+    if (!this.store.getThread(threadId)) return Promise.reject(new Error("Unknown thread."));
+    const deletion = this.deleteThreadNow(threadId, removeWorktreeToo).finally(() => this.deleting.delete(threadId));
+    this.deleting.set(threadId, deletion);
+    return deletion;
   }
 
   private async deleteThreadNow(threadId: string, removeWorktreeToo: boolean): Promise<{ keptBranch: string | null }> {
@@ -398,11 +400,14 @@ export class Backend {
     this.stopRunner(threadId);
     let keptBranch: string | null = null;
     if (worktreePath && project) {
+      // The session may have written something between the check and being stopped.
+      const lateRisk = await workAtRisk(worktreePath);
+      if (lateRisk) throw new Error(`The worktree wasn't removed because ${lateRisk}. The thread was kept.`);
       try {
         const { branchKept } = await removeWorktree(project.path, worktreePath, thread.branch);
         if (branchKept) keptBranch = thread.branch;
       } catch (err) {
-        throw new Error(`Couldn't remove the worktree (it may have uncommitted changes). The thread was kept.\n${errorMessage(err)}`);
+        throw new Error(`Couldn't remove the worktree. The thread was kept.\n${errorMessage(err)}`);
       }
     }
     this.stopRunner(threadId); // In case anything started a session while the worktree was being removed.

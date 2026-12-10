@@ -174,6 +174,23 @@ describe("worktree threads", () => {
     expect(t.runnersCreated()).toBe(1);
   });
 
+  it("a second delete of the same thread shares the first one's outcome", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    const path = t.thread(thread.id)!.worktreePath!;
+
+    const deleting = t.backend.deleteThread(thread.id, true);
+    // A second click while the first delete runs joins it rather than racing it.
+    expect(t.backend.deleteThread(thread.id, true)).toBe(deleting);
+    const [first, second] = await Promise.allSettled([deleting, t.backend.deleteThread(thread.id, true)]);
+
+    expect(first).toEqual({ status: "fulfilled", value: { keptBranch: null } });
+    expect(second).toEqual(first);
+    expect(t.thread(thread.id)).toBeUndefined();
+    expect(existsSync(path)).toBe(false);
+  });
+
   it("a delete refuses a worktree with commits on a detached HEAD", async () => {
     const t = await makeProject();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
@@ -482,6 +499,11 @@ describe("restarts", () => {
     const thread = await first.backend.createThread({ projectId: first.project.id, prompt: "use a tool", workspace: "local" });
     await waitFor(() => first.backend.pendingApprovals().length === 1, "the approval request");
     first.backend.shutdown();
+    // Let the stopped session finish exiting (it reports a moment later, like the real SDK), then
+    // check that quitting left the stored state alone for the next start to deal with.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(first.statusOf(thread.id)).not.toBe("idle");
+    expect(first.eventKinds(thread.id)).not.toContain("error");
 
     const second = await makeBackend(first.dir); // same database
     expect(second.statusOf(thread.id)).toBe("idle");
