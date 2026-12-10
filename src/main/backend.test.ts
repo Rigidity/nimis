@@ -872,14 +872,24 @@ describe("settling", () => {
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
   });
 
+  it("won't settle a thread that's being deleted", async () => {
+    const t = await settlingProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    const deleting = t.backend.deleteThread(thread.id, false);
+    await expect(t.backend.settleThread(thread.id)).rejects.toThrow(/being deleted/);
+    await deleting;
+  });
+
   it("unsettling keeps the thread and moves it to the top of its project", async () => {
     const t = await settlingProject();
     const a = await t.backend.createThread({ projectId: t.project.id, prompt: "a", workspace: "local" });
     const b = await t.backend.createThread({ projectId: t.project.id, prompt: "b", workspace: "local" });
     await waitFor(() => t.statusOf(a.id) === "idle" && t.statusOf(b.id) === "idle", "the turns");
+    const before = t.thread(a.id)!.updatedAt;
     await t.backend.settleThread(a.id);
     t.backend.unsettleThread(a.id);
-    expect(t.thread(a.id)!.settledAt).toBeNull();
+    expect(t.thread(a.id)).toMatchObject({ settledAt: null, updatedAt: before });
     expect(t.backend.listThreads(t.project.id).map((th) => th.id)).toEqual([a.id, b.id]);
     // Nothing cleans it up later.
     t.advance(30 * DAY);
@@ -934,7 +944,10 @@ describe("settling", () => {
     writeFileSync(join(thread.worktreePath!, "work.txt"), "unsaved\n");
 
     t.advance(3 * DAY);
+    const before = t.thread(thread.id)!.updatedAt;
     await t.backend.sweepSettled();
+    // Being kept by cleanup isn't activity.
+    expect(t.thread(thread.id)!.updatedAt).toBe(before);
     expect(t.thread(thread.id)!.cleanupBlocked).toMatch(/^The worktree wasn't removed because it has uncommitted changes.*\.$/);
     expect(t.thread(thread.id)!.cleanupBlocked).not.toMatch(/thread was kept/);
     expect(existsSync(join(thread.worktreePath!, "work.txt"))).toBe(true);
@@ -978,15 +991,49 @@ describe("settling", () => {
     expect(t.thread(thread.id)).toBeUndefined();
   });
 
-  it("isn't named again while settled", async () => {
+  it("settling while a name is being generated cancels it", async () => {
     const t = await settlingProject();
-    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
-    await waitFor(() => t.statusOf(thread.id) === "idle" && !t.backend.titlingThreads().length, "the first turn and its name");
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello there", workspace: "local" });
+    await waitFor(() => t.backend.titlingThreads().includes(thread.id), "the name to start generating");
     await t.backend.settleThread(thread.id);
-    const titled = t.events.filter((e) => e.type === "thread-titling").length;
-    // Cleanup refusals and stops update the thread, but nothing should start naming it.
-    await new Promise((r) => setTimeout(r, 100));
-    expect(t.events.filter((e) => e.type === "thread-titling").length).toBe(titled);
+    expect(t.backend.titlingThreads()).toEqual([]);
+  });
+
+  it("spares a thread taken back while the sweep was deleting another", async () => {
+    const t = await settlingProject();
+    const a = await worktreeThread(t, "first");
+    const b = await worktreeThread(t, "second");
+    await t.backend.settleThread(a.id);
+    await t.backend.settleThread(b.id);
+    t.advance(3 * DAY);
+    const sweep = t.backend.sweepSettled();
+    // The sweep is deleting one of them (taking it back is refused); take back the other.
+    const takenBack = [a, b].filter((x) => {
+      try {
+        t.backend.unsettleThread(x.id);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    expect(takenBack).toHaveLength(1);
+    await sweep;
+    expect([a, b].filter((x) => t.thread(x.id)).map((x) => x.id)).toEqual([takenBack[0].id]);
+    expect(t.thread(takenBack[0].id)!.settledAt).toBeNull();
+  });
+
+  it("a delete that keeps the worktree, asked for during a refused cleanup, still deletes the thread", async () => {
+    const t = await settlingProject();
+    const thread = await worktreeThread(t);
+    await t.backend.settleThread(thread.id);
+    writeFileSync(join(thread.worktreePath!, "work.txt"), "unsaved\n");
+    t.advance(3 * DAY);
+    const sweep = t.backend.sweepSettled();
+    await expect(t.backend.deleteThread(thread.id, false)).resolves.toEqual({ keptBranch: null });
+    await sweep;
+    expect(t.thread(thread.id)).toBeUndefined();
+    // The worktree and its work are left alone, as asked.
+    expect(existsSync(join(thread.worktreePath!, "work.txt"))).toBe(true);
   });
 
   it("catches up on cleanups that came due while nimis was closed", async () => {
@@ -996,8 +1043,9 @@ describe("settling", () => {
     first.backend.shutdown();
 
     const later = first.now() + 4 * DAY;
-    const second = await makeBackend(first.dir, { backend: { sweepIntervalMs: 50, now: () => later } });
-    await waitFor(() => second.thread(thread.id) === undefined, "the startup sweep");
+    // A long interval, so only the sweep at startup can delete it in time.
+    const second = await makeBackend(first.dir, { backend: { sweepIntervalMs: 3_600_000, now: () => later } });
+    await waitFor(() => second.thread(thread.id) === undefined, "the startup sweep", 3000);
     expect(existsSync(thread.worktreePath!)).toBe(false);
     second.backend.shutdown();
   });

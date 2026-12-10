@@ -124,6 +124,8 @@ export class Backend {
    * finishes, they're checked again, so (say) the rename after the first turn isn't skipped.
    */
   private retitleAfter = new Set<string>();
+  /** Threads the cleanup sweep is deleting right now. */
+  private cleaningUp = new Set<string>();
   /** When cleanup last tried each settled thread, so one it couldn't delete isn't tried every sweep. */
   private cleanupTried = new Map<string, number>();
   /** The sweep in progress, if any; sweeps never overlap. */
@@ -680,18 +682,20 @@ export class Backend {
   }
 
   private async sweepNow(): Promise<void> {
-    const settings = this.getSettings();
-    if (!settings.cleanUpSettled) return;
     for (const candidate of this.store.listThreads()) {
-      if (this.quitting) return;
-      const now = this.now();
-      // Read it again: an earlier cleanup in this sweep took a while, and the user may have acted since.
+      // Read both again for each thread: an earlier cleanup in this sweep took a while, and the user
+      // may have taken the thread back or changed the settings since.
+      const settings = this.getSettings();
+      if (this.quitting || !settings.cleanUpSettled) return;
       const thread = this.store.getThread(candidate.id);
-      const due = thread && cleanupDueAt(thread, settings);
-      if (!thread || due === null || due === undefined || due > now || this.deleting.has(thread.id)) continue;
+      if (!thread || this.deleting.has(thread.id)) continue;
+      const due = cleanupDueAt(thread, settings);
+      const now = this.now();
+      if (due === null || due > now) continue;
       const tried = this.cleanupTried.get(thread.id);
       if (tried !== undefined && now - tried < CLEANUP_RETRY_MS) continue;
       this.cleanupTried.set(thread.id, now);
+      this.cleaningUp.add(thread.id);
       try {
         await this.deleteThread(thread.id, true);
         this.cleanupTried.delete(thread.id);
@@ -703,12 +707,19 @@ export class Backend {
           this.update(thread.id, { cleanupBlocked: reason, updatedAt: latest.updatedAt });
         }
         console.warn(`[nimis] Couldn't clean up settled thread ${thread.id}: ${reason}`);
+      } finally {
+        this.cleaningUp.delete(thread.id);
       }
     }
   }
 
   deleteThread(threadId: string, removeWorktreeToo: boolean): Promise<{ keptBranch: string | null }> {
     const inProgress = this.deleting.get(threadId);
+    // A delete that keeps the worktree, asked for while cleanup is removing it: if cleanup is refused,
+    // do what was asked once it has finished, rather than fail with cleanup's reason.
+    if (inProgress && this.cleaningUp.has(threadId) && !removeWorktreeToo) {
+      return inProgress.catch(() => (this.store.getThread(threadId) ? this.deleteThread(threadId, false) : { keptBranch: null }));
+    }
     if (inProgress) return inProgress;
     if (!this.store.getThread(threadId)) return Promise.reject(new Error("Unknown thread."));
     const deletion = this.deleteThreadNow(threadId, removeWorktreeToo).finally(() => this.deleting.delete(threadId));

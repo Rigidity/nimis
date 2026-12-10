@@ -308,6 +308,94 @@ function DropLine({ place }: { place: DropPlace }) {
   return <span className={cn("pointer-events-none absolute inset-x-1 z-10 h-0.5 rounded-full bg-primary", place === "before" ? "-top-px" : "-bottom-px")} />;
 }
 
+/** Drag-and-drop wiring for a sidebar row that can be reordered. */
+interface RowDrag {
+  /** This row is the one being dragged. */
+  dragging: boolean;
+  /** Something is being dragged, so the row's hover action mustn't catch the drop. */
+  anyDragging: boolean;
+  dropPlace: DropPlace | null;
+  onDragStart: (e: DragEvent<HTMLElement>) => void;
+  onDragEnd: () => void;
+  onDragOver: (e: DragEvent<HTMLElement>) => void;
+  onDrop: (e: DragEvent<HTMLElement>) => void;
+}
+
+/** A thread in the sidebar: opens it on click, with a right-click menu and an action shown on hover in place of `trailing`. */
+function SidebarThreadRow(props: {
+  thread: Thread;
+  titling: boolean;
+  active: boolean;
+  renaming: boolean;
+  onRenameDone: () => void;
+  onOpen: () => void;
+  icon: ReactNode;
+  trailing: string | null;
+  /** Lines of the row's tooltip; empty ones are left out. */
+  tooltip: (string | null)[];
+  menu: ReactNode;
+  action?: { label: string; icon: ReactNode; onClick: () => void };
+  /** Settled threads are shown fainter. */
+  dimmed?: boolean;
+  drag?: RowDrag;
+}) {
+  const { thread, action, drag } = props;
+  if (props.renaming) {
+    return (
+      <div className="flex h-7.5 items-center gap-2.5 pr-1 pl-6.5">
+        {props.icon}
+        <TitleInput thread={thread} onDone={props.onRenameDone} className="h-6.5 px-1.5 text-sm" />
+      </div>
+    );
+  }
+  return (
+    <div className="group/row relative">
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <button
+            className={cn(
+              "relative flex h-7.5 w-full items-center gap-2.5 rounded-md pr-2 pl-6.5 text-left hover:bg-sidebar-accent hover:text-sidebar-foreground group-hover/row:bg-sidebar-accent",
+              props.dimmed ? "text-sidebar-foreground/55" : "text-sidebar-foreground/75",
+              props.active && "bg-sidebar-accent text-sidebar-foreground",
+              drag?.dragging && "opacity-50",
+            )}
+            draggable={drag !== undefined}
+            onDragStart={drag?.onDragStart}
+            onDragEnd={drag?.onDragEnd}
+            onDragOver={drag?.onDragOver}
+            onDrop={drag?.onDrop}
+            onClick={props.onOpen}
+            title={props.tooltip.filter(Boolean).join("\n")}
+          >
+            {drag?.dropPlace && <DropLine place={drag.dropPlace} />}
+            {props.icon}
+            <ThreadTitle thread={thread} titling={props.titling} className="min-w-0 flex-1" />
+            {props.trailing && (
+              <span className={cn("shrink-0 text-[11px] tabular-nums text-muted-foreground/60", action && "group-hover/row:invisible")}>{props.trailing}</span>
+            )}
+          </button>
+        </ContextMenuTrigger>
+        {/* Don't hand focus back to the row: Rename replaces it with a field that needs the focus. */}
+        <ContextMenuContent className="w-44" onCloseAutoFocus={(e) => e.preventDefault()}>
+          {props.menu}
+        </ContextMenuContent>
+      </ContextMenu>
+      {action && (
+        <div
+          className={cn(
+            "absolute inset-y-0 right-1 flex items-center opacity-0 transition-opacity group-hover/row:opacity-100 focus-within:opacity-100",
+            drag?.anyDragging && "pointer-events-none",
+          )}
+        >
+          <IconButton label={action.label} onClick={action.onClick} className="size-6 [&_svg]:size-3.5!">
+            {action.icon}
+          </IconButton>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Logo({ className }: { className?: string }) {
   return (
     <span className={cn("grid size-5.5 place-items-center rounded-md bg-linear-160 from-emerald-400 to-emerald-600 text-xs font-bold text-white", className)}>
@@ -474,44 +562,21 @@ export function App() {
                 {open && projectThreads.length === 0 && <div className="py-1 pl-7 text-xs text-muted-foreground/70">No threads yet</div>}
                 {open &&
                   activeThreads.map((t) => {
-                    const active = view.kind === "thread" && view.threadId === t.id;
                     const acceptsThread = dragging?.kind === "thread" && dragging.projectId === t.projectId;
-                    if (renamingId === t.id) {
-                      return (
-                        <div key={t.id} className="flex h-7.5 items-center gap-2.5 pr-1 pl-6.5">
-                          <StatusDot status={t.status} />
-                          <TitleInput thread={t} onDone={() => setRenamingId(null)} className="h-6.5 px-1.5 text-sm" />
-                        </div>
-                      );
-                    }
                     return (
-                      <div key={t.id} className="group/row relative">
-                        <ContextMenu>
-                          <ContextMenuTrigger asChild>
-                            <button
-                              className={cn(
-                                "relative flex h-7.5 w-full items-center gap-2.5 rounded-md pr-2 pl-6.5 text-left text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-sidebar-foreground group-hover/row:bg-sidebar-accent",
-                                active && "bg-sidebar-accent text-sidebar-foreground",
-                                dragging?.id === t.id && "opacity-50",
-                              )}
-                              draggable
-                              onDragStart={(e) => startDrag(e, { kind: "thread", id: t.id, projectId: t.projectId })}
-                              onDragEnd={endDrag}
-                              onDragOver={(e) => dragOver(e, t.id, acceptsThread)}
-                              onDrop={(e) => drop(e, t.id, acceptsThread)}
-                              onClick={() => setView({ kind: "thread", threadId: t.id })}
-                              title={[t.title, STATUS[t.status].label, t.status === "error" ? t.error : null].filter(Boolean).join("\n")}
-                            >
-                              {acceptsThread && dropTarget?.id === t.id && <DropLine place={dropTarget.place} />}
-                              <StatusDot status={t.status} />
-                              <ThreadTitle thread={t} titling={titling.has(t.id)} className="min-w-0 flex-1" />
-                              <span className={cn("shrink-0 text-[11px] tabular-nums text-muted-foreground/60", !isSettingUp(t.status) && "group-hover/row:invisible")}>
-                                {timeAgo(t.updatedAt)}
-                              </span>
-                            </button>
-                          </ContextMenuTrigger>
-                          {/* Don't hand focus back to the row: Rename replaces it with a field that needs the focus. */}
-                          <ContextMenuContent className="w-44" onCloseAutoFocus={(e) => e.preventDefault()}>
+                      <SidebarThreadRow
+                        key={t.id}
+                        thread={t}
+                        titling={titling.has(t.id)}
+                        active={view.kind === "thread" && view.threadId === t.id}
+                        renaming={renamingId === t.id}
+                        onRenameDone={() => setRenamingId(null)}
+                        onOpen={() => setView({ kind: "thread", threadId: t.id })}
+                        icon={<StatusDot status={t.status} />}
+                        trailing={timeAgo(t.updatedAt)}
+                        tooltip={[t.title, STATUS[t.status].label, t.status === "error" ? t.error : null]}
+                        menu={
+                          <>
                             <ContextMenuItem onSelect={() => setRenamingId(t.id)}>
                               <Pencil /> Rename
                             </ContextMenuItem>
@@ -521,16 +586,20 @@ export function App() {
                             <ContextMenuItem disabled={isSettingUp(t.status)} onSelect={() => void settleThread(t.id)}>
                               <CircleCheck /> Settle
                             </ContextMenuItem>
-                          </ContextMenuContent>
-                        </ContextMenu>
-                        {!isSettingUp(t.status) && (
-                          <div className="absolute inset-y-0 right-1 flex items-center opacity-0 transition-opacity group-hover/row:opacity-100 focus-within:opacity-100">
-                            <IconButton label="Settle" onClick={() => void settleThread(t.id)} className="size-6 [&_svg]:size-3.5!">
-                              <CircleCheck />
-                            </IconButton>
-                          </div>
-                        )}
-                      </div>
+                          </>
+                        }
+                        // Not on a busy thread, where a stray click would cut its turn off; the menu and header still offer it.
+                        action={isSettingUp(t.status) || isBusy(t.status) ? undefined : { label: "Settle", icon: <CircleCheck />, onClick: () => void settleThread(t.id) }}
+                        drag={{
+                          dragging: dragging?.id === t.id,
+                          anyDragging: dragging !== null,
+                          dropPlace: acceptsThread && dropTarget?.id === t.id ? dropTarget.place : null,
+                          onDragStart: (e) => startDrag(e, { kind: "thread", id: t.id, projectId: t.projectId }),
+                          onDragEnd: endDrag,
+                          onDragOver: (e) => dragOver(e, t.id, acceptsThread),
+                          onDrop: (e) => drop(e, t.id, acceptsThread),
+                        }}
+                      />
                     );
                   })}
                 {open && settledThreads.length > 0 && (
@@ -545,59 +614,38 @@ export function App() {
                       <span className="tabular-nums text-muted-foreground/60">{settledThreads.length}</span>
                     </button>
                     {showSettled &&
-                      settledThreads.map((t) => {
-                        const active = view.kind === "thread" && view.threadId === t.id;
-                        if (renamingId === t.id) {
-                          return (
-                            <div key={t.id} className="flex h-7.5 items-center gap-2.5 pr-1 pl-6.5">
+                      settledThreads.map((t) => (
+                        <SidebarThreadRow
+                          key={t.id}
+                          thread={t}
+                          titling={titling.has(t.id)}
+                          active={view.kind === "thread" && view.threadId === t.id}
+                          renaming={renamingId === t.id}
+                          onRenameDone={() => setRenamingId(null)}
+                          onOpen={() => setView({ kind: "thread", threadId: t.id })}
+                          dimmed
+                          icon={
+                            t.cleanupBlocked ? (
+                              <TriangleAlert className="size-3 shrink-0 text-warning" />
+                            ) : (
                               <CircleCheck className="size-3 shrink-0 text-muted-foreground/60" />
-                              <TitleInput thread={t} onDone={() => setRenamingId(null)} className="h-6.5 px-1.5 text-sm" />
-                            </div>
-                          );
-                        }
-                        const cleanup = cleanupText(t, settings);
-                        return (
-                          <div key={t.id} className="group/row relative">
-                            <ContextMenu>
-                              <ContextMenuTrigger asChild>
-                                <button
-                                  className={cn(
-                                    "flex h-7.5 w-full items-center gap-2.5 rounded-md pr-2 pl-6.5 text-left text-sidebar-foreground/55 hover:bg-sidebar-accent hover:text-sidebar-foreground group-hover/row:bg-sidebar-accent",
-                                    active && "bg-sidebar-accent text-sidebar-foreground",
-                                  )}
-                                  onClick={() => setView({ kind: "thread", threadId: t.id })}
-                                  title={[t.title, t.cleanupBlocked ? `Not cleaned up: ${t.cleanupBlocked}` : cleanupText(t, settings, true)].filter(Boolean).join("\n")}
-                                >
-                                  {t.cleanupBlocked ? (
-                                    <TriangleAlert className="size-3 shrink-0 text-warning" />
-                                  ) : (
-                                    <CircleCheck className="size-3 shrink-0 text-muted-foreground/60" />
-                                  )}
-                                  <ThreadTitle thread={t} titling={titling.has(t.id)} className="min-w-0 flex-1" />
-                                  {cleanup && !t.cleanupBlocked && (
-                                    <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground/60 group-hover/row:invisible">
-                                      {cleanup}
-                                    </span>
-                                  )}
-                                </button>
-                              </ContextMenuTrigger>
-                              <ContextMenuContent className="w-44" onCloseAutoFocus={(e) => e.preventDefault()}>
-                                <ContextMenuItem onSelect={() => void unsettleThread(t.id)}>
-                                  <Undo2 /> Unsettle
-                                </ContextMenuItem>
-                                <ContextMenuItem onSelect={() => setRenamingId(t.id)}>
-                                  <Pencil /> Rename
-                                </ContextMenuItem>
-                              </ContextMenuContent>
-                            </ContextMenu>
-                            <div className="absolute inset-y-0 right-1 flex items-center opacity-0 transition-opacity group-hover/row:opacity-100 focus-within:opacity-100">
-                              <IconButton label="Unsettle" onClick={() => void unsettleThread(t.id)} className="size-6 [&_svg]:size-3.5!">
-                                <Undo2 />
-                              </IconButton>
-                            </div>
-                          </div>
-                        );
-                      })}
+                            )
+                          }
+                          trailing={t.cleanupBlocked ? null : cleanupText(t, settings)}
+                          tooltip={[t.title, t.cleanupBlocked ? `Not cleaned up: ${t.cleanupBlocked}` : cleanupText(t, settings, true)]}
+                          menu={
+                            <>
+                              <ContextMenuItem onSelect={() => void unsettleThread(t.id)}>
+                                <Undo2 /> Unsettle
+                              </ContextMenuItem>
+                              <ContextMenuItem onSelect={() => setRenamingId(t.id)}>
+                                <Pencil /> Rename
+                              </ContextMenuItem>
+                            </>
+                          }
+                          action={{ label: "Unsettle", icon: <Undo2 />, onClick: () => void unsettleThread(t.id) }}
+                        />
+                      ))}
                   </>
                 )}
               </div>
