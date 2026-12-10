@@ -1,6 +1,23 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import type { EffortLevel, PermissionMode, Project, QueuedMessage, Settings, StoredEvent, Thread, ThreadEvent, ThreadStatus, TitleSource, Workspace } from "@shared/types";
+import type {
+  EffortLevel,
+  LinkKind,
+  LinkRole,
+  LinkSource,
+  PermissionMode,
+  Project,
+  QueuedMessage,
+  Settings,
+  StoredEvent,
+  Thread,
+  ThreadEvent,
+  ThreadLink,
+  ThreadStatus,
+  TitleSource,
+  Workspace,
+} from "@shared/types";
+import type { LinkRecord } from "./links";
 
 /**
  * Where the hash of each migration this database ran is kept (by index; null where it ran before
@@ -85,6 +102,23 @@ export const MIGRATIONS = [
      created_at INTEGER NOT NULL
    );
    CREATE INDEX queued_messages_thread ON queued_messages(thread_id, position);`,
+  // Issues, PRs and tickets linked to threads. A removed link stays, dismissed, so detection doesn't
+  // link it again. Refs are unique per thread ignoring case, since GitHub owners and repos are.
+  `CREATE TABLE thread_links (
+     id TEXT PRIMARY KEY,
+     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+     kind TEXT NOT NULL,
+     ref TEXT NOT NULL COLLATE NOCASE,
+     url TEXT,
+     role TEXT NOT NULL,
+     source TEXT NOT NULL,
+     title TEXT,
+     state TEXT,
+     dismissed INTEGER NOT NULL DEFAULT 0,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL,
+     UNIQUE (thread_id, ref)
+   );`,
 ];
 
 /** A queued message as stored, without what the backend tracks in memory. */
@@ -103,7 +137,29 @@ function toProject(r: Row): Project {
   };
 }
 
-function toThread(r: Row): Thread {
+function toLink(r: Row): LinkRecord {
+  return {
+    id: r.id as string,
+    threadId: r.thread_id as string,
+    kind: r.kind as LinkKind,
+    ref: r.ref as string,
+    url: (r.url as string | null) ?? null,
+    role: r.role as LinkRole,
+    source: r.source as LinkSource,
+    title: (r.title as string | null) ?? null,
+    state: (r.state as string | null) ?? null,
+    createdAt: r.created_at as number,
+    updatedAt: r.updated_at as number,
+    dismissed: r.dismissed === 1,
+  };
+}
+
+/** A stored link as the API shows it. */
+export function publicLink({ dismissed: _, ...link }: LinkRecord): ThreadLink {
+  return link;
+}
+
+function toThread(r: Row, links: ThreadLink[]): Thread {
   return {
     id: r.id as string,
     projectId: r.project_id as string,
@@ -126,6 +182,7 @@ function toThread(r: Row): Thread {
     updatedAt: r.updated_at as number,
     settledAt: (r.settled_at as number | null) ?? null,
     cleanupBlocked: (r.cleanup_blocked as string | null) ?? null,
+    links,
   };
 }
 
@@ -139,7 +196,7 @@ function toQueued(r: Row): StoredQueuedMessage {
   };
 }
 
-const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "position" | "createdAt">, string> = {
+const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "position" | "createdAt" | "links">, string> = {
   title: "title",
   titleSource: "title_source",
   titledAtTurn: "titled_at_turn",
@@ -249,16 +306,28 @@ export class Store {
     const rows = projectId
       ? this.db.prepare("SELECT * FROM threads WHERE project_id = ? ORDER BY position, created_at").all(projectId)
       : this.db.prepare("SELECT * FROM threads ORDER BY project_id, position, created_at").all();
-    return rows.map((r) => toThread(r as Row));
+    const links = new Map<string, ThreadLink[]>();
+    const linkRows = projectId
+      ? this.db
+          .prepare(
+            "SELECT l.* FROM thread_links l JOIN threads t ON t.id = l.thread_id WHERE t.project_id = ? AND l.dismissed = 0 ORDER BY l.created_at, l.rowid",
+          )
+          .all(projectId)
+      : this.db.prepare("SELECT * FROM thread_links WHERE dismissed = 0 ORDER BY created_at, rowid").all();
+    for (const r of linkRows) {
+      const link = publicLink(toLink(r as Row));
+      links.set(link.threadId, [...(links.get(link.threadId) ?? []), link]);
+    }
+    return rows.map((r) => toThread(r as Row, links.get((r as Row).id as string) ?? []));
   }
 
   getThread(id: string): Thread | undefined {
     const r = this.db.prepare("SELECT * FROM threads WHERE id = ?").get(id);
-    return r ? toThread(r as Row) : undefined;
+    return r ? toThread(r as Row, this.listLinks(id).map(publicLink)) : undefined;
   }
 
   /** Adds the thread above its project's other threads, not settled. Returns it as stored. */
-  insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked">): Thread {
+  insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked" | "links">): Thread {
     this.db
       .prepare(
         `INSERT INTO threads (id, project_id, title, title_source, titled_at_turn, status, workspace, cwd, worktree_path, branch, session_id, model,
@@ -281,7 +350,7 @@ export class Store {
     for (const [key, column] of Object.entries(THREAD_COLUMNS)) {
       if (key in full) {
         sets.push(`${column} = ?`);
-        values.push((full as Record<string, string | number | null>)[key] ?? null);
+        values.push((full as unknown as Record<string, string | number | null>)[key] ?? null);
       }
     }
     this.db.prepare(`UPDATE threads SET ${sets.join(", ")} WHERE id = ?`).run(...values, id);
@@ -297,6 +366,53 @@ export class Store {
 
   deleteThread(id: string): void {
     this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
+  }
+
+  // Links
+
+  /** A thread's links, oldest first; removed ones only if asked for. */
+  listLinks(threadId: string, withDismissed = false): LinkRecord[] {
+    return this.db
+      .prepare(`SELECT * FROM thread_links WHERE thread_id = ?${withDismissed ? "" : " AND dismissed = 0"} ORDER BY created_at, rowid`)
+      .all(threadId)
+      .map((r) => toLink(r as Row));
+  }
+
+  getLink(id: string): LinkRecord | undefined {
+    const r = this.db.prepare("SELECT * FROM thread_links WHERE id = ?").get(id);
+    return r ? toLink(r as Row) : undefined;
+  }
+
+  /** A thread's link to `ref` (ignoring case), removed or not. */
+  findLink(threadId: string, ref: string): LinkRecord | undefined {
+    const r = this.db.prepare("SELECT * FROM thread_links WHERE thread_id = ? AND ref = ?").get(threadId, ref);
+    return r ? toLink(r as Row) : undefined;
+  }
+
+  /** Inserts a link, or replaces the stored one with the same id. */
+  saveLink(l: LinkRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO thread_links (id, thread_id, kind, ref, url, role, source, title, state, dismissed, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, url = excluded.url, role = excluded.role, source = excluded.source,
+           title = excluded.title, state = excluded.state, dismissed = excluded.dismissed, updated_at = excluded.updated_at`,
+      )
+      .run(l.id, l.threadId, l.kind, l.ref, l.url, l.role, l.source, l.title, l.state, l.dismissed ? 1 : 0, l.createdAt, l.updatedAt);
+  }
+
+  /** Gives Jira links stored without a URL (no site was known) one on `site`. Returns the threads it changed. */
+  fillJiraUrls(site: string): string[] {
+    const rows = this.db
+      .prepare("UPDATE thread_links SET url = ? || '/browse/' || ref WHERE kind = 'jira' AND url IS NULL RETURNING thread_id")
+      .all(site) as Row[];
+    return [...new Set(rows.map((r) => r.thread_id as string))];
+  }
+
+  /** The Jira projects ("CLD") of every Jira link in nimis, including removed ones. */
+  jiraProjects(): Set<string> {
+    const rows = this.db.prepare("SELECT DISTINCT upper(substr(ref, 1, instr(ref, '-') - 1)) AS project FROM thread_links WHERE kind = 'jira'").all();
+    return new Set(rows.map((r) => (r as Row).project as string));
   }
 
   // Events

@@ -9,6 +9,8 @@ import {
   type BackendEvent,
   type CreateThreadInput,
   type EffortLevel,
+  type LinkRole,
+  type LinkSource,
   type PermissionMode,
   type PlanUsage,
   type Project,
@@ -18,6 +20,7 @@ import {
   type Thread,
   type SetupEnv,
   type ThreadEvent,
+  type ThreadLink,
   type ThreadQueue,
   cleanupDueAt,
   isBusy,
@@ -26,11 +29,12 @@ import {
   resultFailure,
   usageAt,
 } from "@shared/types";
-import type { StoredQueuedMessage, Store } from "./db";
+import { publicLink, type StoredQueuedMessage, type Store } from "./db";
 import {
   addWorktree,
   deleteBranch,
   forgetMissingWorktree,
+  git,
   isGitRepo,
   isRegisteredWorktree,
   isValidBranchPrefix,
@@ -44,6 +48,22 @@ import {
   slugify,
   workAtRisk,
 } from "./git";
+import {
+  type Detection,
+  type FoundLink,
+  jiraKeyInBranch,
+  jiraUrl,
+  type LinkContext,
+  linksInToolCall,
+  linksInUserText,
+  mayLink,
+  mergeLink,
+  normalizeJiraSite,
+  parseGitHubRemote,
+  parseLinkTarget,
+  type ToolCall,
+  toolResultText,
+} from "./links";
 import { type AgentRunner, readTranscript, type RunnerFactory, ThreadRunner, type TranscriptReader } from "./runner";
 import { answeredUuids, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost } from "./usage";
@@ -124,6 +144,8 @@ export const DEFAULT_SETTINGS: Settings = {
   cleanUpSettled: true,
   cleanUpSettledAfterHours: 72,
   resumeOnLaunch: true,
+  jiraSite: "",
+  autoLink: true,
 };
 
 interface PendingApproval {
@@ -244,6 +266,11 @@ export class Backend {
    * sent once that turn's result arrives, so it comes after the stopped turn in the timeline.
    */
   private forcing = new Map<string, string>();
+  /** Each project's GitHub repository ("owner/repo" from its origin remote, or null), by project path, once looked up. */
+  private githubRepos = new Map<string, string | null>();
+  private githubRepoLookups = new Map<string, Promise<string | null>>();
+  /** Tool calls that may show a link once their result arrives (see mayLink), by thread and tool-use id. */
+  private linkCalls = new Map<string, Map<string, ToolCall>>();
 
   constructor(
     private store: Store,
@@ -554,9 +581,16 @@ export class Backend {
     if (patch.branchPrefix !== undefined && !(await isValidBranchPrefix(patch.branchPrefix))) {
       throw new Error(`"${patch.branchPrefix}" can't start a git branch name. Use something like "nimis/" or "yourname/".`);
     }
+    let jiraSite: string | null = null;
+    if (patch.jiraSite !== undefined) {
+      jiraSite = normalizeJiraSite(patch.jiraSite);
+      if (jiraSite === null) throw new Error(`"${patch.jiraSite}" isn't a Jira site. Use its address, like "https://acme.atlassian.net".`);
+      patch = { ...patch, jiraSite };
+    }
     for (const [key, value] of Object.entries(patch)) {
       if (key in DEFAULT_SETTINGS) this.store.setSetting(key, value);
     }
+    if (jiraSite) this.fillJiraUrls(jiraSite);
     return this.getSettings();
   }
 
@@ -651,6 +685,7 @@ export class Backend {
     this.emit({ type: "thread-updated", thread });
     const uuid = randomUUID();
     this.appendEvent(id, { kind: "user", text: prompt, uuid });
+    this.detectLinks(id, (ctx) => linksInUserText(prompt, ctx));
 
     if (thread.workspace === "worktree") {
       // Name it alongside the fetch, so the branch can be named after the title (see setUpWorktree).
@@ -771,6 +806,10 @@ export class Backend {
         return null;
       }
       this.update(thread.id, { worktreePath, branch, cwd: worktreePath, status: "setting-up" });
+      this.detectLinks(thread.id, (ctx) => {
+        const key = jiraKeyInBranch(branch, this.store.jiraProjects());
+        return { links: key ? [{ kind: "jira", ref: key, url: jiraUrl(ctx.jiraSite, key), role: "implementing" }] : [], jiraSite: null };
+      });
       return { worktreePath, branch };
     } finally {
       // Recorded on the thread, removed, or never created. Only a crash or a kill leaves it for the next start.
@@ -878,6 +917,7 @@ export class Backend {
   private sendNow(threadId: string, text: string, steer = false): void {
     const uuid = randomUUID();
     this.appendEvent(threadId, { kind: "user", text, uuid });
+    this.detectLinks(threadId, (ctx) => linksInUserText(text, ctx));
     // Waiting to be resumed after a restart: the resume sends it along with the rest.
     const held = this.resumes.get(threadId);
     if (held) held.push({ text, uuid });
@@ -1129,6 +1169,8 @@ export class Backend {
     if (message.type === "assistant" || message.type === "user" || message.type === "result" || (message.type === "system" && message.subtype === "init")) {
       this.appendEvent(threadId, { kind: "sdk", message });
     }
+    // Subagents (reviewers, explorers) read plenty of PRs and tickets that aren't the thread's.
+    if ((message.type === "assistant" || message.type === "user") && !message.parent_tool_use_id) this.detectInToolCalls(threadId, message);
     // A finished turn may have shown what the thread is really about.
     if (message.type === "result" && !this.pending.has(threadId)) void this.autoRetitle(threadId);
     if (message.type === "result") this.afterResult(threadId, resultFailed(message));
@@ -1605,6 +1647,154 @@ export class Backend {
     this.store.setSetting(AUTO_RESUMED_KEY, []);
   }
 
+  // Links
+
+  /**
+   * Links an issue, PR or ticket to a thread by hand (see NimisApi.addLink). `source` is "agent" when
+   * a thread's agent asks through nimis's tools.
+   */
+  async addLink(threadId: string, target: string, role?: LinkRole, source: Exclude<LinkSource, "auto"> = "user"): Promise<ThreadLink> {
+    const thread = this.mustThread(threadId);
+    const ctx = await this.linkContext(thread.projectId);
+    const found = parseLinkTarget(target, ctx);
+    if (!found) {
+      if (/^\s*#\d+\s*$/.test(target)) {
+        throw new Error(`This project has no GitHub origin remote to look up ${target.trim()} in. Use owner/repo${target.trim()} or the URL.`);
+      }
+      throw new Error(`"${target.trim()}" isn't a GitHub issue or PR, or a Jira ticket. Use a URL, owner/repo#12, #12 or a key like ABC-123.`);
+    }
+    if (found.kind === "jira" && found.url) this.learnJiraSite(normalizeJiraSite(found.url.replace(/\/browse\/.*$/, "")) || null);
+    const link = this.saveLinks(threadId, [{ ...found, role }], source)[0];
+    if (!link) throw new Error("Unknown thread.");
+    return link;
+  }
+
+  /** Removes a link from a thread. It's kept, dismissed, so detection doesn't link it again. */
+  removeLink(threadId: string, linkId: string, source: Exclude<LinkSource, "auto"> = "user"): void {
+    const link = this.mustLink(threadId, linkId);
+    if (link.dismissed) return;
+    this.store.saveLink({ ...link, dismissed: true, source, updatedAt: Date.now() });
+    this.emitThread(threadId);
+  }
+
+  /** Changes what the thread is doing with a link. The link becomes the user's (or agent's), so detection leaves it be. */
+  setLinkRole(threadId: string, linkId: string, role: LinkRole, source: Exclude<LinkSource, "auto"> = "user"): void {
+    const link = this.mustLink(threadId, linkId);
+    if (link.dismissed) throw new Error("That link was removed from the thread.");
+    if (link.role === role && link.source === source) return;
+    this.store.saveLink({ ...link, role, source, updatedAt: Date.now() });
+    this.emitThread(threadId);
+  }
+
+  private mustLink(threadId: string, linkId: string) {
+    this.mustThread(threadId);
+    const link = this.store.getLink(linkId);
+    if (!link || link.threadId !== threadId) throw new Error("Unknown link.");
+    return link;
+  }
+
+  /**
+   * Stores links found for a thread, merged with what it has (see mergeLink). A new one is recorded
+   * in the timeline where it was found. Returns each link as stored, in order; empty if the thread is gone.
+   */
+  private saveLinks(threadId: string, found: FoundLink[], source: LinkSource): ThreadLink[] {
+    if (!this.store.getThread(threadId)) return [];
+    const now = Date.now();
+    let changed = false;
+    const saved = found.map((f) => {
+      const { record, change } = mergeLink(this.store.findLink(threadId, f.ref), f, source, { id: randomUUID(), threadId, now });
+      if (change) {
+        this.store.saveLink(record);
+        changed = true;
+      }
+      if (change === "added") this.appendEvent(threadId, { kind: "linked", link: publicLink(record) });
+      return publicLink(record);
+    });
+    if (changed) this.emitThread(threadId);
+    return saved;
+  }
+
+  /**
+   * Runs automatic detection for a thread, if it's on, and stores what it finds. Runs at once when
+   * the project's GitHub repository is known, otherwise once it has been looked up. Never throws.
+   */
+  private detectLinks(threadId: string, detect: (ctx: LinkContext) => Detection): void {
+    const projectId = this.store.getThread(threadId)?.projectId;
+    if (!projectId || !this.getSettings().autoLink) return;
+    const run = (ctx: LinkContext) => {
+      const { links, jiraSite } = detect(ctx);
+      this.learnJiraSite(jiraSite);
+      if (links.length) this.saveLinks(threadId, links, "auto");
+    };
+    const report = (err: unknown) => console.warn(`[nimis] Couldn't link thread ${threadId}: ${errorMessage(err)}`);
+    const ctx = this.linkContext(projectId);
+    try {
+      if (ctx instanceof Promise) ctx.then(run).catch(report);
+      else run(ctx);
+    } catch (err) {
+      report(err);
+    }
+  }
+
+  /** Remembers this message's tool calls that may link something, and checks the results of earlier ones. */
+  private detectInToolCalls(threadId: string, message: Extract<SDKMessage, { type: "assistant" | "user" }>): void {
+    if (!this.getSettings().autoLink) return;
+    const content = message.message.content;
+    if (!Array.isArray(content)) return;
+    for (const block of content as unknown as { type: string; [key: string]: unknown }[]) {
+      if (block.type === "tool_use" && typeof block.name === "string" && mayLink(block.name)) {
+        const calls = this.linkCalls.get(threadId) ?? new Map<string, ToolCall>();
+        calls.set(String(block.id), { name: block.name, input: (block.input ?? {}) as Record<string, unknown> });
+        this.linkCalls.set(threadId, calls);
+      } else if (block.type === "tool_result") {
+        const calls = this.linkCalls.get(threadId);
+        const call = calls?.get(String(block.tool_use_id));
+        if (!call) continue;
+        calls!.delete(String(block.tool_use_id));
+        // A call that failed (or was denied) didn't show anything about what it named.
+        if (block.is_error) continue;
+        const result = toolResultText(block.content);
+        this.detectLinks(threadId, (ctx) => linksInToolCall(call, result, ctx));
+      }
+    }
+  }
+
+  /** What links in a project's threads resolve against; a promise until its GitHub repository has been looked up. */
+  private linkContext(projectId: string): LinkContext | Promise<LinkContext> {
+    const path = this.store.getProject(projectId)?.path;
+    const withRepo = (repo: string | null): LinkContext => ({ repo, jiraSite: this.getSettings().jiraSite });
+    if (!path) return withRepo(null);
+    if (this.githubRepos.has(path)) return withRepo(this.githubRepos.get(path)!);
+    let lookup = this.githubRepoLookups.get(path);
+    if (!lookup) {
+      lookup = git(path, "remote", "get-url", "origin")
+        .then(parseGitHubRemote, () => null)
+        .then((repo) => {
+          this.githubRepos.set(path, repo);
+          this.githubRepoLookups.delete(path);
+          return repo;
+        });
+      this.githubRepoLookups.set(path, lookup);
+    }
+    return lookup.then(withRepo);
+  }
+
+  /** Saves the Jira site nimis came across, if none is set yet, and gives links waiting for it their URLs. */
+  private learnJiraSite(site: string | null): void {
+    if (!site || this.getSettings().jiraSite) return;
+    this.store.setSetting("jiraSite", site);
+    this.fillJiraUrls(site);
+  }
+
+  private fillJiraUrls(site: string): void {
+    for (const threadId of this.store.fillJiraUrls(site)) this.emitThread(threadId);
+  }
+
+  private emitThread(threadId: string): void {
+    const thread = this.store.getThread(threadId);
+    if (thread) this.emit({ type: "thread-updated", thread });
+  }
+
   /** Stops a thread's session; resolves once it has exited. */
   private stopRunner(threadId: string): Promise<void> {
     const runner = this.runners.get(threadId);
@@ -1620,6 +1810,7 @@ export class Backend {
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
     this.runners.delete(threadId);
     this.pending.delete(threadId);
+    this.linkCalls.delete(threadId);
     this.interrupted.delete(threadId);
     this.reportingSessions.delete(threadId);
     this.clearPartial(threadId);

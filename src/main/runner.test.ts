@@ -33,6 +33,7 @@ const thread: Thread = {
   status: "idle",
   workspace: "local",
   cwd: "/tmp",
+  links: [],
   worktreePath: null,
   branch: null,
   sessionId: null,

@@ -506,7 +506,7 @@ describe("restarts", () => {
     const dir = tempDir();
     const store = new Store(join(dir, "nimis.db"));
     store.insertProject({ id: "p", name: "p", path: dir, setupScript: "", createdAt: 0 });
-    const base: Omit<Thread, "id" | "status" | "position" | "settledAt" | "cleanupBlocked"> = {
+    const base: Omit<Thread, "id" | "status" | "position" | "settledAt" | "cleanupBlocked" | "links"> = {
       projectId: "p",
       title: "t",
       titleSource: "user",
@@ -1124,6 +1124,7 @@ function threadBase(dir: string): Omit<Thread, "id" | "status" | "position"> {
     updatedAt: 0,
     settledAt: null,
     cleanupBlocked: null,
+    links: [],
   };
 }
 
@@ -2170,5 +2171,160 @@ describe("worktree names", () => {
     await t.backend.deleteThread(first.id, true);
     const second = await create(t);
     expect((await named(t, second.id)).branch).toBe("test/hello");
+  });
+});
+
+
+describe("links", () => {
+  /** A project whose origin is acme/app on GitHub, and a local thread in it that has finished its first turn. */
+  async function linked(prompt = "hello", options: Parameters<typeof makeProject>[0] = {}) {
+    const t = await makeProject(options);
+    sh(t.repo, "remote", "add", "origin", "https://github.com/acme/app.git");
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    const links = () => t.thread(thread.id)!.links;
+    const refs = () => links().map((l) => `${l.ref} ${l.role} ${l.source}`);
+    const linkedEvents = () => t.backend.getEvents(thread.id).flatMap((e) => (e.event.kind === "linked" ? [e.event.link.ref] : []));
+    return { ...t, thread: thread.id, links, refs, linkedEvents };
+  }
+
+  const send = async (t: Awaited<ReturnType<typeof linked>>, text: string) => {
+    const turns = t.results(t.thread).length;
+    t.backend.sendMessage(t.thread, text);
+    await waitFor(() => t.results(t.thread).length > turns && t.statusOf(t.thread) === "idle", "the turn");
+  };
+
+  it("links what the user's message names, resolving #12 against the project's GitHub origin", async () => {
+    const t = await linked("Please review #12 and https://github.com/other/lib/issues/3");
+    await waitFor(() => t.links().length === 2, "the links");
+    expect(t.refs()).toEqual(["other/lib#3 implementing auto", "acme/app#12 reviewing auto"]);
+    expect(t.linkedEvents()).toEqual(["other/lib#3", "acme/app#12"]);
+    // Every change to a thread's links reaches the UI on the thread itself.
+    const last = t.events.findLast((e) => e.type === "thread-updated" && e.thread.id === t.thread);
+    expect(last?.type === "thread-updated" && last.thread.links).toHaveLength(2);
+    // Saying it again changes nothing and records nothing.
+    await send(t, "review #12 again");
+    expect(t.linkedEvents()).toEqual(["other/lib#3", "acme/app#12"]);
+    expect(() => buildItems(t.backend.getEvents(t.thread))).not.toThrow();
+  });
+
+  it("links from the thread's gh and Atlassian calls, not its subagents', and learns the Jira site", async () => {
+    const t = await linked("link");
+    expect(t.refs()).toEqual(["octo/demo#12 reviewing auto", "octo/demo#13 implementing auto", "DEMO-7 implementing auto"]);
+    expect(t.links()[0]).toMatchObject({ kind: "github-pr", title: "Fix the parser", state: "open", url: "https://github.com/octo/demo/pull/12" });
+    expect(t.links()[2]).toMatchObject({ kind: "jira", url: "https://acme.atlassian.net/browse/DEMO-7", title: "Retry failed uploads", state: "In Progress" });
+    expect(t.backend.getSettings().jiraSite).toBe("https://acme.atlassian.net");
+    // The linked rows come right after the results that showed them.
+    const kinds = t.eventKinds(t.thread);
+    expect(kinds.filter((k) => k === "linked")).toHaveLength(3);
+    expect(kinds.at(-2)).not.toBe("linked");
+  });
+
+  it("doesn't link from a denied tool call", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "link", workspace: "local", permissionMode: "default" });
+    for (let i = 0; i < 3; i++) {
+      await waitFor(() => t.backend.pendingApprovals().length === 1, "an approval");
+      const [approval] = t.backend.pendingApprovals();
+      t.backend.resolveApproval(approval.id, approval.toolName !== "Bash" || !String(approval.input.command).includes("view"));
+    }
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
+    expect(t.thread(thread.id)!.links.map((l) => l.ref)).toEqual(["octo/demo#13", "DEMO-7"]);
+  });
+
+  it("leaves links the user removed or set alone, and brings a removed one back when added by hand", async () => {
+    const t = await linked("Review #12 and #13");
+    await waitFor(() => t.links().length === 2, "the links");
+    const [pr12, pr13] = t.links();
+    t.backend.removeLink(t.thread, pr12.id);
+    t.backend.setLinkRole(t.thread, pr13.id, "reviewing");
+    expect(t.refs()).toEqual(["acme/app#13 reviewing user"]);
+
+    // Working on both now: detection doesn't revive #12 or upgrade the user's #13.
+    await send(t, "Implement #12 and #13");
+    expect(t.refs()).toEqual(["acme/app#13 reviewing user"]);
+
+    const back = await t.backend.addLink(t.thread, "#12");
+    expect(back).toMatchObject({ id: pr12.id, ref: "acme/app#12", role: "reviewing", source: "user" });
+    expect(t.refs()).toEqual(["acme/app#12 reviewing user", "acme/app#13 reviewing user"]);
+    expect(t.linkedEvents()).toEqual(["acme/app#12", "acme/app#13", "acme/app#12"]);
+  });
+
+  it("upgrades its own reviewing link once the thread works on the PR", async () => {
+    const t = await linked("Review https://github.com/octo/demo/pull/13");
+    await waitFor(() => t.links().length === 1, "the link");
+    expect(t.refs()).toEqual(["octo/demo#13 reviewing auto"]);
+    await send(t, "link"); // Opens octo/demo#13 with gh pr create.
+    expect(t.refs()).toContain("octo/demo#13 implementing auto");
+  });
+
+  it("links by hand with an agent as the source, and checks what it's given", async () => {
+    const t = await linked();
+    expect(await t.backend.addLink(t.thread, "other/lib#4", "reviewing", "agent")).toMatchObject({ ref: "other/lib#4", role: "reviewing", source: "agent" });
+    await expect(t.backend.addLink(t.thread, "nonsense")).rejects.toThrow(/isn't a GitHub issue or PR/);
+    expect(() => t.backend.removeLink(t.thread, "missing")).toThrow(/Unknown link/);
+    const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local" });
+    expect(() => t.backend.setLinkRole(other.id, t.links()[0].id, "implementing")).toThrow(/Unknown link/);
+  });
+
+  it("explains a #12 in a project with no GitHub origin", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local" });
+    await expect(t.backend.addLink(thread.id, "#12")).rejects.toThrow(/no GitHub origin/);
+  });
+
+  it("finds bare Jira keys once a site is known, and gives keyless links their URL when it is", async () => {
+    const t = await linked("Implement CLD-9");
+    expect(t.links()).toEqual([]);
+    const ticket = await t.backend.addLink(t.thread, "CLD-9");
+    expect(ticket.url).toBeNull();
+    await expect(t.backend.updateSettings({ jiraSite: "not a site" })).rejects.toThrow(/isn't a Jira site/);
+    expect((await t.backend.updateSettings({ jiraSite: "acme.atlassian.net/" })).jiraSite).toBe("https://acme.atlassian.net");
+    expect(t.links()[0].url).toBe("https://acme.atlassian.net/browse/CLD-9");
+    await send(t, "Now CLD-10");
+    expect(t.links().map((l) => l.ref)).toEqual(["CLD-9", "CLD-10"]);
+  });
+
+  it("links a Jira key in a worktree thread's branch, in a project the user links to", async () => {
+    const t = await linked();
+    await t.backend.addLink(t.thread, "CLD-1");
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "go", title: "CLD-12 fix uploads", workspace: "worktree" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "setup and the first turn");
+    expect(t.store.getThread(thread.id)!.branch).toMatch(/^test\/cld-12-fix-uploads/);
+    expect(t.store.getThread(thread.id)!.links.map((l) => l.ref)).toEqual(["CLD-12"]);
+  });
+
+  it("links nothing on its own when automatic linking is off", async () => {
+    const t = await makeProject();
+    sh(t.repo, "remote", "add", "origin", "git@github.com:acme/app.git");
+    await t.backend.updateSettings({ autoLink: false });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "link #12", workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
+    expect(t.thread(thread.id)!.links).toEqual([]);
+    expect(t.backend.getSettings().jiraSite).toBe("");
+    expect((await t.backend.addLink(thread.id, "#12")).ref).toBe("acme/app#12");
+  });
+
+  it("keeps links across a restart, and removes them with their thread", async () => {
+    const t = await linked("Fix #5");
+    await waitFor(() => t.links().length === 1, "the link");
+    t.backend.shutdown();
+    const second = await makeBackend(t.dir);
+    expect(second.backend.listThreads().find((th) => th.id === t.thread)?.links.map((l) => l.ref)).toEqual(["acme/app#5"]);
+    await second.backend.deleteThread(t.thread, false);
+    expect(second.store.listLinks(t.thread, true)).toEqual([]);
+    second.backend.shutdown();
+  });
+
+  it("migrates an existing database to one with no links", () => {
+    const dir = tempDir();
+    const file = join(dir, "nimis.db");
+    const old = new DatabaseSync(file);
+    for (const m of MIGRATIONS.slice(0, 7)) old.exec(m);
+    old.exec("PRAGMA user_version = 7");
+    old.exec("INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'p', '/p', 0)");
+    old.exec("INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at) VALUES ('t', 'p', 't', 'idle', '/tmp', 'default', 0, 0)");
+    old.close();
+    expect(new Store(file).getThread("t")).toMatchObject({ links: [] });
   });
 });

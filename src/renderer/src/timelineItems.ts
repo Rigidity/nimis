@@ -92,6 +92,9 @@ export function buildItems(events: StoredEvent[]): Item[] {
       case "resumed":
         items.push({ kind: "resumed", key });
         break;
+      case "linked":
+        // Shown with the thread's links for now; a row of its own comes with the link UI.
+        break;
       case "usage":
         usage = event.usage;
         shares = event.shares ?? {};

@@ -89,6 +89,38 @@ export interface Thread {
   settledAt: number | null;
   /** Why automatic cleanup last refused to delete this settled thread, or null. */
   cleanupBlocked: string | null;
+  /** The issues, PRs and tickets linked to the thread (not ones removed from it), oldest first. */
+  links: ThreadLink[];
+}
+
+export type LinkKind = "github-issue" | "github-pr" | "jira";
+
+/** What the thread is doing with the linked item. */
+export type LinkRole = "implementing" | "reviewing";
+
+/**
+ * Who linked it: nimis's own detection ("auto"), an agent through nimis's tools, or the user.
+ * Detection never changes the role of, or re-adds, a link the user or an agent set or removed.
+ */
+export type LinkSource = "auto" | "agent" | "user";
+
+/** A GitHub issue or PR, or a Jira ticket, linked to a thread. */
+export interface ThreadLink {
+  id: string;
+  threadId: string;
+  kind: LinkKind;
+  /** "owner/repo#12" for GitHub (issues and PRs share numbering), "CLD-1234" for Jira. Unique per thread, ignoring case. */
+  ref: string;
+  /** Where it opens. Null for a Jira key while no Jira site is known. */
+  url: string | null;
+  role: LinkRole;
+  source: LinkSource;
+  /** Filled in when known, from a tool result. */
+  title: string | null;
+  /** GitHub: "open", "draft", "merged" or "closed"; Jira: its status name. Null until known. */
+  state: string | null;
+  createdAt: number;
+  updatedAt: number;
 }
 
 /**
@@ -142,7 +174,9 @@ export type ThreadEvent =
    * the windows nimis has learned enough about (see src/main/usage.ts). Events stored by the first
    * version of this left it out when there was no estimate.
    */
-  | { kind: "usage"; usage: PlanUsage; shares?: Record<string, number> };
+  | { kind: "usage"; usage: PlanUsage; shares?: Record<string, number> }
+  /** An issue, PR or ticket was linked to the thread here (as it was then). Not recorded for role changes or removals. */
+  | { kind: "linked"; link: ThreadLink };
 
 export interface StoredEvent {
   seq: number;
@@ -212,6 +246,13 @@ export interface Settings {
   cleanUpSettledAfterHours: number;
   /** Pick up threads that were working when nimis quit, without waiting for a message. */
   resumeOnLaunch: boolean;
+  /**
+   * The Jira site tickets open on, like "https://acme.atlassian.net", or "" while unknown. nimis
+   * fills it in from the first Atlassian URL it sees.
+   */
+  jiraSite: string;
+  /** Link the issues, PRs and tickets a thread works on or reviews automatically. Linking by hand works either way. */
+  autoLink: boolean;
 }
 
 export interface CreateThreadInput {
@@ -375,6 +416,15 @@ export interface NimisApi {
   /** Resolves with the branch it kept, if removing the worktree left a branch with unmerged commits. */
   deleteThread(threadId: string, removeWorktree: boolean): Promise<{ keptBranch: string | null }>;
   getEvents(threadId: string): Promise<StoredEvent[]>;
+  /**
+   * Links an issue, PR or ticket to a thread: a GitHub URL, "owner/repo#12", "#12" (in the project's
+   * GitHub repository), a Jira URL or a Jira key. Linking one that was removed brings it back.
+   * Without a role, a new link is "implementing" and an existing one keeps its role.
+   */
+  addLink(threadId: string, target: string, role?: LinkRole): Promise<ThreadLink>;
+  /** Removes a link. nimis won't link it again on its own; adding it by hand does. */
+  removeLink(threadId: string, linkId: string): Promise<void>;
+  setLinkRole(threadId: string, linkId: string, role: LinkRole): Promise<void>;
   pendingApprovals(): Promise<ApprovalRequest[]>;
   resolveApproval(id: string, allow: boolean, message?: string): Promise<void>;
   openPath(path: string): Promise<void>;

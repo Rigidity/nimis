@@ -1142,9 +1142,23 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
   const [saved, flash] = useFlash();
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setDraft((d) => ({ ...d, [key]: value }));
 
+  // nimis may have filled in a setting since the app loaded them (the Jira site, say).
+  useEffect(() => {
+    void window.nimis.getSettings().then((latest) => {
+      onSaved(latest);
+      setDraft(latest);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the page opens
+  }, []);
+
   const save = async () => {
     try {
-      onSaved(await window.nimis.updateSettings(draft));
+      // Only what was changed here, so a setting nimis filled in meanwhile (the Jira site) isn't put back.
+      const changed = Object.fromEntries(Object.entries(draft).filter(([key, value]) => value !== settings[key as keyof Settings]));
+      const latest = await window.nimis.updateSettings(changed);
+      onSaved(latest);
+      // Shows what was stored, such as the Jira site as nimis normalized it.
+      setDraft(latest);
       flash();
     } catch (err) {
       showError(err);
@@ -1175,6 +1189,26 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
           description="Haiku names each thread from what it's about and renames it as the work moves on. Names you set yourself are never changed. Regenerating a name works either way."
         >
           <Checkbox id="auto-title" checked={draft.autoTitle} onCheckedChange={(v) => set("autoTitle", v === true)} />
+        </SettingRow>
+        <SettingRow
+          id="auto-link"
+          title="Link issues and PRs automatically"
+          description="Links the GitHub issues and PRs and Jira tickets a thread works on or reviews, from your messages and the gh, GitHub and Atlassian tools it uses. Links you add, change or remove yourself are left alone."
+        >
+          <Checkbox id="auto-link" checked={draft.autoLink} onCheckedChange={(v) => set("autoLink", v === true)} />
+        </SettingRow>
+        <SettingRow
+          id="jira-site"
+          title="Jira site"
+          description="Where Jira tickets open, and what lets nimis recognize ticket keys like ABC-123 in your messages. Filled in from the first Atlassian link nimis sees."
+        >
+          <Input
+            id="jira-site"
+            className="font-mono text-xs"
+            placeholder="https://acme.atlassian.net"
+            value={draft.jiraSite}
+            onChange={(e) => set("jiraSite", e.target.value)}
+          />
         </SettingRow>
         <SettingRow
           id="clean-up-settled"

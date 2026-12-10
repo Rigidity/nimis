@@ -32,6 +32,10 @@ export interface FakeRunnerOptions {
  * - "apierror" ends the turn with an API error (subtype "success" with is_error, like a rate limit)
  * - "crash"    ends the whole session with an error, like a CLI that dies
  * - "long"     streams a long markdown reply, to test streaming and scrolling
+ * - "link"     reviews PR octo/demo#12 (`gh pr view`), has a subagent view octo/other#99 (which must
+ *              not be linked), opens PR octo/demo#13 (`gh pr create`) and reads Jira ticket DEMO-7
+ *              on acme.atlassian.net through the Atlassian MCP, each a tool call needing approval
+ *              in "Ask before tools" mode
  * - "quiet"    moves no usage limit by a whole point, so no usage report is sent (on a plan, every
  *              other completed turn moves the 5-hour limit 4 points and the weekly one 1 point)
  * - nimis's resume note (after a restart) calls Bash again, like "tool"
@@ -235,6 +239,32 @@ export class FakeRunner implements AgentRunner {
         const allowed = await callTool(id, "Bash", input, "total 8\ndrwxr-xr-x  4 you  staff  128 .\n-rw-r--r--  1 you  staff   12 README.md");
         await wait(300);
         this.assistant([{ type: "text", text: allowed ? "There's a README.md here and nothing else." : "OK, I won't run that." }]);
+      } else if (lower.includes("link")) {
+        steps++;
+        const view = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: "gh pr view 12 -R octo/demo --json title,state,isDraft", description: "Read PR 12" } };
+        this.assistant([{ type: "text", text: "Let me read the PR first." }, { type: "tool_use", id: view.id, name: "Bash", input: view.input }]);
+        await callTool(view.id, "Bash", view.input, '{"isDraft":false,"state":"OPEN","title":"Fix the parser"}');
+        // A subagent reading another PR: that one isn't the thread's.
+        const taskId = `toolu_${randomUUID().slice(0, 8)}`;
+        const childId = `toolu_${randomUUID().slice(0, 8)}`;
+        this.assistant([{ type: "tool_use", id: taskId, name: "Task", input: { description: "Compare with PR 99", prompt: "Read octo/other#99" } }]);
+        await wait(300);
+        this.assistant([{ type: "tool_use", id: childId, name: "Bash", input: { command: "gh pr view 99 -R octo/other" } }], taskId);
+        this.toolResult(childId, "title:\tSomething else\nstate:\tOPEN", false, taskId);
+        this.toolResult(taskId, "PR 99 is unrelated.", false);
+        const create = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: 'gh pr create --title "Add retries" --body "Retries failed uploads."', description: "Open a PR" } };
+        this.assistant([{ type: "tool_use", id: create.id, name: "Bash", input: create.input }]);
+        await callTool(create.id, "Bash", create.input, "https://github.com/octo/demo/pull/13\n");
+        const jira = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { cloudId: "https://acme.atlassian.net", issueIdOrKey: "DEMO-7" } };
+        this.assistant([{ type: "tool_use", id: jira.id, name: "mcp__claude_ai_Atlassian__getJiraIssue", input: jira.input }]);
+        await callTool(
+          jira.id,
+          "mcp__claude_ai_Atlassian__getJiraIssue",
+          jira.input,
+          JSON.stringify({ key: "DEMO-7", fields: { summary: "Retry failed uploads", status: { name: "In Progress" } } }),
+        );
+        await wait(300);
+        this.assistant([{ type: "text", text: "I reviewed octo/demo#12, opened octo/demo#13 for DEMO-7." }]);
       } else if (lower.includes("agent")) {
         steps++;
         const taskId = `toolu_${randomUUID().slice(0, 8)}`;

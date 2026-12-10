@@ -19,7 +19,9 @@ A desktop orchestrator for Claude Code: projects, threads that each run a Claude
 - **Stop, rename, delete**: deleting a thread can also remove its worktree and branch. Git refuses if the worktree has uncommitted changes, and branches with unmerged work are kept.
 - **Settling**: settle a thread you're done with (the check on its row when you hover it, its right-click menu, or the header) and it moves to its project's Settled group, with its session stopped. Unsettle it from there, or just reply to it. After 3 days settled, nimis deletes it in the background with its worktree and branch, as Delete would: a worktree with work that would be lost is kept, and the thread says why. Change the delay or turn cleanup off in Settings.
 
-Planned next: linking issues and PRs, an MCP server so threads can control other threads, snoozing, and other cleanup tools.
+- **Links**: nimis links the GitHub issues and PRs and Jira tickets a thread works on, each marked as "implementing" or "reviewing". It finds them in your messages (GitHub URLs, `owner/repo#12`, `#12` in the project's own GitHub repository, Jira URLs, and Jira keys like `ABC-123` once it knows your Jira site), in the `gh pr` and `gh issue` commands the thread runs on one PR or issue (`view`, `diff` and `review` mean reviewing; `edit`, `ready` and `merge` mean working on it), in the PR `gh pr create` opens, in GitHub and Atlassian MCP calls on one PR, issue or ticket, and in a Jira key in the thread's branch. Subagents' calls don't count, since reviewers and explorers read plenty that isn't the thread's. A later sign that the thread is working on a PR it was reviewing upgrades the link, never the reverse. Links you add, change or remove yourself are left alone, and a removed link isn't brought back unless you add it again. Jira tickets open on the Jira site in Settings, which nimis fills in from the first `https://<site>.atlassian.net` link it sees. Turn automatic linking off in Settings.
+
+Planned next: showing and editing links in the UI, an MCP server so threads can control other threads, snoozing, and other cleanup tools.
 
 ## Running it
 
@@ -74,6 +76,7 @@ With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTi
 | `apierror` | Ends the turn with an API error, the way a rate limit or overload does. |
 | `crash` | Ends the whole session with an error, like a Claude Code process that dies. |
 | `long` | Streams a long markdown reply, for testing streaming and scrolling. |
+| `link` | Reviews PR octo/demo#12 with `gh pr view`, has a subagent read octo/other#99 (not linked: subagents' reads aren't the thread's), opens PR octo/demo#13 with `gh pr create`, and reads Jira ticket DEMO-7 through the Atlassian MCP, which also teaches nimis the Jira site. Each call needs approval in "Ask before tools" mode. |
 | `notitle` | Makes the fake title model fail when it names the thread. |
 | `quiet` | Moves no usage limit by a whole point, so Claude Code sends no usage report for the turn. Every other completed turn adds 4 points to the 5-hour limit and 1 to the weekly one. |
 | anything else | Echoes the message back. |
