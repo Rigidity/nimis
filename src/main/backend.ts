@@ -36,7 +36,7 @@ const USAGE_KEY = "planUsage";
  * under "usageCalibration", learning from turns this one leaves out; those samples are dropped.
  */
 const CALIBRATION_KEY = "planUsageCalibration";
-import { buildTitleContext, parseTitleReply, SdkTitler, titleDue, type Titler } from "./titler";
+import { buildTitleContext, parseTitleReply, SdkTitler, type TitleReply, titleDue, type Titler } from "./titler";
 
 /** How long a delete waits for a stopped session to exit before removing its worktree anyway. */
 const STOP_TIMEOUT_MS = 5000;
@@ -495,16 +495,38 @@ export class Backend {
     // A session that never reported usage is on an API key, so what it spends isn't plan usage.
     if (!this.usage || !this.reportingSessions.has(threadId)) return;
     const cost = turnCost(result as unknown as Record<string, unknown>, this.store.getThread(threadId)?.costUsd ?? 0);
-    // Only another plan session's turn moves plan usage.
-    const overlapped = [...this.reportingSessions].some((id) => {
-      const status = id !== threadId && this.store.getThread(id)?.status;
-      return status && isBusy(status);
-    });
-    this.calibration = calibrate(this.calibration, this.usage, cost, overlapped);
+    this.calibration = calibrate(this.calibration, this.usage, cost, this.usageInFlight(threadId, "turn"));
     this.store.setSetting(CALIBRATION_KEY, this.calibration);
     const shares = cost === null ? {} : estimateShares(this.calibration, cost);
     // A limit that has reset since the last report shows as empty, as the meter shows it.
     this.appendEvent(threadId, { kind: "usage", usage: usageAt(this.usage, Date.now()), shares });
+  }
+
+  /**
+   * Whether anything else is using the plan while `threadId`'s turn or title call (`finishing`)
+   * ends: a plan session's turn, or a title call for a plan session's thread (counted too, see
+   * countTitleCost). That includes the same thread's other one: a thread is often named while its
+   * turn runs.
+   */
+  private usageInFlight(threadId: string, finishing: "turn" | "title"): boolean {
+    if ([...this.titling.keys()].some((id) => (id !== threadId || finishing === "turn") && this.reportingSessions.has(id))) return true;
+    return [...this.reportingSessions].some((id) => {
+      const status = (id !== threadId || finishing === "title") && this.store.getThread(id)?.status;
+      return status && isBusy(status);
+    });
+  }
+
+  /**
+   * Counts a title call's cost toward calibration like a turn's: the title model runs on the same
+   * login, so on a plan it raises plan usage too. As with turns, only a call for a thread whose
+   * session reports usage counts. A call whose cost isn't known (it failed or was cancelled) drops
+   * the count.
+   */
+  private countTitleCost(threadId: string, cost: number | null): void {
+    // Shutdown already dropped the count for calls it cancelled; the store may be closed by now.
+    if (!this.usage || this.quitting || !this.reportingSessions.has(threadId)) return;
+    this.calibration = calibrate(this.calibration, this.usage, cost, this.usageInFlight(threadId, "title"));
+    this.store.setSetting(CALIBRATION_KEY, this.calibration);
   }
 
   /**
@@ -627,9 +649,17 @@ export class Backend {
     const context = buildTitleContext(thread, project?.name ?? "", this.store.listEvents(threadId), allowKeep);
     let title: string | null;
     try {
-      const reply = await this.titler.generate(context, signal);
+      let reply: TitleReply;
+      try {
+        reply = await this.titler.generate(context, signal);
+      } catch (err) {
+        // A call that failed or was cancelled may still have used some of the plan.
+        this.countTitleCost(threadId, null);
+        throw err;
+      }
+      this.countTitleCost(threadId, reply.costUsd);
       signal.throwIfAborted();
-      title = parseTitleReply(reply, thread.title);
+      title = parseTitleReply(reply.text, thread.title);
     } catch (err) {
       if (signal.aborted) return;
       // Don't try again until the next check is due, so a failing title model isn't run after every turn.
@@ -873,6 +903,8 @@ export class Backend {
       setup.abort.abort();
     }
     for (const id of [...this.runners.keys()]) this.stopRunner(id);
+    // Cancelled title calls never report their cost.
+    if ([...this.titling.keys()].some((id) => this.reportingSessions.has(id))) this.turnCutOff();
     for (const { abort } of this.titling.values()) abort.abort();
     this.retitleAfter.clear();
   }

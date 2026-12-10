@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Thread } from "@shared/types";
 import { buildItems, currentTurnStart, toolCallState } from "../renderer/src/timelineItems";
 import { FakeRunner, type FakeRunnerOptions, resetFakeUsage } from "../sandbox/fakeRunner";
+import { FakeTitler } from "../sandbox/fakeTitler";
 import { commit, isAlive, makeBackend, makeProject, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
 import { Backend } from "./backend";
 import { MIGRATIONS, Store } from "./db";
@@ -669,14 +670,19 @@ describe("plan usage", () => {
     expect(new Backend(t.store, () => {}).getUsage()).toEqual(usage);
   });
 
-  /** Runs four turns on one thread, enough for the fake's 5-hour window to be calibrated. */
+  /**
+   * Runs four turns on one thread, enough for the fake's 5-hour window to be calibrated. Each waits
+   * for naming to finish too, since a title call in flight holds up counting (see usageInFlight).
+   */
   async function calibrated(fake: FakeRunnerOptions = {}) {
     const t = await makeProject({ fake });
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
-    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    const settled = (turns: number) =>
+      waitFor(() => t.results(thread.id).length === turns && t.statusOf(thread.id) === "idle" && !t.backend.titlingThreads().includes(thread.id), "the turn and its naming");
+    await settled(1);
     for (let i = 0; i < 3; i++) {
       t.backend.sendMessage(thread.id, `more ${i}`);
-      await waitFor(() => t.results(thread.id).length === i + 2 && t.statusOf(thread.id) === "idle", "the turn");
+      await settled(i + 2);
     }
     const sharesOf = (backend: Backend) => buildItems(backend.getEvents(thread.id)).flatMap((i) => (i.kind === "result" ? [i.shares] : []));
     return { ...t, thread, sharesOf };
@@ -741,8 +747,8 @@ describe("plan usage", () => {
   });
 
   /** A project whose account has reported plan usage, through one finished thread. */
-  async function onPlan() {
-    const t = await makeProject();
+  async function onPlan(options: Parameters<typeof makeProject>[0] = {}) {
+    const t = await makeProject(options);
     const first = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
     await waitFor(() => t.statusOf(first.id) === "idle", "the first thread's turn");
     expect(t.backend.getUsage()).not.toBeNull();
@@ -779,6 +785,44 @@ describe("plan usage", () => {
     expect(t.usageOf(other.id)).toEqual([null]);
     // Nor does it count toward calibration: what an API key session spends isn't plan usage.
     expect(calibrationOf(t).five_hour.cost).toBe(0);
+  });
+
+  describe("title calls", () => {
+    /** On a plan with a title model whose calls cost $1, once the first thread is named. */
+    async function titledOnPlan() {
+      const t = await onPlan({ titler: new FakeTitler({ timeScale: 0.02, costUsd: 1 }) });
+      const named = async (id: string) => waitFor(() => !t.backend.titlingThreads().includes(id) && t.statusOf(id) === "idle", "naming to finish");
+      await named(t.first.id);
+      return { ...t, named };
+    }
+
+    it("count their cost toward calibration, since they use the same plan", async () => {
+      const t = await titledOnPlan();
+      // Naming at creation overlapped the first turn, so counting started when it finished; the
+      // second naming, after the first turn, was counted.
+      expect(calibrationOf(t).five_hour).toMatchObject({ cost: 1 });
+      t.backend.sendMessage(t.first.id, "quiet please");
+      await t.named(t.first.id);
+      expect(calibrationOf(t).five_hour.cost).toBeCloseTo(1.01);
+    });
+
+    it("drop the count when one fails, since its cost is never reported", async () => {
+      const t = await titledOnPlan();
+      t.backend.sendMessage(t.first.id, "quiet notitle");
+      await t.named(t.first.id);
+      expect(calibrationOf(t).five_hour.anchor).not.toBeNull();
+      await t.backend.regenerateTitle(t.first.id).catch(() => {});
+      expect(calibrationOf(t).five_hour).toMatchObject({ anchor: null, cost: 0 });
+    });
+
+    it("don't count for a thread whose session never reported usage", async () => {
+      const t = await titledOnPlan();
+      const before = calibrationOf(t).five_hour.cost;
+      const other = await t.backend.createThread({ projectId: t.project.id, prompt: "quiet", workspace: "local" });
+      await t.named(other.id);
+      expect(t.thread(other.id)?.titleSource).toBe("auto");
+      expect(calibrationOf(t).five_hour.cost).toBe(before);
+    });
   });
 
   it("forgets that a session reported once it ends, so a new session has to report again", async () => {

@@ -53,16 +53,15 @@ function resultText(content: unknown): string {
 
 /**
  * What a turn's summary says it spent. On a plan: the turn's estimated share of the limit closest
- * to running out, once nimis has learned enough to estimate it (`estimated`), and how much of that
- * limit is used. On an API key: what the session has cost.
+ * to running out (how full that limit is shows in the usage meter), or nothing until nimis has
+ * learned enough to estimate it. On an API key: what the session has cost.
  */
-export function turnSpend(item: Extract<Item, { kind: "result" }>): { text: string; estimated: boolean } {
+export function turnSpend(item: Extract<Item, { kind: "result" }>): { text: string; estimated: boolean } | null {
   const window = tightestWindow(item.usage);
   if (!window) return { text: `$${item.costUsd.toFixed(2)} total`, estimated: false };
-  const limit = `${usageWindowLabel(window.id).toLowerCase()} limit`;
   const share = item.shares[window.id];
-  if (share === undefined) return { text: `${formatPercent(window.utilization)} of ${limit} used`, estimated: false };
-  return { text: `${formatShare(share)} of ${limit} (${formatPercent(window.utilization)} used)`, estimated: true };
+  if (share === undefined) return null;
+  return { text: `${formatShare(share)} of ${usageWindowLabel(window.id).toLowerCase()} limit`, estimated: true };
 }
 
 export function buildItems(events: StoredEvent[]): Item[] {

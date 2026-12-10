@@ -1,8 +1,10 @@
-import type { TitleContext, Titler } from "../main/titler";
+import type { TitleContext, TitleReply, Titler } from "../main/titler";
 
 export interface FakeTitlerOptions {
   /** Multiplies the delay; tests use a small value to run quickly. Default 1. */
   timeScale?: number;
+  /** What each title reports it cost; null for a CLI that doesn't say. Default $0.002, about a real Haiku call. */
+  costUsd?: number | null;
 }
 
 /** The fake agent's trigger words, which say nothing about what a thread is for. */
@@ -15,14 +17,20 @@ const TRIGGERS = new Set(["tool", "tools", "agent", "slow", "fail", "apierror", 
  */
 export class FakeTitler implements Titler {
   private timeScale: number;
+  private costUsd: number | null;
   /** Every request it was given, oldest first. */
   readonly requests: TitleContext[] = [];
 
   constructor(options: FakeTitlerOptions = {}) {
     this.timeScale = options.timeScale ?? 1;
+    this.costUsd = options.costUsd === undefined ? 0.002 : options.costUsd;
   }
 
-  async generate(context: TitleContext, signal: AbortSignal): Promise<string> {
+  async generate(context: TitleContext, signal: AbortSignal): Promise<TitleReply> {
+    return { text: await this.reply(context, signal), costUsd: this.costUsd };
+  }
+
+  private async reply(context: TitleContext, signal: AbortSignal): Promise<string> {
     this.requests.push(context);
     const latest = context.conversation.findLast((m) => m.role === "user")?.text ?? context.firstMessage;
     await new Promise<void>((resolve, reject) => {

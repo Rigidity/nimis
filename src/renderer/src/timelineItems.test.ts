@@ -126,7 +126,8 @@ describe("usage events stored without shares", () => {
     const usage = { windows: [{ id: "five_hour", utilization: 0.42, resetsAt: null, status: "allowed" }], at: 1 };
     const items = buildItems(stored({ kind: "usage", usage }, result({ subtype: "success" })));
     const item = items.find((i) => i.kind === "result");
-    expect(item?.kind === "result" && turnSpend(item).text).toBe("42% of 5-hour limit used");
+    // With no estimate there's nothing to say about the turn's own usage.
+    expect(item?.kind === "result" && turnSpend(item)).toBeNull();
   });
 });
 
@@ -139,19 +140,14 @@ describe("turnSpend", () => {
     expect(turnSpend({ ...base, usage: null, shares: {} })).toEqual({ text: "$1.23 total", estimated: false });
   });
 
-  it("shows how full the limit closest to running out is until there's an estimate for it", () => {
+  it("shows nothing on a plan until there's an estimate for the limit closest to running out", () => {
     // An estimate for another limit doesn't count.
-    expect(turnSpend({ ...base, usage, shares: { seven_day: 0.001 } })).toEqual({ text: "74% of 5-hour limit used", estimated: false });
+    expect(turnSpend({ ...base, usage, shares: { seven_day: 0.001 } })).toBeNull();
   });
 
-  it("shows the turn's estimated share of that limit with how full it is", () => {
-    expect(turnSpend({ ...base, usage, shares: { five_hour: 0.006 } })).toEqual({ text: "~0.6% of 5-hour limit (74% used)", estimated: true });
-    expect(turnSpend({ ...base, usage, shares: { five_hour: 0.1234 } }).text).toBe("~12% of 5-hour limit (74% used)");
-    expect(turnSpend({ ...base, usage, shares: { five_hour: 0.0004 } }).text).toBe("<0.1% of 5-hour limit (74% used)");
-  });
-
-  it("says a little usage is a little, not none", () => {
-    const light = { windows: [window("five_hour", 0.003)], at: 0 };
-    expect(turnSpend({ ...base, usage: light, shares: {} }).text).toBe("<1% of 5-hour limit used");
+  it("shows the turn's estimated share of that limit, without how full it is", () => {
+    expect(turnSpend({ ...base, usage, shares: { five_hour: 0.006 } })).toEqual({ text: "~0.6% of 5-hour limit", estimated: true });
+    expect(turnSpend({ ...base, usage, shares: { five_hour: 0.1234 } })?.text).toBe("~12% of 5-hour limit");
+    expect(turnSpend({ ...base, usage, shares: { five_hour: 0.0004 } })?.text).toBe("<0.1% of 5-hour limit");
   });
 });

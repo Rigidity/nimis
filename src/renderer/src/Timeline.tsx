@@ -189,9 +189,10 @@ export function Timeline({
               return (
                 <div key={item.key} className={cn("flex items-center gap-2.5 text-xs tabular-nums text-muted-foreground/70", bad && "text-destructive")}>
                   <Separator className="flex-1" />
-                  <span className="flex items-center gap-1.5" title={spend.estimated ? SHARE_EXPLAINED : undefined}>
+                  <span className="flex items-center gap-1.5" title={spend?.estimated ? SHARE_EXPLAINED : undefined}>
                     {item.stopped && <CircleStop className="size-3" />}
-                    {item.label} · {formatDuration(item.durationMs)} · {item.turns} {item.turns === 1 ? "step" : "steps"} · {spend.text}
+                    {item.label} · {formatDuration(item.durationMs)} · {item.turns} {item.turns === 1 ? "step" : "steps"}
+                    {spend && ` · ${spend.text}`}
                   </span>
                   <Separator className="flex-1" />
                 </div>

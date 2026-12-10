@@ -37,9 +37,16 @@ export interface TitleContext {
   otherTools: string[];
 }
 
-/** Writes a title. Resolves with the model's raw reply; parseTitleReply turns it into a title. */
+/** The title model's raw reply, which parseTitleReply turns into a title, and what the call cost. */
+export interface TitleReply {
+  text: string;
+  /** At API list prices, as Claude Code reports it; null if it didn't. On a plan it counts toward plan usage. */
+  costUsd: number | null;
+}
+
+/** Writes a title. */
 export interface Titler {
-  generate(context: TitleContext, signal: AbortSignal): Promise<string>;
+  generate(context: TitleContext, signal: AbortSignal): Promise<TitleReply>;
 }
 
 export const TITLE_SYSTEM_PROMPT = `You name threads in a desktop app where each thread is a Claude Code session working on a software task in a git repository. The name is shown in a narrow sidebar, so it must say at a glance what the thread is for.
@@ -264,7 +271,7 @@ export function titleDue(thread: Pick<Thread, "titleSource" | "titledAtTurn">, t
 
 /** Names threads with a one-shot call to TITLE_MODEL through Claude Code, using the user's own login. */
 export class SdkTitler implements Titler {
-  async generate(context: TitleContext, signal: AbortSignal): Promise<string> {
+  async generate(context: TitleContext, signal: AbortSignal): Promise<TitleReply> {
     const abortController = new AbortController();
     const abort = () => abortController.abort();
     signal.addEventListener("abort", abort, { once: true });
@@ -300,7 +307,8 @@ export class SdkTitler implements Titler {
         if (message.subtype !== "success" || message.is_error) {
           throw new Error(`Couldn't generate a title: ${message.subtype === "success" ? message.result : message.subtype.replaceAll("_", " ")}`);
         }
-        return message.result;
+        const cost = message.total_cost_usd;
+        return { text: message.result, costUsd: typeof cost === "number" && Number.isFinite(cost) ? cost : null };
       }
       throw new Error("Couldn't generate a title: the session ended without an answer.");
     } catch (err) {
