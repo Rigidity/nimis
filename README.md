@@ -46,7 +46,7 @@ npm run sandbox        # real Claude Code sessions; new threads default to Haiku
 - "Add project" asks for a path with a prompt dialog instead of a folder picker. Opening paths in Finder is a no-op.
 - Vite hot reload works for UI changes. Restart the sandbox after changing backend code (`src/main`, `src/sandbox`).
 
-With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTitler.ts`), which takes about a second and uses the first few words of the latest message. The fake agent (`src/sandbox/fakeRunner.ts`) reacts to words in each message:
+With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTitler.ts`), which takes about a second and uses the first few words of the latest message. The fake agent (`src/sandbox/fakeRunner.ts`) acts like a claude.ai plan login, reporting usage limits as turns run. Start it with `npm run sandbox:fake -- --api-key` to act like an API key login instead, which reports no plan usage. It reacts to words in each message:
 
 | Word in the message | What the fake agent does |
 | --- | --- |
@@ -59,6 +59,7 @@ With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTi
 | `crash` | Ends the whole session with an error, like a Claude Code process that dies. |
 | `long` | Streams a long markdown reply, for testing streaming and scrolling. |
 | `notitle` | Makes the fake title model fail when it names the thread. |
+| `quiet` | Moves no usage limit by a whole point, so Claude Code sends no usage report for the turn. Every other completed turn adds 4 points to the 5-hour limit and 1 to the weekly one. |
 | anything else | Echoes the message back. |
 
 ## Layout

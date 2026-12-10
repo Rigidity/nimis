@@ -125,8 +125,13 @@ export class Backend {
   private usage: PlanUsage | null;
   /** How usage tracks cost, learned from turns over time; turns a turn's cost into a share of each limit. */
   private calibration: Calibration;
-  /** Threads whose session has reported usage since their last result, so that result can be stamped with it. */
-  private usageReported = new Set<string>();
+  /**
+   * Threads whose current session has reported plan usage. Claude Code reports it on a session's
+   * first request and then only when a limit moves by a whole percentage point, so a turn with no
+   * report of its own still left usage as last reported; a session that never reports is on an
+   * API key.
+   */
+  private reportingSessions = new Set<string>();
   /** Title generations in progress, at most one per thread. */
   private titling = new Map<string, { abort: AbortController; done: Promise<void> }>();
   /**
@@ -450,7 +455,7 @@ export class Backend {
       const usage = applyRateLimitInfo(this.usage, message.rate_limit_info, Date.now());
       if (usage) {
         this.usage = usage;
-        this.usageReported.add(threadId);
+        this.reportingSessions.add(threadId);
         this.store.setSetting(USAGE_KEY, usage);
         this.emit({ type: "usage-updated", usage });
       }
@@ -476,21 +481,18 @@ export class Backend {
 
   /**
    * Records plan usage as this turn left it, for the turn's summary, with an estimate of the
-   * turn's own share of each limit. Usage is account-wide, so a report from another thread's
-   * session would do, but only this session's proves it's current. Every turn's cost counts
-   * toward calibration, reported or not, since its usage shows up in the next report.
+   * turn's own share of each limit. Every turn's cost counts toward calibration, since its usage
+   * shows up in the reports, but only a session that reports usage (one on a plan) is stamped.
    */
   private recordTurnUsage(threadId: string, result: Extract<SDKMessage, { type: "result" }>): void {
-    const reported = this.usageReported.delete(threadId);
     if (!this.usage) return;
     const cost = turnCost(result as unknown as Record<string, unknown>, this.store.getThread(threadId)?.costUsd ?? 0);
-    if (cost !== null) {
-      this.calibration = calibrate(this.calibration, this.usage, cost);
-      this.store.setSetting(CALIBRATION_KEY, this.calibration);
-    }
-    if (!reported) return;
+    const overlapped = this.store.listThreads().some((t) => t.id !== threadId && isBusy(t.status));
+    this.calibration = calibrate(this.calibration, this.usage, cost, overlapped);
+    this.store.setSetting(CALIBRATION_KEY, this.calibration);
+    if (!this.reportingSessions.has(threadId)) return;
     const shares = cost === null ? {} : estimateShares(this.calibration, cost);
-    this.appendEvent(threadId, { kind: "usage", usage: this.usage, ...(Object.keys(shares).length ? { shares } : {}) });
+    this.appendEvent(threadId, { kind: "usage", usage: this.usage, shares });
   }
 
   /**
@@ -866,7 +868,7 @@ export class Backend {
     this.runners.delete(threadId);
     this.pending.delete(threadId);
     this.interrupted.delete(threadId);
-    this.usageReported.delete(threadId);
+    this.reportingSessions.delete(threadId);
     this.clearPartial(threadId);
     this.clearApprovals(threadId);
   }

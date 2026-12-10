@@ -683,15 +683,49 @@ describe("plan usage", () => {
     expect(t.store.getValue("usageCalibration")).toHaveProperty("five_hour");
   });
 
-  it("doesn't stamp a turn whose session reported no usage", async () => {
+  /** A project whose account has reported plan usage, through one finished thread. */
+  async function onPlan() {
     const t = await makeProject();
-    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local" });
-    await waitFor(() => t.statusOf(thread.id) === "running", "the turn to start");
-    // A stopped turn ends before the fake reports usage, like an API key session that never does.
-    await t.backend.interruptThread(thread.id);
-    await waitFor(() => t.results(thread.id).length === 1, "the result");
-    expect(t.eventKinds(thread.id)).not.toContain("usage");
-    expect(buildItems(t.backend.getEvents(thread.id)).find((i) => i.kind === "result")).toMatchObject({ usage: null });
+    const first = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(first.id) === "idle", "the first thread's turn");
+    expect(t.backend.getUsage()).not.toBeNull();
+    const usageOf = (threadId: string) => buildItems(t.backend.getEvents(threadId)).flatMap((i) => (i.kind === "result" ? [i.usage] : []));
+    return { ...t, first, usageOf };
+  }
+
+  it("stamps a turn that moved no limit by a whole point with usage as last reported", async () => {
+    const t = await onPlan();
+    t.backend.sendMessage(t.first.id, "quiet please");
+    await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the quiet turn");
+    expect(t.usageOf(t.first.id)).toEqual([t.backend.getUsage(), t.backend.getUsage()]);
+  });
+
+  it("doesn't stamp a thread whose session never reported usage, as on an API key", async () => {
+    const t = await onPlan();
+    const other = await t.backend.createThread({ projectId: t.project.id, prompt: "quiet", workspace: "local" });
+    await waitFor(() => t.statusOf(other.id) === "idle", "the other thread's turn");
+    expect(t.eventKinds(other.id)).not.toContain("usage");
+    expect(t.usageOf(other.id)).toEqual([null]);
+  });
+
+  it("forgets that a session reported once it ends, so a new session has to report again", async () => {
+    const t = await onPlan();
+    t.backend.sendMessage(t.first.id, "crash");
+    await waitFor(() => t.statusOf(t.first.id) === "error", "the crash");
+    t.backend.sendMessage(t.first.id, "quiet");
+    await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the new session's turn");
+    expect(t.usageOf(t.first.id)).toEqual([t.backend.getUsage(), null]);
+  });
+
+  it("doesn't learn from a turn that ran while another thread's turn was in flight", async () => {
+    const t = await onPlan();
+    // Held at an approval, this thread's turn stays in flight.
+    const waiting = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local" });
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
+    t.backend.sendMessage(t.first.id, "hello again");
+    await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the turn");
+    expect(t.store.getValue<Record<string, { tainted: boolean }>>("usageCalibration")?.five_hour.tainted).toBe(true);
+    await t.backend.deleteThread(waiting.id, false);
   });
 });
 

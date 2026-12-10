@@ -55,6 +55,7 @@ import { PromptInput, PromptInputBody, PromptInputFooter, PromptInputSubmit, Pro
 import { cn } from "@/lib/utils";
 import { type DropPlace, moveId } from "./reorder";
 import { useBackendState, useThreadEvents } from "./state";
+import { timeAgo, useMinuteTick } from "./time";
 import { Timeline } from "./Timeline";
 import { UsageMeter } from "./UsageMeter";
 
@@ -94,15 +95,6 @@ function errorText(err: unknown): string {
 
 const showError = (err: unknown) => toast.error(errorText(err));
 
-function timeAgo(ms: number): string {
-  const s = Math.max(0, (Date.now() - ms) / 1000);
-  if (s < 60) return "now";
-  if (s < 3600) return `${Math.floor(s / 60)}m`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h`;
-  if (s < 86400 * 7) return `${Math.floor(s / 86400)}d`;
-  return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
 /** A length of time, roughly: "12m", "5h", "3d". */
 function shortDuration(ms: number): string {
   const m = Math.max(1, Math.round(ms / 60_000));
@@ -134,15 +126,6 @@ function whenText(ms: number): string {
 
 const settleThread = (threadId: string) => window.nimis.settleThread(threadId).catch(showError);
 const unsettleThread = (threadId: string) => window.nimis.unsettleThread(threadId).catch(showError);
-
-/** Re-renders every minute so relative times stay current. */
-function useMinuteTick(): void {
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    const id = setInterval(() => setTick((t) => t + 1), 60_000);
-    return () => clearInterval(id);
-  }, []);
-}
 
 function basename(path: string): string {
   return path.split("/").filter(Boolean).pop() ?? path;

@@ -1,6 +1,6 @@
 import { AlertCircle, Bot, CircleStop, FilePen, FileText, FolderGit2, Globe, ListTodo, Search, ShieldAlert, SquareTerminal, type LucideIcon } from "lucide-react";
 import { useMemo, useState } from "react";
-import { type ApprovalRequest, formatPercent, formatShare, type StoredEvent, tightestWindow, usageWindowLabel } from "@shared/types";
+import type { ApprovalRequest, StoredEvent } from "@shared/types";
 import { Conversation, ConversationContent, ConversationScrollButton } from "@/components/ai-elements/conversation";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { Shimmer } from "@/components/ai-elements/shimmer";
@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
-import { buildItems, currentTurnStart, type Item, type ToolItem, toolCallState } from "./timelineItems";
+import { buildItems, currentTurnStart, type ToolItem, toolCallState, turnSpend } from "./timelineItems";
 
 const TOOL_ICONS: Record<string, LucideIcon> = {
   Bash: SquareTerminal,
@@ -108,20 +108,6 @@ function SetupCard({ lines, failed, active }: { lines: { stream: string; text: s
 const SHARE_EXPLAINED =
   "Estimated from what this turn cost at API prices and how your plan usage has risen with cost in earlier turns. Usage from outside nimis can throw it off.";
 
-/**
- * On a plan: the turn's estimated share of the limit closest to running out, once nimis has
- * learned enough to estimate it, and how much of that limit is used. On an API key: what the
- * session has cost.
- */
-function turnSpend(item: Extract<Item, { kind: "result" }>): string {
-  const window = tightestWindow(item.usage);
-  if (!window) return `$${item.costUsd.toFixed(2)} total`;
-  const limit = `${usageWindowLabel(window.id).toLowerCase()} limit`;
-  const share = item.shares[window.id];
-  if (share === undefined) return `${formatPercent(window.utilization)} of ${limit} used`;
-  return `${formatShare(share)} of ${limit} (${formatPercent(window.utilization)} used)`;
-}
-
 function formatDuration(ms: number): string {
   const s = ms / 1000;
   if (s < 60) return `${s.toFixed(1)}s`;
@@ -199,15 +185,13 @@ export function Timeline({
               );
             case "result": {
               const bad = !item.ok && !item.stopped;
+              const spend = turnSpend(item);
               return (
                 <div key={item.key} className={cn("flex items-center gap-2.5 text-xs tabular-nums text-muted-foreground/70", bad && "text-destructive")}>
                   <Separator className="flex-1" />
-                  <span
-                    className="flex items-center gap-1.5"
-                    title={tightestWindow(item.usage) && item.shares[tightestWindow(item.usage)!.id] !== undefined ? SHARE_EXPLAINED : undefined}
-                  >
+                  <span className="flex items-center gap-1.5" title={spend.estimated ? SHARE_EXPLAINED : undefined}>
                     {item.stopped && <CircleStop className="size-3" />}
-                    {item.label} · {formatDuration(item.durationMs)} · {item.turns} {item.turns === 1 ? "step" : "steps"} · {turnSpend(item)}
+                    {item.label} · {formatDuration(item.durationMs)} · {item.turns} {item.turns === 1 ? "step" : "steps"} · {spend.text}
                   </span>
                   <Separator className="flex-1" />
                 </div>

@@ -1,9 +1,11 @@
 import { Gauge } from "lucide-react";
-import { formatPercent, type PlanUsage, tightestWindow, type UsageWindow, usageWindowLabel } from "@shared/types";
+import { formatPercent, type PlanUsage, tightestWindow, usageAt, type UsageWindow, usageWindowLabel } from "@shared/types";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
+import { Progress } from "@/components/ui/progress";
 import { cn } from "@/lib/utils";
+import { timeAgo, timeUntil, useMinuteTick } from "./time";
 
-/** Bar color for a window: amber from 75%, red from 90% or once the limit is hit. */
+/** Colors for a window: amber from 75%, red from 90% or once the limit is hit. */
 function tone(w: UsageWindow): { bar: string; text: string } {
   if (w.status === "rejected" || w.utilization >= 0.9) return { bar: "bg-destructive", text: "text-destructive" };
   if (w.utilization >= 0.75) return { bar: "bg-warning", text: "text-warning" };
@@ -11,28 +13,7 @@ function tone(w: UsageWindow): { bar: string; text: string } {
 }
 
 function Bar({ window, className }: { window: UsageWindow; className?: string }) {
-  return (
-    <div className={cn("h-1.5 overflow-hidden rounded-full bg-muted", className)}>
-      <div className={cn("h-full rounded-full transition-[width]", tone(window).bar)} style={{ width: `${Math.min(100, window.utilization * 100)}%` }} />
-    </div>
-  );
-}
-
-/** "in 2h 30m", "in 3d 4h". */
-function until(ms: number): string {
-  const minutes = Math.max(0, Math.round((ms - Date.now()) / 60_000));
-  if (minutes < 60) return `in ${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `in ${hours}h ${minutes % 60}m`;
-  return `in ${Math.floor(hours / 24)}d ${hours % 24}h`;
-}
-
-function ago(ms: number): string {
-  const minutes = Math.round((Date.now() - ms) / 60_000);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes}m ago`;
-  if (minutes < 1440) return `${Math.floor(minutes / 60)}h ago`;
-  return `${Math.floor(minutes / 1440)}d ago`;
+  return <Progress value={Math.min(100, window.utilization * 100)} className={cn("h-1.5 bg-muted", className)} indicatorClassName={tone(window).bar} />;
 }
 
 /**
@@ -41,10 +22,14 @@ function ago(ms: number): string {
  * API key session never does.
  */
 export function UsageMeter({ usage }: { usage: PlanUsage | null }) {
-  const tightest = tightestWindow(usage);
-  if (!usage || !tightest) return null;
-  // A window that has reset since the report no longer says anything about usage now.
-  const stale = (w: UsageWindow) => w.resetsAt !== null && w.resetsAt <= Date.now();
+  useMinuteTick();
+  if (!usage) return null;
+  const now = Date.now();
+  const current = usageAt(usage, now);
+  const tightest = tightestWindow(current);
+  if (!tightest) return null;
+  const hasReset = (w: UsageWindow) => w.resetsAt !== null && w.resetsAt <= now;
+  const ago = timeAgo(usage.at);
   return (
     <HoverCard openDelay={150} closeDelay={100}>
       <HoverCardTrigger asChild>
@@ -54,14 +39,14 @@ export function UsageMeter({ usage }: { usage: PlanUsage | null }) {
         >
           <Gauge className="size-3.5" />
           <span>{usageWindowLabel(tightest.id)}</span>
-          <Bar window={tightest} className={cn("w-14", stale(tightest) && "opacity-40")} />
+          <Bar window={tightest} className="w-14" />
           <span className={cn("w-8 text-right font-medium", tone(tightest).text)}>{formatPercent(tightest.utilization)}</span>
         </button>
       </HoverCardTrigger>
       <HoverCardContent align="end" className="w-72 p-3.5">
         <div className="mb-3 text-sm font-medium">Plan usage</div>
         <div className="flex flex-col gap-3">
-          {[...usage.windows]
+          {[...current.windows]
             .sort((a, b) => b.utilization - a.utilization)
             .map((w) => (
               <div key={w.id} className="flex flex-col gap-1.5">
@@ -69,14 +54,16 @@ export function UsageMeter({ usage }: { usage: PlanUsage | null }) {
                   <span className="font-medium">{usageWindowLabel(w.id)}</span>
                   <span className={cn("tabular-nums", tone(w).text)}>{formatPercent(w.utilization)} used</span>
                 </div>
-                <Bar window={w} className={cn(stale(w) && "opacity-40")} />
+                <Bar window={w} />
                 {w.resetsAt !== null && (
-                  <div className="text-[11px] text-muted-foreground">{stale(w) ? "Has reset since this report" : `Resets ${until(w.resetsAt)}`}</div>
+                  <div className="text-[11px] text-muted-foreground">{hasReset(w) ? "Reset since the last report" : `Resets in ${timeUntil(w.resetsAt)}`}</div>
                 )}
               </div>
             ))}
         </div>
-        <div className="mt-3 border-t pt-2.5 text-[11px] text-muted-foreground">Reported by Claude Code {ago(usage.at)}. It updates as threads run.</div>
+        <div className="mt-3 border-t pt-2.5 text-[11px] text-muted-foreground">
+          Reported by Claude Code {ago === "now" ? "just now" : `${ago} ago`}. It updates as threads run.
+        </div>
       </HoverCardContent>
     </HoverCard>
   );

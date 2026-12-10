@@ -6,6 +6,11 @@ import type { AgentRunner, RunnerHooks } from "../main/runner";
 export interface FakeRunnerOptions {
   /** Multiplies every delay; tests use a small value to run quickly. Default 1. */
   timeScale?: number;
+  /**
+   * Whether the fake is logged in to a claude.ai plan, which reports usage limits. False acts like
+   * an API key, which reports none. Default true.
+   */
+  plan?: boolean;
 }
 
 /**
@@ -20,6 +25,8 @@ export interface FakeRunnerOptions {
  * - "apierror" ends the turn with an API error (subtype "success" with is_error, like a rate limit)
  * - "crash"    ends the whole session with an error, like a CLI that dies
  * - "long"     streams a long markdown reply, to test streaming and scrolling
+ * - "quiet"    moves no usage limit by a whole point, so no usage report is sent (on a plan, every
+ *              other completed turn moves the 5-hour limit 4 points and the weekly one 1 point)
  * - anything else gets a short echo reply
  *
  * Like the real SDK, each result lists the uuids of the messages it answered, and messages queued
@@ -39,6 +46,7 @@ export class FakeRunner implements AgentRunner {
   private stopped = false;
   private totalCost = 0;
   private timeScale: number;
+  private plan: boolean;
 
   constructor(
     thread: Thread,
@@ -49,6 +57,7 @@ export class FakeRunner implements AgentRunner {
     this.mode = thread.permissionMode;
     this.effort = thread.effort;
     this.timeScale = options.timeScale ?? 1;
+    this.plan = options.plan ?? true;
   }
 
   send(text: string, uuid: string): void {
@@ -234,7 +243,7 @@ export class FakeRunner implements AgentRunner {
       }
 
       this.totalCost += 0.01;
-      this.reportUsage();
+      if (this.plan && !lower.includes("quiet")) this.reportUsage();
       if (lower.includes("apierror")) {
         this.assistant([{ type: "text", text: "API Error: 529 Overloaded" }]);
         result({ subtype: "success", is_error: true, result: "API Error: 529 Overloaded" });

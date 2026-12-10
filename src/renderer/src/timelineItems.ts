@@ -1,7 +1,7 @@
 // Turns a thread's stored events into the rows the timeline renders. Kept free of React so it
 // can be unit tested; Timeline.tsx renders the result.
 
-import { type PlanUsage, resultFailed, resultFailure, type StoredEvent } from "@shared/types";
+import { formatPercent, formatShare, type PlanUsage, resultFailed, resultFailure, type StoredEvent, tightestWindow, usageWindowLabel } from "@shared/types";
 
 type Block = { type: string; [key: string]: unknown };
 type SdkMessage = { type: string; subtype?: string; message?: { content?: string | Block[] }; [key: string]: unknown };
@@ -51,6 +51,20 @@ function resultText(content: unknown): string {
   return content == null ? "" : JSON.stringify(content, null, 2);
 }
 
+/**
+ * What a turn's summary says it spent. On a plan: the turn's estimated share of the limit closest
+ * to running out, once nimis has learned enough to estimate it (`estimated`), and how much of that
+ * limit is used. On an API key: what the session has cost.
+ */
+export function turnSpend(item: Extract<Item, { kind: "result" }>): { text: string; estimated: boolean } {
+  const window = tightestWindow(item.usage);
+  if (!window) return { text: `$${item.costUsd.toFixed(2)} total`, estimated: false };
+  const limit = `${usageWindowLabel(window.id).toLowerCase()} limit`;
+  const share = item.shares[window.id];
+  if (share === undefined) return { text: `${formatPercent(window.utilization)} of ${limit} used`, estimated: false };
+  return { text: `${formatShare(share)} of ${limit} (${formatPercent(window.utilization)} used)`, estimated: true };
+}
+
 export function buildItems(events: StoredEvent[]): Item[] {
   const items: Item[] = [];
   const tools = new Map<string, ToolItem>();
@@ -76,7 +90,7 @@ export function buildItems(events: StoredEvent[]): Item[] {
         break;
       case "usage":
         usage = event.usage;
-        shares = event.shares ?? {};
+        shares = event.shares;
         break;
       case "denied": {
         // Usually recorded after the tool call it denies; the set covers the reverse order.

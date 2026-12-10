@@ -51,11 +51,13 @@ export function turnCost(result: Record<string, unknown>, previousTotal: number)
 /**
  * How one usage window has tracked what nimis spent: the utilization it was at when counting
  * started (the anchor), what turns have cost since, and past samples of utilization per dollar.
+ * `tainted` marks a count that can't be trusted for a sample (see `calibrate`).
  */
 export interface WindowCalibration {
   anchor: number;
   resetsAt: number | null;
   cost: number;
+  tainted: boolean;
   samples: number[];
 }
 
@@ -76,26 +78,36 @@ const RESET_TOLERANCE_MS = 10 * 60_000;
 
 /**
  * Counts a finished turn's cost against every window in the latest usage report. Once a window
- * has risen by SAMPLE_SPAN, its rise per dollar becomes a sample. A window that reset, or fell,
- * starts counting again from where it is now; the turn that saw that isn't counted, because the
- * new anchor already includes it.
+ * has risen by SAMPLE_SPAN, its rise per dollar becomes a sample, and counting starts again from
+ * there. A window that reset, or fell, starts counting again from where it is now; the turn that
+ * saw that isn't counted, because the new anchor already includes it.
+ *
+ * Usage rises as a turn's requests are made, but its cost only arrives with its result. So while
+ * another thread's turn is in flight (`overlapped`), the rise and the cost counted so far don't
+ * match, and neither do they when a turn's cost is unknown (`cost` null). Either taints the count:
+ * when it reaches SAMPLE_SPAN, it starts again without taking a sample.
  */
-export function calibrate(previous: Calibration, usage: PlanUsage, cost: number): Calibration {
+export function calibrate(previous: Calibration, usage: PlanUsage, cost: number | null, overlapped: boolean): Calibration {
   const next: Calibration = { ...previous };
+  const untrusted = overlapped || cost === null;
   for (const w of usage.windows) {
     const c = previous[w.id];
+    const restart = (samples: number[]): WindowCalibration => ({ anchor: w.utilization, resetsAt: w.resetsAt, cost: 0, tainted: untrusted, samples });
     const newPeriod =
       !c || w.utilization < c.anchor || (c.resetsAt === null) !== (w.resetsAt === null) || Math.abs((c.resetsAt ?? 0) - (w.resetsAt ?? 0)) > RESET_TOLERANCE_MS;
     if (newPeriod) {
-      next[w.id] = { anchor: w.utilization, resetsAt: w.resetsAt, cost: 0, samples: c?.samples ?? [] };
+      next[w.id] = restart(c?.samples ?? []);
       continue;
     }
-    const spent = c.cost + cost;
-    const rise = w.utilization - c.anchor;
-    next[w.id] =
-      rise >= SAMPLE_SPAN - 1e-9 && spent > 0
-        ? { anchor: w.utilization, resetsAt: w.resetsAt, cost: 0, samples: [...c.samples, rise / spent].slice(-MAX_SAMPLES) }
-        : { ...c, resetsAt: w.resetsAt, cost: spent };
+    const spent = c.cost + (cost ?? 0);
+    const tainted = c.tainted || untrusted;
+    if (w.utilization - c.anchor < SAMPLE_SPAN - 1e-9) {
+      next[w.id] = { ...c, resetsAt: w.resetsAt, cost: spent, tainted };
+    } else if (tainted || spent <= 0) {
+      next[w.id] = restart(c.samples);
+    } else {
+      next[w.id] = restart([...c.samples, (w.utilization - c.anchor) / spent].slice(-MAX_SAMPLES));
+    }
   }
   return next;
 }

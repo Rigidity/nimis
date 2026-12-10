@@ -129,7 +129,7 @@ export type ThreadEvent =
    * `shares` estimates how much of each window's limit the turn itself used, by window id, for
    * the windows nimis has learned enough about (see src/main/usage.ts).
    */
-  | { kind: "usage"; usage: PlanUsage; shares?: Record<string, number> };
+  | { kind: "usage"; usage: PlanUsage; shares: Record<string, number> };
 
 export interface StoredEvent {
   seq: number;
@@ -219,6 +219,16 @@ export function formatShare(share: number): string {
   const pct = share * 100;
   if (pct < 0.1) return "<0.1%";
   return `~${pct < 10 ? pct.toFixed(1) : Math.round(pct)}%`;
+}
+
+/**
+ * Usage as it stands at `now`: a window whose reset time has passed is back to nothing used,
+ * whatever the last report said. Claude Code only reports usage as sessions make requests, so the
+ * last report can be from before a reset.
+ */
+export function usageAt(usage: PlanUsage, now: number): PlanUsage {
+  const reset = (w: UsageWindow) => w.resetsAt !== null && w.resetsAt <= now;
+  return { ...usage, windows: usage.windows.map((w) => (reset(w) ? { ...w, utilization: 0, status: "allowed" } : w)) };
 }
 
 /** The window closest to its limit, which is the one that will stop work first. */
