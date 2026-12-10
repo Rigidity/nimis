@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { promisify } from "node:util";
@@ -81,11 +82,25 @@ export async function addWorktree(repo: string, path: string, branch: string, ba
 }
 
 /**
- * Whether a worktree has uncommitted changes, including untracked files, so removing it would fail.
- * Untracked files are always listed, whatever the user's `status.showUntrackedFiles`.
+ * Why removing a worktree would lose work, or null if nothing would be lost:
+ * - uncommitted changes, including untracked files (listed whatever `status.showUntrackedFiles` says);
+ * - commits on a detached HEAD that no branch or tag contains (removing the worktree drops its
+ *   HEAD and reflog, leaving them unreachable);
+ * - a rebase, merge, cherry-pick or bisect in progress.
  */
-export async function hasUncommittedChanges(path: string): Promise<boolean> {
-  return (await git(path, "status", "--porcelain", "--untracked-files=normal")) !== "";
+export async function workAtRisk(path: string): Promise<string | null> {
+  if ((await git(path, "status", "--porcelain", "--untracked-files=normal")) !== "") return "it has uncommitted changes";
+  for (const marker of ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "BISECT_LOG"]) {
+    if (existsSync(await git(path, "rev-parse", "--path-format=absolute", "--git-path", marker))) return "a rebase, merge or bisect is in progress in it";
+  }
+  const onBranch = await git(path, "symbolic-ref", "-q", "HEAD").then(
+    () => true,
+    () => false,
+  );
+  if (!onBranch && (await git(path, "for-each-ref", "--contains", "HEAD", "--count=1")) === "") {
+    return "it has commits on a detached HEAD that no branch contains";
+  }
+  return null;
 }
 
 /**

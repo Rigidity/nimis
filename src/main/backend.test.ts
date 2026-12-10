@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Thread } from "@shared/types";
 import { buildItems, currentTurnStart, toolCallState } from "../renderer/src/timelineItems";
-import { commit, isAlive, makeBackend, makeProject, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
+import { FakeRunner } from "../sandbox/fakeRunner";
+import { commit, isAlive, makeBackend, makeProject, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
 import { Backend } from "./backend";
 import { MIGRATIONS, Store } from "./db";
 
@@ -158,6 +159,66 @@ describe("worktree threads", () => {
 
     await expect(t.backend.deleteThread(thread.id, true)).rejects.toThrow(/uncommitted changes/);
     expect(existsSync(file)).toBe(true);
+  });
+
+  it("refuses messages while a thread is being deleted, so no session outlives it", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+
+    const deleting = t.backend.deleteThread(thread.id, true);
+    expect(() => t.backend.sendMessage(thread.id, "one more thing")).toThrow(/being deleted/);
+    await deleting;
+
+    expect(t.thread(thread.id)).toBeUndefined();
+    expect(t.runnersCreated()).toBe(1);
+  });
+
+  it("a delete refuses a worktree with commits on a detached HEAD", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    const path = t.thread(thread.id)!.worktreePath!;
+    sh(path, "checkout", "-q", "--detach");
+    commit(path, "detached.txt", "work\n");
+
+    await expect(t.backend.deleteThread(thread.id, true)).rejects.toThrow(/detached HEAD/);
+    expect(existsSync(path)).toBe(true);
+  });
+
+  it("a stopped session that finishes exiting late doesn't end the session that replaced it", async () => {
+    const dir = tempDir();
+    const repo = makeRepo(join(dir, "repo"));
+    const store = new Store(join(dir, "nimis.db"));
+    let created = 0;
+    let holdExits = false;
+    const held: (() => void)[] = [];
+    // Real sessions report their exit some time after stop(); hold exits back to recreate that.
+    const backend = new Backend(store, () => {}, (thread, hooks) => {
+      created++;
+      const onExit = (error: Error | null) => (holdExits ? held.push(() => hooks.onExit(error)) : hooks.onExit(error));
+      return new FakeRunner(thread, { ...hooks, onExit }, { timeScale: 0.02 });
+    });
+    await backend.updateSettings({ worktreesDir: join(dir, "worktrees"), branchPrefix: "test/" });
+    const project = await backend.addProject(repo);
+    const thread = await backend.createThread({ projectId: project.id, prompt: "hello", workspace: "worktree" });
+    const status = () => store.getThread(thread.id)?.status;
+    await waitFor(() => status() === "idle", "the first turn");
+
+    // A delete stops the session and then fails, keeping the thread; its exit is still on its way.
+    sh(repo, "worktree", "lock", store.getThread(thread.id)!.worktreePath!);
+    holdExits = true;
+    await expect(backend.deleteThread(thread.id, true)).rejects.toThrow(/thread was kept/);
+    holdExits = false;
+    backend.sendMessage(thread.id, "slow, please");
+    expect(created).toBe(2);
+
+    for (const deliver of held.splice(0)) deliver();
+
+    expect(status()).toBe("running");
+    backend.sendMessage(thread.id, "and this");
+    expect(created).toBe(2); // the new session is still the thread's session
+    backend.shutdown();
   });
 
   it("deleting a thread during its setup script stops the script and removes the worktree", async () => {

@@ -20,7 +20,7 @@ import {
   resultFailure,
 } from "@shared/types";
 import type { Store } from "./db";
-import { addWorktree, hasUncommittedChanges, isGitRepo, isValidBranchPrefix, removeWorktree, resolveBaseRef, runSetupScript, slugify } from "./git";
+import { addWorktree, isGitRepo, isValidBranchPrefix, removeWorktree, resolveBaseRef, runSetupScript, slugify, workAtRisk } from "./git";
 import { type AgentRunner, type RunnerFactory, ThreadRunner } from "./runner";
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -66,6 +66,8 @@ export class Backend {
    * next start sees what was cut off and records it (see the constructor).
    */
   private quitting = false;
+  /** Threads being deleted; they take no new messages, so no session can start in a vanishing worktree. */
+  private deleting = new Set<string>();
 
   constructor(
     private store: Store,
@@ -254,6 +256,7 @@ export class Backend {
   sendMessage(threadId: string, text: string): void {
     const thread = this.mustThread(threadId);
     if (isSettingUp(thread.status)) throw new Error("This thread is still being set up.");
+    if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
     if (thread.workspace === "worktree" && !thread.worktreePath) {
       // Running it anyway would put Claude in the project's main checkout, next to the user's own work.
       throw new Error("This thread's worktree was never created, so it has nowhere safe to run. Delete it and start a new thread.");
@@ -375,15 +378,23 @@ export class Backend {
 
   async deleteThread(threadId: string, removeWorktreeToo: boolean): Promise<{ keptBranch: string | null }> {
     this.mustThread(threadId);
+    this.deleting.add(threadId);
+    try {
+      return await this.deleteThreadNow(threadId, removeWorktreeToo);
+    } finally {
+      this.deleting.delete(threadId);
+    }
+  }
+
+  private async deleteThreadNow(threadId: string, removeWorktreeToo: boolean): Promise<{ keptBranch: string | null }> {
     // Stop setup first, so it can't create a worktree or write events after this returns.
     await this.cancelSetup(threadId);
     const thread = this.mustThread(threadId);
     const project = this.store.getProject(thread.projectId);
     const worktreePath = removeWorktreeToo && project && thread.worktreePath && existsSync(thread.worktreePath) ? thread.worktreePath : null;
     // Refuse before stopping anything, so a delete that can't happen leaves the session running.
-    if (worktreePath && (await hasUncommittedChanges(worktreePath))) {
-      throw new Error("The worktree has uncommitted changes, so it wasn't removed and the thread was kept.");
-    }
+    const risk = worktreePath ? await workAtRisk(worktreePath) : null;
+    if (risk) throw new Error(`The worktree wasn't removed because ${risk}. The thread was kept.`);
     this.stopRunner(threadId);
     let keptBranch: string | null = null;
     if (worktreePath && project) {
@@ -394,6 +405,7 @@ export class Backend {
         throw new Error(`Couldn't remove the worktree (it may have uncommitted changes). The thread was kept.\n${errorMessage(err)}`);
       }
     }
+    this.stopRunner(threadId); // In case anything started a session while the worktree was being removed.
     this.store.deleteThread(threadId);
     this.emit({ type: "thread-deleted", threadId });
     return { keptBranch };

@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { commit, isAlive, makeClone, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
-import { addWorktree, hasUncommittedChanges, isValidBranchPrefix, removeWorktree, resolveBaseRef, runSetupScript, slugify } from "./git";
+import { addWorktree, isValidBranchPrefix, removeWorktree, resolveBaseRef, runSetupScript, slugify, workAtRisk } from "./git";
 
 /** A worktree on `branch`, created from the freshly fetched remote default branch like nimis does. */
 async function worktreeFromOrigin(dir: string, branch: string) {
@@ -48,9 +48,24 @@ describe("removeWorktree", () => {
     sh(clone, "config", "status.showUntrackedFiles", "no");
     writeFileSync(join(path, "new-file.txt"), "agent's work\n");
 
-    expect(await hasUncommittedChanges(path)).toBe(true);
+    expect(await workAtRisk(path)).toMatch(/uncommitted changes/);
     await expect(removeWorktree(clone, path, "test/hidden-untracked")).rejects.toThrow();
     expect(existsSync(join(path, "new-file.txt"))).toBe(true);
+  });
+
+  it("sees nothing at risk in a clean worktree on its branch", async () => {
+    const { path } = await worktreeFromOrigin(tempDir(), "test/clean");
+    expect(await workAtRisk(path)).toBeNull();
+  });
+
+  it("sees commits on a detached HEAD that no branch contains as at risk", async () => {
+    const { path } = await worktreeFromOrigin(tempDir(), "test/detached");
+    sh(path, "checkout", "-q", "--detach");
+    commit(path, "detached.txt", "work\n");
+    expect(await workAtRisk(path)).toMatch(/detached HEAD/);
+    // A detached HEAD on a commit a branch contains is fine.
+    sh(path, "checkout", "-q", "--detach", "test/detached");
+    expect(await workAtRisk(path)).toBeNull();
   });
 
   it("refuses to remove a worktree with uncommitted changes and leaves it alone", async () => {

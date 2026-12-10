@@ -343,12 +343,19 @@ function ThreadView({ thread, approvals }: { thread: Thread; approvals: Approval
   const [renaming, setRenaming] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [removeWorktree, setRemoveWorktree] = useState(true);
+  const [removing, setRemoving] = useState(false);
 
   const busy = isBusy(thread.status);
   const settingUp = isSettingUp(thread.status);
   // A worktree thread whose worktree was never created has nowhere safe to run.
   const stranded = thread.workspace === "worktree" && !thread.worktreePath && !settingUp;
-  const canSend = !settingUp && !stranded;
+  const canSend = !settingUp && !stranded && !removing;
+  const composerPlaceholder = () => {
+    if (removing) return "Deleting this thread…";
+    if (settingUp) return "Setting up the worktree…";
+    if (stranded) return "This thread's worktree was never created. Delete it and start a new thread.";
+    return busy ? "Send a follow-up (it runs after this turn)…" : "Reply to Claude…";
+  };
 
   const send = async () => {
     const text = draft.trim();
@@ -363,11 +370,13 @@ function ThreadView({ thread, approvals }: { thread: Thread; approvals: Approval
   };
 
   const remove = async () => {
+    setRemoving(true);
     try {
       const { keptBranch } = await window.nimis.deleteThread(thread.id, thread.worktreePath != null && removeWorktree);
       if (keptBranch) toast.info(`Kept the branch ${keptBranch}: it has commits that aren't merged.`);
     } catch (err) {
       showError(err);
+      setRemoving(false);
     }
   };
 
@@ -450,15 +459,7 @@ function ThreadView({ thread, approvals }: { thread: Thread; approvals: Approval
             <PromptInputBody>
               <PromptInputTextarea
                 className="min-h-13"
-                placeholder={
-                  settingUp
-                    ? "Setting up the worktree…"
-                    : stranded
-                      ? "This thread's worktree was never created. Delete it and start a new thread."
-                      : busy
-                        ? "Send a follow-up (it runs after this turn)…"
-                        : "Reply to Claude…"
-                }
+                placeholder={composerPlaceholder()}
                 value={draft}
                 disabled={!canSend}
                 onChange={(e) => setDraft(e.target.value)}
@@ -492,7 +493,7 @@ function ThreadView({ thread, approvals }: { thread: Thread; approvals: Approval
               <Label htmlFor="remove-worktree" className="flex-col items-start gap-1 font-normal">
                 Also remove the worktree and branch
                 <span className="text-xs text-muted-foreground">
-                  If it has uncommitted changes, nothing is deleted. A branch with unmerged commits is kept.
+                  If that would lose work (uncommitted changes, commits on a detached HEAD, a rebase in progress), nothing is deleted. A branch with unmerged commits is kept.
                 </span>
               </Label>
             </div>
