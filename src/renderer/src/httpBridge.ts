@@ -51,6 +51,7 @@ export function installHttpBridge(): void {
     pendingApprovals: fn("pendingApprovals"),
     resolveApproval: fn("resolveApproval"),
     openPath: fn("openPath"),
+    getUsage: fn("getUsage"),
     getSettings: fn("getSettings"),
     updateSettings: fn("updateSettings"),
     onEvent(listener) {

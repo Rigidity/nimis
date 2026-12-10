@@ -38,6 +38,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     resolveApproval: (id: string, allow: boolean, message?: string) => backend.resolveApproval(id, allow, message),
     openPath: (path: string) => host.openPath(path),
 
+    getUsage: () => backend.getUsage(),
     getSettings: () => backend.getSettings(),
     updateSettings: (patch: Partial<Settings>) => backend.updateSettings(patch),
   };

@@ -262,6 +262,12 @@ export class Store {
     return out as unknown as Settings;
   }
 
+  /** A value nimis keeps for itself in the settings table, outside the user's settings. */
+  getValue<T>(key: string): T | null {
+    const row = this.db.prepare("SELECT value FROM settings WHERE key = ?").get(key) as Row | undefined;
+    return row ? (JSON.parse(row.value as string) as T) : null;
+  }
+
   setSetting(key: string, value: unknown): void {
     this.db
       .prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")

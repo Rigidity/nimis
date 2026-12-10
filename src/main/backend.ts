@@ -9,6 +9,7 @@ import {
   type CreateThreadInput,
   type EffortLevel,
   type PermissionMode,
+  type PlanUsage,
   type Project,
   type Settings,
   type StoredEvent,
@@ -23,6 +24,12 @@ import {
 import type { Store } from "./db";
 import { addWorktree, forgetMissingWorktree, isGitRepo, isRegisteredWorktree, isValidBranchPrefix, removeWorktree, resolveBaseRef, runSetupScript, slugify, workAtRisk } from "./git";
 import { type AgentRunner, type RunnerFactory, ThreadRunner } from "./runner";
+import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, turnCost } from "./usage";
+
+/** Where the last reported plan usage is kept, in the settings table. */
+const USAGE_KEY = "planUsage";
+/** Where what nimis has learned about each usage window's cost is kept. */
+const CALIBRATION_KEY = "usageCalibration";
 
 /** How long a delete waits for a stopped session to exit before removing its worktree anyway. */
 const STOP_TIMEOUT_MS = 5000;
@@ -76,12 +83,20 @@ export class Backend {
    * worktree, and a second delete of the same thread shares the first one's outcome.
    */
   private deleting = new Map<string, Promise<{ keptBranch: string | null }>>();
+  /** The plan's usage limits as last reported by any session. */
+  private usage: PlanUsage | null;
+  /** How usage tracks cost, learned from turns over time; turns a turn's cost into a share of each limit. */
+  private calibration: Calibration;
+  /** Threads whose session has reported usage since their last result, so that result can be stamped with it. */
+  private usageReported = new Set<string>();
 
   constructor(
     private store: Store,
     private emit: (event: BackendEvent) => void,
     private createRunner: RunnerFactory = (thread, hooks) => new ThreadRunner(thread, hooks),
   ) {
+    this.usage = store.getValue<PlanUsage>(USAGE_KEY);
+    this.calibration = store.getValue<Calibration>(CALIBRATION_KEY) ?? {};
     // Sessions don't survive an app restart; anything mid-flight is now idle and resumes on the next message.
     for (const t of store.listThreads()) {
       if (isBusy(t.status)) {
@@ -96,6 +111,12 @@ export class Backend {
         store.updateThread(t.id, { status: "error", error });
       }
     }
+  }
+
+  // Usage
+
+  getUsage(): PlanUsage | null {
+    return this.usage;
   }
 
   // Settings
@@ -334,7 +355,17 @@ export class Backend {
     if (message.type === "system" && message.subtype === "init") {
       this.update(threadId, { sessionId: message.session_id, model: message.model });
     }
+    if (message.type === "rate_limit_event") {
+      const usage = applyRateLimitInfo(this.usage, message.rate_limit_info, Date.now());
+      if (usage) {
+        this.usage = usage;
+        this.usageReported.add(threadId);
+        this.store.setSetting(USAGE_KEY, usage);
+        this.emit({ type: "usage-updated", usage });
+      }
+    }
     if (message.type === "result") {
+      this.recordTurnUsage(threadId, message);
       const wasInterrupted = this.interrupted.delete(threadId);
       const failed = resultFailed(message);
       if (wasInterrupted && failed) this.appendEvent(threadId, { kind: "interrupted" });
@@ -348,6 +379,25 @@ export class Backend {
     if (message.type === "assistant" || message.type === "user" || message.type === "result" || (message.type === "system" && message.subtype === "init")) {
       this.appendEvent(threadId, { kind: "sdk", message });
     }
+  }
+
+  /**
+   * Records plan usage as this turn left it, for the turn's summary, with an estimate of the
+   * turn's own share of each limit. Usage is account-wide, so a report from another thread's
+   * session would do, but only this session's proves it's current. Every turn's cost counts
+   * toward calibration, reported or not, since its usage shows up in the next report.
+   */
+  private recordTurnUsage(threadId: string, result: Extract<SDKMessage, { type: "result" }>): void {
+    const reported = this.usageReported.delete(threadId);
+    if (!this.usage) return;
+    const cost = turnCost(result as unknown as Record<string, unknown>, this.store.getThread(threadId)?.costUsd ?? 0);
+    if (cost !== null) {
+      this.calibration = calibrate(this.calibration, this.usage, cost);
+      this.store.setSetting(CALIBRATION_KEY, this.calibration);
+    }
+    if (!reported) return;
+    const shares = cost === null ? {} : estimateShares(this.calibration, cost);
+    this.appendEvent(threadId, { kind: "usage", usage: this.usage, ...(Object.keys(shares).length ? { shares } : {}) });
   }
 
   /**
@@ -531,6 +581,7 @@ export class Backend {
     this.runners.delete(threadId);
     this.pending.delete(threadId);
     this.interrupted.delete(threadId);
+    this.usageReported.delete(threadId);
     this.clearPartial(threadId);
     this.clearApprovals(threadId);
   }

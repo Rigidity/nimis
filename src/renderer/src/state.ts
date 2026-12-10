@@ -1,13 +1,14 @@
 import { useEffect, useState } from "react";
-import type { ApprovalRequest, Project, Settings, StoredEvent, Thread } from "@shared/types";
+import type { ApprovalRequest, PlanUsage, Project, Settings, StoredEvent, Thread } from "@shared/types";
 import { bySidebarOrder } from "./reorder";
 
-/** Live projects, threads and pending approvals, kept in sync with backend events. */
+/** Live projects, threads, pending approvals and plan usage, kept in sync with backend events. */
 export function useBackendState() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [threads, setThreads] = useState<Thread[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [usage, setUsage] = useState<PlanUsage | null>(null);
 
   useEffect(() => {
     const api = window.nimis;
@@ -15,6 +16,8 @@ export function useBackendState() {
     void api.listThreads().then(setThreads);
     void api.pendingApprovals().then(setApprovals);
     void api.getSettings().then(setSettings);
+    // A report that arrived while this was loading is newer than what it loaded.
+    void api.getUsage().then((loaded) => setUsage((live) => live ?? loaded));
     return api.onEvent((e) => {
       switch (e.type) {
         case "projects-changed":
@@ -33,6 +36,9 @@ export function useBackendState() {
           break;
         case "approval-resolved":
           setApprovals((as) => as.filter((a) => a.id !== e.id));
+          break;
+        case "usage-updated":
+          setUsage(e.usage);
           break;
         case "thread-event":
         case "thread-partial":
@@ -71,7 +77,7 @@ export function useBackendState() {
     });
   };
 
-  return { projects, threads, approvals, settings, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads };
+  return { projects, threads, approvals, settings, usage, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads };
 }
 
 /**

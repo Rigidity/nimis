@@ -52,6 +52,7 @@ import { cn } from "@/lib/utils";
 import { type DropPlace, moveId } from "./reorder";
 import { useBackendState, useThreadEvents } from "./state";
 import { Timeline } from "./Timeline";
+import { UsageMeter } from "./UsageMeter";
 
 type View =
   | { kind: "empty" }
@@ -243,7 +244,7 @@ function Logo({ className }: { className?: string }) {
 }
 
 export function App() {
-  const { projects, threads, approvals, settings, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
+  const { projects, threads, approvals, settings, usage, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
   const [view, setView] = useState<View>({ kind: "empty" });
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [dragging, setDragging] = useState<Dragging | null>(null);
@@ -326,7 +327,9 @@ export function App() {
   return (
     <div className="flex h-full">
       {/* Drag strip across the top of the window (Electron). */}
-      <div className="drag fixed inset-x-0 top-0 z-10 h-8" />
+      <div className="drag fixed inset-x-0 top-0 z-10 flex h-8 items-center justify-end pr-3">
+        <UsageMeter usage={usage} />
+      </div>
 
       <aside className="flex w-66 shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground select-none">
         <div className="drag flex items-center gap-2 pt-11 pr-2.5 pb-1.5 pl-4">
@@ -441,7 +444,7 @@ export function App() {
           </div>
         )}
         {view.kind === "thread" && currentThread && (
-          <ThreadView key={view.threadId} thread={currentThread} approvals={approvals.filter((a) => a.threadId === view.threadId)} />
+          <ThreadView key={view.threadId} thread={currentThread} approvals={approvals.filter((a) => a.threadId === view.threadId)} onPlan={usage !== null} />
         )}
         {view.kind === "new-thread" && settings && currentProject && (
           <NewThread
@@ -475,7 +478,8 @@ function StopButton({ onClick }: { onClick: () => void }) {
   );
 }
 
-function ThreadView({ thread, approvals }: { thread: Thread; approvals: ApprovalRequest[] }) {
+/** `onPlan`: the account is on a claude.ai plan, where usage is measured against limits rather than in dollars. */
+function ThreadView({ thread, approvals, onPlan }: { thread: Thread; approvals: ApprovalRequest[]; onPlan: boolean }) {
   const { events, partial } = useThreadEvents(thread.id);
   const [draft, setDraft] = useState("");
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -581,7 +585,7 @@ function ThreadView({ thread, approvals }: { thread: Thread; approvals: Approval
                 {modelLabel(thread.model)}
               </span>
             )}
-            {thread.costUsd > 0 && <span className="tabular-nums">${thread.costUsd.toFixed(2)}</span>}
+            {!onPlan && thread.costUsd > 0 && <span className="tabular-nums">${thread.costUsd.toFixed(2)}</span>}
           </div>
         </div>
         <IconButton label="Delete thread" onClick={() => setDeleting(true)} disabled={removing} className="hover:bg-destructive/10 hover:text-destructive">

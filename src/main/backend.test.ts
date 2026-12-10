@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Thread } from "@shared/types";
 import { buildItems, currentTurnStart, toolCallState } from "../renderer/src/timelineItems";
-import { FakeRunner } from "../sandbox/fakeRunner";
+import { FakeRunner, resetFakeUsage } from "../sandbox/fakeRunner";
 import { commit, isAlive, makeBackend, makeProject, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
 import { Backend } from "./backend";
 import { MIGRATIONS, Store } from "./db";
@@ -644,6 +644,52 @@ describe("restarts", () => {
     expect(store.getThread("local")!.effort).toBe("medium");
     // Opening it again doesn't run anything twice.
     expect(new Store(file).listThreads()).toHaveLength(2);
+  });
+});
+
+describe("plan usage", () => {
+  it("records usage at the end of each turn, shows it in the turn summary and keeps it across restarts", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+
+    const usage = t.backend.getUsage();
+    expect(usage?.windows.map((w) => w.id)).toEqual(["five_hour", "seven_day"]);
+    expect(t.events).toContainEqual({ type: "usage-updated", usage });
+    // The usage event comes just before the result it belongs to.
+    expect(t.eventKinds(thread.id).slice(-2)).toEqual(["usage", "sdk"]);
+    const result = buildItems(t.backend.getEvents(thread.id)).find((i) => i.kind === "result");
+    expect(result).toMatchObject({ usage });
+
+    expect(new Backend(t.store, () => {}).getUsage()).toEqual(usage);
+  });
+
+  it("estimates each turn's share of the limit once it has learned how usage tracks cost", async () => {
+    resetFakeUsage(); // so no window resets partway through
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    for (let i = 0; i < 3; i++) {
+      t.backend.sendMessage(thread.id, `more ${i}`);
+      await waitFor(() => t.results(thread.id).length === i + 2 && t.statusOf(thread.id) === "idle", "the turn");
+    }
+    const shares = buildItems(t.backend.getEvents(thread.id)).flatMap((i) => (i.kind === "result" ? [i.shares] : []));
+    // The fake's 5-hour usage rises 4 points per $0.01 turn: an anchor, two samples, then an estimate.
+    expect(shares.slice(0, 2)).toEqual([{}, {}]);
+    expect(shares.at(-1)?.five_hour).toBeCloseTo(0.04);
+    // What it learned survives a restart.
+    expect(t.store.getValue("usageCalibration")).toHaveProperty("five_hour");
+  });
+
+  it("doesn't stamp a turn whose session reported no usage", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local" });
+    await waitFor(() => t.statusOf(thread.id) === "running", "the turn to start");
+    // A stopped turn ends before the fake reports usage, like an API key session that never does.
+    await t.backend.interruptThread(thread.id);
+    await waitFor(() => t.results(thread.id).length === 1, "the result");
+    expect(t.eventKinds(thread.id)).not.toContain("usage");
+    expect(buildItems(t.backend.getEvents(thread.id)).find((i) => i.kind === "result")).toMatchObject({ usage: null });
   });
 });
 

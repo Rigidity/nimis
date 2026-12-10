@@ -25,6 +25,7 @@ const api: NimisApi = {
   pendingApprovals: call("pendingApprovals"),
   resolveApproval: call("resolveApproval"),
   openPath: call("openPath"),
+  getUsage: call("getUsage"),
   getSettings: call("getSettings"),
   updateSettings: call("updateSettings"),
   onEvent(listener) {
