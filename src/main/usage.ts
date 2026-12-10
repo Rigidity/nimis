@@ -101,7 +101,6 @@ export function calibrate(previous: Calibration, usage: PlanUsage, cost: number 
       c.anchor === null ||
       cost === null ||
       w.utilization < c.anchor ||
-      (c.resetsAt === null) !== (w.resetsAt === null) ||
       Math.abs((c.resetsAt ?? 0) - (w.resetsAt ?? 0)) > RESET_TOLERANCE_MS
     ) {
       next[w.id] = startHere(samples);

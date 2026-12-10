@@ -31,8 +31,11 @@ import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint,
 
 /** Where the last reported plan usage is kept, in the settings table. */
 const USAGE_KEY = "planUsage";
-/** Where what nimis has learned about each usage window's cost is kept. */
-const CALIBRATION_KEY = "usageCalibration";
+/**
+ * Where what nimis has learned about each usage window's cost is kept. The first version kept it
+ * under "usageCalibration", learning from turns this one leaves out; those samples are dropped.
+ */
+const CALIBRATION_KEY = "planUsageCalibration";
 import { buildTitleContext, parseTitleReply, SdkTitler, titleDue, type Titler } from "./titler";
 
 /** How long a delete waits for a stopped session to exit before removing its worktree anyway. */
@@ -489,10 +492,9 @@ export class Backend {
    * or counted toward calibration.
    */
   private recordTurnUsage(threadId: string, result: Extract<SDKMessage, { type: "result" }>): void {
-    if (!this.usage) return;
-    const cost = turnCost(result as unknown as Record<string, unknown>, this.store.getThread(threadId)?.costUsd ?? 0);
     // A session that never reported usage is on an API key, so what it spends isn't plan usage.
-    if (!this.reportingSessions.has(threadId)) return;
+    if (!this.usage || !this.reportingSessions.has(threadId)) return;
+    const cost = turnCost(result as unknown as Record<string, unknown>, this.store.getThread(threadId)?.costUsd ?? 0);
     // Only another plan session's turn moves plan usage.
     const overlapped = [...this.reportingSessions].some((id) => {
       const status = id !== threadId && this.store.getThread(id)?.status;

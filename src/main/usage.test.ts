@@ -136,6 +136,12 @@ describe("calibrate and estimateShares", () => {
     expect(c.five_hour).toMatchObject({ anchor: 0.14, samples: [] });
   });
 
+  it("keeps counting when the reset time moves a little between reports", () => {
+    let c = calibrate({}, report(0.1, 1_000_000), 0, false);
+    c = calibrate(c, report(0.11, 1_060_000), 0.01, false);
+    expect(c.five_hour).toMatchObject({ anchor: 0.1, cost: 0.01, resetsAt: 1_060_000 });
+  });
+
   it("starts counting again when a window gains or loses its reset time", () => {
     let c = calibrate({}, report(0.1, null), 0, false);
     c = calibrate(c, { windows: [{ id: "five_hour", utilization: 0.12, resetsAt: 1_000_000, status: "allowed" }], at: 0 }, 1, false);

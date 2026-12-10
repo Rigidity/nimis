@@ -709,7 +709,7 @@ describe("plan usage", () => {
     expect(t.sharesOf(t.backend).at(-1)).toEqual({});
   });
 
-  const calibrationOf = (t: { store: Store }) => t.store.getValue<Calibration>("usageCalibration")!;
+  const calibrationOf = (t: { store: Store }) => t.store.getValue<Calibration>("planUsageCalibration")!;
 
   it("doesn't learn from a count that a turn cut off without a result is part of", async () => {
     const t = await calibrated();
@@ -799,7 +799,11 @@ describe("plan usage", () => {
     t.backend.sendMessage(t.first.id, "hello again");
     await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the turn");
     expect(calibrationOf(t).five_hour.samples).toHaveLength(samples.length + 1);
+    // Nor does cutting off its turn drop the count, by a delete or a crash.
     await t.backend.deleteThread(keyed.id, false);
+    const crashing = await t.backend.createThread({ projectId: t.project.id, prompt: "crash", workspace: "local" });
+    await waitFor(() => t.statusOf(crashing.id) === "error", "the crash");
+    expect(calibrationOf(t).five_hour.anchor).not.toBeNull();
   });
 
   it("takes a sample only at a result with no other plan session's turn in flight", async () => {
