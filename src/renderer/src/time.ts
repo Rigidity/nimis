@@ -10,6 +10,14 @@ export function timeAgo(ms: number): string {
   return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
+/** How long ago `ms` was, as words that read in a sentence: "just now", "5m ago", "on Dec 3". */
+export function timeAgoPhrase(ms: number): string {
+  const ago = timeAgo(ms);
+  if (ago === "now") return "just now";
+  // Past a week timeAgo gives a date, which reads as "on Dec 3" (or "on 3 Dec").
+  return Date.now() - ms < 7 * 86_400_000 ? `${ago} ago` : `on ${ago}`;
+}
+
 /** How long until `ms`: "45m", "2h 30m", "3d 4h". */
 export function timeUntil(ms: number): string {
   const minutes = Math.max(0, Math.round((ms - Date.now()) / 60_000));

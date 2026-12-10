@@ -3,7 +3,7 @@ import { formatPercent, type PlanUsage, tightestWindow, usageAt, type UsageWindo
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Progress } from "@/components/ui/progress";
 import { cn } from "@/lib/utils";
-import { timeAgo, timeUntil, useMinuteTick } from "./time";
+import { timeAgoPhrase, timeUntil, useMinuteTick } from "./time";
 
 /** Colors for a window: amber from 75%, red from 90% or once the limit is hit. */
 function tone(w: UsageWindow): { bar: string; text: string } {
@@ -28,7 +28,6 @@ export function UsageMeter({ usage }: { usage: PlanUsage | null }) {
   const current = usageAt(usage, now);
   const tightest = tightestWindow(current);
   if (!tightest) return null;
-  const ago = timeAgo(usage.at);
   return (
     <HoverCard openDelay={150} closeDelay={100}>
       <HoverCardTrigger asChild>
@@ -61,7 +60,7 @@ export function UsageMeter({ usage }: { usage: PlanUsage | null }) {
             ))}
         </div>
         <div className="mt-3 border-t pt-2.5 text-[11px] text-muted-foreground">
-          Reported by Claude Code {ago === "now" ? "just now" : `${ago} ago`}. It updates as threads run.
+          Reported by Claude Code {timeAgoPhrase(usage.at)}. It updates as threads run.
         </div>
       </HoverCardContent>
     </HoverCard>

@@ -1,0 +1,41 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { timeAgo, timeAgoPhrase, timeUntil } from "./time";
+
+const now = new Date(2026, 11, 10, 12, 0).getTime();
+const minute = 60_000;
+const hour = 60 * minute;
+const day = 24 * hour;
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+});
+afterEach(() => vi.useRealTimers());
+
+describe("timeAgo", () => {
+  it("steps from now to minutes, hours, days and then a date", () => {
+    expect(timeAgo(now - 59_000)).toBe("now");
+    expect(timeAgo(now - minute)).toBe("1m");
+    expect(timeAgo(now - hour)).toBe("1h");
+    expect(timeAgo(now - day)).toBe("1d");
+    expect(timeAgo(now - 7 * day)).toBe(new Date(now - 7 * day).toLocaleDateString(undefined, { month: "short", day: "numeric" }));
+  });
+});
+
+describe("timeAgoPhrase", () => {
+  it("reads in a sentence, including for a date", () => {
+    expect(timeAgoPhrase(now)).toBe("just now");
+    expect(timeAgoPhrase(now - 5 * minute)).toBe("5m ago");
+    expect(timeAgoPhrase(now - 6 * day)).toBe("6d ago");
+    expect(timeAgoPhrase(now - 8 * day)).toBe(`on ${timeAgo(now - 8 * day)}`);
+  });
+});
+
+describe("timeUntil", () => {
+  it("gives minutes, then hours and minutes, then days and hours", () => {
+    expect(timeUntil(now + 45 * minute)).toBe("45m");
+    expect(timeUntil(now + 2 * hour + 30 * minute)).toBe("2h 30m");
+    expect(timeUntil(now + 3 * day + 4 * hour)).toBe("3d 4h");
+    expect(timeUntil(now - hour)).toBe("0m");
+  });
+});

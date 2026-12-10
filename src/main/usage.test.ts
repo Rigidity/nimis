@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyRateLimitInfo, calibrate, estimateShares, turnCost } from "./usage";
+import { applyRateLimitInfo, calibrate, estimateShares, taint, turnCost } from "./usage";
 
 describe("applyRateLimitInfo", () => {
   it("takes every window from unifiedWindows, replacing what was known", () => {
@@ -96,32 +96,38 @@ describe("calibrate and estimateShares", () => {
     }
   });
 
-  it("takes no sample from a count that overlapped another thread's turn, then counts cleanly again", () => {
+  it("waits for a result with no other turn in flight to take a sample, counting every cost meanwhile", () => {
     let c = calibrate({}, report(0.1), 0, false);
-    // Another thread's turn pushed usage up meanwhile, and is still running at this result.
-    c = calibrate(c, report(0.2), 0.01, true);
-    expect(c.five_hour).toMatchObject({ anchor: 0.2, tainted: true, samples: [] });
-    // Its result: the count began while it ran, so it's spoiled too.
-    c = calibrate(c, report(0.3), 2, false);
-    expect(c.five_hour).toMatchObject({ anchor: 0.3, tainted: false, samples: [] });
-    c = calibrate(c, report(0.34), 0.1, false);
-    expect(c.five_hour.samples.map((x) => x.toFixed(3))).toEqual(["0.400"]);
+    c = calibrate(c, report(0.2), 0.01, true); // another thread's turn is still running
+    expect(c.five_hour).toMatchObject({ anchor: 0.1, cost: 0.01, samples: [] });
+    c = calibrate(c, report(0.24), 0.09, false); // that turn's own result
+    expect(c.five_hour.anchor).toBe(0.24);
+    expect(c.five_hour.samples.map((x) => x.toFixed(2))).toEqual(["1.40"]);
   });
 
-  it("an overlap anywhere in the count spoils it, including at the anchor", () => {
-    let c = calibrate({}, report(0.1), 0, true);
-    c = calibrate(c, report(0.14), 0.1, false);
-    expect(c.five_hour.samples).toEqual([]);
-    c = calibrate(c, report(0.15), 0.01, true);
-    c = calibrate(c, report(0.18), 0.1, false);
-    expect(c.five_hour.samples).toEqual([]);
+  it("doesn't start counting at a result where another turn is in flight", () => {
+    let c = calibrate({}, report(0.1), 0.01, true);
+    expect(c.five_hour.anchor).toBeNull();
+    c = calibrate(c, report(0.12), 0.01, false);
+    expect(c.five_hour).toMatchObject({ anchor: 0.12, cost: 0 });
   });
 
-  it("takes no sample from a count that includes a turn of unknown cost", () => {
+  it("drops the count at a turn of unknown cost and starts again at the next clear result", () => {
     let c = calibrate({}, report(0.1), 0, false);
     c = calibrate(c, report(0.12), null, false);
+    expect(c.five_hour.anchor).toBeNull();
     c = calibrate(c, report(0.14), 0.01, false);
-    expect(c.five_hour).toMatchObject({ anchor: 0.14, samples: [] });
+    expect(c.five_hour).toMatchObject({ anchor: 0.14, cost: 0, samples: [] });
+  });
+
+  it("starts again at the next clear result after a turn cut off without one, keeping what it learned", () => {
+    let c = calibrate({}, report(0.1), 0, false);
+    c = calibrate(c, report(0.14), 0.1, false);
+    c = taint(calibrate(c, report(0.15), 0.01, false));
+    expect(c.five_hour).toMatchObject({ anchor: null, cost: 0 });
+    c = calibrate(c, report(0.2), 0.5, false);
+    expect(c.five_hour).toMatchObject({ anchor: 0.2, cost: 0 });
+    expect(c.five_hour.samples).toHaveLength(1);
   });
 
   it("takes no sample from a rise that cost nothing", () => {

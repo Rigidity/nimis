@@ -127,9 +127,10 @@ export type ThreadEvent =
   /**
    * Plan usage as the turn whose result follows it ended. Only for claude.ai plans, not API keys.
    * `shares` estimates how much of each window's limit the turn itself used, by window id, for
-   * the windows nimis has learned enough about (see src/main/usage.ts).
+   * the windows nimis has learned enough about (see src/main/usage.ts). Events stored by the first
+   * version of this left it out when there was no estimate.
    */
-  | { kind: "usage"; usage: PlanUsage; shares: Record<string, number> };
+  | { kind: "usage"; usage: PlanUsage; shares?: Record<string, number> };
 
 export interface StoredEvent {
   seq: number;

@@ -120,6 +120,16 @@ describe("buildItems", () => {
   });
 });
 
+describe("usage events stored without shares", () => {
+  it("still render a summary", () => {
+    // The first version of plan usage left `shares` out when there was no estimate.
+    const usage = { windows: [{ id: "five_hour", utilization: 0.42, resetsAt: null, status: "allowed" }], at: 1 };
+    const items = buildItems(stored({ kind: "usage", usage }, result({ subtype: "success" })));
+    const item = items.find((i) => i.kind === "result");
+    expect(item?.kind === "result" && turnSpend(item).text).toBe("42% of 5-hour limit used");
+  });
+});
+
 describe("turnSpend", () => {
   const base = { kind: "result" as const, key: "1", ok: true, stopped: false, label: "Done", durationMs: 1000, costUsd: 1.234, turns: 1 };
   const window = (id: string, utilization: number) => ({ id, utilization, resetsAt: null, status: "allowed" });

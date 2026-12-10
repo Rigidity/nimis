@@ -90,7 +90,7 @@ export function buildItems(events: StoredEvent[]): Item[] {
         break;
       case "usage":
         usage = event.usage;
-        shares = event.shares;
+        shares = event.shares ?? {};
         break;
       case "denied": {
         // Usually recorded after the tool call it denies; the set covers the reverse order.

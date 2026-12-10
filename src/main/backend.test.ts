@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Thread } from "@shared/types";
 import { buildItems, currentTurnStart, toolCallState } from "../renderer/src/timelineItems";
 import { FakeRunner, type FakeRunnerOptions, resetFakeUsage } from "../sandbox/fakeRunner";
@@ -713,28 +713,31 @@ describe("plan usage", () => {
 
   it("doesn't learn from a count that a turn cut off without a result is part of", async () => {
     const t = await calibrated();
-    expect(calibrationOf(t).five_hour.tainted).toBe(false);
+    expect(calibrationOf(t).five_hour.anchor).not.toBeNull();
     t.backend.sendMessage(t.thread.id, "crash");
     await waitFor(() => t.statusOf(t.thread.id) === "error", "the crash");
-    expect(calibrationOf(t).five_hour.tainted).toBe(true);
+    expect(calibrationOf(t).five_hour.anchor).toBeNull();
   });
 
   it("doesn't learn from a count that an unfinished turn in a removed project is part of", async () => {
     const t = await calibrated();
     const other = await t.backend.addProject(makeRepo(join(t.dir, "other")));
-    await t.backend.createThread({ projectId: other.id, prompt: "use a tool", workspace: "local" });
+    // A plan session (it has reported usage), then held at an approval mid-turn.
+    const doomed = await t.backend.createThread({ projectId: other.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(doomed.id) === "idle", "its first turn");
+    t.backend.sendMessage(doomed.id, "use a tool");
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
-    expect(calibrationOf(t).five_hour.tainted).toBe(false);
+    expect(calibrationOf(t).five_hour.anchor).not.toBeNull();
     // The thread is gone before its session finishes exiting, so only stopping it can say so.
     await t.backend.removeProject(other.id);
-    expect(calibrationOf(t).five_hour.tainted).toBe(true);
+    expect(calibrationOf(t).five_hour.anchor).toBeNull();
   });
 
   it("doesn't learn from a count that a turn cut off by quitting is part of", async () => {
     const t = await calibrated();
     t.store.updateThread(t.thread.id, { status: "running" }); // as a quit mid-turn leaves it
     new Backend(t.store, () => {});
-    expect(calibrationOf(t).five_hour.tainted).toBe(true);
+    expect(calibrationOf(t).five_hour.anchor).toBeNull();
   });
 
   /** A project whose account has reported plan usage, through one finished thread. */
@@ -752,6 +755,20 @@ describe("plan usage", () => {
     t.backend.sendMessage(t.first.id, "quiet please");
     await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the quiet turn");
     expect(t.usageOf(t.first.id)).toEqual([t.backend.getUsage(), t.backend.getUsage()]);
+  });
+
+  it("stamps a limit that has reset since the last report as empty", async () => {
+    const t = await onPlan();
+    const fiveHour = t.backend.getUsage()!.windows.find((w) => w.id === "five_hour")!;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(fiveHour.resetsAt! + 1000);
+      t.backend.sendMessage(t.first.id, "quiet please");
+      await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the quiet turn");
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(t.usageOf(t.first.id).at(-1)?.windows.find((w) => w.id === "five_hour")?.utilization).toBe(0);
   });
 
   it("doesn't stamp a thread whose session never reported usage, as on an API key", async () => {
@@ -773,15 +790,34 @@ describe("plan usage", () => {
     expect(t.usageOf(t.first.id)).toEqual([t.backend.getUsage(), null]);
   });
 
-  it("doesn't learn from a turn that ran while another thread's turn was in flight", async () => {
+  it("doesn't let a session that never reported usage hold up a sample", async () => {
     const t = await onPlan();
-    // Held at an approval, this thread's turn stays in flight.
-    const waiting = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local" });
+    const { samples } = calibrationOf(t).five_hour;
+    // Its first turn is held at an approval before it reports anything, as an API key session never does.
+    const keyed = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local" });
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
     t.backend.sendMessage(t.first.id, "hello again");
     await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the turn");
-    expect(t.store.getValue<Record<string, { tainted: boolean }>>("usageCalibration")?.five_hour.tainted).toBe(true);
-    await t.backend.deleteThread(waiting.id, false);
+    expect(calibrationOf(t).five_hour.samples).toHaveLength(samples.length + 1);
+    await t.backend.deleteThread(keyed.id, false);
+  });
+
+  it("takes a sample only at a result with no other plan session's turn in flight", async () => {
+    const t = await onPlan();
+    // A second plan session, then held at an approval so its next turn stays in flight.
+    const waiting = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(waiting.id) === "idle", "its first turn");
+    const { anchor, samples } = calibrationOf(t).five_hour;
+    expect(anchor).not.toBeNull();
+    t.backend.sendMessage(waiting.id, "use a tool");
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
+    t.backend.sendMessage(t.first.id, "hello again");
+    await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the turn");
+    // Usage rose past the span, but the waiting turn's cost isn't in yet: keep counting.
+    expect(calibrationOf(t).five_hour).toMatchObject({ anchor, samples });
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false, "no");
+    await waitFor(() => t.results(waiting.id).length === 2 && t.statusOf(waiting.id) === "idle", "the waiting turn");
+    expect(calibrationOf(t).five_hour.samples).toHaveLength(samples.length + 1);
   });
 });
 

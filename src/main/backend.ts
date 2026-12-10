@@ -417,10 +417,11 @@ export class Backend {
         onExit: (error) => {
           // A session stopped earlier can finish exiting after a new one has started; leave that one be.
           if (this.runners.has(threadId) && this.runners.get(threadId) !== created) return;
+          const onPlan = this.reportingSessions.has(threadId);
           this.endSession(threadId);
           const current = this.store.getThread(threadId);
           if (!current || this.quitting) return;
-          if (isBusy(current.status)) this.turnCutOff();
+          if (onPlan && isBusy(current.status)) this.turnCutOff();
           if (error) {
             this.appendEvent(threadId, { kind: "error", text: error.message });
             this.update(threadId, { status: "error", error: error.message });
@@ -492,7 +493,8 @@ export class Backend {
     const cost = turnCost(result as unknown as Record<string, unknown>, this.store.getThread(threadId)?.costUsd ?? 0);
     // A session that never reported usage is on an API key, so what it spends isn't plan usage.
     if (!this.reportingSessions.has(threadId)) return;
-    const overlapped = [...this.runners.keys()].some((id) => {
+    // Only another plan session's turn moves plan usage.
+    const overlapped = [...this.reportingSessions].some((id) => {
       const status = id !== threadId && this.store.getThread(id)?.status;
       return status && isBusy(status);
     });
@@ -503,7 +505,10 @@ export class Backend {
     this.appendEvent(threadId, { kind: "usage", usage: usageAt(this.usage, Date.now()), shares });
   }
 
-  /** A turn ended without a result, so its usage was counted but its cost never will be. */
+  /**
+   * A plan session's turn ended without a result, so its usage was reported but its cost never
+   * will be. After a quit, whether the session was on a plan isn't known, so that counts too.
+   */
   private turnCutOff(): void {
     this.calibration = taint(this.calibration);
     this.store.setSetting(CALIBRATION_KEY, this.calibration);
@@ -874,7 +879,7 @@ export class Backend {
   private stopRunner(threadId: string): Promise<void> {
     const runner = this.runners.get(threadId);
     const status = this.store.getThread(threadId)?.status;
-    if (runner && status && isBusy(status)) this.turnCutOff();
+    if (runner && status && isBusy(status) && this.reportingSessions.has(threadId)) this.turnCutOff();
     this.endSession(threadId);
     return runner?.stop() ?? Promise.resolve();
   }
