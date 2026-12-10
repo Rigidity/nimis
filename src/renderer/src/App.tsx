@@ -55,7 +55,7 @@ import { PromptInput, PromptInputBody, PromptInputFooter, PromptInputSubmit, Pro
 import { cn } from "@/lib/utils";
 import { type DropPlace, moveId } from "./reorder";
 import { useBackendState, useThreadEvents } from "./state";
-import { timeAgo, useMinuteTick } from "./time";
+import { timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
 import { Timeline } from "./Timeline";
 import { UsageMeter } from "./UsageMeter";
 
@@ -115,13 +115,6 @@ function cleanupText(thread: Thread, settings: Settings | null, long = false): s
 /** Why cleanup kept a settled thread, while cleanup still applies to it. */
 function cleanupBlocked(thread: Thread, settings: Settings | null): string | null {
   return thread.cleanupBlocked && settings && cleanupDueAt(thread, settings) !== null ? thread.cleanupBlocked : null;
-}
-
-/** When something happened, as a phrase: "just now", "3h ago", or "on Dec 3" after a week. */
-function whenText(ms: number): string {
-  const ago = timeAgo(ms);
-  if (ago === "now") return "just now";
-  return Date.now() - ms < 86_400_000 * 7 ? `${ago} ago` : `on ${ago}`;
 }
 
 const settleThread = (threadId: string) => window.nimis.settleThread(threadId).catch(showError);
@@ -913,7 +906,7 @@ function SettledBanner({ thread, settings }: { thread: Thread; settings: Setting
     <div className="mb-2 flex items-center gap-2 px-1 text-xs text-muted-foreground">
       {blocked ? <TriangleAlert className="size-3.5 shrink-0 text-warning" /> : <CircleCheck className="size-3.5 shrink-0" />}
       <span className="min-w-0 flex-1">
-        Settled {whenText(thread.settledAt!)}
+        Settled {timeAgoPhrase(thread.settledAt!)}
         {blocked ? (
           <span className="text-warning"> · Not cleaned up: {blocked}</span>
         ) : (
