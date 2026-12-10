@@ -33,7 +33,7 @@ The sandbox runs the real backend in plain Node and serves the UI to any browser
 
 ```sh
 npm run sandbox:fake   # scripted fake agent: no tokens, deterministic
-npm run sandbox        # real Claude Code sessions
+npm run sandbox        # real Claude Code sessions; new threads default to Haiku 5.5
 # → http://127.0.0.1:4791   (--port to change, --dir to use another data folder)
 ```
 
