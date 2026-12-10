@@ -11,6 +11,26 @@ Don't launch the Electron app (`npm run dev`, `npm start` or `electron` directly
 3. Restart the sandbox after changing anything under `src/main` or `src/sandbox`. Renderer changes hot-reload.
 4. Stop the sandbox and close your browser tab when you're done.
 
+## Screenshots in PRs
+
+A PR that changes what the UI looks like or how it behaves (anything under `src/renderer` that shows up on screen) must have screenshots in its description, so the reviewer can see the change without checking out the branch. Refactors with no visible effect don't need them; say so in the description instead.
+
+- Take them in the browser sandbox while you test, with the fake agent, at a realistic window size. Show each changed screen or state (an open menu, an error, an empty state), not only the default view. For changes to existing UI, add a before shot from `origin/main` next to the after shot. For styling changes, show both light and dark (toggle the `dark` class on `<html>`).
+- Crop or size them so the change is easy to find, and give each one a short caption saying what it shows.
+- GitHub has no API for attaching images, and the repo is private, so commit them to an orphan branch named after the PR branch with a `-screenshots` suffix, keeping them out of the PR's own history:
+
+  ```bash
+  git worktree add --orphan -b <branch>-screenshots <scratchpad>/screenshots   # or: git worktree add <scratchpad>/screenshots <branch>-screenshots, to add to an existing one
+  cp <images> <scratchpad>/screenshots/
+  git -C <scratchpad>/screenshots add . && git -C <scratchpad>/screenshots commit -m "Screenshots for <branch>"
+  git -C <scratchpad>/screenshots push -u origin <branch>-screenshots
+  git -C <scratchpad>/screenshots rev-parse HEAD   # the commit to link to
+  git worktree remove <scratchpad>/screenshots
+  ```
+
+  Link each image by commit, so later pushes can't change or break it: `![Caption](https://github.com/Rigidity/nimis/blob/<commit>/<file>.png?raw=true)`. These render for anyone who can see the repo. Don't delete the screenshots branch after the merge, or the merged PR loses its images.
+- When later commits change the UI again, push new screenshots to the same branch and update the description.
+
 ## Reviewed work
 
 To take a change all the way to a reviewed PR, use the `review-loop` skill in `.claude/skills/review-loop`. It holds the reviewer checklists, the ways to verify a claim here, and the final checks.
