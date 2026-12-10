@@ -1,0 +1,59 @@
+import type { BackendEvent, NimisApi } from "@shared/types";
+
+/**
+ * `window.nimis` for the browser sandbox (src/sandbox/server.ts). The Electron app gets the
+ * same API from its preload script over IPC; this one goes over HTTP and server-sent events.
+ */
+export function installHttpBridge(): void {
+  // The response type is whatever the named handler returns; NimisApi types the callers.
+  async function call<T>(name: string, ...args: unknown[]): Promise<T> {
+    const res = await fetch(`/api/call/${name}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(args),
+    });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body?.error ?? `${name} failed (${res.status})`);
+    return body as T;
+  }
+
+  const listeners = new Set<(event: BackendEvent) => void>();
+  const source = new EventSource("/api/events");
+  source.onmessage = (e) => {
+    const event = JSON.parse(e.data) as BackendEvent;
+    for (const listener of listeners) listener(event);
+  };
+
+  const fn =
+    (name: string) =>
+    (...args: unknown[]) =>
+      call<never>(name, ...args);
+
+  const api: NimisApi = {
+    listProjects: fn("listProjects"),
+    async addProject() {
+      const path = window.prompt("Path to a git repository on the sandbox host:");
+      return path ? call("addProjectAtPath", path) : null;
+    },
+    updateProject: fn("updateProject"),
+    removeProject: fn("removeProject"),
+    listThreads: fn("listThreads"),
+    createThread: fn("createThread"),
+    sendMessage: fn("sendMessage"),
+    interruptThread: fn("interruptThread"),
+    setPermissionMode: fn("setPermissionMode"),
+    renameThread: fn("renameThread"),
+    deleteThread: fn("deleteThread"),
+    getEvents: fn("getEvents"),
+    pendingApprovals: fn("pendingApprovals"),
+    resolveApproval: fn("resolveApproval"),
+    openPath: fn("openPath"),
+    getSettings: fn("getSettings"),
+    updateSettings: fn("updateSettings"),
+    onEvent(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+  window.nimis = api;
+}

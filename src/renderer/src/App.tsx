@@ -1,0 +1,744 @@
+import { ArrowUp, ChevronRight, Cpu, FolderOpen, FolderPlus, GitBranch, HardDrive, Plus, Settings as SettingsIcon, Shield, SlidersHorizontal, Trash2 } from "lucide-react";
+import { type ReactNode, useEffect, useState } from "react";
+import { toast } from "sonner";
+import {
+  type ApprovalRequest,
+  MODELS,
+  modelLabel,
+  PERMISSION_MODES,
+  type PermissionMode,
+  type Project,
+  type Settings,
+  type Thread,
+} from "@shared/types";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { PromptInput, PromptInputBody, PromptInputFooter, PromptInputSubmit, PromptInputTextarea, PromptInputTools } from "@/components/ai-elements/prompt-input";
+import { cn } from "@/lib/utils";
+import { useBackendState, useThreadEvents } from "./state";
+import { Timeline } from "./Timeline";
+
+type View =
+  | { kind: "empty" }
+  | { kind: "thread"; threadId: string }
+  | { kind: "new-thread"; projectId: string }
+  | { kind: "project-settings"; projectId: string }
+  | { kind: "settings" };
+
+type Status = Thread["status"];
+
+const STATUS_LABEL: Record<Status, string> = {
+  creating: "Creating worktree",
+  "setting-up": "Running setup",
+  idle: "Ready",
+  running: "Working",
+  "awaiting-approval": "Needs approval",
+  error: "Error",
+};
+
+const STATUS_DOT: Record<Status, string> = {
+  idle: "bg-success",
+  running: "bg-info animate-pulse ring-3 ring-info/20",
+  creating: "bg-info animate-pulse ring-3 ring-info/20",
+  "setting-up": "bg-info animate-pulse ring-3 ring-info/20",
+  "awaiting-approval": "bg-warning ring-3 ring-warning/20",
+  error: "bg-destructive",
+};
+
+const STATUS_TEXT: Record<Status, string> = {
+  idle: "text-success",
+  running: "text-info",
+  creating: "text-info",
+  "setting-up": "text-info",
+  "awaiting-approval": "text-warning",
+  error: "text-destructive",
+};
+
+/** Radix Select can't hold an empty value, so "Claude Code default" ("") uses a sentinel. */
+const DEFAULT_MODEL = "__default";
+
+function StatusDot({ status }: { status: Status }) {
+  return <span className={cn("size-1.75 shrink-0 rounded-full", STATUS_DOT[status])} />;
+}
+
+function errorText(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  // Electron prefixes IPC errors with "Error invoking remote method '…': Error: ".
+  return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
+}
+
+const showError = (err: unknown) => toast.error(errorText(err));
+
+function timeAgo(ms: number): string {
+  const s = Math.max(0, (Date.now() - ms) / 1000);
+  if (s < 60) return "now";
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  if (s < 86400 * 7) return `${Math.floor(s / 86400)}d`;
+  return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+/** Re-renders every minute so relative times stay current. */
+function useMinuteTick(): void {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => setTick((t) => t + 1), 60_000);
+    return () => clearInterval(id);
+  }, []);
+}
+
+function basename(path: string): string {
+  return path.split("/").filter(Boolean).pop() ?? path;
+}
+
+/** An icon-only button with a tooltip. */
+function IconButton({ label, onClick, children, className }: { label: string; onClick: () => void; children: ReactNode; className?: string }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button variant="ghost" size="icon-sm" aria-label={label} className={cn("text-muted-foreground", className)} onClick={onClick}>
+          {children}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+const pillTrigger = "h-7! rounded-full px-2.5 text-xs gap-1.5 shadow-none";
+
+function PermissionSelect({ value, onChange }: { value: PermissionMode; onChange: (mode: PermissionMode) => void }) {
+  return (
+    <Select value={value} onValueChange={(v) => onChange(v as PermissionMode)}>
+      <SelectTrigger size="sm" className={pillTrigger} aria-label="Permission mode">
+        <Shield className="size-3.5" />
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {PERMISSION_MODES.map((m) => (
+          <SelectItem key={m.value} value={m.value}>
+            {m.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+/** Model choices, keeping a value that isn't in the list (e.g. set before the list changed) selectable. */
+function modelOptions(current: string) {
+  const options = MODELS.some((m) => m.value === current) ? MODELS : [...MODELS, { value: current, label: current }];
+  return options.map((m) => ({ ...m, value: m.value || DEFAULT_MODEL }));
+}
+
+function ModelSelect({ value, onChange, pill }: { value: string; onChange: (model: string) => void; pill?: boolean }) {
+  return (
+    <Select value={value || DEFAULT_MODEL} onValueChange={(v) => onChange(v === DEFAULT_MODEL ? "" : v)}>
+      <SelectTrigger size="sm" className={pill ? pillTrigger : "w-full"} aria-label="Model">
+        {pill && <Cpu className="size-3.5" />}
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {modelOptions(value).map((m) => (
+          <SelectItem key={m.value} value={m.value}>
+            {m.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function Logo({ className }: { className?: string }) {
+  return (
+    <span className={cn("grid size-5.5 place-items-center rounded-md bg-linear-160 from-emerald-400 to-emerald-600 text-xs font-bold text-white", className)}>
+      N
+    </span>
+  );
+}
+
+export function App() {
+  const { projects, threads, approvals, settings, setSettings, upsertProject, upsertThread } = useBackendState();
+  const [view, setView] = useState<View>({ kind: "empty" });
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  useMinuteTick();
+
+  // Leave views whose thread or project was deleted.
+  useEffect(() => {
+    if (view.kind === "thread" && !threads.some((t) => t.id === view.threadId)) setView({ kind: "empty" });
+    if ((view.kind === "new-thread" || view.kind === "project-settings") && !projects.some((p) => p.id === view.projectId))
+      setView({ kind: "empty" });
+  }, [threads, projects, view]);
+
+  const addProject = async () => {
+    try {
+      const project = await window.nimis.addProject();
+      if (project) {
+        // Add it locally first: the view below needs it before the backend's refresh arrives.
+        upsertProject(project);
+        setView({ kind: "new-thread", projectId: project.id });
+      }
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  const currentThread = view.kind === "thread" ? threads.find((t) => t.id === view.threadId) : undefined;
+  const currentProject =
+    view.kind === "new-thread" || view.kind === "project-settings" ? projects.find((p) => p.id === view.projectId) : undefined;
+
+  const toggle = (id: string) =>
+    setCollapsed((s) => {
+      const next = new Set(s);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  return (
+    <div className="flex h-full">
+      {/* Drag strip across the top of the window (Electron). */}
+      <div className="drag fixed inset-x-0 top-0 z-10 h-8" />
+
+      <aside className="flex w-66 shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground select-none">
+        <div className="drag flex items-center gap-2 pt-11 pr-2.5 pb-1.5 pl-4">
+          <Logo />
+          <span className="text-sm font-semibold tracking-tight">nimis</span>
+          <span className="flex-1" />
+          <IconButton label="Settings" onClick={() => setView({ kind: "settings" })}>
+            <SettingsIcon />
+          </IconButton>
+        </div>
+
+        <div className="flex items-center justify-between pt-3 pr-2.5 pb-1 pl-4 text-xs font-medium text-muted-foreground">
+          Projects
+          <IconButton label="Add project" onClick={addProject} className="size-6">
+            <Plus />
+          </IconButton>
+        </div>
+
+        <nav className="flex-1 overflow-y-auto px-2 pb-3">
+          {projects.length === 0 && (
+            <div className="m-2 flex flex-col items-start gap-2.5 rounded-lg border border-dashed p-3.5 text-xs text-muted-foreground">
+              Add a git repository to start running threads in it.
+              <Button size="sm" variant="outline" onClick={addProject}>
+                <FolderPlus /> Add project
+              </Button>
+            </div>
+          )}
+          {projects.map((p) => {
+            const projectThreads = threads.filter((t) => t.projectId === p.id);
+            const open = !collapsed.has(p.id);
+            return (
+              <div key={p.id} className="mt-0.5">
+                <div className="group flex items-center rounded-md hover:bg-sidebar-accent">
+                  <button className="flex h-7.5 min-w-0 flex-1 items-center gap-1.5 px-1.5 text-left font-medium text-sidebar-foreground/80" onClick={() => toggle(p.id)} title={p.path}>
+                    <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground/60 transition-transform", open && "rotate-90")} />
+                    <span className="truncate">{p.name}</span>
+                  </button>
+                  <div className="flex pr-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                    <IconButton label="Project settings" onClick={() => setView({ kind: "project-settings", projectId: p.id })} className="size-6">
+                      <SlidersHorizontal />
+                    </IconButton>
+                    <IconButton label="New thread" onClick={() => setView({ kind: "new-thread", projectId: p.id })} className="size-6">
+                      <Plus />
+                    </IconButton>
+                  </div>
+                </div>
+                {open && projectThreads.length === 0 && <div className="py-1 pl-7 text-xs text-muted-foreground/70">No threads yet</div>}
+                {open &&
+                  projectThreads.map((t) => {
+                    const status: Status = approvals.some((a) => a.threadId === t.id) ? "awaiting-approval" : t.status;
+                    const active = view.kind === "thread" && view.threadId === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        className={cn(
+                          "flex h-7.5 w-full items-center gap-2.5 rounded-md pr-2 pl-6.5 text-left text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-sidebar-foreground",
+                          active && "bg-sidebar-accent text-sidebar-foreground",
+                        )}
+                        onClick={() => setView({ kind: "thread", threadId: t.id })}
+                        title={`${t.title}\n${STATUS_LABEL[status]}`}
+                      >
+                        <StatusDot status={status} />
+                        <span className="min-w-0 flex-1 truncate">{t.title}</span>
+                        <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground/60">{timeAgo(t.updatedAt)}</span>
+                      </button>
+                    );
+                  })}
+              </div>
+            );
+          })}
+        </nav>
+      </aside>
+
+      <main className="relative flex min-w-0 flex-1 flex-col">
+        {view.kind === "empty" && (
+          <div className="m-auto flex flex-col items-center gap-1.5 p-6 text-center">
+            <Logo className="mb-2.5 size-11 rounded-xl text-xl shadow-lg" />
+            <h1 className="text-lg font-semibold tracking-tight">{projects.length ? "Pick up a thread" : "Welcome to nimis"}</h1>
+            <p className="mb-3 max-w-85 text-muted-foreground">
+              {projects.length
+                ? "Choose a thread in the sidebar, or start a new one in a project."
+                : "Add a git repository, then start threads that each run Claude Code in their own worktree."}
+            </p>
+            {projects.length ? (
+              <Button onClick={() => setView({ kind: "new-thread", projectId: projects[0].id })}>
+                <Plus /> New thread in {projects[0].name}
+              </Button>
+            ) : (
+              <Button onClick={addProject}>
+                <FolderPlus /> Add project
+              </Button>
+            )}
+          </div>
+        )}
+        {view.kind === "thread" && currentThread && (
+          <ThreadView key={view.threadId} thread={currentThread} approvals={approvals.filter((a) => a.threadId === view.threadId)} />
+        )}
+        {view.kind === "new-thread" && settings && currentProject && (
+          <NewThread
+            key={view.projectId}
+            project={currentProject}
+            settings={settings}
+            onCreated={(t) => {
+              upsertThread(t);
+              setView({ kind: "thread", threadId: t.id });
+            }}
+          />
+        )}
+        {view.kind === "project-settings" && currentProject && <ProjectSettings key={view.projectId} project={currentProject} />}
+        {view.kind === "settings" && settings && <SettingsView settings={settings} onSaved={setSettings} />}
+      </main>
+    </div>
+  );
+}
+
+const composerClass = "rounded-xl bg-card shadow-lg [&_[data-slot=input-group]]:rounded-xl";
+
+/** Stops the running turn; shown in place of the send button while Claude works. */
+function StopButton({ onClick }: { onClick: () => void }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <PromptInputSubmit status="streaming" type="button" variant="secondary" className="rounded-full bg-foreground text-background hover:bg-foreground/85" aria-label="Stop" onClick={onClick} />
+      </TooltipTrigger>
+      <TooltipContent>Stop</TooltipContent>
+    </Tooltip>
+  );
+}
+
+function ThreadView({ thread, approvals }: { thread: Thread; approvals: ApprovalRequest[] }) {
+  const { events, partial } = useThreadEvents(thread.id);
+  const [draft, setDraft] = useState("");
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [removeWorktree, setRemoveWorktree] = useState(true);
+
+  const busy = thread.status === "running" || thread.status === "awaiting-approval";
+  const settingUp = thread.status === "creating" || thread.status === "setting-up";
+  const status: Status = approvals.length ? "awaiting-approval" : thread.status;
+
+  const send = async () => {
+    const text = draft.trim();
+    if (!text) return;
+    setDraft("");
+    try {
+      await window.nimis.sendMessage(thread.id, text);
+    } catch (err) {
+      setDraft(text);
+      showError(err);
+    }
+  };
+
+  const remove = async () => {
+    try {
+      await window.nimis.deleteThread(thread.id, thread.worktreePath != null && removeWorktree);
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <header className="drag flex items-center gap-4 border-b pt-9 pr-4 pb-3 pl-6">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          {renaming !== null ? (
+            <Input
+              className="h-7 max-w-140 text-[15px] font-semibold"
+              autoFocus
+              value={renaming}
+              onChange={(e) => setRenaming(e.target.value)}
+              onBlur={() => {
+                void window.nimis.renameThread(thread.id, renaming);
+                setRenaming(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+                if (e.key === "Escape") setRenaming(null);
+              }}
+            />
+          ) : (
+            <h1
+              className="no-drag w-fit max-w-full cursor-text truncate text-[15px] font-semibold tracking-tight"
+              onDoubleClick={() => setRenaming(thread.title)}
+              title="Double-click to rename"
+            >
+              {thread.title}
+            </h1>
+          )}
+          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-muted-foreground [&_svg]:size-3.25 [&_svg]:shrink-0">
+            <span className={cn("flex items-center gap-1.5 font-medium", STATUS_TEXT[status])}>
+              <StatusDot status={status} />
+              {STATUS_LABEL[status]}
+            </span>
+            {thread.branch ? (
+              <span className="flex min-w-0 items-center gap-1.5 font-mono" title="Branch">
+                <GitBranch />
+                <span className="truncate">{thread.branch}</span>
+              </span>
+            ) : (
+              <span className="flex items-center gap-1.5" title="Runs in the project folder, not a worktree">
+                <HardDrive />
+                Project folder
+              </span>
+            )}
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button className="flex items-center gap-1.5 hover:text-foreground" onClick={() => window.nimis.openPath(thread.cwd)}>
+                  <FolderOpen />
+                  {/* A worktree folder is named after its branch, so only the project folder needs a label. */}
+                  {!thread.branch && basename(thread.cwd)}
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>Open {thread.cwd}</TooltipContent>
+            </Tooltip>
+            {thread.model && (
+              <span className="flex items-center gap-1.5" title="Model">
+                <Cpu />
+                {modelLabel(thread.model)}
+              </span>
+            )}
+            {thread.costUsd > 0 && <span className="tabular-nums">${thread.costUsd.toFixed(2)}</span>}
+          </div>
+        </div>
+        <IconButton label="Delete thread" onClick={() => setDeleting(true)} className="hover:bg-destructive/10 hover:text-destructive">
+          <Trash2 />
+        </IconButton>
+      </header>
+
+      <Timeline events={events} partial={partial} approvals={approvals} running={busy} settingUp={settingUp} />
+
+      <div className="px-6 pb-5">
+        <div className="mx-auto max-w-3xl">
+          <PromptInput className={composerClass} onSubmit={() => void send()}>
+            <PromptInputBody>
+              <PromptInputTextarea
+                className="min-h-13"
+                placeholder={settingUp ? "Setting up the worktree…" : busy ? "Send a follow-up (it runs after this turn)…" : "Reply to Claude…"}
+                value={draft}
+                disabled={settingUp}
+                onChange={(e) => setDraft(e.target.value)}
+              />
+            </PromptInputBody>
+            <PromptInputFooter>
+              <PromptInputTools>
+                <PermissionSelect value={thread.permissionMode} onChange={(mode) => window.nimis.setPermissionMode(thread.id, mode).catch(showError)} />
+              </PromptInputTools>
+              {busy && !draft.trim() ? (
+                <StopButton onClick={() => window.nimis.interruptThread(thread.id).catch(showError)} />
+              ) : (
+                <PromptInputSubmit className="rounded-full" disabled={settingUp || !draft.trim()} aria-label="Send">
+                  <ArrowUp />
+                </PromptInputSubmit>
+              )}
+            </PromptInputFooter>
+          </PromptInput>
+        </div>
+      </div>
+
+      <AlertDialog open={deleting} onOpenChange={setDeleting}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this thread?</AlertDialogTitle>
+            <AlertDialogDescription>"{thread.title}" and its history will be removed from nimis.</AlertDialogDescription>
+          </AlertDialogHeader>
+          {thread.worktreePath && (
+            <div className="flex items-start gap-2.5">
+              <Checkbox id="remove-worktree" checked={removeWorktree} onCheckedChange={(v) => setRemoveWorktree(v === true)} className="mt-0.5" />
+              <Label htmlFor="remove-worktree" className="flex-col items-start gap-1 font-normal">
+                Also remove the worktree and branch
+                <span className="text-xs text-muted-foreground">
+                  If it has uncommitted changes, nothing is deleted. A branch with unmerged commits is kept.
+                </span>
+              </Label>
+            </div>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={remove}>
+              Delete thread
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}
+
+function NewThread({ project, settings, onCreated }: { project: Project; settings: Settings; onCreated: (t: Thread) => void }) {
+  const [prompt, setPrompt] = useState("");
+  const [workspace, setWorkspace] = useState<"worktree" | "local">("worktree");
+  const [mode, setMode] = useState<PermissionMode>(settings.defaultPermissionMode);
+  const [model, setModel] = useState(settings.defaultModel);
+  const [submitting, setSubmitting] = useState(false);
+
+  const submit = async () => {
+    if (!prompt.trim() || submitting) return;
+    setSubmitting(true);
+    try {
+      onCreated(await window.nimis.createThread({ projectId: project.id, prompt, workspace, permissionMode: mode, model: model || undefined }));
+    } catch (err) {
+      showError(err);
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="m-auto flex w-full max-w-180 flex-col gap-4.5 px-6 py-10">
+      <h1 className="text-center text-[22px] font-semibold tracking-tight">
+        What should Claude work on in <span className="text-muted-foreground">{project.name}</span>?
+      </h1>
+      <PromptInput className={composerClass} onSubmit={() => void submit()}>
+        <PromptInputBody>
+          <PromptInputTextarea autoFocus className="min-h-30" placeholder="Describe the task…" value={prompt} onChange={(e) => setPrompt(e.target.value)} />
+        </PromptInputBody>
+        <PromptInputFooter>
+          <PromptInputTools className="gap-2">
+            <ToggleGroup
+              type="single"
+              variant="outline"
+              size="sm"
+              value={workspace}
+              onValueChange={(v) => v && setWorkspace(v as "worktree" | "local")}
+              aria-label="Where the thread runs"
+            >
+              <ToggleGroupItem value="worktree" className="h-7 gap-1.5 px-2.5 text-xs">
+                <GitBranch className="size-3.5" /> New worktree
+              </ToggleGroupItem>
+              <ToggleGroupItem value="local" className="h-7 gap-1.5 px-2.5 text-xs">
+                <HardDrive className="size-3.5" /> Project folder
+              </ToggleGroupItem>
+            </ToggleGroup>
+            <PermissionSelect value={mode} onChange={setMode} />
+            <ModelSelect value={model} onChange={setModel} pill />
+          </PromptInputTools>
+          <PromptInputSubmit className="rounded-full" disabled={!prompt.trim() || submitting} status={submitting ? "submitted" : undefined} aria-label="Start thread">
+            {submitting ? undefined : <ArrowUp />}
+          </PromptInputSubmit>
+        </PromptInputFooter>
+      </PromptInput>
+      <p className="text-center text-xs text-muted-foreground/80">
+        {workspace === "worktree" ? (
+          <>
+            Creates a <code className="font-mono">{settings.branchPrefix}…</code> branch from the latest default branch.{" "}
+          </>
+        ) : (
+          <>Runs directly in {project.path}. </>
+        )}
+        <kbd className="rounded border border-b-2 px-1 font-sans text-[11px]">↩</kbd> to start,{" "}
+        <kbd className="rounded border border-b-2 px-1 font-sans text-[11px]">⇧</kbd> <kbd className="rounded border border-b-2 px-1 font-sans text-[11px]">↩</kbd> for a new line
+      </p>
+    </div>
+  );
+}
+
+function useFlash(): [boolean, () => void] {
+  const [on, setOn] = useState(false);
+  return [
+    on,
+    () => {
+      setOn(true);
+      setTimeout(() => setOn(false), 1500);
+    },
+  ];
+}
+
+function FormPage({ title, subtitle, children }: { title: string; subtitle: ReactNode; children: ReactNode }) {
+  return (
+    <div className="overflow-y-auto">
+      <div className="mx-auto flex w-full max-w-170 flex-col gap-5 px-6 pt-13 pb-10">
+        <header>
+          <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
+          <p className="mt-1 text-muted-foreground">{subtitle}</p>
+        </header>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** One labelled setting inside a card. */
+function SettingRow({ id, title, description, children, stacked }: { id?: string; title: string; description: ReactNode; children: ReactNode; stacked?: boolean }) {
+  return (
+    <div className={cn("flex gap-6 px-4.5 py-4 not-first:border-t", stacked ? "flex-col gap-2.5" : "items-start")}>
+      <div className="min-w-0 flex-1">
+        <Label htmlFor={id} className="font-medium">
+          {title}
+        </Label>
+        <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>
+      </div>
+      <div className={stacked ? "w-full" : "w-70 shrink-0"}>{children}</div>
+    </div>
+  );
+}
+
+function SaveBar({ saved, onSave }: { saved: boolean; onSave: () => void }) {
+  return (
+    <div className="flex items-center justify-end gap-2.5">
+      {saved && <span className="text-xs text-success">Saved</span>}
+      <Button onClick={onSave}>Save changes</Button>
+    </div>
+  );
+}
+
+function ProjectSettings({ project }: { project: Project }) {
+  const [name, setName] = useState(project.name);
+  const [script, setScript] = useState(project.setupScript);
+  const [saved, flash] = useFlash();
+  const [removing, setRemoving] = useState(false);
+
+  const save = async () => {
+    try {
+      await window.nimis.updateProject(project.id, { name, setupScript: script });
+      flash();
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  return (
+    <FormPage title={project.name} subtitle={<span className="font-mono text-xs">{project.path}</span>}>
+      <Card className="gap-0 py-0">
+        <SettingRow id="project-name" title="Name" description="Shown in the sidebar.">
+          <Input id="project-name" value={name} onChange={(e) => setName(e.target.value)} />
+        </SettingRow>
+        <SettingRow
+          id="setup-script"
+          stacked
+          title="Worktree setup script"
+          description={
+            <>
+              Runs in each new worktree before Claude starts, through your login shell. Available:{" "}
+              {["NIMIS_PROJECT_ROOT", "NIMIS_WORKTREE_PATH", "NIMIS_BRANCH", "NIMIS_THREAD_ID"].map((v) => (
+                <code key={v} className="mr-1 rounded border bg-muted px-1 font-mono text-[11px]">
+                  {v}
+                </code>
+              ))}
+            </>
+          }
+        >
+          <Textarea
+            id="setup-script"
+            rows={6}
+            className="font-mono text-xs"
+            placeholder={'pnpm install\ncp "$NIMIS_PROJECT_ROOT/.env" .'}
+            value={script}
+            onChange={(e) => setScript(e.target.value)}
+          />
+        </SettingRow>
+      </Card>
+      <SaveBar saved={saved} onSave={save} />
+
+      <Card className="gap-0 py-0">
+        <div className="flex items-center gap-6 px-4.5 py-4">
+          <div className="min-w-0 flex-1">
+            <div className="font-medium">Remove project</div>
+            <p className="mt-0.5 text-xs text-muted-foreground">Removes the project and its threads from nimis. Files and worktrees on disk are left alone.</p>
+          </div>
+          <Button variant="outline" className="text-destructive" onClick={() => setRemoving(true)}>
+            Remove
+          </Button>
+        </div>
+      </Card>
+
+      <AlertDialog open={removing} onOpenChange={setRemoving}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Remove {project.name}?</AlertDialogTitle>
+            <AlertDialogDescription>Its threads are removed from nimis too. Nothing on disk is deleted.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={() => window.nimis.removeProject(project.id).catch(showError)}>
+              Remove project
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </FormPage>
+  );
+}
+
+function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: Settings) => void }) {
+  const [draft, setDraft] = useState(settings);
+  const [saved, flash] = useFlash();
+  const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setDraft((d) => ({ ...d, [key]: value }));
+
+  const save = async () => {
+    try {
+      onSaved(await window.nimis.updateSettings(draft));
+      flash();
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  return (
+    <FormPage title="Settings" subtitle="Defaults for new threads and worktrees.">
+      <Card className="gap-0 py-0">
+        <SettingRow id="branch-prefix" title="Branch prefix" description="Prepended to the branch nimis creates for each worktree.">
+          <Input id="branch-prefix" className="font-mono text-xs" value={draft.branchPrefix} onChange={(e) => set("branchPrefix", e.target.value)} />
+        </SettingRow>
+        <SettingRow id="worktrees-dir" title="Worktrees folder" description="Each project gets a subfolder here.">
+          <Input id="worktrees-dir" className="font-mono text-xs" value={draft.worktreesDir} onChange={(e) => set("worktreesDir", e.target.value)} />
+        </SettingRow>
+        <SettingRow title="Default model" description="The model new threads start with. You can pick another per thread.">
+          <ModelSelect value={draft.defaultModel} onChange={(v) => set("defaultModel", v)} />
+        </SettingRow>
+        <SettingRow title="Default permissions" description="How new threads handle tool calls. You can change it per thread.">
+          <Select value={draft.defaultPermissionMode} onValueChange={(v) => set("defaultPermissionMode", v as PermissionMode)}>
+            <SelectTrigger size="sm" className="w-full" aria-label="Default permissions">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {PERMISSION_MODES.map((m) => (
+                <SelectItem key={m.value} value={m.value}>
+                  {m.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </SettingRow>
+      </Card>
+      <SaveBar saved={saved} onSave={save} />
+    </FormPage>
+  );
+}

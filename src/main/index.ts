@@ -1,0 +1,74 @@
+import { join } from "node:path";
+import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
+import type { BackendEvent } from "@shared/types";
+import { createHandlers } from "./api";
+import { Backend } from "./backend";
+import { Store } from "./db";
+
+let mainWindow: BrowserWindow | null = null;
+let backend: Backend;
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 1400,
+    height: 900,
+    minWidth: 900,
+    minHeight: 600,
+    title: "nimis",
+    titleBarStyle: "hiddenInset",
+    backgroundColor: "#0f1115",
+    webPreferences: {
+      preload: join(import.meta.dirname, "../preload/index.cjs"),
+      contextIsolation: true,
+      sandbox: true,
+    },
+  });
+  mainWindow.on("closed", () => (mainWindow = null));
+
+  // Open external links in the browser, never inside the app window.
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    void shell.openExternal(url);
+    return { action: "deny" };
+  });
+
+  if (process.env.ELECTRON_RENDERER_URL) void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL);
+  else void mainWindow.loadFile(join(import.meta.dirname, "../renderer/index.html"));
+}
+
+function emit(event: BackendEvent): void {
+  mainWindow?.webContents.send("nimis:event", event);
+}
+
+function registerIpc(): void {
+  const handlers = createHandlers(backend, {
+    async pickDirectory() {
+      const result = await dialog.showOpenDialog(mainWindow!, {
+        title: "Add a project",
+        buttonLabel: "Add project",
+        properties: ["openDirectory"],
+      });
+      return result.canceled ? null : (result.filePaths[0] ?? null);
+    },
+    async openPath(path) {
+      await shell.openPath(path);
+    },
+  });
+  for (const [name, fn] of Object.entries(handlers)) {
+    ipcMain.handle(`nimis:${name}`, (_e, ...args) => (fn as (...a: unknown[]) => unknown)(...args));
+  }
+}
+
+app.whenReady().then(() => {
+  const store = new Store(join(app.getPath("userData"), "nimis.db"));
+  backend = new Backend(store, emit);
+  registerIpc();
+  createWindow();
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on("before-quit", () => backend?.shutdown());
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") app.quit();
+});

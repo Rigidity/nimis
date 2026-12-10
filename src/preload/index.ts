@@ -1,0 +1,34 @@
+import { contextBridge, ipcRenderer } from "electron";
+import type { BackendEvent, NimisApi } from "@shared/types";
+
+const call =
+  (name: string) =>
+  (...args: unknown[]) =>
+    ipcRenderer.invoke(`nimis:${name}`, ...args);
+
+const api: NimisApi = {
+  listProjects: call("listProjects"),
+  addProject: call("addProject"),
+  updateProject: call("updateProject"),
+  removeProject: call("removeProject"),
+  listThreads: call("listThreads"),
+  createThread: call("createThread"),
+  sendMessage: call("sendMessage"),
+  interruptThread: call("interruptThread"),
+  setPermissionMode: call("setPermissionMode"),
+  renameThread: call("renameThread"),
+  deleteThread: call("deleteThread"),
+  getEvents: call("getEvents"),
+  pendingApprovals: call("pendingApprovals"),
+  resolveApproval: call("resolveApproval"),
+  openPath: call("openPath"),
+  getSettings: call("getSettings"),
+  updateSettings: call("updateSettings"),
+  onEvent(listener) {
+    const handler = (_e: unknown, event: BackendEvent) => listener(event);
+    ipcRenderer.on("nimis:event", handler);
+    return () => ipcRenderer.removeListener("nimis:event", handler);
+  },
+};
+
+contextBridge.exposeInMainWorld("nimis", api);

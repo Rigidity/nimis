@@ -1,0 +1,124 @@
+import { query, type PermissionResult, type Query, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { PermissionMode, Thread } from "@shared/types";
+
+/** A push-based async iterable used as the streaming prompt for a Claude Code session. */
+class MessageQueue implements AsyncIterable<SDKUserMessage> {
+  private items: SDKUserMessage[] = [];
+  private waiting: ((r: IteratorResult<SDKUserMessage>) => void) | null = null;
+  private closed = false;
+
+  push(item: SDKUserMessage): void {
+    if (this.closed) return;
+    if (this.waiting) {
+      const resolve = this.waiting;
+      this.waiting = null;
+      resolve({ value: item, done: false });
+    } else {
+      this.items.push(item);
+    }
+  }
+
+  close(): void {
+    this.closed = true;
+    this.waiting?.({ value: undefined, done: true });
+    this.waiting = null;
+  }
+
+  [Symbol.asyncIterator](): AsyncIterator<SDKUserMessage> {
+    return {
+      next: () => {
+        const item = this.items.shift();
+        if (item) return Promise.resolve({ value: item, done: false });
+        if (this.closed) return Promise.resolve({ value: undefined, done: true });
+        return new Promise((resolve) => (this.waiting = resolve));
+      },
+    };
+  }
+}
+
+export interface RunnerHooks {
+  onMessage(message: SDKMessage): void;
+  /** Asks the user to approve a tool call; resolves with their decision. */
+  requestApproval(
+    toolName: string,
+    input: Record<string, unknown>,
+    toolUseId: string,
+    reason: string | undefined,
+    signal: AbortSignal,
+  ): Promise<PermissionResult>;
+  /** The session ended, either because it was stopped or because it failed. */
+  onExit(error: Error | null): void;
+}
+
+/** One live agent session for a thread. ThreadRunner is the real one; the sandbox can swap in a fake. */
+export interface AgentRunner {
+  send(text: string): void;
+  interrupt(): Promise<void>;
+  setPermissionMode(mode: PermissionMode): Promise<void>;
+  stop(): void;
+}
+
+export type RunnerFactory = (thread: Thread, hooks: RunnerHooks) => AgentRunner;
+
+/**
+ * Owns one live Claude Code session for a thread. The session stays open between turns,
+ * so follow-up messages go to the same process; after an app restart the thread resumes
+ * from its stored session id.
+ */
+export class ThreadRunner implements AgentRunner {
+  private queue = new MessageQueue();
+  private q: Query;
+  private stopped = false;
+
+  constructor(thread: Thread, hooks: RunnerHooks) {
+    const q = query({
+      prompt: this.queue,
+      options: {
+        cwd: thread.cwd,
+        resume: thread.sessionId ?? undefined,
+        model: thread.model ?? undefined,
+        permissionMode: thread.permissionMode,
+        // Lets the user switch a live session into bypass mode later; it does not enable it.
+        allowDangerouslySkipPermissions: true,
+        systemPrompt: { type: "preset", preset: "claude_code" },
+        tools: { type: "preset", preset: "claude_code" },
+        // Stream text as it is written; the backend relays it without storing it.
+        includePartialMessages: true,
+        canUseTool: (toolName, input, { signal, decisionReason, toolUseID }) =>
+          hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal),
+      },
+    });
+    this.q = q;
+
+    (async () => {
+      try {
+        for await (const message of q) hooks.onMessage(message);
+        hooks.onExit(null);
+      } catch (err) {
+        hooks.onExit(this.stopped ? null : err instanceof Error ? err : new Error(String(err)));
+      }
+    })();
+  }
+
+  send(text: string): void {
+    this.queue.push({
+      type: "user",
+      message: { role: "user", content: text },
+      parent_tool_use_id: null,
+    });
+  }
+
+  async interrupt(): Promise<void> {
+    await this.q.interrupt();
+  }
+
+  async setPermissionMode(mode: PermissionMode): Promise<void> {
+    await this.q.setPermissionMode(mode);
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.queue.close();
+    this.q.close();
+  }
+}
