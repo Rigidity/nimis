@@ -8,7 +8,6 @@
 // All state (database, demo repo, worktrees) lives in the --dir folder, .sandbox by default.
 // Delete that folder to start over.
 
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -20,6 +19,7 @@ import type { BackendEvent } from "@shared/types";
 import { createHandlers } from "../main/api";
 import { Backend, DEFAULT_SETTINGS } from "../main/backend";
 import { Store } from "../main/db";
+import { git } from "../main/git";
 import { FakeRunner } from "./fakeRunner";
 
 const root = resolve(import.meta.dirname, "../..");
@@ -63,7 +63,7 @@ const backend = new Backend(store, emit, args.fake ? (thread, hooks) => new Fake
 
 // Keep sandbox worktrees inside the sandbox folder unless the user changed the setting.
 if (backend.getSettings().worktreesDir === DEFAULT_SETTINGS.worktreesDir) {
-  backend.updateSettings({ worktreesDir: join(dir, "worktrees"), branchPrefix: "sandbox/" });
+  await backend.updateSettings({ worktreesDir: join(dir, "worktrees"), branchPrefix: "sandbox/" });
 }
 
 // First run: create a small demo repository and register it, so there's something to click on.
@@ -72,10 +72,9 @@ if (backend.listProjects().length === 0) {
   if (!existsSync(join(repo, ".git"))) {
     mkdirSync(repo, { recursive: true });
     writeFileSync(join(repo, "README.md"), "# demo\n\nA throwaway repository for the nimis sandbox.\n");
-    const git = (...a: string[]) => execFileSync("git", a, { cwd: repo, stdio: "ignore" });
-    git("init", "-q", "-b", "main");
-    git("add", ".");
-    git("-c", "user.name=nimis sandbox", "-c", "user.email=sandbox@localhost", "commit", "-qm", "Initial commit");
+    await git(repo, "init", "-q", "-b", "main");
+    await git(repo, "add", ".");
+    await git(repo, "-c", "user.name=nimis sandbox", "-c", "user.email=sandbox@localhost", "commit", "-qm", "Initial commit");
   }
   const project = await backend.addProject(repo);
   backend.updateProject(project.id, { setupScript: 'echo "Setting up $NIMIS_BRANCH"' });

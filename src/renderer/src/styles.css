@@ -157,24 +157,3 @@
     -webkit-app-region: no-drag;
   }
 }
-
-/* "Working" indicator */
-@keyframes typing-bounce {
-  0%,
-  60%,
-  100% {
-    opacity: 0.3;
-    transform: translateY(0);
-  }
-  30% {
-    opacity: 1;
-    transform: translateY(-3px);
-  }
-}
-@utility typing-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 9999px;
-  background: var(--muted-foreground);
-  animation: typing-bounce 1.2s infinite ease-in-out;
-}

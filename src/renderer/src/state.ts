@@ -44,7 +44,7 @@ export function useBackendState() {
   const upsertProject = (project: Project) =>
     setProjects((ps) => [...ps.filter((p) => p.id !== project.id), project].sort((a, b) => a.name.localeCompare(b.name)));
 
-  /** Adds or replaces a thread locally, ahead of the backend's thread-updated event. */
+  /** Adds a thread locally if it isn't known yet, ahead of the backend's thread-updated event. */
   const upsertThread = (thread: Thread) =>
     setThreads((ts) => (ts.some((t) => t.id === thread.id) ? ts : [thread, ...ts]));
 

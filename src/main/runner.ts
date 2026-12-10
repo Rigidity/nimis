@@ -52,7 +52,8 @@ export interface RunnerHooks {
 
 /** One live agent session for a thread. ThreadRunner is the real one; the sandbox can swap in a fake. */
 export interface AgentRunner {
-  send(text: string): void;
+  /** Queues a user message; `uuid` comes back in the `user_message_uuids` of the result that consumed it. */
+  send(text: string, uuid: string): void;
   interrupt(): Promise<void>;
   setPermissionMode(mode: PermissionMode): Promise<void>;
   stop(): void;
@@ -100,11 +101,12 @@ export class ThreadRunner implements AgentRunner {
     })();
   }
 
-  send(text: string): void {
+  send(text: string, uuid: string): void {
     this.queue.push({
       type: "user",
       message: { role: "user", content: text },
       parent_tool_use_id: null,
+      uuid: uuid as SDKUserMessage["uuid"],
     });
   }
 

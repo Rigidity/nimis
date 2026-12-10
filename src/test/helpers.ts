@@ -1,0 +1,86 @@
+// Helpers for tests that need real git repositories and a backend with the fake agent.
+// Everything is created under the OS temp folder and never touches the user's own data.
+
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { BackendEvent } from "@shared/types";
+import { Backend } from "../main/backend";
+import { Store } from "../main/db";
+import { FakeRunner } from "../sandbox/fakeRunner";
+
+const identity = ["-c", "user.name=nimis test", "-c", "user.email=test@localhost", "-c", "commit.gpgsign=false"];
+
+export function tempDir(): string {
+  return mkdtempSync(join(tmpdir(), "nimis-test-"));
+}
+
+export function sh(cwd: string, ...args: string[]): string {
+  return execFileSync("git", [...identity, ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
+
+/** A repository with one commit on `main`. */
+export function makeRepo(path: string): string {
+  execFileSync("git", ["init", "-q", "-b", "main", path]);
+  writeFileSync(join(path, "README.md"), "hi\n");
+  sh(path, "add", ".");
+  sh(path, "commit", "-qm", "Initial commit");
+  return path;
+}
+
+/** Commits a change to `file` in `repo`. */
+export function commit(repo: string, file: string, content: string, message = `Change ${file}`): void {
+  writeFileSync(join(repo, file), content);
+  sh(repo, "add", file);
+  sh(repo, "commit", "-qm", message);
+}
+
+/**
+ * A user's clone of a remote: `origin` is a bare repository, and `clone` tracks it. `advanceOrigin`
+ * pushes a new commit to origin from elsewhere, leaving the clone's local `main` behind.
+ */
+export function makeClone(dir: string) {
+  const origin = join(dir, "origin.git");
+  const seed = makeRepo(join(dir, "seed"));
+  execFileSync("git", ["clone", "-q", "--bare", seed, origin]);
+  const clone = join(dir, "clone");
+  execFileSync("git", ["clone", "-q", origin, clone]);
+  let n = 0;
+  return {
+    origin,
+    clone,
+    advanceOrigin() {
+      commit(seed, `upstream-${++n}.txt`, `${n}\n`);
+      sh(seed, "push", "-q", origin, "main");
+    },
+  };
+}
+
+export async function waitFor(check: () => boolean, what: string, timeoutMs = 10_000): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > timeoutMs) throw new Error(`Timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+/** A backend on a fresh database, driven by the fake agent at 2% of its normal delays. */
+export async function makeBackend(dir: string) {
+  const store = new Store(join(dir, "nimis.db"));
+  const events: BackendEvent[] = [];
+  let runnersCreated = 0;
+  const backend = new Backend(store, (e) => events.push(e), (thread, hooks) => {
+    runnersCreated++;
+    return new FakeRunner(thread, hooks, { timeScale: 0.02 });
+  });
+  await backend.updateSettings({ worktreesDir: join(dir, "worktrees"), branchPrefix: "test/" });
+  return {
+    store,
+    backend,
+    events,
+    runnersCreated: () => runnersCreated,
+    thread: (id: string) => backend.listThreads().find((t) => t.id === id),
+    statusOf: (id: string) => backend.listThreads().find((t) => t.id === id)?.status,
+  };
+}

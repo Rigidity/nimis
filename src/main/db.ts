@@ -1,7 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
-import type { PermissionMode, Project, Settings, StoredEvent, Thread, ThreadEvent, ThreadStatus } from "@shared/types";
+import type { PermissionMode, Project, Settings, StoredEvent, Thread, ThreadEvent, ThreadStatus, Workspace } from "@shared/types";
 
-const MIGRATIONS = [
+/** Schema migrations, in order. Append new ones; never edit one that has shipped. */
+export const MIGRATIONS = [
   `CREATE TABLE projects (
      id TEXT PRIMARY KEY,
      name TEXT NOT NULL,
@@ -34,6 +35,9 @@ const MIGRATIONS = [
      PRIMARY KEY (thread_id, seq)
    );
    CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);`,
+  // Record which workspace the user chose, so a thread whose worktree failed isn't run in the project root.
+  `ALTER TABLE threads ADD COLUMN workspace TEXT NOT NULL DEFAULT 'local';
+   UPDATE threads SET workspace = 'worktree' WHERE worktree_path IS NOT NULL;`,
 ];
 
 type Row = Record<string, unknown>;
@@ -54,6 +58,7 @@ function toThread(r: Row): Thread {
     projectId: r.project_id as string,
     title: r.title as string,
     status: r.status as ThreadStatus,
+    workspace: r.workspace as Workspace,
     cwd: r.cwd as string,
     worktreePath: (r.worktree_path as string | null) ?? null,
     branch: (r.branch as string | null) ?? null,
@@ -67,7 +72,7 @@ function toThread(r: Row): Thread {
   };
 }
 
-const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "createdAt">, string> = {
+const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "createdAt">, string> = {
   title: "title",
   status: "status",
   cwd: "cwd",
@@ -145,17 +150,18 @@ export class Store {
   insertThread(t: Thread): void {
     this.db
       .prepare(
-        `INSERT INTO threads (id, project_id, title, status, cwd, worktree_path, branch, session_id, model,
+        `INSERT INTO threads (id, project_id, title, status, workspace, cwd, worktree_path, branch, session_id, model,
            permission_mode, cost_usd, error, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
-        t.id, t.projectId, t.title, t.status, t.cwd, t.worktreePath, t.branch, t.sessionId, t.model,
+        t.id, t.projectId, t.title, t.status, t.workspace, t.cwd, t.worktreePath, t.branch, t.sessionId, t.model,
         t.permissionMode, t.costUsd, t.error, t.createdAt, t.updatedAt,
       );
   }
 
-  updateThread(id: string, patch: Partial<Thread>): Thread {
+  /** Returns the updated thread, or undefined if it no longer exists. */
+  updateThread(id: string, patch: Partial<Thread>): Thread | undefined {
     const sets: string[] = [];
     const values: (string | number | null)[] = [];
     const full = { ...patch, updatedAt: patch.updatedAt ?? Date.now() };
@@ -166,7 +172,7 @@ export class Store {
       }
     }
     this.db.prepare(`UPDATE threads SET ${sets.join(", ")} WHERE id = ?`).run(...values, id);
-    return this.getThread(id)!;
+    return this.getThread(id);
   }
 
   deleteThread(id: string): void {

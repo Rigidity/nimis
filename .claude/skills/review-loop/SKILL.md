@@ -62,9 +62,9 @@ Work on a `rigidity/` branch (lowercase; never `Rigidity/`) created from a fresh
 - **Git.** Call git through `git()` / `execFile` with an argument array, never a shell string. Anything that removes things in the user's repository must refuse to lose work: `git worktree remove` without `--force`, `git branch -d` not `-D`.
 - **Electron.** `src/main/index.ts` (window, IPC wiring) and `src/preload/` (sandboxed, built as CommonJS). Keep `contextIsolation` and `sandbox` on, and keep opening external links in the browser.
 - **UI.** React in `src/renderer/src`: `App.tsx` (sidebar, thread view, new-thread page, settings), `Timeline.tsx` (turning stored events into messages and tool calls), `state.ts` (live state from backend events). Build with the shadcn/ui components in `components/ui` and the AI Elements in `components/ai-elements`, Tailwind classes, and the theme tokens in `styles.css` (including `success`, `warning` and `info`), rather than new CSS. `CLAUDE.md` says how to add shadcn and AI Elements components and the fix-ups each needs.
-- **Sandbox.** `src/sandbox/server.ts` serves the real backend over HTTP; `fakeRunner.ts` is the scripted agent, driven by trigger words in the message (`tool`, `slow`, `fail`, `long`). Add a trigger when a new behaviour needs one to be testable.
+- **Sandbox.** `src/sandbox/server.ts` serves the real backend over HTTP; `fakeRunner.ts` is the scripted agent, driven by trigger words in the message (`tool`, `tools`, `agent`, `slow`, `fail`, `apierror`, `crash`, `long`; the README lists what each does). Add a trigger when a new behaviour needs one to be testable.
 
-**Tests.** nimis has no test runner yet. Pure logic is where tests pay off first: `buildItems` in `Timeline.tsx`, `Store` in `db.ts` (against a temporary database file), `slugify` and `resolveBaseRef` in `git.ts` (against a temporary repository), and `Backend` flows driven by `FakeRunner` (creating a thread with a worktree, approvals, interrupts, restart recovery). When a change needs a regression test and there's no runner, add Vitest as part of the change (a `vitest` devDependency, an `npm test` script, tests next to the file as `*.test.ts`), record it as a provisional decision for the user, and update `CLAUDE.md` so later work uses it. For behaviour only visible in the UI, the regression check is a sandbox flow: write its steps under "How it was verified" in the Brief.
+**Tests.** Vitest (`npm test`), with tests next to the file as `*.test.ts`. `src/test/helpers.ts` builds temporary git repositories (including a clone whose local `main` is behind its remote) and a `Backend` driven by `FakeRunner` at a fraction of its delays, on a temporary database. The existing suites show the patterns: `src/main/backend.test.ts` (thread, turn, approval and restart flows), `src/main/git.test.ts` (worktrees and branch removal against real repositories) and `src/renderer/src/timelineItems.test.ts` (how stored events become timeline rows and tool states; keep that logic in `timelineItems.ts`, free of React, so it stays testable). For behaviour only visible in the UI, the regression check is a sandbox flow: write its steps under "How it was verified" in the Brief.
 
 Use what's already there before writing helpers: `cn` from `@/lib/utils`, the `upsertProject` / `upsertThread` helpers in `state.ts`, `createHandlers` in `api.ts`, and the existing shadcn and AI Elements components. A feature that the desktop app and the sandbox both host needs to work in both.
 
@@ -89,7 +89,7 @@ The built-in `code-review` skill is an alternative for the correctness focus on 
 Reviewers are sometimes confidently wrong. Before acting on a finding, check it, cheapest way first:
 
 - **A claim about types or wiring**: `npm run typecheck` often settles it.
-- **A claimed bug in logic**: write the failing test first (section 2), or a scratch script in `<scratchpad>/review-loop/scratch/` run from the repo root with `npx tsx <script>.mts`, which can build a `Store` and a `Backend` with `FakeRunner` against a temporary database and a temporary git repository. Give it the `.mts` extension (outside the repo, a `.ts` file is treated as CommonJS and top-level `await` fails) and import the repo's modules by absolute path. Never point one at the user's real nimis database (`~/Library/Application Support/nimis`) or a real project.
+- **A claimed bug in logic**: write the failing test first (section 2); for a quick look before that, a scratch script in `<scratchpad>/review-loop/scratch/` run from the repo root with `npx tsx <script>.mts`, which can build a `Store` and a `Backend` with `FakeRunner` against a temporary database and a temporary git repository. Give it the `.mts` extension (outside the repo, a `.ts` file is treated as CommonJS and top-level `await` fails) and import the repo's modules by absolute path. Never point one at the user's real nimis database (`~/Library/Application Support/nimis`) or a real project.
 - **A claimed UI bug**: reproduce it in the browser sandbox with the fake agent (`npm run sandbox:fake` in the background, then drive `http://127.0.0.1:4791` with an agent browser). Never launch the Electron app (`npm run dev`, `npm start`, `electron`) to check a claim; it opens windows on the user's desktop. Electron-only behaviour (window dragging, native dialogs, the preload bridge) can't be checked in the sandbox; reason from the code and say so in the report.
 - **A claim that depends on the real Agent SDK** (message shapes, streaming, permissions, resume): check `sdk.d.ts` first. Run a real session only if that can't settle it, using `claude-haiku-5-5`, a throwaway repository in the scratchpad and a prompt that finishes in one or two turns, and report what it cost.
 - **A claimed missing test**: check whether an existing test or recorded sandbox check already covers it.
@@ -100,7 +100,7 @@ A finding you can't reproduce is rejected unless you can see from the code that 
 
 Mark each finding in the review log as **confirmed**, **rejected** (with the evidence), or **deferred** (real but out of scope, with where it's recorded), and add rejected ones to the Brief's Previously rejected list and deferred ones to Out of scope, so later rounds don't raise them again. Fix every confirmed blocker and major finding, and minor ones when they're cheap. Each confirmed correctness finding gets a regression test, or a sandbox check written into "How it was verified" when it's only visible in the UI. Nits are optional.
 
-Then run `npm run typecheck` (and `npm test` once it exists), rerun the sandbox flows for what you touched, update the Brief, and commit (section 7). Restart the sandbox after changing anything under `src/main` or `src/sandbox`; renderer changes hot-reload.
+Then run `npm run typecheck` and `npm test`, rerun the sandbox flows for what you touched, update the Brief, and commit (section 7). Restart the sandbox after changing anything under `src/main` or `src/sandbox`; renderer changes hot-reload.
 
 ## 5. When to stop
 
@@ -129,7 +129,7 @@ nimis has no CI yet, so these are the whole gate. Fix anything they report:
 npm ci            # only if package.json or package-lock.json changed
 npm run typecheck
 npm run build
-npm test          # once a test runner exists
+npm test
 ```
 
 - **Sandbox pass.** If anything under `src/renderer`, `src/main` or `src/sandbox` changed, restart `npm run sandbox:fake` and rerun every flow under "How it was verified", plus the core path: create a thread with a worktree, approve a tool call, send a follow-up, stop a turn, delete the thread with its worktree. For styling changes, check both themes (toggle the `dark` class on `<html>`). Then stop the sandbox and close the browser tab.

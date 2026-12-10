@@ -22,6 +22,7 @@ npm install          # also downloads the Electron binary
 npm run dev          # the desktop app, with hot reload
 npm run build        # production build into out/
 npm run typecheck
+npm test             # Vitest: backend flows with the fake agent, git against temporary repos, timeline logic
 ```
 
 The app keeps its database at `~/Library/Application Support/nimis/nimis.db`. New worktrees go to `~/.nimis/worktrees/<project>/<thread>` by default; you can change the folder and the branch prefix in Settings.
@@ -45,10 +46,14 @@ The fake agent (`src/sandbox/fakeRunner.ts`) reacts to words in each message:
 
 | Word in the message | What the fake agent does |
 | --- | --- |
+| `tools` | Calls Bash and Edit in one message, each needing approval in "Ask before tools" mode. |
 | `tool` | Calls Bash. In "Ask before tools" mode this raises an approval card. |
+| `agent` | Runs a subagent, whose own messages stay out of the main timeline. |
 | `slow` | Takes about 8 seconds, so you can test Stop. |
 | `fail` | Ends the turn with an error result. |
-| `long` | Writes a long reply, for testing scrolling. |
+| `apierror` | Ends the turn with an API error, the way a rate limit or overload does. |
+| `crash` | Ends the whole session with an error, like a Claude Code process that dies. |
+| `long` | Streams a long markdown reply, for testing streaming and scrolling. |
 | anything else | Echoes the message back. |
 
 ## Layout

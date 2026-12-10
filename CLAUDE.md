@@ -7,7 +7,7 @@ An Electron + React desktop orchestrator for Claude Code. README.md covers the f
 Don't launch the Electron app (`npm run dev`, `npm start` or `electron` directly) to check your work: it opens windows on the user's desktop. Use the browser sandbox instead:
 
 1. Start `npm run sandbox:fake` in the background. Use `npm run sandbox` only when the change depends on real Claude Code behavior, because it spends tokens.
-2. Drive http://127.0.0.1:4791 with an agent browser. The fake agent's trigger words (`tool`, `slow`, `fail`, `long`) are listed in the README.
+2. Drive http://127.0.0.1:4791 with an agent browser. The fake agent's trigger words (`tool`, `tools`, `agent`, `slow`, `fail`, `apierror`, `crash`, `long`) are listed in the README.
 3. Restart the sandbox after changing anything under `src/main` or `src/sandbox`. Renderer changes hot-reload.
 4. Stop the sandbox and close your browser tab when you're done.
 
@@ -17,7 +17,7 @@ To take a change all the way to a reviewed PR, use the `review-loop` skill in `.
 
 ## Checks
 
-Run `npm run typecheck` and `npm run build` before you finish.
+Run `npm run typecheck`, `npm test` and `npm run build` before you finish. Tests use Vitest and sit next to the file they cover as `*.test.ts`. Backend tests drive a real `Backend` with `FakeRunner` against a temporary database and temporary git repositories (helpers in `src/test/helpers.ts`); never point a test at the user's real data.
 
 ## Conventions
 

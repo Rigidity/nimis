@@ -35,11 +35,15 @@ export interface Project {
 
 export type ThreadStatus = "creating" | "setting-up" | "idle" | "running" | "awaiting-approval" | "error";
 
+export type Workspace = "worktree" | "local";
+
 export interface Thread {
   id: string;
   projectId: string;
   title: string;
   status: ThreadStatus;
+  /** What the user chose; a "worktree" thread must never run outside its worktree. */
+  workspace: Workspace;
   /** Absolute path the Claude Code session runs in: the worktree, or the project root. */
   cwd: string;
   /** Set when the thread owns a git worktree. */
@@ -63,6 +67,8 @@ export type ThreadEvent =
   | { kind: "sdk"; message: unknown }
   | { kind: "setup"; stream: "stdout" | "stderr" | "info"; text: string }
   | { kind: "error"; text: string }
+  /** The user denied this tool call (with or without a reason). */
+  | { kind: "denied"; toolUseId: string }
   /** The user stopped the turn; the turn's result that follows is not a failure. */
   | { kind: "interrupted" };
 
@@ -97,7 +103,7 @@ export interface CreateThreadInput {
   prompt: string;
   title?: string;
   /** "worktree" creates a new branch and worktree; "local" runs in the project root. */
-  workspace: "worktree" | "local";
+  workspace: Workspace;
   model?: string;
   permissionMode?: PermissionMode;
 }
@@ -126,7 +132,8 @@ export interface NimisApi {
   interruptThread(threadId: string): Promise<void>;
   setPermissionMode(threadId: string, mode: PermissionMode): Promise<void>;
   renameThread(threadId: string, title: string): Promise<void>;
-  deleteThread(threadId: string, removeWorktree: boolean): Promise<void>;
+  /** Resolves with the branch it kept, if removing the worktree left a branch with unmerged commits. */
+  deleteThread(threadId: string, removeWorktree: boolean): Promise<{ keptBranch: string | null }>;
   getEvents(threadId: string): Promise<StoredEvent[]>;
   pendingApprovals(): Promise<ApprovalRequest[]>;
   resolveApproval(id: string, allow: boolean, message?: string): Promise<void>;

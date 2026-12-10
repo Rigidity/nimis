@@ -10,6 +10,7 @@ import {
   type Project,
   type Settings,
   type Thread,
+  type ThreadStatus,
 } from "@shared/types";
 import {
   AlertDialog,
@@ -42,9 +43,8 @@ type View =
   | { kind: "project-settings"; projectId: string }
   | { kind: "settings" };
 
-type Status = Thread["status"];
 
-const STATUS_LABEL: Record<Status, string> = {
+const STATUS_LABEL: Record<ThreadStatus, string> = {
   creating: "Creating worktree",
   "setting-up": "Running setup",
   idle: "Ready",
@@ -53,7 +53,7 @@ const STATUS_LABEL: Record<Status, string> = {
   error: "Error",
 };
 
-const STATUS_DOT: Record<Status, string> = {
+const STATUS_DOT: Record<ThreadStatus, string> = {
   idle: "bg-success",
   running: "bg-info animate-pulse ring-3 ring-info/20",
   creating: "bg-info animate-pulse ring-3 ring-info/20",
@@ -62,7 +62,7 @@ const STATUS_DOT: Record<Status, string> = {
   error: "bg-destructive",
 };
 
-const STATUS_TEXT: Record<Status, string> = {
+const STATUS_TEXT: Record<ThreadStatus, string> = {
   idle: "text-success",
   running: "text-info",
   creating: "text-info",
@@ -74,7 +74,7 @@ const STATUS_TEXT: Record<Status, string> = {
 /** Radix Select can't hold an empty value, so "Claude Code default" ("") uses a sentinel. */
 const DEFAULT_MODEL = "__default";
 
-function StatusDot({ status }: { status: Status }) {
+function StatusDot({ status }: { status: ThreadStatus }) {
   return <span className={cn("size-1.75 shrink-0 rounded-full", STATUS_DOT[status])} />;
 }
 
@@ -124,11 +124,11 @@ function IconButton({ label, onClick, children, className }: { label: string; on
 
 const pillTrigger = "h-7! rounded-full px-2.5 text-xs gap-1.5 shadow-none";
 
-function PermissionSelect({ value, onChange }: { value: PermissionMode; onChange: (mode: PermissionMode) => void }) {
+function PermissionSelect({ value, onChange, pill }: { value: PermissionMode; onChange: (mode: PermissionMode) => void; pill?: boolean }) {
   return (
     <Select value={value} onValueChange={(v) => onChange(v as PermissionMode)}>
-      <SelectTrigger size="sm" className={pillTrigger} aria-label="Permission mode">
-        <Shield className="size-3.5" />
+      <SelectTrigger size="sm" className={pill ? pillTrigger : "w-full"} aria-label="Permission mode">
+        {pill && <Shield className="size-3.5" />}
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -265,7 +265,7 @@ export function App() {
                 {open && projectThreads.length === 0 && <div className="py-1 pl-7 text-xs text-muted-foreground/70">No threads yet</div>}
                 {open &&
                   projectThreads.map((t) => {
-                    const status: Status = approvals.some((a) => a.threadId === t.id) ? "awaiting-approval" : t.status;
+                    const status: ThreadStatus = approvals.some((a) => a.threadId === t.id) ? "awaiting-approval" : t.status;
                     const active = view.kind === "thread" && view.threadId === t.id;
                     return (
                       <button
@@ -354,7 +354,10 @@ function ThreadView({ thread, approvals }: { thread: Thread; approvals: Approval
 
   const busy = thread.status === "running" || thread.status === "awaiting-approval";
   const settingUp = thread.status === "creating" || thread.status === "setting-up";
-  const status: Status = approvals.length ? "awaiting-approval" : thread.status;
+  // A worktree thread whose worktree was never created has nowhere safe to run.
+  const stranded = thread.workspace === "worktree" && !thread.worktreePath && !settingUp;
+  const canSend = !settingUp && !stranded;
+  const status: ThreadStatus = approvals.length ? "awaiting-approval" : thread.status;
 
   const send = async () => {
     const text = draft.trim();
@@ -370,7 +373,8 @@ function ThreadView({ thread, approvals }: { thread: Thread; approvals: Approval
 
   const remove = async () => {
     try {
-      await window.nimis.deleteThread(thread.id, thread.worktreePath != null && removeWorktree);
+      const { keptBranch } = await window.nimis.deleteThread(thread.id, thread.worktreePath != null && removeWorktree);
+      if (keptBranch) toast.info(`Kept the branch ${keptBranch}: it has commits that aren't merged.`);
     } catch (err) {
       showError(err);
     }
@@ -452,20 +456,28 @@ function ThreadView({ thread, approvals }: { thread: Thread; approvals: Approval
             <PromptInputBody>
               <PromptInputTextarea
                 className="min-h-13"
-                placeholder={settingUp ? "Setting up the worktree…" : busy ? "Send a follow-up (it runs after this turn)…" : "Reply to Claude…"}
+                placeholder={
+                  settingUp
+                    ? "Setting up the worktree…"
+                    : stranded
+                      ? "This thread's worktree was never created. Delete it and start a new thread."
+                      : busy
+                        ? "Send a follow-up (it runs after this turn)…"
+                        : "Reply to Claude…"
+                }
                 value={draft}
-                disabled={settingUp}
+                disabled={!canSend}
                 onChange={(e) => setDraft(e.target.value)}
               />
             </PromptInputBody>
             <PromptInputFooter>
               <PromptInputTools>
-                <PermissionSelect value={thread.permissionMode} onChange={(mode) => window.nimis.setPermissionMode(thread.id, mode).catch(showError)} />
+                <PermissionSelect pill value={thread.permissionMode} onChange={(mode) => window.nimis.setPermissionMode(thread.id, mode).catch(showError)} />
               </PromptInputTools>
               {busy && !draft.trim() ? (
                 <StopButton onClick={() => window.nimis.interruptThread(thread.id).catch(showError)} />
               ) : (
-                <PromptInputSubmit className="rounded-full" disabled={settingUp || !draft.trim()} aria-label="Send">
+                <PromptInputSubmit className="rounded-full" disabled={!canSend || !draft.trim()} aria-label="Send">
                   <ArrowUp />
                 </PromptInputSubmit>
               )}
@@ -547,7 +559,7 @@ function NewThread({ project, settings, onCreated }: { project: Project; setting
                 <HardDrive className="size-3.5" /> Project folder
               </ToggleGroupItem>
             </ToggleGroup>
-            <PermissionSelect value={mode} onChange={setMode} />
+            <PermissionSelect pill value={mode} onChange={setMode} />
             <ModelSelect value={model} onChange={setModel} pill />
           </PromptInputTools>
           <PromptInputSubmit className="rounded-full" disabled={!prompt.trim() || submitting} status={submitting ? "submitted" : undefined} aria-label="Start thread">
@@ -724,18 +736,7 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
           <ModelSelect value={draft.defaultModel} onChange={(v) => set("defaultModel", v)} />
         </SettingRow>
         <SettingRow title="Default permissions" description="How new threads handle tool calls. You can change it per thread.">
-          <Select value={draft.defaultPermissionMode} onValueChange={(v) => set("defaultPermissionMode", v as PermissionMode)}>
-            <SelectTrigger size="sm" className="w-full" aria-label="Default permissions">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {PERMISSION_MODES.map((m) => (
-                <SelectItem key={m.value} value={m.value}>
-                  {m.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <PermissionSelect value={draft.defaultPermissionMode} onChange={(v) => set("defaultPermissionMode", v)} />
         </SettingRow>
       </Card>
       <SaveBar saved={saved} onSave={save} />
