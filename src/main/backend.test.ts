@@ -1,10 +1,10 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Thread } from "@shared/types";
 import { buildItems, currentTurnStart, toolCallState } from "../renderer/src/timelineItems";
-import { commit, makeBackend, makeProject, sh, tempDir, waitFor } from "../test/helpers";
+import { commit, isAlive, makeBackend, makeProject, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
 import { Backend } from "./backend";
 import { MIGRATIONS, Store } from "./db";
 
@@ -104,6 +104,36 @@ describe("worktree threads", () => {
     // The user can still delete it, keeping the worktree.
     await t.backend.deleteThread(thread.id, false);
     expect(t.thread(thread.id)).toBeUndefined();
+  });
+
+  it("a delete refused for uncommitted changes leaves the session running", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "worktree" });
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
+    writeFileSync(join(t.thread(thread.id)!.worktreePath!, "work.txt"), "unsaved\n");
+
+    await expect(t.backend.deleteThread(thread.id, true)).rejects.toThrow(/uncommitted changes/);
+
+    // Nothing was stopped: the approval is still waiting and answering it finishes the turn.
+    expect(t.statusOf(thread.id)).toBe("awaiting-approval");
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn to finish");
+    expect(t.eventKinds(thread.id)).not.toContain("error");
+  });
+
+  it("a delete that stops a turn and then fails marks where the turn ended", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "worktree" });
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
+    // A locked worktree is clean, so the delete goes ahead and stops the session, but git refuses to remove it.
+    sh(t.repo, "worktree", "lock", t.thread(thread.id)!.worktreePath!);
+
+    await expect(t.backend.deleteThread(thread.id, true)).rejects.toThrow(/thread was kept/);
+
+    expect(t.statusOf(thread.id)).toBe("idle");
+    expect(t.backend.getEvents(thread.id).at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/ended before this turn finished/) });
+    const items = buildItems(t.backend.getEvents(thread.id));
+    expect(items.findIndex((i) => i.kind === "tools")).toBeLessThan(currentTurnStart(items));
   });
 
   it("deleting a thread during its setup script stops the script and removes the worktree", async () => {
@@ -378,26 +408,33 @@ describe("restarts", () => {
   it("quitting during setup kills the script at once and leaves the restart to explain it", async () => {
     const first = await makeProject();
     const pidFile = join(first.dir, "pid");
-    first.backend.updateProject(first.project.id, { setupScript: `sh -c 'trap "" TERM; echo $$ > "${pidFile}"; exec sleep 60' & wait` });
+    first.backend.updateProject(first.project.id, { setupScript: stubbornChildScript(pidFile) });
     const thread = await first.backend.createThread({ projectId: first.project.id, prompt: "hello", workspace: "worktree" });
-    await waitFor(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() !== "", "the script to start");
-    const pid = Number(readFileSync(pidFile, "utf8"));
-    const alive = () => {
-      try {
-        process.kill(pid, 0);
-        return true;
-      } catch {
-        return false;
-      }
-    };
+    const pid = await waitForPid(pidFile);
     try {
       first.backend.shutdown();
       // Well under the 3 seconds a SIGTERM-then-SIGKILL cancel would take.
-      await waitFor(() => !alive(), "the script's child to be killed", 1500);
+      await waitFor(() => !isAlive(pid), "the script's child to be killed", 1500);
       const second = await makeBackend(first.dir); // same database
       expect(second.backend.getEvents(thread.id).at(-1)?.event).toMatchObject({ kind: "error", during: "setup", text: expect.stringMatching(/quit while/) });
     } finally {
-      if (alive()) process.kill(pid, "SIGKILL");
+      if (isAlive(pid)) process.kill(pid, "SIGKILL");
+    }
+  });
+
+  it("quitting while a delete is cancelling setup still kills the script at once", async () => {
+    const t = await makeProject();
+    const pidFile = join(t.dir, "pid");
+    t.backend.updateProject(t.project.id, { setupScript: stubbornChildScript(pidFile) });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
+    const pid = await waitForPid(pidFile);
+    try {
+      const deleting = t.backend.deleteThread(thread.id, true).catch(() => {});
+      t.backend.shutdown();
+      await waitFor(() => !isAlive(pid), "the script's child to be killed", 1500);
+      await deleting;
+    } finally {
+      if (isAlive(pid)) process.kill(pid, "SIGKILL");
     }
   });
 

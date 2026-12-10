@@ -20,7 +20,7 @@ import {
   resultFailure,
 } from "@shared/types";
 import type { Store } from "./db";
-import { addWorktree, isGitRepo, isValidBranchPrefix, KILL_NOW, removeWorktree, resolveBaseRef, runSetupScript, slugify } from "./git";
+import { addWorktree, hasUncommittedChanges, isGitRepo, isValidBranchPrefix, removeWorktree, resolveBaseRef, runSetupScript, slugify } from "./git";
 import { type AgentRunner, type RunnerFactory, ThreadRunner } from "./runner";
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -37,7 +37,10 @@ interface PendingApproval {
 
 /** A worktree thread that's still being created and set up. */
 interface Setup {
+  /** Cancels setup (SIGTERM to its script, SIGKILL after a few seconds). */
   abort: AbortController;
+  /** Kills its script at once, even mid-cancel; used when nimis quits. */
+  kill: AbortController;
   done: Promise<void>;
 }
 
@@ -175,15 +178,23 @@ export class Backend {
     if (thread.workspace === "worktree") {
       // Worktree setup can take a while (fetch, install scripts); return now and report progress as events.
       const abort = new AbortController();
-      const done = this.setUpWorktree(thread, project, settings, prompt, abort.signal).finally(() => this.setups.delete(id));
-      this.setups.set(id, { abort, done });
+      const kill = new AbortController();
+      const done = this.setUpWorktree(thread, project, settings, prompt, abort.signal, kill.signal).finally(() => this.setups.delete(id));
+      this.setups.set(id, { abort, kill, done });
     } else {
       this.startTurn(id, prompt);
     }
     return thread;
   }
 
-  private async setUpWorktree(thread: Thread, project: Project, settings: Settings, prompt: string, signal: AbortSignal): Promise<void> {
+  private async setUpWorktree(
+    thread: Thread,
+    project: Project,
+    settings: Settings,
+    prompt: string,
+    signal: AbortSignal,
+    killSignal: AbortSignal,
+  ): Promise<void> {
     try {
       const slug = `${slugify(thread.title)}-${thread.id.slice(0, 6)}`;
       const branch = `${settings.branchPrefix}${slug}`;
@@ -208,6 +219,7 @@ export class Backend {
           { NIMIS_PROJECT_ROOT: project.path, NIMIS_WORKTREE_PATH: worktreePath, NIMIS_BRANCH: branch, NIMIS_THREAD_ID: thread.id } satisfies SetupEnv,
           (stream, text) => this.appendEvent(thread.id, { kind: "setup", stream, text }),
           signal,
+          killSignal,
         );
         if (code !== 0) throw new Error(`Setup script exited with code ${code}.`);
         this.appendEvent(thread.id, { kind: "setup", stream: "info", text: "Setup script finished." });
@@ -268,7 +280,12 @@ export class Backend {
           if (error) {
             this.appendEvent(threadId, { kind: "error", text: error.message });
             this.update(threadId, { status: "error", error: error.message });
-          } else if (current.status !== "error") {
+            return;
+          }
+          // Ended mid-turn without a result (stopped for a delete that then failed, for example):
+          // mark where the turn ended, so its unfinished tool calls aren't shown as live later.
+          if (isBusy(current.status)) this.appendEvent(threadId, { kind: "error", text: "The session ended before this turn finished." });
+          if (current.status !== "error") {
             this.update(threadId, { status: "idle" });
           }
         },
@@ -359,11 +376,16 @@ export class Backend {
     // Stop setup first, so it can't create a worktree or write events after this returns.
     await this.cancelSetup(threadId);
     const thread = this.mustThread(threadId);
+    const project = this.store.getProject(thread.projectId);
+    const removing = removeWorktreeToo && !!thread.worktreePath && !!project && existsSync(thread.worktreePath);
+    // Refuse before stopping anything, so a delete that can't happen leaves the session running.
+    if (removing && (await hasUncommittedChanges(thread.worktreePath!))) {
+      throw new Error("The worktree has uncommitted changes, so it wasn't removed and the thread was kept.");
+    }
     this.stopRunner(threadId);
     let keptBranch: string | null = null;
-    if (removeWorktreeToo && thread.worktreePath) {
-      const project = this.store.getProject(thread.projectId);
-      if (project && existsSync(thread.worktreePath)) {
+    if (removing && project && thread.worktreePath) {
+      {
         try {
           const { branchKept } = await removeWorktree(project.path, thread.worktreePath, thread.branch);
           if (branchKept) keptBranch = thread.branch;
@@ -430,8 +452,11 @@ export class Backend {
 
   shutdown(): void {
     this.quitting = true;
-    // Nothing will wait for setup scripts, so kill them outright.
-    for (const setup of this.setups.values()) setup.abort.abort(KILL_NOW);
+    // Nothing will wait for setup scripts, so kill them outright, including ones already being cancelled.
+    for (const setup of this.setups.values()) {
+      setup.kill.abort();
+      setup.abort.abort();
+    }
     for (const id of [...this.runners.keys()]) this.stopRunner(id);
   }
 

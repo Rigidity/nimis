@@ -84,6 +84,11 @@ export async function addWorktree(repo: string, path: string, branch: string, ba
  * Removes a worktree (refusing if it has uncommitted changes) and then its branch, unless the
  * branch has commits that aren't merged anywhere. Resolves with whether the branch was kept.
  */
+/** Whether a worktree has uncommitted changes (including untracked files), so removing it would fail. */
+export async function hasUncommittedChanges(path: string): Promise<boolean> {
+  return (await git(path, "status", "--porcelain")) !== "";
+}
+
 export async function removeWorktree(repo: string, path: string, branch: string | null): Promise<{ branchKept: boolean }> {
   await git(repo, "worktree", "remove", path);
   if (!branch) return { branchKept: false };
@@ -125,9 +130,6 @@ export function slugify(text: string, max = 40): string {
   return slug || "thread";
 }
 
-/** Abort reason that kills a setup script at once (SIGKILL), for when nimis is quitting. */
-export const KILL_NOW = "kill-now";
-
 /** How long to wait for a setup script's output after it exits, before giving up on the pipes. */
 const OUTPUT_GRACE_MS = 1000;
 
@@ -142,6 +144,8 @@ export function runSetupScript(
   env: Record<string, string>,
   onOutput: (stream: "stdout" | "stderr" | "info", text: string) => void,
   signal?: AbortSignal,
+  /** Kills the script and everything it started at once (SIGKILL), even mid-cancel; for quitting. */
+  killSignal?: AbortSignal,
 ): Promise<number> {
   return new Promise((resolve, reject) => {
     const shell = process.env.SHELL || "/bin/sh";
@@ -159,24 +163,23 @@ export function runSetupScript(
       if (settled) return;
       settled = true;
       signal?.removeEventListener("abort", cancel);
+      killSignal?.removeEventListener("abort", killNow);
       finish();
     };
     // Cancelling settles once the script has exited, so the caller can then remove its worktree.
     const cancel = () => {
-      if (signal?.reason === KILL_NOW) {
-        signalGroup("SIGKILL");
-        return;
-      }
       signalGroup("SIGTERM");
       // Anything in the group that ignores SIGTERM gets SIGKILL, even after the shell itself exits.
       setTimeout(() => signalGroup("SIGKILL"), 3000).unref();
     };
     signal?.addEventListener("abort", cancel, { once: true });
+    const killNow = () => signalGroup("SIGKILL");
+    killSignal?.addEventListener("abort", killNow, { once: true });
     child.stdout.on("data", (d: Buffer) => onOutput("stdout", d.toString()));
     child.stderr.on("data", (d: Buffer) => onOutput("stderr", d.toString()));
     child.on("error", (err) => settle(() => reject(err)));
     child.on("exit", (code) => {
-      if (signal?.aborted) {
+      if (signal?.aborted || killSignal?.aborted) {
         settle(() => reject(new Error("Setup was cancelled.")));
         return;
       }

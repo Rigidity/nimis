@@ -2,7 +2,7 @@
 // Everything is created under the OS temp folder and never touches the user's own data.
 
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BackendEvent, Thread } from "@shared/types";
@@ -64,6 +64,29 @@ export function makeClone(dir: string) {
       sh(seed, "push", "-q", origin, "main");
     },
   };
+}
+
+/**
+ * A setup script whose background child ignores SIGTERM. The child installs its trap before writing
+ * its pid, so once the pid file has content the child is ready to be signalled.
+ */
+export function stubbornChildScript(pidFile: string): string {
+  return `sh -c 'trap "" TERM; echo $$ > "${pidFile}"; exec sleep 60' & wait`;
+}
+
+/** Waits for a pid file to be written and returns the pid in it. */
+export async function waitForPid(pidFile: string): Promise<number> {
+  await waitFor(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() !== "", "the pid file");
+  return Number(readFileSync(pidFile, "utf8"));
+}
+
+export function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function waitFor(check: () => boolean, what: string, timeoutMs = 10_000): Promise<void> {
