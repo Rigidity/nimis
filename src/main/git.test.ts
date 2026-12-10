@@ -1,8 +1,8 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { commit, makeClone, sh, tempDir } from "../test/helpers";
-import { addWorktree, isValidBranchPrefix, removeWorktree, resolveBaseRef, runSetupScript, slugify } from "./git";
+import { commit, makeClone, sh, tempDir, waitFor } from "../test/helpers";
+import { addWorktree, isValidBranchPrefix, KILL_NOW, removeWorktree, resolveBaseRef, runSetupScript, slugify } from "./git";
 
 /** A worktree on `branch`, created from the freshly fetched remote default branch like nimis does. */
 async function worktreeFromOrigin(dir: string, branch: string) {
@@ -58,8 +58,12 @@ describe("runSetupScript", () => {
     const output: string[] = [];
     const started = Date.now();
     const pidFile = join(dir, "pid");
-    const code = await runSetupScript(`sleep 30 & echo $! > "${pidFile}"; echo started`, dir, {}, (_s, text) => output.push(text));
-    process.kill(Number(readFileSync(pidFile, "utf8")));
+    let code: number;
+    try {
+      code = await runSetupScript(`sleep 30 & echo $! > "${pidFile}"; echo started`, dir, {}, (_s, text) => output.push(text));
+    } finally {
+      if (existsSync(pidFile)) process.kill(Number(readFileSync(pidFile, "utf8")));
+    }
     expect(code).toBe(0);
     expect(Date.now() - started).toBeLessThan(5000);
     expect(output.join("")).toContain("started");
@@ -70,17 +74,52 @@ describe("runSetupScript", () => {
     expect(await runSetupScript("exit 3", tempDir(), {}, () => {})).toBe(3);
   });
 
-  it("when cancelled, kills a background process that ignores SIGTERM", async () => {
-    const dir = tempDir();
+  /** Runs a script whose background child ignores SIGTERM, and returns that child's pid once known. */
+  async function stubbornChild(dir: string, signal: AbortSignal) {
     const pidFile = join(dir, "pid");
+    // The child installs the trap before writing its pid, so the pid file means it's ready.
+    const run = runSetupScript(`sh -c 'trap "" TERM; echo $$ > "${pidFile}"; exec sleep 60' & wait`, dir, {}, () => {}, signal);
+    run.catch(() => {}); // Rejections are asserted by the caller.
+    await waitFor(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() !== "", "the child's pid");
+    return { run, pid: Number(readFileSync(pidFile, "utf8")) };
+  }
+
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  it("when cancelled, settles once the script exits and still kills a child that ignores SIGTERM", async () => {
     const abort = new AbortController();
-    const run = runSetupScript(`(trap '' TERM; sleep 60) & echo $! > "${pidFile}"; wait`, dir, {}, () => {}, abort.signal);
-    await new Promise((r) => setTimeout(r, 300));
-    const pid = Number(readFileSync(pidFile, "utf8"));
-    abort.abort();
-    await expect(run).rejects.toThrow(/cancelled/);
-    await new Promise((r) => setTimeout(r, 3500));
-    expect(() => process.kill(pid, 0)).toThrow();
+    const { run, pid } = await stubbornChild(tempDir(), abort.signal);
+    try {
+      const cancelledAt = Date.now();
+      abort.abort();
+      await expect(run).rejects.toThrow(/cancelled/);
+      // Settling doesn't wait for the 3 second SIGKILL that the stubborn child needs.
+      expect(Date.now() - cancelledAt).toBeLessThan(2000);
+      await waitFor(() => !alive(pid), "the child to be killed", 6000);
+    } finally {
+      if (alive(pid)) process.kill(pid, "SIGKILL");
+    }
+  });
+
+  it("when nimis quits, kills the script and its children at once", async () => {
+    const abort = new AbortController();
+    const { run, pid } = await stubbornChild(tempDir(), abort.signal);
+    try {
+      const killedAt = Date.now();
+      abort.abort(KILL_NOW);
+      await expect(run).rejects.toThrow(/cancelled/);
+      await waitFor(() => !alive(pid), "the child to be killed", 2000);
+      expect(Date.now() - killedAt).toBeLessThan(2000);
+    } finally {
+      if (alive(pid)) process.kill(pid, "SIGKILL");
+    }
   });
 });
 

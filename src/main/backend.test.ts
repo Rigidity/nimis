@@ -3,8 +3,8 @@ import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Thread } from "@shared/types";
-import { buildItems } from "../renderer/src/timelineItems";
-import { commit, makeBackend, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
+import { buildItems, toolCallState } from "../renderer/src/timelineItems";
+import { commit, makeBackend, makeProject, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
 import { Backend } from "./backend";
 import { MIGRATIONS, Store } from "./db";
 
@@ -24,10 +24,8 @@ describe("worktree threads", () => {
   });
 
   it("runs a worktree thread's session in its worktree, not the project folder", async () => {
-    const dir = tempDir();
-    const repo = makeRepo(join(dir, "repo"));
-    const t = await makeBackend(dir);
-    const project = await t.backend.addProject(repo);
+    const t = await makeProject();
+    const { repo, project } = t;
     const thread = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "worktree" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
     const { worktreePath } = t.thread(thread.id)!;
@@ -37,10 +35,8 @@ describe("worktree threads", () => {
   });
 
   it("a failing setup script stops the thread before any session starts", async () => {
-    const dir = tempDir();
-    const repo = makeRepo(join(dir, "repo"));
-    const t = await makeBackend(dir);
-    const project = await t.backend.addProject(repo);
+    const t = await makeProject();
+    const { project } = t;
     t.backend.updateProject(project.id, { setupScript: "echo out; echo err >&2; exit 1" });
     const thread = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "worktree" });
 
@@ -54,10 +50,8 @@ describe("worktree threads", () => {
   // Deleting while `git worktree add` itself runs takes a cleanup branch in setUpWorktree that a
   // test can't time reliably; this covers deleting before the worktree exists.
   it("deleting a thread before its worktree exists leaves no worktree or branch behind", async () => {
-    const dir = tempDir();
-    const repo = makeRepo(join(dir, "repo"));
-    const t = await makeBackend(dir);
-    const project = await t.backend.addProject(repo);
+    const t = await makeProject();
+    const { repo, project } = t;
     const thread = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "worktree" });
     // The checkbox to remove the worktree isn't shown yet, so the UI passes false.
     await t.backend.deleteThread(thread.id, false);
@@ -67,10 +61,8 @@ describe("worktree threads", () => {
   });
 
   it("deleting a thread whose setup script ignores SIGTERM still finishes", async () => {
-    const dir = tempDir();
-    const repo = makeRepo(join(dir, "repo"));
-    const t = await makeBackend(dir);
-    const project = await t.backend.addProject(repo);
+    const t = await makeProject();
+    const { project } = t;
     t.backend.updateProject(project.id, { setupScript: "trap '' TERM; echo stubborn; while true; do sleep 1; done" });
     const thread = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "worktree" });
     await waitFor(() => t.backend.getEvents(thread.id).some((e) => e.event.kind === "setup" && e.event.text.includes("stubborn")), "the script to start");
@@ -82,10 +74,8 @@ describe("worktree threads", () => {
   });
 
   it("removing a project during a thread's setup stops the script", async () => {
-    const dir = tempDir();
-    const repo = makeRepo(join(dir, "repo"));
-    const t = await makeBackend(dir);
-    const project = await t.backend.addProject(repo);
+    const t = await makeProject();
+    const { dir, project } = t;
     const marker = join(dir, "still-running");
     t.backend.updateProject(project.id, { setupScript: `echo started; sleep 2; touch "${marker}"` });
     const thread = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "worktree" });
@@ -99,11 +89,26 @@ describe("worktree threads", () => {
     expect(t.runnersCreated()).toBe(0);
   });
 
+  it("a delete that fails after cancelling setup leaves the thread in error, not still setting up", async () => {
+    const t = await makeProject();
+    const { project } = t;
+    // An untracked file makes git refuse to remove the worktree.
+    t.backend.updateProject(project.id, { setupScript: "touch junk.txt; echo started; sleep 30" });
+    const thread = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => t.backend.getEvents(thread.id).some((e) => e.event.kind === "setup" && e.event.text.includes("started")), "the script to start");
+
+    await expect(t.backend.deleteThread(thread.id, true)).rejects.toThrow(/thread was kept/);
+
+    expect(t.statusOf(thread.id)).toBe("error");
+    expect(t.backend.getEvents(thread.id).at(-1)?.event).toMatchObject({ kind: "error", during: "setup", text: "Setup was cancelled." });
+    // The user can still delete it, keeping the worktree.
+    await t.backend.deleteThread(thread.id, false);
+    expect(t.thread(thread.id)).toBeUndefined();
+  });
+
   it("deleting a thread during its setup script stops the script and removes the worktree", async () => {
-    const dir = tempDir();
-    const repo = makeRepo(join(dir, "repo"));
-    const t = await makeBackend(dir);
-    const project = await t.backend.addProject(repo);
+    const t = await makeProject();
+    const { repo, project } = t;
     t.backend.updateProject(project.id, { setupScript: "echo starting; sleep 30" });
     const thread = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "worktree" });
     await waitFor(() => t.statusOf(thread.id) === "setting-up", "setup to start");
@@ -123,10 +128,8 @@ describe("worktree threads", () => {
   });
 
   it("deleting a thread keeps a branch that has commits of its own and says so", async () => {
-    const dir = tempDir();
-    const repo = makeRepo(join(dir, "repo"));
-    const t = await makeBackend(dir);
-    const project = await t.backend.addProject(repo);
+    const t = await makeProject();
+    const { repo, project } = t;
     const thread = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "worktree" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
     const { worktreePath, branch } = t.thread(thread.id)!;
@@ -142,10 +145,8 @@ describe("worktree threads", () => {
 
 describe("turns", () => {
   async function localThread(prompt = "hello") {
-    const dir = tempDir();
-    const repo = makeRepo(join(dir, "repo"));
-    const t = await makeBackend(dir);
-    const project = await t.backend.addProject(repo);
+    const t = await makeProject();
+    const { project } = t;
     const created = await t.backend.createThread({ projectId: project.id, prompt, workspace: "local" });
     return { ...t, created };
   }
@@ -158,11 +159,8 @@ describe("turns", () => {
     t.backend.resolveApproval(request.id, true);
     expect(t.statusOf(t.created.id)).toBe("running");
     await waitFor(() => t.statusOf(t.created.id) === "idle", "the turn to finish");
-    const toolResult = t.backend.getEvents(t.created.id).flatMap((e) => {
-      const m = e.event.kind === "sdk" ? (e.event.message as { type: string; message?: { content?: { type: string; is_error?: boolean }[] } }) : null;
-      return m?.type === "user" ? (m.message?.content ?? []).filter((b) => b.type === "tool_result") : [];
-    });
-    expect(toolResult).toEqual([expect.objectContaining({ is_error: false })]);
+    const tools = buildItems(t.backend.getEvents(t.created.id)).flatMap((i) => (i.kind === "tools" ? i.tools : []));
+    expect(tools.map((tool) => toolCallState(tool, false, false))).toEqual(["output-available"]);
     expect(t.eventKinds(t.created.id)).not.toContain("denied");
   });
 
@@ -183,7 +181,7 @@ describe("turns", () => {
     await t.backend.interruptThread(t.created.id);
     t.backend.sendMessage(t.created.id, "please fail");
     await waitFor(() => t.statusOf(t.created.id) === "error", "the failed turn");
-    expect(t.backend.getEvents(t.created.id).some((e) => e.event.kind === "interrupted")).toBe(false);
+    expect(t.eventKinds(t.created.id).includes("interrupted")).toBe(false);
   });
 
   it("a Stop during a turn leaves the thread ready and records the stop", async () => {
@@ -192,7 +190,7 @@ describe("turns", () => {
     await t.backend.interruptThread(t.created.id);
     await waitFor(() => t.results(t.created.id).length === 1, "the result");
     expect(t.statusOf(t.created.id)).toBe("idle");
-    expect(t.backend.getEvents(t.created.id).some((e) => e.event.kind === "interrupted")).toBe(true);
+    expect(t.eventKinds(t.created.id).includes("interrupted")).toBe(true);
   });
 
   it("a follow-up queued during a turn keeps the thread busy until it's answered", async () => {
@@ -228,7 +226,7 @@ describe("turns", () => {
     await t.backend.interruptThread(t.created.id);
     await waitFor(() => resultCount() === 2, "the stopped turn");
     expect(t.statusOf(t.created.id)).toBe("idle");
-    expect(t.backend.getEvents(t.created.id).some((e) => e.event.kind === "interrupted")).toBe(true);
+    expect(t.eventKinds(t.created.id).includes("interrupted")).toBe(true);
   });
 
   it("a follow-up sent while an approval is open keeps the thread waiting for the user", async () => {
@@ -336,6 +334,8 @@ describe("restarts", () => {
     expect(status("setting-up")).toBe("error");
     expect(status("idle")).toBe("idle");
     expect(status("error")).toBe("error");
+    // A thread caught mid-turn records where the turn ended, so its unfinished tool calls aren't live later.
+    expect(backend.getEvents("running").at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/quit during this turn/) });
     // A thread caught mid-setup says why it's in error, and its setup shows as failed.
     expect(backend.getEvents("setting-up").at(-1)?.event).toMatchObject({ kind: "error", during: "setup" });
     expect(buildItems(backend.getEvents("setting-up")).find((i) => i.kind === "setup")).toMatchObject({ failed: true });

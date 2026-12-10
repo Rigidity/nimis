@@ -74,6 +74,15 @@ export async function waitFor(check: () => boolean, what: string, timeoutMs = 10
   }
 }
 
+/** A fresh backend (see makeBackend) with one project: a repository with one commit. */
+export async function makeProject() {
+  const dir = tempDir();
+  const repo = makeRepo(join(dir, "repo"));
+  const t = await makeBackend(dir);
+  const project = await t.backend.addProject(repo);
+  return { ...t, dir, repo, project };
+}
+
 /** A backend on a fresh database, driven by the fake agent at 2% of its normal delays. */
 export async function makeBackend(dir: string) {
   const store = new Store(join(dir, "nimis.db"));

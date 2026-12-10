@@ -17,9 +17,10 @@ import {
   isBusy,
   isSettingUp,
   resultFailed,
+  resultFailure,
 } from "@shared/types";
 import type { Store } from "./db";
-import { addWorktree, isGitRepo, isValidBranchPrefix, removeWorktree, resolveBaseRef, runSetupScript, slugify } from "./git";
+import { addWorktree, isGitRepo, isValidBranchPrefix, KILL_NOW, removeWorktree, resolveBaseRef, runSetupScript, slugify } from "./git";
 import { type AgentRunner, type RunnerFactory, ThreadRunner } from "./runner";
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -65,7 +66,12 @@ export class Backend {
   ) {
     // Sessions don't survive an app restart; anything mid-flight is now idle and resumes on the next message.
     for (const t of store.listThreads()) {
-      if (isBusy(t.status)) store.updateThread(t.id, { status: "idle" });
+      if (isBusy(t.status)) {
+        // The turn was cut off without a result; the error marks where it ended, so the timeline
+        // doesn't treat its unfinished tool calls as live during the next turn.
+        store.appendEvent(t.id, { kind: "error", text: "nimis quit during this turn." });
+        store.updateThread(t.id, { status: "idle" });
+      }
       if (isSettingUp(t.status)) {
         const error = "nimis quit while this thread was being set up.";
         store.appendEvent(t.id, { kind: "error", text: error, during: "setup" });
@@ -204,7 +210,15 @@ export class Backend {
       signal.throwIfAborted();
       this.startTurn(thread.id, prompt);
     } catch (err) {
-      if (signal.aborted) return; // Cancelled because the thread is being deleted.
+      if (signal.aborted) {
+        // Cancelled because the thread is being deleted. If the delete then fails (the worktree has
+        // changes), the thread stays; say what happened instead of leaving it "setting up".
+        if (this.store.getThread(thread.id)) {
+          this.appendEvent(thread.id, { kind: "error", text: "Setup was cancelled.", during: "setup" });
+          this.update(thread.id, { status: "error", error: "Setup was cancelled." });
+        }
+        return;
+      }
       const message = errorMessage(err);
       this.appendEvent(thread.id, { kind: "error", text: message, during: "setup" });
       this.update(thread.id, { status: "error", error: message });
@@ -242,11 +256,7 @@ export class Backend {
         requestApproval: (toolName, input, toolUseId, reason, signal) =>
           this.requestApproval(threadId, toolName, input, toolUseId, reason, signal),
         onExit: (error) => {
-          this.runners.delete(threadId);
-          this.pending.delete(threadId);
-          this.interrupted.delete(threadId);
-          this.clearPartial(threadId);
-          this.clearApprovals(threadId);
+          this.endSession(threadId);
           const current = this.store.getThread(threadId);
           if (!current) return;
           if (error) {
@@ -281,7 +291,7 @@ export class Backend {
       const failed = resultFailed(message);
       if (wasInterrupted && failed) this.appendEvent(threadId, { kind: "interrupted" });
       const stillBusy = this.answered(threadId, message.user_message_uuids ?? (message.user_message_uuid ? [message.user_message_uuid] : undefined));
-      const error = failed && !wasInterrupted ? (message.subtype === "success" ? message.result || "The turn ended with an error." : message.subtype) : null;
+      const error = failed && !wasInterrupted ? resultFailure(message) : null;
       // A queued follow-up is still running even if this turn failed; the failure stays in the timeline.
       const status = stillBusy ? (this.hasPendingApproval(threadId) ? "awaiting-approval" : "running") : error ? "error" : "idle";
       this.update(threadId, { status, costUsd: message.total_cost_usd, error });
@@ -317,7 +327,7 @@ export class Backend {
   }
 
   private clearPartial(threadId: string): void {
-    if (this.partials.delete(threadId)) this.emit({ type: "thread-partial", threadId, text: null });
+    if (this.partials.delete(threadId) && this.store.getThread(threadId)) this.emit({ type: "thread-partial", threadId, text: null });
   }
 
   async interruptThread(threadId: string): Promise<void> {
@@ -356,8 +366,6 @@ export class Backend {
         }
       }
     }
-    this.pending.delete(threadId);
-    this.interrupted.delete(threadId);
     this.store.deleteThread(threadId);
     this.emit({ type: "thread-deleted", threadId });
     return { keptBranch };
@@ -415,16 +423,24 @@ export class Backend {
   // Lifecycle
 
   shutdown(): void {
-    for (const setup of this.setups.values()) setup.abort.abort();
+    // nimis is quitting: nothing will wait for setup scripts, so kill them outright.
+    for (const setup of this.setups.values()) setup.abort.abort(KILL_NOW);
     for (const id of [...this.runners.keys()]) this.stopRunner(id);
   }
 
   private stopRunner(threadId: string): void {
     const runner = this.runners.get(threadId);
-    if (!runner) return;
+    this.endSession(threadId);
+    runner?.stop();
+  }
+
+  /** Forgets everything about a thread's session: its runner, queued messages, stream and approvals. */
+  private endSession(threadId: string): void {
     this.runners.delete(threadId);
+    this.pending.delete(threadId);
+    this.interrupted.delete(threadId);
+    this.clearPartial(threadId);
     this.clearApprovals(threadId);
-    runner.stop();
   }
 
   private mustThread(id: string): Thread {

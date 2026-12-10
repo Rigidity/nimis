@@ -125,6 +125,9 @@ export function slugify(text: string, max = 40): string {
   return slug || "thread";
 }
 
+/** Abort reason that kills a setup script at once (SIGKILL), for when nimis is quitting. */
+export const KILL_NOW = "kill-now";
+
 /** How long to wait for a setup script's output after it exits, before giving up on the pipes. */
 const OUTPUT_GRACE_MS = 1000;
 
@@ -160,6 +163,10 @@ export function runSetupScript(
     };
     // Cancelling settles once the script has exited, so the caller can then remove its worktree.
     const cancel = () => {
+      if (signal?.reason === KILL_NOW) {
+        signalGroup("SIGKILL");
+        return;
+      }
       signalGroup("SIGTERM");
       // Anything in the group that ignores SIGTERM gets SIGKILL, even after the shell itself exits.
       setTimeout(() => signalGroup("SIGKILL"), 3000).unref();

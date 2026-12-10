@@ -1,13 +1,12 @@
 // Turns a thread's stored events into the rows the timeline renders. Kept free of React so it
 // can be unit tested; Timeline.tsx renders the result.
 
-import { resultFailed, type StoredEvent } from "@shared/types";
+import { resultFailed, resultFailure, type StoredEvent } from "@shared/types";
 
 type Block = { type: string; [key: string]: unknown };
 type SdkMessage = { type: string; subtype?: string; message?: { content?: string | Block[] }; [key: string]: unknown };
 
 export type ToolItem = {
-  kind: "tool";
   key: string;
   id: string;
   name: string;
@@ -23,7 +22,8 @@ export type Item =
   | { kind: "assistant-text"; key: string; text: string }
   | { kind: "tools"; key: string; tools: ToolItem[] }
   | { kind: "setup"; key: string; lines: { stream: string; text: string }[]; failed: boolean }
-  | { kind: "error"; key: string; text: string }
+  /** `setup` is true for a failure to create or set up the worktree. */
+  | { kind: "error"; key: string; text: string; setup: boolean }
   | { kind: "result"; key: string; ok: boolean; stopped: boolean; label: string; durationMs: number; costUsd: number; turns: number };
 
 function resultText(content: unknown): string {
@@ -69,7 +69,7 @@ export function buildItems(events: StoredEvent[]): Item[] {
           const setup = items.findLast((i) => i.kind === "setup");
           if (setup?.kind === "setup") setup.failed = true;
         }
-        items.push({ kind: "error", key, text: event.text });
+        items.push({ kind: "error", key, text: event.text, setup: event.during === "setup" });
         break;
       }
       case "setup": {
@@ -88,7 +88,7 @@ export function buildItems(events: StoredEvent[]): Item[] {
               items.push({ kind: "assistant-text", key: `${key}.${i}`, text: String(block.text) });
             } else if (block.type === "tool_use") {
               const id = String(block.id);
-              const tool: ToolItem = { kind: "tool", key: `${key}.${i}`, id, name: String(block.name), input: block.input, denied: denied.has(id) };
+              const tool: ToolItem = { key: `${key}.${i}`, id, name: String(block.name), input: block.input, denied: denied.has(id) };
               tools.set(id, tool);
               pushTool(tool);
             }
@@ -101,13 +101,7 @@ export function buildItems(events: StoredEvent[]): Item[] {
           }
         } else if (m.type === "result") {
           const ok = !resultFailed(m);
-          const label = ok
-            ? "Done"
-            : stopped
-              ? "Stopped"
-              : m.subtype === "success"
-                ? "Failed (API error)"
-                : `Failed (${String(m.subtype).replaceAll("_", " ")})`;
+          const label = ok ? "Done" : stopped ? "Stopped" : `Failed (${resultFailure(m)})`;
           items.push({
             kind: "result",
             key,
@@ -132,11 +126,12 @@ export function buildItems(events: StoredEvent[]): Item[] {
 }
 
 /**
- * Where the turn in progress starts: just after the last turn's result. Tool calls after it can
- * still be running while the thread is busy, even if the user has sent a follow-up since.
+ * Where the turn in progress starts: just after the last turn's end. A turn ends with its result,
+ * or with an error when the session crashed or nimis quit mid-turn. Tool calls after that can still
+ * be running while the thread is busy, even if the user has sent a follow-up since.
  */
 export function currentTurnStart(items: Item[]): number {
-  return items.findLastIndex((i) => i.kind === "result");
+  return items.findLastIndex((i) => i.kind === "result" || (i.kind === "error" && !i.setup));
 }
 
 /**

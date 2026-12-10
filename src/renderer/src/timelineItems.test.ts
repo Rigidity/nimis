@@ -57,6 +57,17 @@ describe("buildItems", () => {
     expect(index).toBeGreaterThan(currentTurnStart(items));
   });
 
+  it("ends a turn at a crash or restart, so its unfinished tool calls aren't live in the next turn", () => {
+    const items = buildItems(stored({ kind: "user", text: "go" }, toolUse("a"), { kind: "error", text: "nimis quit during this turn." }, { kind: "user", text: "again" }));
+    const index = items.findIndex((i) => i.kind === "tools");
+    expect(index).toBeLessThan(currentTurnStart(items));
+  });
+
+  it("doesn't end a turn at a setup failure", () => {
+    const items = buildItems(stored({ kind: "error", text: "Setup script exited with code 1.", during: "setup" }));
+    expect(currentTurnStart(items)).toBe(-1);
+  });
+
   it("shows a tool error as an error", () => {
     const items = buildItems(stored(toolUse("a"), toolResult("a", "command not found", true)));
     const group = items.find((i) => i.kind === "tools");
@@ -86,7 +97,7 @@ describe("buildItems", () => {
         { kind: "interrupted" },
         result({ subtype: "error_during_execution", is_error: true }),
         result({ subtype: "error_during_execution", is_error: true }),
-        result({ subtype: "success", is_error: true, result: "API Error: 529" }),
+        result({ subtype: "success", is_error: true, result: "API Error: 529 Overloaded" }),
       ),
     );
     const results = items.filter((i) => i.kind === "result");
@@ -94,7 +105,7 @@ describe("buildItems", () => {
       ["Done", true, false],
       ["Stopped", false, true],
       ["Failed (error during execution)", false, false],
-      ["Failed (API error)", false, false],
+      ["Failed (API error: 529 Overloaded)", false, false],
     ]);
   });
 });

@@ -154,6 +154,12 @@ export function resultFailed(result: { subtype?: unknown; is_error?: unknown }):
   return result.subtype !== "success" || result.is_error === true;
 }
 
+/** Why a failed turn failed, in words: "API error: …" or e.g. "error during execution". */
+export function resultFailure(result: { subtype?: unknown; result?: unknown }): string {
+  if (result.subtype === "success") return `API error${typeof result.result === "string" && result.result ? `: ${result.result.replace(/^API Error:\s*/i, "")}` : ""}`;
+  return String(result.subtype).replaceAll("_", " ");
+}
+
 /** A thread whose session is working on a turn (including waiting for an approval). */
 export function isBusy(status: ThreadStatus): boolean {
   return status === "running" || status === "awaiting-approval";

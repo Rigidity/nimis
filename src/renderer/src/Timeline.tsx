@@ -86,7 +86,7 @@ function ToolCall({ item, approval, live }: { item: ToolItem; approval?: Approva
 
 function SetupCard({ lines, failed, active }: { lines: { stream: string; text: string }[]; failed: boolean; active: boolean }) {
   const [open, setOpen] = useState<boolean | null>(null);
-  const lastInfo = [...lines].reverse().find((l) => l.stream === "info")?.text ?? "";
+  const lastInfo = lines.findLast((l) => l.stream === "info")?.text ?? "";
   const state: ToolState = active ? "input-available" : failed ? "output-error" : "output-available";
   const title = active ? "Setting up worktree" : failed ? "Worktree setup failed" : "Worktree ready";
   return (
@@ -201,7 +201,7 @@ export function Timeline({
         })}
         {orphanApprovals.map((a) => (
           <div key={a.id} className="overflow-hidden rounded-lg border bg-card">
-            <ToolCall item={{ kind: "tool", key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false }} approval={a} live />
+            <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false }} approval={a} live />
           </div>
         ))}
         {partial && (

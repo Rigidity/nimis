@@ -48,38 +48,27 @@ type View =
   | { kind: "settings" };
 
 
-const STATUS_LABEL: Record<ThreadStatus, string> = {
-  creating: "Creating worktree",
-  "setting-up": "Running setup",
-  idle: "Ready",
-  running: "Working",
-  "awaiting-approval": "Needs approval",
-  error: "Error",
+const TONE = {
+  info: { dot: "bg-info animate-pulse ring-3 ring-info/20", text: "text-info" },
+  success: { dot: "bg-success", text: "text-success" },
+  warning: { dot: "bg-warning ring-3 ring-warning/20", text: "text-warning" },
+  destructive: { dot: "bg-destructive", text: "text-destructive" },
 };
 
-const STATUS_DOT: Record<ThreadStatus, string> = {
-  idle: "bg-success",
-  running: "bg-info animate-pulse ring-3 ring-info/20",
-  creating: "bg-info animate-pulse ring-3 ring-info/20",
-  "setting-up": "bg-info animate-pulse ring-3 ring-info/20",
-  "awaiting-approval": "bg-warning ring-3 ring-warning/20",
-  error: "bg-destructive",
-};
-
-const STATUS_TEXT: Record<ThreadStatus, string> = {
-  idle: "text-success",
-  running: "text-info",
-  creating: "text-info",
-  "setting-up": "text-info",
-  "awaiting-approval": "text-warning",
-  error: "text-destructive",
+const STATUS: Record<ThreadStatus, { label: string; tone: keyof typeof TONE }> = {
+  creating: { label: "Creating worktree", tone: "info" },
+  "setting-up": { label: "Running setup", tone: "info" },
+  idle: { label: "Ready", tone: "success" },
+  running: { label: "Working", tone: "info" },
+  "awaiting-approval": { label: "Needs approval", tone: "warning" },
+  error: { label: "Error", tone: "destructive" },
 };
 
 /** Radix Select can't hold an empty value, so "Claude Code default" ("") uses a sentinel. */
 const DEFAULT_MODEL = "__default";
 
 function StatusDot({ status }: { status: ThreadStatus }) {
-  return <span className={cn("size-1.75 shrink-0 rounded-full", STATUS_DOT[status])} />;
+  return <span className={cn("size-1.75 shrink-0 rounded-full", TONE[STATUS[status].tone].dot)} />;
 }
 
 function errorText(err: unknown): string {
@@ -269,7 +258,6 @@ export function App() {
                 {open && projectThreads.length === 0 && <div className="py-1 pl-7 text-xs text-muted-foreground/70">No threads yet</div>}
                 {open &&
                   projectThreads.map((t) => {
-                    const status = t.status;
                     const active = view.kind === "thread" && view.threadId === t.id;
                     return (
                       <button
@@ -279,9 +267,9 @@ export function App() {
                           active && "bg-sidebar-accent text-sidebar-foreground",
                         )}
                         onClick={() => setView({ kind: "thread", threadId: t.id })}
-                        title={`${t.title}\n${STATUS_LABEL[status]}`}
+                        title={[t.title, STATUS[t.status].label, t.status === "error" ? t.error : null].filter(Boolean).join("\n")}
                       >
-                        <StatusDot status={status} />
+                        <StatusDot status={t.status} />
                         <span className="min-w-0 flex-1 truncate">{t.title}</span>
                         <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground/60">{timeAgo(t.updatedAt)}</span>
                       </button>
@@ -361,7 +349,6 @@ function ThreadView({ thread, approvals }: { thread: Thread; approvals: Approval
   // A worktree thread whose worktree was never created has nowhere safe to run.
   const stranded = thread.workspace === "worktree" && !thread.worktreePath && !settingUp;
   const canSend = !settingUp && !stranded;
-  const status = thread.status;
 
   const send = async () => {
     const text = draft.trim();
@@ -413,9 +400,12 @@ function ThreadView({ thread, approvals }: { thread: Thread; approvals: Approval
             </h1>
           )}
           <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-muted-foreground [&_svg]:size-3.25 [&_svg]:shrink-0">
-            <span className={cn("flex items-center gap-1.5 font-medium", STATUS_TEXT[status])}>
-              <StatusDot status={status} />
-              {STATUS_LABEL[status]}
+            <span
+              className={cn("flex items-center gap-1.5 font-medium", TONE[STATUS[thread.status].tone].text)}
+              title={thread.status === "error" ? (thread.error ?? undefined) : undefined}
+            >
+              <StatusDot status={thread.status} />
+              {STATUS[thread.status].label}
             </span>
             {thread.branch ? (
               <span className="flex min-w-0 items-center gap-1.5 font-mono" title="Branch">
@@ -579,11 +569,14 @@ function NewThread({ project, settings, onCreated }: { project: Project; setting
         ) : (
           <>Runs directly in {project.path}. </>
         )}
-        <kbd className="rounded border border-b-2 px-1 font-sans text-[11px]">↩</kbd> to start,{" "}
-        <kbd className="rounded border border-b-2 px-1 font-sans text-[11px]">⇧</kbd> <kbd className="rounded border border-b-2 px-1 font-sans text-[11px]">↩</kbd> for a new line
+        <Kbd>↩</Kbd> to start, <Kbd>⇧</Kbd> <Kbd>↩</Kbd> for a new line
       </p>
     </div>
   );
+}
+
+function Kbd({ children }: { children: ReactNode }) {
+  return <kbd className="rounded border border-b-2 px-1 font-sans text-[11px]">{children}</kbd>;
 }
 
 function useFlash(): [boolean, () => void] {
