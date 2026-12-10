@@ -74,6 +74,7 @@ The user's repositories (git):
 
 - Can anything lose work? Worktrees must only be removed without `--force` and branches with `-d`, and a failure there must leave the thread and the files in place.
 - Are git commands run with an argument array (`git()` / `execFile`), never a shell string built from a branch name, path or title?
+- Does the user's own git config change what a command does? Tests run with git config isolated, so they can't show this. For example, with `status.showUntrackedFiles=no`, `git status` hides untracked files and `git worktree remove` deletes them without `--force`. Anything that checks for or removes work must override such settings for that command (`-c key=value`, `--untracked-files=normal`).
 - Do names derived from user input (thread titles, project names) produce valid, unique branch names and paths, including empty, very long, unicode or punctuation-only titles?
 - What happens offline, with no remote, a detached HEAD, a remote without `HEAD`, or a worktree directory that already exists?
 

@@ -136,6 +136,30 @@ describe("worktree threads", () => {
     expect(items.findIndex((i) => i.kind === "tools")).toBeLessThan(currentTurnStart(items));
   });
 
+  it("a delete that stops an idle session and then fails adds no error", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn to finish");
+    sh(t.repo, "worktree", "lock", t.thread(thread.id)!.worktreePath!);
+
+    await expect(t.backend.deleteThread(thread.id, true)).rejects.toThrow(/thread was kept/);
+
+    expect(t.statusOf(thread.id)).toBe("idle");
+    expect(t.eventKinds(thread.id)).not.toContain("error");
+  });
+
+  it("a delete with removal refuses untracked files hidden by the user's git config", async () => {
+    const t = await makeProject();
+    sh(t.repo, "config", "status.showUntrackedFiles", "no");
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn to finish");
+    const file = join(t.thread(thread.id)!.worktreePath!, "new-file.txt");
+    writeFileSync(file, "agent's work\n");
+
+    await expect(t.backend.deleteThread(thread.id, true)).rejects.toThrow(/uncommitted changes/);
+    expect(existsSync(file)).toBe(true);
+  });
+
   it("deleting a thread during its setup script stops the script and removes the worktree", async () => {
     const t = await makeProject();
     const { repo, project } = t;

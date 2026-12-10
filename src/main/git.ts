@@ -81,16 +81,21 @@ export async function addWorktree(repo: string, path: string, branch: string, ba
 }
 
 /**
+ * Whether a worktree has uncommitted changes, including untracked files, so removing it would fail.
+ * Untracked files are always listed, whatever the user's `status.showUntrackedFiles`.
+ */
+export async function hasUncommittedChanges(path: string): Promise<boolean> {
+  return (await git(path, "status", "--porcelain", "--untracked-files=normal")) !== "";
+}
+
+/**
  * Removes a worktree (refusing if it has uncommitted changes) and then its branch, unless the
  * branch has commits that aren't merged anywhere. Resolves with whether the branch was kept.
  */
-/** Whether a worktree has uncommitted changes (including untracked files), so removing it would fail. */
-export async function hasUncommittedChanges(path: string): Promise<boolean> {
-  return (await git(path, "status", "--porcelain")) !== "";
-}
-
 export async function removeWorktree(repo: string, path: string, branch: string | null): Promise<{ branchKept: boolean }> {
-  await git(repo, "worktree", "remove", path);
+  // `git worktree remove` checks for untracked files the way `git status` lists them, so with
+  // status.showUntrackedFiles=no in the user's config it would delete them. Override it.
+  await git(repo, "-c", "status.showUntrackedFiles=normal", "worktree", "remove", path);
   if (!branch) return { branchKept: false };
   try {
     // -d: git refuses if the branch isn't merged into HEAD (or its upstream).

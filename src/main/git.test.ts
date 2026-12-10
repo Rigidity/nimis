@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { commit, isAlive, makeClone, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
-import { addWorktree, isValidBranchPrefix, removeWorktree, resolveBaseRef, runSetupScript, slugify } from "./git";
+import { addWorktree, hasUncommittedChanges, isValidBranchPrefix, removeWorktree, resolveBaseRef, runSetupScript, slugify } from "./git";
 
 /** A worktree on `branch`, created from the freshly fetched remote default branch like nimis does. */
 async function worktreeFromOrigin(dir: string, branch: string) {
@@ -40,6 +40,17 @@ describe("removeWorktree", () => {
     commit(path, "work.txt", "work\n");
     expect(await removeWorktree(clone, path, "test/own-work")).toEqual({ branchKept: true });
     expect(sh(clone, "branch", "--list", "test/own-work")).toContain("test/own-work");
+  });
+
+  it("never deletes untracked files, even when the user's config hides them from git status", async () => {
+    const dir = tempDir();
+    const { clone, path } = await worktreeFromOrigin(dir, "test/hidden-untracked");
+    sh(clone, "config", "status.showUntrackedFiles", "no");
+    writeFileSync(join(path, "new-file.txt"), "agent's work\n");
+
+    expect(await hasUncommittedChanges(path)).toBe(true);
+    await expect(removeWorktree(clone, path, "test/hidden-untracked")).rejects.toThrow();
+    expect(existsSync(join(path, "new-file.txt"))).toBe(true);
   });
 
   it("refuses to remove a worktree with uncommitted changes and leaves it alone", async () => {

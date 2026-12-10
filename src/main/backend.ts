@@ -269,11 +269,13 @@ export class Backend {
     let runner = this.runners.get(threadId);
     if (!runner) {
       const thread = this.mustThread(threadId);
-      runner = this.createRunner(thread, {
+      const created: AgentRunner = (runner = this.createRunner(thread, {
         onMessage: (m) => this.onSdkMessage(threadId, m),
         requestApproval: (toolName, input, toolUseId, reason, signal) =>
           this.requestApproval(threadId, toolName, input, toolUseId, reason, signal),
         onExit: (error) => {
+          // A session stopped earlier can finish exiting after a new one has started; leave that one be.
+          if (this.runners.has(threadId) && this.runners.get(threadId) !== created) return;
           this.endSession(threadId);
           const current = this.store.getThread(threadId);
           if (!current || this.quitting) return;
@@ -289,8 +291,8 @@ export class Backend {
             this.update(threadId, { status: "idle" });
           }
         },
-      });
-      this.runners.set(threadId, runner);
+      }));
+      this.runners.set(threadId, created);
     }
     const uuid = randomUUID();
     this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), uuid]);
@@ -377,21 +379,19 @@ export class Backend {
     await this.cancelSetup(threadId);
     const thread = this.mustThread(threadId);
     const project = this.store.getProject(thread.projectId);
-    const removing = removeWorktreeToo && !!thread.worktreePath && !!project && existsSync(thread.worktreePath);
+    const worktreePath = removeWorktreeToo && project && thread.worktreePath && existsSync(thread.worktreePath) ? thread.worktreePath : null;
     // Refuse before stopping anything, so a delete that can't happen leaves the session running.
-    if (removing && (await hasUncommittedChanges(thread.worktreePath!))) {
+    if (worktreePath && (await hasUncommittedChanges(worktreePath))) {
       throw new Error("The worktree has uncommitted changes, so it wasn't removed and the thread was kept.");
     }
     this.stopRunner(threadId);
     let keptBranch: string | null = null;
-    if (removing && project && thread.worktreePath) {
-      {
-        try {
-          const { branchKept } = await removeWorktree(project.path, thread.worktreePath, thread.branch);
-          if (branchKept) keptBranch = thread.branch;
-        } catch (err) {
-          throw new Error(`Couldn't remove the worktree (it may have uncommitted changes). The thread was kept.\n${errorMessage(err)}`);
-        }
+    if (worktreePath && project) {
+      try {
+        const { branchKept } = await removeWorktree(project.path, worktreePath, thread.branch);
+        if (branchKept) keptBranch = thread.branch;
+      } catch (err) {
+        throw new Error(`Couldn't remove the worktree (it may have uncommitted changes). The thread was kept.\n${errorMessage(err)}`);
       }
     }
     this.store.deleteThread(threadId);
