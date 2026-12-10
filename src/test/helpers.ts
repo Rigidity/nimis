@@ -8,7 +8,7 @@ import { join } from "node:path";
 import type { BackendEvent, Thread } from "@shared/types";
 import { Backend, type BackendOptions } from "../main/backend";
 import { Store } from "../main/db";
-import { FakeRunner } from "../sandbox/fakeRunner";
+import { FakeRunner, type FakeRunnerOptions } from "../sandbox/fakeRunner";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import type { Titler } from "../main/titler";
 
@@ -100,7 +100,7 @@ export async function waitFor(check: () => boolean, what: string, timeoutMs = 10
 }
 
 /** A fresh backend (see makeBackend) with one project: a repository with one commit. */
-export async function makeProject(options: { titler?: Titler; backend?: BackendOptions } = {}) {
+export async function makeProject(options: BackendTestOptions = {}) {
   const dir = tempDir();
   const repo = makeRepo(join(dir, "repo"));
   const t = await makeBackend(dir, options);
@@ -108,11 +108,18 @@ export async function makeProject(options: { titler?: Titler; backend?: BackendO
   return { ...t, dir, repo, project };
 }
 
+/** How a test backend differs from the default: a scripted title model, backend options, fake agent options. */
+export interface BackendTestOptions {
+  titler?: Titler;
+  backend?: BackendOptions;
+  fake?: FakeRunnerOptions;
+}
+
 /**
  * A backend on a fresh database, driven by the fake agent and the fake title model at 2% of their
- * normal delays. Pass `titler` to script the title model.
+ * normal delays. Pass `titler` to script the title model, and `fake` to change how the agent acts.
  */
-export async function makeBackend(dir: string, options: { titler?: Titler; backend?: BackendOptions } = {}) {
+export async function makeBackend(dir: string, options: BackendTestOptions = {}) {
   const titler = options.titler ?? new FakeTitler({ timeScale: 0.02 });
   const store = new Store(join(dir, "nimis.db"));
   const events: BackendEvent[] = [];
@@ -122,7 +129,7 @@ export async function makeBackend(dir: string, options: { titler?: Titler; backe
   const runners: FakeRunner[] = [];
   const backend = new Backend(store, (e) => events.push(e), (thread, hooks) => {
     runnerThreads.push(thread);
-    const runner = new FakeRunner(thread, hooks, { timeScale: 0.02 });
+    const runner = new FakeRunner(thread, hooks, { timeScale: 0.02, ...options.fake });
     runners.push(runner);
     return runner;
   }, titler, options.backend);

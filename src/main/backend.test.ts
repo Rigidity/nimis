@@ -1,13 +1,14 @@
 import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import type { Thread } from "@shared/types";
 import { buildItems, currentTurnStart, toolCallState } from "../renderer/src/timelineItems";
-import { FakeRunner, resetFakeUsage } from "../sandbox/fakeRunner";
+import { FakeRunner, type FakeRunnerOptions, resetFakeUsage } from "../sandbox/fakeRunner";
 import { commit, isAlive, makeBackend, makeProject, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
 import { Backend } from "./backend";
 import { MIGRATIONS, Store } from "./db";
+import type { Calibration } from "./usage";
 
 describe("worktree threads", () => {
   it("won't run a worktree thread whose worktree was never created", async () => {
@@ -650,6 +651,8 @@ describe("restarts", () => {
 });
 
 describe("plan usage", () => {
+  beforeEach(resetFakeUsage); // so no window resets partway through a test
+
   it("records usage at the end of each turn, shows it in the turn summary and keeps it across restarts", async () => {
     const t = await makeProject();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
@@ -666,21 +669,72 @@ describe("plan usage", () => {
     expect(new Backend(t.store, () => {}).getUsage()).toEqual(usage);
   });
 
-  it("estimates each turn's share of the limit once it has learned how usage tracks cost", async () => {
-    resetFakeUsage(); // so no window resets partway through
-    const t = await makeProject();
+  /** Runs four turns on one thread, enough for the fake's 5-hour window to be calibrated. */
+  async function calibrated(fake: FakeRunnerOptions = {}) {
+    const t = await makeProject({ fake });
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
     for (let i = 0; i < 3; i++) {
       t.backend.sendMessage(thread.id, `more ${i}`);
       await waitFor(() => t.results(thread.id).length === i + 2 && t.statusOf(thread.id) === "idle", "the turn");
     }
-    const shares = buildItems(t.backend.getEvents(thread.id)).flatMap((i) => (i.kind === "result" ? [i.shares] : []));
+    const sharesOf = (backend: Backend) => buildItems(backend.getEvents(thread.id)).flatMap((i) => (i.kind === "result" ? [i.shares] : []));
+    return { ...t, thread, sharesOf };
+  }
+
+  it("estimates each turn's share of the limit once it has learned how usage tracks cost", async () => {
+    const t = await calibrated();
+    const shares = t.sharesOf(t.backend);
     // The fake's 5-hour usage rises 4 points per $0.01 turn: an anchor, two samples, then an estimate.
     expect(shares.slice(0, 2)).toEqual([{}, {}]);
     expect(shares.at(-1)?.five_hour).toBeCloseTo(0.04);
-    // What it learned survives a restart.
-    expect(t.store.getValue("usageCalibration")).toHaveProperty("five_hour");
+  });
+
+  it("keeps what it learned across a restart", async () => {
+    const t = await calibrated();
+    const restarted = new Backend(t.store, () => {}, (thread, hooks) => new FakeRunner(thread, hooks, { timeScale: 0.02 }));
+    restarted.sendMessage(t.thread.id, "after the restart");
+    await waitFor(() => t.results(t.thread.id).length === 5 && t.statusOf(t.thread.id) === "idle", "the turn");
+    expect(t.sharesOf(restarted).at(-1)?.five_hour).toBeCloseTo(0.04);
+  });
+
+  it("works out a turn's cost from the session's running total when the CLI doesn't report it", async () => {
+    const t = await calibrated({ turnCost: false });
+    expect(t.sharesOf(t.backend).at(-1)?.five_hour).toBeCloseTo(0.04);
+    // A new session's running total starts again, so its first turn's cost is unknown: no estimate.
+    t.backend.sendMessage(t.thread.id, "crash");
+    await waitFor(() => t.statusOf(t.thread.id) === "error", "the crash");
+    t.backend.sendMessage(t.thread.id, "hello again");
+    await waitFor(() => t.results(t.thread.id).length === 5 && t.statusOf(t.thread.id) === "idle", "the new session's turn");
+    expect(t.sharesOf(t.backend).at(-1)).toEqual({});
+  });
+
+  const calibrationOf = (t: { store: Store }) => t.store.getValue<Calibration>("usageCalibration")!;
+
+  it("doesn't learn from a count that a turn cut off without a result is part of", async () => {
+    const t = await calibrated();
+    expect(calibrationOf(t).five_hour.tainted).toBe(false);
+    t.backend.sendMessage(t.thread.id, "crash");
+    await waitFor(() => t.statusOf(t.thread.id) === "error", "the crash");
+    expect(calibrationOf(t).five_hour.tainted).toBe(true);
+  });
+
+  it("doesn't learn from a count that an unfinished turn in a removed project is part of", async () => {
+    const t = await calibrated();
+    const other = await t.backend.addProject(makeRepo(join(t.dir, "other")));
+    await t.backend.createThread({ projectId: other.id, prompt: "use a tool", workspace: "local" });
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
+    expect(calibrationOf(t).five_hour.tainted).toBe(false);
+    // The thread is gone before its session finishes exiting, so only stopping it can say so.
+    await t.backend.removeProject(other.id);
+    expect(calibrationOf(t).five_hour.tainted).toBe(true);
+  });
+
+  it("doesn't learn from a count that a turn cut off by quitting is part of", async () => {
+    const t = await calibrated();
+    t.store.updateThread(t.thread.id, { status: "running" }); // as a quit mid-turn leaves it
+    new Backend(t.store, () => {});
+    expect(calibrationOf(t).five_hour.tainted).toBe(true);
   });
 
   /** A project whose account has reported plan usage, through one finished thread. */
@@ -706,6 +760,8 @@ describe("plan usage", () => {
     await waitFor(() => t.statusOf(other.id) === "idle", "the other thread's turn");
     expect(t.eventKinds(other.id)).not.toContain("usage");
     expect(t.usageOf(other.id)).toEqual([null]);
+    // Nor does it count toward calibration: what an API key session spends isn't plan usage.
+    expect(calibrationOf(t).five_hour.cost).toBe(0);
   });
 
   it("forgets that a session reported once it ends, so a new session has to report again", async () => {

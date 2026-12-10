@@ -113,6 +113,14 @@ export function calibrate(previous: Calibration, usage: PlanUsage, cost: number 
 }
 
 /**
+ * Spoils every window's current count, for a turn that ended without a result (a crash, a delete,
+ * a quit): its requests raised usage, but its cost will never be counted.
+ */
+export function taint(calibration: Calibration): Calibration {
+  return Object.fromEntries(Object.entries(calibration).map(([id, c]) => [id, { ...c, tainted: true }]));
+}
+
+/**
  * Each calibrated window's estimated share of its limit used by a turn that cost `cost`, from
  * the median sample. The median keeps a burst of usage from outside nimis (Claude Code in a
  * terminal, claude.ai) from skewing it.

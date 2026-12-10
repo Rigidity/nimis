@@ -11,6 +11,11 @@ export interface FakeRunnerOptions {
    * an API key, which reports none. Default true.
    */
   plan?: boolean;
+  /**
+   * Whether results report the turn's own cost (`model_usage_since_last_result`), as recent CLIs
+   * do. False leaves only the session's running total, as older ones do. Default true.
+   */
+  turnCost?: boolean;
 }
 
 /**
@@ -47,6 +52,7 @@ export class FakeRunner implements AgentRunner {
   private totalCost = 0;
   private timeScale: number;
   private plan: boolean;
+  private reportsTurnCost: boolean;
 
   constructor(
     thread: Thread,
@@ -58,6 +64,7 @@ export class FakeRunner implements AgentRunner {
     this.effort = thread.effort;
     this.timeScale = options.timeScale ?? 1;
     this.plan = options.plan ?? true;
+    this.reportsTurnCost = options.turnCost ?? true;
   }
 
   send(text: string, uuid: string): void {
@@ -163,7 +170,7 @@ export class FakeRunner implements AgentRunner {
         duration_ms: Date.now() - startedAt,
         num_turns: steps,
         total_cost_usd: this.totalCost,
-        model_usage_since_last_result: { "fake-agent": { costUSD: this.totalCost - costBefore } },
+        ...(this.reportsTurnCost ? { model_usage_since_last_result: { "fake-agent": { costUSD: this.totalCost - costBefore } } } : {}),
         user_message_uuid: uuids.at(-1),
         user_message_uuids: uuids,
         ...fields,

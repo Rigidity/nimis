@@ -199,7 +199,7 @@ const WINDOW_LABELS: Record<string, string> = {
   seven_day: "Weekly",
   seven_day_opus: "Weekly Opus",
   seven_day_sonnet: "Weekly Sonnet",
-  seven_day_overage_included: "Weekly",
+  seven_day_overage_included: "Weekly with extra usage",
   overage: "Extra usage",
 };
 
@@ -227,8 +227,12 @@ export function formatShare(share: number): string {
  * last report can be from before a reset.
  */
 export function usageAt(usage: PlanUsage, now: number): PlanUsage {
-  const reset = (w: UsageWindow) => w.resetsAt !== null && w.resetsAt <= now;
-  return { ...usage, windows: usage.windows.map((w) => (reset(w) ? { ...w, utilization: 0, status: "allowed" } : w)) };
+  return { ...usage, windows: usage.windows.map((w) => (windowHasReset(w, now) ? { ...w, utilization: 0, status: "allowed" } : w)) };
+}
+
+/** Whether a window's reset time has passed by `now`. */
+export function windowHasReset(w: UsageWindow, now: number): boolean {
+  return w.resetsAt !== null && w.resetsAt <= now;
 }
 
 /** The window closest to its limit, which is the one that will stop work first. */

@@ -1,5 +1,5 @@
 import { Gauge } from "lucide-react";
-import { formatPercent, type PlanUsage, tightestWindow, usageAt, type UsageWindow, usageWindowLabel } from "@shared/types";
+import { formatPercent, type PlanUsage, tightestWindow, usageAt, type UsageWindow, usageWindowLabel, windowHasReset } from "@shared/types";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Progress } from "@/components/ui/progress";
 import { cn } from "@/lib/utils";
@@ -28,7 +28,6 @@ export function UsageMeter({ usage }: { usage: PlanUsage | null }) {
   const current = usageAt(usage, now);
   const tightest = tightestWindow(current);
   if (!tightest) return null;
-  const hasReset = (w: UsageWindow) => w.resetsAt !== null && w.resetsAt <= now;
   const ago = timeAgo(usage.at);
   return (
     <HoverCard openDelay={150} closeDelay={100}>
@@ -56,7 +55,7 @@ export function UsageMeter({ usage }: { usage: PlanUsage | null }) {
                 </div>
                 <Bar window={w} />
                 {w.resetsAt !== null && (
-                  <div className="text-[11px] text-muted-foreground">{hasReset(w) ? "Reset since the last report" : `Resets in ${timeUntil(w.resetsAt)}`}</div>
+                  <div className="text-[11px] text-muted-foreground">{windowHasReset(w, now) ? "Reset since the last report" : `Resets in ${timeUntil(w.resetsAt)}`}</div>
                 )}
               </div>
             ))}

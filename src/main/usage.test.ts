@@ -31,6 +31,11 @@ describe("applyRateLimitInfo", () => {
     ]);
   });
 
+  it("keeps the windows it can read and drops the rest", () => {
+    const usage = applyRateLimitInfo(null, { unifiedWindows: { five_hour: { utilization: 0.5 }, seven_day: null, weird: { utilization: "lots" } } }, 1);
+    expect(usage?.windows.map((w) => w.id)).toEqual(["five_hour"]);
+  });
+
   it("ignores events that say nothing about utilization", () => {
     expect(applyRateLimitInfo(null, { status: "allowed" }, 1)).toBeNull();
     expect(applyRateLimitInfo(null, { status: "allowed", rateLimitType: "five_hour" }, 1)).toBeNull();
@@ -48,13 +53,17 @@ describe("turnCost", () => {
     expect(turnCost({ total_cost_usd: 1.5 }, 1)).toBe(0.5);
   });
 
+  it("falls back to the running total when the reported turn cost isn't a number", () => {
+    expect(turnCost({ total_cost_usd: 1.5, model_usage_since_last_result: { a: { costUSD: "?" } } }, 1)).toBe(0.5);
+  });
+
   it("gives up when the running total went down", () => {
     expect(turnCost({ total_cost_usd: 0 }, 1)).toBeNull();
   });
 });
 
 describe("calibrate and estimateShares", () => {
-  const report = (utilization: number, resetsAt = 1_000_000) => ({ windows: [{ id: "five_hour", utilization, resetsAt, status: "allowed" }], at: 0 });
+  const report = (utilization: number, resetsAt: number | null = 1_000_000) => ({ windows: [{ id: "five_hour", utilization, resetsAt, status: "allowed" }], at: 0 });
 
   it("learns usage per dollar and estimates a turn's share from it", () => {
     // 4 points per $0.10, i.e. 0.4 per dollar.
@@ -113,6 +122,28 @@ describe("calibrate and estimateShares", () => {
     c = calibrate(c, report(0.12), null, false);
     c = calibrate(c, report(0.14), 0.01, false);
     expect(c.five_hour).toMatchObject({ anchor: 0.14, samples: [] });
+  });
+
+  it("takes no sample from a rise that cost nothing", () => {
+    let c = calibrate({}, report(0.1), 0, false);
+    c = calibrate(c, report(0.14), 0, false);
+    expect(c.five_hour).toMatchObject({ anchor: 0.14, samples: [] });
+  });
+
+  it("starts counting again when a window gains or loses its reset time", () => {
+    let c = calibrate({}, report(0.1, null), 0, false);
+    c = calibrate(c, { windows: [{ id: "five_hour", utilization: 0.12, resetsAt: 1_000_000, status: "allowed" }], at: 0 }, 1, false);
+    expect(c.five_hour).toMatchObject({ anchor: 0.12, resetsAt: 1_000_000, cost: 0 });
+  });
+
+  it("keeps the last ten samples and estimates from their median", () => {
+    let c = calibrate({}, report(0), 0, false);
+    // Twelve samples of 0.1, 0.2, … 1.2 per dollar, each from a 3-point rise.
+    for (let i = 1; i <= 12; i++) c = calibrate(c, report(0.03 * i), 0.03 / (0.1 * i), false);
+    expect(c.five_hour.samples.map((x) => x.toFixed(1))).toEqual(["0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1.0", "1.1", "1.2"]);
+    expect(estimateShares(c, 1).five_hour).toBeCloseTo(0.75); // even count: the mean of the middle two
+    c = { five_hour: { ...c.five_hour, samples: [0.5, 0.1, 0.9] } };
+    expect(estimateShares(c, 1).five_hour).toBeCloseTo(0.5); // odd count: the middle one
   });
 
   it("isn't thrown far off by one burst of usage from outside nimis", () => {

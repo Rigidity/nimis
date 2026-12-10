@@ -22,11 +22,12 @@ import {
   isSettingUp,
   resultFailed,
   resultFailure,
+  usageAt,
 } from "@shared/types";
 import type { Store } from "./db";
 import { addWorktree, forgetMissingWorktree, isGitRepo, isRegisteredWorktree, isValidBranchPrefix, removeWorktree, resolveBaseRef, runSetupScript, slugify, workAtRisk } from "./git";
 import { type AgentRunner, type RunnerFactory, ThreadRunner } from "./runner";
-import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, turnCost } from "./usage";
+import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost } from "./usage";
 
 /** Where the last reported plan usage is kept, in the settings table. */
 const USAGE_KEY = "planUsage";
@@ -159,6 +160,7 @@ export class Backend {
     // Sessions don't survive an app restart; anything mid-flight is now idle and resumes on the next message.
     for (const t of store.listThreads()) {
       if (isBusy(t.status)) {
+        this.turnCutOff();
         // The turn was cut off without a result; the error marks where it ended, so the timeline
         // doesn't treat its unfinished tool calls as live during the next turn.
         store.appendEvent(t.id, { kind: "error", text: "nimis quit during this turn." });
@@ -418,6 +420,7 @@ export class Backend {
           this.endSession(threadId);
           const current = this.store.getThread(threadId);
           if (!current || this.quitting) return;
+          if (isBusy(current.status)) this.turnCutOff();
           if (error) {
             this.appendEvent(threadId, { kind: "error", text: error.message });
             this.update(threadId, { status: "error", error: error.message });
@@ -481,18 +484,29 @@ export class Backend {
 
   /**
    * Records plan usage as this turn left it, for the turn's summary, with an estimate of the
-   * turn's own share of each limit. Every turn's cost counts toward calibration, since its usage
-   * shows up in the reports, but only a session that reports usage (one on a plan) is stamped.
+   * turn's own share of each limit. Only a session that reports usage (one on a plan) is stamped
+   * or counted toward calibration.
    */
   private recordTurnUsage(threadId: string, result: Extract<SDKMessage, { type: "result" }>): void {
     if (!this.usage) return;
     const cost = turnCost(result as unknown as Record<string, unknown>, this.store.getThread(threadId)?.costUsd ?? 0);
-    const overlapped = this.store.listThreads().some((t) => t.id !== threadId && isBusy(t.status));
+    // A session that never reported usage is on an API key, so what it spends isn't plan usage.
+    if (!this.reportingSessions.has(threadId)) return;
+    const overlapped = [...this.runners.keys()].some((id) => {
+      const status = id !== threadId && this.store.getThread(id)?.status;
+      return status && isBusy(status);
+    });
     this.calibration = calibrate(this.calibration, this.usage, cost, overlapped);
     this.store.setSetting(CALIBRATION_KEY, this.calibration);
-    if (!this.reportingSessions.has(threadId)) return;
     const shares = cost === null ? {} : estimateShares(this.calibration, cost);
-    this.appendEvent(threadId, { kind: "usage", usage: this.usage, shares });
+    // A limit that has reset since the last report shows as empty, as the meter shows it.
+    this.appendEvent(threadId, { kind: "usage", usage: usageAt(this.usage, Date.now()), shares });
+  }
+
+  /** A turn ended without a result, so its usage was counted but its cost never will be. */
+  private turnCutOff(): void {
+    this.calibration = taint(this.calibration);
+    this.store.setSetting(CALIBRATION_KEY, this.calibration);
   }
 
   /**
@@ -859,6 +873,8 @@ export class Backend {
   /** Stops a thread's session; resolves once it has exited. */
   private stopRunner(threadId: string): Promise<void> {
     const runner = this.runners.get(threadId);
+    const status = this.store.getThread(threadId)?.status;
+    if (runner && status && isBusy(status)) this.turnCutOff();
     this.endSession(threadId);
     return runner?.stop() ?? Promise.resolve();
   }
