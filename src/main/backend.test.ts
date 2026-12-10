@@ -1,13 +1,15 @@
 import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Thread } from "@shared/types";
 import { buildItems, currentTurnStart, toolCallState } from "../renderer/src/timelineItems";
-import { FakeRunner, resetFakeUsage } from "../sandbox/fakeRunner";
+import { FakeRunner, type FakeRunnerOptions, resetFakeUsage } from "../sandbox/fakeRunner";
+import { FakeTitler } from "../sandbox/fakeTitler";
 import { commit, isAlive, makeBackend, makeProject, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
 import { Backend } from "./backend";
 import { MIGRATIONS, Store } from "./db";
+import type { Calibration } from "./usage";
 
 describe("worktree threads", () => {
   it("won't run a worktree thread whose worktree was never created", async () => {
@@ -650,6 +652,8 @@ describe("restarts", () => {
 });
 
 describe("plan usage", () => {
+  beforeEach(resetFakeUsage); // so no window resets partway through a test
+
   it("records usage at the end of each turn, shows it in the turn summary and keeps it across restarts", async () => {
     const t = await makeProject();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
@@ -666,32 +670,202 @@ describe("plan usage", () => {
     expect(new Backend(t.store, () => {}).getUsage()).toEqual(usage);
   });
 
-  it("estimates each turn's share of the limit once it has learned how usage tracks cost", async () => {
-    resetFakeUsage(); // so no window resets partway through
-    const t = await makeProject();
+  /**
+   * Runs four turns on one thread, enough for the fake's 5-hour window to be calibrated. Each waits
+   * for naming to finish too, since a title call in flight holds up counting (see usageInFlight).
+   */
+  async function calibrated(fake: FakeRunnerOptions = {}) {
+    const t = await makeProject({ fake });
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
-    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    const settled = (turns: number) =>
+      waitFor(() => t.results(thread.id).length === turns && t.statusOf(thread.id) === "idle" && !t.backend.titlingThreads().includes(thread.id), "the turn and its naming");
+    await settled(1);
     for (let i = 0; i < 3; i++) {
       t.backend.sendMessage(thread.id, `more ${i}`);
-      await waitFor(() => t.results(thread.id).length === i + 2 && t.statusOf(thread.id) === "idle", "the turn");
+      await settled(i + 2);
     }
-    const shares = buildItems(t.backend.getEvents(thread.id)).flatMap((i) => (i.kind === "result" ? [i.shares] : []));
+    const sharesOf = (backend: Backend) => buildItems(backend.getEvents(thread.id)).flatMap((i) => (i.kind === "result" ? [i.shares] : []));
+    return { ...t, thread, sharesOf };
+  }
+
+  it("estimates each turn's share of the limit once it has learned how usage tracks cost", async () => {
+    const t = await calibrated();
+    const shares = t.sharesOf(t.backend);
     // The fake's 5-hour usage rises 4 points per $0.01 turn: an anchor, two samples, then an estimate.
     expect(shares.slice(0, 2)).toEqual([{}, {}]);
     expect(shares.at(-1)?.five_hour).toBeCloseTo(0.04);
-    // What it learned survives a restart.
-    expect(t.store.getValue("usageCalibration")).toHaveProperty("five_hour");
   });
 
-  it("doesn't stamp a turn whose session reported no usage", async () => {
-    const t = await makeProject();
-    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local" });
-    await waitFor(() => t.statusOf(thread.id) === "running", "the turn to start");
-    // A stopped turn ends before the fake reports usage, like an API key session that never does.
-    await t.backend.interruptThread(thread.id);
-    await waitFor(() => t.results(thread.id).length === 1, "the result");
-    expect(t.eventKinds(thread.id)).not.toContain("usage");
-    expect(buildItems(t.backend.getEvents(thread.id)).find((i) => i.kind === "result")).toMatchObject({ usage: null });
+  it("keeps what it learned across a restart", async () => {
+    const t = await calibrated();
+    const restarted = new Backend(t.store, () => {}, (thread, hooks) => new FakeRunner(thread, hooks, { timeScale: 0.02 }));
+    restarted.sendMessage(t.thread.id, "after the restart");
+    await waitFor(() => t.results(t.thread.id).length === 5 && t.statusOf(t.thread.id) === "idle", "the turn");
+    expect(t.sharesOf(restarted).at(-1)?.five_hour).toBeCloseTo(0.04);
+  });
+
+  it("works out a turn's cost from the session's running total when the CLI doesn't report it", async () => {
+    const t = await calibrated({ turnCost: false });
+    expect(t.sharesOf(t.backend).at(-1)?.five_hour).toBeCloseTo(0.04);
+    // A new session's running total starts again, so its first turn's cost is unknown: no estimate.
+    t.backend.sendMessage(t.thread.id, "crash");
+    await waitFor(() => t.statusOf(t.thread.id) === "error", "the crash");
+    t.backend.sendMessage(t.thread.id, "hello again");
+    await waitFor(() => t.results(t.thread.id).length === 5 && t.statusOf(t.thread.id) === "idle", "the new session's turn");
+    expect(t.sharesOf(t.backend).at(-1)).toEqual({});
+  });
+
+  const calibrationOf = (t: { store: Store }) => t.store.getValue<Calibration>("planUsageCalibration")!;
+
+  it("doesn't learn from a count that a turn cut off without a result is part of", async () => {
+    const t = await calibrated();
+    expect(calibrationOf(t).five_hour.anchor).not.toBeNull();
+    t.backend.sendMessage(t.thread.id, "crash");
+    await waitFor(() => t.statusOf(t.thread.id) === "error", "the crash");
+    expect(calibrationOf(t).five_hour.anchor).toBeNull();
+  });
+
+  it("doesn't learn from a count that an unfinished turn in a removed project is part of", async () => {
+    const t = await calibrated();
+    const other = await t.backend.addProject(makeRepo(join(t.dir, "other")));
+    // A plan session (it has reported usage), then held at an approval mid-turn.
+    const doomed = await t.backend.createThread({ projectId: other.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(doomed.id) === "idle", "its first turn");
+    t.backend.sendMessage(doomed.id, "use a tool");
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
+    expect(calibrationOf(t).five_hour.anchor).not.toBeNull();
+    // The thread is gone before its session finishes exiting, so only stopping it can say so.
+    await t.backend.removeProject(other.id);
+    expect(calibrationOf(t).five_hour.anchor).toBeNull();
+  });
+
+  it("doesn't learn from a count that a turn cut off by quitting is part of", async () => {
+    const t = await calibrated();
+    t.store.updateThread(t.thread.id, { status: "running" }); // as a quit mid-turn leaves it
+    new Backend(t.store, () => {});
+    expect(calibrationOf(t).five_hour.anchor).toBeNull();
+  });
+
+  /** A project whose account has reported plan usage, through one finished thread. */
+  async function onPlan(options: Parameters<typeof makeProject>[0] = {}) {
+    const t = await makeProject(options);
+    const first = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(first.id) === "idle", "the first thread's turn");
+    expect(t.backend.getUsage()).not.toBeNull();
+    const usageOf = (threadId: string) => buildItems(t.backend.getEvents(threadId)).flatMap((i) => (i.kind === "result" ? [i.usage] : []));
+    return { ...t, first, usageOf };
+  }
+
+  it("stamps a turn that moved no limit by a whole point with usage as last reported", async () => {
+    const t = await onPlan();
+    t.backend.sendMessage(t.first.id, "quiet please");
+    await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the quiet turn");
+    expect(t.usageOf(t.first.id)).toEqual([t.backend.getUsage(), t.backend.getUsage()]);
+  });
+
+  it("stamps a limit that has reset since the last report as empty", async () => {
+    const t = await onPlan();
+    const fiveHour = t.backend.getUsage()!.windows.find((w) => w.id === "five_hour")!;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(fiveHour.resetsAt! + 1000);
+      t.backend.sendMessage(t.first.id, "quiet please");
+      await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the quiet turn");
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(t.usageOf(t.first.id).at(-1)?.windows.find((w) => w.id === "five_hour")?.utilization).toBe(0);
+  });
+
+  it("doesn't stamp a thread whose session never reported usage, as on an API key", async () => {
+    const t = await onPlan();
+    const other = await t.backend.createThread({ projectId: t.project.id, prompt: "quiet", workspace: "local" });
+    await waitFor(() => t.statusOf(other.id) === "idle", "the other thread's turn");
+    expect(t.eventKinds(other.id)).not.toContain("usage");
+    expect(t.usageOf(other.id)).toEqual([null]);
+    // Nor does it count toward calibration: what an API key session spends isn't plan usage.
+    expect(calibrationOf(t).five_hour.cost).toBe(0);
+  });
+
+  describe("title calls", () => {
+    /** On a plan with a title model whose calls cost $1, once the first thread is named. */
+    async function titledOnPlan() {
+      const t = await onPlan({ titler: new FakeTitler({ timeScale: 0.02, costUsd: 1 }) });
+      const named = async (id: string) => waitFor(() => !t.backend.titlingThreads().includes(id) && t.statusOf(id) === "idle", "naming to finish");
+      await named(t.first.id);
+      return { ...t, named };
+    }
+
+    it("count their cost toward calibration, since they use the same plan", async () => {
+      const t = await titledOnPlan();
+      // Naming at creation overlapped the first turn, so counting started when it finished; the
+      // second naming, after the first turn, was counted.
+      expect(calibrationOf(t).five_hour).toMatchObject({ cost: 1 });
+      t.backend.sendMessage(t.first.id, "quiet please");
+      await t.named(t.first.id);
+      expect(calibrationOf(t).five_hour.cost).toBeCloseTo(1.01);
+    });
+
+    it("drop the count when one fails, since its cost is never reported", async () => {
+      const t = await titledOnPlan();
+      t.backend.sendMessage(t.first.id, "quiet notitle");
+      await t.named(t.first.id);
+      expect(calibrationOf(t).five_hour.anchor).not.toBeNull();
+      await t.backend.regenerateTitle(t.first.id).catch(() => {});
+      expect(calibrationOf(t).five_hour).toMatchObject({ anchor: null, cost: 0 });
+    });
+
+    it("don't count for a thread whose session never reported usage", async () => {
+      const t = await titledOnPlan();
+      const before = calibrationOf(t).five_hour.cost;
+      const other = await t.backend.createThread({ projectId: t.project.id, prompt: "quiet", workspace: "local" });
+      await t.named(other.id);
+      expect(t.thread(other.id)?.titleSource).toBe("auto");
+      expect(calibrationOf(t).five_hour.cost).toBe(before);
+    });
+  });
+
+  it("forgets that a session reported once it ends, so a new session has to report again", async () => {
+    const t = await onPlan();
+    t.backend.sendMessage(t.first.id, "crash");
+    await waitFor(() => t.statusOf(t.first.id) === "error", "the crash");
+    t.backend.sendMessage(t.first.id, "quiet");
+    await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the new session's turn");
+    expect(t.usageOf(t.first.id)).toEqual([t.backend.getUsage(), null]);
+  });
+
+  it("doesn't let a session that never reported usage hold up a sample", async () => {
+    const t = await onPlan();
+    const { samples } = calibrationOf(t).five_hour;
+    // Its first turn is held at an approval before it reports anything, as an API key session never does.
+    const keyed = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local" });
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
+    t.backend.sendMessage(t.first.id, "hello again");
+    await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the turn");
+    expect(calibrationOf(t).five_hour.samples).toHaveLength(samples.length + 1);
+    // Nor does cutting off its turn drop the count, by a delete or a crash.
+    await t.backend.deleteThread(keyed.id, false);
+    const crashing = await t.backend.createThread({ projectId: t.project.id, prompt: "crash", workspace: "local" });
+    await waitFor(() => t.statusOf(crashing.id) === "error", "the crash");
+    expect(calibrationOf(t).five_hour.anchor).not.toBeNull();
+  });
+
+  it("takes a sample only at a result with no other plan session's turn in flight", async () => {
+    const t = await onPlan();
+    // A second plan session, then held at an approval so its next turn stays in flight.
+    const waiting = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(waiting.id) === "idle", "its first turn");
+    const { anchor, samples } = calibrationOf(t).five_hour;
+    expect(anchor).not.toBeNull();
+    t.backend.sendMessage(waiting.id, "use a tool");
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
+    t.backend.sendMessage(t.first.id, "hello again");
+    await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the turn");
+    // Usage rose past the span, but the waiting turn's cost isn't in yet: keep counting.
+    expect(calibrationOf(t).five_hour).toMatchObject({ anchor, samples });
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false, "no");
+    await waitFor(() => t.results(waiting.id).length === 2 && t.statusOf(waiting.id) === "idle", "the waiting turn");
+    expect(calibrationOf(t).five_hour.samples).toHaveLength(samples.length + 1);
   });
 });
 

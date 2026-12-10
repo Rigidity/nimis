@@ -20,7 +20,7 @@ function scriptedTitler(reply: (ctx: TitleContext, n: number) => string, delayMs
       return new Promise((resolve, reject) => {
         const t = setTimeout(() => {
           try {
-            resolve(reply(ctx, n));
+            resolve({ text: reply(ctx, n), costUsd: 0.001 });
           } catch (err) {
             reject(err);
           }

@@ -55,6 +55,7 @@ import { PromptInput, PromptInputBody, PromptInputFooter, PromptInputSubmit, Pro
 import { cn } from "@/lib/utils";
 import { type DropPlace, moveId } from "./reorder";
 import { useBackendState, useThreadEvents } from "./state";
+import { timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
 import { Timeline } from "./Timeline";
 import { UsageMeter } from "./UsageMeter";
 
@@ -94,15 +95,6 @@ function errorText(err: unknown): string {
 
 const showError = (err: unknown) => toast.error(errorText(err));
 
-function timeAgo(ms: number): string {
-  const s = Math.max(0, (Date.now() - ms) / 1000);
-  if (s < 60) return "now";
-  if (s < 3600) return `${Math.floor(s / 60)}m`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h`;
-  if (s < 86400 * 7) return `${Math.floor(s / 86400)}d`;
-  return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
 /** A length of time, roughly: "12m", "5h", "3d". */
 function shortDuration(ms: number): string {
   const m = Math.max(1, Math.round(ms / 60_000));
@@ -125,24 +117,8 @@ function cleanupBlocked(thread: Thread, settings: Settings | null): string | nul
   return thread.cleanupBlocked && settings && cleanupDueAt(thread, settings) !== null ? thread.cleanupBlocked : null;
 }
 
-/** When something happened, as a phrase: "just now", "3h ago", or "on Dec 3" after a week. */
-function whenText(ms: number): string {
-  const ago = timeAgo(ms);
-  if (ago === "now") return "just now";
-  return Date.now() - ms < 86_400_000 * 7 ? `${ago} ago` : `on ${ago}`;
-}
-
 const settleThread = (threadId: string) => window.nimis.settleThread(threadId).catch(showError);
 const unsettleThread = (threadId: string) => window.nimis.unsettleThread(threadId).catch(showError);
-
-/** Re-renders every minute so relative times stay current. */
-function useMinuteTick(): void {
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    const id = setInterval(() => setTick((t) => t + 1), 60_000);
-    return () => clearInterval(id);
-  }, []);
-}
 
 function basename(path: string): string {
   return path.split("/").filter(Boolean).pop() ?? path;
@@ -930,7 +906,7 @@ function SettledBanner({ thread, settings }: { thread: Thread; settings: Setting
     <div className="mb-2 flex items-center gap-2 px-1 text-xs text-muted-foreground">
       {blocked ? <TriangleAlert className="size-3.5 shrink-0 text-warning" /> : <CircleCheck className="size-3.5 shrink-0" />}
       <span className="min-w-0 flex-1">
-        Settled {whenText(thread.settledAt!)}
+        Settled {timeAgoPhrase(thread.settledAt!)}
         {blocked ? (
           <span className="text-warning"> · Not cleaned up: {blocked}</span>
         ) : (

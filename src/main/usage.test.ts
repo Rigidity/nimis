@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyRateLimitInfo, calibrate, estimateShares, turnCost } from "./usage";
+import { applyRateLimitInfo, calibrate, estimateShares, taint, turnCost } from "./usage";
 
 describe("applyRateLimitInfo", () => {
   it("takes every window from unifiedWindows, replacing what was known", () => {
@@ -31,6 +31,11 @@ describe("applyRateLimitInfo", () => {
     ]);
   });
 
+  it("keeps the windows it can read and drops the rest", () => {
+    const usage = applyRateLimitInfo(null, { unifiedWindows: { five_hour: { utilization: 0.5 }, seven_day: null, weird: { utilization: "lots" } } }, 1);
+    expect(usage?.windows.map((w) => w.id)).toEqual(["five_hour"]);
+  });
+
   it("ignores events that say nothing about utilization", () => {
     expect(applyRateLimitInfo(null, { status: "allowed" }, 1)).toBeNull();
     expect(applyRateLimitInfo(null, { status: "allowed", rateLimitType: "five_hour" }, 1)).toBeNull();
@@ -48,38 +53,114 @@ describe("turnCost", () => {
     expect(turnCost({ total_cost_usd: 1.5 }, 1)).toBe(0.5);
   });
 
+  it("falls back to the running total when the reported turn cost isn't a number", () => {
+    expect(turnCost({ total_cost_usd: 1.5, model_usage_since_last_result: { a: { costUSD: "?" } } }, 1)).toBe(0.5);
+  });
+
   it("gives up when the running total went down", () => {
     expect(turnCost({ total_cost_usd: 0 }, 1)).toBeNull();
   });
 });
 
 describe("calibrate and estimateShares", () => {
-  const report = (utilization: number, resetsAt = 1_000_000) => ({ windows: [{ id: "five_hour", utilization, resetsAt, status: "allowed" }], at: 0 });
+  const report = (utilization: number, resetsAt: number | null = 1_000_000) => ({ windows: [{ id: "five_hour", utilization, resetsAt, status: "allowed" }], at: 0 });
 
   it("learns usage per dollar and estimates a turn's share from it", () => {
     // 4 points per $0.10, i.e. 0.4 per dollar.
-    let c = calibrate({}, report(0.1), 0.05); // anchors; this turn is already in the anchor
+    let c = calibrate({}, report(0.1), 0.05, false); // anchors; this turn is already in the anchor
     expect(estimateShares(c, 0.1)).toEqual({});
-    c = calibrate(c, report(0.12), 0.05);
-    c = calibrate(c, report(0.14), 0.05); // +4 points for $0.10: first sample
+    c = calibrate(c, report(0.12), 0.05, false);
+    c = calibrate(c, report(0.14), 0.05, false); // +4 points for $0.10: first sample
     expect(estimateShares(c, 0.1)).toEqual({});
-    c = calibrate(c, report(0.18), 0.1); // second sample
+    c = calibrate(c, report(0.18), 0.1, false); // second sample
     expect(estimateShares(c, 0.1).five_hour).toBeCloseTo(0.04);
   });
 
   it("starts counting again when the window resets, keeping what it learned", () => {
-    let c = calibrate({}, report(0.1), 0);
-    c = calibrate(c, report(0.14), 0.1);
-    c = calibrate(c, report(0.18), 0.1);
-    c = calibrate(c, report(0.02, 99_000_000), 5); // new period: the cost isn't counted
+    let c = calibrate({}, report(0.1), 0, false);
+    c = calibrate(c, report(0.14), 0.1, false);
+    c = calibrate(c, report(0.18), 0.1, false);
+    c = calibrate(c, report(0.02, 99_000_000), 5, false); // new period: the cost isn't counted
     expect(c.five_hour).toMatchObject({ anchor: 0.02, cost: 0 });
     expect(c.five_hour.samples.map((x) => x.toFixed(3))).toEqual(["0.400", "0.400"]);
     expect(estimateShares(c, 0.1).five_hour).toBeCloseTo(0.04);
   });
 
+  it("starts counting again when utilization falls, even with the same reset time", () => {
+    for (const resetsAt of [null, 1_000_000]) {
+      const at = (utilization: number) => ({ windows: [{ id: "five_hour", utilization, resetsAt, status: "allowed" }], at: 0 });
+      let c = calibrate({}, at(0.3), 0, false);
+      c = calibrate(c, at(0.31), 0.5, false);
+      c = calibrate(c, at(0.1), 0.5, false);
+      expect(c.five_hour).toMatchObject({ anchor: 0.1, cost: 0, samples: [] });
+    }
+  });
+
+  it("waits for a result with no other turn in flight to take a sample, counting every cost meanwhile", () => {
+    let c = calibrate({}, report(0.1), 0, false);
+    c = calibrate(c, report(0.2), 0.01, true); // another thread's turn is still running
+    expect(c.five_hour).toMatchObject({ anchor: 0.1, cost: 0.01, samples: [] });
+    c = calibrate(c, report(0.24), 0.09, false); // that turn's own result
+    expect(c.five_hour.anchor).toBe(0.24);
+    expect(c.five_hour.samples.map((x) => x.toFixed(2))).toEqual(["1.40"]);
+  });
+
+  it("doesn't start counting at a result where another turn is in flight", () => {
+    let c = calibrate({}, report(0.1), 0.01, true);
+    expect(c.five_hour.anchor).toBeNull();
+    c = calibrate(c, report(0.12), 0.01, false);
+    expect(c.five_hour).toMatchObject({ anchor: 0.12, cost: 0 });
+  });
+
+  it("drops the count at a turn of unknown cost and starts again at the next clear result", () => {
+    let c = calibrate({}, report(0.1), 0, false);
+    c = calibrate(c, report(0.12), null, false);
+    expect(c.five_hour.anchor).toBeNull();
+    c = calibrate(c, report(0.14), 0.01, false);
+    expect(c.five_hour).toMatchObject({ anchor: 0.14, cost: 0, samples: [] });
+  });
+
+  it("starts again at the next clear result after a turn cut off without one, keeping what it learned", () => {
+    let c = calibrate({}, report(0.1), 0, false);
+    c = calibrate(c, report(0.14), 0.1, false);
+    c = taint(calibrate(c, report(0.15), 0.01, false));
+    expect(c.five_hour).toMatchObject({ anchor: null, cost: 0 });
+    c = calibrate(c, report(0.2), 0.5, false);
+    expect(c.five_hour).toMatchObject({ anchor: 0.2, cost: 0 });
+    expect(c.five_hour.samples).toHaveLength(1);
+  });
+
+  it("takes no sample from a rise that cost nothing", () => {
+    let c = calibrate({}, report(0.1), 0, false);
+    c = calibrate(c, report(0.14), 0, false);
+    expect(c.five_hour).toMatchObject({ anchor: 0.14, samples: [] });
+  });
+
+  it("keeps counting when the reset time moves a little between reports", () => {
+    let c = calibrate({}, report(0.1, 1_000_000), 0, false);
+    c = calibrate(c, report(0.11, 1_060_000), 0.01, false);
+    expect(c.five_hour).toMatchObject({ anchor: 0.1, cost: 0.01, resetsAt: 1_060_000 });
+  });
+
+  it("starts counting again when a window gains or loses its reset time", () => {
+    let c = calibrate({}, report(0.1, null), 0, false);
+    c = calibrate(c, { windows: [{ id: "five_hour", utilization: 0.12, resetsAt: 1_000_000, status: "allowed" }], at: 0 }, 1, false);
+    expect(c.five_hour).toMatchObject({ anchor: 0.12, resetsAt: 1_000_000, cost: 0 });
+  });
+
+  it("keeps the last ten samples and estimates from their median", () => {
+    let c = calibrate({}, report(0), 0, false);
+    // Twelve samples of 0.1, 0.2, … 1.2 per dollar, each from a 3-point rise.
+    for (let i = 1; i <= 12; i++) c = calibrate(c, report(0.03 * i), 0.03 / (0.1 * i), false);
+    expect(c.five_hour.samples.map((x) => x.toFixed(1))).toEqual(["0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1.0", "1.1", "1.2"]);
+    expect(estimateShares(c, 1).five_hour).toBeCloseTo(0.75); // even count: the mean of the middle two
+    c = { five_hour: { ...c.five_hour, samples: [0.5, 0.1, 0.9] } };
+    expect(estimateShares(c, 1).five_hour).toBeCloseTo(0.5); // odd count: the middle one
+  });
+
   it("isn't thrown far off by one burst of usage from outside nimis", () => {
-    let c = calibrate({}, report(0), 0);
-    for (const u of [0.04, 0.08, 0.4, 0.44]) c = calibrate(c, report(u), 0.1);
+    let c = calibrate({}, report(0), 0, false);
+    for (const u of [0.04, 0.08, 0.4, 0.44]) c = calibrate(c, report(u), 0.1, false);
     expect(estimateShares(c, 0.1).five_hour).toBeCloseTo(0.04);
   });
 });

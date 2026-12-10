@@ -51,9 +51,11 @@ export function turnCost(result: Record<string, unknown>, previousTotal: number)
 /**
  * How one usage window has tracked what nimis spent: the utilization it was at when counting
  * started (the anchor), what turns have cost since, and past samples of utilization per dollar.
+ * `anchor` is null while there's nothing to count from: after the count was dropped, until a
+ * result where counting can safely start (see `calibrate`).
  */
 export interface WindowCalibration {
-  anchor: number;
+  anchor: number | null;
   resetsAt: number | null;
   cost: number;
   samples: number[];
@@ -76,28 +78,49 @@ const RESET_TOLERANCE_MS = 10 * 60_000;
 
 /**
  * Counts a finished turn's cost against every window in the latest usage report. Once a window
- * has risen by SAMPLE_SPAN, its rise per dollar becomes a sample. A window that reset, or fell,
- * starts counting again from where it is now; the turn that saw that isn't counted, because the
- * new anchor already includes it.
+ * has risen by SAMPLE_SPAN since the anchor, its rise per dollar becomes a sample, and counting
+ * starts again from there.
+ *
+ * Usage rises as a turn's requests are made, but its cost only arrives with its result. So the
+ * count can only start or end (anchor or sample) at a result where no other turn is in flight
+ * (`overlapped`): then every rise so far has its cost counted. Turns overlapping in between are
+ * fine, since both their costs land inside the count. If the span is reached at an overlapped
+ * result, counting goes on and the sample waits for the next clear one. A turn of unknown cost
+ * (`cost` null) drops the count, as does a window that reset or fell; counting starts again at
+ * the next clear result.
  */
-export function calibrate(previous: Calibration, usage: PlanUsage, cost: number): Calibration {
+export function calibrate(previous: Calibration, usage: PlanUsage, cost: number | null, overlapped: boolean): Calibration {
   const next: Calibration = { ...previous };
+  const clear = !overlapped && cost !== null;
   for (const w of usage.windows) {
     const c = previous[w.id];
-    const newPeriod =
-      !c || w.utilization < c.anchor || (c.resetsAt === null) !== (w.resetsAt === null) || Math.abs((c.resetsAt ?? 0) - (w.resetsAt ?? 0)) > RESET_TOLERANCE_MS;
-    if (newPeriod) {
-      next[w.id] = { anchor: w.utilization, resetsAt: w.resetsAt, cost: 0, samples: c?.samples ?? [] };
+    const samples = c?.samples ?? [];
+    const startHere = (kept: number[]): WindowCalibration => ({ anchor: clear ? w.utilization : null, resetsAt: w.resetsAt, cost: 0, samples: kept });
+    if (
+      !c ||
+      c.anchor === null ||
+      cost === null ||
+      w.utilization < c.anchor ||
+      Math.abs((c.resetsAt ?? 0) - (w.resetsAt ?? 0)) > RESET_TOLERANCE_MS
+    ) {
+      next[w.id] = startHere(samples);
       continue;
     }
     const spent = c.cost + cost;
     const rise = w.utilization - c.anchor;
-    next[w.id] =
-      rise >= SAMPLE_SPAN - 1e-9 && spent > 0
-        ? { anchor: w.utilization, resetsAt: w.resetsAt, cost: 0, samples: [...c.samples, rise / spent].slice(-MAX_SAMPLES) }
-        : { ...c, resetsAt: w.resetsAt, cost: spent };
+    if (rise < SAMPLE_SPAN - 1e-9 || overlapped) next[w.id] = { ...c, resetsAt: w.resetsAt, cost: spent };
+    else next[w.id] = startHere(spent > 0 ? [...samples, rise / spent].slice(-MAX_SAMPLES) : samples);
   }
   return next;
+}
+
+/**
+ * Drops every window's current count, for a turn that ended without a result (a crash, a delete,
+ * a quit): its requests raised usage, but its cost will never be counted. Counting starts again
+ * at the next clear result.
+ */
+export function taint(calibration: Calibration): Calibration {
+  return Object.fromEntries(Object.entries(calibration).map(([id, c]) => [id, { ...c, anchor: null, cost: 0 }]));
 }
 
 /**

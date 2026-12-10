@@ -12,7 +12,7 @@ A desktop orchestrator for Claude Code: projects, threads that each run a Claude
 - **Streaming**: replies stream in as Claude writes them and render as markdown, with highlighted code blocks and tables.
 - **Approvals**: in "Ask before tools" mode, a tool call waiting for permission shows Allow/Deny on its card. You can switch a thread's permission mode while it runs.
 - **Reasoning effort**: each thread has its own effort level (Low to Max), starting from the default in settings (Medium). You can change it at any time, including while a turn runs.
-- **Plan usage**: on a claude.ai plan, the top right corner shows the usage limit closest to running out; hover it for every limit and when each resets. Each turn's summary shows how much of that limit is used and, once nimis has learned how your usage rises with cost (after the limit has gone up a few points a couple of times), an estimate of the turn's own share, like `~0.6% of 5-hour limit (74% used)`. With an API key, turns show the session's cost instead.
+- **Plan usage**: on a claude.ai plan, the top right corner shows the usage limit closest to running out; hover it for every limit and when each resets. Once nimis has learned how your usage rises with cost (after the limit has gone up a few points a couple of times), each turn's summary estimates the turn's own share of it, like `~0.6% of 5-hour limit`; the title model's calls count toward what it learns. With an API key, turns show the session's cost instead.
 - **Thread names**: Haiku names each thread from its first message, names it again once the first turn shows what the work is, and checks the name at 3, 6, 12, 24… messages, renaming the thread only if it has moved on. A worktree's branch is named after the title when it arrives within a few seconds. Rename a thread yourself (double-click its title, or right-click it in the sidebar) and nimis leaves the name alone; Regenerate, or saving an empty name, hands naming back. Turn automatic naming off in Settings.
 - **Stop, rename, delete**: deleting a thread can also remove its worktree and branch. Git refuses if the worktree has uncommitted changes, and branches with unmerged work are kept.
 - **Settling**: settle a thread you're done with (the check on its row when you hover it, its right-click menu, or the header) and it moves to its project's Settled group, with its session stopped. Unsettle it from there, or just reply to it. After 3 days settled, nimis deletes it in the background with its worktree and branch, as Delete would: a worktree with work that would be lost is kept, and the thread says why. Change the delay or turn cleanup off in Settings.
@@ -46,7 +46,7 @@ npm run sandbox        # real Claude Code sessions; new threads default to Haiku
 - "Add project" asks for a path with a prompt dialog instead of a folder picker. Opening paths in Finder is a no-op.
 - Vite hot reload works for UI changes. Restart the sandbox after changing backend code (`src/main`, `src/sandbox`).
 
-With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTitler.ts`), which takes about a second and uses the first few words of the latest message. The fake agent (`src/sandbox/fakeRunner.ts`) reacts to words in each message:
+With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTitler.ts`), which takes about a second and uses the first few words of the latest message. The fake agent (`src/sandbox/fakeRunner.ts`) acts like a claude.ai plan login, reporting usage limits as turns run. Start it with `npm run sandbox:fake -- --api-key` to act like an API key login instead, which reports no plan usage. It reacts to words in each message:
 
 | Word in the message | What the fake agent does |
 | --- | --- |
@@ -59,6 +59,7 @@ With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTi
 | `crash` | Ends the whole session with an error, like a Claude Code process that dies. |
 | `long` | Streams a long markdown reply, for testing streaming and scrolling. |
 | `notitle` | Makes the fake title model fail when it names the thread. |
+| `quiet` | Moves no usage limit by a whole point, so Claude Code sends no usage report for the turn. Every other completed turn adds 4 points to the 5-hour limit and 1 to the weekly one. |
 | anything else | Echoes the message back. |
 
 ## Layout

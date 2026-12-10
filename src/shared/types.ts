@@ -127,7 +127,8 @@ export type ThreadEvent =
   /**
    * Plan usage as the turn whose result follows it ended. Only for claude.ai plans, not API keys.
    * `shares` estimates how much of each window's limit the turn itself used, by window id, for
-   * the windows nimis has learned enough about (see src/main/usage.ts).
+   * the windows nimis has learned enough about (see src/main/usage.ts). Events stored by the first
+   * version of this left it out when there was no estimate.
    */
   | { kind: "usage"; usage: PlanUsage; shares?: Record<string, number> };
 
@@ -199,7 +200,7 @@ const WINDOW_LABELS: Record<string, string> = {
   seven_day: "Weekly",
   seven_day_opus: "Weekly Opus",
   seven_day_sonnet: "Weekly Sonnet",
-  seven_day_overage_included: "Weekly",
+  seven_day_overage_included: "Weekly with extra usage",
   overage: "Extra usage",
 };
 
@@ -219,6 +220,20 @@ export function formatShare(share: number): string {
   const pct = share * 100;
   if (pct < 0.1) return "<0.1%";
   return `~${pct < 10 ? pct.toFixed(1) : Math.round(pct)}%`;
+}
+
+/**
+ * Usage as it stands at `now`: a window whose reset time has passed is back to nothing used,
+ * whatever the last report said. Claude Code only reports usage as sessions make requests, so the
+ * last report can be from before a reset.
+ */
+export function usageAt(usage: PlanUsage, now: number): PlanUsage {
+  return { ...usage, windows: usage.windows.map((w) => (windowHasReset(w, now) ? { ...w, utilization: 0, status: "allowed" } : w)) };
+}
+
+/** Whether a window's reset time has passed by `now`. */
+export function windowHasReset(w: UsageWindow, now: number): boolean {
+  return w.resetsAt !== null && w.resetsAt <= now;
 }
 
 /** The window closest to its limit, which is the one that will stop work first. */

@@ -1,7 +1,7 @@
 // Turns a thread's stored events into the rows the timeline renders. Kept free of React so it
 // can be unit tested; Timeline.tsx renders the result.
 
-import { type PlanUsage, resultFailed, resultFailure, type StoredEvent } from "@shared/types";
+import { formatPercent, formatShare, type PlanUsage, resultFailed, resultFailure, type StoredEvent, tightestWindow, usageWindowLabel } from "@shared/types";
 
 type Block = { type: string; [key: string]: unknown };
 type SdkMessage = { type: string; subtype?: string; message?: { content?: string | Block[] }; [key: string]: unknown };
@@ -49,6 +49,19 @@ function resultText(content: unknown): string {
       .join("\n");
   }
   return content == null ? "" : JSON.stringify(content, null, 2);
+}
+
+/**
+ * What a turn's summary says it spent. On a plan: the turn's estimated share of the limit closest
+ * to running out (how full that limit is shows in the usage meter), or nothing until nimis has
+ * learned enough to estimate it. On an API key: what the session has cost.
+ */
+export function turnSpend(item: Extract<Item, { kind: "result" }>): { text: string; estimated: boolean } | null {
+  const window = tightestWindow(item.usage);
+  if (!window) return { text: `$${item.costUsd.toFixed(2)} total`, estimated: false };
+  const share = item.shares[window.id];
+  if (share === undefined) return null;
+  return { text: `${formatShare(share)} of ${usageWindowLabel(window.id).toLowerCase()} limit`, estimated: true };
 }
 
 export function buildItems(events: StoredEvent[]): Item[] {

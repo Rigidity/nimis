@@ -3,6 +3,7 @@
 //
 //   npm run sandbox                 real Claude Code sessions (new threads default to Haiku)
 //   npm run sandbox -- --fake       scripted fake agent (no tokens; see fakeRunner.ts)
+//   npm run sandbox -- --fake --api-key   the fake acts like an API key login: no plan usage
 //   npm run sandbox -- --port 4800 --dir .sandbox-other
 //
 // All state (database, demo repo, worktrees) lives in the --dir folder, .sandbox by default.
@@ -27,6 +28,7 @@ const root = resolve(import.meta.dirname, "../..");
 const { values: args } = parseArgs({
   options: {
     fake: { type: "boolean", default: process.env.NIMIS_FAKE_AGENT === "1" },
+    "api-key": { type: "boolean", default: false },
     port: { type: "string", default: process.env.NIMIS_SANDBOX_PORT ?? "4791" },
     dir: { type: "string", default: process.env.NIMIS_SANDBOX_DIR ?? join(root, ".sandbox") },
   },
@@ -63,7 +65,7 @@ const store = new Store(join(dir, "nimis.db"));
 const backend = new Backend(
   store,
   emit,
-  args.fake ? (thread, hooks) => new FakeRunner(thread, hooks) : undefined,
+  args.fake ? (thread, hooks) => new FakeRunner(thread, hooks, { plan: !args["api-key"] }) : undefined,
   args.fake ? new FakeTitler() : undefined,
 );
 

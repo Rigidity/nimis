@@ -22,17 +22,21 @@ import {
   isSettingUp,
   resultFailed,
   resultFailure,
+  usageAt,
 } from "@shared/types";
 import type { Store } from "./db";
 import { addWorktree, forgetMissingWorktree, isGitRepo, isRegisteredWorktree, isValidBranchPrefix, removeWorktree, resolveBaseRef, runSetupScript, slugify, workAtRisk } from "./git";
 import { type AgentRunner, type RunnerFactory, ThreadRunner } from "./runner";
-import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, turnCost } from "./usage";
+import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost } from "./usage";
 
 /** Where the last reported plan usage is kept, in the settings table. */
 const USAGE_KEY = "planUsage";
-/** Where what nimis has learned about each usage window's cost is kept. */
-const CALIBRATION_KEY = "usageCalibration";
-import { buildTitleContext, parseTitleReply, SdkTitler, titleDue, type Titler } from "./titler";
+/**
+ * Where what nimis has learned about each usage window's cost is kept. The first version kept it
+ * under "usageCalibration", learning from turns this one leaves out; those samples are dropped.
+ */
+const CALIBRATION_KEY = "planUsageCalibration";
+import { buildTitleContext, parseTitleReply, SdkTitler, type TitleReply, titleDue, type Titler } from "./titler";
 
 /** How long a delete waits for a stopped session to exit before removing its worktree anyway. */
 const STOP_TIMEOUT_MS = 5000;
@@ -125,8 +129,13 @@ export class Backend {
   private usage: PlanUsage | null;
   /** How usage tracks cost, learned from turns over time; turns a turn's cost into a share of each limit. */
   private calibration: Calibration;
-  /** Threads whose session has reported usage since their last result, so that result can be stamped with it. */
-  private usageReported = new Set<string>();
+  /**
+   * Threads whose current session has reported plan usage. Claude Code reports it on a session's
+   * first request and then only when a limit moves by a whole percentage point, so a turn with no
+   * report of its own still left usage as last reported; a session that never reports is on an
+   * API key.
+   */
+  private reportingSessions = new Set<string>();
   /** Title generations in progress, at most one per thread. */
   private titling = new Map<string, { abort: AbortController; done: Promise<void> }>();
   /**
@@ -154,6 +163,7 @@ export class Backend {
     // Sessions don't survive an app restart; anything mid-flight is now idle and resumes on the next message.
     for (const t of store.listThreads()) {
       if (isBusy(t.status)) {
+        this.turnCutOff();
         // The turn was cut off without a result; the error marks where it ended, so the timeline
         // doesn't treat its unfinished tool calls as live during the next turn.
         store.appendEvent(t.id, { kind: "error", text: "nimis quit during this turn." });
@@ -410,9 +420,11 @@ export class Backend {
         onExit: (error) => {
           // A session stopped earlier can finish exiting after a new one has started; leave that one be.
           if (this.runners.has(threadId) && this.runners.get(threadId) !== created) return;
+          const onPlan = this.reportingSessions.has(threadId);
           this.endSession(threadId);
           const current = this.store.getThread(threadId);
           if (!current || this.quitting) return;
+          if (onPlan && isBusy(current.status)) this.turnCutOff();
           if (error) {
             this.appendEvent(threadId, { kind: "error", text: error.message });
             this.update(threadId, { status: "error", error: error.message });
@@ -450,7 +462,7 @@ export class Backend {
       const usage = applyRateLimitInfo(this.usage, message.rate_limit_info, Date.now());
       if (usage) {
         this.usage = usage;
-        this.usageReported.add(threadId);
+        this.reportingSessions.add(threadId);
         this.store.setSetting(USAGE_KEY, usage);
         this.emit({ type: "usage-updated", usage });
       }
@@ -476,21 +488,54 @@ export class Backend {
 
   /**
    * Records plan usage as this turn left it, for the turn's summary, with an estimate of the
-   * turn's own share of each limit. Usage is account-wide, so a report from another thread's
-   * session would do, but only this session's proves it's current. Every turn's cost counts
-   * toward calibration, reported or not, since its usage shows up in the next report.
+   * turn's own share of each limit. Only a session that reports usage (one on a plan) is stamped
+   * or counted toward calibration.
    */
   private recordTurnUsage(threadId: string, result: Extract<SDKMessage, { type: "result" }>): void {
-    const reported = this.usageReported.delete(threadId);
-    if (!this.usage) return;
+    // A session that never reported usage is on an API key, so what it spends isn't plan usage.
+    if (!this.usage || !this.reportingSessions.has(threadId)) return;
     const cost = turnCost(result as unknown as Record<string, unknown>, this.store.getThread(threadId)?.costUsd ?? 0);
-    if (cost !== null) {
-      this.calibration = calibrate(this.calibration, this.usage, cost);
-      this.store.setSetting(CALIBRATION_KEY, this.calibration);
-    }
-    if (!reported) return;
+    this.calibration = calibrate(this.calibration, this.usage, cost, this.usageInFlight(threadId, "turn"));
+    this.store.setSetting(CALIBRATION_KEY, this.calibration);
     const shares = cost === null ? {} : estimateShares(this.calibration, cost);
-    this.appendEvent(threadId, { kind: "usage", usage: this.usage, ...(Object.keys(shares).length ? { shares } : {}) });
+    // A limit that has reset since the last report shows as empty, as the meter shows it.
+    this.appendEvent(threadId, { kind: "usage", usage: usageAt(this.usage, Date.now()), shares });
+  }
+
+  /**
+   * Whether anything else is using the plan while `threadId`'s turn or title call (`finishing`)
+   * ends: a plan session's turn, or a title call for a plan session's thread (counted too, see
+   * countTitleCost). That includes the same thread's other one: a thread is often named while its
+   * turn runs.
+   */
+  private usageInFlight(threadId: string, finishing: "turn" | "title"): boolean {
+    if ([...this.titling.keys()].some((id) => (id !== threadId || finishing === "turn") && this.reportingSessions.has(id))) return true;
+    return [...this.reportingSessions].some((id) => {
+      const status = (id !== threadId || finishing === "title") && this.store.getThread(id)?.status;
+      return status && isBusy(status);
+    });
+  }
+
+  /**
+   * Counts a title call's cost toward calibration like a turn's: the title model runs on the same
+   * login, so on a plan it raises plan usage too. As with turns, only a call for a thread whose
+   * session reports usage counts. A call whose cost isn't known (it failed or was cancelled) drops
+   * the count.
+   */
+  private countTitleCost(threadId: string, cost: number | null): void {
+    // Shutdown already dropped the count for calls it cancelled; the store may be closed by now.
+    if (!this.usage || this.quitting || !this.reportingSessions.has(threadId)) return;
+    this.calibration = calibrate(this.calibration, this.usage, cost, this.usageInFlight(threadId, "title"));
+    this.store.setSetting(CALIBRATION_KEY, this.calibration);
+  }
+
+  /**
+   * A plan session's turn ended without a result, so its usage was reported but its cost never
+   * will be. After a quit, whether the session was on a plan isn't known, so that counts too.
+   */
+  private turnCutOff(): void {
+    this.calibration = taint(this.calibration);
+    this.store.setSetting(CALIBRATION_KEY, this.calibration);
   }
 
   /**
@@ -604,9 +649,17 @@ export class Backend {
     const context = buildTitleContext(thread, project?.name ?? "", this.store.listEvents(threadId), allowKeep);
     let title: string | null;
     try {
-      const reply = await this.titler.generate(context, signal);
+      let reply: TitleReply;
+      try {
+        reply = await this.titler.generate(context, signal);
+      } catch (err) {
+        // A call that failed or was cancelled may still have used some of the plan.
+        this.countTitleCost(threadId, null);
+        throw err;
+      }
+      this.countTitleCost(threadId, reply.costUsd);
       signal.throwIfAborted();
-      title = parseTitleReply(reply, thread.title);
+      title = parseTitleReply(reply.text, thread.title);
     } catch (err) {
       if (signal.aborted) return;
       // Don't try again until the next check is due, so a failing title model isn't run after every turn.
@@ -850,6 +903,8 @@ export class Backend {
       setup.abort.abort();
     }
     for (const id of [...this.runners.keys()]) this.stopRunner(id);
+    // Cancelled title calls never report their cost.
+    if ([...this.titling.keys()].some((id) => this.reportingSessions.has(id))) this.turnCutOff();
     for (const { abort } of this.titling.values()) abort.abort();
     this.retitleAfter.clear();
   }
@@ -857,6 +912,8 @@ export class Backend {
   /** Stops a thread's session; resolves once it has exited. */
   private stopRunner(threadId: string): Promise<void> {
     const runner = this.runners.get(threadId);
+    const status = this.store.getThread(threadId)?.status;
+    if (runner && status && isBusy(status) && this.reportingSessions.has(threadId)) this.turnCutOff();
     this.endSession(threadId);
     return runner?.stop() ?? Promise.resolve();
   }
@@ -866,7 +923,7 @@ export class Backend {
     this.runners.delete(threadId);
     this.pending.delete(threadId);
     this.interrupted.delete(threadId);
-    this.usageReported.delete(threadId);
+    this.reportingSessions.delete(threadId);
     this.clearPartial(threadId);
     this.clearApprovals(threadId);
   }
