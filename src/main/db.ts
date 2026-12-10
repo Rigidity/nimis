@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import type { EffortLevel, PermissionMode, Project, Settings, StoredEvent, Thread, ThreadEvent, ThreadStatus, Workspace } from "@shared/types";
+import type { EffortLevel, PermissionMode, Project, Settings, StoredEvent, Thread, ThreadEvent, ThreadStatus, TitleSource, Workspace } from "@shared/types";
 
 /** Schema migrations, in order. Append new ones; never edit one that has shipped. */
 export const MIGRATIONS = [
@@ -50,6 +50,17 @@ export const MIGRATIONS = [
    UPDATE threads SET position = r.n
      FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY updated_at DESC) AS n FROM threads) AS r
      WHERE threads.id = r.id;`,
+  // Where each title came from. Existing titles that are still the first line of the first message
+  // (as nimis named threads before) count as placeholders; anything else was typed by the user.
+  `ALTER TABLE threads ADD COLUMN title_source TEXT NOT NULL DEFAULT 'user';
+   ALTER TABLE threads ADD COLUMN titled_at_turn INTEGER NOT NULL DEFAULT 0;
+   UPDATE threads SET title_source = 'prompt'
+   WHERE title = (
+     SELECT substr(substr(json_extract(e.json, '$.text'), 1, instr(json_extract(e.json, '$.text') || char(10), char(10)) - 1), 1, 80)
+     FROM events e
+     WHERE e.thread_id = threads.id AND json_extract(e.json, '$.kind') = 'user'
+     ORDER BY e.seq LIMIT 1
+   );`,
 ];
 
 type Row = Record<string, unknown>;
@@ -70,6 +81,8 @@ function toThread(r: Row): Thread {
     id: r.id as string,
     projectId: r.project_id as string,
     title: r.title as string,
+    titleSource: r.title_source as TitleSource,
+    titledAtTurn: r.titled_at_turn as number,
     status: r.status as ThreadStatus,
     workspace: r.workspace as Workspace,
     cwd: r.cwd as string,
@@ -89,6 +102,8 @@ function toThread(r: Row): Thread {
 
 const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "position" | "createdAt">, string> = {
   title: "title",
+  titleSource: "title_source",
+  titledAtTurn: "titled_at_turn",
   status: "status",
   cwd: "cwd",
   worktreePath: "worktree_path",
@@ -200,13 +215,13 @@ export class Store {
   insertThread(t: Omit<Thread, "position">): Thread {
     this.db
       .prepare(
-        `INSERT INTO threads (id, project_id, title, status, workspace, cwd, worktree_path, branch, session_id, model,
+        `INSERT INTO threads (id, project_id, title, title_source, titled_at_turn, status, workspace, cwd, worktree_path, branch, session_id, model,
            permission_mode, effort, cost_usd, error, position, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
            (SELECT COALESCE(MIN(position), 1) - 1 FROM threads WHERE project_id = ?), ?, ?)`,
       )
       .run(
-        t.id, t.projectId, t.title, t.status, t.workspace, t.cwd, t.worktreePath, t.branch, t.sessionId, t.model,
+        t.id, t.projectId, t.title, t.titleSource, t.titledAtTurn, t.status, t.workspace, t.cwd, t.worktreePath, t.branch, t.sessionId, t.model,
         t.permissionMode, t.effort, t.costUsd, t.error, t.projectId, t.createdAt, t.updatedAt,
       );
     return this.getThread(t.id)!;
@@ -239,6 +254,14 @@ export class Store {
     const seq = next.seq as number;
     this.db.prepare("INSERT INTO events (thread_id, seq, at, json) VALUES (?, ?, ?, ?)").run(threadId, seq, at, JSON.stringify(event));
     return { threadId, seq, at, event };
+  }
+
+  /** How many messages the user has sent in a thread. */
+  countUserMessages(threadId: string): number {
+    const r = this.db
+      .prepare("SELECT COUNT(*) AS n FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'")
+      .get(threadId) as Row;
+    return r.n as number;
   }
 
   listEvents(threadId: string): StoredEvent[] {

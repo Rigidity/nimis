@@ -20,6 +20,8 @@ const api: NimisApi = {
   setPermissionMode: call("setPermissionMode"),
   setEffort: call("setEffort"),
   renameThread: call("renameThread"),
+  regenerateTitle: call("regenerateTitle"),
+  titlingThreads: call("titlingThreads"),
   deleteThread: call("deleteThread"),
   getEvents: call("getEvents"),
   pendingApprovals: call("pendingApprovals"),

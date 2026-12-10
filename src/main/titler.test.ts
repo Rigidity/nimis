@@ -1,0 +1,145 @@
+import { describe, expect, it } from "vitest";
+import type { StoredEvent, Thread, ThreadEvent } from "@shared/types";
+import { buildTitleContext, parseTitleReply, renderTitlePrompt, titleDue } from "./titler";
+
+const thread = {
+  id: "t",
+  title: "Current",
+  cwd: "/repo/wt",
+  worktreePath: "/repo/wt",
+  branch: "me/current-abc123",
+} as Thread;
+
+function stored(events: ThreadEvent[]): StoredEvent[] {
+  return events.map((event, i) => ({ seq: i + 1, threadId: "t", at: 0, event }));
+}
+
+const user = (text: string): ThreadEvent => ({ kind: "user", text });
+const assistant = (content: Record<string, unknown>[], parent: string | null = null): ThreadEvent => ({
+  kind: "sdk",
+  message: { type: "assistant", parent_tool_use_id: parent, message: { role: "assistant", content } },
+});
+const tool = (name: string, input: Record<string, unknown>) => ({ type: "tool_use", id: name, name, input });
+const text = (t: string) => ({ type: "text", text: t });
+
+describe("buildTitleContext", () => {
+  it("collects what Claude did, with paths relative to the worktree and the latest first-hand detail", () => {
+    const ctx = buildTitleContext(
+      thread,
+      "nimis",
+      stored([
+        user("make threads get good names"),
+        assistant([text("Let me look."), tool("Read", { file_path: "/repo/wt/src/main/backend.ts" }), tool("Grep", { pattern: "renameThread" })]),
+        assistant([tool("Edit", { file_path: "/repo/wt/src/main/titler.ts" }), tool("Bash", { command: "npm test\necho done" })]),
+        assistant([tool("TodoWrite", { todos: [{ content: "Add titler", status: "completed" }, { content: "Wire UI", status: "in_progress" }] })]),
+        assistant([tool("Task", { description: "Survey the renderer" })]),
+        // A subagent's own steps are left out.
+        assistant([tool("Edit", { file_path: "/repo/wt/secret.ts" }), text("subagent chatter")], "Task"),
+        assistant([tool("mcp__github__get_issue", { n: 1 }), tool("WebSearch", { query: "sqlite json_extract" })]),
+        assistant([text("Done: threads are named by Haiku now.")]),
+        { kind: "sdk", message: { type: "result", subtype: "success", result: "x" } },
+        user("also add a regenerate button"),
+        assistant([tool("Write", { file_path: "/elsewhere/notes.md" }), tool("Edit", { file_path: "/repo/wt/src/main/titler.ts" })]),
+      ]),
+      true,
+    );
+
+    expect(ctx).toMatchObject({
+      project: "nimis",
+      branch: "me/current-abc123",
+      currentTitle: "Current",
+      allowKeep: true,
+      firstMessage: "make threads get good names",
+      conversation: [
+        { role: "assistant", text: "Done: threads are named by Haiku now." },
+        { role: "user", text: "also add a regenerate button" },
+      ],
+      omitted: 0,
+      // Most recent last, without repeats.
+      filesEdited: ["/elsewhere/notes.md", "src/main/titler.ts"],
+      filesRead: ["src/main/backend.ts"],
+      commands: ["npm test"],
+      tasks: ["Survey the renderer"],
+      lookups: ["grep renameThread", "web search: sqlite json_extract"],
+      todos: [
+        { content: "Add titler", status: "completed" },
+        { content: "Wire UI", status: "in_progress" },
+      ],
+      otherTools: ["mcp__github__get_issue"],
+    });
+  });
+
+  it("keeps the most recent conversation within its budget, and says how much it left out", () => {
+    const events: ThreadEvent[] = [user("first")];
+    for (let i = 0; i < 40; i++) events.push(user(`message ${i} ${"y".repeat(400)}`));
+    const ctx = buildTitleContext(thread, "p", stored(events), false);
+    expect(ctx.firstMessage).toBe("first");
+    expect(ctx.conversation.at(-1)!.text).toMatch(/^message 39 /);
+    expect(ctx.omitted).toBeGreaterThan(0);
+    expect(ctx.omitted + ctx.conversation.length).toBe(40);
+    expect(ctx.conversation.reduce((n, m) => n + m.text.length, 0)).toBeLessThanOrEqual(6000);
+    expect(renderTitlePrompt(ctx)).toContain(`(${ctx.omitted} earlier messages left out)`);
+  });
+
+  it("truncates a long first message", () => {
+    const ctx = buildTitleContext(thread, "p", stored([user("z".repeat(10_000))]), false);
+    expect(ctx.firstMessage.length).toBe(3000);
+    expect(ctx.firstMessage.endsWith("…")).toBe(true);
+  });
+});
+
+describe("renderTitlePrompt", () => {
+  it("offers KEEP only when it's allowed, and leaves out empty sections", () => {
+    const base = buildTitleContext(thread, "nimis", stored([user("hello")]), false);
+    const fresh = renderTitlePrompt(base);
+    expect(fresh).toContain("<project>\nnimis (branch me/current-abc123)\n</project>");
+    expect(fresh).toContain("<first_message>\nhello\n</first_message>");
+    expect(fresh).not.toContain("KEEP");
+    expect(fresh).not.toContain("<files_changed>");
+    expect(renderTitlePrompt({ ...base, allowKeep: true })).toContain('currently named "Current"');
+  });
+});
+
+describe("parseTitleReply", () => {
+  it.each([
+    ["Fix login redirect", "Fix login redirect"],
+    ['"Fix login redirect."', "Fix login redirect"],
+    ["Title: Fix   login redirect\nBecause…", "Fix login redirect"],
+    ["**Add dark mode**", "Add dark mode"],
+    ["\n\n  Speed up startup  ", "Speed up startup"],
+    ["NOW: Fixing the sandbox port check.\nNAME: Fix sandbox port check", "Fix sandbox port check"],
+    ["NOW: Something.\nFix it anyway", "Fix it anyway"],
+  ])("reads %j as %j", (reply, title) => {
+    expect(parseTitleReply(reply, "Current")).toBe(title);
+  });
+
+  it("treats KEEP, or the current title, as no change", () => {
+    expect(parseTitleReply("KEEP", "Current")).toBeNull();
+    expect(parseTitleReply("keep.", "Current")).toBeNull();
+    expect(parseTitleReply("NOW: Same work as before.\nNAME: KEEP", "Current")).toBeNull();
+    expect(parseTitleReply('"Current"', "Current")).toBeNull();
+  });
+
+  it("rejects an empty reply and caps a long one", () => {
+    expect(() => parseTitleReply(" \n ", "Current")).toThrow(/empty/);
+    expect(() => parseTitleReply('""', "Current")).toThrow(/empty/);
+    expect(parseTitleReply("w ".repeat(100), "Current")!.length).toBeLessThanOrEqual(80);
+  });
+});
+
+describe("titleDue", () => {
+  it("names a new thread, renames it after the first turn, then checks at 3, 6, 12, 24", () => {
+    const due = (titleSource: Thread["titleSource"], titledAtTurn: number) =>
+      Array.from({ length: 26 }, (_, turns) => turns).filter((turns) => titleDue({ titleSource, titledAtTurn }, turns));
+    expect(due("prompt", 0)).toEqual(Array.from({ length: 26 }, (_, i) => i));
+    expect(due("auto", 0)).toEqual(Array.from({ length: 25 }, (_, i) => i + 1));
+    expect(due("auto", 1).slice(0, 2)).toEqual([3, 4]);
+    expect(titleDue({ titleSource: "auto", titledAtTurn: 3 }, 5)).toBe(false);
+    expect(titleDue({ titleSource: "auto", titledAtTurn: 3 }, 6)).toBe(true);
+    expect(titleDue({ titleSource: "auto", titledAtTurn: 12 }, 23)).toBe(false);
+    expect(titleDue({ titleSource: "auto", titledAtTurn: 12 }, 24)).toBe(true);
+    // A failed attempt after the first turn backs off like a successful one.
+    expect(titleDue({ titleSource: "prompt", titledAtTurn: 1 }, 2)).toBe(false);
+    expect(due("user", 0)).toEqual([]);
+  });
+});

@@ -13,6 +13,7 @@ A desktop orchestrator for Claude Code: projects, threads that each run a Claude
 - **Approvals**: in "Ask before tools" mode, a tool call waiting for permission shows Allow/Deny on its card. You can switch a thread's permission mode while it runs.
 - **Reasoning effort**: each thread has its own effort level (Low to Max), starting from the default in settings (Medium). You can change it at any time, including while a turn runs.
 - **Plan usage**: on a claude.ai plan, the top right corner shows the usage limit closest to running out; hover it for every limit and when each resets. Each turn's summary shows how much of that limit is used and, once nimis has learned how your usage rises with cost (after the limit has gone up a few points a couple of times), an estimate of the turn's own share, like `~0.6% of 5-hour limit (74% used)`. With an API key, turns show the session's cost instead.
+- **Thread names**: Haiku names each thread from its first message, names it again once the first turn shows what the work is, and checks the name at 3, 6, 12, 24… messages, renaming the thread only if it has moved on. A worktree's branch is named after the title when it arrives within a few seconds. Rename a thread yourself (double-click its title, or right-click it in the sidebar) and nimis leaves the name alone; Regenerate, or saving an empty name, hands naming back. Turn automatic naming off in Settings.
 - **Stop, rename, delete**: deleting a thread can also remove its worktree and branch. Git refuses if the worktree has uncommitted changes, and branches with unmerged work are kept.
 
 Planned next: linking issues and PRs, an MCP server so threads can control other threads, snoozing and settling, and other cleanup tools.
@@ -44,7 +45,7 @@ npm run sandbox        # real Claude Code sessions; new threads default to Haiku
 - "Add project" asks for a path with a prompt dialog instead of a folder picker. Opening paths in Finder is a no-op.
 - Vite hot reload works for UI changes. Restart the sandbox after changing backend code (`src/main`, `src/sandbox`).
 
-The fake agent (`src/sandbox/fakeRunner.ts`) reacts to words in each message:
+With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTitler.ts`), which takes about a second and uses the first few words of the latest message. The fake agent (`src/sandbox/fakeRunner.ts`) reacts to words in each message:
 
 | Word in the message | What the fake agent does |
 | --- | --- |
@@ -56,6 +57,7 @@ The fake agent (`src/sandbox/fakeRunner.ts`) reacts to words in each message:
 | `apierror` | Ends the turn with an API error, the way a rate limit or overload does. |
 | `crash` | Ends the whole session with an error, like a Claude Code process that dies. |
 | `long` | Streams a long markdown reply, for testing streaming and scrolling. |
+| `notitle` | Makes the fake title model fail when it names the thread. |
 | anything else | Echoes the message back. |
 
 ## Layout

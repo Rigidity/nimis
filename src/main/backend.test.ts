@@ -517,6 +517,8 @@ describe("restarts", () => {
     const base: Omit<Thread, "id" | "status" | "position"> = {
       projectId: "p",
       title: "t",
+      titleSource: "user",
+      titledAtTurn: 0,
       workspace: "local",
       cwd: dir,
       worktreePath: null,

@@ -1,5 +1,5 @@
-import { ArrowUp, Brain, ChevronDown, ChevronRight, Cpu, FolderOpen, FolderPlus, GitBranch, HardDrive, Plus, Settings as SettingsIcon, Shield, SlidersHorizontal, Trash2 } from "lucide-react";
-import { type DragEvent, type ReactNode, useEffect, useState } from "react";
+import { ArrowUp, Brain, ChevronDown, ChevronRight, Cpu, FolderOpen, FolderPlus, GitBranch, HardDrive, Pencil, Plus, Settings as SettingsIcon, Shield, SlidersHorizontal, Sparkles, Trash2 } from "lucide-react";
+import { type DragEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   type ApprovalRequest,
@@ -41,12 +41,14 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Checkbox } from "@/components/ui/checkbox";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Shimmer } from "@/components/ai-elements/shimmer";
 import { PromptInput, PromptInputBody, PromptInputFooter, PromptInputSubmit, PromptInputTextarea, PromptInputTools } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
 import { type DropPlace, moveId } from "./reorder";
@@ -137,6 +139,50 @@ function IconButton({
     </Tooltip>
   );
 }
+
+/** A thread's title, shimmering while nimis generates a new one. */
+function ThreadTitle({ thread, titling, className }: { thread: Thread; titling: boolean; className?: string }) {
+  if (titling) {
+    return (
+      <Shimmer as="span" className={cn("truncate", className)} duration={1.6}>
+        {thread.title}
+      </Shimmer>
+    );
+  }
+  return <span className={cn("truncate", className)}>{thread.title}</span>;
+}
+
+/** Edits a thread's title in place. Saving it empty hands naming back to nimis. */
+function TitleInput({ thread, onDone, className }: { thread: Thread; onDone: () => void; className?: string }) {
+  // Compare with the title the field opened with: a generated one may arrive while it's open.
+  const [initial] = useState(thread.title);
+  const [value, setValue] = useState(initial);
+  const cancelled = useRef(false);
+  return (
+    <Input
+      className={className}
+      aria-label="Thread name"
+      placeholder="Empty to let nimis name it"
+      autoFocus
+      onFocus={(e) => e.currentTarget.select()}
+      value={value}
+      onChange={(e) => setValue(e.target.value)}
+      onBlur={() => {
+        onDone();
+        if (!cancelled.current && value.trim() !== initial) window.nimis.renameThread(thread.id, value).catch(showError);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") e.currentTarget.blur();
+        if (e.key === "Escape") {
+          cancelled.current = true;
+          e.currentTarget.blur();
+        }
+      }}
+    />
+  );
+}
+
+const regenerateTitle = (threadId: string) => window.nimis.regenerateTitle(threadId).catch(showError);
 
 const pillTrigger = "h-7! rounded-full px-2.5 text-xs gap-1.5 shadow-none";
 
@@ -244,8 +290,10 @@ function Logo({ className }: { className?: string }) {
 }
 
 export function App() {
-  const { projects, threads, approvals, settings, usage, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
+  const { projects, threads, approvals, titling, settings, usage, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
   const [view, setView] = useState<View>({ kind: "empty" });
+  /** The sidebar thread whose name is being edited. */
+  const [renamingId, setRenamingId] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [dragging, setDragging] = useState<Dragging | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
@@ -393,27 +441,47 @@ export function App() {
                   projectThreads.map((t) => {
                     const active = view.kind === "thread" && view.threadId === t.id;
                     const acceptsThread = dragging?.kind === "thread" && dragging.projectId === t.projectId;
+                    if (renamingId === t.id) {
+                      return (
+                        <div key={t.id} className="flex h-7.5 items-center gap-2.5 pr-1 pl-6.5">
+                          <StatusDot status={t.status} />
+                          <TitleInput thread={t} onDone={() => setRenamingId(null)} className="h-6.5 px-1.5 text-sm" />
+                        </div>
+                      );
+                    }
                     return (
-                      <button
-                        key={t.id}
-                        className={cn(
-                          "relative flex h-7.5 w-full items-center gap-2.5 rounded-md pr-2 pl-6.5 text-left text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-sidebar-foreground",
-                          active && "bg-sidebar-accent text-sidebar-foreground",
-                          dragging?.id === t.id && "opacity-50",
-                        )}
-                        draggable
-                        onDragStart={(e) => startDrag(e, { kind: "thread", id: t.id, projectId: t.projectId })}
-                        onDragEnd={endDrag}
-                        onDragOver={(e) => dragOver(e, t.id, acceptsThread)}
-                        onDrop={(e) => drop(e, t.id, acceptsThread)}
-                        onClick={() => setView({ kind: "thread", threadId: t.id })}
-                        title={[t.title, STATUS[t.status].label, t.status === "error" ? t.error : null].filter(Boolean).join("\n")}
-                      >
-                        {acceptsThread && dropTarget?.id === t.id && <DropLine place={dropTarget.place} />}
-                        <StatusDot status={t.status} />
-                        <span className="min-w-0 flex-1 truncate">{t.title}</span>
-                        <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground/60">{timeAgo(t.updatedAt)}</span>
-                      </button>
+                      <ContextMenu key={t.id}>
+                        <ContextMenuTrigger asChild>
+                          <button
+                            className={cn(
+                              "relative flex h-7.5 w-full items-center gap-2.5 rounded-md pr-2 pl-6.5 text-left text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-sidebar-foreground",
+                              active && "bg-sidebar-accent text-sidebar-foreground",
+                              dragging?.id === t.id && "opacity-50",
+                            )}
+                            draggable
+                            onDragStart={(e) => startDrag(e, { kind: "thread", id: t.id, projectId: t.projectId })}
+                            onDragEnd={endDrag}
+                            onDragOver={(e) => dragOver(e, t.id, acceptsThread)}
+                            onDrop={(e) => drop(e, t.id, acceptsThread)}
+                            onClick={() => setView({ kind: "thread", threadId: t.id })}
+                            title={[t.title, STATUS[t.status].label, t.status === "error" ? t.error : null].filter(Boolean).join("\n")}
+                          >
+                            {acceptsThread && dropTarget?.id === t.id && <DropLine place={dropTarget.place} />}
+                            <StatusDot status={t.status} />
+                            <ThreadTitle thread={t} titling={titling.has(t.id)} className="min-w-0 flex-1" />
+                            <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground/60">{timeAgo(t.updatedAt)}</span>
+                          </button>
+                        </ContextMenuTrigger>
+                        {/* Don't hand focus back to the row: Rename replaces it with a field that needs the focus. */}
+                        <ContextMenuContent className="w-44" onCloseAutoFocus={(e) => e.preventDefault()}>
+                          <ContextMenuItem onSelect={() => setRenamingId(t.id)}>
+                            <Pencil /> Rename
+                          </ContextMenuItem>
+                          <ContextMenuItem disabled={titling.has(t.id)} onSelect={() => void regenerateTitle(t.id)}>
+                            <Sparkles /> Regenerate name
+                          </ContextMenuItem>
+                        </ContextMenuContent>
+                      </ContextMenu>
                     );
                   })}
               </div>
@@ -444,7 +512,13 @@ export function App() {
           </div>
         )}
         {view.kind === "thread" && currentThread && (
-          <ThreadView key={view.threadId} thread={currentThread} approvals={approvals.filter((a) => a.threadId === view.threadId)} onPlan={usage !== null} />
+          <ThreadView
+            key={view.threadId}
+            thread={currentThread}
+            titling={titling.has(view.threadId)}
+            approvals={approvals.filter((a) => a.threadId === view.threadId)}
+            onPlan={usage !== null}
+          />
         )}
         {view.kind === "new-thread" && settings && currentProject && (
           <NewThread
@@ -479,10 +553,10 @@ function StopButton({ onClick }: { onClick: () => void }) {
 }
 
 /** `onPlan`: the account is on a claude.ai plan, where usage is measured against limits rather than in dollars. */
-function ThreadView({ thread, approvals, onPlan }: { thread: Thread; approvals: ApprovalRequest[]; onPlan: boolean }) {
+function ThreadView({ thread, titling, approvals, onPlan }: { thread: Thread; titling: boolean; approvals: ApprovalRequest[]; onPlan: boolean }) {
   const { events, partial } = useThreadEvents(thread.id);
   const [draft, setDraft] = useState("");
-  const [renaming, setRenaming] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [removeWorktree, setRemoveWorktree] = useState(true);
   const [removing, setRemoving] = useState(false);
@@ -526,29 +600,26 @@ function ThreadView({ thread, approvals, onPlan }: { thread: Thread; approvals: 
     <div className="flex h-full min-h-0 flex-col">
       <header className="drag flex items-center gap-4 border-b pt-9 pr-4 pb-3 pl-6">
         <div className="flex min-w-0 flex-1 flex-col gap-1">
-          {renaming !== null ? (
-            <Input
-              className="h-7 max-w-140 text-[15px] font-semibold"
-              autoFocus
-              value={renaming}
-              onChange={(e) => setRenaming(e.target.value)}
-              onBlur={() => {
-                void window.nimis.renameThread(thread.id, renaming);
-                setRenaming(null);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") e.currentTarget.blur();
-                if (e.key === "Escape") setRenaming(null);
-              }}
-            />
+          {renaming ? (
+            <TitleInput thread={thread} onDone={() => setRenaming(false)} className="h-7 max-w-140 text-[15px] font-semibold" />
           ) : (
-            <h1
-              className="no-drag w-fit max-w-full cursor-text truncate text-[15px] font-semibold tracking-tight"
-              onDoubleClick={() => setRenaming(thread.title)}
-              title="Double-click to rename"
-            >
-              {thread.title}
-            </h1>
+            <div className="group flex h-7 min-w-0 items-center gap-1">
+              <h1
+                className="no-drag flex min-w-0 cursor-text text-[15px] font-semibold tracking-tight"
+                onDoubleClick={() => setRenaming(true)}
+                title="Double-click to rename"
+              >
+                <ThreadTitle thread={thread} titling={titling} />
+              </h1>
+              <div className="no-drag flex shrink-0 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                <IconButton label="Rename" onClick={() => setRenaming(true)} className="size-6 [&_svg]:size-3.5!">
+                  <Pencil />
+                </IconButton>
+                <IconButton label="Regenerate name" onClick={() => void regenerateTitle(thread.id)} disabled={titling} className="size-6 [&_svg]:size-3.5!">
+                  <Sparkles />
+                </IconButton>
+              </div>
+            </div>
           )}
           <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-muted-foreground [&_svg]:size-3.25 [&_svg]:shrink-0">
             <span
@@ -882,6 +953,13 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
         </SettingRow>
         <SettingRow title="Default reasoning effort" description="How much new threads think before answering. You can change it per thread at any time.">
           <EffortSelect value={draft.defaultEffort} onChange={(v) => set("defaultEffort", v)} />
+        </SettingRow>
+        <SettingRow
+          id="auto-title"
+          title="Name threads automatically"
+          description="Haiku names each thread from what it's about and renames it as the work moves on. Names you set yourself are never changed. Regenerating a name works either way."
+        >
+          <Checkbox id="auto-title" checked={draft.autoTitle} onCheckedChange={(v) => set("autoTitle", v === true)} />
         </SettingRow>
       </Card>
       <SaveBar saved={saved} onSave={save} />

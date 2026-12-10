@@ -6,9 +6,11 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BackendEvent, Thread } from "@shared/types";
-import { Backend } from "../main/backend";
+import { Backend, type BackendOptions } from "../main/backend";
 import { Store } from "../main/db";
 import { FakeRunner } from "../sandbox/fakeRunner";
+import { FakeTitler } from "../sandbox/fakeTitler";
+import type { Titler } from "../main/titler";
 
 const identity = ["-c", "user.name=nimis test", "-c", "user.email=test@localhost", "-c", "commit.gpgsign=false"];
 
@@ -98,16 +100,20 @@ export async function waitFor(check: () => boolean, what: string, timeoutMs = 10
 }
 
 /** A fresh backend (see makeBackend) with one project: a repository with one commit. */
-export async function makeProject() {
+export async function makeProject(options: { titler?: Titler; backend?: BackendOptions } = {}) {
   const dir = tempDir();
   const repo = makeRepo(join(dir, "repo"));
-  const t = await makeBackend(dir);
+  const t = await makeBackend(dir, options);
   const project = await t.backend.addProject(repo);
   return { ...t, dir, repo, project };
 }
 
-/** A backend on a fresh database, driven by the fake agent at 2% of its normal delays. */
-export async function makeBackend(dir: string) {
+/**
+ * A backend on a fresh database, driven by the fake agent and the fake title model at 2% of their
+ * normal delays. Pass `titler` to script the title model.
+ */
+export async function makeBackend(dir: string, options: { titler?: Titler; backend?: BackendOptions } = {}) {
+  const titler = options.titler ?? new FakeTitler({ timeScale: 0.02 });
   const store = new Store(join(dir, "nimis.db"));
   const events: BackendEvent[] = [];
   /** The thread each session was started for, as the runner saw it (cwd, session id, mode). */
@@ -119,11 +125,12 @@ export async function makeBackend(dir: string) {
     const runner = new FakeRunner(thread, hooks, { timeScale: 0.02 });
     runners.push(runner);
     return runner;
-  });
+  }, titler, options.backend);
   await backend.updateSettings({ worktreesDir: join(dir, "worktrees"), branchPrefix: "test/" });
   return {
     store,
     backend,
+    titler,
     events,
     runnerThreads,
     runners,
