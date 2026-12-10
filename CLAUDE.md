@@ -11,6 +11,10 @@ Don't launch the Electron app (`npm run dev`, `npm start` or `electron` directly
 3. Restart the sandbox after changing anything under `src/main` or `src/sandbox`. Renderer changes hot-reload.
 4. Stop the sandbox and close your browser tab when you're done.
 
+## Reviewed work
+
+To take a change all the way to a reviewed PR, use the `review-loop` skill in `.claude/skills/review-loop`. It holds the reviewer checklists, the ways to verify a claim here, and the final checks.
+
 ## Checks
 
 Run `npm run typecheck` and `npm run build` before you finish.
