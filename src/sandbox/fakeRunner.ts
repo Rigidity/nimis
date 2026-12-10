@@ -22,7 +22,10 @@ export interface FakeRunnerOptions {
  * - "long"     streams a long markdown reply, to test streaming and scrolling
  * - anything else gets a short echo reply
  *
- * Like the real SDK, each result lists the uuids of the messages it answered.
+ * Like the real SDK, each result lists the uuids of the messages it answered, and messages queued
+ * while a turn runs are answered together by the next turn. Permission modes behave like Claude
+ * Code's: "Ask before tools" asks for every tool, "Accept edits" asks for everything but file edits,
+ * and the other modes don't ask.
  */
 export class FakeRunner implements AgentRunner {
   private sessionId: string;
@@ -73,8 +76,15 @@ export class FakeRunner implements AgentRunner {
   private async drain(): Promise<void> {
     if (this.busy) return;
     this.busy = true;
-    while (this.queue.length && !this.stopped) await this.turn(this.queue.shift()!);
+    // Everything queued by the time a turn starts runs as that one turn.
+    while (this.queue.length && !this.stopped) await this.turn(this.queue.splice(0));
     this.busy = false;
+  }
+
+  private needsApproval(tool: string): boolean {
+    if (this.mode === "default") return true;
+    if (this.mode === "acceptEdits") return !["Edit", "Write", "MultiEdit", "NotebookEdit"].includes(tool);
+    return false;
   }
 
   private emit(message: Record<string, unknown>): void {
@@ -93,7 +103,9 @@ export class FakeRunner implements AgentRunner {
     });
   }
 
-  private async turn({ text, uuid }: { text: string; uuid: string }): Promise<void> {
+  private async turn(batch: { text: string; uuid: string }[]): Promise<void> {
+    const text = batch.map((m) => m.text).join("\n");
+    const uuids = batch.map((m) => m.uuid);
     const startedAt = Date.now();
     const abort = new AbortController();
     this.cancelTurn = () => abort.abort();
@@ -110,8 +122,8 @@ export class FakeRunner implements AgentRunner {
         duration_ms: Date.now() - startedAt,
         num_turns: steps,
         total_cost_usd: this.totalCost,
-        user_message_uuid: uuid,
-        user_message_uuids: [uuid],
+        user_message_uuid: uuids.at(-1),
+        user_message_uuids: uuids,
         ...fields,
       });
 
@@ -119,7 +131,7 @@ export class FakeRunner implements AgentRunner {
     const callTool = async (id: string, name: string, input: Record<string, unknown>, output: string): Promise<boolean> => {
       let allowed = true;
       let denial = "";
-      if (this.mode === "default") {
+      if (this.needsApproval(name)) {
         const decision = await this.hooks.requestApproval(name, input, id, "Fake agent asks for every tool call in this mode.", abort.signal);
         allowed = decision.behavior === "allow";
         if (decision.behavior === "deny") denial = decision.message;
@@ -191,11 +203,11 @@ export class FakeRunner implements AgentRunner {
       this.totalCost += 0.01;
       if (lower.includes("apierror")) {
         this.assistant([{ type: "text", text: "API Error: 529 Overloaded" }]);
-        result({ subtype: "success", is_error: true, result: "API Error: 529 Overloaded", total_cost_usd: this.totalCost });
+        result({ subtype: "success", is_error: true, result: "API Error: 529 Overloaded" });
       } else if (lower.includes("fail")) {
-        result({ subtype: "error_during_execution", is_error: true, total_cost_usd: this.totalCost });
+        result({ subtype: "error_during_execution", is_error: true });
       } else {
-        result({ subtype: "success", is_error: false, result: "", total_cost_usd: this.totalCost });
+        result({ subtype: "success", is_error: false, result: "" });
       }
     } catch {
       result({ subtype: "error_during_execution", is_error: true });

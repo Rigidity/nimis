@@ -1,7 +1,7 @@
 // Turns a thread's stored events into the rows the timeline renders. Kept free of React so it
 // can be unit tested; Timeline.tsx renders the result.
 
-import type { StoredEvent } from "@shared/types";
+import { resultFailed, type StoredEvent } from "@shared/types";
 
 type Block = { type: string; [key: string]: unknown };
 type SdkMessage = { type: string; subtype?: string; message?: { content?: string | Block[] }; [key: string]: unknown };
@@ -25,9 +25,6 @@ export type Item =
   | { kind: "setup"; key: string; lines: { stream: string; text: string }[]; failed: boolean }
   | { kind: "error"; key: string; text: string }
   | { kind: "result"; key: string; ok: boolean; stopped: boolean; label: string; durationMs: number; costUsd: number; turns: number };
-
-/** The states a tool call can be shown in (the AI SDK's tool states, plus "interrupted"). */
-export type ToolCallState = "input-available" | "approval-requested" | "output-available" | "output-error" | "output-denied" | "interrupted";
 
 function resultText(content: unknown): string {
   if (typeof content === "string") return content;
@@ -68,9 +65,10 @@ export function buildItems(events: StoredEvent[]): Item[] {
         break;
       }
       case "error": {
-        // An error straight after setup output means the setup failed.
-        const last = items[items.length - 1];
-        if (last?.kind === "setup") last.failed = true;
+        if (event.during === "setup") {
+          const setup = items.findLast((i) => i.kind === "setup");
+          if (setup?.kind === "setup") setup.failed = true;
+        }
         items.push({ kind: "error", key, text: event.text });
         break;
       }
@@ -102,8 +100,7 @@ export function buildItems(events: StoredEvent[]): Item[] {
             if (tool) tool.result = { text: resultText(block.content), isError: Boolean(block.is_error) };
           }
         } else if (m.type === "result") {
-          // An API error ends a turn as subtype "success" with is_error set.
-          const ok = m.subtype === "success" && !m.is_error;
+          const ok = !resultFailed(m);
           const label = ok
             ? "Done"
             : stopped
@@ -133,6 +130,12 @@ export function buildItems(events: StoredEvent[]): Item[] {
   }
   return items;
 }
+
+/**
+ * The states a tool call is shown in: a subset of `ToolState` in components/ai-elements/tool.tsx.
+ * Declared here rather than imported so this module stays free of React; the backend tests use it.
+ */
+export type ToolCallState = "input-available" | "approval-requested" | "output-available" | "output-error" | "output-denied" | "interrupted";
 
 /**
  * How to show a tool call. `live` means the thread is working on the turn this call belongs to;

@@ -5,14 +5,10 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 
-export async function git(cwd: string, ...args: string[]): Promise<string> {
-  const { stdout } = await run("git", args, { cwd, maxBuffer: 16 * 1024 * 1024 });
-  return stdout.trim();
-}
-
-/** Like `git()`, but killed when `signal` aborts. */
-async function gitWithSignal(cwd: string, signal: AbortSignal | undefined, ...args: string[]): Promise<string> {
-  const { stdout } = await run("git", args, { cwd, maxBuffer: 16 * 1024 * 1024, signal });
+/** Runs git in `cwd`. Pass `{ signal }` as the first argument to make it cancellable. */
+export async function git(cwd: string, ...args: [{ signal?: AbortSignal }, ...string[]] | string[]): Promise<string> {
+  const [options, rest] = typeof args[0] === "object" ? [args[0], args.slice(1) as string[]] : [{}, args as string[]];
+  const { stdout } = await run("git", rest, { cwd, maxBuffer: 16 * 1024 * 1024, signal: options.signal });
   return stdout.trim();
 }
 
@@ -43,7 +39,12 @@ async function defaultRemote(repo: string): Promise<string | null> {
   }
 }
 
-/** The remote's default branch as a ref (e.g. "origin/main"), from what was last fetched. */
+/** The default remote and its default branch as a ref (e.g. "origin/main"), from what was last fetched. */
+async function remoteDefaultBranch(repo: string): Promise<{ remote: string; ref: string | null } | null> {
+  const remote = await defaultRemote(repo);
+  return remote ? { remote, ref: await remoteDefaultRef(repo, remote) } : null;
+}
+
 async function remoteDefaultRef(repo: string, remote: string): Promise<string | null> {
   try {
     return await git(repo, "symbolic-ref", "--short", `refs/remotes/${remote}/HEAD`);
@@ -68,7 +69,7 @@ export async function resolveBaseRef(repo: string, signal?: AbortSignal): Promis
   const remote = await defaultRemote(repo);
   if (remote) {
     try {
-      await gitWithSignal(repo, signal, "fetch", "--quiet", remote);
+      await git(repo, { signal }, "fetch", "--quiet", remote);
     } catch (err) {
       if (signal?.aborted) throw err;
       // Offline or no access: fall through and use whatever was fetched before.
@@ -99,8 +100,7 @@ export async function removeWorktree(repo: string, path: string, branch: string 
     // Worktree branches have no upstream, so -d compares with the main checkout's HEAD, which is
     // often a stale local default branch. The branch is just as safe to delete if every commit
     // on it is already on the remote's default branch.
-    const remote = await defaultRemote(repo);
-    const ref = remote ? await remoteDefaultRef(repo, remote) : null;
+    const ref = (await remoteDefaultBranch(repo))?.ref;
     if (ref) {
       try {
         await git(repo, "merge-base", "--is-ancestor", branch, ref);
@@ -141,19 +141,35 @@ export function runSetupScript(
     const shell = process.env.SHELL || "/bin/sh";
     // detached: the script gets its own process group, so cancelling kills what it started too.
     const child = spawn(shell, ["-lc", script], { cwd, env: { ...process.env, ...env }, detached: true });
-    const kill = () => {
+    const signalGroup = (sig: NodeJS.Signals) => {
       try {
-        if (child.pid) process.kill(-child.pid, "SIGTERM");
+        if (child.pid) process.kill(-child.pid, sig);
       } catch {
         // Already exited.
       }
     };
-    signal?.addEventListener("abort", kill, { once: true });
+    let forceKill: NodeJS.Timeout | undefined;
+    const cancel = () => {
+      signalGroup("SIGTERM");
+      // A script that ignores SIGTERM must not hold up deleting its thread.
+      forceKill = setTimeout(() => signalGroup("SIGKILL"), 3000);
+      forceKill.unref();
+    };
+    signal?.addEventListener("abort", cancel, { once: true });
     child.stdout.on("data", (d: Buffer) => onOutput("stdout", d.toString()));
     child.stderr.on("data", (d: Buffer) => onOutput("stderr", d.toString()));
     child.on("error", reject);
+    // Once cancelled, settle when the script exits rather than when its pipes close: a process it
+    // left running in the background could keep them open indefinitely.
+    child.on("exit", () => {
+      if (signal?.aborted) {
+        clearTimeout(forceKill);
+        reject(new Error("Setup was cancelled."));
+      }
+    });
     child.on("close", (code) => {
-      signal?.removeEventListener("abort", kill);
+      signal?.removeEventListener("abort", cancel);
+      clearTimeout(forceKill);
       if (signal?.aborted) reject(new Error("Setup was cancelled."));
       else resolve(code ?? 1);
     });

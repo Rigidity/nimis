@@ -11,6 +11,7 @@ import {
   type Settings,
   type Thread,
   type ThreadStatus,
+  type Workspace,
 } from "@shared/types";
 import {
   AlertDialog,
@@ -265,7 +266,7 @@ export function App() {
                 {open && projectThreads.length === 0 && <div className="py-1 pl-7 text-xs text-muted-foreground/70">No threads yet</div>}
                 {open &&
                   projectThreads.map((t) => {
-                    const status: ThreadStatus = approvals.some((a) => a.threadId === t.id) ? "awaiting-approval" : t.status;
+                    const status = t.status;
                     const active = view.kind === "thread" && view.threadId === t.id;
                     return (
                       <button
@@ -357,7 +358,7 @@ function ThreadView({ thread, approvals }: { thread: Thread; approvals: Approval
   // A worktree thread whose worktree was never created has nowhere safe to run.
   const stranded = thread.workspace === "worktree" && !thread.worktreePath && !settingUp;
   const canSend = !settingUp && !stranded;
-  const status: ThreadStatus = approvals.length ? "awaiting-approval" : thread.status;
+  const status = thread.status;
 
   const send = async () => {
     const text = draft.trim();
@@ -517,7 +518,7 @@ function ThreadView({ thread, approvals }: { thread: Thread; approvals: Approval
 
 function NewThread({ project, settings, onCreated }: { project: Project; settings: Settings; onCreated: (t: Thread) => void }) {
   const [prompt, setPrompt] = useState("");
-  const [workspace, setWorkspace] = useState<"worktree" | "local">("worktree");
+  const [workspace, setWorkspace] = useState<Workspace>("worktree");
   const [mode, setMode] = useState<PermissionMode>(settings.defaultPermissionMode);
   const [model, setModel] = useState(settings.defaultModel);
   const [submitting, setSubmitting] = useState(false);
@@ -549,7 +550,7 @@ function NewThread({ project, settings, onCreated }: { project: Project; setting
               variant="outline"
               size="sm"
               value={workspace}
-              onValueChange={(v) => v && setWorkspace(v as "worktree" | "local")}
+              onValueChange={(v) => v && setWorkspace(v as Workspace)}
               aria-label="Where the thread runs"
             >
               <ToggleGroupItem value="worktree" className="h-7 gap-1.5 px-2.5 text-xs">

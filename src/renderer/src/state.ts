@@ -36,6 +36,13 @@ export function useBackendState() {
         case "approval-resolved":
           setApprovals((as) => as.filter((a) => a.id !== e.id));
           break;
+        case "thread-event":
+        case "thread-partial":
+          break; // Per-thread; handled by useThreadEvents.
+        default: {
+          const unhandled: never = e;
+          void unhandled;
+        }
       }
     });
   }, []);

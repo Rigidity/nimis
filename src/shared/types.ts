@@ -66,7 +66,8 @@ export type ThreadEvent =
   | { kind: "user"; text: string }
   | { kind: "sdk"; message: unknown }
   | { kind: "setup"; stream: "stdout" | "stderr" | "info"; text: string }
-  | { kind: "error"; text: string }
+  /** `during: "setup"` marks a failure to create or set up the worktree (or setup cut short by a quit). */
+  | { kind: "error"; text: string; during?: "setup" }
   /** The user denied this tool call (with or without a reason). */
   | { kind: "denied"; toolUseId: string }
   /** The user stopped the turn; the turn's result that follows is not a failure. */
@@ -143,4 +144,12 @@ export interface NimisApi {
   updateSettings(patch: Partial<Settings>): Promise<Settings>;
 
   onEvent(listener: (event: BackendEvent) => void): () => void;
+}
+
+/**
+ * Whether an Agent SDK result message means the turn failed. An API error (rate limit, overload,
+ * billing) ends a turn as subtype "success" with `is_error` set.
+ */
+export function resultFailed(result: { subtype?: unknown; is_error?: unknown }): boolean {
+  return result.subtype !== "success" || result.is_error === true;
 }

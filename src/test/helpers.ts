@@ -2,18 +2,27 @@
 // Everything is created under the OS temp folder and never touches the user's own data.
 
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { BackendEvent } from "@shared/types";
+import type { BackendEvent, Thread } from "@shared/types";
 import { Backend } from "../main/backend";
 import { Store } from "../main/db";
 import { FakeRunner } from "../sandbox/fakeRunner";
 
 const identity = ["-c", "user.name=nimis test", "-c", "user.email=test@localhost", "-c", "commit.gpgsign=false"];
 
+const created: string[] = [];
+
 export function tempDir(): string {
-  return mkdtempSync(join(tmpdir(), "nimis-test-"));
+  const dir = mkdtempSync(join(tmpdir(), "nimis-test-"));
+  created.push(dir);
+  return dir;
+}
+
+/** Deletes every folder `tempDir()` made; called after each test file (see setup.ts). */
+export function removeTempDirs(): void {
+  for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true });
 }
 
 export function sh(cwd: string, ...args: string[]): string {
@@ -69,9 +78,10 @@ export async function waitFor(check: () => boolean, what: string, timeoutMs = 10
 export async function makeBackend(dir: string) {
   const store = new Store(join(dir, "nimis.db"));
   const events: BackendEvent[] = [];
-  let runnersCreated = 0;
+  /** The thread each session was started for, as the runner saw it (cwd, session id, mode). */
+  const runnerThreads: Thread[] = [];
   const backend = new Backend(store, (e) => events.push(e), (thread, hooks) => {
-    runnersCreated++;
+    runnerThreads.push(thread);
     return new FakeRunner(thread, hooks, { timeScale: 0.02 });
   });
   await backend.updateSettings({ worktreesDir: join(dir, "worktrees"), branchPrefix: "test/" });
@@ -79,8 +89,9 @@ export async function makeBackend(dir: string) {
     store,
     backend,
     events,
-    runnersCreated: () => runnersCreated,
-    thread: (id: string) => backend.listThreads().find((t) => t.id === id),
-    statusOf: (id: string) => backend.listThreads().find((t) => t.id === id)?.status,
+    runnerThreads,
+    runnersCreated: () => runnerThreads.length,
+    thread: (id: string) => store.getThread(id),
+    statusOf: (id: string) => store.getThread(id)?.status,
   };
 }

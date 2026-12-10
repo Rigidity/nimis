@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Thread } from "@shared/types";
+import { buildItems } from "../renderer/src/timelineItems";
 import { commit, makeBackend, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
 import { Backend } from "./backend";
 import { MIGRATIONS, Store } from "./db";
@@ -20,6 +21,62 @@ describe("worktree threads", () => {
     await waitFor(() => t.statusOf(thread.id) === "error", "the worktree to fail");
     expect(() => t.backend.sendMessage(thread.id, "try again")).toThrow(/never created/);
     expect(t.runnersCreated()).toBe(0);
+  });
+
+  it("runs a worktree thread's session in its worktree, not the project folder", async () => {
+    const dir = tempDir();
+    const repo = makeRepo(join(dir, "repo"));
+    const t = await makeBackend(dir);
+    const project = await t.backend.addProject(repo);
+    const thread = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    const { worktreePath } = t.thread(thread.id)!;
+    expect(worktreePath).toBeTruthy();
+    expect(worktreePath).not.toBe(repo);
+    expect(t.runnerThreads.map((r) => r.cwd)).toEqual([worktreePath]);
+  });
+
+  it("a failing setup script stops the thread before any session starts", async () => {
+    const dir = tempDir();
+    const repo = makeRepo(join(dir, "repo"));
+    const t = await makeBackend(dir);
+    const project = await t.backend.addProject(repo);
+    t.backend.updateProject(project.id, { setupScript: "echo out; echo err >&2; exit 1" });
+    const thread = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "worktree" });
+
+    await waitFor(() => t.statusOf(thread.id) === "error", "setup to fail");
+    expect(t.runnersCreated()).toBe(0);
+    const events = t.backend.getEvents(thread.id);
+    expect(events.at(-1)?.event).toMatchObject({ kind: "error", during: "setup", text: expect.stringMatching(/exited with code 1/) });
+    expect(buildItems(events).find((i) => i.kind === "setup")).toMatchObject({ failed: true });
+  });
+
+  it("deleting a thread right after creating it leaves no worktree or branch behind", async () => {
+    const dir = tempDir();
+    const repo = makeRepo(join(dir, "repo"));
+    const t = await makeBackend(dir);
+    const project = await t.backend.addProject(repo);
+    const thread = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "worktree" });
+    // The checkbox to remove the worktree isn't shown yet, so the UI passes false.
+    await t.backend.deleteThread(thread.id, false);
+    expect(sh(repo, "worktree", "list").split("\n")).toHaveLength(1);
+    expect(sh(repo, "branch", "--list", "test/*")).toBe("");
+    expect(t.runnersCreated()).toBe(0);
+  });
+
+  it("deleting a thread whose setup script ignores SIGTERM still finishes", async () => {
+    const dir = tempDir();
+    const repo = makeRepo(join(dir, "repo"));
+    const t = await makeBackend(dir);
+    const project = await t.backend.addProject(repo);
+    t.backend.updateProject(project.id, { setupScript: "trap '' TERM; echo stubborn; while true; do sleep 1; done" });
+    const thread = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => t.backend.getEvents(thread.id).some((e) => e.event.kind === "setup" && e.event.text.includes("stubborn")), "the script to start");
+
+    const started = Date.now();
+    await t.backend.deleteThread(thread.id, true);
+    expect(Date.now() - started).toBeLessThan(8000);
+    expect(t.thread(thread.id)).toBeUndefined();
   });
 
   it("deleting a thread during its setup script stops the script and removes the worktree", async () => {
@@ -102,6 +159,61 @@ describe("turns", () => {
     expect(afterStart.at(-1)).toBe("idle");
   });
 
+  it("several follow-ups answered by one result leave the thread busy until all are answered", async () => {
+    const t = await localThread("slow one");
+    t.backend.sendMessage(t.created.id, "two");
+    t.backend.sendMessage(t.created.id, "three");
+    const results = () =>
+      t.backend.getEvents(t.created.id).flatMap((e) => (e.event.kind === "sdk" && (e.event.message as { type: string }).type === "result" ? [e.event.message as { user_message_uuids: string[] }] : []));
+    await waitFor(() => results().length === 2, "both results");
+    // The fake answers the two queued follow-ups together, like Claude Code can.
+    expect(results()[1].user_message_uuids).toHaveLength(2);
+    const statuses = t.events.flatMap((e) => (e.type === "thread-updated" && e.thread.id === t.created.id ? [e.thread.status] : []));
+    const afterStart = statuses.slice(statuses.indexOf("running"));
+    expect(afterStart.filter((s) => s === "idle")).toHaveLength(1);
+    expect(afterStart.at(-1)).toBe("idle");
+  });
+
+  it("a failed turn with a follow-up queued stays running, and the follow-up can be stopped", async () => {
+    const t = await localThread("apierror");
+    t.backend.sendMessage(t.created.id, "slow");
+    const resultCount = () => t.backend.getEvents(t.created.id).filter((e) => e.event.kind === "sdk" && (e.event.message as { type: string }).type === "result").length;
+    await waitFor(() => resultCount() === 1, "the failed turn");
+    expect(t.statusOf(t.created.id)).toBe("running");
+    await t.backend.interruptThread(t.created.id);
+    await waitFor(() => resultCount() === 2, "the stopped turn");
+    expect(t.statusOf(t.created.id)).toBe("idle");
+    expect(t.backend.getEvents(t.created.id).some((e) => e.event.kind === "interrupted")).toBe(true);
+  });
+
+  it("a follow-up sent while an approval is open keeps the thread waiting for the user", async () => {
+    const t = await localThread("use a tool");
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
+    t.backend.sendMessage(t.created.id, "also this");
+    expect(t.statusOf(t.created.id)).toBe("awaiting-approval");
+  });
+
+  it("switching a running thread to bypass permissions stops it asking", async () => {
+    const t = await localThread("slow tool");
+    await t.backend.setPermissionMode(t.created.id, "bypassPermissions");
+    await waitFor(() => t.statusOf(t.created.id) === "idle", "the turn");
+    expect(t.events.some((e) => e.type === "approval-requested")).toBe(false);
+  });
+
+  it("streams text, then replaces it with the finished message", async () => {
+    const t = await localThread("long");
+    await waitFor(() => t.statusOf(t.created.id) === "idle", "the turn");
+    const partials = t.events.flatMap((e, i) => (e.type === "thread-partial" ? [{ i, text: e.text }] : []));
+    const texts = partials.map((p) => p.text).filter((x): x is string => x !== null);
+    expect(texts.length).toBeGreaterThan(5);
+    expect(texts.every((x, i) => i === 0 || x.startsWith(texts[i - 1]))).toBe(true);
+    const cleared = partials.find((p) => p.text === null)!;
+    const finished = t.events.findIndex(
+      (e) => e.type === "thread-event" && e.event.event.kind === "sdk" && (e.event.event.message as { type: string }).type === "assistant",
+    );
+    expect(cleared.i).toBeLessThan(finished);
+  });
+
   it("a turn that ends on an API error marks the thread as failed", async () => {
     const t = await localThread("apierror");
     await waitFor(() => t.statusOf(t.created.id) === "error", "the failed turn");
@@ -168,6 +280,7 @@ describe("restarts", () => {
     for (const status of ["running", "awaiting-approval", "creating", "setting-up", "idle", "error"] as const) {
       store.insertThread({ ...base, id: status, status });
     }
+    store.appendEvent("setting-up", { kind: "setup", stream: "info", text: "Running setup script…" });
 
     const backend = new Backend(store, () => {});
     const status = (id: string) => backend.listThreads().find((t) => t.id === id)!.status;
@@ -178,6 +291,9 @@ describe("restarts", () => {
     expect(status("setting-up")).toBe("error");
     expect(status("idle")).toBe("idle");
     expect(status("error")).toBe("error");
+    // A thread caught mid-setup says why it's in error, and its setup shows as failed.
+    expect(backend.getEvents("setting-up").at(-1)?.event).toMatchObject({ kind: "error", during: "setup" });
+    expect(buildItems(backend.getEvents("setting-up")).find((i) => i.kind === "setup")).toMatchObject({ failed: true });
     // The session id survives, so the next message resumes the same session.
     expect(backend.listThreads().find((t) => t.id === "running")!.sessionId).toBe("s");
   });

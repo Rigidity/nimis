@@ -3,16 +3,17 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { PermissionResult, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import type {
-  ApprovalRequest,
-  BackendEvent,
-  CreateThreadInput,
-  PermissionMode,
-  Project,
-  Settings,
-  StoredEvent,
-  Thread,
-  ThreadEvent,
+import {
+  type ApprovalRequest,
+  type BackendEvent,
+  type CreateThreadInput,
+  type PermissionMode,
+  type Project,
+  type Settings,
+  type StoredEvent,
+  type Thread,
+  type ThreadEvent,
+  resultFailed,
 } from "@shared/types";
 import type { Store } from "./db";
 import { addWorktree, isGitRepo, isValidBranchPrefix, removeWorktree, resolveBaseRef, runSetupScript, slugify } from "./git";
@@ -62,8 +63,11 @@ export class Backend {
     // Sessions don't survive an app restart; anything mid-flight is now idle and resumes on the next message.
     for (const t of store.listThreads()) {
       if (t.status === "running" || t.status === "awaiting-approval") store.updateThread(t.id, { status: "idle" });
-      if (t.status === "creating" || t.status === "setting-up")
-        store.updateThread(t.id, { status: "error", error: "nimis quit while this thread was being set up." });
+      if (t.status === "creating" || t.status === "setting-up") {
+        const error = "nimis quit while this thread was being set up.";
+        store.appendEvent(t.id, { kind: "error", text: error, during: "setup" });
+        store.updateThread(t.id, { status: "error", error });
+      }
     }
   }
 
@@ -175,9 +179,12 @@ export class Backend {
       signal.throwIfAborted();
       this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Creating worktree ${worktreePath} on ${branch} from ${base}` });
       await addWorktree(project.path, worktreePath, branch, base);
-      // Record the worktree even if setup is being cancelled, so deleting the thread can remove it.
+      if (signal.aborted) {
+        // Deleted while the worktree was being created: it's brand new and nothing has run in it.
+        await removeWorktree(project.path, worktreePath, branch).catch(() => {});
+        return;
+      }
       this.update(thread.id, { worktreePath, branch, cwd: worktreePath, status: "setting-up" });
-      signal.throwIfAborted();
 
       if (project.setupScript.trim()) {
         this.appendEvent(thread.id, { kind: "setup", stream: "info", text: "Running setup script…" });
@@ -196,7 +203,7 @@ export class Backend {
     } catch (err) {
       if (signal.aborted) return; // Cancelled because the thread is being deleted.
       const message = errorMessage(err);
-      this.appendEvent(thread.id, { kind: "error", text: message });
+      this.appendEvent(thread.id, { kind: "error", text: message, during: "setup" });
       this.update(thread.id, { status: "error", error: message });
     }
   }
@@ -251,7 +258,8 @@ export class Backend {
     }
     const uuid = randomUUID();
     this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), uuid]);
-    this.update(threadId, { status: "running", error: null });
+    // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
+    this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null });
     runner.send(text, uuid);
   }
 
@@ -267,12 +275,13 @@ export class Backend {
     }
     if (message.type === "result") {
       const wasInterrupted = this.interrupted.delete(threadId);
-      // An API error (rate limit, overload, billing) ends the turn as subtype "success" with is_error set.
-      const failed = message.subtype !== "success" || message.is_error;
+      const failed = resultFailed(message);
       if (wasInterrupted && failed) this.appendEvent(threadId, { kind: "interrupted" });
       const stillBusy = this.answered(threadId, message.user_message_uuids ?? (message.user_message_uuid ? [message.user_message_uuid] : undefined));
       const error = failed && !wasInterrupted ? (message.subtype === "success" ? message.result || "The turn ended with an error." : message.subtype) : null;
-      this.update(threadId, { status: error ? "error" : stillBusy ? "running" : "idle", costUsd: message.total_cost_usd, error });
+      // A queued follow-up is still running even if this turn failed; the failure stays in the timeline.
+      const status = stillBusy ? (this.hasPendingApproval(threadId) ? "awaiting-approval" : "running") : error ? "error" : "idle";
+      this.update(threadId, { status, costUsd: message.total_cost_usd, error });
     }
     // Keep the transcript to what the UI renders; skip high-frequency status chatter.
     if (message.type === "assistant" || message.type === "user" || message.type === "result" || (message.type === "system" && message.subtype === "init")) {
@@ -387,8 +396,11 @@ export class Backend {
     if (!allow && byUser) this.appendEvent(threadId, { kind: "denied", toolUseId });
     pending.resolve(allow ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: message || "The user denied this tool call." });
     this.emit({ type: "approval-resolved", id, threadId });
-    const stillWaiting = [...this.approvals.values()].some((a) => a.request.threadId === threadId);
-    if (!stillWaiting && this.store.getThread(threadId)?.status === "awaiting-approval") this.update(threadId, { status: "running" });
+    if (!this.hasPendingApproval(threadId) && this.store.getThread(threadId)?.status === "awaiting-approval") this.update(threadId, { status: "running" });
+  }
+
+  private hasPendingApproval(threadId: string): boolean {
+    return [...this.approvals.values()].some((a) => a.request.threadId === threadId);
   }
 
   private clearApprovals(threadId: string): void {

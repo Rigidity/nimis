@@ -125,14 +125,25 @@ export function Timeline({
   running: boolean;
   settingUp: boolean;
 }) {
-  const items = useMemo(() => buildItems(events), [events]);
-  const lastSetupKey = [...items].reverse().find((i) => i.kind === "setup")?.key;
-  const approvalFor = new Map(approvals.map((a) => [a.toolUseId, a]));
-  const shownToolIds = new Set(items.flatMap((i) => (i.kind === "tools" ? i.tools.map((t) => t.id) : [])));
-  // Approvals whose tool call isn't in the timeline (yet) still need somewhere to be answered.
-  const orphanApprovals = approvals.filter((a) => !shownToolIds.has(a.toolUseId));
-  // Only the current turn (after the last user message) can have tool calls still running.
-  const currentTurnStart = items.findLastIndex((i) => i.kind === "user");
+  // Derived once per change of events or approvals, not on every streamed chunk.
+  const { items, lastSetupKey, shownToolIds, currentTurnStart } = useMemo(() => {
+    const items = buildItems(events);
+    return {
+      items,
+      lastSetupKey: items.findLast((i) => i.kind === "setup")?.key,
+      shownToolIds: new Set(items.flatMap((i) => (i.kind === "tools" ? i.tools.map((t) => t.id) : []))),
+      // Only the current turn (after the last user message) can have tool calls still running.
+      currentTurnStart: items.findLastIndex((i) => i.kind === "user"),
+    };
+  }, [events]);
+  const { approvalFor, orphanApprovals } = useMemo(
+    () => ({
+      approvalFor: new Map(approvals.map((a) => [a.toolUseId, a])),
+      // Approvals whose tool call isn't in the timeline (yet) still need somewhere to be answered.
+      orphanApprovals: approvals.filter((a) => !shownToolIds.has(a.toolUseId)),
+    }),
+    [approvals, shownToolIds],
+  );
 
   return (
     <Conversation className="min-h-0">
@@ -182,6 +193,10 @@ export function Timeline({
                   <Separator className="flex-1" />
                 </div>
               );
+            }
+            default: {
+              const unhandled: never = item;
+              return unhandled;
             }
           }
         })}

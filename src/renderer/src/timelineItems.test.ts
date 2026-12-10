@@ -14,16 +14,23 @@ const toolResult = (id: string, content: string, isError = false) =>
 const result = (fields: Record<string, unknown>) => sdk({ type: "result", duration_ms: 1000, num_turns: 1, total_cost_usd: 0.01, ...fields });
 
 describe("buildItems", () => {
-  it("marks setup as failed when an error follows it, with or without stderr", () => {
+  it("marks setup as failed when a setup error follows it, with or without stderr", () => {
     const items = buildItems(
       stored(
         { kind: "user", text: "go" },
         { kind: "setup", stream: "info", text: "Running setup script…" },
         { kind: "setup", stream: "stdout", text: "installing\n" },
-        { kind: "error", text: "Setup script exited with code 1." },
+        { kind: "error", text: "Setup script exited with code 1.", during: "setup" },
       ),
     );
     expect(items.find((i) => i.kind === "setup")).toMatchObject({ failed: true });
+  });
+
+  it("doesn't blame setup for a session that fails right after it", () => {
+    const items = buildItems(
+      stored({ kind: "setup", stream: "info", text: "Setup script finished." }, { kind: "error", text: "Claude Code couldn't be started." }),
+    );
+    expect(items.find((i) => i.kind === "setup")).toMatchObject({ failed: false });
   });
 
   it("marks setup as succeeded when the session starts after it", () => {
