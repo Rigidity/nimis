@@ -10,9 +10,8 @@ export const PERMISSION_MODES: { value: PermissionMode; label: string }[] = [
   { value: "bypassPermissions", label: "Bypass permissions" },
 ];
 
-/** The latest model in each Claude family. "" means "let Claude Code pick its default". */
+/** The latest model in each Claude family. */
 export const MODELS: { value: string; label: string }[] = [
-  { value: "", label: "Claude Code default" },
   { value: "claude-fable-5-2", label: "Fable 5.2" },
   { value: "claude-opus-5-5", label: "Opus 5.5" },
   { value: "claude-sonnet-5-5", label: "Sonnet 5.5" },

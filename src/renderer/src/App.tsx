@@ -64,9 +64,6 @@ const STATUS: Record<ThreadStatus, { label: string; tone: keyof typeof TONE }> =
   error: { label: "Error", tone: "destructive" },
 };
 
-/** Radix Select can't hold an empty value, so "Claude Code default" ("") uses a sentinel. */
-const DEFAULT_MODEL = "__default";
-
 function StatusDot({ status }: { status: ThreadStatus }) {
   return <span className={cn("size-1.75 shrink-0 rounded-full", TONE[STATUS[status].tone].dot)} />;
 }
@@ -149,13 +146,12 @@ function PermissionSelect({ value, onChange, pill }: { value: PermissionMode; on
 
 /** Model choices, keeping a value that isn't in the list (e.g. set before the list changed) selectable. */
 function modelOptions(current: string) {
-  const options = MODELS.some((m) => m.value === current) ? MODELS : [...MODELS, { value: current, label: current }];
-  return options.map((m) => ({ ...m, value: m.value || DEFAULT_MODEL }));
+  return MODELS.some((m) => m.value === current) ? MODELS : [...MODELS, { value: current, label: current }];
 }
 
 function ModelSelect({ value, onChange, pill }: { value: string; onChange: (model: string) => void; pill?: boolean }) {
   return (
-    <Select value={value || DEFAULT_MODEL} onValueChange={(v) => onChange(v === DEFAULT_MODEL ? "" : v)}>
+    <Select value={value} onValueChange={onChange}>
       <SelectTrigger size="sm" className={pill ? pillTrigger : "w-full"} aria-label="Model">
         {pill && <Cpu className="size-3.5" />}
         <SelectValue />

@@ -651,4 +651,13 @@ describe("settings", () => {
     await expect(t.backend.updateSettings({ branchPrefix: "bad prefix/" })).rejects.toThrow(/branch name/);
     expect(t.backend.getSettings().branchPrefix).toBe("test/");
   });
+
+  it("starts new threads on Opus 5.5, including when an old \"Claude Code default\" setting is stored", async () => {
+    const t = await makeProject();
+    expect(t.backend.getSettings().defaultModel).toBe("claude-opus-5-5");
+    t.store.setSetting("defaultModel", ""); // what "Claude Code default" saved
+    expect(t.backend.getSettings().defaultModel).toBe("claude-opus-5-5");
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    expect(thread.model).toBe("claude-opus-5-5");
+  });
 });
