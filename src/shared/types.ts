@@ -90,7 +90,13 @@ export type ThreadEvent =
   /** The user denied this tool call (with or without a reason). */
   | { kind: "denied"; toolUseId: string }
   /** The user stopped the turn; the turn's result that follows is not a failure. */
-  | { kind: "interrupted" };
+  | { kind: "interrupted" }
+  /**
+   * Plan usage as the turn whose result follows it ended. Only for claude.ai plans, not API keys.
+   * `shares` estimates how much of each window's limit the turn itself used, by window id, for
+   * the windows nimis has learned enough about (see src/main/usage.ts).
+   */
+  | { kind: "usage"; usage: PlanUsage; shares?: Record<string, number> };
 
 export interface StoredEvent {
   seq: number;
@@ -130,6 +136,58 @@ export interface CreateThreadInput {
   effort?: EffortLevel;
 }
 
+/** One of a claude.ai plan's usage limits, such as the 5-hour or the weekly one. */
+export interface UsageWindow {
+  /** Claude Code's name for the window: "five_hour", "seven_day", "seven_day_opus" and so on. */
+  id: string;
+  /** How much of the limit is used, from 0 to 1. */
+  utilization: number;
+  /** When the window resets, in milliseconds since the epoch. */
+  resetsAt: number | null;
+  /** "rejected" once the limit is reached. */
+  status: string;
+}
+
+/** The plan's usage limits as last reported by any session. Account-wide, not per thread. */
+export interface PlanUsage {
+  windows: UsageWindow[];
+  /** When Claude Code reported it. */
+  at: number;
+}
+
+const WINDOW_LABELS: Record<string, string> = {
+  five_hour: "5-hour",
+  seven_day: "Weekly",
+  seven_day_opus: "Weekly Opus",
+  seven_day_sonnet: "Weekly Sonnet",
+  seven_day_overage_included: "Weekly",
+  overage: "Extra usage",
+};
+
+export function usageWindowLabel(id: string): string {
+  const label = WINDOW_LABELS[id] ?? id.replaceAll("_", " ");
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
+/** A utilization (0 to 1) as a whole percentage, e.g. "42%"; a little above none reads "<1%". */
+export function formatPercent(utilization: number): string {
+  if (utilization > 0 && utilization < 0.005) return "<1%";
+  return `${Math.round(utilization * 100)}%`;
+}
+
+/** An estimated share of a limit (0 to 1) as a percentage to one decimal, e.g. "~0.6%". */
+export function formatShare(share: number): string {
+  const pct = share * 100;
+  if (pct < 0.1) return "<0.1%";
+  return `~${pct < 10 ? pct.toFixed(1) : Math.round(pct)}%`;
+}
+
+/** The window closest to its limit, which is the one that will stop work first. */
+export function tightestWindow(usage: PlanUsage | null | undefined): UsageWindow | null {
+  if (!usage?.windows.length) return null;
+  return usage.windows.reduce((a, b) => (b.utilization > a.utilization ? b : a));
+}
+
 /** Pushed from main to renderer. */
 export type BackendEvent =
   | { type: "thread-updated"; thread: Thread }
@@ -139,7 +197,8 @@ export type BackendEvent =
   | { type: "thread-partial"; threadId: string; text: string | null }
   | { type: "approval-requested"; request: ApprovalRequest }
   | { type: "approval-resolved"; id: string; threadId: string }
-  | { type: "projects-changed" };
+  | { type: "projects-changed" }
+  | { type: "usage-updated"; usage: PlanUsage };
 
 /** The API the preload script exposes to the renderer as `window.nimis`. */
 export interface NimisApi {
@@ -166,6 +225,9 @@ export interface NimisApi {
   pendingApprovals(): Promise<ApprovalRequest[]>;
   resolveApproval(id: string, allow: boolean, message?: string): Promise<void>;
   openPath(path: string): Promise<void>;
+
+  /** The plan's usage limits as last reported, or null before any session has reported them. */
+  getUsage(): Promise<PlanUsage | null>;
 
   getSettings(): Promise<Settings>;
   updateSettings(patch: Partial<Settings>): Promise<Settings>;

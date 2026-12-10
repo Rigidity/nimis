@@ -111,6 +111,21 @@ export class FakeRunner implements AgentRunner {
     this.emit({ type: "assistant", parent_tool_use_id: parentToolUseId, message: { role: "assistant", content } });
   }
 
+  /** Reports plan usage like a claude.ai login does, climbing a little with every turn. */
+  private reportUsage(): void {
+    const now = Date.now() / 1000;
+    const window = (w: FakeWindow) => {
+      // A full window starts a new period, like a real one resetting.
+      if (w.used + w.perTurn > 1 || w.resetsAt <= now) Object.assign(w, { used: 0, resetsAt: now + w.periodSeconds });
+      w.used += w.perTurn;
+      return { utilization: w.used, resetsAt: w.resetsAt, status: "allowed" };
+    };
+    this.emit({
+      type: "rate_limit_event",
+      rate_limit_info: { status: "allowed", unifiedWindows: { five_hour: window(fakeUsage.fiveHour), seven_day: window(fakeUsage.weekly) } },
+    });
+  }
+
   private toolResult(toolUseId: string, content: string, isError: boolean, parentToolUseId: string | null = null): void {
     this.emit({
       type: "user",
@@ -132,12 +147,14 @@ export class FakeRunner implements AgentRunner {
       });
     const lower = text.toLowerCase();
     let steps = 1;
+    const costBefore = this.totalCost;
     const result = (fields: Record<string, unknown>) =>
       this.emit({
         type: "result",
         duration_ms: Date.now() - startedAt,
         num_turns: steps,
         total_cost_usd: this.totalCost,
+        model_usage_since_last_result: { "fake-agent": { costUSD: this.totalCost - costBefore } },
         user_message_uuid: uuids.at(-1),
         user_message_uuids: uuids,
         ...fields,
@@ -217,6 +234,7 @@ export class FakeRunner implements AgentRunner {
       }
 
       this.totalCost += 0.01;
+      this.reportUsage();
       if (lower.includes("apierror")) {
         this.assistant([{ type: "text", text: "API Error: 529 Overloaded" }]);
         result({ subtype: "success", is_error: true, result: "API Error: 529 Overloaded" });
@@ -232,6 +250,23 @@ export class FakeRunner implements AgentRunner {
     }
   }
 }
+
+/** The fake account's plan usage, shared by every fake session like a real account's is. */
+interface FakeWindow {
+  used: number;
+  perTurn: number;
+  resetsAt: number;
+  periodSeconds: number;
+}
+const fakeUsage = { fiveHour: {} as FakeWindow, weekly: {} as FakeWindow };
+
+/** Puts the fake account's usage back where it starts: 50% of the 5-hour limit, 15% of the weekly one. */
+export function resetFakeUsage(): void {
+  const now = Date.now() / 1000;
+  fakeUsage.fiveHour = { used: 0.5, perTurn: 0.04, resetsAt: now + 2.5 * 3600, periodSeconds: 5 * 3600 };
+  fakeUsage.weekly = { used: 0.15, perTurn: 0.01, resetsAt: now + 3.2 * 86400, periodSeconds: 7 * 86400 };
+}
+resetFakeUsage();
 
 /** A long, markdown-heavy reply for checking rendering and scrolling. */
 const LONG_REPLY = [

@@ -14,6 +14,12 @@ const toolResult = (id: string, content: string, isError = false) =>
 const result = (fields: Record<string, unknown>) => sdk({ type: "result", duration_ms: 1000, num_turns: 1, total_cost_usd: 0.01, ...fields });
 
 describe("buildItems", () => {
+  it("gives a turn's summary the usage recorded for it, and no later turn's", () => {
+    const usage = { windows: [{ id: "five_hour", utilization: 0.42, resetsAt: null, status: "allowed" }], at: 1 };
+    const items = buildItems(stored({ kind: "usage", usage }, result({ subtype: "success" }), result({ subtype: "success" })));
+    expect(items.filter((i) => i.kind === "result").map((i) => i.kind === "result" && i.usage)).toEqual([usage, null]);
+  });
+
   it("marks setup as failed when a setup error follows it, with or without stderr", () => {
     const items = buildItems(
       stored(

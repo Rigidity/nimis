@@ -12,6 +12,7 @@ A desktop orchestrator for Claude Code: projects, threads that each run a Claude
 - **Streaming**: replies stream in as Claude writes them and render as markdown, with highlighted code blocks and tables.
 - **Approvals**: in "Ask before tools" mode, a tool call waiting for permission shows Allow/Deny on its card. You can switch a thread's permission mode while it runs.
 - **Reasoning effort**: each thread has its own effort level (Low to Max), starting from the default in settings (Medium). You can change it at any time, including while a turn runs.
+- **Plan usage**: on a claude.ai plan, the top right corner shows the usage limit closest to running out; hover it for every limit and when each resets. Each turn's summary shows how much of that limit is used and, once nimis has learned how your usage rises with cost (after the limit has gone up a few points a couple of times), an estimate of the turn's own share, like `~0.6% of 5-hour limit (74% used)`. With an API key, turns show the session's cost instead.
 - **Stop, rename, delete**: deleting a thread can also remove its worktree and branch. Git refuses if the worktree has uncommitted changes, and branches with unmerged work are kept.
 
 Planned next: linking issues and PRs, an MCP server so threads can control other threads, snoozing and settling, and other cleanup tools.

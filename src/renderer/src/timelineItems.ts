@@ -1,7 +1,7 @@
 // Turns a thread's stored events into the rows the timeline renders. Kept free of React so it
 // can be unit tested; Timeline.tsx renders the result.
 
-import { resultFailed, resultFailure, type StoredEvent } from "@shared/types";
+import { type PlanUsage, resultFailed, resultFailure, type StoredEvent } from "@shared/types";
 
 type Block = { type: string; [key: string]: unknown };
 type SdkMessage = { type: string; subtype?: string; message?: { content?: string | Block[] }; [key: string]: unknown };
@@ -24,7 +24,22 @@ export type Item =
   | { kind: "setup"; key: string; lines: { stream: string; text: string }[]; failed: boolean }
   /** `setup` is true for a failure to create or set up the worktree. */
   | { kind: "error"; key: string; text: string; setup: boolean }
-  | { kind: "result"; key: string; ok: boolean; stopped: boolean; label: string; durationMs: number; costUsd: number; turns: number };
+  /**
+   * `usage` is the plan's usage as the turn ended; null for API key sessions, which report cost
+   * instead. `shares` is the turn's own estimated share of each limit, by window id.
+   */
+  | {
+      kind: "result";
+      key: string;
+      ok: boolean;
+      stopped: boolean;
+      label: string;
+      durationMs: number;
+      costUsd: number;
+      turns: number;
+      usage: PlanUsage | null;
+      shares: Record<string, number>;
+    };
 
 function resultText(content: unknown): string {
   if (typeof content === "string") return content;
@@ -41,6 +56,8 @@ export function buildItems(events: StoredEvent[]): Item[] {
   const tools = new Map<string, ToolItem>();
   const denied = new Set<string>();
   let stopped = false;
+  let usage: PlanUsage | null = null;
+  let shares: Record<string, number> = {};
 
   const pushTool = (tool: ToolItem) => {
     const last = items[items.length - 1];
@@ -56,6 +73,10 @@ export function buildItems(events: StoredEvent[]): Item[] {
         break;
       case "interrupted":
         stopped = true;
+        break;
+      case "usage":
+        usage = event.usage;
+        shares = event.shares ?? {};
         break;
       case "denied": {
         // Usually recorded after the tool call it denies; the set covers the reverse order.
@@ -111,8 +132,12 @@ export function buildItems(events: StoredEvent[]): Item[] {
             durationMs: Number(m.duration_ms ?? 0),
             costUsd: Number(m.total_cost_usd ?? 0),
             turns: Number(m.num_turns ?? 0),
+            usage,
+            shares,
           });
           stopped = false;
+          usage = null;
+          shares = {};
         }
         break;
       }
