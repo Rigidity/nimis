@@ -85,7 +85,30 @@ export interface Thread {
   position: number;
   createdAt: number;
   updatedAt: number;
+  /** When the user settled the thread (done with it, for now), or null while it's active. */
+  settledAt: number | null;
+  /** Why automatic cleanup last refused to delete this settled thread, or null. */
+  cleanupBlocked: string | null;
 }
+
+/**
+ * When automatic cleanup deletes a settled thread, or null if it never will (the thread isn't
+ * settled, or cleanup is off). Uses the current delay, so changing it applies to settled threads too.
+ */
+export function cleanupDueAt(thread: Pick<Thread, "settledAt">, settings: Pick<Settings, "cleanUpSettled" | "cleanUpSettledAfterHours">): number | null {
+  if (thread.settledAt === null || !settings.cleanUpSettled) return null;
+  return thread.settledAt + settings.cleanUpSettledAfterHours * 3_600_000;
+}
+
+/** Delays offered for cleaning up settled threads, in hours. */
+export const CLEANUP_DELAYS: { value: number; label: string }[] = [
+  { value: 1, label: "1 hour" },
+  { value: 24, label: "1 day" },
+  { value: 72, label: "3 days" },
+  { value: 168, label: "1 week" },
+  { value: 336, label: "2 weeks" },
+  { value: 720, label: "30 days" },
+];
 
 /**
  * One entry in a thread's timeline. `sdk` entries hold a raw Agent SDK message;
@@ -135,6 +158,10 @@ export interface Settings {
   defaultEffort: EffortLevel;
   /** Name threads from what they're about, and rename them as the work moves on. */
   autoTitle: boolean;
+  /** Delete settled threads (with their worktrees and branches, if no work would be lost) after a while. */
+  cleanUpSettled: boolean;
+  /** How long a thread stays settled before it's cleaned up, in hours. */
+  cleanUpSettledAfterHours: number;
 }
 
 export interface CreateThreadInput {
@@ -238,6 +265,10 @@ export interface NimisApi {
   regenerateTitle(threadId: string): Promise<void>;
   /** Threads whose title is being generated right now. */
   titlingThreads(): Promise<string[]>;
+  /** Marks the thread as done for now: stops its session and moves it to its project's settled threads. */
+  settleThread(threadId: string): Promise<void>;
+  /** Takes a thread back from the settled threads, to the top of its project. Sending it a message does too. */
+  unsettleThread(threadId: string): Promise<void>;
   /** Resolves with the branch it kept, if removing the worktree left a branch with unmerged commits. */
   deleteThread(threadId: string, removeWorktree: boolean): Promise<{ keptBranch: string | null }>;
   getEvents(threadId: string): Promise<StoredEvent[]>;

@@ -22,6 +22,8 @@ const api: NimisApi = {
   renameThread: call("renameThread"),
   regenerateTitle: call("regenerateTitle"),
   titlingThreads: call("titlingThreads"),
+  settleThread: call("settleThread"),
+  unsettleThread: call("unsettleThread"),
   deleteThread: call("deleteThread"),
   getEvents: call("getEvents"),
   pendingApprovals: call("pendingApprovals"),

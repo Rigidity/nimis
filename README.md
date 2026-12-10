@@ -15,8 +15,9 @@ A desktop orchestrator for Claude Code: projects, threads that each run a Claude
 - **Plan usage**: on a claude.ai plan, the top right corner shows the usage limit closest to running out; hover it for every limit and when each resets. Each turn's summary shows how much of that limit is used and, once nimis has learned how your usage rises with cost (after the limit has gone up a few points a couple of times), an estimate of the turn's own share, like `~0.6% of 5-hour limit (74% used)`. With an API key, turns show the session's cost instead.
 - **Thread names**: Haiku names each thread from its first message, names it again once the first turn shows what the work is, and checks the name at 3, 6, 12, 24… messages, renaming the thread only if it has moved on. A worktree's branch is named after the title when it arrives within a few seconds. Rename a thread yourself (double-click its title, or right-click it in the sidebar) and nimis leaves the name alone; Regenerate, or saving an empty name, hands naming back. Turn automatic naming off in Settings.
 - **Stop, rename, delete**: deleting a thread can also remove its worktree and branch. Git refuses if the worktree has uncommitted changes, and branches with unmerged work are kept.
+- **Settling**: settle a thread you're done with (the check on its row when you hover it, its right-click menu, or the header) and it moves to its project's Settled group, with its session stopped. Unsettle it from there, or just reply to it. After 3 days settled, nimis deletes it in the background with its worktree and branch, as Delete would: a worktree with work that would be lost is kept, and the thread says why. Change the delay or turn cleanup off in Settings.
 
-Planned next: linking issues and PRs, an MCP server so threads can control other threads, snoozing and settling, and other cleanup tools.
+Planned next: linking issues and PRs, an MCP server so threads can control other threads, snoozing, and other cleanup tools.
 
 ## Running it
 
