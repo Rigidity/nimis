@@ -32,6 +32,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     setPermissionMode: (threadId: string, mode: PermissionMode) => backend.setPermissionMode(threadId, mode),
     setEffort: (threadId: string, effort: EffortLevel) => backend.setEffort(threadId, effort),
     renameThread: (threadId: string, title: string) => backend.renameThread(threadId, title),
+    regenerateTitle: (threadId: string) => backend.regenerateTitle(threadId),
+    titlingThreads: () => backend.titlingThreads(),
     deleteThread: (threadId: string, removeWorktree: boolean) => backend.deleteThread(threadId, removeWorktree),
     getEvents: (threadId: string) => backend.getEvents(threadId),
     pendingApprovals: () => backend.pendingApprovals(),

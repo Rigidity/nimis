@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { PermissionResult, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import {
   type ApprovalRequest,
@@ -30,9 +31,22 @@ import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, turnCo
 const USAGE_KEY = "planUsage";
 /** Where what nimis has learned about each usage window's cost is kept. */
 const CALIBRATION_KEY = "usageCalibration";
+import { buildTitleContext, parseTitleReply, SdkTitler, titleDue, type Titler } from "./titler";
 
 /** How long a delete waits for a stopped session to exit before removing its worktree anyway. */
 const STOP_TIMEOUT_MS = 5000;
+
+/**
+ * How long after a worktree thread is created its branch waits for a generated title to be named
+ * after. The fetch before creating the worktree usually covers most of it; past this, the branch is
+ * named after the first message instead.
+ */
+const BRANCH_NAME_WAIT_MS = 4000;
+
+export interface BackendOptions {
+  /** Overrides BRANCH_NAME_WAIT_MS; tests use a short wait. */
+  branchNameWaitMs?: number;
+}
 
 export const DEFAULT_SETTINGS: Settings = {
   branchPrefix: "nimis/",
@@ -40,6 +54,7 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultModel: "claude-opus-5-5",
   defaultPermissionMode: "default",
   defaultEffort: "medium",
+  autoTitle: true,
 };
 
 interface PendingApproval {
@@ -89,11 +104,20 @@ export class Backend {
   private calibration: Calibration;
   /** Threads whose session has reported usage since their last result, so that result can be stamped with it. */
   private usageReported = new Set<string>();
+  /** Title generations in progress, at most one per thread. */
+  private titling = new Map<string, { abort: AbortController; done: Promise<void> }>();
+  /**
+   * Threads whose turn ended while a title was being generated from less of the thread. Once that
+   * finishes, they're checked again, so (say) the rename after the first turn isn't skipped.
+   */
+  private retitleAfter = new Set<string>();
 
   constructor(
     private store: Store,
     private emit: (event: BackendEvent) => void,
     private createRunner: RunnerFactory = (thread, hooks) => new ThreadRunner(thread, hooks),
+    private titler: Titler = new SdkTitler(),
+    private options: BackendOptions = {},
   ) {
     this.usage = store.getValue<PlanUsage>(USAGE_KEY);
     this.calibration = store.getValue<Calibration>(CALIBRATION_KEY) ?? {};
@@ -166,7 +190,10 @@ export class Backend {
   async removeProject(id: string): Promise<void> {
     const threads = this.store.listThreads(id);
     await Promise.all(threads.map((t) => this.cancelSetup(t.id)));
-    for (const t of threads) this.stopRunner(t.id);
+    for (const t of threads) {
+      this.stopRunner(t.id);
+      this.cancelTitling(t.id);
+    }
     this.store.deleteProject(id);
     this.emit({ type: "projects-changed" });
   }
@@ -196,11 +223,14 @@ export class Backend {
 
     const now = Date.now();
     const id = randomUUID();
-    const title = input.title?.trim() || prompt.split("\n")[0].slice(0, 80);
+    const customTitle = input.title?.trim();
     const thread = this.store.insertThread({
       id,
       projectId: project.id,
-      title,
+      // Until a generated title arrives, the first line of the message stands in.
+      title: customTitle || prompt.split("\n")[0].slice(0, 80),
+      titleSource: customTitle ? "user" : "prompt",
+      titledAtTurn: 0,
       status: input.workspace === "worktree" ? "creating" : "idle",
       workspace: input.workspace,
       cwd: project.path,
@@ -219,13 +249,16 @@ export class Backend {
     this.appendEvent(id, { kind: "user", text: prompt });
 
     if (thread.workspace === "worktree") {
+      // Name it alongside the fetch, so the branch can be named after the title (see setUpWorktree).
+      const naming = this.autoRetitle(id);
       // Worktree setup can take a while (fetch, install scripts); return now and report progress as events.
       const abort = new AbortController();
       const kill = new AbortController();
-      const done = this.setUpWorktree(thread, project, settings, prompt, abort.signal, kill.signal).finally(() => this.setups.delete(id));
+      const done = this.setUpWorktree(thread, project, settings, prompt, naming, abort.signal, kill.signal).finally(() => this.setups.delete(id));
       this.setups.set(id, { abort, kill, done });
     } else {
       this.startTurn(id, prompt);
+      void this.autoRetitle(id);
     }
     return thread;
   }
@@ -235,16 +268,30 @@ export class Backend {
     project: Project,
     settings: Settings,
     prompt: string,
+    naming: Promise<void>,
     signal: AbortSignal,
     killSignal: AbortSignal,
   ): Promise<void> {
     try {
-      const slug = `${slugify(thread.title)}-${thread.id.slice(0, 6)}`;
-      const branch = `${settings.branchPrefix}${slug}`;
-      const worktreePath = join(settings.worktreesDir, slugify(project.name), slug);
       this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Fetching and resolving the base branch…` });
       const base = await resolveBaseRef(project.path, signal);
       signal.throwIfAborted();
+      // Give the title a moment to arrive, so the branch says what the work is. If the user asks for
+      // a new name meanwhile, wait for that one instead, within the same deadline.
+      const deadline = thread.createdAt + (this.options.branchNameWaitMs ?? BRANCH_NAME_WAIT_MS);
+      let waitingOn: Promise<unknown> | undefined;
+      let waitFor: Promise<unknown> = naming;
+      while (Date.now() < deadline) {
+        await Promise.race([waitFor, sleep(deadline - Date.now(), undefined, { signal, ref: false }).catch(() => {})]);
+        signal.throwIfAborted();
+        const current = this.titling.get(thread.id)?.done;
+        if (!current || current === waitingOn) break;
+        waitingOn = current;
+        waitFor = current.catch(() => {});
+      }
+      const slug = `${slugify(this.store.getThread(thread.id)?.title ?? thread.title)}-${thread.id.slice(0, 6)}`;
+      const branch = `${settings.branchPrefix}${slug}`;
+      const worktreePath = join(settings.worktreesDir, slugify(project.name), slug);
       this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Creating worktree ${worktreePath} on ${branch} from ${base}` });
       await addWorktree(project.path, worktreePath, branch, base);
       if (signal.aborted) {
@@ -379,6 +426,8 @@ export class Backend {
     if (message.type === "assistant" || message.type === "user" || message.type === "result" || (message.type === "system" && message.subtype === "init")) {
       this.appendEvent(threadId, { kind: "sdk", message });
     }
+    // A finished turn may have shown what the thread is really about.
+    if (message.type === "result" && !this.pending.has(threadId)) void this.autoRetitle(threadId);
   }
 
   /**
@@ -448,8 +497,105 @@ export class Backend {
     this.update(threadId, { effort });
   }
 
-  renameThread(threadId: string, title: string): void {
-    if (title.trim()) this.update(threadId, { title: title.trim() });
+  /** Sets a title by hand, which nimis then leaves alone. An empty title hands naming back to nimis. */
+  async renameThread(threadId: string, title: string): Promise<void> {
+    const thread = this.mustThread(threadId);
+    const trimmed = title.trim();
+    if (!trimmed) return this.regenerateTitle(threadId);
+    // Confirming the title as it is doesn't make it the user's.
+    if (trimmed === thread.title) return;
+    this.cancelTitling(threadId);
+    // A new name isn't activity, so the thread keeps its place in the list.
+    this.update(threadId, { title: trimmed, titleSource: "user", updatedAt: thread.updatedAt });
+  }
+
+  /** Generates a new title now, replacing even one the user set, and lets nimis keep it current. */
+  regenerateTitle(threadId: string): Promise<void> {
+    this.mustThread(threadId);
+    if (this.deleting.has(threadId)) return Promise.reject(new Error("This thread is being deleted."));
+    return this.retitle(threadId, true);
+  }
+
+  titlingThreads(): string[] {
+    return [...this.titling.keys()];
+  }
+
+  /** Names the thread again if it's due (see titleDue) and automatic naming is on. Never rejects. */
+  private autoRetitle(threadId: string): Promise<void> {
+    const thread = this.store.getThread(threadId);
+    if (!thread || this.quitting || this.deleting.has(threadId) || !this.getSettings().autoTitle) return Promise.resolve();
+    const current = this.titling.get(threadId);
+    if (current) {
+      this.retitleAfter.add(threadId);
+      return current.done.catch(() => {});
+    }
+    if (!titleDue(thread, this.completedTurns(thread))) return Promise.resolve();
+    return this.retitle(threadId, false).catch((err) => console.warn(`[nimis] Couldn't name thread ${threadId}: ${errorMessage(err)}`));
+  }
+
+  /**
+   * Generates a title, replacing any generation in progress. A `force`d one (the user asked) may not
+   * keep the current title.
+   */
+  private retitle(threadId: string, force: boolean): Promise<void> {
+    const current = this.titling.get(threadId);
+    current?.abort.abort();
+    const abort = new AbortController();
+    const done = this.generateTitle(threadId, force, abort.signal).finally(() => {
+      if (!this.endTitling(threadId, abort)) return;
+      if (this.retitleAfter.delete(threadId)) void this.autoRetitle(threadId);
+    });
+    this.titling.set(threadId, { abort, done });
+    if (!current) this.emit({ type: "thread-titling", threadId, titling: true });
+    return done;
+  }
+
+  private async generateTitle(threadId: string, force: boolean, signal: AbortSignal): Promise<void> {
+    const thread = this.mustThread(threadId);
+    const turns = this.completedTurns(thread);
+    const project = this.store.getProject(thread.projectId);
+    // A placeholder or a name the user is replacing must change; a generated one may stand.
+    const allowKeep = !force && thread.titleSource === "auto";
+    const context = buildTitleContext(thread, project?.name ?? "", this.store.listEvents(threadId), allowKeep);
+    let title: string | null;
+    try {
+      const reply = await this.titler.generate(context, signal);
+      signal.throwIfAborted();
+      title = parseTitleReply(reply, thread.title);
+    } catch (err) {
+      if (signal.aborted) return;
+      // Don't try again until the next check is due, so a failing title model isn't run after every turn.
+      const latest = this.store.getThread(threadId);
+      if (latest && latest.titleSource !== "user") this.update(threadId, { titledAtTurn: turns, updatedAt: latest.updatedAt });
+      throw err;
+    }
+    // A rename or a delete while this ran wins.
+    const latest = this.store.getThread(threadId);
+    if (!latest || (latest.titleSource === "user" && !force)) return;
+    this.update(threadId, { ...(title ? { title } : {}), titleSource: "auto", titledAtTurn: turns, updatedAt: latest.updatedAt });
+  }
+
+  /** How many of the user's messages the session has finished answering. */
+  private completedTurns(thread: Thread): number {
+    // The first message of a worktree thread waits for setup before it's sent.
+    const unanswered = (this.pending.get(thread.id)?.length ?? 0) + (isSettingUp(thread.status) ? 1 : 0);
+    return Math.max(0, this.store.countUserMessages(thread.id) - unanswered);
+  }
+
+  private cancelTitling(threadId: string): void {
+    this.retitleAfter.delete(threadId);
+    const current = this.titling.get(threadId);
+    if (!current) return;
+    current.abort.abort();
+    this.endTitling(threadId, current.abort);
+  }
+
+  /** Forgets a title generation, unless another has replaced it. Returns whether it was the current one. */
+  private endTitling(threadId: string, abort: AbortController): boolean {
+    if (this.titling.get(threadId)?.abort !== abort) return false;
+    this.titling.delete(threadId);
+    this.emit({ type: "thread-titling", threadId, titling: false });
+    return true;
   }
 
   deleteThread(threadId: string, removeWorktreeToo: boolean): Promise<{ keptBranch: string | null }> {
@@ -462,6 +608,8 @@ export class Backend {
   }
 
   private async deleteThreadNow(threadId: string, removeWorktreeToo: boolean): Promise<{ keptBranch: string | null }> {
+    // A thread on its way out needs no name, and a worktree waiting for one shouldn't hold up the delete.
+    this.cancelTitling(threadId);
     // Stop setup first, so it can't create a worktree or write events after this returns.
     await this.cancelSetup(threadId);
     const thread = this.mustThread(threadId);
@@ -567,6 +715,8 @@ export class Backend {
       setup.abort.abort();
     }
     for (const id of [...this.runners.keys()]) this.stopRunner(id);
+    for (const { abort } of this.titling.values()) abort.abort();
+    this.retitleAfter.clear();
   }
 
   /** Stops a thread's session; resolves once it has exited. */

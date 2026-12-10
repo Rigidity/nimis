@@ -9,6 +9,8 @@ export function useBackendState() {
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [usage, setUsage] = useState<PlanUsage | null>(null);
+  /** Threads whose title is being generated right now. */
+  const [titling, setTitling] = useState<ReadonlySet<string>>(new Set());
 
   useEffect(() => {
     const api = window.nimis;
@@ -18,6 +20,7 @@ export function useBackendState() {
     void api.getSettings().then(setSettings);
     // A report that arrived while this was loading is newer than what it loaded.
     void api.getUsage().then((loaded) => setUsage((live) => live ?? loaded));
+    void api.titlingThreads().then((ids) => setTitling(new Set(ids)));
     return api.onEvent((e) => {
       switch (e.type) {
         case "projects-changed":
@@ -39,6 +42,14 @@ export function useBackendState() {
           break;
         case "usage-updated":
           setUsage(e.usage);
+          break;
+        case "thread-titling":
+          setTitling((s) => {
+            const next = new Set(s);
+            if (e.titling) next.add(e.threadId);
+            else next.delete(e.threadId);
+            return next;
+          });
           break;
         case "thread-event":
         case "thread-partial":
@@ -77,7 +88,7 @@ export function useBackendState() {
     });
   };
 
-  return { projects, threads, approvals, settings, usage, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads };
+  return { projects, threads, approvals, titling, settings, usage, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads };
 }
 
 /**

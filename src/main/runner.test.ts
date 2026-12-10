@@ -28,6 +28,8 @@ const thread: Thread = {
   id: "t",
   projectId: "p",
   title: "t",
+  titleSource: "user",
+  titledAtTurn: 0,
   status: "idle",
   workspace: "local",
   cwd: "/tmp",

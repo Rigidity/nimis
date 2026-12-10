@@ -21,6 +21,7 @@ import { Backend, DEFAULT_SETTINGS } from "../main/backend";
 import { Store } from "../main/db";
 import { git } from "../main/git";
 import { FakeRunner } from "./fakeRunner";
+import { FakeTitler } from "./fakeTitler";
 
 const root = resolve(import.meta.dirname, "../..");
 const { values: args } = parseArgs({
@@ -59,7 +60,12 @@ function emit(event: BackendEvent): void {
 }
 
 const store = new Store(join(dir, "nimis.db"));
-const backend = new Backend(store, emit, args.fake ? (thread, hooks) => new FakeRunner(thread, hooks) : undefined);
+const backend = new Backend(
+  store,
+  emit,
+  args.fake ? (thread, hooks) => new FakeRunner(thread, hooks) : undefined,
+  args.fake ? new FakeTitler() : undefined,
+);
 
 // Keep sandbox worktrees inside the sandbox folder unless the user changed the setting.
 if (backend.getSettings().worktreesDir === DEFAULT_SETTINGS.worktreesDir) {

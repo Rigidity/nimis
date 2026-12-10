@@ -1,0 +1,314 @@
+import { tmpdir } from "node:os";
+import { query } from "@anthropic-ai/claude-agent-sdk";
+import type { StoredEvent, Thread } from "@shared/types";
+
+/**
+ * Thread titles. nimis names a thread from its first message, then again once the first turn shows
+ * what the work is, and checks the name now and then as the thread goes on (see titleDue). Each
+ * name comes from a separate one-shot call to a small model, never from the thread's own session.
+ */
+
+/** The model that writes titles: fast and cheap, and good enough for a few words. */
+export const TITLE_MODEL = "claude-haiku-5-5";
+
+/** Everything the title model sees about a thread, distilled from its stored events. */
+export interface TitleContext {
+  project: string;
+  branch: string | null;
+  currentTitle: string;
+  /** Whether the model may answer KEEP to leave the current title as it is. */
+  allowKeep: boolean;
+  /** The message that started the thread. */
+  firstMessage: string;
+  /** Later messages, oldest first: what the user asked, and how Claude ended each turn. */
+  conversation: { role: "user" | "assistant"; text: string }[];
+  /** How many earlier conversation entries didn't fit and were left out. */
+  omitted: number;
+  filesEdited: string[];
+  filesRead: string[];
+  commands: string[];
+  /** Subagent task descriptions. */
+  tasks: string[];
+  /** Searches of the code and the web, and pages fetched. */
+  lookups: string[];
+  /** The latest todo list Claude wrote, if any. */
+  todos: { content: string; status: string }[];
+  /** Other tools used (MCP tools, for example), by name. */
+  otherTools: string[];
+}
+
+/** Writes a title. Resolves with the model's raw reply; parseTitleReply turns it into a title. */
+export interface Titler {
+  generate(context: TitleContext, signal: AbortSignal): Promise<string>;
+}
+
+export const TITLE_SYSTEM_PROMPT = `You name threads in a desktop app where each thread is a Claude Code session working on a software task in a git repository. The name is shown in a narrow sidebar, so it must say at a glance what the thread is for.
+
+Rules for the name:
+- 2 to 6 words, at most 50 characters, in sentence case (capitalise only the first word and proper nouns or identifiers).
+- Name the task or goal, not the activity: "Fix login redirect loop", not "Debugging session" or "Working on auth".
+- Be specific. Use the feature, component, file, error or concept the work is about, taken from the request and from what Claude actually did. Code identifiers may keep their own casing.
+- Start with a verb when the thread is changing something ("Add", "Fix", "Refactor", "Speed up"), or use a noun phrase when it's a question or an investigation ("Why CI fails on Windows").
+- The conversation is in order, so the end shows what the thread is doing now. If the recent messages are mostly about a different task than the first one, the thread has moved on: name the current task. A brief detour that the thread then returned from doesn't count.
+- Don't mention the project name, the branch, Claude, "thread" or "task". No quotes, emoji, or trailing punctuation.
+
+Reply in exactly this format, with nothing else:
+NOW: <one sentence on what the thread is working on now, judged mostly from its latest messages>
+NAME: <the name>`;
+
+/** Tools that change a file, and the input field holding its path. */
+const EDIT_TOOLS: Record<string, string> = { Edit: "file_path", MultiEdit: "file_path", Write: "file_path", NotebookEdit: "notebook_path" };
+
+const LIMITS = {
+  firstMessage: 3000,
+  userMessage: 800,
+  assistantMessage: 600,
+  /** Total characters of conversation after the first message, filled from the most recent back. */
+  conversation: 6000,
+  filesEdited: 30,
+  filesRead: 15,
+  commands: 15,
+  command: 160,
+  tasks: 10,
+  task: 160,
+  lookups: 10,
+  lookup: 120,
+  todos: 20,
+  todo: 160,
+};
+
+function truncate(text: string, max: number): string {
+  const t = text.trim();
+  return t.length <= max ? t : `${t.slice(0, max - 1).trimEnd()}…`;
+}
+
+/** Appends `item`, moving it to the end if it's already there, so lists end with the most recent. */
+function pushRecent(list: string[], item: string): void {
+  const i = list.indexOf(item);
+  if (i >= 0) list.splice(i, 1);
+  list.push(item);
+}
+
+type Block = { type?: string; text?: string; name?: string; input?: Record<string, unknown> };
+
+/** Distills a thread's stored events into what the title model needs. */
+export function buildTitleContext(thread: Thread, projectName: string, events: StoredEvent[], allowKeep: boolean): TitleContext {
+  const roots = [thread.worktreePath, thread.cwd].filter((p): p is string => !!p).map((p) => p.replace(/\/+$/, "") + "/");
+  const relative = (path: string) => {
+    const root = roots.find((r) => path.startsWith(r));
+    return root ? path.slice(root.length) : path;
+  };
+  const str = (v: unknown) => (typeof v === "string" ? v : "");
+
+  const ctx: TitleContext = {
+    project: projectName,
+    branch: thread.branch,
+    currentTitle: thread.title,
+    allowKeep,
+    firstMessage: "",
+    conversation: [],
+    omitted: 0,
+    filesEdited: [],
+    filesRead: [],
+    commands: [],
+    tasks: [],
+    lookups: [],
+    todos: [],
+    otherTools: [],
+  };
+
+  /** Every entry after the first message; trimmed to the budget below. */
+  const entries: TitleContext["conversation"] = [];
+  /** The last thing Claude said in the current turn; a turn's final text usually sums it up. */
+  let lastAssistant: string | null = null;
+  const endTurn = () => {
+    if (lastAssistant) entries.push({ role: "assistant", text: truncate(lastAssistant, LIMITS.assistantMessage) });
+    lastAssistant = null;
+  };
+
+  for (const { event } of events) {
+    if (event.kind === "user") {
+      endTurn();
+      if (!ctx.firstMessage) ctx.firstMessage = truncate(event.text, LIMITS.firstMessage);
+      else entries.push({ role: "user", text: truncate(event.text, LIMITS.userMessage) });
+      continue;
+    }
+    if (event.kind !== "sdk") continue;
+    const message = event.message as { type?: string; parent_tool_use_id?: string | null; message?: { content?: unknown } };
+    // Subagents' own steps are detail; the Task that started them is recorded below.
+    if (message.type !== "assistant" || message.parent_tool_use_id) continue;
+    const content = Array.isArray(message.message?.content) ? (message.message.content as Block[]) : [];
+    for (const block of content) {
+      if (block.type === "text" && block.text?.trim()) lastAssistant = block.text;
+      if (block.type !== "tool_use" || !block.name) continue;
+      const input = block.input ?? {};
+      const name = block.name;
+      if (EDIT_TOOLS[name]) {
+        const path = str(input[EDIT_TOOLS[name]]);
+        if (path) pushRecent(ctx.filesEdited, relative(path));
+      } else if (name === "Read") {
+        const path = str(input.file_path);
+        if (path) pushRecent(ctx.filesRead, relative(path));
+      } else if (name === "Bash") {
+        const command = str(input.command).split("\n")[0];
+        if (command) pushRecent(ctx.commands, truncate(command, LIMITS.command));
+      } else if (name === "Task" || name === "Agent") {
+        const description = str(input.description) || str(input.prompt);
+        if (description) pushRecent(ctx.tasks, truncate(description, LIMITS.task));
+      } else if (name === "Grep" || name === "Glob") {
+        const pattern = str(input.pattern);
+        if (pattern) pushRecent(ctx.lookups, `${name.toLowerCase()} ${truncate(pattern, LIMITS.lookup)}`);
+      } else if (name === "WebSearch") {
+        const q = str(input.query);
+        if (q) pushRecent(ctx.lookups, `web search: ${truncate(q, LIMITS.lookup)}`);
+      } else if (name === "WebFetch") {
+        const url = str(input.url);
+        if (url) pushRecent(ctx.lookups, `fetched ${truncate(url, LIMITS.lookup)}`);
+      } else if (name === "TodoWrite") {
+        const todos = Array.isArray(input.todos) ? (input.todos as { content?: unknown; status?: unknown }[]) : [];
+        ctx.todos = todos
+          .filter((t) => typeof t.content === "string")
+          .slice(0, LIMITS.todos)
+          .map((t) => ({ content: truncate(String(t.content), LIMITS.todo), status: String(t.status ?? "pending") }));
+      } else if (!ctx.otherTools.includes(name)) {
+        ctx.otherTools.push(name);
+      }
+    }
+  }
+  endTurn();
+
+  // Keep the most recent conversation that fits; the first message is always there.
+  let budget = LIMITS.conversation;
+  let start = entries.length;
+  while (start > 0 && budget - entries[start - 1].text.length >= 0) {
+    budget -= entries[start - 1].text.length;
+    start--;
+  }
+  ctx.conversation = entries.slice(start);
+  ctx.omitted = start;
+
+  ctx.filesEdited = ctx.filesEdited.slice(-LIMITS.filesEdited);
+  ctx.filesRead = ctx.filesRead.slice(-LIMITS.filesRead);
+  ctx.commands = ctx.commands.slice(-LIMITS.commands);
+  ctx.tasks = ctx.tasks.slice(-LIMITS.tasks);
+  ctx.lookups = ctx.lookups.slice(-LIMITS.lookups);
+  return ctx;
+}
+
+/** The user-turn prompt for the title model. */
+export function renderTitlePrompt(ctx: TitleContext): string {
+  const parts: string[] = [];
+  const section = (tag: string, body: string) => parts.push(`<${tag}>\n${body}\n</${tag}>`);
+  const list = (items: string[]) => items.map((i) => `- ${i}`).join("\n");
+
+  section("project", ctx.branch ? `${ctx.project} (branch ${ctx.branch})` : ctx.project);
+  section("first_message", ctx.firstMessage);
+  if (ctx.conversation.length) {
+    const lines = ctx.conversation.map((m) => `[${m.role === "user" ? "User" : "Claude"}] ${m.text}`);
+    if (ctx.omitted) lines.unshift(`(${ctx.omitted} earlier messages left out)`);
+    section("later_conversation", lines.join("\n\n"));
+  }
+  if (ctx.todos.length) section("todo_list", list(ctx.todos.map((t) => `[${t.status}] ${t.content}`)));
+  if (ctx.filesEdited.length) section("files_changed", list(ctx.filesEdited));
+  if (ctx.filesRead.length) section("files_read", list(ctx.filesRead));
+  if (ctx.commands.length) section("commands_run", list(ctx.commands));
+  if (ctx.tasks.length) section("subagent_tasks", list(ctx.tasks));
+  if (ctx.lookups.length) section("searches", list(ctx.lookups));
+  if (ctx.otherTools.length) section("other_tools_used", ctx.otherTools.join(", "));
+
+  parts.push(
+    ctx.allowKeep
+      ? `The thread is currently named "${ctx.currentTitle}". Compare it with your NOW line. If it still describes that, keep it: don't reword it for style or swap in synonyms, since the user is used to it. If NOW is a different task, or the name is wrong or misleading, replace it. To keep it, write NAME: KEEP.`
+      : "Name the thread.",
+  );
+  return parts.join("\n\n");
+}
+
+/**
+ * Turns the model's reply into a title: its NAME line, or its first line if it left the format out.
+ * Returns null for KEEP (or the current title again), and throws when there's no usable title.
+ */
+export function parseTitleReply(reply: string, currentTitle: string): string | null {
+  const lines = reply
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const named = lines.find((l) => /^name\s*:/i.test(l));
+  const line = named ?? lines.find((l) => !/^now\s*:/i.test(l));
+  if (!line) throw new Error("The title model gave an empty reply.");
+  const title = line
+    .replace(/^(title|name)\s*:\s*/i, "")
+    .replace(/^["'`*_“‘]+|["'`*_”’]+$/g, "")
+    .replace(/[.!。]+$/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!title) throw new Error("The title model gave an empty reply.");
+  if (/^keep$/i.test(title) || title === currentTitle) return null;
+  return truncate(title, 80);
+}
+
+/**
+ * Whether to name a thread (again), given how many of the user's messages have been answered. A new
+ * thread is named from its first message, named again after the first turn (when the work is
+ * clearer), and then checked at 3, 6, 12, 24… messages. A failed attempt counts, so a failing title
+ * model isn't run after every turn.
+ */
+export function titleDue(thread: Pick<Thread, "titleSource" | "titledAtTurn">, turns: number): boolean {
+  if (thread.titleSource === "user") return false;
+  if (turns === 0) return thread.titleSource === "prompt";
+  if (thread.titledAtTurn < 1) return true;
+  let next = 3;
+  while (next <= thread.titledAtTurn) next *= 2;
+  return turns >= next;
+}
+
+/** Names threads with a one-shot call to TITLE_MODEL through Claude Code, using the user's own login. */
+export class SdkTitler implements Titler {
+  async generate(context: TitleContext, signal: AbortSignal): Promise<string> {
+    const abortController = new AbortController();
+    const abort = () => abortController.abort();
+    signal.addEventListener("abort", abort, { once: true });
+    // A title isn't worth waiting long for.
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      abort();
+    }, 60_000);
+    try {
+      const q = query({
+        prompt: renderTitlePrompt(context),
+        options: {
+          model: TITLE_MODEL,
+          systemPrompt: TITLE_SYSTEM_PROMPT,
+          thinking: { type: "disabled" },
+          // No tools, no MCP servers, no hooks, no project settings, and nothing saved to the user's
+          // session history: just one answer. Their user settings still load, so the call signs in
+          // the way their threads do (an env block, an apiKeyHelper, a provider).
+          tools: [],
+          mcpServers: {},
+          strictMcpConfig: true,
+          settingSources: ["user"],
+          settings: { disableAllHooks: true },
+          persistSession: false,
+          maxTurns: 1,
+          cwd: tmpdir(),
+          abortController,
+        },
+      });
+      for await (const message of q) {
+        if (message.type !== "result") continue;
+        if (message.subtype !== "success" || message.is_error) {
+          throw new Error(`Couldn't generate a title: ${message.subtype === "success" ? message.result : message.subtype.replaceAll("_", " ")}`);
+        }
+        return message.result;
+      }
+      throw new Error("Couldn't generate a title: the session ended without an answer.");
+    } catch (err) {
+      if (timedOut) throw new Error("Couldn't generate a title: the title model took too long to answer.");
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", abort);
+    }
+  }
+}

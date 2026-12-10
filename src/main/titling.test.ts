@@ -1,0 +1,344 @@
+import { DatabaseSync } from "node:sqlite";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { makeProject, tempDir, waitFor } from "../test/helpers";
+import { MIGRATIONS, Store } from "./db";
+import { renderTitlePrompt, type TitleContext, type Titler } from "./titler";
+
+/**
+ * A title model that answers with `reply` after `delayMs` (abortable). Each request is recorded,
+ * along with how many were cancelled. A fake turn takes about 8 ms in tests, so the default delay
+ * is deliberately slower than a turn: naming at creation is still running when the first turn ends.
+ */
+function scriptedTitler(reply: (ctx: TitleContext, n: number) => string, delayMs = 30) {
+  const requests: TitleContext[] = [];
+  let aborted = 0;
+  const titler: Titler = {
+    generate(ctx, signal) {
+      requests.push(ctx);
+      const n = requests.length;
+      return new Promise((resolve, reject) => {
+        const t = setTimeout(() => {
+          try {
+            resolve(reply(ctx, n));
+          } catch (err) {
+            reject(err);
+          }
+        }, delayMs);
+        signal.addEventListener("abort", () => (clearTimeout(t), aborted++, reject(new Error("aborted"))), { once: true });
+      });
+    },
+  };
+  return { titler, requests, aborted: () => aborted };
+}
+
+type T = Awaited<ReturnType<typeof makeProject>>;
+const idle = (t: T, id: string) => waitFor(() => t.statusOf(id) === "idle", "the turn to finish");
+const notTitling = (t: T, id: string) => waitFor(() => !t.backend.titlingThreads().includes(id), "naming to finish");
+/** Waits until the thread is idle and nothing is naming it, so no naming leaks into the next test. */
+const settled = async (t: T, id: string) => {
+  await idle(t, id);
+  await notTitling(t, id);
+};
+
+describe("thread titles", () => {
+  it("names a new thread, then names it again with KEEP allowed once the first turn shows the work", async () => {
+    const s = scriptedTitler((ctx, n) => (n === 1 ? "Fix the login redirect" : ctx.allowKeep ? "KEEP" : "Wrong"));
+    const t = await makeProject({ titler: s.titler });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "the login page loops forever, please fix", workspace: "local" });
+    expect(thread).toMatchObject({ title: "the login page loops forever, please fix", titleSource: "prompt" });
+
+    // The first turn ends while the first name is still being generated; the check after it still happens.
+    await waitFor(() => s.requests.length === 2, "the check after the first turn");
+    await settled(t, thread.id);
+
+    expect(s.requests).toHaveLength(2);
+    expect(s.requests[0].allowKeep).toBe(false);
+    expect(s.requests[1]).toMatchObject({ allowKeep: true, currentTitle: "Fix the login redirect" });
+    // The second request saw Claude's reply to the first message.
+    expect(s.requests[1].conversation.at(-1)).toMatchObject({ role: "assistant" });
+    expect(t.thread(thread.id)).toMatchObject({ title: "Fix the login redirect", titleSource: "auto", titledAtTurn: 1 });
+  });
+
+  it("doesn't move the thread up the list when the title changes, by hand, by nimis, or by a failed attempt", async () => {
+    let fail = false;
+    const s = scriptedTitler(() => {
+      if (fail) throw new Error("down");
+      return "Generated name";
+    });
+    const t = await makeProject({ titler: s.titler });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await settled(t, thread.id);
+    const before = t.thread(thread.id)!.updatedAt;
+    await new Promise((r) => setTimeout(r, 5));
+
+    await t.backend.regenerateTitle(thread.id);
+    fail = true;
+    // A failed attempt on a generated title records when it was tried, without reordering.
+    await expect(t.backend.regenerateTitle(thread.id)).rejects.toThrow(/down/);
+    expect(t.thread(thread.id)).toMatchObject({ title: "Generated name", titleSource: "auto", updatedAt: before });
+    await t.backend.renameThread(thread.id, "Mine");
+    expect(t.thread(thread.id)).toMatchObject({ title: "Mine", updatedAt: before });
+  });
+
+  it("checks the title again at 3, 6 and 12 messages, not after every turn", async () => {
+    const s = scriptedTitler((ctx) => (ctx.allowKeep ? "KEEP" : "Named"), 5);
+    const t = await makeProject({ titler: s.titler });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => s.requests.length === 2, "the check after the first turn");
+    await settled(t, thread.id);
+    const checkedAt: number[] = [];
+    for (let turn = 2; turn <= 12; turn++) {
+      const before = s.requests.length;
+      t.backend.sendMessage(thread.id, `message ${turn}`);
+      await settled(t, thread.id);
+      if (s.requests.length > before) checkedAt.push(turn);
+    }
+    expect(checkedAt).toEqual([3, 6, 12]);
+    expect(t.thread(thread.id)).toMatchObject({ title: "Named", titledAtTurn: 12 });
+  });
+
+  it("waits for the title before naming the worktree's branch", async () => {
+    // Slower than resolving the base branch of a local repository, so this fails without the wait.
+    const s = scriptedTitler(() => "Add dark mode toggle", 400);
+    const t = await makeProject({ titler: s.titler });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "can we get a dark mode switch in settings?", workspace: "worktree" });
+    await waitFor(() => t.thread(thread.id)!.branch !== null, "the worktree");
+    expect(t.thread(thread.id)!.branch).toBe(`test/add-dark-mode-toggle-${thread.id.slice(0, 6)}`);
+    await settled(t, thread.id);
+  });
+
+  it("waits for a name the user asked for during the wait, not the one it replaced", async () => {
+    const s = scriptedTitler((_ctx, n) => (n === 1 ? "First try" : "Asked for"), 300);
+    const t = await makeProject({ titler: s.titler, backend: { branchNameWaitMs: 2000 } });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "placeholder words", workspace: "worktree" });
+    await waitFor(() => t.backend.titlingThreads().includes(thread.id), "naming to start");
+    await t.backend.renameThread(thread.id, "");
+    await waitFor(() => t.thread(thread.id)!.branch !== null, "the worktree");
+    expect(t.thread(thread.id)!.branch).toBe(`test/asked-for-${thread.id.slice(0, 6)}`);
+    await settled(t, thread.id);
+  });
+
+  it("a delete doesn't wait for the title the branch is waiting on", async () => {
+    const s = scriptedTitler(() => "Too late", 10_000);
+    const t = await makeProject({ titler: s.titler, backend: { branchNameWaitMs: 5000 } });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => t.events.some((e) => e.type === "thread-event" && e.event.threadId === thread.id && e.event.event.kind === "setup"), "setup to start");
+    await new Promise((r) => setTimeout(r, 100));
+    const started = Date.now();
+    await t.backend.deleteThread(thread.id, true);
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(s.aborted()).toBe(1);
+  });
+
+  it("names the branch after the first message when the title is slow", async () => {
+    const s = scriptedTitler(() => "Too late", 10_000);
+    const t = await makeProject({ titler: s.titler, backend: { branchNameWaitMs: 100 } });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "fix the flaky test", workspace: "worktree" });
+    await waitFor(() => t.thread(thread.id)!.branch !== null, "the worktree");
+    expect(t.thread(thread.id)!.branch).toBe(`test/fix-the-flaky-test-${thread.id.slice(0, 6)}`);
+    await t.backend.deleteThread(thread.id, true);
+    expect(s.aborted()).toBe(1);
+  });
+
+  it("never renames a thread the user named, and a rename cancels naming in progress", async () => {
+    const s = scriptedTitler(() => "Generated", 200);
+    const t = await makeProject({ titler: s.titler });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.backend.titlingThreads().includes(thread.id), "naming to start");
+    await t.backend.renameThread(thread.id, "  My name  ");
+    expect(t.backend.titlingThreads()).toEqual([]);
+    expect(s.aborted()).toBe(1);
+
+    await idle(t, thread.id);
+    for (let i = 0; i < 3; i++) {
+      t.backend.sendMessage(thread.id, `more ${i}`);
+      await idle(t, thread.id);
+    }
+    expect(s.requests).toHaveLength(1);
+    expect(t.thread(thread.id)).toMatchObject({ title: "My name", titleSource: "user" });
+  });
+
+  it("confirming the current title unchanged doesn't make it the user's", async () => {
+    const s = scriptedTitler(() => "Generated");
+    const t = await makeProject({ titler: s.titler });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => s.requests.length === 2, "the check after the first turn");
+    await settled(t, thread.id);
+    await t.backend.renameThread(thread.id, "Generated ");
+    expect(t.thread(thread.id)!.titleSource).toBe("auto");
+  });
+
+  it("an empty rename or Regenerate hands naming back to nimis, without allowing KEEP", async () => {
+    const s = scriptedTitler((ctx, n) => `Name ${n}${ctx.allowKeep ? " keep" : ""}`);
+    const t = await makeProject({ titler: s.titler });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => s.requests.length === 2, "the check after the first turn");
+    await settled(t, thread.id);
+
+    await t.backend.renameThread(thread.id, "Mine");
+    await t.backend.renameThread(thread.id, "   ");
+    expect(t.thread(thread.id)).toMatchObject({ titleSource: "auto", title: "Name 3" });
+    expect(s.requests.at(-1)!.currentTitle).toBe("Mine");
+
+    await t.backend.renameThread(thread.id, "Mine again");
+    await t.backend.regenerateTitle(thread.id);
+    expect(t.thread(thread.id)).toMatchObject({ titleSource: "auto", title: "Name 4" });
+  });
+
+  it("a replaced naming call doesn't end the shimmer of the one that replaced it", async () => {
+    const s = scriptedTitler((_ctx, n) => `Name ${n}`, 100);
+    const t = await makeProject({ titler: s.titler });
+    await t.backend.updateSettings({ autoTitle: false });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await idle(t, thread.id);
+    const first = t.backend.regenerateTitle(thread.id).catch(() => {});
+    const second = t.backend.regenerateTitle(thread.id);
+    await first;
+    await new Promise((r) => setTimeout(r, 20));
+    expect(t.backend.titlingThreads()).toEqual([thread.id]);
+    await second;
+    expect(t.thread(thread.id)!.title).toBe("Name 2");
+    expect(t.events.flatMap((e) => (e.type === "thread-titling" ? [e.titling] : []))).toEqual([true, false]);
+  });
+
+  it("Regenerate replaces naming already in progress", async () => {
+    const s = scriptedTitler((_ctx, n) => `Name ${n}`, 100);
+    const t = await makeProject({ titler: s.titler });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.backend.titlingThreads().includes(thread.id), "naming to start");
+    await t.backend.regenerateTitle(thread.id);
+    expect(s.aborted()).toBe(1);
+    expect(t.thread(thread.id)!.title).toBe("Name 2");
+    const titling = t.events.flatMap((e) => (e.type === "thread-titling" ? [e.titling] : []));
+    expect(titling.slice(0, 2)).toEqual([true, false]);
+    await settled(t, thread.id);
+  });
+
+  it("a failing title model leaves the title, waits for the next check, and reports a Regenerate failure", async () => {
+    const s = scriptedTitler(() => {
+      throw new Error("not logged in");
+    });
+    const t = await makeProject({ titler: s.titler });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello there", workspace: "local" });
+    // Once at creation, once after the first turn (the title is still a placeholder).
+    await waitFor(() => s.requests.length === 2, "the attempt after the first turn");
+    await settled(t, thread.id);
+    expect(t.thread(thread.id)).toMatchObject({ title: "hello there", titleSource: "prompt", titledAtTurn: 1 });
+    // Not again until the third message.
+    t.backend.sendMessage(thread.id, "second");
+    await settled(t, thread.id);
+    expect(s.requests).toHaveLength(2);
+    await expect(t.backend.regenerateTitle(thread.id)).rejects.toThrow(/not logged in/);
+    expect(t.backend.titlingThreads()).toEqual([]);
+  });
+
+  it("ignores a reply with no title in it", async () => {
+    const s = scriptedTitler(() => "  \n ");
+    const t = await makeProject({ titler: s.titler });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await expect(t.backend.regenerateTitle(thread.id)).rejects.toThrow(/empty reply/);
+    expect(t.thread(thread.id)!.title).toBe("hello");
+    await settled(t, thread.id);
+  });
+
+  it("names nothing on its own when automatic naming is off, but Regenerate still works", async () => {
+    const s = scriptedTitler(() => "Generated");
+    const t = await makeProject({ titler: s.titler });
+    await t.backend.updateSettings({ autoTitle: false });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await idle(t, thread.id);
+    expect(s.requests).toHaveLength(0);
+    await t.backend.regenerateTitle(thread.id);
+    expect(t.thread(thread.id)!.title).toBe("Generated");
+  });
+
+  it("keeps a title given when the thread is created", async () => {
+    const s = scriptedTitler(() => "Generated");
+    const t = await makeProject({ titler: s.titler });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", title: "Given", workspace: "local" });
+    await idle(t, thread.id);
+    expect(s.requests).toHaveLength(0);
+    expect(t.thread(thread.id)).toMatchObject({ title: "Given", titleSource: "user" });
+  });
+
+  it("deleting a thread cancels naming in progress, refuses Regenerate, and starts no new naming", async () => {
+    const s = scriptedTitler(() => "Generated", 300);
+    const t = await makeProject({ titler: s.titler });
+    t.backend.updateProject(t.project.id, { setupScript: "sleep 0.3" });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => t.backend.titlingThreads().includes(thread.id), "naming to start");
+    const deleting = t.backend.deleteThread(thread.id, true);
+    await expect(t.backend.regenerateTitle(thread.id)).rejects.toThrow(/being deleted/);
+    await deleting;
+    expect(t.backend.titlingThreads()).toEqual([]);
+    expect(s.requests).toHaveLength(1);
+    expect(s.aborted()).toBe(1);
+  });
+
+  it("removing the project or quitting cancels naming in progress", async () => {
+    const s = scriptedTitler(() => "Generated", 5000);
+    const t = await makeProject({ titler: s.titler });
+    const a = await t.backend.createThread({ projectId: t.project.id, prompt: "one", workspace: "local" });
+    await waitFor(() => t.backend.titlingThreads().includes(a.id), "naming to start");
+    await t.backend.removeProject(t.project.id);
+    expect(s.aborted()).toBe(1);
+
+    const project = await t.backend.addProject(t.repo);
+    const b = await t.backend.createThread({ projectId: project.id, prompt: "two", workspace: "local" });
+    await waitFor(() => t.backend.titlingThreads().includes(b.id), "naming to start");
+    t.backend.shutdown();
+    expect(s.aborted()).toBe(2);
+  });
+
+  it("gives the title model what the thread did: files changed, commands, project and branch", async () => {
+    const s = scriptedTitler((ctx) => (ctx.allowKeep ? "KEEP" : "Named"), 5);
+    const t = await makeProject({ titler: s.titler });
+    await t.backend.updateSettings({ defaultPermissionMode: "bypassPermissions" });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "update the readme with tools", workspace: "worktree" });
+    await waitFor(() => s.requests.length === 2, "the check after the first turn");
+    await settled(t, thread.id);
+    const context = s.requests[1];
+    expect(context).toMatchObject({ project: "repo", filesEdited: ["README.md"], commands: ["git status --short"] });
+    expect(context.branch).toMatch(/^test\//);
+    const prompt = renderTitlePrompt(context);
+    expect(prompt).toContain("<files_changed>\n- README.md\n</files_changed>");
+    expect(prompt).toContain('currently named "Named"');
+  });
+});
+
+describe("title migration", () => {
+  it("treats existing titles that are the first line of the first message as placeholders", () => {
+    const dir = tempDir();
+    const file = join(dir, "nimis.db");
+    const old = new DatabaseSync(file);
+    for (const m of MIGRATIONS.slice(0, 3)) old.exec(m);
+    old.exec("PRAGMA user_version = 3");
+    old.exec("INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'p', '/tmp', 0)");
+    const thread = old.prepare(
+      "INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at) VALUES (?, 'p', ?, 'idle', '/tmp', 'default', 0, 0)",
+    );
+    const event = old.prepare("INSERT INTO events (thread_id, seq, at, json) VALUES (?, ?, 0, ?)");
+    const long = "x".repeat(100);
+    const cases: [string, string, string][] = [
+      ["placeholder", "fix the bug", "fix the bug\nmore detail"],
+      ["truncated", long.slice(0, 80), long],
+      ["renamed", "My own name", "fix the bug"],
+    ];
+    for (const [id, title, prompt] of cases) {
+      thread.run(id, title);
+      event.run(id, 1, JSON.stringify({ kind: "setup", stream: "info", text: title }));
+      event.run(id, 2, JSON.stringify({ kind: "user", text: prompt }));
+      event.run(id, 3, JSON.stringify({ kind: "user", text: title }));
+    }
+    thread.run("no-events", "anything");
+    old.close();
+
+    const store = new Store(file);
+    expect(store.getThread("placeholder")).toMatchObject({ titleSource: "prompt", titledAtTurn: 0 });
+    expect(store.getThread("truncated")!.titleSource).toBe("prompt");
+    expect(store.getThread("renamed")!.titleSource).toBe("user");
+    expect(store.getThread("no-events")!.titleSource).toBe("user");
+    expect(store.countUserMessages("renamed")).toBe(2);
+  });
+});
