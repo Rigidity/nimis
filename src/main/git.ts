@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { promisify } from "node:util";
@@ -94,7 +94,7 @@ export async function addWorktree(repo: string, path: string, branch: string, ba
 export async function workAtRisk(path: string): Promise<string | null> {
   if ((await git(path, "status", "--porcelain", "--untracked-files=no")) !== "") return "it has uncommitted changes";
   // ls-files with only the project's .gitignore files, so personal ignore rules can't hide anything.
-  if ((await git(path, "ls-files", "--others", "--exclude-per-directory=.gitignore", "--directory")) !== "") {
+  if ((await git(path, "ls-files", "--others", "--exclude-per-directory=.gitignore", "--directory", "--no-empty-directory")) !== "") {
     return "it has uncommitted changes (untracked files the project's .gitignore doesn't cover)";
   }
   for (const marker of ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "BISECT_LOG"]) {
@@ -114,6 +114,19 @@ export async function workAtRisk(path: string): Promise<string | null> {
  * Removes a worktree (refusing if it has uncommitted changes) and then its branch, unless the
  * branch has commits that aren't merged anywhere. Resolves with whether the branch was kept.
  */
+/** Whether git still lists `path` as one of `repo`'s worktrees. */
+export async function isRegisteredWorktree(repo: string, path: string): Promise<boolean> {
+  const list = await git(repo, "worktree", "list", "--porcelain");
+  const real = (p: string) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return p;
+    }
+  };
+  return list.split("\n").some((line) => line.startsWith("worktree ") && real(line.slice("worktree ".length)) === real(path));
+}
+
 export async function removeWorktree(repo: string, path: string, branch: string | null): Promise<{ branchKept: boolean }> {
   // `git worktree remove` checks for untracked files the way `git status` lists them, so with
   // status.showUntrackedFiles=no in the user's config it would delete them. Override it.

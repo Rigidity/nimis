@@ -1,4 +1,4 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -107,11 +107,14 @@ describe("worktree threads", () => {
     expect(t.thread(thread.id)).toBeUndefined();
   });
 
-  it("a delete refused for uncommitted changes leaves the session running", async () => {
+  it.each([
+    ["an edit to a tracked file", "README.md"],
+    ["a new untracked file", "work.txt"],
+  ])("a delete refused for uncommitted changes (%s) leaves the session running", async (_case, file) => {
     const t = await makeProject();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "worktree" });
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
-    writeFileSync(join(t.thread(thread.id)!.worktreePath!, "work.txt"), "unsaved\n");
+    writeFileSync(join(t.thread(thread.id)!.worktreePath!, file), "unsaved\n");
 
     await expect(t.backend.deleteThread(thread.id, true)).rejects.toThrow(/uncommitted changes/);
 
@@ -189,6 +192,60 @@ describe("worktree threads", () => {
     expect(second).toEqual(first);
     expect(t.thread(thread.id)).toBeUndefined();
     expect(existsSync(path)).toBe(false);
+  });
+
+  it("checks again for work at risk once the session has exited, before removing the worktree", async () => {
+    const dir = tempDir();
+    const repo = makeRepo(join(dir, "repo"));
+    // A personal ignore rule hides the session's last write from git status, but not from nimis.
+    const globalIgnore = join(dir, "global-ignore");
+    writeFileSync(globalIgnore, "*.notes\n");
+    sh(repo, "config", "core.excludesFile", globalIgnore);
+    const store = new Store(join(dir, "nimis.db"));
+    // A session that writes one more file as it exits.
+    const backend = new Backend(store, () => {}, (thread, hooks) => {
+      const runner = new FakeRunner(thread, hooks, { timeScale: 0.02 });
+      const stop = runner.stop.bind(runner);
+      // Like a tool that's still finishing when the session is told to stop.
+      runner.stop = () =>
+        new Promise<void>((resolve) =>
+          setTimeout(() => {
+            writeFileSync(join(thread.cwd, "last-words.notes"), "written while stopping\n");
+            void stop().then(resolve);
+          }, 50),
+        );
+      return runner;
+    });
+    await backend.updateSettings({ worktreesDir: join(dir, "worktrees"), branchPrefix: "test/" });
+    const project = await backend.addProject(repo);
+    const thread = await backend.createThread({ projectId: project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => store.getThread(thread.id)?.status === "idle", "the first turn");
+    const path = store.getThread(thread.id)!.worktreePath!;
+
+    await expect(backend.deleteThread(thread.id, true)).rejects.toThrow(/untracked files/);
+    expect(existsSync(join(path, "last-words.notes"))).toBe(true);
+  });
+
+  it("a worktree git only partly removed is reported, and the thread won't run there again", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    const path = t.thread(thread.id)!.worktreePath!;
+    // An ignored folder git can't delete: git forgets the worktree, then fails on the files.
+    writeFileSync(join(path, ".gitignore"), "out/\n");
+    sh(path, "add", ".gitignore");
+    sh(path, "commit", "-qm", "Ignore out");
+    const locked = join(path, "out", "locked");
+    mkdirSync(locked, { recursive: true });
+    writeFileSync(join(locked, "f"), "x\n");
+    chmodSync(locked, 0o555);
+    try {
+      await expect(t.backend.deleteThread(thread.id, true)).rejects.toThrow(/only partly removed/);
+      expect(t.thread(thread.id)).toMatchObject({ status: "error", worktreePath: null });
+      expect(() => t.backend.sendMessage(thread.id, "carry on")).toThrow(/never created/);
+    } finally {
+      chmodSync(locked, 0o755);
+    }
   });
 
   it("a delete refuses a worktree with commits on a detached HEAD", async () => {

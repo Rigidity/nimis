@@ -61,12 +61,20 @@ export class FakeRunner implements AgentRunner {
     this.mode = mode;
   }
 
-  stop(): void {
-    if (this.stopped) return;
+  private exited?: Promise<void>;
+
+  stop(): Promise<void> {
+    if (this.exited) return this.exited;
     this.stopped = true;
     this.cancelTurn?.();
     // Like the real SDK, the session finishes exiting a moment after it's asked to stop.
-    setTimeout(() => this.hooks.onExit(null), 0);
+    this.exited = new Promise((resolve) =>
+      setTimeout(() => {
+        this.hooks.onExit(null);
+        resolve();
+      }, 0),
+    );
+    return this.exited;
   }
 
   private crash(): void {

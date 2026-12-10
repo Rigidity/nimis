@@ -359,13 +359,13 @@ function ThreadView({ thread, approvals }: { thread: Thread; approvals: Approval
 
   const busy = isBusy(thread.status);
   const settingUp = isSettingUp(thread.status);
-  // A worktree thread whose worktree was never created has nowhere safe to run.
+  // A worktree thread without its worktree (never created, or removed) has nowhere safe to run.
   const stranded = thread.workspace === "worktree" && !thread.worktreePath && !settingUp;
   const canSend = !settingUp && !stranded && !removing;
   const composerPlaceholder = () => {
     if (removing) return "Deleting this thread…";
     if (settingUp) return "Setting up the worktree…";
-    if (stranded) return "This thread's worktree was never created. Delete it and start a new thread.";
+    if (stranded) return "This thread has no worktree to run in. Delete it and start a new thread.";
     return busy ? "Send a follow-up (it runs after this turn)…" : "Reply to Claude…";
   };
 

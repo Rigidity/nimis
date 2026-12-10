@@ -56,7 +56,8 @@ export interface AgentRunner {
   send(text: string, uuid: string): void;
   interrupt(): Promise<void>;
   setPermissionMode(mode: PermissionMode): Promise<void>;
-  stop(): void;
+  /** Ends the session. Resolves once it has exited, so nothing it ran is still writing. */
+  stop(): Promise<void>;
 }
 
 export type RunnerFactory = (thread: Thread, hooks: RunnerHooks) => AgentRunner;
@@ -70,6 +71,7 @@ export class ThreadRunner implements AgentRunner {
   private queue = new MessageQueue();
   private q: Query;
   private stopped = false;
+  private exited: Promise<void>;
 
   constructor(thread: Thread, hooks: RunnerHooks) {
     const q = query({
@@ -91,7 +93,7 @@ export class ThreadRunner implements AgentRunner {
     });
     this.q = q;
 
-    (async () => {
+    this.exited = (async () => {
       try {
         for await (const message of q) hooks.onMessage(message);
         hooks.onExit(null);
@@ -118,9 +120,10 @@ export class ThreadRunner implements AgentRunner {
     await this.q.setPermissionMode(mode);
   }
 
-  stop(): void {
+  stop(): Promise<void> {
     this.stopped = true;
     this.queue.close();
     this.q.close();
+    return this.exited;
   }
 }

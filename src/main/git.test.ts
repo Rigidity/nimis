@@ -72,10 +72,12 @@ describe("removeWorktree", () => {
     rmSync(join(path, "plan.notes"));
 
     // …and the repository's .git/info/exclude hide files from git status, but not from nimis.
-    writeFileSync(join(sh(clone, "rev-parse", "--git-common-dir"), "info", "exclude"), "scratch/\n");
+    // Absolute: a relative --git-common-dir would resolve against the test runner's directory.
+    writeFileSync(join(sh(clone, "rev-parse", "--path-format=absolute", "--git-common-dir"), "info", "exclude"), "scratch/\n");
     mkdirSync(join(path, "scratch"));
     writeFileSync(join(path, "scratch", "draft.md"), "draft\n");
-    expect(await workAtRisk(path)).toMatch(/untracked files/);
+    expect(sh(path, "status", "--porcelain")).toBe(""); // hidden from git status…
+    expect(await workAtRisk(path)).toMatch(/untracked files/); // …but not from nimis
   });
 
   it("sees a bisect or a stopped rebase in the worktree as at risk", async () => {
@@ -91,6 +93,25 @@ describe("removeWorktree", () => {
 
     sh(path, "-c", "sequence.editor=sed -i.bak s/^pick/edit/", "rebase", "-q", "-i", "HEAD~1");
     expect(await workAtRisk(path)).toMatch(/in progress/);
+  });
+
+  it("sees an edit to a tracked file as at risk", async () => {
+    const { path } = await worktreeFromOrigin(tempDir(), "test/tracked-edit");
+    writeFileSync(join(path, "README.md"), "edited\n");
+    expect(await workAtRisk(path)).toMatch(/uncommitted changes/);
+  });
+
+  it("doesn't count empty folders, or folders holding only ignored files, as at risk", async () => {
+    const { path } = await worktreeFromOrigin(tempDir(), "test/empty-dirs");
+    writeFileSync(join(path, ".gitignore"), "*.log\n");
+    sh(path, "add", ".gitignore");
+    sh(path, "commit", "-qm", "Ignore logs");
+    mkdirSync(join(path, "empty"));
+    mkdirSync(join(path, "logs"));
+    writeFileSync(join(path, "logs", "run.log"), "log\n");
+    expect(await workAtRisk(path)).toBeNull();
+    writeFileSync(join(path, "logs", "notes.txt"), "real work\n");
+    expect(await workAtRisk(path)).toMatch(/untracked files/);
   });
 
   it("sees nothing at risk in a clean worktree on its branch", async () => {

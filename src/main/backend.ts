@@ -20,8 +20,11 @@ import {
   resultFailure,
 } from "@shared/types";
 import type { Store } from "./db";
-import { addWorktree, isGitRepo, isValidBranchPrefix, removeWorktree, resolveBaseRef, runSetupScript, slugify, workAtRisk } from "./git";
+import { addWorktree, isGitRepo, isRegisteredWorktree, isValidBranchPrefix, removeWorktree, resolveBaseRef, runSetupScript, slugify, workAtRisk } from "./git";
 import { type AgentRunner, type RunnerFactory, ThreadRunner } from "./runner";
+
+/** How long a delete waits for a stopped session to exit before removing its worktree anyway. */
+const STOP_TIMEOUT_MS = 5000;
 
 export const DEFAULT_SETTINGS: Settings = {
   branchPrefix: "nimis/",
@@ -262,7 +265,7 @@ export class Backend {
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
     if (thread.workspace === "worktree" && !thread.worktreePath) {
       // Running it anyway would put Claude in the project's main checkout, next to the user's own work.
-      throw new Error("This thread's worktree was never created, so it has nowhere safe to run. Delete it and start a new thread.");
+      throw new Error("This thread has no worktree to run in (it was never created, or was removed), so it has nowhere safe to run. Delete it and start a new thread.");
     }
     if (!existsSync(thread.cwd)) throw new Error(`The thread's folder ${thread.cwd} no longer exists.`);
     const trimmed = text.trim();
@@ -394,23 +397,33 @@ export class Backend {
     const thread = this.mustThread(threadId);
     const project = this.store.getProject(thread.projectId);
     const worktreePath = removeWorktreeToo && project && thread.worktreePath && existsSync(thread.worktreePath) ? thread.worktreePath : null;
+    const refuseIfAtRisk = async () => {
+      const risk = worktreePath && (await workAtRisk(worktreePath));
+      if (risk) throw new Error(`The worktree wasn't removed because ${risk}. The thread was kept.`);
+    };
     // Refuse before stopping anything, so a delete that can't happen leaves the session running.
-    const risk = worktreePath ? await workAtRisk(worktreePath) : null;
-    if (risk) throw new Error(`The worktree wasn't removed because ${risk}. The thread was kept.`);
-    this.stopRunner(threadId);
+    await refuseIfAtRisk();
+    // Wait for the session to exit (within reason), so nothing it ran is still writing to the worktree.
+    await Promise.race([this.stopRunner(threadId), new Promise((r) => setTimeout(r, STOP_TIMEOUT_MS))]);
     let keptBranch: string | null = null;
     if (worktreePath && project) {
-      // The session may have written something between the check and being stopped.
-      const lateRisk = await workAtRisk(worktreePath);
-      if (lateRisk) throw new Error(`The worktree wasn't removed because ${lateRisk}. The thread was kept.`);
+      // The session may have written something between the first check and exiting.
+      await refuseIfAtRisk();
       try {
         const { branchKept } = await removeWorktree(project.path, worktreePath, thread.branch);
         if (branchKept) keptBranch = thread.branch;
       } catch (err) {
+        if (!(await isRegisteredWorktree(project.path, worktreePath).catch(() => true))) {
+          // git got partway: it forgot the worktree but couldn't delete every file. Don't run here again.
+          const error = `The worktree was only partly removed: git no longer tracks it, and some files are left in ${worktreePath}.`;
+          this.appendEvent(threadId, { kind: "error", text: error });
+          this.update(threadId, { worktreePath: null, status: "error", error });
+          throw new Error(`${error} The thread was kept.`);
+        }
         throw new Error(`Couldn't remove the worktree. The thread was kept.\n${errorMessage(err)}`);
       }
     }
-    this.stopRunner(threadId); // In case anything started a session while the worktree was being removed.
+    void this.stopRunner(threadId); // In case anything started a session while the worktree was being removed.
     this.store.deleteThread(threadId);
     this.emit({ type: "thread-deleted", threadId });
     return { keptBranch };
@@ -477,10 +490,11 @@ export class Backend {
     for (const id of [...this.runners.keys()]) this.stopRunner(id);
   }
 
-  private stopRunner(threadId: string): void {
+  /** Stops a thread's session; resolves once it has exited. */
+  private stopRunner(threadId: string): Promise<void> {
     const runner = this.runners.get(threadId);
     this.endSession(threadId);
-    runner?.stop();
+    return runner?.stop() ?? Promise.resolve();
   }
 
   /** Forgets everything about a thread's session: its runner, queued messages, stream and approvals. */

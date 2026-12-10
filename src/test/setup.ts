@@ -2,7 +2,7 @@
 // and remove the temporary folders they create.
 
 import { afterAll } from "vitest";
-import { removeTempDirs } from "./helpers";
+import { removeTempDirs, tempDir } from "./helpers";
 
 Object.assign(process.env, {
   GIT_CONFIG_GLOBAL: "/dev/null",
@@ -14,5 +14,9 @@ Object.assign(process.env, {
   // Setup scripts run through $SHELL -l; keep the user's profile out of tests.
   SHELL: "/bin/sh",
 });
+
+// Run each test file from a temporary folder, so a relative path in a test can never write into
+// the repository (or the user's real .git) the tests are run from.
+process.chdir(tempDir());
 
 afterAll(removeTempDirs);
