@@ -10,6 +10,17 @@ export const PERMISSION_MODES: { value: PermissionMode; label: string }[] = [
   { value: "bypassPermissions", label: "Bypass permissions" },
 ];
 
+export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
+
+/** How much Claude thinks before answering. A model without a level runs at the nearest one it has. */
+export const EFFORT_LEVELS: { value: EffortLevel; label: string }[] = [
+  { value: "low", label: "Low" },
+  { value: "medium", label: "Medium" },
+  { value: "high", label: "High" },
+  { value: "xhigh", label: "Extra high" },
+  { value: "max", label: "Max" },
+];
+
 /** The latest model in each Claude family. */
 export const MODELS: { value: string; label: string }[] = [
   { value: "claude-fable-5-2", label: "Fable 5.2" },
@@ -51,6 +62,7 @@ export interface Thread {
   sessionId: string | null;
   model: string | null;
   permissionMode: PermissionMode;
+  effort: EffortLevel;
   costUsd: number;
   error: string | null;
   createdAt: number;
@@ -96,6 +108,7 @@ export interface Settings {
   worktreesDir: string;
   defaultModel: string;
   defaultPermissionMode: PermissionMode;
+  defaultEffort: EffortLevel;
 }
 
 export interface CreateThreadInput {
@@ -106,6 +119,7 @@ export interface CreateThreadInput {
   workspace: Workspace;
   model?: string;
   permissionMode?: PermissionMode;
+  effort?: EffortLevel;
 }
 
 /** Pushed from main to renderer. */
@@ -131,6 +145,8 @@ export interface NimisApi {
   sendMessage(threadId: string, text: string): Promise<void>;
   interruptThread(threadId: string): Promise<void>;
   setPermissionMode(threadId: string, mode: PermissionMode): Promise<void>;
+  /** Takes effect from the session's next request, including mid-turn. */
+  setEffort(threadId: string, effort: EffortLevel): Promise<void>;
   renameThread(threadId: string, title: string): Promise<void>;
   /** Resolves with the branch it kept, if removing the worktree left a branch with unmerged commits. */
   deleteThread(threadId: string, removeWorktree: boolean): Promise<{ keptBranch: string | null }>;

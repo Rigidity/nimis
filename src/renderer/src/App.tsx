@@ -1,8 +1,10 @@
-import { ArrowUp, ChevronRight, Cpu, FolderOpen, FolderPlus, GitBranch, HardDrive, Plus, Settings as SettingsIcon, Shield, SlidersHorizontal, Trash2 } from "lucide-react";
+import { ArrowUp, Brain, ChevronRight, Cpu, FolderOpen, FolderPlus, GitBranch, HardDrive, Plus, Settings as SettingsIcon, Shield, SlidersHorizontal, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { toast } from "sonner";
 import {
   type ApprovalRequest,
+  EFFORT_LEVELS,
+  type EffortLevel,
   MODELS,
   modelLabel,
   PERMISSION_MODES,
@@ -126,15 +128,23 @@ function IconButton({
 
 const pillTrigger = "h-7! rounded-full px-2.5 text-xs gap-1.5 shadow-none";
 
-function PermissionSelect({ value, onChange, pill }: { value: PermissionMode; onChange: (mode: PermissionMode) => void; pill?: boolean }) {
+/** A select over a fixed list. As a `pill` it shows `icon` and sits in a composer's toolbar. */
+function OptionSelect<T extends string>(props: {
+  label: string;
+  icon: ReactNode;
+  options: { value: T; label: string }[];
+  value: T;
+  onChange: (value: T) => void;
+  pill?: boolean;
+}) {
   return (
-    <Select value={value} onValueChange={(v) => onChange(v as PermissionMode)}>
-      <SelectTrigger size="sm" className={pill ? pillTrigger : "w-full"} aria-label="Permission mode">
-        {pill && <Shield className="size-3.5" />}
+    <Select value={props.value} onValueChange={(v) => props.onChange(v as T)}>
+      <SelectTrigger size="sm" className={props.pill ? pillTrigger : "w-full"} aria-label={props.label}>
+        {props.pill && props.icon}
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        {PERMISSION_MODES.map((m) => (
+        {props.options.map((m) => (
           <SelectItem key={m.value} value={m.value}>
             {m.label}
           </SelectItem>
@@ -142,6 +152,14 @@ function PermissionSelect({ value, onChange, pill }: { value: PermissionMode; on
       </SelectContent>
     </Select>
   );
+}
+
+function PermissionSelect(props: { value: PermissionMode; onChange: (mode: PermissionMode) => void; pill?: boolean }) {
+  return <OptionSelect label="Permission mode" icon={<Shield className="size-3.5" />} options={PERMISSION_MODES} {...props} />;
+}
+
+function EffortSelect(props: { value: EffortLevel; onChange: (effort: EffortLevel) => void; pill?: boolean }) {
+  return <OptionSelect label="Reasoning effort" icon={<Brain className="size-3.5" />} options={EFFORT_LEVELS} {...props} />;
 }
 
 /** Model choices, keeping a value that isn't in the list (e.g. set before the list changed) selectable. */
@@ -149,22 +167,8 @@ function modelOptions(current: string) {
   return MODELS.some((m) => m.value === current) ? MODELS : [...MODELS, { value: current, label: current }];
 }
 
-function ModelSelect({ value, onChange, pill }: { value: string; onChange: (model: string) => void; pill?: boolean }) {
-  return (
-    <Select value={value} onValueChange={onChange}>
-      <SelectTrigger size="sm" className={pill ? pillTrigger : "w-full"} aria-label="Model">
-        {pill && <Cpu className="size-3.5" />}
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        {modelOptions(value).map((m) => (
-          <SelectItem key={m.value} value={m.value}>
-            {m.label}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  );
+function ModelSelect(props: { value: string; onChange: (model: string) => void; pill?: boolean }) {
+  return <OptionSelect label="Model" icon={<Cpu className="size-3.5" />} options={modelOptions(props.value)} {...props} />;
 }
 
 function Logo({ className }: { className?: string }) {
@@ -476,6 +480,7 @@ function ThreadView({ thread, approvals }: { thread: Thread; approvals: Approval
             <PromptInputFooter>
               <PromptInputTools>
                 <PermissionSelect pill value={thread.permissionMode} onChange={(mode) => window.nimis.setPermissionMode(thread.id, mode).catch(showError)} />
+                <EffortSelect pill value={thread.effort} onChange={(effort) => window.nimis.setEffort(thread.id, effort).catch(showError)} />
               </PromptInputTools>
               {busy && !draft.trim() ? (
                 <StopButton onClick={() => window.nimis.interruptThread(thread.id).catch(showError)} />
@@ -523,13 +528,14 @@ function NewThread({ project, settings, onCreated }: { project: Project; setting
   const [workspace, setWorkspace] = useState<Workspace>("worktree");
   const [mode, setMode] = useState<PermissionMode>(settings.defaultPermissionMode);
   const [model, setModel] = useState(settings.defaultModel);
+  const [effort, setEffort] = useState<EffortLevel>(settings.defaultEffort);
   const [submitting, setSubmitting] = useState(false);
 
   const submit = async () => {
     if (!prompt.trim() || submitting) return;
     setSubmitting(true);
     try {
-      onCreated(await window.nimis.createThread({ projectId: project.id, prompt, workspace, permissionMode: mode, model: model || undefined }));
+      onCreated(await window.nimis.createThread({ projectId: project.id, prompt, workspace, permissionMode: mode, model, effort }));
     } catch (err) {
       showError(err);
       setSubmitting(false);
@@ -564,6 +570,7 @@ function NewThread({ project, settings, onCreated }: { project: Project; setting
             </ToggleGroup>
             <PermissionSelect pill value={mode} onChange={setMode} />
             <ModelSelect value={model} onChange={setModel} pill />
+            <EffortSelect value={effort} onChange={setEffort} pill />
           </PromptInputTools>
           <PromptInputSubmit className="rounded-full" disabled={!prompt.trim() || submitting} status={submitting ? "submitted" : undefined} aria-label="Start thread">
             {submitting ? undefined : <ArrowUp />}
@@ -743,6 +750,9 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
         </SettingRow>
         <SettingRow title="Default permissions" description="How new threads handle tool calls. You can change it per thread.">
           <PermissionSelect value={draft.defaultPermissionMode} onChange={(v) => set("defaultPermissionMode", v)} />
+        </SettingRow>
+        <SettingRow title="Default reasoning effort" description="How much new threads think before answering. You can change it per thread at any time.">
+          <EffortSelect value={draft.defaultEffort} onChange={(v) => set("defaultEffort", v)} />
         </SettingRow>
       </Card>
       <SaveBar saved={saved} onSave={save} />

@@ -7,6 +7,7 @@ import {
   type ApprovalRequest,
   type BackendEvent,
   type CreateThreadInput,
+  type EffortLevel,
   type PermissionMode,
   type Project,
   type Settings,
@@ -31,6 +32,7 @@ export const DEFAULT_SETTINGS: Settings = {
   worktreesDir: join(homedir(), ".nimis", "worktrees"),
   defaultModel: "claude-opus-5-5",
   defaultPermissionMode: "default",
+  defaultEffort: "medium",
 };
 
 interface PendingApproval {
@@ -176,6 +178,7 @@ export class Backend {
       sessionId: null,
       model: input.model || settings.defaultModel,
       permissionMode: input.permissionMode ?? settings.defaultPermissionMode,
+      effort: input.effort ?? settings.defaultEffort,
       costUsd: 0,
       error: null,
       createdAt: now,
@@ -378,6 +381,11 @@ export class Backend {
   async setPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
     this.update(threadId, { permissionMode: mode });
     await this.runners.get(threadId)?.setPermissionMode(mode);
+  }
+
+  async setEffort(threadId: string, effort: EffortLevel): Promise<void> {
+    this.update(threadId, { effort });
+    await this.runners.get(threadId)?.setEffort(effort);
   }
 
   renameThread(threadId: string, title: string): void {

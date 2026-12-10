@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import type { PermissionMode, Project, Settings, StoredEvent, Thread, ThreadEvent, ThreadStatus, Workspace } from "@shared/types";
+import type { EffortLevel, PermissionMode, Project, Settings, StoredEvent, Thread, ThreadEvent, ThreadStatus, Workspace } from "@shared/types";
 
 /** Schema migrations, in order. Append new ones; never edit one that has shipped. */
 export const MIGRATIONS = [
@@ -38,6 +38,8 @@ export const MIGRATIONS = [
   // Record which workspace the user chose, so a thread whose worktree failed isn't run in the project root.
   `ALTER TABLE threads ADD COLUMN workspace TEXT NOT NULL DEFAULT 'local';
    UPDATE threads SET workspace = 'worktree' WHERE worktree_path IS NOT NULL;`,
+  // Per-thread reasoning effort. Existing threads get Medium, the new default.
+  `ALTER TABLE threads ADD COLUMN effort TEXT NOT NULL DEFAULT 'medium';`,
 ];
 
 type Row = Record<string, unknown>;
@@ -65,6 +67,7 @@ function toThread(r: Row): Thread {
     sessionId: (r.session_id as string | null) ?? null,
     model: (r.model as string | null) ?? null,
     permissionMode: r.permission_mode as PermissionMode,
+    effort: r.effort as EffortLevel,
     costUsd: r.cost_usd as number,
     error: (r.error as string | null) ?? null,
     createdAt: r.created_at as number,
@@ -81,6 +84,7 @@ const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace"
   sessionId: "session_id",
   model: "model",
   permissionMode: "permission_mode",
+  effort: "effort",
   costUsd: "cost_usd",
   error: "error",
   updatedAt: "updated_at",
@@ -151,12 +155,12 @@ export class Store {
     this.db
       .prepare(
         `INSERT INTO threads (id, project_id, title, status, workspace, cwd, worktree_path, branch, session_id, model,
-           permission_mode, cost_usd, error, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           permission_mode, effort, cost_usd, error, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         t.id, t.projectId, t.title, t.status, t.workspace, t.cwd, t.worktreePath, t.branch, t.sessionId, t.model,
-        t.permissionMode, t.costUsd, t.error, t.createdAt, t.updatedAt,
+        t.permissionMode, t.effort, t.costUsd, t.error, t.createdAt, t.updatedAt,
       );
   }
 
