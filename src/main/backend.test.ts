@@ -1,10 +1,10 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Thread } from "@shared/types";
-import { buildItems, toolCallState } from "../renderer/src/timelineItems";
-import { commit, makeBackend, makeProject, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
+import { buildItems, currentTurnStart, toolCallState } from "../renderer/src/timelineItems";
+import { commit, makeBackend, makeProject, sh, tempDir, waitFor } from "../test/helpers";
 import { Backend } from "./backend";
 import { MIGRATIONS, Store } from "./db";
 
@@ -324,6 +324,9 @@ describe("restarts", () => {
       store.insertThread({ ...base, id: status, status });
     }
     store.appendEvent("setting-up", { kind: "setup", stream: "info", text: "Running setup script…" });
+    // The running thread was partway through a tool call.
+    store.appendEvent("running", { kind: "user", text: "go" });
+    store.appendEvent("running", { kind: "sdk", message: { type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: {} }] } } });
 
     const backend = new Backend(store, () => {});
     const status = (id: string) => backend.listThreads().find((t) => t.id === id)!.status;
@@ -334,8 +337,10 @@ describe("restarts", () => {
     expect(status("setting-up")).toBe("error");
     expect(status("idle")).toBe("idle");
     expect(status("error")).toBe("error");
-    // A thread caught mid-turn records where the turn ended, so its unfinished tool calls aren't live later.
+    // A thread caught mid-turn records where the turn ended, so its unfinished tool call isn't live later.
     expect(backend.getEvents("running").at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/quit during this turn/) });
+    const items = buildItems(backend.getEvents("running"));
+    expect(items.findIndex((i) => i.kind === "tools")).toBeLessThan(currentTurnStart(items));
     // A thread caught mid-setup says why it's in error, and its setup shows as failed.
     expect(backend.getEvents("setting-up").at(-1)?.event).toMatchObject({ kind: "error", during: "setup" });
     expect(buildItems(backend.getEvents("setting-up")).find((i) => i.kind === "setup")).toMatchObject({ failed: true });
@@ -344,20 +349,56 @@ describe("restarts", () => {
   });
 
   it("the next message after a restart resumes the stored session", async () => {
-    const dir = tempDir();
-    const repo = makeRepo(join(dir, "repo"));
-    const first = await makeBackend(dir);
-    const project = await first.backend.addProject(repo);
-    const thread = await first.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local" });
+    const first = await makeProject();
+    const thread = await first.backend.createThread({ projectId: first.project.id, prompt: "hello", workspace: "local" });
     await waitFor(() => first.statusOf(thread.id) === "idle", "the first turn");
     const sessionId = first.thread(thread.id)!.sessionId;
     expect(sessionId).toBeTruthy();
     first.backend.shutdown();
 
-    const second = await makeBackend(dir); // same database
+    const second = await makeBackend(first.dir); // same database
     second.backend.sendMessage(thread.id, "still there?");
     await waitFor(() => second.statusOf(thread.id) === "idle", "the resumed turn");
     expect(second.runnerThreads.map((r) => r.sessionId)).toEqual([sessionId]);
+  });
+
+  it("quitting mid-turn leaves the turn to be recorded as cut off on the next start", async () => {
+    const first = await makeProject();
+    const thread = await first.backend.createThread({ projectId: first.project.id, prompt: "use a tool", workspace: "local" });
+    await waitFor(() => first.backend.pendingApprovals().length === 1, "the approval request");
+    first.backend.shutdown();
+
+    const second = await makeBackend(first.dir); // same database
+    expect(second.statusOf(thread.id)).toBe("idle");
+    expect(second.backend.getEvents(thread.id).at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/quit during this turn/) });
+    const items = buildItems(second.backend.getEvents(thread.id));
+    expect(items.findIndex((i) => i.kind === "tools")).toBeLessThan(currentTurnStart(items));
+  });
+
+  it("quitting during setup kills the script at once and leaves the restart to explain it", async () => {
+    const first = await makeProject();
+    const pidFile = join(first.dir, "pid");
+    first.backend.updateProject(first.project.id, { setupScript: `sh -c 'trap "" TERM; echo $$ > "${pidFile}"; exec sleep 60' & wait` });
+    const thread = await first.backend.createThread({ projectId: first.project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() !== "", "the script to start");
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    const alive = () => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    try {
+      first.backend.shutdown();
+      // Well under the 3 seconds a SIGTERM-then-SIGKILL cancel would take.
+      await waitFor(() => !alive(), "the script's child to be killed", 1500);
+      const second = await makeBackend(first.dir); // same database
+      expect(second.backend.getEvents(thread.id).at(-1)?.event).toMatchObject({ kind: "error", during: "setup", text: expect.stringMatching(/quit while/) });
+    } finally {
+      if (alive()) process.kill(pid, "SIGKILL");
+    }
   });
 
   it("migrates a version 1 database, marking the threads that have a worktree", () => {

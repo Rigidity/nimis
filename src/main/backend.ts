@@ -58,6 +58,11 @@ export class Backend {
   private pending = new Map<string, string[]>();
   /** Threads whose current turn the user stopped; their error result is expected, not a failure. */
   private interrupted = new Set<string>();
+  /**
+   * Set while nimis quits. Sessions and setups ending then leave stored state as it was, so the
+   * next start sees what was cut off and records it (see the constructor).
+   */
+  private quitting = false;
 
   constructor(
     private store: Store,
@@ -211,9 +216,10 @@ export class Backend {
       this.startTurn(thread.id, prompt);
     } catch (err) {
       if (signal.aborted) {
-        // Cancelled because the thread is being deleted. If the delete then fails (the worktree has
-        // changes), the thread stays; say what happened instead of leaving it "setting up".
-        if (this.store.getThread(thread.id)) {
+        // Cancelled because the thread is being deleted, or because nimis is quitting (the next start
+        // records that). If a delete then fails (the worktree has changes), the thread stays; say what
+        // happened instead of leaving it "setting up".
+        if (!this.quitting && this.store.getThread(thread.id)) {
           this.appendEvent(thread.id, { kind: "error", text: "Setup was cancelled.", during: "setup" });
           this.update(thread.id, { status: "error", error: "Setup was cancelled." });
         }
@@ -258,7 +264,7 @@ export class Backend {
         onExit: (error) => {
           this.endSession(threadId);
           const current = this.store.getThread(threadId);
-          if (!current) return;
+          if (!current || this.quitting) return;
           if (error) {
             this.appendEvent(threadId, { kind: "error", text: error.message });
             this.update(threadId, { status: "error", error: error.message });
@@ -423,7 +429,8 @@ export class Backend {
   // Lifecycle
 
   shutdown(): void {
-    // nimis is quitting: nothing will wait for setup scripts, so kill them outright.
+    this.quitting = true;
+    // Nothing will wait for setup scripts, so kill them outright.
     for (const setup of this.setups.values()) setup.abort.abort(KILL_NOW);
     for (const id of [...this.runners.keys()]) this.stopRunner(id);
   }

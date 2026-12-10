@@ -62,13 +62,12 @@ export function useBackendState() {
  * A thread's timeline, loaded once and then appended to from live events, plus the text
  * Claude is streaming right now (null when nothing is streaming).
  */
-export function useThreadEvents(threadId: string | null): { events: StoredEvent[]; partial: string | null } {
+export function useThreadEvents(threadId: string): { events: StoredEvent[]; partial: string | null } {
   const [events, setEvents] = useState<StoredEvent[]>([]);
   const [partial, setPartial] = useState<string | null>(null);
   useEffect(() => {
     setEvents([]);
     setPartial(null);
-    if (!threadId) return;
     let live: StoredEvent[] = [];
     let loaded = false;
     const off = window.nimis.onEvent((e) => {
