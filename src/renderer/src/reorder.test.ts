@@ -12,8 +12,10 @@ describe("moveId", () => {
     expect(moveId(ids, "b", "d", "after")).toEqual(["a", "c", "d", "b"]);
   });
 
-  it("leaves the order alone when dropped on itself or with an unknown id", () => {
+  it("returns the same array when the drop changes nothing", () => {
     expect(moveId(ids, "b", "b", "after")).toBe(ids);
+    expect(moveId(ids, "b", "a", "after")).toBe(ids);
+    expect(moveId(ids, "b", "c", "before")).toBe(ids);
     expect(moveId(ids, "x", "b", "after")).toBe(ids);
     expect(moveId(ids, "b", "x", "before")).toBe(ids);
   });

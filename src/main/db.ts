@@ -133,8 +133,8 @@ export class Store {
     return r ? toProject(r as Row) : undefined;
   }
 
-  /** Adds the project below every other one; `p.position` is ignored. Returns it as stored. */
-  insertProject(p: Project): Project {
+  /** Adds the project below every other one. Returns it as stored. */
+  insertProject(p: Omit<Project, "position">): Project {
     this.db
       .prepare(
         `INSERT INTO projects (id, name, path, setup_script, position, created_at)
@@ -186,8 +186,8 @@ export class Store {
 
   listThreads(projectId?: string): Thread[] {
     const rows = projectId
-      ? this.db.prepare("SELECT * FROM threads WHERE project_id = ? ORDER BY position, created_at DESC").all(projectId)
-      : this.db.prepare("SELECT * FROM threads ORDER BY project_id, position, created_at DESC").all();
+      ? this.db.prepare("SELECT * FROM threads WHERE project_id = ? ORDER BY position, created_at").all(projectId)
+      : this.db.prepare("SELECT * FROM threads ORDER BY project_id, position, created_at").all();
     return rows.map((r) => toThread(r as Row));
   }
 
@@ -196,8 +196,8 @@ export class Store {
     return r ? toThread(r as Row) : undefined;
   }
 
-  /** Adds the thread above its project's other threads; `t.position` is ignored. Returns it as stored. */
-  insertThread(t: Thread): Thread {
+  /** Adds the thread above its project's other threads. Returns it as stored. */
+  insertThread(t: Omit<Thread, "position">): Thread {
     this.db
       .prepare(
         `INSERT INTO threads (id, project_id, title, status, workspace, cwd, worktree_path, branch, session_id, model,

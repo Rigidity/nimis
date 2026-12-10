@@ -126,7 +126,7 @@ export class Backend {
     const existing = this.store.findProjectByPath(path);
     if (existing) return existing;
     if (!(await isGitRepo(path))) throw new Error(`${path} is not a git repository.`);
-    const project = this.store.insertProject({ id: randomUUID(), name: basename(path), path, setupScript: "", position: 0, createdAt: Date.now() });
+    const project = this.store.insertProject({ id: randomUUID(), name: basename(path), path, setupScript: "", createdAt: Date.now() });
     this.emit({ type: "projects-changed" });
     return project;
   }
@@ -176,7 +176,7 @@ export class Backend {
     const now = Date.now();
     const id = randomUUID();
     const title = input.title?.trim() || prompt.split("\n")[0].slice(0, 80);
-    const draft: Thread = {
+    const thread = this.store.insertThread({
       id,
       projectId: project.id,
       title,
@@ -191,11 +191,9 @@ export class Backend {
       effort: input.effort ?? settings.defaultEffort,
       costUsd: 0,
       error: null,
-      position: 0,
       createdAt: now,
       updatedAt: now,
-    };
-    const thread = this.store.insertThread(draft);
+    });
     this.emit({ type: "thread-updated", thread });
     this.appendEvent(id, { kind: "user", text: prompt });
 

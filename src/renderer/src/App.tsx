@@ -306,8 +306,7 @@ export function App() {
     e.dataTransfer.dropEffect = "move";
     const place = dropPlace(e);
     const ids = siblingIds(dragging);
-    const moves = moveId(ids, dragging.id, targetId, place).some((id, i) => id !== ids[i]);
-    const next = moves ? { id: targetId, place } : null;
+    const next = moveId(ids, dragging.id, targetId, place) !== ids ? { id: targetId, place } : null;
     if (next?.id !== dropTarget?.id || next?.place !== dropTarget?.place) setDropTarget(next);
   };
 
@@ -317,7 +316,7 @@ export function App() {
     e.stopPropagation();
     const ids = siblingIds(dragging);
     const next = moveId(ids, dragging.id, targetId, dropPlace(e));
-    if (next.some((id, i) => id !== ids[i])) {
+    if (next !== ids) {
       const saved = dragging.kind === "project" ? reorderProjects(next) : reorderThreads(dragging.projectId, next);
       saved.catch(showError);
     }

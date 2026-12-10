@@ -513,8 +513,8 @@ describe("restarts", () => {
   it("resets threads that were mid-flight when nimis quit", () => {
     const dir = tempDir();
     const store = new Store(join(dir, "nimis.db"));
-    store.insertProject({ id: "p", name: "p", path: dir, setupScript: "", position: 0, createdAt: 0 });
-    const base: Omit<Thread, "id" | "status"> = {
+    store.insertProject({ id: "p", name: "p", path: dir, setupScript: "", createdAt: 0 });
+    const base: Omit<Thread, "id" | "status" | "position"> = {
       projectId: "p",
       title: "t",
       workspace: "local",
@@ -527,7 +527,6 @@ describe("restarts", () => {
       effort: "medium",
       costUsd: 0,
       error: null,
-      position: 0,
       createdAt: 0,
       updatedAt: 0,
     };
@@ -753,7 +752,7 @@ describe("sidebar order", () => {
     const old = new DatabaseSync(file);
     for (const m of MIGRATIONS.slice(0, 3)) old.exec(m);
     old.exec("PRAGMA user_version = 3");
-    old.exec("INSERT INTO projects (id, name, path, created_at) VALUES ('b', 'beta', '/b', 0), ('a', 'Alpha', '/a', 1)");
+    old.exec("INSERT INTO projects (id, name, path, created_at) VALUES ('b', 'Beta', '/b', 0), ('a', 'alpha', '/a', 1)");
     const insert = old.prepare(
       "INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at) VALUES (?, ?, 't', 'idle', '/tmp', 'default', 0, ?)",
     );
