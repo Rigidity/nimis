@@ -40,6 +40,16 @@ export const MIGRATIONS = [
    UPDATE threads SET workspace = 'worktree' WHERE worktree_path IS NOT NULL;`,
   // Per-thread reasoning effort. Existing threads get Medium, the new default.
   `ALTER TABLE threads ADD COLUMN effort TEXT NOT NULL DEFAULT 'medium';`,
+  // Manual sidebar order, starting from the order the sidebar showed before: projects by name,
+  // threads most recently updated first.
+  `ALTER TABLE projects ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE threads ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+   UPDATE projects SET position = r.n
+     FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY name COLLATE NOCASE) AS n FROM projects) AS r
+     WHERE projects.id = r.id;
+   UPDATE threads SET position = r.n
+     FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY updated_at DESC) AS n FROM threads) AS r
+     WHERE threads.id = r.id;`,
 ];
 
 type Row = Record<string, unknown>;
@@ -50,6 +60,7 @@ function toProject(r: Row): Project {
     name: r.name as string,
     path: r.path as string,
     setupScript: r.setup_script as string,
+    position: r.position as number,
     createdAt: r.created_at as number,
   };
 }
@@ -70,12 +81,13 @@ function toThread(r: Row): Thread {
     effort: r.effort as EffortLevel,
     costUsd: r.cost_usd as number,
     error: (r.error as string | null) ?? null,
+    position: r.position as number,
     createdAt: r.created_at as number,
     updatedAt: r.updated_at as number,
   };
 }
 
-const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "createdAt">, string> = {
+const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "position" | "createdAt">, string> = {
   title: "title",
   status: "status",
   cwd: "cwd",
@@ -108,7 +120,7 @@ export class Store {
   // Projects
 
   listProjects(): Project[] {
-    return this.db.prepare("SELECT * FROM projects ORDER BY name COLLATE NOCASE").all().map((r) => toProject(r as Row));
+    return this.db.prepare("SELECT * FROM projects ORDER BY position, created_at").all().map((r) => toProject(r as Row));
   }
 
   getProject(id: string): Project | undefined {
@@ -121,10 +133,43 @@ export class Store {
     return r ? toProject(r as Row) : undefined;
   }
 
-  insertProject(p: Project): void {
+  /** Adds the project below every other one; `p.position` is ignored. Returns it as stored. */
+  insertProject(p: Project): Project {
     this.db
-      .prepare("INSERT INTO projects (id, name, path, setup_script, created_at) VALUES (?, ?, ?, ?, ?)")
+      .prepare(
+        `INSERT INTO projects (id, name, path, setup_script, position, created_at)
+         VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM projects), ?)`,
+      )
       .run(p.id, p.name, p.path, p.setupScript, p.createdAt);
+    return this.getProject(p.id)!;
+  }
+
+  /** Puts these projects in this order. Projects not listed keep their place after them. */
+  reorderProjects(ids: string[]): void {
+    this.reorder("projects", "1 = 1", [], ids);
+  }
+
+  /** Puts these threads of one project in this order. Its threads not listed keep their place after them. */
+  reorderThreads(projectId: string, ids: string[]): void {
+    this.reorder("threads", "project_id = ?", [projectId], ids);
+  }
+
+  private reorder(table: "projects" | "threads", where: string, params: string[], ids: string[]): void {
+    const listed = new Set(ids);
+    const existing = (this.db.prepare(`SELECT id FROM ${table} WHERE ${where} ORDER BY position, created_at`).all(...params) as Row[]).map(
+      (r) => r.id as string,
+    );
+    const known = new Set(existing);
+    const order = [...ids.filter((id) => known.has(id)), ...existing.filter((id) => !listed.has(id))];
+    const set = this.db.prepare(`UPDATE ${table} SET position = ? WHERE id = ?`);
+    this.db.exec("BEGIN");
+    try {
+      order.forEach((id, i) => set.run(i + 1, id));
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
   }
 
   updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript">>): void {
@@ -141,8 +186,8 @@ export class Store {
 
   listThreads(projectId?: string): Thread[] {
     const rows = projectId
-      ? this.db.prepare("SELECT * FROM threads WHERE project_id = ? ORDER BY updated_at DESC").all(projectId)
-      : this.db.prepare("SELECT * FROM threads ORDER BY updated_at DESC").all();
+      ? this.db.prepare("SELECT * FROM threads WHERE project_id = ? ORDER BY position, created_at DESC").all(projectId)
+      : this.db.prepare("SELECT * FROM threads ORDER BY project_id, position, created_at DESC").all();
     return rows.map((r) => toThread(r as Row));
   }
 
@@ -151,17 +196,20 @@ export class Store {
     return r ? toThread(r as Row) : undefined;
   }
 
-  insertThread(t: Thread): void {
+  /** Adds the thread above its project's other threads; `t.position` is ignored. Returns it as stored. */
+  insertThread(t: Thread): Thread {
     this.db
       .prepare(
         `INSERT INTO threads (id, project_id, title, status, workspace, cwd, worktree_path, branch, session_id, model,
-           permission_mode, effort, cost_usd, error, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           permission_mode, effort, cost_usd, error, position, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+           (SELECT COALESCE(MIN(position), 1) - 1 FROM threads WHERE project_id = ?), ?, ?)`,
       )
       .run(
         t.id, t.projectId, t.title, t.status, t.workspace, t.cwd, t.worktreePath, t.branch, t.sessionId, t.model,
-        t.permissionMode, t.effort, t.costUsd, t.error, t.createdAt, t.updatedAt,
+        t.permissionMode, t.effort, t.costUsd, t.error, t.projectId, t.createdAt, t.updatedAt,
       );
+    return this.getThread(t.id)!;
   }
 
   /** Returns the updated thread, or undefined if it no longer exists. */

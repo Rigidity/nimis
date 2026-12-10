@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ApprovalRequest, Project, Settings, StoredEvent, Thread } from "@shared/types";
+import { bySidebarOrder } from "./reorder";
 
 /** Live projects, threads and pending approvals, kept in sync with backend events. */
 export function useBackendState() {
@@ -21,10 +22,7 @@ export function useBackendState() {
           void api.listThreads().then(setThreads);
           break;
         case "thread-updated":
-          setThreads((ts) => {
-            const rest = ts.filter((t) => t.id !== e.thread.id);
-            return [e.thread, ...rest].sort((a, b) => b.updatedAt - a.updatedAt);
-          });
+          setThreads((ts) => [...ts.filter((t) => t.id !== e.thread.id), e.thread].sort(bySidebarOrder));
           break;
         case "thread-deleted":
           setThreads((ts) => ts.filter((t) => t.id !== e.threadId));
@@ -49,13 +47,31 @@ export function useBackendState() {
 
   /** Adds or replaces a project locally, ahead of the backend's projects-changed refresh. */
   const upsertProject = (project: Project) =>
-    setProjects((ps) => [...ps.filter((p) => p.id !== project.id), project].sort((a, b) => a.name.localeCompare(b.name)));
+    setProjects((ps) => [...ps.filter((p) => p.id !== project.id), project].sort(bySidebarOrder));
 
   /** Adds a thread locally if it isn't known yet, ahead of the backend's thread-updated event. */
   const upsertThread = (thread: Thread) =>
-    setThreads((ts) => (ts.some((t) => t.id === thread.id) ? ts : [thread, ...ts]));
+    setThreads((ts) => (ts.some((t) => t.id === thread.id) ? ts : [...ts, thread].sort(bySidebarOrder)));
 
-  return { projects, threads, approvals, settings, setSettings, upsertProject, upsertThread };
+  /** Shows the projects in this order right away, then saves it; the backend's refresh follows. */
+  const reorderProjects = (ids: string[]) => {
+    setProjects((ps) => ps.map((p) => ({ ...p, position: ids.indexOf(p.id) + 1 })).sort(bySidebarOrder));
+    return window.nimis.reorderProjects(ids).catch((err: unknown) => {
+      void window.nimis.listProjects().then(setProjects);
+      throw err;
+    });
+  };
+
+  /** Shows one project's threads in this order right away, then saves it. */
+  const reorderThreads = (projectId: string, ids: string[]) => {
+    setThreads((ts) => ts.map((t) => (t.projectId === projectId ? { ...t, position: ids.indexOf(t.id) + 1 } : t)).sort(bySidebarOrder));
+    return window.nimis.reorderThreads(projectId, ids).catch((err: unknown) => {
+      void window.nimis.listThreads().then(setThreads);
+      throw err;
+    });
+  };
+
+  return { projects, threads, approvals, settings, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads };
 }
 
 /**

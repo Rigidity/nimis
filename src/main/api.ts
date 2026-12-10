@@ -22,8 +22,10 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     },
     updateProject: (id: string, patch: Partial<Pick<Project, "name" | "setupScript">>) => backend.updateProject(id, patch),
     removeProject: (id: string) => backend.removeProject(id),
+    reorderProjects: (ids: string[]) => backend.reorderProjects(ids),
 
     listThreads: (projectId?: string) => backend.listThreads(projectId),
+    reorderThreads: (projectId: string, ids: string[]) => backend.reorderThreads(projectId, ids),
     createThread: (input: CreateThreadInput) => backend.createThread(input),
     sendMessage: (threadId: string, text: string) => backend.sendMessage(threadId, text),
     interruptThread: (threadId: string) => backend.interruptThread(threadId),

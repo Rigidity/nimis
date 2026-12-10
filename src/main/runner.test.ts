@@ -39,6 +39,7 @@ const thread: Thread = {
   effort: "high",
   costUsd: 0,
   error: null,
+  position: 0,
   createdAt: 0,
   updatedAt: 0,
 };

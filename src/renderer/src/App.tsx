@@ -1,5 +1,5 @@
 import { ArrowUp, Brain, ChevronDown, ChevronRight, Cpu, FolderOpen, FolderPlus, GitBranch, HardDrive, Plus, Settings as SettingsIcon, Shield, SlidersHorizontal, Trash2 } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type DragEvent, type ReactNode, useEffect, useState } from "react";
 import { toast } from "sonner";
 import {
   type ApprovalRequest,
@@ -49,6 +49,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { PromptInput, PromptInputBody, PromptInputFooter, PromptInputSubmit, PromptInputTextarea, PromptInputTools } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
+import { type DropPlace, moveId } from "./reorder";
 import { useBackendState, useThreadEvents } from "./state";
 import { Timeline } from "./Timeline";
 
@@ -216,6 +217,23 @@ function ModelEffortMenu(props: { model: string; onModelChange: (model: string) 
   );
 }
 
+/** What's being dragged in the sidebar. A thread can only move among its own project's threads. */
+type Dragging = { kind: "project"; id: string } | { kind: "thread"; id: string; projectId: string };
+
+/** Where a dragged item would land: before or after the item with this id. */
+type DropTarget = { id: string; place: DropPlace };
+
+/** The half of the element under the pointer. */
+function dropPlace(e: DragEvent<HTMLElement>): DropPlace {
+  const rect = e.currentTarget.getBoundingClientRect();
+  return e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+}
+
+/** The line that shows where a dragged item will land. */
+function DropLine({ place }: { place: DropPlace }) {
+  return <span className={cn("pointer-events-none absolute inset-x-1 z-10 h-0.5 rounded-full bg-primary", place === "before" ? "-top-px" : "-bottom-px")} />;
+}
+
 function Logo({ className }: { className?: string }) {
   return (
     <span className={cn("grid size-5.5 place-items-center rounded-md bg-linear-160 from-emerald-400 to-emerald-600 text-xs font-bold text-white", className)}>
@@ -225,9 +243,11 @@ function Logo({ className }: { className?: string }) {
 }
 
 export function App() {
-  const { projects, threads, approvals, settings, setSettings, upsertProject, upsertThread } = useBackendState();
+  const { projects, threads, approvals, settings, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
   const [view, setView] = useState<View>({ kind: "empty" });
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [dragging, setDragging] = useState<Dragging | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   useMinuteTick();
 
   // Leave views whose thread or project was deleted.
@@ -262,6 +282,48 @@ export function App() {
       return next;
     });
 
+  const startDrag = (e: DragEvent<HTMLElement>, item: Dragging) => {
+    e.dataTransfer.effectAllowed = "move";
+    // A private type, so dropping onto a text field doesn't paste anything.
+    e.dataTransfer.setData("application/x-nimis-sidebar", item.id);
+    setDragging(item);
+  };
+
+  const endDrag = () => {
+    setDragging(null);
+    setDropTarget(null);
+  };
+
+  /** The ids `item` is reordered among: every project, or its project's threads. */
+  const siblingIds = (item: Dragging) =>
+    item.kind === "project" ? projects.map((p) => p.id) : threads.filter((t) => t.projectId === item.projectId).map((t) => t.id);
+
+  /** Accepts the drag over `targetId` if `accepts`, marking where it would land when that moves anything. */
+  const dragOver = (e: DragEvent<HTMLElement>, targetId: string, accepts: boolean) => {
+    if (!dragging || !accepts) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "move";
+    const place = dropPlace(e);
+    const ids = siblingIds(dragging);
+    const moves = moveId(ids, dragging.id, targetId, place).some((id, i) => id !== ids[i]);
+    const next = moves ? { id: targetId, place } : null;
+    if (next?.id !== dropTarget?.id || next?.place !== dropTarget?.place) setDropTarget(next);
+  };
+
+  const drop = (e: DragEvent<HTMLElement>, targetId: string, accepts: boolean) => {
+    if (!dragging || !accepts) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const ids = siblingIds(dragging);
+    const next = moveId(ids, dragging.id, targetId, dropPlace(e));
+    if (next.some((id, i) => id !== ids[i])) {
+      const saved = dragging.kind === "project" ? reorderProjects(next) : reorderThreads(dragging.projectId, next);
+      saved.catch(showError);
+    }
+    endDrag();
+  };
+
   return (
     <div className="flex h-full">
       {/* Drag strip across the top of the window (Electron). */}
@@ -284,7 +346,12 @@ export function App() {
           </IconButton>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-2 pb-3">
+        <nav
+          className="flex-1 overflow-y-auto px-2 pb-3"
+          // Only drags no row accepted get here (accepted ones stop propagating), so hide the drop line.
+          onDragOver={() => dropTarget && setDropTarget(null)}
+          onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDropTarget(null)}
+        >
           {projects.length === 0 && (
             <div className="m-2 flex flex-col items-start gap-2.5 rounded-lg border border-dashed p-3.5 text-xs text-muted-foreground">
               Add a git repository to start running threads in it.
@@ -296,9 +363,16 @@ export function App() {
           {projects.map((p) => {
             const projectThreads = threads.filter((t) => t.projectId === p.id);
             const open = !collapsed.has(p.id);
+            const acceptsProject = dragging?.kind === "project";
             return (
-              <div key={p.id} className="mt-0.5">
-                <div className="group flex items-center rounded-md hover:bg-sidebar-accent">
+              <div
+                key={p.id}
+                className={cn("relative mt-0.5", dragging?.kind === "project" && dragging.id === p.id && "opacity-50")}
+                onDragOver={(e) => dragOver(e, p.id, acceptsProject)}
+                onDrop={(e) => drop(e, p.id, acceptsProject)}
+              >
+                {acceptsProject && dropTarget?.id === p.id && <DropLine place={dropTarget.place} />}
+                <div className="group flex items-center rounded-md hover:bg-sidebar-accent" draggable onDragStart={(e) => startDrag(e, { kind: "project", id: p.id })} onDragEnd={endDrag}>
                   <button className="flex h-7.5 min-w-0 flex-1 items-center gap-1.5 px-1.5 text-left font-medium text-sidebar-foreground/80" onClick={() => toggle(p.id)} title={p.path}>
                     <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground/60 transition-transform", open && "rotate-90")} />
                     <span className="truncate">{p.name}</span>
@@ -316,16 +390,24 @@ export function App() {
                 {open &&
                   projectThreads.map((t) => {
                     const active = view.kind === "thread" && view.threadId === t.id;
+                    const acceptsThread = dragging?.kind === "thread" && dragging.projectId === t.projectId;
                     return (
                       <button
                         key={t.id}
                         className={cn(
-                          "flex h-7.5 w-full items-center gap-2.5 rounded-md pr-2 pl-6.5 text-left text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-sidebar-foreground",
+                          "relative flex h-7.5 w-full items-center gap-2.5 rounded-md pr-2 pl-6.5 text-left text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-sidebar-foreground",
                           active && "bg-sidebar-accent text-sidebar-foreground",
+                          dragging?.id === t.id && "opacity-50",
                         )}
+                        draggable
+                        onDragStart={(e) => startDrag(e, { kind: "thread", id: t.id, projectId: t.projectId })}
+                        onDragEnd={endDrag}
+                        onDragOver={(e) => dragOver(e, t.id, acceptsThread)}
+                        onDrop={(e) => drop(e, t.id, acceptsThread)}
                         onClick={() => setView({ kind: "thread", threadId: t.id })}
                         title={[t.title, STATUS[t.status].label, t.status === "error" ? t.error : null].filter(Boolean).join("\n")}
                       >
+                        {acceptsThread && dropTarget?.id === t.id && <DropLine place={dropTarget.place} />}
                         <StatusDot status={t.status} />
                         <span className="min-w-0 flex-1 truncate">{t.title}</span>
                         <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground/60">{timeAgo(t.updatedAt)}</span>
