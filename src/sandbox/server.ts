@@ -1,7 +1,7 @@
 // Browser sandbox: runs the real nimis backend in plain Node and serves the renderer to an
 // ordinary browser, so the UI can be driven by agent browsers without opening the Electron app.
 //
-//   npm run sandbox                 real Claude Code sessions
+//   npm run sandbox                 real Claude Code sessions (new threads default to Haiku)
 //   npm run sandbox -- --fake       scripted fake agent (no tokens; see fakeRunner.ts)
 //   npm run sandbox -- --port 4800 --dir .sandbox-other
 //
@@ -64,6 +64,12 @@ const backend = new Backend(store, emit, args.fake ? (thread, hooks) => new Fake
 // Keep sandbox worktrees inside the sandbox folder unless the user changed the setting.
 if (backend.getSettings().worktreesDir === DEFAULT_SETTINGS.worktreesDir) {
   await backend.updateSettings({ worktreesDir: join(dir, "worktrees"), branchPrefix: "sandbox/" });
+}
+
+// Real sessions here are for testing nimis, so default new threads to the cheapest model. A thread
+// can still pick another, and a default chosen in the sandbox's settings is kept.
+if (backend.getSettings().defaultModel === DEFAULT_SETTINGS.defaultModel) {
+  await backend.updateSettings({ defaultModel: "claude-haiku-5-5" });
 }
 
 // First run: create a small demo repository and register it, so there's something to click on.
