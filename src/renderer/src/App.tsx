@@ -5,6 +5,7 @@ import {
   type ApprovalRequest,
   EFFORT_LEVELS,
   type EffortLevel,
+  effortLabel,
   MODELS,
   modelLabel,
   PERMISSION_MODES,
@@ -140,7 +141,7 @@ const pillTrigger = "h-7! rounded-full px-2.5 text-xs gap-1.5 shadow-none";
 /** A select over a fixed list. As a `pill` it shows `icon` and sits in a composer's toolbar. */
 function OptionSelect<T extends string>(props: {
   label: string;
-  icon: ReactNode;
+  icon?: ReactNode;
   options: { value: T; label: string }[];
   value: T;
   onChange: (value: T) => void;
@@ -167,7 +168,7 @@ function PermissionSelect(props: { value: PermissionMode; onChange: (mode: Permi
   return <OptionSelect label="Permission mode" icon={<Shield className="size-3.5" />} options={PERMISSION_MODES} {...props} />;
 }
 
-function EffortSelect(props: { value: EffortLevel; onChange: (effort: EffortLevel) => void }) {
+function EffortSelect(props: { value: EffortLevel; onChange: (effort: EffortLevel) => void; pill?: boolean }) {
   return <OptionSelect label="Reasoning effort" icon={<Brain className="size-3.5" />} options={EFFORT_LEVELS} {...props} />;
 }
 
@@ -177,39 +178,31 @@ function modelOptions(current: string) {
 }
 
 function ModelSelect(props: { value: string; onChange: (model: string) => void }) {
-  return <OptionSelect label="Model" icon={<Cpu className="size-3.5" />} options={modelOptions(props.value)} {...props} />;
+  return <OptionSelect label="Model" options={modelOptions(props.value)} {...props} />;
 }
 
-/**
- * One composer pill for the model and the reasoning effort, e.g. "Opus 5.5 · Medium". Without
- * `onModelChange` (a running thread can't switch models) it shows and changes the effort only.
- */
-function ModelEffortMenu(props: { model?: string; onModelChange?: (model: string) => void; effort: EffortLevel; onEffortChange: (effort: EffortLevel) => void }) {
-  const effortLabel = EFFORT_LEVELS.find((e) => e.value === props.effort)?.label ?? props.effort;
-  const showModel = props.model !== undefined && props.onModelChange;
+/** One composer pill for a new thread's model and reasoning effort, e.g. "Opus 5.5 · Medium". */
+function ModelEffortMenu(props: { model: string; onModelChange: (model: string) => void; effort: EffortLevel; onEffortChange: (effort: EffortLevel) => void }) {
+  const summary = `${modelLabel(props.model)} · ${effortLabel(props.effort)}`;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="outline" size="sm" className={cn(pillTrigger, "font-normal text-muted-foreground")} aria-label={showModel ? "Model and reasoning effort" : "Reasoning effort"}>
-          {showModel ? <Cpu className="size-3.5" /> : <Brain className="size-3.5" />}
-          <span>{showModel ? `${modelLabel(props.model!)} · ${effortLabel}` : effortLabel}</span>
+        <Button variant="outline" size="sm" className={cn(pillTrigger, "font-normal text-muted-foreground")} aria-label={`Model and reasoning effort: ${summary}`}>
+          <Cpu className="size-3.5" />
+          <span>{summary}</span>
           <ChevronDown className="size-3.5 opacity-50" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-48">
-        {showModel && (
-          <>
-            <DropdownMenuLabel className="text-xs text-muted-foreground">Model</DropdownMenuLabel>
-            <DropdownMenuRadioGroup value={props.model} onValueChange={props.onModelChange}>
-              {modelOptions(props.model!).map((m) => (
-                <DropdownMenuRadioItem key={m.value} value={m.value}>
-                  {m.label}
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-            <DropdownMenuSeparator />
-          </>
-        )}
+        <DropdownMenuLabel className="text-xs text-muted-foreground">Model</DropdownMenuLabel>
+        <DropdownMenuRadioGroup value={props.model} onValueChange={props.onModelChange}>
+          {modelOptions(props.model).map((m) => (
+            <DropdownMenuRadioItem key={m.value} value={m.value}>
+              {m.label}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
         <DropdownMenuLabel className="text-xs text-muted-foreground">Reasoning effort</DropdownMenuLabel>
         <DropdownMenuRadioGroup value={props.effort} onValueChange={(v) => props.onEffortChange(v as EffortLevel)}>
           {EFFORT_LEVELS.map((e) => (
@@ -532,7 +525,7 @@ function ThreadView({ thread, approvals }: { thread: Thread; approvals: Approval
             <PromptInputFooter>
               <PromptInputTools>
                 <PermissionSelect pill value={thread.permissionMode} onChange={(mode) => window.nimis.setPermissionMode(thread.id, mode).catch(showError)} />
-                <ModelEffortMenu effort={thread.effort} onEffortChange={(effort) => window.nimis.setEffort(thread.id, effort).catch(showError)} />
+                <EffortSelect pill value={thread.effort} onChange={(effort) => window.nimis.setEffort(thread.id, effort).catch(showError)} />
               </PromptInputTools>
               {busy && !draft.trim() ? (
                 <StopButton onClick={() => window.nimis.interruptThread(thread.id).catch(showError)} />

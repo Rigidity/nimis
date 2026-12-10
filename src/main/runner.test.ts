@@ -1,0 +1,55 @@
+import { describe, expect, it, vi } from "vitest";
+import type { Thread } from "@shared/types";
+
+// ThreadRunner is the only code that hands a thread's settings to Claude Code, so pin what it
+// passes to the SDK. A stand-in session records the options and the calls it gets.
+const session = vi.hoisted(() => ({ options: undefined as Record<string, unknown> | undefined, applyFlagSettings: vi.fn(async () => {}) }));
+
+vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
+  query: ({ options }: { options: Record<string, unknown> }) => {
+    session.options = options;
+    let close!: () => void;
+    const closed = new Promise<void>((resolve) => (close = resolve));
+    return {
+      async *[Symbol.asyncIterator]() {
+        await closed;
+      },
+      applyFlagSettings: session.applyFlagSettings,
+      close,
+    };
+  },
+}));
+
+// The test setup file already loaded the backend (and the real SDK) through the test helpers.
+vi.resetModules();
+const { ThreadRunner } = await import("./runner");
+
+const thread: Thread = {
+  id: "t",
+  projectId: "p",
+  title: "t",
+  status: "idle",
+  workspace: "local",
+  cwd: "/tmp",
+  worktreePath: null,
+  branch: null,
+  sessionId: null,
+  model: "claude-opus-5-5",
+  permissionMode: "default",
+  effort: "high",
+  costUsd: 0,
+  error: null,
+  createdAt: 0,
+  updatedAt: 0,
+};
+
+describe("ThreadRunner", () => {
+  it("starts the session at the thread's model and effort, and changes a live session's effort", async () => {
+    const runner = new ThreadRunner(thread, { onMessage: () => {}, requestApproval: async () => ({ behavior: "deny", message: "" }), onExit: () => {} });
+    expect(session.options).toMatchObject({ model: "claude-opus-5-5", effort: "high", permissionMode: "default" });
+
+    await runner.setEffort("low");
+    expect(session.applyFlagSettings).toHaveBeenCalledWith({ effortLevel: "low" });
+    await runner.stop();
+  });
+});

@@ -30,6 +30,8 @@ export interface FakeRunnerOptions {
 export class FakeRunner implements AgentRunner {
   private sessionId: string;
   private mode: PermissionMode;
+  /** The level the fake was told to use; it doesn't change what the fake does. */
+  effort: EffortLevel;
   private queue: { text: string; uuid: string }[] = [];
   private busy = false;
   private cancelTurn: (() => void) | null = null;
@@ -61,9 +63,6 @@ export class FakeRunner implements AgentRunner {
   async setPermissionMode(mode: PermissionMode): Promise<void> {
     this.mode = mode;
   }
-
-  /** The level the fake was told to use; it doesn't change what the fake does. */
-  effort: EffortLevel;
 
   async setEffort(effort: EffortLevel): Promise<void> {
     this.effort = effort;

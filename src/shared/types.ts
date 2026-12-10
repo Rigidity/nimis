@@ -21,6 +21,10 @@ export const EFFORT_LEVELS: { value: EffortLevel; label: string }[] = [
   { value: "max", label: "Max" },
 ];
 
+export function effortLabel(level: EffortLevel): string {
+  return EFFORT_LEVELS.find((e) => e.value === level)?.label ?? level;
+}
+
 /** The latest model in each Claude family. */
 export const MODELS: { value: string; label: string }[] = [
   { value: "claude-fable-5-2", label: "Fable 5.2" },

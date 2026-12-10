@@ -384,8 +384,9 @@ export class Backend {
   }
 
   async setEffort(threadId: string, effort: EffortLevel): Promise<void> {
-    this.update(threadId, { effort });
+    // Apply it to a live session first, so a level the session refused isn't shown as the thread's.
     await this.runners.get(threadId)?.setEffort(effort);
+    this.update(threadId, { effort });
   }
 
   renameThread(threadId: string, title: string): void {

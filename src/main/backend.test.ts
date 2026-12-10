@@ -688,14 +688,27 @@ describe("reasoning effort", () => {
     expect(t.runners[0].effort).toBe("xhigh");
     expect(t.thread(thread.id)!.effort).toBe("xhigh");
 
-    // After a restart, the resumed session starts at the level the thread was changed to.
+    // After a restart there's no session; a change then is kept, and the resumed session starts with it.
     t.backend.shutdown();
     const restarted = new Backend(t.store, () => {}, (th, hooks) => {
       t.runnerThreads.push(th);
       return new FakeRunner(th, hooks, { timeScale: 0.02 });
     });
+    expect(t.thread(thread.id)!.effort).toBe("xhigh");
+    await restarted.setEffort(thread.id, "low");
     restarted.sendMessage(thread.id, "again");
-    expect(t.runnerThreads.at(-1)!.effort).toBe("xhigh");
+    expect(t.runnerThreads.at(-1)!.effort).toBe("low");
     restarted.shutdown();
+  });
+
+  it("keeps the thread's level when the live session refuses a change", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    t.runners[0].setEffort = async () => {
+      throw new Error("refused");
+    };
+    await expect(t.backend.setEffort(thread.id, "max")).rejects.toThrow(/refused/);
+    expect(t.thread(thread.id)!.effort).toBe("medium");
   });
 });
