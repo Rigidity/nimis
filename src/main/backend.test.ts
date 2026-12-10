@@ -1022,18 +1022,52 @@ describe("settling", () => {
     expect(t.thread(takenBack[0].id)!.settledAt).toBeNull();
   });
 
-  it("a delete that keeps the worktree, asked for during a refused cleanup, still deletes the thread", async () => {
+  it("a delete that keeps the worktree, asked for while cleanup removes it, is refused rather than broken", async () => {
     const t = await settlingProject();
     const thread = await worktreeThread(t);
     await t.backend.settleThread(thread.id);
-    writeFileSync(join(thread.worktreePath!, "work.txt"), "unsaved\n");
     t.advance(3 * DAY);
     const sweep = t.backend.sweepSettled();
-    await expect(t.backend.deleteThread(thread.id, false)).resolves.toEqual({ keptBranch: null });
+    await expect(t.backend.deleteThread(thread.id, false)).rejects.toThrow(/Cleanup is removing this thread/);
     await sweep;
     expect(t.thread(thread.id)).toBeUndefined();
-    // The worktree and its work are left alone, as asked.
-    expect(existsSync(join(thread.worktreePath!, "work.txt"))).toBe(true);
+  });
+
+  it("stops a sweep that's under way when cleanup is turned off", async () => {
+    const t = await settlingProject();
+    const a = await worktreeThread(t, "first");
+    const b = await worktreeThread(t, "second");
+    await t.backend.settleThread(a.id);
+    await t.backend.settleThread(b.id);
+    t.advance(3 * DAY);
+    const sweep = t.backend.sweepSettled();
+    void t.backend.updateSettings({ cleanUpSettled: false });
+    await sweep;
+    expect([a, b].filter((x) => t.thread(x.id))).toHaveLength(1);
+  });
+
+  it("leaves a thread whose worktree cleanup only partly removed for the user", async () => {
+    const t = await settlingProject();
+    const thread = await worktreeThread(t);
+    // An ignored folder git can't delete: git forgets the worktree, then fails on the files.
+    writeFileSync(join(thread.worktreePath!, ".gitignore"), "out/\n");
+    sh(thread.worktreePath!, "add", ".gitignore");
+    sh(thread.worktreePath!, "commit", "-qm", "Ignore out");
+    const locked = join(thread.worktreePath!, "out", "locked");
+    mkdirSync(locked, { recursive: true });
+    writeFileSync(join(locked, "f"), "x\n");
+    chmodSync(locked, 0o555);
+    try {
+      await t.backend.settleThread(thread.id);
+      t.advance(3 * DAY);
+      await t.backend.sweepSettled();
+      expect(t.thread(thread.id)!.cleanupBlocked).toMatch(/^The worktree was only partly removed.*left in/);
+      t.advance(2 * 3_600_000);
+      await t.backend.sweepSettled();
+      expect(t.thread(thread.id)).toBeDefined();
+    } finally {
+      chmodSync(locked, 0o755);
+    }
   });
 
   it("catches up on cleanups that came due while nimis was closed", async () => {

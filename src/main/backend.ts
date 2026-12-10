@@ -84,6 +84,16 @@ interface Setup {
   done: Promise<void>;
 }
 
+/** A delete that was refused, or failed partway, and left the thread in place. */
+class ThreadKeptError extends Error {
+  /** What went wrong, without saying the thread was kept (cleanup shows it on the thread itself). */
+  readonly reason: string;
+  constructor(reason: string, detail?: string) {
+    super(`${reason} The thread was kept.${detail ? `\n${detail}` : ""}`);
+    this.reason = detail ? `${reason}\n${detail}` : reason;
+  }
+}
+
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -557,6 +567,7 @@ export class Backend {
   /** Names the thread again if it's due (see titleDue) and automatic naming is on. Never rejects. */
   private autoRetitle(threadId: string): Promise<void> {
     const thread = this.store.getThread(threadId);
+    // Settling cancels naming and stops the session; this guards a result that arrives anyway.
     if (!thread || thread.settledAt !== null || this.quitting || this.deleting.has(threadId) || !this.getSettings().autoTitle) return Promise.resolve();
     const current = this.titling.get(threadId);
     if (current) {
@@ -689,6 +700,9 @@ export class Backend {
       if (this.quitting || !settings.cleanUpSettled) return;
       const thread = this.store.getThread(candidate.id);
       if (!thread || this.deleting.has(thread.id)) continue;
+      // An earlier cleanup removed its worktree only partly. Retrying would delete the thread and,
+      // with it, the only note of the files left behind; leave that to the user.
+      if (thread.workspace === "worktree" && !thread.worktreePath && thread.cleanupBlocked !== null) continue;
       const due = cleanupDueAt(thread, settings);
       const now = this.now();
       if (due === null || due > now) continue;
@@ -701,7 +715,7 @@ export class Backend {
         this.cleanupTried.delete(thread.id);
       } catch (err) {
         // Shown as "Not cleaned up: …" on a thread that's plainly still there.
-        const reason = errorMessage(err).replace(/\s*The thread was kept\.?/, "");
+        const reason = err instanceof ThreadKeptError ? err.reason : errorMessage(err);
         const latest = this.store.getThread(thread.id);
         if (latest && latest.settledAt !== null && latest.cleanupBlocked !== reason) {
           this.update(thread.id, { cleanupBlocked: reason, updatedAt: latest.updatedAt });
@@ -715,10 +729,9 @@ export class Backend {
 
   deleteThread(threadId: string, removeWorktreeToo: boolean): Promise<{ keptBranch: string | null }> {
     const inProgress = this.deleting.get(threadId);
-    // A delete that keeps the worktree, asked for while cleanup is removing it: if cleanup is refused,
-    // do what was asked once it has finished, rather than fail with cleanup's reason.
+    // Cleanup is removing the worktree this delete was asked to keep, so it can't promise that.
     if (inProgress && this.cleaningUp.has(threadId) && !removeWorktreeToo) {
-      return inProgress.catch(() => (this.store.getThread(threadId) ? this.deleteThread(threadId, false) : { keptBranch: null }));
+      return Promise.reject(new Error("Cleanup is removing this thread and its worktree right now. Try again in a moment if it's still here."));
     }
     if (inProgress) return inProgress;
     if (!this.store.getThread(threadId)) return Promise.reject(new Error("Unknown thread."));
@@ -737,7 +750,7 @@ export class Backend {
     const worktreePath = removeWorktreeToo && project && thread.worktreePath && existsSync(thread.worktreePath) ? thread.worktreePath : null;
     const refuseIfAtRisk = async () => {
       const risk = worktreePath && (await workAtRisk(worktreePath));
-      if (risk) throw new Error(`The worktree wasn't removed because ${risk}. The thread was kept.`);
+      if (risk) throw new ThreadKeptError(`The worktree wasn't removed because ${risk}.`);
     };
     // Refuse before stopping anything, so a delete that can't happen leaves the session running.
     await refuseIfAtRisk();
@@ -756,9 +769,9 @@ export class Backend {
           const error = `The worktree was only partly removed: git no longer tracks it, and some files are left in ${worktreePath}.`;
           this.appendEvent(threadId, { kind: "error", text: error });
           this.update(threadId, { worktreePath: null, status: "error", error });
-          throw new Error(`${error} The thread was kept.`);
+          throw new ThreadKeptError(error);
         }
-        throw new Error(`Couldn't remove the worktree. The thread was kept.\n${errorMessage(err)}`);
+        throw new ThreadKeptError("Couldn't remove the worktree.", errorMessage(err));
       }
     }
     if (removeWorktreeToo && project && thread.worktreePath && !worktreePath) {
@@ -767,7 +780,7 @@ export class Backend {
         const { branchKept } = await forgetMissingWorktree(project.path, thread.branch);
         if (branchKept) keptBranch = thread.branch;
       } catch (err) {
-        throw new Error(`Couldn't delete the thread's branch. The thread was kept.\n${errorMessage(err)}`);
+        throw new ThreadKeptError("Couldn't delete the thread's branch.", errorMessage(err));
       }
     }
     void this.stopRunner(threadId); // In case anything started a session while the worktree was being removed.

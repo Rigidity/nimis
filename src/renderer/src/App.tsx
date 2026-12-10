@@ -120,9 +120,16 @@ function cleanupText(thread: Thread, settings: Settings | null, long = false): s
   return long ? `Cleans up in ${shortDuration(left)}` : `in ${shortDuration(left)}`;
 }
 
-/** A delay in hours, as the settings offer it ("3 days"), or in hours for one they don't. */
-function delayLabel(hours: number): string {
-  return CLEANUP_DELAYS.find((d) => d.value === hours)?.label ?? `${hours} hour${hours === 1 ? "" : "s"}`;
+/** Why cleanup kept a settled thread, while cleanup still applies to it. */
+function cleanupBlocked(thread: Thread, settings: Settings | null): string | null {
+  return thread.cleanupBlocked && settings && cleanupDueAt(thread, settings) !== null ? thread.cleanupBlocked : null;
+}
+
+/** When something happened, as a phrase: "just now", "3h ago", or "on Dec 3" after a week. */
+function whenText(ms: number): string {
+  const ago = timeAgo(ms);
+  if (ago === "now") return "just now";
+  return Date.now() - ms < 86_400_000 * 7 ? `${ago} ago` : `on ${ago}`;
 }
 
 const settleThread = (threadId: string) => window.nimis.settleThread(threadId).catch(showError);
@@ -437,6 +444,16 @@ export function App() {
   };
 
   const currentThread = view.kind === "thread" ? threads.find((t) => t.id === view.threadId) : undefined;
+
+  /** What every sidebar thread row needs, active or settled. */
+  const rowProps = (t: Thread) => ({
+    thread: t,
+    titling: titling.has(t.id),
+    active: view.kind === "thread" && view.threadId === t.id,
+    renaming: renamingId === t.id,
+    onRenameDone: () => setRenamingId(null),
+    onOpen: () => setView({ kind: "thread", threadId: t.id }),
+  });
   const currentProject =
     view.kind === "new-thread" || view.kind === "project-settings" ? projects.find((p) => p.id === view.projectId) : undefined;
 
@@ -566,12 +583,7 @@ export function App() {
                     return (
                       <SidebarThreadRow
                         key={t.id}
-                        thread={t}
-                        titling={titling.has(t.id)}
-                        active={view.kind === "thread" && view.threadId === t.id}
-                        renaming={renamingId === t.id}
-                        onRenameDone={() => setRenamingId(null)}
-                        onOpen={() => setView({ kind: "thread", threadId: t.id })}
+                        {...rowProps(t)}
                         icon={<StatusDot status={t.status} />}
                         trailing={timeAgo(t.updatedAt)}
                         tooltip={[t.title, STATUS[t.status].label, t.status === "error" ? t.error : null]}
@@ -614,38 +626,36 @@ export function App() {
                       <span className="tabular-nums text-muted-foreground/60">{settledThreads.length}</span>
                     </button>
                     {showSettled &&
-                      settledThreads.map((t) => (
-                        <SidebarThreadRow
-                          key={t.id}
-                          thread={t}
-                          titling={titling.has(t.id)}
-                          active={view.kind === "thread" && view.threadId === t.id}
-                          renaming={renamingId === t.id}
-                          onRenameDone={() => setRenamingId(null)}
-                          onOpen={() => setView({ kind: "thread", threadId: t.id })}
-                          dimmed
-                          icon={
-                            t.cleanupBlocked ? (
-                              <TriangleAlert className="size-3 shrink-0 text-warning" />
-                            ) : (
-                              <CircleCheck className="size-3 shrink-0 text-muted-foreground/60" />
-                            )
-                          }
-                          trailing={t.cleanupBlocked ? null : cleanupText(t, settings)}
-                          tooltip={[t.title, t.cleanupBlocked ? `Not cleaned up: ${t.cleanupBlocked}` : cleanupText(t, settings, true)]}
-                          menu={
-                            <>
-                              <ContextMenuItem onSelect={() => void unsettleThread(t.id)}>
-                                <Undo2 /> Unsettle
-                              </ContextMenuItem>
-                              <ContextMenuItem onSelect={() => setRenamingId(t.id)}>
-                                <Pencil /> Rename
-                              </ContextMenuItem>
-                            </>
-                          }
-                          action={{ label: "Unsettle", icon: <Undo2 />, onClick: () => void unsettleThread(t.id) }}
-                        />
-                      ))}
+                      settledThreads.map((t) => {
+                        const blocked = cleanupBlocked(t, settings);
+                        return (
+                          <SidebarThreadRow
+                            key={t.id}
+                            {...rowProps(t)}
+                            dimmed
+                            icon={
+                              blocked ? (
+                                <TriangleAlert className="size-3 shrink-0 text-warning" />
+                              ) : (
+                                <CircleCheck className="size-3 shrink-0 text-muted-foreground/60" />
+                              )
+                            }
+                            trailing={blocked ? null : cleanupText(t, settings)}
+                            tooltip={[t.title, blocked ? `Not cleaned up: ${blocked}` : cleanupText(t, settings, true)]}
+                            menu={
+                              <>
+                                <ContextMenuItem onSelect={() => void unsettleThread(t.id)}>
+                                  <Undo2 /> Unsettle
+                                </ContextMenuItem>
+                                <ContextMenuItem onSelect={() => setRenamingId(t.id)}>
+                                  <Pencil /> Rename
+                                </ContextMenuItem>
+                              </>
+                            }
+                            action={{ label: "Unsettle", icon: <Undo2 />, onClick: () => void unsettleThread(t.id) }}
+                          />
+                        );
+                      })}
                   </>
                 )}
               </div>
@@ -914,15 +924,15 @@ function ThreadView({
 
 /** Above a settled thread's composer: when it was settled and what cleanup will do. */
 function SettledBanner({ thread, settings }: { thread: Thread; settings: Settings | null }) {
-  const settled = timeAgo(thread.settledAt!);
+  const blocked = cleanupBlocked(thread, settings);
   const cleanup = cleanupText(thread, settings, true);
   return (
     <div className="mb-2 flex items-center gap-2 px-1 text-xs text-muted-foreground">
-      {thread.cleanupBlocked ? <TriangleAlert className="size-3.5 shrink-0 text-warning" /> : <CircleCheck className="size-3.5 shrink-0" />}
+      {blocked ? <TriangleAlert className="size-3.5 shrink-0 text-warning" /> : <CircleCheck className="size-3.5 shrink-0" />}
       <span className="min-w-0 flex-1">
-        Settled {settled === "now" ? "just now" : `${settled} ago`}
-        {thread.cleanupBlocked ? (
-          <span className="text-warning"> · Not cleaned up: {thread.cleanupBlocked}</span>
+        Settled {whenText(thread.settledAt!)}
+        {blocked ? (
+          <span className="text-warning"> · Not cleaned up: {blocked}</span>
         ) : (
           cleanup && <> · {cleanup}</>
         )}
@@ -1189,7 +1199,8 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
               <SelectContent>
                 {(CLEANUP_DELAYS.some((d) => d.value === draft.cleanUpSettledAfterHours)
                   ? CLEANUP_DELAYS
-                  : [...CLEANUP_DELAYS, { value: draft.cleanUpSettledAfterHours, label: delayLabel(draft.cleanUpSettledAfterHours) }]
+                  : // A delay set outside these options (through the API) is still shown, in hours.
+                    [...CLEANUP_DELAYS, { value: draft.cleanUpSettledAfterHours, label: `${draft.cleanUpSettledAfterHours} hours` }]
                 ).map((d) => (
                   <SelectItem key={d.value} value={String(d.value)}>
                     After {d.label}
