@@ -1,4 +1,4 @@
-import { ArrowUp, Brain, ChevronRight, Cpu, FolderOpen, FolderPlus, GitBranch, HardDrive, Plus, Settings as SettingsIcon, Shield, SlidersHorizontal, Trash2 } from "lucide-react";
+import { ArrowUp, Brain, ChevronDown, ChevronRight, Cpu, FolderOpen, FolderPlus, GitBranch, HardDrive, Plus, Settings as SettingsIcon, Shield, SlidersHorizontal, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -30,6 +30,15 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -158,7 +167,7 @@ function PermissionSelect(props: { value: PermissionMode; onChange: (mode: Permi
   return <OptionSelect label="Permission mode" icon={<Shield className="size-3.5" />} options={PERMISSION_MODES} {...props} />;
 }
 
-function EffortSelect(props: { value: EffortLevel; onChange: (effort: EffortLevel) => void; pill?: boolean }) {
+function EffortSelect(props: { value: EffortLevel; onChange: (effort: EffortLevel) => void }) {
   return <OptionSelect label="Reasoning effort" icon={<Brain className="size-3.5" />} options={EFFORT_LEVELS} {...props} />;
 }
 
@@ -167,8 +176,51 @@ function modelOptions(current: string) {
   return MODELS.some((m) => m.value === current) ? MODELS : [...MODELS, { value: current, label: current }];
 }
 
-function ModelSelect(props: { value: string; onChange: (model: string) => void; pill?: boolean }) {
+function ModelSelect(props: { value: string; onChange: (model: string) => void }) {
   return <OptionSelect label="Model" icon={<Cpu className="size-3.5" />} options={modelOptions(props.value)} {...props} />;
+}
+
+/**
+ * One composer pill for the model and the reasoning effort, e.g. "Opus 5.5 · Medium". Without
+ * `onModelChange` (a running thread can't switch models) it shows and changes the effort only.
+ */
+function ModelEffortMenu(props: { model?: string; onModelChange?: (model: string) => void; effort: EffortLevel; onEffortChange: (effort: EffortLevel) => void }) {
+  const effortLabel = EFFORT_LEVELS.find((e) => e.value === props.effort)?.label ?? props.effort;
+  const showModel = props.model !== undefined && props.onModelChange;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="outline" size="sm" className={cn(pillTrigger, "font-normal text-muted-foreground")} aria-label={showModel ? "Model and reasoning effort" : "Reasoning effort"}>
+          {showModel ? <Cpu className="size-3.5" /> : <Brain className="size-3.5" />}
+          <span>{showModel ? `${modelLabel(props.model!)} · ${effortLabel}` : effortLabel}</span>
+          <ChevronDown className="size-3.5 opacity-50" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-48">
+        {showModel && (
+          <>
+            <DropdownMenuLabel className="text-xs text-muted-foreground">Model</DropdownMenuLabel>
+            <DropdownMenuRadioGroup value={props.model} onValueChange={props.onModelChange}>
+              {modelOptions(props.model!).map((m) => (
+                <DropdownMenuRadioItem key={m.value} value={m.value}>
+                  {m.label}
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+            <DropdownMenuSeparator />
+          </>
+        )}
+        <DropdownMenuLabel className="text-xs text-muted-foreground">Reasoning effort</DropdownMenuLabel>
+        <DropdownMenuRadioGroup value={props.effort} onValueChange={(v) => props.onEffortChange(v as EffortLevel)}>
+          {EFFORT_LEVELS.map((e) => (
+            <DropdownMenuRadioItem key={e.value} value={e.value}>
+              {e.label}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 }
 
 function Logo({ className }: { className?: string }) {
@@ -480,7 +532,7 @@ function ThreadView({ thread, approvals }: { thread: Thread; approvals: Approval
             <PromptInputFooter>
               <PromptInputTools>
                 <PermissionSelect pill value={thread.permissionMode} onChange={(mode) => window.nimis.setPermissionMode(thread.id, mode).catch(showError)} />
-                <EffortSelect pill value={thread.effort} onChange={(effort) => window.nimis.setEffort(thread.id, effort).catch(showError)} />
+                <ModelEffortMenu effort={thread.effort} onEffortChange={(effort) => window.nimis.setEffort(thread.id, effort).catch(showError)} />
               </PromptInputTools>
               {busy && !draft.trim() ? (
                 <StopButton onClick={() => window.nimis.interruptThread(thread.id).catch(showError)} />
@@ -552,7 +604,7 @@ function NewThread({ project, settings, onCreated }: { project: Project; setting
           <PromptInputTextarea autoFocus className="min-h-30" placeholder="Describe the task…" value={prompt} onChange={(e) => setPrompt(e.target.value)} />
         </PromptInputBody>
         <PromptInputFooter>
-          <PromptInputTools className="gap-2">
+          <PromptInputTools className="min-w-0 flex-wrap gap-2">
             <ToggleGroup
               type="single"
               variant="outline"
@@ -562,15 +614,14 @@ function NewThread({ project, settings, onCreated }: { project: Project; setting
               aria-label="Where the thread runs"
             >
               <ToggleGroupItem value="worktree" className="h-7 gap-1.5 px-2.5 text-xs">
-                <GitBranch className="size-3.5" /> New worktree
+                <GitBranch className="size-3.5" /> Worktree
               </ToggleGroupItem>
               <ToggleGroupItem value="local" className="h-7 gap-1.5 px-2.5 text-xs">
-                <HardDrive className="size-3.5" /> Project folder
+                <HardDrive className="size-3.5" /> Local
               </ToggleGroupItem>
             </ToggleGroup>
             <PermissionSelect pill value={mode} onChange={setMode} />
-            <ModelSelect value={model} onChange={setModel} pill />
-            <EffortSelect value={effort} onChange={setEffort} pill />
+            <ModelEffortMenu model={model} onModelChange={setModel} effort={effort} onEffortChange={setEffort} />
           </PromptInputTools>
           <PromptInputSubmit className="rounded-full" disabled={!prompt.trim() || submitting} status={submitting ? "submitted" : undefined} aria-label="Start thread">
             {submitting ? undefined : <ArrowUp />}
