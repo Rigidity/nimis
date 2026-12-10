@@ -48,6 +48,8 @@ export function installHttpBridge(): void {
     renameThread: fn("renameThread"),
     regenerateTitle: fn("regenerateTitle"),
     titlingThreads: fn("titlingThreads"),
+    settleThread: fn("settleThread"),
+    unsettleThread: fn("unsettleThread"),
     deleteThread: fn("deleteThread"),
     getEvents: fn("getEvents"),
     pendingApprovals: fn("pendingApprovals"),

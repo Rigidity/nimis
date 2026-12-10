@@ -34,6 +34,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     renameThread: (threadId: string, title: string) => backend.renameThread(threadId, title),
     regenerateTitle: (threadId: string) => backend.regenerateTitle(threadId),
     titlingThreads: () => backend.titlingThreads(),
+    settleThread: (threadId: string) => backend.settleThread(threadId),
+    unsettleThread: (threadId: string) => backend.unsettleThread(threadId),
     deleteThread: (threadId: string, removeWorktree: boolean) => backend.deleteThread(threadId, removeWorktree),
     getEvents: (threadId: string) => backend.getEvents(threadId),
     pendingApprovals: () => backend.pendingApprovals(),

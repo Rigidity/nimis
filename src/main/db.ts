@@ -61,6 +61,9 @@ export const MIGRATIONS = [
      WHERE e.thread_id = threads.id AND json_extract(e.json, '$.kind') = 'user'
      ORDER BY e.seq LIMIT 1
    );`,
+  // Settling: when the user settled a thread, and why its automatic cleanup was last refused.
+  `ALTER TABLE threads ADD COLUMN settled_at INTEGER;
+   ALTER TABLE threads ADD COLUMN cleanup_blocked TEXT;`,
 ];
 
 type Row = Record<string, unknown>;
@@ -97,6 +100,8 @@ function toThread(r: Row): Thread {
     position: r.position as number,
     createdAt: r.created_at as number,
     updatedAt: r.updated_at as number,
+    settledAt: (r.settled_at as number | null) ?? null,
+    cleanupBlocked: (r.cleanup_blocked as string | null) ?? null,
   };
 }
 
@@ -115,6 +120,8 @@ const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace"
   costUsd: "cost_usd",
   error: "error",
   updatedAt: "updated_at",
+  settledAt: "settled_at",
+  cleanupBlocked: "cleanup_blocked",
 };
 
 export class Store {
@@ -211,8 +218,8 @@ export class Store {
     return r ? toThread(r as Row) : undefined;
   }
 
-  /** Adds the thread above its project's other threads. Returns it as stored. */
-  insertThread(t: Omit<Thread, "position">): Thread {
+  /** Adds the thread above its project's other threads, not settled. Returns it as stored. */
+  insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked">): Thread {
     this.db
       .prepare(
         `INSERT INTO threads (id, project_id, title, title_source, titled_at_turn, status, workspace, cwd, worktree_path, branch, session_id, model,
@@ -240,6 +247,13 @@ export class Store {
     }
     this.db.prepare(`UPDATE threads SET ${sets.join(", ")} WHERE id = ?`).run(...values, id);
     return this.getThread(id);
+  }
+
+  /** Puts the thread above its project's other threads. */
+  moveThreadToTop(id: string): void {
+    this.db
+      .prepare("UPDATE threads SET position = (SELECT COALESCE(MIN(position), 1) - 1 FROM threads t WHERE t.project_id = threads.project_id) WHERE id = ?")
+      .run(id);
   }
 
   deleteThread(id: string): void {

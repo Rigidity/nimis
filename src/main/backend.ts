@@ -17,6 +17,7 @@ import {
   type Thread,
   type SetupEnv,
   type ThreadEvent,
+  cleanupDueAt,
   isBusy,
   isSettingUp,
   resultFailed,
@@ -43,9 +44,19 @@ const STOP_TIMEOUT_MS = 5000;
  */
 const BRANCH_NAME_WAIT_MS = 4000;
 
+/** How often settled threads are checked for cleanup. */
+const SWEEP_INTERVAL_MS = 60_000;
+
+/** How long after a settled thread's cleanup was refused (it has uncommitted work, say) it's tried again. */
+const CLEANUP_RETRY_MS = 3_600_000;
+
 export interface BackendOptions {
   /** Overrides BRANCH_NAME_WAIT_MS; tests use a short wait. */
   branchNameWaitMs?: number;
+  /** Overrides SWEEP_INTERVAL_MS. 0 turns off the timer (and the sweep at startup); tests call sweepSettled() themselves. */
+  sweepIntervalMs?: number;
+  /** The clock settling and cleanup go by; tests move it forward. */
+  now?: () => number;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -55,6 +66,8 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultPermissionMode: "default",
   defaultEffort: "medium",
   autoTitle: true,
+  cleanUpSettled: true,
+  cleanUpSettledAfterHours: 72,
 };
 
 interface PendingApproval {
@@ -69,6 +82,16 @@ interface Setup {
   /** Kills its script at once, even mid-cancel; used when nimis quits. */
   kill: AbortController;
   done: Promise<void>;
+}
+
+/** A delete that was refused, or failed partway, and left the thread in place. */
+class ThreadKeptError extends Error {
+  /** What went wrong, without saying the thread was kept (cleanup shows it on the thread itself). */
+  readonly reason: string;
+  constructor(reason: string, detail?: string) {
+    super(`${reason} The thread was kept.${detail ? `\n${detail}` : ""}`);
+    this.reason = detail ? `${reason}\n${detail}` : reason;
+  }
 }
 
 function errorMessage(err: unknown): string {
@@ -111,6 +134,13 @@ export class Backend {
    * finishes, they're checked again, so (say) the rename after the first turn isn't skipped.
    */
   private retitleAfter = new Set<string>();
+  /** Threads the cleanup sweep is deleting right now. */
+  private cleaningUp = new Set<string>();
+  /** When cleanup last tried each settled thread, so one it couldn't delete isn't tried every sweep. */
+  private cleanupTried = new Map<string, number>();
+  /** The sweep in progress, if any; sweeps never overlap. */
+  private sweeping: Promise<void> | null = null;
+  private sweepTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private store: Store,
@@ -135,6 +165,13 @@ export class Backend {
         store.updateThread(t.id, { status: "error", error });
       }
     }
+    // Catch up on cleanups that came due while nimis was closed, then keep checking.
+    const interval = options.sweepIntervalMs ?? SWEEP_INTERVAL_MS;
+    if (interval > 0) this.scheduleSweep(0, interval);
+  }
+
+  private now(): number {
+    return this.options.now?.() ?? Date.now();
   }
 
   // Usage
@@ -152,6 +189,10 @@ export class Backend {
   }
 
   async updateSettings(patch: Partial<Settings>): Promise<Settings> {
+    const hours = patch.cleanUpSettledAfterHours;
+    if (hours !== undefined && !(typeof hours === "number" && Number.isFinite(hours) && hours > 0)) {
+      throw new Error("The cleanup delay must be a positive number of hours.");
+    }
     if (patch.branchPrefix !== undefined && !(await isValidBranchPrefix(patch.branchPrefix))) {
       throw new Error(`"${patch.branchPrefix}" can't start a git branch name. Use something like "nimis/" or "yourname/".`);
     }
@@ -352,6 +393,8 @@ export class Backend {
     if (!existsSync(thread.cwd)) throw new Error(`The thread's folder ${thread.cwd} no longer exists.`);
     const trimmed = text.trim();
     if (!trimmed) return;
+    // Writing to a settled thread means you're back on it.
+    if (thread.settledAt !== null) this.unsettleThread(threadId);
     this.appendEvent(threadId, { kind: "user", text: trimmed });
     this.startTurn(threadId, trimmed);
   }
@@ -378,7 +421,8 @@ export class Backend {
           // Ended mid-turn without a result (stopped for a delete that then failed, for example):
           // mark where the turn ended, so its unfinished tool calls aren't shown as live later.
           if (isBusy(current.status)) this.appendEvent(threadId, { kind: "error", text: "The session ended before this turn finished." });
-          if (current.status !== "error") {
+          // An idle session ending (a settle, say) isn't activity in the thread.
+          if (current.status !== "error" && current.status !== "idle") {
             this.update(threadId, { status: "idle" });
           }
         },
@@ -523,7 +567,8 @@ export class Backend {
   /** Names the thread again if it's due (see titleDue) and automatic naming is on. Never rejects. */
   private autoRetitle(threadId: string): Promise<void> {
     const thread = this.store.getThread(threadId);
-    if (!thread || this.quitting || this.deleting.has(threadId) || !this.getSettings().autoTitle) return Promise.resolve();
+    // Settling cancels naming and stops the session; this guards a result that arrives anyway.
+    if (!thread || thread.settledAt !== null || this.quitting || this.deleting.has(threadId) || !this.getSettings().autoTitle) return Promise.resolve();
     const current = this.titling.get(threadId);
     if (current) {
       this.retitleAfter.add(threadId);
@@ -598,8 +643,96 @@ export class Backend {
     return true;
   }
 
+  // Settling
+
+  /**
+   * Marks a thread as done for now. Its session stops (cutting off a running turn and cancelling any
+   * approval), it isn't named again, and automatic cleanup may delete it once it's due.
+   */
+  async settleThread(threadId: string): Promise<void> {
+    const thread = this.mustThread(threadId);
+    if (thread.settledAt !== null) return;
+    if (isSettingUp(thread.status)) throw new Error("This thread is still being set up.");
+    if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
+    this.cancelTitling(threadId);
+    this.cleanupTried.delete(threadId);
+    // Settling isn't activity, so the thread keeps its age.
+    this.update(threadId, { settledAt: this.now(), cleanupBlocked: null, updatedAt: thread.updatedAt });
+    await this.stopRunner(threadId);
+  }
+
+  /** Takes a thread back from the settled threads, to the top of its project. */
+  unsettleThread(threadId: string): void {
+    const thread = this.mustThread(threadId);
+    if (thread.settledAt === null) return;
+    // Cleanup may be deleting it right now; taking it back must not leave you a thread about to vanish.
+    if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
+    this.cleanupTried.delete(threadId);
+    this.store.moveThreadToTop(threadId);
+    this.update(threadId, { settledAt: null, cleanupBlocked: null, updatedAt: thread.updatedAt });
+  }
+
+  private scheduleSweep(delay: number, interval: number): void {
+    this.sweepTimer = setTimeout(() => {
+      void this.sweepSettled().finally(() => {
+        if (!this.quitting) this.scheduleSweep(interval, interval);
+      });
+    }, delay);
+    // A pending sweep shouldn't keep the process (the sandbox, a test run) alive.
+    this.sweepTimer.unref?.();
+  }
+
+  /**
+   * Deletes settled threads whose cleanup is due, with their worktrees and branches, as Delete does:
+   * a thread whose worktree has work that would be lost is kept, and the reason recorded on it.
+   * Never rejects.
+   */
+  sweepSettled(): Promise<void> {
+    this.sweeping ??= this.sweepNow().finally(() => (this.sweeping = null));
+    return this.sweeping;
+  }
+
+  private async sweepNow(): Promise<void> {
+    for (const candidate of this.store.listThreads()) {
+      // Read both again for each thread: an earlier cleanup in this sweep took a while, and the user
+      // may have taken the thread back or changed the settings since.
+      const settings = this.getSettings();
+      if (this.quitting || !settings.cleanUpSettled) return;
+      const thread = this.store.getThread(candidate.id);
+      if (!thread || this.deleting.has(thread.id)) continue;
+      // An earlier cleanup removed its worktree only partly. Retrying would delete the thread and,
+      // with it, the only note of the files left behind; leave that to the user.
+      if (thread.workspace === "worktree" && !thread.worktreePath && thread.cleanupBlocked !== null) continue;
+      const due = cleanupDueAt(thread, settings);
+      const now = this.now();
+      if (due === null || due > now) continue;
+      const tried = this.cleanupTried.get(thread.id);
+      if (tried !== undefined && now - tried < CLEANUP_RETRY_MS) continue;
+      this.cleanupTried.set(thread.id, now);
+      this.cleaningUp.add(thread.id);
+      try {
+        await this.deleteThread(thread.id, true);
+        this.cleanupTried.delete(thread.id);
+      } catch (err) {
+        // Shown as "Not cleaned up: …" on a thread that's plainly still there.
+        const reason = err instanceof ThreadKeptError ? err.reason : errorMessage(err);
+        const latest = this.store.getThread(thread.id);
+        if (latest && latest.settledAt !== null && latest.cleanupBlocked !== reason) {
+          this.update(thread.id, { cleanupBlocked: reason, updatedAt: latest.updatedAt });
+        }
+        console.warn(`[nimis] Couldn't clean up settled thread ${thread.id}: ${reason}`);
+      } finally {
+        this.cleaningUp.delete(thread.id);
+      }
+    }
+  }
+
   deleteThread(threadId: string, removeWorktreeToo: boolean): Promise<{ keptBranch: string | null }> {
     const inProgress = this.deleting.get(threadId);
+    // Cleanup is removing the worktree this delete was asked to keep, so it can't promise that.
+    if (inProgress && this.cleaningUp.has(threadId) && !removeWorktreeToo) {
+      return Promise.reject(new Error("Cleanup is removing this thread and its worktree right now. Try again in a moment if it's still here."));
+    }
     if (inProgress) return inProgress;
     if (!this.store.getThread(threadId)) return Promise.reject(new Error("Unknown thread."));
     const deletion = this.deleteThreadNow(threadId, removeWorktreeToo).finally(() => this.deleting.delete(threadId));
@@ -617,7 +750,7 @@ export class Backend {
     const worktreePath = removeWorktreeToo && project && thread.worktreePath && existsSync(thread.worktreePath) ? thread.worktreePath : null;
     const refuseIfAtRisk = async () => {
       const risk = worktreePath && (await workAtRisk(worktreePath));
-      if (risk) throw new Error(`The worktree wasn't removed because ${risk}. The thread was kept.`);
+      if (risk) throw new ThreadKeptError(`The worktree wasn't removed because ${risk}.`);
     };
     // Refuse before stopping anything, so a delete that can't happen leaves the session running.
     await refuseIfAtRisk();
@@ -636,9 +769,9 @@ export class Backend {
           const error = `The worktree was only partly removed: git no longer tracks it, and some files are left in ${worktreePath}.`;
           this.appendEvent(threadId, { kind: "error", text: error });
           this.update(threadId, { worktreePath: null, status: "error", error });
-          throw new Error(`${error} The thread was kept.`);
+          throw new ThreadKeptError(error);
         }
-        throw new Error(`Couldn't remove the worktree. The thread was kept.\n${errorMessage(err)}`);
+        throw new ThreadKeptError("Couldn't remove the worktree.", errorMessage(err));
       }
     }
     if (removeWorktreeToo && project && thread.worktreePath && !worktreePath) {
@@ -647,11 +780,12 @@ export class Backend {
         const { branchKept } = await forgetMissingWorktree(project.path, thread.branch);
         if (branchKept) keptBranch = thread.branch;
       } catch (err) {
-        throw new Error(`Couldn't delete the thread's branch. The thread was kept.\n${errorMessage(err)}`);
+        throw new ThreadKeptError("Couldn't delete the thread's branch.", errorMessage(err));
       }
     }
     void this.stopRunner(threadId); // In case anything started a session while the worktree was being removed.
     this.store.deleteThread(threadId);
+    this.cleanupTried.delete(threadId);
     this.emit({ type: "thread-deleted", threadId });
     return { keptBranch };
   }
@@ -709,6 +843,7 @@ export class Backend {
 
   shutdown(): void {
     this.quitting = true;
+    if (this.sweepTimer) clearTimeout(this.sweepTimer);
     // Nothing will wait for setup scripts, so kill them outright, including ones already being cancelled.
     for (const setup of this.setups.values()) {
       setup.kill.abort();
