@@ -1,0 +1,138 @@
+// Helpers for tests that need real git repositories and a backend with the fake agent.
+// Everything is created under the OS temp folder and never touches the user's own data.
+
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { BackendEvent, Thread } from "@shared/types";
+import { Backend } from "../main/backend";
+import { Store } from "../main/db";
+import { FakeRunner } from "../sandbox/fakeRunner";
+
+const identity = ["-c", "user.name=nimis test", "-c", "user.email=test@localhost", "-c", "commit.gpgsign=false"];
+
+const created: string[] = [];
+
+export function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "nimis-test-"));
+  created.push(dir);
+  return dir;
+}
+
+/** Deletes every folder `tempDir()` made; called after each test file (see setup.ts). */
+export function removeTempDirs(): void {
+  for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true });
+}
+
+export function sh(cwd: string, ...args: string[]): string {
+  return execFileSync("git", [...identity, ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
+
+/** A repository with one commit on `main`. */
+export function makeRepo(path: string): string {
+  execFileSync("git", ["init", "-q", "-b", "main", path]);
+  writeFileSync(join(path, "README.md"), "hi\n");
+  sh(path, "add", ".");
+  sh(path, "commit", "-qm", "Initial commit");
+  return path;
+}
+
+/** Commits a change to `file` in `repo`. */
+export function commit(repo: string, file: string, content: string, message = `Change ${file}`): void {
+  writeFileSync(join(repo, file), content);
+  sh(repo, "add", file);
+  sh(repo, "commit", "-qm", message);
+}
+
+/**
+ * A user's clone of a remote: `origin` is a bare repository, and `clone` tracks it. `advanceOrigin`
+ * pushes a new commit to origin from elsewhere, leaving the clone's local `main` behind.
+ */
+export function makeClone(dir: string) {
+  const origin = join(dir, "origin.git");
+  const seed = makeRepo(join(dir, "seed"));
+  execFileSync("git", ["clone", "-q", "--bare", seed, origin]);
+  const clone = join(dir, "clone");
+  execFileSync("git", ["clone", "-q", origin, clone]);
+  let n = 0;
+  return {
+    origin,
+    clone,
+    advanceOrigin() {
+      commit(seed, `upstream-${++n}.txt`, `${n}\n`);
+      sh(seed, "push", "-q", origin, "main");
+    },
+  };
+}
+
+/**
+ * A setup script whose background child ignores SIGTERM. The child installs its trap before writing
+ * its pid, so once the pid file has content the child is ready to be signalled.
+ */
+export function stubbornChildScript(pidFile: string): string {
+  return `sh -c 'trap "" TERM; echo $$ > "${pidFile}"; exec sleep 60' & wait`;
+}
+
+/** Waits for a pid file to be written and returns the pid in it. */
+export async function waitForPid(pidFile: string): Promise<number> {
+  await waitFor(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() !== "", "the pid file");
+  return Number(readFileSync(pidFile, "utf8"));
+}
+
+export function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function waitFor(check: () => boolean, what: string, timeoutMs = 10_000): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > timeoutMs) throw new Error(`Timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+/** A fresh backend (see makeBackend) with one project: a repository with one commit. */
+export async function makeProject() {
+  const dir = tempDir();
+  const repo = makeRepo(join(dir, "repo"));
+  const t = await makeBackend(dir);
+  const project = await t.backend.addProject(repo);
+  return { ...t, dir, repo, project };
+}
+
+/** A backend on a fresh database, driven by the fake agent at 2% of its normal delays. */
+export async function makeBackend(dir: string) {
+  const store = new Store(join(dir, "nimis.db"));
+  const events: BackendEvent[] = [];
+  /** The thread each session was started for, as the runner saw it (cwd, session id, mode). */
+  const runnerThreads: Thread[] = [];
+  const backend = new Backend(store, (e) => events.push(e), (thread, hooks) => {
+    runnerThreads.push(thread);
+    return new FakeRunner(thread, hooks, { timeScale: 0.02 });
+  });
+  await backend.updateSettings({ worktreesDir: join(dir, "worktrees"), branchPrefix: "test/" });
+  return {
+    store,
+    backend,
+    events,
+    runnerThreads,
+    runnersCreated: () => runnerThreads.length,
+    thread: (id: string) => store.getThread(id),
+    statusOf: (id: string) => store.getThread(id)?.status,
+    /** The SDK result messages stored for a thread, oldest first. */
+    results: (id: string) =>
+      backend.getEvents(id).flatMap((e) => {
+        const m = e.event.kind === "sdk" ? (e.event.message as { type: string; user_message_uuids?: string[] }) : null;
+        return m?.type === "result" ? [m] : [];
+      }),
+    /** Every status a thread was set to, in order. */
+    statuses: (id: string) => events.flatMap((e) => (e.type === "thread-updated" && e.thread.id === id ? [e.thread.status] : [])),
+    eventKinds: (id: string) => backend.getEvents(id).map((e) => e.event.kind),
+  };
+}

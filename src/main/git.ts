@@ -1,0 +1,257 @@
+import { execFile, spawn } from "node:child_process";
+import { existsSync, realpathSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
+import { dirname } from "node:path";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+
+/** Runs git in `cwd`. Pass `{ signal }` as the first argument to make it cancellable. */
+export async function git(cwd: string, ...args: [{ signal?: AbortSignal }, ...string[]] | string[]): Promise<string> {
+  const [options, rest] = typeof args[0] === "object" ? [args[0], args.slice(1) as string[]] : [{}, args as string[]];
+  const { stdout } = await run("git", rest, { cwd, maxBuffer: 16 * 1024 * 1024, signal: options.signal });
+  return stdout.trim();
+}
+
+export async function isGitRepo(path: string): Promise<boolean> {
+  try {
+    return (await git(path, "rev-parse", "--is-inside-work-tree")) === "true";
+  } catch {
+    return false;
+  }
+}
+
+/** Whether `prefix` followed by a slug makes a valid branch name. */
+export async function isValidBranchPrefix(prefix: string): Promise<boolean> {
+  try {
+    await run("git", ["check-ref-format", "--branch", `${prefix}thread`]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function defaultRemote(repo: string): Promise<string | null> {
+  try {
+    const remotes = (await git(repo, "remote")).split("\n").filter(Boolean);
+    return remotes.includes("origin") ? "origin" : (remotes[0] ?? null);
+  } catch {
+    return null;
+  }
+}
+
+/** The remote's default branch as a ref (e.g. "origin/main"), from what was last fetched. */
+async function remoteDefaultRef(repo: string, remote: string): Promise<string | null> {
+  try {
+    return await git(repo, "symbolic-ref", "--short", `refs/remotes/${remote}/HEAD`);
+  } catch {
+    for (const name of ["main", "master"]) {
+      try {
+        await git(repo, "rev-parse", "--verify", "--quiet", `refs/remotes/${remote}/${name}`);
+        return `${remote}/${name}`;
+      } catch {
+        // try next
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * The ref new worktrees should branch from: the remote default branch when there is
+ * a remote (fetched first, so it is current), otherwise the local HEAD's branch.
+ */
+export async function resolveBaseRef(repo: string, signal?: AbortSignal): Promise<string> {
+  const remote = await defaultRemote(repo);
+  if (remote) {
+    try {
+      await git(repo, { signal }, "fetch", "--quiet", remote);
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      // Offline or no access: fall through and use whatever was fetched before.
+    }
+    const ref = await remoteDefaultRef(repo, remote);
+    if (ref) return ref;
+  }
+  return git(repo, "rev-parse", "--abbrev-ref", "HEAD");
+}
+
+export async function addWorktree(repo: string, path: string, branch: string, baseRef: string): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  await git(repo, "worktree", "add", "--no-track", "-b", branch, path, baseRef);
+}
+
+/**
+ * Why removing a worktree would lose work, or null if nothing would be lost:
+ * - changes to tracked files;
+ * - untracked files, except those the project's own .gitignore files exclude. Files hidden only by
+ *   the user's personal ignores (core.excludesFile, .git/info/exclude) or by
+ *   `status.showUntrackedFiles=no` count, since `git worktree remove` would delete them;
+ * - commits on a detached HEAD that no branch or tag contains (removing the worktree drops its
+ *   HEAD and reflog, leaving them unreachable);
+ * - a rebase, merge, cherry-pick or bisect in progress.
+ */
+export async function workAtRisk(path: string): Promise<string | null> {
+  if ((await git(path, "status", "--porcelain", "--untracked-files=no")) !== "") return "it has uncommitted changes";
+  // ls-files with only the project's .gitignore files, so personal ignore rules can't hide anything.
+  if ((await git(path, "ls-files", "--others", "--exclude-per-directory=.gitignore", "--directory", "--no-empty-directory")) !== "") {
+    return "it has uncommitted changes (untracked files the project's .gitignore doesn't cover)";
+  }
+  for (const marker of ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "BISECT_LOG"]) {
+    if (existsSync(await git(path, "rev-parse", "--path-format=absolute", "--git-path", marker))) return "a rebase, merge or bisect is in progress in it";
+  }
+  const onBranch = await git(path, "symbolic-ref", "-q", "HEAD").then(
+    () => true,
+    () => false,
+  );
+  if (!onBranch && (await git(path, "for-each-ref", "--contains", "HEAD", "--count=1")) === "") {
+    return "it has commits on a detached HEAD that no branch contains";
+  }
+  return null;
+}
+
+/** Whether git still lists `path` as one of `repo`'s worktrees. */
+export async function isRegisteredWorktree(repo: string, path: string): Promise<boolean> {
+  const list = await git(repo, "worktree", "list", "--porcelain");
+  const real = (p: string) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return p;
+    }
+  };
+  return list.split("\n").some((line) => line.startsWith("worktree ") && real(line.slice("worktree ".length)) === real(path));
+}
+
+/**
+ * Removes a worktree (refusing if it has uncommitted changes) and then its branch, unless the
+ * branch has commits that aren't merged anywhere. Resolves with whether the branch was kept.
+ */
+export async function removeWorktree(repo: string, path: string, branch: string | null): Promise<{ branchKept: boolean }> {
+  // `git worktree remove` checks for untracked files the way `git status` lists them, so with
+  // status.showUntrackedFiles=no in the user's config it would delete them. Override it.
+  await git(repo, "-c", "status.showUntrackedFiles=normal", "worktree", "remove", path);
+  return deleteBranch(repo, branch);
+}
+
+/**
+ * For a worktree whose folder is already gone: forgets the missing worktree (`git worktree prune`
+ * only drops entries whose folders no longer exist) and deletes its branch as `removeWorktree` would.
+ */
+export async function forgetMissingWorktree(repo: string, branch: string | null): Promise<{ branchKept: boolean }> {
+  await git(repo, "worktree", "prune");
+  return deleteBranch(repo, branch);
+}
+
+/** Deletes a worktree's branch unless it has commits that aren't merged anywhere. */
+async function deleteBranch(repo: string, branch: string | null): Promise<{ branchKept: boolean }> {
+  if (!branch) return { branchKept: false };
+  try {
+    // -d: git refuses if the branch isn't merged into HEAD (or its upstream).
+    await git(repo, "branch", "-d", branch);
+    return { branchKept: false };
+  } catch {
+    // Worktree branches have no upstream, so -d compares with the main checkout's HEAD, which is
+    // often a stale local default branch. The branch is just as safe to delete if every commit
+    // on it is already on the remote's default branch.
+    const remote = await defaultRemote(repo);
+    const ref = remote ? await remoteDefaultRef(repo, remote) : null;
+    if (ref) {
+      try {
+        await git(repo, "merge-base", "--is-ancestor", branch, ref);
+        await git(repo, "branch", "-D", branch);
+        return { branchKept: false };
+      } catch {
+        // Has commits of its own: keep it.
+      }
+    }
+    try {
+      await git(repo, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`);
+      return { branchKept: true };
+    } catch {
+      return { branchKept: false }; // Already gone.
+    }
+  }
+}
+
+export function slugify(text: string, max = 40): string {
+  const slug = text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, max)
+    .replace(/-+$/g, "");
+  return slug || "thread";
+}
+
+/** How long to wait for a setup script's output after it exits, before giving up on the pipes. */
+const OUTPUT_GRACE_MS = 1000;
+
+/**
+ * Runs a project's setup script in a new worktree, streaming its output. Resolves with the exit
+ * code once the script exits, even if it left a background process (a dev server, a watcher)
+ * holding its output open.
+ */
+export function runSetupScript(
+  script: string,
+  cwd: string,
+  env: Record<string, string>,
+  onOutput: (stream: "stdout" | "stderr" | "info", text: string) => void,
+  signal?: AbortSignal,
+  /** Kills the script and everything it started at once (SIGKILL), even mid-cancel; for quitting. */
+  killSignal?: AbortSignal,
+): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const shell = process.env.SHELL || "/bin/sh";
+    // detached: the script gets its own process group, so cancelling kills what it started too.
+    const child = spawn(shell, ["-lc", script], { cwd, env: { ...process.env, ...env }, detached: true });
+    const signalGroup = (sig: NodeJS.Signals) => {
+      try {
+        if (child.pid) process.kill(-child.pid, sig);
+      } catch {
+        // The whole group has exited.
+      }
+    };
+    let settled = false;
+    const settle = (finish: () => void) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", cancel);
+      killSignal?.removeEventListener("abort", killNow);
+      finish();
+    };
+    // Cancelling settles once the script has exited, so the caller can then remove its worktree.
+    const cancel = () => {
+      signalGroup("SIGTERM");
+      // Anything in the group that ignores SIGTERM gets SIGKILL, even after the shell itself exits.
+      setTimeout(() => signalGroup("SIGKILL"), 3000).unref();
+    };
+    signal?.addEventListener("abort", cancel, { once: true });
+    const killNow = () => signalGroup("SIGKILL");
+    killSignal?.addEventListener("abort", killNow, { once: true });
+    child.stdout.on("data", (d: Buffer) => onOutput("stdout", d.toString()));
+    child.stderr.on("data", (d: Buffer) => onOutput("stderr", d.toString()));
+    child.on("error", (err) => settle(() => reject(err)));
+    child.on("exit", (code) => {
+      if (signal?.aborted || killSignal?.aborted) {
+        settle(() => reject(new Error("Setup was cancelled.")));
+        return;
+      }
+      // Output usually finishes within moments of exit; if a background process still holds the
+      // pipes after the grace period, stop reading them rather than wait for it.
+      const grace = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        settle(() => {
+          onOutput("info", "The setup script left processes running in the background.");
+          resolve(code ?? 1);
+        });
+      }, OUTPUT_GRACE_MS);
+      grace.unref();
+      child.once("close", () => {
+        clearTimeout(grace);
+        settle(() => resolve(code ?? 1));
+      });
+    });
+  });
+}

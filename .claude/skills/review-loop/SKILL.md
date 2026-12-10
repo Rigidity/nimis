@@ -1,0 +1,174 @@
+---
+name: review-loop
+description: Take a piece of nimis work (an issue, a feature, a bug fix, a follow-up to an open PR) all the way to a reviewed PR that passes nimis's checks, running rounds of independent code review and fixing what they find, without the user having to ask for each review pass. Use this whenever the user asks to implement something "with reviews", to "drive this to completion", "review until clean", "keep reviewing and fixing", "take this through review", or hands over a task in the nimis repo and expects a finished, reviewed PR rather than a first draft, even if they don't say "review loop". Not for a one-off review of an existing diff with no fix loop; use code-review for that.
+---
+
+# Review loop
+
+The user's usual workflow is: an agent implements something, then the user asks for a review pass, the agent fixes the findings, and this repeats until the work is clean. This skill runs that loop for them. In nimis, the things worth catching are the ones that hurt the user's own machine and money: a git command that loses work in one of their repositories, a Claude Code session that runs (and spends) when it shouldn't or never stops, an approval that's left hanging, a thread whose state is wrong after a restart, and UI that shows something other than what happened.
+
+The loop is: **scope and write the brief → implement → review → verify and fix → repeat until a stop condition → final checks → commit, PR and report.**
+
+## 1. Scope the work and write the state file
+
+Read the source first: `gh issue view <n> --comments` or `gh pr view <n> --comments`, plus the code it touches. Read `CLAUDE.md` and `README.md`; they describe the layout, the conventions, and the browser sandbox.
+
+**Tracking issues.** If the issue lists several independent items, don't put them all on one branch. Do the items the request points to. If it names only the issue, ask which items: that's the one question worth asking up front, since a wrong guess wastes the whole run. Give each item its own branch, state file and loop, stack the branches with `gh stack`, and link the issue with "Part of #n" rather than "Closes #n".
+
+**Open choices.** The user prefers that you make decisions and bring them up at the end, rather than stopping to ask. When the source leaves open anything on the reviewer brief's "for the user" list (UX and copy, what nimis does in the user's repositories, permission and cost defaults, the database schema, new dependencies, scope), make the call: pick what fits the issue's intent and the neighbouring code, and the more conservative option when it's close. Record it under Decisions as provisional (see the template), and keep going. Ask up front only when no reasonable choice exists, such as an issue whose goals contradict each other.
+
+**Follow-ups to an open PR.** Do what the user asked; if they didn't say, continue on their own `rigidity/` branches and stack on anyone else's. Base is set so that reviewers see only the new work.
+
+- _Continuing on the PR's branch_ (`gh pr checkout <n>`): keep its branch name, set Base to the commit the follow-up starts from, and push to that PR in section 7.
+- _Stacking on top_: if the PR is already in a stack, `gh stack checkout <pr-branch>`; otherwise `gh pr checkout <n>` first, so its branch exists locally at the PR's head, then adopt it with `gh stack init <pr-branch>`. Then `gh stack add rigidity/<slug>`. Base is the parent branch, which stays right after a restack. The new branch gets its own PR in section 7, linking the original.
+
+The state file is the memory of the loop. Reviewers start with fresh context, and after a few rounds the implementer's own context is long, so without it later rounds re-raise settled points or undo earlier decisions. Write it to the session scratchpad (not the repo), at `<scratchpad>/review-loop/<branch-slug>.md`. Every review round reads it, and every fix round updates it.
+
+```markdown
+# <short title>
+
+## Brief (shared with reviewers)
+
+- Goal: <what this change must achieve, in the user's terms>
+- Serves: <issue/PR link>
+- Base: <origin/main, the parent branch in a gh stack, or the commit a PR follow-up starts from>
+- Branch: <rigidity/...>
+- Decisions: <each decision and why, noting who made it: the issue, the user, or the implementer. Mark choices that are the user's to confirm as "provisional, for the user: X, because Y; the alternative is Z". Include new dependencies and schema migrations, and why.>
+- Out of scope: <things deliberately left alone, and why>
+- Settled: <points the user or the issue decided; not open for review. Always include the accepted design choices listed under "Settled by default" in references/reviewer-brief.md.>
+- Previously rejected: <findings the implementer rejected in earlier rounds: the claim and the evidence>
+- How it was verified: <which sandbox flows, scripted backend checks or real-session runs cover the change, so reviewers can rerun them>
+
+## Decisions for the user
+
+- <each provisional decision: the options, what you picked and why, and what switching would take>
+
+## Review log (implementer only)
+
+### Round 1
+
+- [confirmed, major] <finding> -> fixed in <commit>, regression test or check <where>
+- [rejected] <finding> -> <evidence>
+- [deferred] <finding> -> <why, and where it's recorded>
+```
+
+## 2. Implement
+
+Work on a `rigidity/` branch (lowercase; never `Rigidity/`) created from a freshly fetched `origin/main`, unless you're continuing someone else's PR branch. The usual places:
+
+- **The API between UI and backend.** `window.nimis` is the `NimisApi` type in `src/shared/types.ts`, and it's the only way the renderer reaches the backend. A new call touches four files: `NimisApi`, the handler in `src/main/api.ts`, the IPC bridge in `src/preload/index.ts`, and the HTTP bridge in `src/renderer/src/httpBridge.ts`. Missing the preload or HTTP bridge only fails at runtime, in one of the two hosts. Events the backend pushes are the `BackendEvent` union in the same file; transient ones (like `thread-partial`) are never stored.
+- **Backend.** `src/main/backend.ts` owns threads, sessions, approvals and worktree setup; `db.ts` is the SQLite store (`node:sqlite`); `git.ts` wraps git; `runner.ts` drives a Claude Code session through the Agent SDK. None of these may import `electron`, or the sandbox can't run them. Schema changes are a new entry appended to `MIGRATIONS` in `db.ts`; never edit one that has shipped, since users' databases have already run it.
+- **Agent SDK.** Check field and option names against `node_modules/@anthropic-ai/claude-agent-sdk/sdk.d.ts` rather than memory; the SDK moves fast. A new kind of SDK message the UI depends on also needs `src/sandbox/fakeRunner.ts` to emit it, or the sandbox can't show it.
+- **Git.** Call git through `git()` / `execFile` with an argument array, never a shell string. Anything that removes things in the user's repository must refuse to lose work: `git worktree remove` without `--force`, `git branch -d` not `-D`.
+- **Electron.** `src/main/index.ts` (window, IPC wiring) and `src/preload/` (sandboxed, built as CommonJS). Keep `contextIsolation` and `sandbox` on, and keep opening external links in the browser.
+- **UI.** React in `src/renderer/src`: `App.tsx` (sidebar, thread view, new-thread page, settings), `Timeline.tsx` (turning stored events into messages and tool calls), `state.ts` (live state from backend events). Build with the shadcn/ui components in `components/ui` and the AI Elements in `components/ai-elements`, Tailwind classes, and the theme tokens in `styles.css` (including `success`, `warning` and `info`), rather than new CSS. `CLAUDE.md` says how to add shadcn and AI Elements components and the fix-ups each needs.
+- **Sandbox.** `src/sandbox/server.ts` serves the real backend over HTTP; `fakeRunner.ts` is the scripted agent, driven by trigger words in the message (`tool`, `tools`, `agent`, `slow`, `fail`, `apierror`, `crash`, `long`; the README lists what each does). Add a trigger when a new behaviour needs one to be testable.
+
+**Tests.** Vitest (`npm test`), with tests next to the file as `*.test.ts`. `src/test/helpers.ts` builds temporary git repositories (including a clone whose local `main` is behind its remote) and a `Backend` driven by `FakeRunner` at a fraction of its delays, on a temporary database. The existing suites show the patterns: `src/main/backend.test.ts` (thread, turn, approval and restart flows), `src/main/git.test.ts` (worktrees and branch removal against real repositories) and `src/renderer/src/timelineItems.test.ts` (how stored events become timeline rows and tool states; keep that logic in `timelineItems.ts`, free of React, so it stays testable). For behaviour only visible in the UI, the regression check is a sandbox flow: write its steps under "How it was verified" in the Brief.
+
+Use what's already there before writing helpers: `cn` from `@/lib/utils`, the `upsertProject` / `upsertThread` helpers in `state.ts`, `createHandlers` in `api.ts`, and the existing shadcn and AI Elements components. A feature that the desktop app and the sandbox both host needs to work in both.
+
+Commit before the first review round, so each round's fixes are a separate diff.
+
+## 3. Review rounds
+
+Each round, launch three reviewers **in parallel** with the Agent tool (`general-purpose`, `run_in_background: false`), one per focus:
+
+1. **Correctness**: lost work in the user's repositories, sessions that run, spend or hang when they shouldn't, approvals or state that go wrong across interrupts and restarts, the two hosts (Electron and sandbox) disagreeing, and UI that shows or does the wrong thing.
+2. **Tests and verification**: whether a test or a recorded sandbox check would catch a regression in each behaviour the change adds, and whether the fake agent can exercise it.
+3. **Simplification and reuse**: duplicated logic, existing components and helpers that should be used, needless work, structure that doesn't match the surrounding code.
+
+For a small diff (roughly under 100 changed lines), one reviewer covering all three focuses is enough; three reviewers on a ten-line change mostly produce nits.
+
+Build each prompt from [references/reviewer-brief.md](references/reviewer-brief.md), which holds the template, the nimis checklist for each focus, the severities, which choices are for the user, and the accepted design choices. Give reviewers the Brief section, the base ref, and the focus, and nothing else: not your summary of the change, your reasoning about why it's correct, or the review log. They read the diff (`git diff <base>...HEAD`) and form their own view, and that independence is what makes a round worth running. From round 2 they still review the whole diff against the base, since fixes break things elsewhere; name the areas that changed since the last round so they look closely there.
+
+The built-in `code-review` skill is an alternative for the correctness focus on a large diff (`/code-review high`), but it doesn't see the Brief, so check its findings against the goal and the Settled points yourself.
+
+## 4. Verify, then fix
+
+Reviewers are sometimes confidently wrong. Before acting on a finding, check it, cheapest way first:
+
+- **A claim about types or wiring**: `npm run typecheck` often settles it.
+- **A claimed bug in logic**: write the failing test first (section 2); for a quick look before that, a scratch script in `<scratchpad>/review-loop/scratch/` run from the repo root with `npx tsx <script>.mts`, which can build a `Store` and a `Backend` with `FakeRunner` against a temporary database and a temporary git repository. Give it the `.mts` extension (outside the repo, a `.ts` file is treated as CommonJS and top-level `await` fails) and import the repo's modules by absolute path. Never point one at the user's real nimis database (`~/Library/Application Support/nimis`) or a real project.
+- **A claimed UI bug**: reproduce it in the browser sandbox with the fake agent (`npm run sandbox:fake` in the background, then drive `http://127.0.0.1:4791` with an agent browser). Never launch the Electron app (`npm run dev`, `npm start`, `electron`) to check a claim; it opens windows on the user's desktop. Electron-only behaviour (window dragging, native dialogs, the preload bridge) can't be checked in the sandbox; reason from the code and say so in the report.
+- **A claim that depends on the real Agent SDK** (message shapes, streaming, permissions, resume): check `sdk.d.ts` first. Run a real session only if that can't settle it, using `claude-haiku-5-5`, a throwaway repository in the scratchpad and a prompt that finishes in one or two turns, and report what it cost.
+- **A claimed missing test**: check whether an existing test or recorded sandbox check already covers it.
+- **A simplification**: check that the suggested component or helper does what the reviewer thinks.
+- **A finding marked "for the user"**: it's confirmed if the choice really is open: neither the source nor Settled answers it. Handle it as in section 5.
+
+A finding you can't reproduce is rejected unless you can see from the code that it's right.
+
+Mark each finding in the review log as **confirmed**, **rejected** (with the evidence), or **deferred** (real but out of scope, with where it's recorded), and add rejected ones to the Brief's Previously rejected list and deferred ones to Out of scope, so later rounds don't raise them again. Fix every confirmed blocker and major finding, and minor ones when they're cheap. Each confirmed correctness finding gets a regression test, or a sandbox check written into "How it was verified" when it's only visible in the UI. Nits are optional.
+
+Then run `npm run typecheck` and `npm test`, rerun the sandbox flows for what you touched, update the Brief, and commit (section 7). Restart the sandbox after changing anything under `src/main` or `src/sandbox`; renderer changes hot-reload.
+
+## 5. When to stop
+
+- **Clean**: a round with no confirmed findings at major or above. Stop there; never start a round just for minor findings or nits.
+- **No progress**: the rounds are going in circles. Stop after fixing a round's findings if any of these holds:
+
+  - a confirmed finding is the same defect, in the same code, as one that an earlier round fixed, and that round's fix was a real attempt at it (not one the round knowingly left partial). A different bug in the same area doesn't count;
+  - the fixes are trading bugs back and forth: for three rounds in a row, every confirmed major-or-above finding is a regression that the previous round's fixes caused (it broke something that worked before the fix), and the fixes keep circling the same tension (fixing A breaks B, fixing B breaks A). New code having bugs of its own is normal and doesn't count: a finding that a fix is incomplete, misses an edge case or lacks a test is progress, so fix it and keep going;
+  - from round 5 on, the count of confirmed major-or-above findings went up in each of the last three rounds (for example 1, 2, 3, 4). A count that holds steady or wobbles doesn't count: rounds that each find and fix different real issues are making progress.
+
+  Don't stop on a hunch that the loop is circling: check the signal against the review log, and when it's borderline, run another round. Say in the report which signal held and the findings that tripped it. A loop that circles usually has a design problem that another round won't fix, and the user should look.
+
+- **Out of rounds**: stop after round 10 (or the limit the user gave) even if findings remain, and list them in the report.
+
+Before stopping for no progress or out of rounds, if the last round's fixes were more than trivial, run one more round with only the correctness reviewer, to check the fixes; fix what it confirms and report it, without another round.
+
+Whatever the stop, still run the final checks and open or update the PR, so the user has the work in hand.
+
+**Decisions during the loop.** These don't end the loop or interrupt the user. When a confirmed finding raises a choice that's the user's to confirm (the list is in the reviewer brief), make it as in section 1: keep the current choice or switch, whichever the evidence favours, record it under Decisions as provisional so later reviewers don't raise it again, and add it to Decisions for the user. A reviewer's new argument against a provisional decision goes into that entry, so the user sees both sides. The PR and the report carry every provisional decision, and the user picks at the end.
+
+## 6. Final checks
+
+nimis has no CI yet, so these are the whole gate. Fix anything they report:
+
+```bash
+npm ci            # only if package.json or package-lock.json changed
+npm run typecheck
+npm run build
+npm test
+```
+
+- **Sandbox pass.** If anything under `src/renderer`, `src/main` or `src/sandbox` changed, restart `npm run sandbox:fake` and rerun every flow under "How it was verified", plus the core path: create a thread with a worktree, approve a tool call, send a follow-up, stop a turn, delete the thread with its worktree. For styling changes, check both themes (toggle the `dark` class on `<html>`). Then stop the sandbox and close the browser tab.
+- **Dependencies.** For a new dependency, check it's pinned to an exact version like the rest of `package.json`, and that it's needed at runtime (`dependencies`) or only for building and types (`devDependencies`).
+- **Not checkable here.** Electron-only behaviour, a packaged build (there is no packaging step yet), and anything platform-specific beyond macOS. Say in the report which of these the change touches.
+- If these checks led to changes beyond formatting, say so in the report, since no reviewer saw them.
+- Report any check that failed for reasons unrelated to the change rather than calling the run clean.
+
+## 7. Commits, PR and report
+
+**Commits.** One focused commit per logical change. Messages follow the git log: a plain sentence as the subject that says what changed ("Show unfinished tool calls as interrupted when the session has ended"), with a body when the why isn't obvious, or "Address review findings in <area>" with a `-` bulleted body when one round fixes several small things. No prefix like `feat:`. No AI attribution of any kind: no `Co-Authored-By`, no "Generated with" line.
+
+**PR.** Push and open a PR, ready for review rather than a draft, with `gh pr create --base <branch>`, where the branch is Base without the `origin/` prefix (`main`, not `origin/main`), or push to the existing PR when continuing on its branch. The title follows the same style. The body says what changed and why, links the issue ("Closes #n", or "Part of #n" for a tracking issue) or the PR it follows up, says how it was tested (the checks, the sandbox flows, and any real-session runs with their cost), and lists the provisional decisions for the user. The repo has no BugBot, so end the body with a risk assessment in a `> [!NOTE]` callout: a bolded **Low Risk**, **Medium Risk** or **High Risk**, one or two sentences on what could break (the user's repositories, their Claude spend, their nimis data) and what limits it, and a short overview of the changes grouped by area. For stacked work, use `gh stack` rather than setting PR bases by hand: `gh stack submit --auto --open` creates the PRs with generated titles (without `--open` they're drafts), so set each title and body afterwards with `gh pr edit <n> --title ... --body ...`.
+
+**Report.** End with this, in the reply to the user:
+
+```markdown
+## <title> — <PR link>
+
+<two or three sentences: what was done, and what the user should look at first>
+
+### Review rounds
+
+- Round 1: <n> findings, <n> confirmed. Caught: <the substantive ones, one line each>
+- Round 2: ...
+- Stopped because: <clean / no progress (which signal) / out of rounds>
+
+### Rejected findings
+
+- <finding> — <why it was rejected>
+
+### Left for you
+
+- <each provisional decision: what you picked and why, the alternatives, and what switching would take>
+- <confirmed findings left unfixed, if the loop stopped for no progress or ran out of rounds>
+
+### Checks
+
+<each final check and whether it passed; the sandbox flows that were run; real-session runs and their cost; what couldn't be checked outside Electron>
+```
+
+Keep the state file until the user has seen the report; it's the place to look if they ask why something was decided.

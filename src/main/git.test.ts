@@ -1,0 +1,232 @@
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { commit, isAlive, makeClone, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
+import { addWorktree, isRegisteredWorktree, isValidBranchPrefix, removeWorktree, resolveBaseRef, runSetupScript, slugify, workAtRisk } from "./git";
+
+/** A worktree on `branch`, created from the freshly fetched remote default branch like nimis does. */
+async function worktreeFromOrigin(dir: string, branch: string) {
+  const repo = makeClone(dir);
+  repo.advanceOrigin(); // the clone's local main is now behind origin/main
+  const base = await resolveBaseRef(repo.clone);
+  const path = join(dir, "wt", "thread");
+  await addWorktree(repo.clone, path, branch, base);
+  return { ...repo, base, path };
+}
+
+describe("resolveBaseRef", () => {
+  it("uses the freshly fetched remote default branch", async () => {
+    const dir = tempDir();
+    const repo = makeClone(dir);
+    repo.advanceOrigin();
+    expect(await resolveBaseRef(repo.clone)).toBe("origin/main");
+    // The fetch brought in the new commit.
+    expect(sh(repo.clone, "log", "--oneline", "origin/main")).toContain("upstream-1.txt");
+  });
+});
+
+describe("removeWorktree", () => {
+  it("deletes a branch with no commits of its own, even when local main is behind", async () => {
+    const dir = tempDir();
+    const { clone, path } = await worktreeFromOrigin(dir, "test/stale-main");
+    expect(await removeWorktree(clone, path, "test/stale-main")).toEqual({ branchKept: false });
+    expect(existsSync(path)).toBe(false);
+    expect(sh(clone, "branch", "--list", "test/stale-main")).toBe("");
+  });
+
+  it("keeps a branch that has commits of its own", async () => {
+    const dir = tempDir();
+    const { clone, path } = await worktreeFromOrigin(dir, "test/own-work");
+    commit(path, "work.txt", "work\n");
+    expect(await removeWorktree(clone, path, "test/own-work")).toEqual({ branchKept: true });
+    expect(sh(clone, "branch", "--list", "test/own-work")).toContain("test/own-work");
+  });
+
+  it("never deletes untracked files, even when the user's config hides them from git status", async () => {
+    const dir = tempDir();
+    const { clone, path } = await worktreeFromOrigin(dir, "test/hidden-untracked");
+    sh(clone, "config", "status.showUntrackedFiles", "no");
+    writeFileSync(join(path, "new-file.txt"), "agent's work\n");
+
+    expect(await workAtRisk(path)).toMatch(/uncommitted changes/);
+    await expect(removeWorktree(clone, path, "test/hidden-untracked")).rejects.toThrow();
+    expect(existsSync(join(path, "new-file.txt"))).toBe(true);
+  });
+
+  it("sees files hidden only by personal ignore rules as at risk, but not ones the project ignores", async () => {
+    const dir = tempDir();
+    const { clone, path } = await worktreeFromOrigin(dir, "test/ignores");
+    writeFileSync(join(path, ".gitignore"), "node_modules/\n");
+    sh(path, "add", ".gitignore");
+    sh(path, "commit", "-qm", "Ignore node_modules");
+    mkdirSync(join(path, "node_modules"));
+    writeFileSync(join(path, "node_modules", "dep.js"), "x\n");
+    expect(await workAtRisk(path)).toBeNull();
+
+    // A global gitignore (the user's core.excludesFile)…
+    const globalIgnore = join(dir, "global-ignore");
+    writeFileSync(globalIgnore, "*.notes\n");
+    sh(clone, "config", "core.excludesFile", globalIgnore);
+    writeFileSync(join(path, "plan.notes"), "the agent's plan\n");
+    expect(await workAtRisk(path)).toMatch(/untracked files/);
+    rmSync(join(path, "plan.notes"));
+
+    // …and the repository's .git/info/exclude hide files from git status, but not from nimis.
+    // Absolute: a relative --git-common-dir would resolve against the test runner's directory.
+    writeFileSync(join(sh(clone, "rev-parse", "--path-format=absolute", "--git-common-dir"), "info", "exclude"), "scratch/\n");
+    mkdirSync(join(path, "scratch"));
+    writeFileSync(join(path, "scratch", "draft.md"), "draft\n");
+    expect(sh(path, "status", "--porcelain")).toBe(""); // hidden from git status…
+    expect(await workAtRisk(path)).toMatch(/untracked files/); // …but not from nimis
+  });
+
+  it("sees a bisect or a stopped rebase in the worktree as at risk", async () => {
+    const { path } = await worktreeFromOrigin(tempDir(), "test/in-progress");
+    commit(path, "a.txt", "a\n");
+    commit(path, "b.txt", "b\n");
+    sh(path, "bisect", "start");
+    sh(path, "bisect", "bad", "HEAD");
+    sh(path, "bisect", "good", "HEAD~2");
+    expect(await workAtRisk(path)).toMatch(/in progress/);
+    sh(path, "bisect", "reset");
+    expect(await workAtRisk(path)).toBeNull();
+
+    sh(path, "-c", "sequence.editor=sed -i.bak s/^pick/edit/", "rebase", "-q", "-i", "HEAD~1");
+    expect(await workAtRisk(path)).toMatch(/in progress/);
+  });
+
+  it("sees an edit to a tracked file as at risk", async () => {
+    const { path } = await worktreeFromOrigin(tempDir(), "test/tracked-edit");
+    writeFileSync(join(path, "README.md"), "edited\n");
+    expect(await workAtRisk(path)).toMatch(/uncommitted changes/);
+  });
+
+  it("doesn't count empty folders, or folders holding only ignored files, as at risk", async () => {
+    const { path } = await worktreeFromOrigin(tempDir(), "test/empty-dirs");
+    writeFileSync(join(path, ".gitignore"), "*.log\n");
+    sh(path, "add", ".gitignore");
+    sh(path, "commit", "-qm", "Ignore logs");
+    mkdirSync(join(path, "empty"));
+    mkdirSync(join(path, "logs"));
+    writeFileSync(join(path, "logs", "run.log"), "log\n");
+    expect(await workAtRisk(path)).toBeNull();
+    writeFileSync(join(path, "logs", "notes.txt"), "real work\n");
+    expect(await workAtRisk(path)).toMatch(/untracked files/);
+  });
+
+  it("sees nothing at risk in a clean worktree on its branch", async () => {
+    const { path } = await worktreeFromOrigin(tempDir(), "test/clean");
+    expect(await workAtRisk(path)).toBeNull();
+  });
+
+  it("sees commits on a detached HEAD that no branch contains as at risk", async () => {
+    const { path } = await worktreeFromOrigin(tempDir(), "test/detached");
+    sh(path, "checkout", "-q", "--detach");
+    commit(path, "detached.txt", "work\n");
+    expect(await workAtRisk(path)).toMatch(/detached HEAD/);
+    // A detached HEAD on a commit a branch contains is fine.
+    sh(path, "checkout", "-q", "--detach", "test/detached");
+    expect(await workAtRisk(path)).toBeNull();
+  });
+
+  it("recognises a registered worktree by either its real path or a path through a symlink", async () => {
+    const dir = realpathSync(tempDir());
+    const link = join(dir, "link");
+    symlinkSync(dir, link);
+    const repo = makeClone(dir);
+    const path = join(link, "wt", "thread"); // git records the path it was given, through the link
+    await addWorktree(repo.clone, path, "test/symlinked", await resolveBaseRef(repo.clone));
+    expect(await isRegisteredWorktree(repo.clone, path)).toBe(true);
+    expect(await isRegisteredWorktree(repo.clone, join(dir, "wt", "thread"))).toBe(true);
+    expect(await isRegisteredWorktree(repo.clone, join(dir, "wt", "other"))).toBe(false);
+  });
+
+  it("refuses to remove a worktree with uncommitted changes and leaves it alone", async () => {
+    const dir = tempDir();
+    const { clone, path } = await worktreeFromOrigin(dir, "test/dirty");
+    writeFileSync(join(path, "README.md"), "edited\n");
+    await expect(removeWorktree(clone, path, "test/dirty")).rejects.toThrow();
+    expect(existsSync(join(path, "README.md"))).toBe(true);
+    expect(sh(clone, "branch", "--list", "test/dirty")).toContain("test/dirty");
+  });
+});
+
+describe("runSetupScript", () => {
+  it("finishes when the script exits, even if it left a background process running", async () => {
+    const dir = tempDir();
+    const output: string[] = [];
+    const started = Date.now();
+    const pidFile = join(dir, "pid");
+    let code: number;
+    try {
+      code = await runSetupScript(`sleep 30 & echo $! > "${pidFile}"; echo started`, dir, {}, (_s, text) => output.push(text));
+    } finally {
+      if (existsSync(pidFile)) process.kill(Number(readFileSync(pidFile, "utf8")));
+    }
+    expect(code).toBe(0);
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(output.join("")).toContain("started");
+    expect(output.join("")).toContain("left processes running");
+  });
+
+  it("returns the script's exit code", async () => {
+    expect(await runSetupScript("exit 3", tempDir(), {}, () => {})).toBe(3);
+  });
+
+  /** Runs a script whose background child ignores SIGTERM, and returns that child's pid once known. */
+  async function stubbornChild(dir: string, signal: AbortSignal, killSignal?: AbortSignal) {
+    const pidFile = join(dir, "pid");
+    const run = runSetupScript(stubbornChildScript(pidFile), dir, {}, () => {}, signal, killSignal);
+    run.catch(() => {}); // Rejections are asserted by the caller.
+    return { run, pid: await waitForPid(pidFile) };
+  }
+
+  it("when cancelled, settles once the script exits and still kills a child that ignores SIGTERM", async () => {
+    const abort = new AbortController();
+    const { run, pid } = await stubbornChild(tempDir(), abort.signal);
+    try {
+      const cancelledAt = Date.now();
+      abort.abort();
+      await expect(run).rejects.toThrow(/cancelled/);
+      // Settling doesn't wait for the 3 second SIGKILL that the stubborn child needs.
+      expect(Date.now() - cancelledAt).toBeLessThan(2000);
+      await waitFor(() => !isAlive(pid), "the child to be killed", 6000);
+    } finally {
+      if (isAlive(pid)) process.kill(pid, "SIGKILL");
+    }
+  });
+
+  it("the kill signal kills the script and its children at once, even mid-cancel", async () => {
+    const abort = new AbortController();
+    const kill = new AbortController();
+    const { run, pid } = await stubbornChild(tempDir(), abort.signal, kill.signal);
+    try {
+      abort.abort(); // a cancel already under way…
+      const killedAt = Date.now();
+      kill.abort(); // …and then nimis quits
+      await expect(run).rejects.toThrow(/cancelled/);
+      await waitFor(() => !isAlive(pid), "the child to be killed", 2000);
+      expect(Date.now() - killedAt).toBeLessThan(2000);
+    } finally {
+      if (isAlive(pid)) process.kill(pid, "SIGKILL");
+    }
+  });
+});
+
+describe("branch names", () => {
+  it("accepts usual prefixes and rejects ones git can't use", async () => {
+    expect(await isValidBranchPrefix("nimis/")).toBe(true);
+    expect(await isValidBranchPrefix("rigidity/")).toBe(true);
+    expect(await isValidBranchPrefix("bad prefix/")).toBe(false);
+    expect(await isValidBranchPrefix("x..y/")).toBe(false);
+  });
+
+  it("slugifies titles into branch-safe names", () => {
+    expect(slugify("Fix the login bug!")).toBe("fix-the-login-bug");
+    expect(slugify("")).toBe("thread");
+    expect(slugify("日本語のタイトル")).toBe("thread");
+    expect(slugify("!!!")).toBe("thread");
+    expect(slugify("a".repeat(100))).toHaveLength(40);
+    expect(slugify(`${"word ".repeat(20)}`)).not.toMatch(/-$/);
+  });
+});

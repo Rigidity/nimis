@@ -2,4 +2,70 @@
 
 # nimis
 
-Created in [T3 Code](https://t3.codes).
+A desktop orchestrator for Claude Code: projects, threads that each run a Claude Code session, and a git worktree per thread.
+
+## What works today
+
+- **Projects**: add any local git repository. Each project has a worktree setup script.
+- **Threads**: each thread runs a long-lived Claude Code session through the Claude Agent SDK. Follow-up messages go to the same session, and after a restart a thread resumes its stored session.
+- **Worktrees**: a new thread can get its own branch and worktree, created from the freshly fetched remote default branch, and then runs the project's setup script inside it. Setup output streams into the thread.
+- **Streaming**: replies stream in as Claude writes them and render as markdown, with highlighted code blocks and tables.
+- **Approvals**: in "Ask before tools" mode, a tool call waiting for permission shows Allow/Deny on its card. You can switch a thread's permission mode while it runs.
+- **Stop, rename, delete**: deleting a thread can also remove its worktree and branch. Git refuses if the worktree has uncommitted changes, and branches with unmerged work are kept.
+
+Planned next: linking issues and PRs, an MCP server so threads can control other threads, snoozing and settling, and other cleanup tools.
+
+## Running it
+
+```sh
+npm install          # also downloads the Electron binary
+npm run dev          # the desktop app, with hot reload
+npm run build        # production build into out/
+npm run typecheck
+npm test             # Vitest: backend flows with the fake agent, git against temporary repos, timeline logic
+```
+
+The app keeps its database at `~/Library/Application Support/nimis/nimis.db`. New worktrees go to `~/.nimis/worktrees/<project>/<thread>` by default; you can change the folder and the branch prefix in Settings.
+
+## Browser sandbox
+
+The sandbox runs the real backend in plain Node and serves the UI to any browser, so it can be tested with agent browsers (or by hand) without opening the desktop app.
+
+```sh
+npm run sandbox:fake   # scripted fake agent: no tokens, deterministic
+npm run sandbox        # real Claude Code sessions
+# → http://127.0.0.1:4791   (--port to change, --dir to use another data folder)
+```
+
+- All sandbox state lives in `.sandbox/`, which is gitignored: the database, a seeded `demo` repository and the worktrees. Delete the folder to start over.
+- The sandbox refuses to start if anything else is listening on its port, on IPv4 or IPv6.
+- "Add project" asks for a path with a prompt dialog instead of a folder picker. Opening paths in Finder is a no-op.
+- Vite hot reload works for UI changes. Restart the sandbox after changing backend code (`src/main`, `src/sandbox`).
+
+The fake agent (`src/sandbox/fakeRunner.ts`) reacts to words in each message:
+
+| Word in the message | What the fake agent does |
+| --- | --- |
+| `tools` | Calls Bash and Edit in one message, each needing approval in "Ask before tools" mode. |
+| `tool` | Calls Bash. In "Ask before tools" mode this raises an approval card. |
+| `agent` | Runs a subagent, whose own messages stay out of the main timeline. |
+| `slow` | Takes about 8 seconds, so you can test Stop. |
+| `fail` | Ends the turn with an error result. |
+| `apierror` | Ends the turn with an API error, the way a rate limit or overload does. |
+| `crash` | Ends the whole session with an error, like a Claude Code process that dies. |
+| `long` | Streams a long markdown reply, for testing streaming and scrolling. |
+| anything else | Echoes the message back. |
+
+## Layout
+
+```
+src/shared/types.ts       types shared by every layer, including the NimisApi contract
+src/main/                 backend: SQLite store, git and worktrees, Agent SDK runner, Electron entry
+  api.ts                  transport-independent handlers behind window.nimis
+  backend.ts              threads, sessions, approvals, worktree setup
+src/preload/              Electron bridge: window.nimis over IPC
+src/renderer/             React UI (shadcn/ui + Tailwind CSS); httpBridge.ts provides window.nimis over HTTP in the sandbox
+  src/components/ui/      shadcn/ui components, added with `npx shadcn@latest add <name>`
+  src/components/ai-elements/  Vercel AI Elements (conversation, message, tool, prompt input), adapted for nimis
+src/sandbox/              browser sandbox server and fake agent
+```

@@ -1,0 +1,41 @@
+import type { CreateThreadInput, NimisApi, PermissionMode, Project, Settings } from "@shared/types";
+import type { Backend } from "./backend";
+
+/** What differs between hosts: the Electron app uses native dialogs, the browser sandbox does not. */
+export interface HostServices {
+  pickDirectory(): Promise<string | null>;
+  openPath(path: string): Promise<void>;
+}
+
+type Handlers = { [K in Exclude<keyof NimisApi, "onEvent">]: (...args: Parameters<NimisApi[K]>) => unknown };
+
+/**
+ * The request handlers behind `window.nimis`, independent of transport. Electron serves them
+ * over IPC (src/main/index.ts); the sandbox serves them over HTTP (src/sandbox/server.ts).
+ */
+export function createHandlers(backend: Backend, host: HostServices): Handlers {
+  return {
+    listProjects: () => backend.listProjects(),
+    addProject: async () => {
+      const path = await host.pickDirectory();
+      return path ? backend.addProject(path) : null;
+    },
+    updateProject: (id: string, patch: Partial<Pick<Project, "name" | "setupScript">>) => backend.updateProject(id, patch),
+    removeProject: (id: string) => backend.removeProject(id),
+
+    listThreads: (projectId?: string) => backend.listThreads(projectId),
+    createThread: (input: CreateThreadInput) => backend.createThread(input),
+    sendMessage: (threadId: string, text: string) => backend.sendMessage(threadId, text),
+    interruptThread: (threadId: string) => backend.interruptThread(threadId),
+    setPermissionMode: (threadId: string, mode: PermissionMode) => backend.setPermissionMode(threadId, mode),
+    renameThread: (threadId: string, title: string) => backend.renameThread(threadId, title),
+    deleteThread: (threadId: string, removeWorktree: boolean) => backend.deleteThread(threadId, removeWorktree),
+    getEvents: (threadId: string) => backend.getEvents(threadId),
+    pendingApprovals: () => backend.pendingApprovals(),
+    resolveApproval: (id: string, allow: boolean, message?: string) => backend.resolveApproval(id, allow, message),
+    openPath: (path: string) => host.openPath(path),
+
+    getSettings: () => backend.getSettings(),
+    updateSettings: (patch: Partial<Settings>) => backend.updateSettings(patch),
+  };
+}

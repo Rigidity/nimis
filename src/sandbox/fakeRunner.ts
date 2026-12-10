@@ -1,0 +1,263 @@
+import { randomUUID } from "node:crypto";
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { PermissionMode, Thread } from "@shared/types";
+import type { AgentRunner, RunnerHooks } from "../main/runner";
+
+export interface FakeRunnerOptions {
+  /** Multiplies every delay; tests use a small value to run quickly. Default 1. */
+  timeScale?: number;
+}
+
+/**
+ * A scripted stand-in for a Claude Code session, so the UI can be exercised in a browser
+ * without spending tokens. What it does depends on words in each message:
+ *
+ * - "tools"    calls Bash and Edit in one message (each needs approval in "Ask before tools" mode)
+ * - "tool"     calls Bash; in "Ask before tools" mode this raises an approval request
+ * - "agent"    runs a subagent (Task) whose own messages must stay out of the main timeline
+ * - "slow"     takes about 8 seconds, so Stop can be tested
+ * - "fail"     ends the turn with an error result
+ * - "apierror" ends the turn with an API error (subtype "success" with is_error, like a rate limit)
+ * - "crash"    ends the whole session with an error, like a CLI that dies
+ * - "long"     streams a long markdown reply, to test streaming and scrolling
+ * - anything else gets a short echo reply
+ *
+ * Like the real SDK, each result lists the uuids of the messages it answered, and messages queued
+ * while a turn runs are answered together by the next turn. Permission modes behave like Claude
+ * Code's: "Ask before tools" asks for every tool, "Accept edits" asks for everything but file edits,
+ * and the other modes don't ask.
+ */
+export class FakeRunner implements AgentRunner {
+  private sessionId: string;
+  private mode: PermissionMode;
+  private queue: { text: string; uuid: string }[] = [];
+  private busy = false;
+  private cancelTurn: (() => void) | null = null;
+  private started = false;
+  private stopped = false;
+  private totalCost = 0;
+  private timeScale: number;
+
+  constructor(
+    thread: Thread,
+    private hooks: RunnerHooks,
+    options: FakeRunnerOptions = {},
+  ) {
+    this.sessionId = thread.sessionId ?? randomUUID();
+    this.mode = thread.permissionMode;
+    this.timeScale = options.timeScale ?? 1;
+  }
+
+  send(text: string, uuid: string): void {
+    this.queue.push({ text, uuid });
+    void this.drain();
+  }
+
+  async interrupt(): Promise<void> {
+    this.cancelTurn?.();
+  }
+
+  async setPermissionMode(mode: PermissionMode): Promise<void> {
+    this.mode = mode;
+  }
+
+  private exited?: Promise<void>;
+
+  stop(): Promise<void> {
+    if (this.exited) return this.exited;
+    this.stopped = true;
+    this.cancelTurn?.();
+    // Like the real SDK, the session finishes exiting a moment after it's asked to stop.
+    this.exited = new Promise((resolve) =>
+      setTimeout(() => {
+        this.hooks.onExit(null);
+        resolve();
+      }, 0),
+    );
+    return this.exited;
+  }
+
+  private crash(): void {
+    this.stopped = true;
+    this.hooks.onExit(new Error("The fake agent's session crashed."));
+  }
+
+  private async drain(): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    // Everything queued by the time a turn starts runs as that one turn.
+    while (this.queue.length && !this.stopped) await this.turn(this.queue.splice(0));
+    this.busy = false;
+  }
+
+  private needsApproval(tool: string): boolean {
+    if (this.mode === "default") return true;
+    if (this.mode === "acceptEdits") return !["Edit", "Write", "MultiEdit", "NotebookEdit"].includes(tool);
+    return false;
+  }
+
+  private emit(message: Record<string, unknown>): void {
+    if (!this.stopped) this.hooks.onMessage({ uuid: randomUUID(), session_id: this.sessionId, ...message } as unknown as SDKMessage);
+  }
+
+  private assistant(content: Record<string, unknown>[], parentToolUseId: string | null = null): void {
+    this.emit({ type: "assistant", parent_tool_use_id: parentToolUseId, message: { role: "assistant", content } });
+  }
+
+  private toolResult(toolUseId: string, content: string, isError: boolean, parentToolUseId: string | null = null): void {
+    this.emit({
+      type: "user",
+      parent_tool_use_id: parentToolUseId,
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolUseId, is_error: isError, content }] },
+    });
+  }
+
+  private async turn(batch: { text: string; uuid: string }[]): Promise<void> {
+    const text = batch.map((m) => m.text).join("\n");
+    const uuids = batch.map((m) => m.uuid);
+    const startedAt = Date.now();
+    const abort = new AbortController();
+    this.cancelTurn = () => abort.abort();
+    const wait = (ms: number) =>
+      new Promise<void>((resolve, reject) => {
+        const t = setTimeout(resolve, ms * this.timeScale);
+        abort.signal.addEventListener("abort", () => (clearTimeout(t), reject(new Error("interrupted"))), { once: true });
+      });
+    const lower = text.toLowerCase();
+    let steps = 1;
+    const result = (fields: Record<string, unknown>) =>
+      this.emit({
+        type: "result",
+        duration_ms: Date.now() - startedAt,
+        num_turns: steps,
+        total_cost_usd: this.totalCost,
+        user_message_uuid: uuids.at(-1),
+        user_message_uuids: uuids,
+        ...fields,
+      });
+
+    /** Calls a tool, asking for approval first when the permission mode requires it. Returns whether it ran. */
+    const callTool = async (id: string, name: string, input: Record<string, unknown>, output: string): Promise<boolean> => {
+      let allowed = true;
+      let denial = "";
+      if (this.needsApproval(name)) {
+        const decision = await this.hooks.requestApproval(name, input, id, "Fake agent asks for every tool call in this mode.", abort.signal);
+        allowed = decision.behavior === "allow";
+        if (decision.behavior === "deny") denial = decision.message;
+      }
+      if (abort.signal.aborted) throw new Error("interrupted");
+      await wait(300);
+      this.toolResult(id, allowed ? output : denial, !allowed);
+      return allowed;
+    };
+
+    try {
+      if (!this.started) {
+        this.started = true;
+        this.emit({ type: "system", subtype: "init", model: "fake-agent", cwd: "", tools: [], mcp_servers: [] });
+      }
+      await wait(lower.includes("slow") ? 8000 : 400);
+
+      if (lower.includes("crash")) {
+        this.crash();
+        return;
+      }
+
+      if (lower.includes("tools")) {
+        steps++;
+        const bash = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: "git status --short", description: "Show changed files" } };
+        const edit = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { file_path: "README.md", old_string: "hi", new_string: "hello" } };
+        this.assistant([
+          { type: "text", text: "I'll check the status and fix the README." },
+          { type: "tool_use", id: bash.id, name: "Bash", input: bash.input },
+          { type: "tool_use", id: edit.id, name: "Edit", input: edit.input },
+        ]);
+        const ranBash = await callTool(bash.id, "Bash", bash.input, " M README.md");
+        const ranEdit = await callTool(edit.id, "Edit", edit.input, "The file README.md has been updated.");
+        await wait(300);
+        this.assistant([{ type: "text", text: ranBash && ranEdit ? "Done: the README is updated." : "OK, I skipped what you denied." }]);
+      } else if (lower.includes("tool")) {
+        steps++;
+        const id = `toolu_${randomUUID().slice(0, 8)}`;
+        const input = { command: "ls -la", description: "List files in the working directory" };
+        this.assistant([{ type: "text", text: "Let me look at the files first." }, { type: "tool_use", id, name: "Bash", input }]);
+        const allowed = await callTool(id, "Bash", input, "total 8\ndrwxr-xr-x  4 you  staff  128 .\n-rw-r--r--  1 you  staff   12 README.md");
+        await wait(300);
+        this.assistant([{ type: "text", text: allowed ? "There's a README.md here and nothing else." : "OK, I won't run that." }]);
+      } else if (lower.includes("agent")) {
+        steps++;
+        const taskId = `toolu_${randomUUID().slice(0, 8)}`;
+        this.assistant([{ type: "tool_use", id: taskId, name: "Task", input: { description: "Survey the repo", prompt: "List the files" } }]);
+        // The subagent's own traffic carries parent_tool_use_id and belongs to the Task, not the thread.
+        const childId = `toolu_${randomUUID().slice(0, 8)}`;
+        await wait(300);
+        this.assistant([{ type: "text", text: "Subagent: looking around." }, { type: "tool_use", id: childId, name: "Glob", input: { pattern: "*" } }], taskId);
+        this.toolResult(childId, "README.md", false, taskId);
+        await wait(300);
+        this.toolResult(taskId, "The repo has a README and nothing else.", false);
+        this.assistant([{ type: "text", text: "The subagent found only a README." }]);
+      } else if (lower.includes("long")) {
+        // Stream it in chunks like the real SDK's partial messages, then send the finished block.
+        this.emit({ type: "stream_event", parent_tool_use_id: null, event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } });
+        for (let i = 0; i < LONG_REPLY.length; i += 24) {
+          await wait(30);
+          const chunk = LONG_REPLY.slice(i, i + 24);
+          this.emit({ type: "stream_event", parent_tool_use_id: null, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: chunk } } });
+        }
+        this.assistant([{ type: "text", text: LONG_REPLY }]);
+      } else if (!lower.includes("fail") && !lower.includes("apierror")) {
+        this.assistant([{ type: "text", text: `You said: ${text}` }]);
+      }
+
+      this.totalCost += 0.01;
+      if (lower.includes("apierror")) {
+        this.assistant([{ type: "text", text: "API Error: 529 Overloaded" }]);
+        result({ subtype: "success", is_error: true, result: "API Error: 529 Overloaded" });
+      } else if (lower.includes("fail")) {
+        result({ subtype: "error_during_execution", is_error: true });
+      } else {
+        result({ subtype: "success", is_error: false, result: "" });
+      }
+    } catch {
+      result({ subtype: "error_during_execution", is_error: true });
+    } finally {
+      this.cancelTurn = null;
+    }
+  }
+}
+
+/** A long, markdown-heavy reply for checking rendering and scrolling. */
+const LONG_REPLY = [
+  "## Plan",
+  "I looked through the repository. Here's what I'd change, in order:",
+  "1. **Extract the parser** into `src/parse.ts` so it can be tested on its own.",
+  "2. Replace the hand-rolled retry loop with a small `withRetry()` helper.",
+  "3. Add tests for the edge cases below.",
+  "",
+  "### Edge cases",
+  "- Empty input returns an empty list rather than throwing.",
+  "- Inputs over 1 MB are streamed instead of buffered.",
+  "- Windows line endings (`\\r\\n`) are normalized first.",
+  "",
+  "```ts",
+  "export async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {",
+  "  for (let i = 1; ; i++) {",
+  "    try {",
+  "      return await fn();",
+  "    } catch (err) {",
+  "      if (i >= attempts) throw err;",
+  "      await new Promise((r) => setTimeout(r, 2 ** i * 100));",
+  "    }",
+  "  }",
+  "}",
+  "```",
+  "",
+  "| File | Change | Risk |",
+  "| --- | --- | --- |",
+  "| `src/parse.ts` | New module | Low |",
+  "| `src/client.ts` | Uses `withRetry()` | Medium |",
+  "",
+  "> The retry change alters timing under load, so it's worth a quick look before merging.",
+  "",
+  ...Array.from({ length: 6 }, (_, i) => `Paragraph ${i + 1}: filler text for checking scrolling and wrapping. `.repeat(4) + "\n"),
+].join("\n");

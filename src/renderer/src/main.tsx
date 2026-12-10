@@ -1,0 +1,28 @@
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { App } from "./App";
+import { ErrorBoundary } from "./ErrorBoundary";
+import { installHttpBridge } from "./httpBridge";
+import { Toaster } from "@/components/ui/sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import "./styles.css";
+
+// In Electron the preload script provides window.nimis; in the browser sandbox it goes over HTTP.
+if (!window.nimis) installHttpBridge();
+
+// Follow the system appearance: shadcn's dark theme hangs off a `.dark` class on <html>.
+const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+const applyTheme = () => document.documentElement.classList.toggle("dark", darkQuery.matches);
+applyTheme();
+darkQuery.addEventListener("change", applyTheme);
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <ErrorBoundary>
+      <TooltipProvider delayDuration={400}>
+        <App />
+        <Toaster position="bottom-right" />
+      </TooltipProvider>
+    </ErrorBoundary>
+  </StrictMode>,
+);

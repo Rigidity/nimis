@@ -1,0 +1,535 @@
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, join } from "node:path";
+import type { PermissionResult, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import {
+  type ApprovalRequest,
+  type BackendEvent,
+  type CreateThreadInput,
+  type PermissionMode,
+  type Project,
+  type Settings,
+  type StoredEvent,
+  type Thread,
+  type SetupEnv,
+  type ThreadEvent,
+  isBusy,
+  isSettingUp,
+  resultFailed,
+  resultFailure,
+} from "@shared/types";
+import type { Store } from "./db";
+import { addWorktree, forgetMissingWorktree, isGitRepo, isRegisteredWorktree, isValidBranchPrefix, removeWorktree, resolveBaseRef, runSetupScript, slugify, workAtRisk } from "./git";
+import { type AgentRunner, type RunnerFactory, ThreadRunner } from "./runner";
+
+/** How long a delete waits for a stopped session to exit before removing its worktree anyway. */
+const STOP_TIMEOUT_MS = 5000;
+
+export const DEFAULT_SETTINGS: Settings = {
+  branchPrefix: "nimis/",
+  worktreesDir: join(homedir(), ".nimis", "worktrees"),
+  defaultModel: "",
+  defaultPermissionMode: "default",
+};
+
+interface PendingApproval {
+  request: ApprovalRequest;
+  resolve: (result: PermissionResult) => void;
+}
+
+/** A worktree thread that's still being created and set up. */
+interface Setup {
+  /** Cancels setup (SIGTERM to its script, SIGKILL after a few seconds). */
+  abort: AbortController;
+  /** Kills its script at once, even mid-cancel; used when nimis quits. */
+  kill: AbortController;
+  done: Promise<void>;
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+export class Backend {
+  private runners = new Map<string, AgentRunner>();
+  private approvals = new Map<string, PendingApproval>();
+  private setups = new Map<string, Setup>();
+  /** Text of the content block each thread is currently streaming. */
+  private partials = new Map<string, string>();
+  /**
+   * Messages sent to each thread's session that no result has answered yet. The thread is busy
+   * until this is empty; a session may answer several queued messages with one result.
+   */
+  private pending = new Map<string, string[]>();
+  /** Threads whose current turn the user stopped; their error result is expected, not a failure. */
+  private interrupted = new Set<string>();
+  /**
+   * Set while nimis quits. Sessions and setups ending then leave stored state as it was, so the
+   * next start sees what was cut off and records it (see the constructor).
+   */
+  private quitting = false;
+  /**
+   * Deletes in progress. These threads take no new messages, so no session can start in a vanishing
+   * worktree, and a second delete of the same thread shares the first one's outcome.
+   */
+  private deleting = new Map<string, Promise<{ keptBranch: string | null }>>();
+
+  constructor(
+    private store: Store,
+    private emit: (event: BackendEvent) => void,
+    private createRunner: RunnerFactory = (thread, hooks) => new ThreadRunner(thread, hooks),
+  ) {
+    // Sessions don't survive an app restart; anything mid-flight is now idle and resumes on the next message.
+    for (const t of store.listThreads()) {
+      if (isBusy(t.status)) {
+        // The turn was cut off without a result; the error marks where it ended, so the timeline
+        // doesn't treat its unfinished tool calls as live during the next turn.
+        store.appendEvent(t.id, { kind: "error", text: "nimis quit during this turn." });
+        store.updateThread(t.id, { status: "idle" });
+      }
+      if (isSettingUp(t.status)) {
+        const error = "nimis quit while this thread was being set up.";
+        store.appendEvent(t.id, { kind: "error", text: error, during: "setup" });
+        store.updateThread(t.id, { status: "error", error });
+      }
+    }
+  }
+
+  // Settings
+
+  getSettings(): Settings {
+    return this.store.getSettings(DEFAULT_SETTINGS);
+  }
+
+  async updateSettings(patch: Partial<Settings>): Promise<Settings> {
+    if (patch.branchPrefix !== undefined && !(await isValidBranchPrefix(patch.branchPrefix))) {
+      throw new Error(`"${patch.branchPrefix}" can't start a git branch name. Use something like "nimis/" or "yourname/".`);
+    }
+    for (const [key, value] of Object.entries(patch)) {
+      if (key in DEFAULT_SETTINGS) this.store.setSetting(key, value);
+    }
+    return this.getSettings();
+  }
+
+  // Projects
+
+  listProjects(): Project[] {
+    return this.store.listProjects();
+  }
+
+  async addProject(path: string): Promise<Project> {
+    const existing = this.store.findProjectByPath(path);
+    if (existing) return existing;
+    if (!(await isGitRepo(path))) throw new Error(`${path} is not a git repository.`);
+    const project: Project = { id: randomUUID(), name: basename(path), path, setupScript: "", createdAt: Date.now() };
+    this.store.insertProject(project);
+    this.emit({ type: "projects-changed" });
+    return project;
+  }
+
+  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript">>): Project {
+    this.store.updateProject(id, patch);
+    this.emit({ type: "projects-changed" });
+    return this.store.getProject(id)!;
+  }
+
+  async removeProject(id: string): Promise<void> {
+    const threads = this.store.listThreads(id);
+    await Promise.all(threads.map((t) => this.cancelSetup(t.id)));
+    for (const t of threads) this.stopRunner(t.id);
+    this.store.deleteProject(id);
+    this.emit({ type: "projects-changed" });
+  }
+
+  // Threads
+
+  listThreads(projectId?: string): Thread[] {
+    return this.store.listThreads(projectId);
+  }
+
+  getEvents(threadId: string): StoredEvent[] {
+    return this.store.listEvents(threadId);
+  }
+
+  async createThread(input: CreateThreadInput): Promise<Thread> {
+    const project = this.store.getProject(input.projectId);
+    if (!project) throw new Error("Unknown project.");
+    const settings = this.getSettings();
+    const prompt = input.prompt.trim();
+    if (!prompt) throw new Error("A thread needs a first message.");
+
+    const now = Date.now();
+    const id = randomUUID();
+    const title = input.title?.trim() || prompt.split("\n")[0].slice(0, 80);
+    const thread: Thread = {
+      id,
+      projectId: project.id,
+      title,
+      status: input.workspace === "worktree" ? "creating" : "idle",
+      workspace: input.workspace,
+      cwd: project.path,
+      worktreePath: null,
+      branch: null,
+      sessionId: null,
+      model: input.model || settings.defaultModel || null,
+      permissionMode: input.permissionMode ?? settings.defaultPermissionMode,
+      costUsd: 0,
+      error: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.store.insertThread(thread);
+    this.emit({ type: "thread-updated", thread });
+    this.appendEvent(id, { kind: "user", text: prompt });
+
+    if (thread.workspace === "worktree") {
+      // Worktree setup can take a while (fetch, install scripts); return now and report progress as events.
+      const abort = new AbortController();
+      const kill = new AbortController();
+      const done = this.setUpWorktree(thread, project, settings, prompt, abort.signal, kill.signal).finally(() => this.setups.delete(id));
+      this.setups.set(id, { abort, kill, done });
+    } else {
+      this.startTurn(id, prompt);
+    }
+    return thread;
+  }
+
+  private async setUpWorktree(
+    thread: Thread,
+    project: Project,
+    settings: Settings,
+    prompt: string,
+    signal: AbortSignal,
+    killSignal: AbortSignal,
+  ): Promise<void> {
+    try {
+      const slug = `${slugify(thread.title)}-${thread.id.slice(0, 6)}`;
+      const branch = `${settings.branchPrefix}${slug}`;
+      const worktreePath = join(settings.worktreesDir, slugify(project.name), slug);
+      this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Fetching and resolving the base branch…` });
+      const base = await resolveBaseRef(project.path, signal);
+      signal.throwIfAborted();
+      this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Creating worktree ${worktreePath} on ${branch} from ${base}` });
+      await addWorktree(project.path, worktreePath, branch, base);
+      if (signal.aborted) {
+        // Deleted while the worktree was being created: it's brand new and nothing has run in it.
+        await removeWorktree(project.path, worktreePath, branch).catch(() => {});
+        return;
+      }
+      this.update(thread.id, { worktreePath, branch, cwd: worktreePath, status: "setting-up" });
+
+      if (project.setupScript.trim()) {
+        this.appendEvent(thread.id, { kind: "setup", stream: "info", text: "Running setup script…" });
+        const code = await runSetupScript(
+          project.setupScript,
+          worktreePath,
+          { NIMIS_PROJECT_ROOT: project.path, NIMIS_WORKTREE_PATH: worktreePath, NIMIS_BRANCH: branch, NIMIS_THREAD_ID: thread.id } satisfies SetupEnv,
+          (stream, text) => this.appendEvent(thread.id, { kind: "setup", stream, text }),
+          signal,
+          killSignal,
+        );
+        if (code !== 0) throw new Error(`Setup script exited with code ${code}.`);
+        this.appendEvent(thread.id, { kind: "setup", stream: "info", text: "Setup script finished." });
+      }
+      signal.throwIfAborted();
+      this.startTurn(thread.id, prompt);
+    } catch (err) {
+      if (signal.aborted) {
+        // Cancelled because the thread is being deleted, or because nimis is quitting (the next start
+        // records that). If a delete then fails (the worktree has changes), the thread stays; say what
+        // happened instead of leaving it "setting up".
+        if (!this.quitting && this.store.getThread(thread.id)) {
+          this.appendEvent(thread.id, { kind: "error", text: "Setup was cancelled.", during: "setup" });
+          this.update(thread.id, { status: "error", error: "Setup was cancelled." });
+        }
+        return;
+      }
+      const message = errorMessage(err);
+      this.appendEvent(thread.id, { kind: "error", text: message, during: "setup" });
+      this.update(thread.id, { status: "error", error: message });
+    }
+  }
+
+  /** Stops a thread's worktree setup, if it's still running, and waits for it to wind down. */
+  private async cancelSetup(threadId: string): Promise<void> {
+    const setup = this.setups.get(threadId);
+    if (!setup) return;
+    setup.abort.abort();
+    await setup.done;
+  }
+
+  sendMessage(threadId: string, text: string): void {
+    const thread = this.mustThread(threadId);
+    if (isSettingUp(thread.status)) throw new Error("This thread is still being set up.");
+    if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
+    if (thread.workspace === "worktree" && !thread.worktreePath) {
+      // Running it anyway would put Claude in the project's main checkout, next to the user's own work.
+      throw new Error("This thread has no worktree to run in (it was never created, or was removed), so it has nowhere safe to run. Delete it and start a new thread.");
+    }
+    if (!existsSync(thread.cwd)) throw new Error(`The thread's folder ${thread.cwd} no longer exists.`);
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    this.appendEvent(threadId, { kind: "user", text: trimmed });
+    this.startTurn(threadId, trimmed);
+  }
+
+  private startTurn(threadId: string, text: string): void {
+    let runner = this.runners.get(threadId);
+    if (!runner) {
+      const thread = this.mustThread(threadId);
+      const created: AgentRunner = (runner = this.createRunner(thread, {
+        onMessage: (m) => this.onSdkMessage(threadId, m),
+        requestApproval: (toolName, input, toolUseId, reason, signal) =>
+          this.requestApproval(threadId, toolName, input, toolUseId, reason, signal),
+        onExit: (error) => {
+          // A session stopped earlier can finish exiting after a new one has started; leave that one be.
+          if (this.runners.has(threadId) && this.runners.get(threadId) !== created) return;
+          this.endSession(threadId);
+          const current = this.store.getThread(threadId);
+          if (!current || this.quitting) return;
+          if (error) {
+            this.appendEvent(threadId, { kind: "error", text: error.message });
+            this.update(threadId, { status: "error", error: error.message });
+            return;
+          }
+          // Ended mid-turn without a result (stopped for a delete that then failed, for example):
+          // mark where the turn ended, so its unfinished tool calls aren't shown as live later.
+          if (isBusy(current.status)) this.appendEvent(threadId, { kind: "error", text: "The session ended before this turn finished." });
+          if (current.status !== "error") {
+            this.update(threadId, { status: "idle" });
+          }
+        },
+      }));
+      this.runners.set(threadId, created);
+    }
+    const uuid = randomUUID();
+    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), uuid]);
+    // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
+    this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null });
+    runner.send(text, uuid);
+  }
+
+  private onSdkMessage(threadId: string, message: SDKMessage): void {
+    if (message.type === "stream_event") {
+      if (!message.parent_tool_use_id) this.onStreamEvent(threadId, message.event);
+      return;
+    }
+    // A finished message replaces whatever was streaming.
+    if ((message.type === "assistant" && !message.parent_tool_use_id) || message.type === "result") this.clearPartial(threadId);
+    if (message.type === "system" && message.subtype === "init") {
+      this.update(threadId, { sessionId: message.session_id, model: message.model });
+    }
+    if (message.type === "result") {
+      const wasInterrupted = this.interrupted.delete(threadId);
+      const failed = resultFailed(message);
+      if (wasInterrupted && failed) this.appendEvent(threadId, { kind: "interrupted" });
+      const stillBusy = this.answered(threadId, message.user_message_uuids ?? (message.user_message_uuid ? [message.user_message_uuid] : undefined));
+      const error = failed && !wasInterrupted ? resultFailure(message) : null;
+      // A queued follow-up is still running even if this turn failed; the failure stays in the timeline.
+      const status = stillBusy ? (this.hasPendingApproval(threadId) ? "awaiting-approval" : "running") : error ? "error" : "idle";
+      this.update(threadId, { status, costUsd: message.total_cost_usd, error });
+    }
+    // Keep the transcript to what the UI renders; skip high-frequency status chatter.
+    if (message.type === "assistant" || message.type === "user" || message.type === "result" || (message.type === "system" && message.subtype === "init")) {
+      this.appendEvent(threadId, { kind: "sdk", message });
+    }
+  }
+
+  /**
+   * Marks the messages a result answered and returns whether any sent message is still unanswered.
+   * Without uuids in the result (older CLIs), assume it answered the oldest one.
+   */
+  private answered(threadId: string, uuids: string[] | undefined): boolean {
+    const queue = this.pending.get(threadId) ?? [];
+    const rest = uuids ? queue.filter((u) => !uuids.includes(u)) : queue.slice(1);
+    if (rest.length) this.pending.set(threadId, rest);
+    else this.pending.delete(threadId);
+    return rest.length > 0;
+  }
+
+  private onStreamEvent(threadId: string, event: Extract<SDKMessage, { type: "stream_event" }>["event"]): void {
+    if (event.type === "content_block_start") {
+      // Each text block streams separately; tool calls and thinking aren't streamed to the UI.
+      if (event.content_block.type === "text") this.partials.set(threadId, "");
+      else this.clearPartial(threadId);
+    } else if (event.type === "content_block_delta" && event.delta.type === "text_delta" && this.partials.has(threadId)) {
+      const text = this.partials.get(threadId)! + event.delta.text;
+      this.partials.set(threadId, text);
+      this.emit({ type: "thread-partial", threadId, text });
+    }
+  }
+
+  private clearPartial(threadId: string): void {
+    if (this.partials.delete(threadId) && this.store.getThread(threadId)) this.emit({ type: "thread-partial", threadId, text: null });
+  }
+
+  async interruptThread(threadId: string): Promise<void> {
+    const runner = this.runners.get(threadId);
+    const status = this.store.getThread(threadId)?.status;
+    // Only a running turn can be stopped; a stray Stop must not mark the next turn as stopped.
+    if (!runner || !status || !isBusy(status)) return;
+    this.interrupted.add(threadId);
+    await runner.interrupt();
+  }
+
+  async setPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
+    this.update(threadId, { permissionMode: mode });
+    await this.runners.get(threadId)?.setPermissionMode(mode);
+  }
+
+  renameThread(threadId: string, title: string): void {
+    if (title.trim()) this.update(threadId, { title: title.trim() });
+  }
+
+  deleteThread(threadId: string, removeWorktreeToo: boolean): Promise<{ keptBranch: string | null }> {
+    const inProgress = this.deleting.get(threadId);
+    if (inProgress) return inProgress;
+    if (!this.store.getThread(threadId)) return Promise.reject(new Error("Unknown thread."));
+    const deletion = this.deleteThreadNow(threadId, removeWorktreeToo).finally(() => this.deleting.delete(threadId));
+    this.deleting.set(threadId, deletion);
+    return deletion;
+  }
+
+  private async deleteThreadNow(threadId: string, removeWorktreeToo: boolean): Promise<{ keptBranch: string | null }> {
+    // Stop setup first, so it can't create a worktree or write events after this returns.
+    await this.cancelSetup(threadId);
+    const thread = this.mustThread(threadId);
+    const project = this.store.getProject(thread.projectId);
+    const worktreePath = removeWorktreeToo && project && thread.worktreePath && existsSync(thread.worktreePath) ? thread.worktreePath : null;
+    const refuseIfAtRisk = async () => {
+      const risk = worktreePath && (await workAtRisk(worktreePath));
+      if (risk) throw new Error(`The worktree wasn't removed because ${risk}. The thread was kept.`);
+    };
+    // Refuse before stopping anything, so a delete that can't happen leaves the session running.
+    await refuseIfAtRisk();
+    // Wait for the session to exit (within reason), so nothing it ran is still writing to the worktree.
+    await Promise.race([this.stopRunner(threadId), new Promise((r) => setTimeout(r, STOP_TIMEOUT_MS))]);
+    let keptBranch: string | null = null;
+    if (worktreePath && project) {
+      // The session may have written something between the first check and exiting.
+      await refuseIfAtRisk();
+      try {
+        const { branchKept } = await removeWorktree(project.path, worktreePath, thread.branch);
+        if (branchKept) keptBranch = thread.branch;
+      } catch (err) {
+        if (!(await isRegisteredWorktree(project.path, worktreePath).catch(() => true))) {
+          // git got partway: it forgot the worktree but couldn't delete every file. Don't run here again.
+          const error = `The worktree was only partly removed: git no longer tracks it, and some files are left in ${worktreePath}.`;
+          this.appendEvent(threadId, { kind: "error", text: error });
+          this.update(threadId, { worktreePath: null, status: "error", error });
+          throw new Error(`${error} The thread was kept.`);
+        }
+        throw new Error(`Couldn't remove the worktree. The thread was kept.\n${errorMessage(err)}`);
+      }
+    }
+    if (removeWorktreeToo && project && thread.worktreePath && !worktreePath) {
+      // The folder was deleted outside nimis: there are no files to lose, but the branch is still there.
+      try {
+        const { branchKept } = await forgetMissingWorktree(project.path, thread.branch);
+        if (branchKept) keptBranch = thread.branch;
+      } catch (err) {
+        throw new Error(`Couldn't delete the thread's branch. The thread was kept.\n${errorMessage(err)}`);
+      }
+    }
+    void this.stopRunner(threadId); // In case anything started a session while the worktree was being removed.
+    this.store.deleteThread(threadId);
+    this.emit({ type: "thread-deleted", threadId });
+    return { keptBranch };
+  }
+
+  // Approvals
+
+  pendingApprovals(): ApprovalRequest[] {
+    return [...this.approvals.values()].map((a) => a.request);
+  }
+
+  private requestApproval(
+    threadId: string,
+    toolName: string,
+    input: Record<string, unknown>,
+    toolUseId: string,
+    reason: string | undefined,
+    signal: AbortSignal,
+  ): Promise<PermissionResult> {
+    const request: ApprovalRequest = { id: randomUUID(), threadId, toolUseId, toolName, input, reason };
+    return new Promise((resolve) => {
+      this.approvals.set(request.id, { request, resolve });
+      signal.addEventListener("abort", () => this.settleApproval(request.id, false, "Cancelled.", false), { once: true });
+      this.update(threadId, { status: "awaiting-approval" });
+      this.emit({ type: "approval-requested", request });
+    });
+  }
+
+  resolveApproval(id: string, allow: boolean, message?: string): void {
+    this.settleApproval(id, allow, message, true);
+  }
+
+  /** `byUser` is false when nimis declines on its own (session ended or cancelled), which isn't a denial. */
+  private settleApproval(id: string, allow: boolean, message: string | undefined, byUser: boolean): void {
+    const pending = this.approvals.get(id);
+    if (!pending) return;
+    this.approvals.delete(id);
+    const { threadId, input, toolUseId } = pending.request;
+    if (!allow && byUser) this.appendEvent(threadId, { kind: "denied", toolUseId });
+    pending.resolve(allow ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: message || "The user denied this tool call." });
+    this.emit({ type: "approval-resolved", id, threadId });
+    if (!this.hasPendingApproval(threadId) && this.store.getThread(threadId)?.status === "awaiting-approval") this.update(threadId, { status: "running" });
+  }
+
+  private hasPendingApproval(threadId: string): boolean {
+    return [...this.approvals.values()].some((a) => a.request.threadId === threadId);
+  }
+
+  private clearApprovals(threadId: string): void {
+    for (const [id, a] of this.approvals) {
+      if (a.request.threadId === threadId) this.settleApproval(id, false, "Session ended.", false);
+    }
+  }
+
+  // Lifecycle
+
+  shutdown(): void {
+    this.quitting = true;
+    // Nothing will wait for setup scripts, so kill them outright, including ones already being cancelled.
+    for (const setup of this.setups.values()) {
+      setup.kill.abort();
+      setup.abort.abort();
+    }
+    for (const id of [...this.runners.keys()]) this.stopRunner(id);
+  }
+
+  /** Stops a thread's session; resolves once it has exited. */
+  private stopRunner(threadId: string): Promise<void> {
+    const runner = this.runners.get(threadId);
+    this.endSession(threadId);
+    return runner?.stop() ?? Promise.resolve();
+  }
+
+  /** Forgets everything about a thread's session: its runner, queued messages, stream and approvals. */
+  private endSession(threadId: string): void {
+    this.runners.delete(threadId);
+    this.pending.delete(threadId);
+    this.interrupted.delete(threadId);
+    this.clearPartial(threadId);
+    this.clearApprovals(threadId);
+  }
+
+  private mustThread(id: string): Thread {
+    const t = this.store.getThread(id);
+    if (!t) throw new Error("Unknown thread.");
+    return t;
+  }
+
+  /** Updates a thread; a thread deleted in the meantime is left alone. */
+  private update(id: string, patch: Partial<Thread>): void {
+    const thread = this.store.updateThread(id, patch);
+    if (thread) this.emit({ type: "thread-updated", thread });
+  }
+
+  private appendEvent(threadId: string, event: ThreadEvent): void {
+    // Late output (a runner or setup script winding down) can arrive after the thread is deleted.
+    if (!this.store.getThread(threadId)) return;
+    this.emit({ type: "thread-event", event: this.store.appendEvent(threadId, event) });
+  }
+}
