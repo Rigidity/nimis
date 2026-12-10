@@ -1,8 +1,8 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { commit, makeClone, sh, tempDir } from "../test/helpers";
-import { addWorktree, isValidBranchPrefix, removeWorktree, resolveBaseRef, slugify } from "./git";
+import { addWorktree, isValidBranchPrefix, removeWorktree, resolveBaseRef, runSetupScript, slugify } from "./git";
 
 /** A worktree on `branch`, created from the freshly fetched remote default branch like nimis does. */
 async function worktreeFromOrigin(dir: string, branch: string) {
@@ -49,6 +49,38 @@ describe("removeWorktree", () => {
     await expect(removeWorktree(clone, path, "test/dirty")).rejects.toThrow();
     expect(existsSync(join(path, "README.md"))).toBe(true);
     expect(sh(clone, "branch", "--list", "test/dirty")).toContain("test/dirty");
+  });
+});
+
+describe("runSetupScript", () => {
+  it("finishes when the script exits, even if it left a background process running", async () => {
+    const dir = tempDir();
+    const output: string[] = [];
+    const started = Date.now();
+    const pidFile = join(dir, "pid");
+    const code = await runSetupScript(`sleep 30 & echo $! > "${pidFile}"; echo started`, dir, {}, (_s, text) => output.push(text));
+    process.kill(Number(readFileSync(pidFile, "utf8")));
+    expect(code).toBe(0);
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(output.join("")).toContain("started");
+    expect(output.join("")).toContain("left processes running");
+  });
+
+  it("returns the script's exit code", async () => {
+    expect(await runSetupScript("exit 3", tempDir(), {}, () => {})).toBe(3);
+  });
+
+  it("when cancelled, kills a background process that ignores SIGTERM", async () => {
+    const dir = tempDir();
+    const pidFile = join(dir, "pid");
+    const abort = new AbortController();
+    const run = runSetupScript(`(trap '' TERM; sleep 60) & echo $! > "${pidFile}"; wait`, dir, {}, () => {}, abort.signal);
+    await new Promise((r) => setTimeout(r, 300));
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    abort.abort();
+    await expect(run).rejects.toThrow(/cancelled/);
+    await new Promise((r) => setTimeout(r, 3500));
+    expect(() => process.kill(pid, 0)).toThrow();
   });
 });
 

@@ -127,7 +127,7 @@ export class FakeRunner implements AgentRunner {
         ...fields,
       });
 
-    /** Calls a tool, asking for approval first in "Ask before tools" mode. Returns whether it ran. */
+    /** Calls a tool, asking for approval first when the permission mode requires it. Returns whether it ran. */
     const callTool = async (id: string, name: string, input: Record<string, unknown>, output: string): Promise<boolean> => {
       let allowed = true;
       let denial = "";

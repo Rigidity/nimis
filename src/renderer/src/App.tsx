@@ -12,6 +12,9 @@ import {
   type Thread,
   type ThreadStatus,
   type Workspace,
+  isBusy,
+  isSettingUp,
+  SETUP_ENV,
 } from "@shared/types";
 import {
   AlertDialog,
@@ -353,8 +356,8 @@ function ThreadView({ thread, approvals }: { thread: Thread; approvals: Approval
   const [deleting, setDeleting] = useState(false);
   const [removeWorktree, setRemoveWorktree] = useState(true);
 
-  const busy = thread.status === "running" || thread.status === "awaiting-approval";
-  const settingUp = thread.status === "creating" || thread.status === "setting-up";
+  const busy = isBusy(thread.status);
+  const settingUp = isSettingUp(thread.status);
   // A worktree thread whose worktree was never created has nowhere safe to run.
   const stranded = thread.workspace === "worktree" && !thread.worktreePath && !settingUp;
   const canSend = !settingUp && !stranded;
@@ -660,7 +663,7 @@ function ProjectSettings({ project }: { project: Project }) {
           description={
             <>
               Runs in each new worktree before Claude starts, through your login shell. Available:{" "}
-              {["NIMIS_PROJECT_ROOT", "NIMIS_WORKTREE_PATH", "NIMIS_BRANCH", "NIMIS_THREAD_ID"].map((v) => (
+              {SETUP_ENV.map((v) => (
                 <code key={v} className="mr-1 rounded border bg-muted px-1 font-mono text-[11px]">
                   {v}
                 </code>

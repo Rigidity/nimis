@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
-import { buildItems, type ToolItem, toolCallState } from "./timelineItems";
+import { buildItems, currentTurnStart, type ToolItem, toolCallState } from "./timelineItems";
 
 const TOOL_ICONS: Record<string, LucideIcon> = {
   Bash: SquareTerminal,
@@ -126,14 +126,13 @@ export function Timeline({
   settingUp: boolean;
 }) {
   // Derived once per change of events or approvals, not on every streamed chunk.
-  const { items, lastSetupKey, shownToolIds, currentTurnStart } = useMemo(() => {
+  const { items, lastSetupKey, shownToolIds, turnStart } = useMemo(() => {
     const items = buildItems(events);
     return {
       items,
       lastSetupKey: items.findLast((i) => i.kind === "setup")?.key,
       shownToolIds: new Set(items.flatMap((i) => (i.kind === "tools" ? i.tools.map((t) => t.id) : []))),
-      // Only the current turn (after the last user message) can have tool calls still running.
-      currentTurnStart: items.findLastIndex((i) => i.kind === "user"),
+      turnStart: currentTurnStart(items),
     };
   }, [events]);
   const { approvalFor, orphanApprovals } = useMemo(
@@ -168,7 +167,7 @@ export function Timeline({
               return (
                 <div key={item.key} className="overflow-hidden rounded-lg border bg-card">
                   {item.tools.map((t) => (
-                    <ToolCall key={t.key} item={t} approval={approvalFor.get(t.id)} live={running && index > currentTurnStart} />
+                    <ToolCall key={t.key} item={t} approval={approvalFor.get(t.id)} live={running && index > turnStart} />
                   ))}
                 </div>
               );

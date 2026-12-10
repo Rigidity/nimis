@@ -153,3 +153,17 @@ export interface NimisApi {
 export function resultFailed(result: { subtype?: unknown; is_error?: unknown }): boolean {
   return result.subtype !== "success" || result.is_error === true;
 }
+
+/** A thread whose session is working on a turn (including waiting for an approval). */
+export function isBusy(status: ThreadStatus): boolean {
+  return status === "running" || status === "awaiting-approval";
+}
+
+/** A worktree thread whose worktree is still being created or set up. */
+export function isSettingUp(status: ThreadStatus): boolean {
+  return status === "creating" || status === "setting-up";
+}
+
+/** Environment variables a project's setup script receives. */
+export const SETUP_ENV = ["NIMIS_PROJECT_ROOT", "NIMIS_WORKTREE_PATH", "NIMIS_BRANCH", "NIMIS_THREAD_ID"] as const;
+export type SetupEnv = Record<(typeof SETUP_ENV)[number], string>;

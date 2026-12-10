@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { buildItems, toolCallState } from "./timelineItems";
+import { buildItems, currentTurnStart, toolCallState } from "./timelineItems";
 
 function stored(...events: ThreadEvent[]): StoredEvent[] {
   return events.map((event, i) => ({ seq: i + 1, threadId: "t", at: 0, event }));
@@ -42,6 +42,19 @@ describe("buildItems", () => {
     const items = buildItems(stored(toolUse("a"), { kind: "denied", toolUseId: "a" }, toolResult("a", "use rg instead", true)));
     const group = items.find((i) => i.kind === "tools");
     expect(group?.kind === "tools" && toolCallState(group.tools[0], false, false)).toBe("output-denied");
+  });
+
+  it("shows a call as denied when the denial was recorded before the call", () => {
+    const items = buildItems(stored({ kind: "denied", toolUseId: "a" }, toolUse("a")));
+    const group = items.find((i) => i.kind === "tools");
+    expect(group?.kind === "tools" && toolCallState(group.tools[0], false, false)).toBe("output-denied");
+  });
+
+  it("keeps a running tool call live when the user sends a follow-up mid-turn", () => {
+    const items = buildItems(stored({ kind: "user", text: "go" }, result({ subtype: "success" }), { kind: "user", text: "next" }, toolUse("a"), { kind: "user", text: "and also" }));
+    const index = items.findIndex((i) => i.kind === "tools");
+    // The tools come after the last result, so they belong to the turn in progress.
+    expect(index).toBeGreaterThan(currentTurnStart(items));
   });
 
   it("shows a tool error as an error", () => {

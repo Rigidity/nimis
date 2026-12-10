@@ -132,6 +132,14 @@ export function buildItems(events: StoredEvent[]): Item[] {
 }
 
 /**
+ * Where the turn in progress starts: just after the last turn's result. Tool calls after it can
+ * still be running while the thread is busy, even if the user has sent a follow-up since.
+ */
+export function currentTurnStart(items: Item[]): number {
+  return items.findLastIndex((i) => i.kind === "result");
+}
+
+/**
  * The states a tool call is shown in: a subset of `ToolState` in components/ai-elements/tool.tsx.
  * Declared here rather than imported so this module stays free of React; the backend tests use it.
  */

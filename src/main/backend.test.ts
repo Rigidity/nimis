@@ -51,7 +51,9 @@ describe("worktree threads", () => {
     expect(buildItems(events).find((i) => i.kind === "setup")).toMatchObject({ failed: true });
   });
 
-  it("deleting a thread right after creating it leaves no worktree or branch behind", async () => {
+  // Deleting while `git worktree add` itself runs takes a cleanup branch in setUpWorktree that a
+  // test can't time reliably; this covers deleting before the worktree exists.
+  it("deleting a thread before its worktree exists leaves no worktree or branch behind", async () => {
     const dir = tempDir();
     const repo = makeRepo(join(dir, "repo"));
     const t = await makeBackend(dir);
@@ -77,6 +79,24 @@ describe("worktree threads", () => {
     await t.backend.deleteThread(thread.id, true);
     expect(Date.now() - started).toBeLessThan(8000);
     expect(t.thread(thread.id)).toBeUndefined();
+  });
+
+  it("removing a project during a thread's setup stops the script", async () => {
+    const dir = tempDir();
+    const repo = makeRepo(join(dir, "repo"));
+    const t = await makeBackend(dir);
+    const project = await t.backend.addProject(repo);
+    const marker = join(dir, "still-running");
+    t.backend.updateProject(project.id, { setupScript: `echo started; sleep 2; touch "${marker}"` });
+    const thread = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => t.backend.getEvents(thread.id).some((e) => e.event.kind === "setup" && e.event.text.includes("started")), "the script to start");
+
+    await t.backend.removeProject(project.id);
+
+    expect(t.backend.listProjects()).toHaveLength(0);
+    await new Promise((r) => setTimeout(r, 2500));
+    expect(existsSync(marker)).toBe(false);
+    expect(t.runnersCreated()).toBe(0);
   });
 
   it("deleting a thread during its setup script stops the script and removes the worktree", async () => {
@@ -130,6 +150,33 @@ describe("turns", () => {
     return { ...t, created };
   }
 
+  it("allowing a tool call runs it, and the status follows the approval", async () => {
+    const t = await localThread("use a tool");
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
+    expect(t.statusOf(t.created.id)).toBe("awaiting-approval");
+    const [request] = t.backend.pendingApprovals();
+    t.backend.resolveApproval(request.id, true);
+    expect(t.statusOf(t.created.id)).toBe("running");
+    await waitFor(() => t.statusOf(t.created.id) === "idle", "the turn to finish");
+    const toolResult = t.backend.getEvents(t.created.id).flatMap((e) => {
+      const m = e.event.kind === "sdk" ? (e.event.message as { type: string; message?: { content?: { type: string; is_error?: boolean }[] } }) : null;
+      return m?.type === "user" ? (m.message?.content ?? []).filter((b) => b.type === "tool_result") : [];
+    });
+    expect(toolResult).toEqual([expect.objectContaining({ is_error: false })]);
+    expect(t.eventKinds(t.created.id)).not.toContain("denied");
+  });
+
+  it("stopping a thread while it waits on an approval cancels the call without calling it denied", async () => {
+    const t = await localThread("use a tool");
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
+    await t.backend.interruptThread(t.created.id);
+    await waitFor(() => t.results(t.created.id).length === 1, "the result");
+    expect(t.statusOf(t.created.id)).toBe("idle");
+    expect(t.backend.pendingApprovals()).toHaveLength(0);
+    expect(t.eventKinds(t.created.id)).toContain("interrupted");
+    expect(t.eventKinds(t.created.id)).not.toContain("denied");
+  });
+
   it("a Stop while idle doesn't make the next failed turn look stopped", async () => {
     const t = await localThread();
     await waitFor(() => t.statusOf(t.created.id) === "idle", "the first turn");
@@ -143,7 +190,7 @@ describe("turns", () => {
     const t = await localThread("slow please");
     await waitFor(() => t.statusOf(t.created.id) === "running", "the turn to start");
     await t.backend.interruptThread(t.created.id);
-    await waitFor(() => t.backend.getEvents(t.created.id).some((e) => e.event.kind === "sdk" && (e.event.message as { type: string }).type === "result"), "the result");
+    await waitFor(() => t.results(t.created.id).length === 1, "the result");
     expect(t.statusOf(t.created.id)).toBe("idle");
     expect(t.backend.getEvents(t.created.id).some((e) => e.event.kind === "interrupted")).toBe(true);
   });
@@ -151,8 +198,8 @@ describe("turns", () => {
   it("a follow-up queued during a turn keeps the thread busy until it's answered", async () => {
     const t = await localThread("slow one");
     t.backend.sendMessage(t.created.id, "two");
-    await waitFor(() => t.backend.getEvents(t.created.id).filter((e) => e.event.kind === "sdk" && (e.event.message as { type: string }).type === "result").length === 2, "both results");
-    const statuses = t.events.flatMap((e) => (e.type === "thread-updated" && e.thread.id === t.created.id ? [e.thread.status] : []));
+    await waitFor(() => t.results(t.created.id).length === 2, "both results");
+    const statuses = t.statuses(t.created.id);
     // Once the first turn starts, the thread only goes idle once, after the second answer.
     const afterStart = statuses.slice(statuses.indexOf("running"));
     expect(afterStart.filter((s) => s === "idle")).toHaveLength(1);
@@ -163,12 +210,10 @@ describe("turns", () => {
     const t = await localThread("slow one");
     t.backend.sendMessage(t.created.id, "two");
     t.backend.sendMessage(t.created.id, "three");
-    const results = () =>
-      t.backend.getEvents(t.created.id).flatMap((e) => (e.event.kind === "sdk" && (e.event.message as { type: string }).type === "result" ? [e.event.message as { user_message_uuids: string[] }] : []));
-    await waitFor(() => results().length === 2, "both results");
+    await waitFor(() => t.results(t.created.id).length === 2, "both results");
     // The fake answers the two queued follow-ups together, like Claude Code can.
-    expect(results()[1].user_message_uuids).toHaveLength(2);
-    const statuses = t.events.flatMap((e) => (e.type === "thread-updated" && e.thread.id === t.created.id ? [e.thread.status] : []));
+    expect(t.results(t.created.id)[1].user_message_uuids).toHaveLength(2);
+    const statuses = t.statuses(t.created.id);
     const afterStart = statuses.slice(statuses.indexOf("running"));
     expect(afterStart.filter((s) => s === "idle")).toHaveLength(1);
     expect(afterStart.at(-1)).toBe("idle");
@@ -177,7 +222,7 @@ describe("turns", () => {
   it("a failed turn with a follow-up queued stays running, and the follow-up can be stopped", async () => {
     const t = await localThread("apierror");
     t.backend.sendMessage(t.created.id, "slow");
-    const resultCount = () => t.backend.getEvents(t.created.id).filter((e) => e.event.kind === "sdk" && (e.event.message as { type: string }).type === "result").length;
+    const resultCount = () => t.results(t.created.id).length;
     await waitFor(() => resultCount() === 1, "the failed turn");
     expect(t.statusOf(t.created.id)).toBe("running");
     await t.backend.interruptThread(t.created.id);
@@ -296,6 +341,23 @@ describe("restarts", () => {
     expect(buildItems(backend.getEvents("setting-up")).find((i) => i.kind === "setup")).toMatchObject({ failed: true });
     // The session id survives, so the next message resumes the same session.
     expect(backend.listThreads().find((t) => t.id === "running")!.sessionId).toBe("s");
+  });
+
+  it("the next message after a restart resumes the stored session", async () => {
+    const dir = tempDir();
+    const repo = makeRepo(join(dir, "repo"));
+    const first = await makeBackend(dir);
+    const project = await first.backend.addProject(repo);
+    const thread = await first.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => first.statusOf(thread.id) === "idle", "the first turn");
+    const sessionId = first.thread(thread.id)!.sessionId;
+    expect(sessionId).toBeTruthy();
+    first.backend.shutdown();
+
+    const second = await makeBackend(dir); // same database
+    second.backend.sendMessage(thread.id, "still there?");
+    await waitFor(() => second.statusOf(thread.id) === "idle", "the resumed turn");
+    expect(second.runnerThreads.map((r) => r.sessionId)).toEqual([sessionId]);
   });
 
   it("migrates a version 1 database, marking the threads that have a worktree", () => {

@@ -12,7 +12,10 @@ import {
   type Settings,
   type StoredEvent,
   type Thread,
+  type SetupEnv,
   type ThreadEvent,
+  isBusy,
+  isSettingUp,
   resultFailed,
 } from "@shared/types";
 import type { Store } from "./db";
@@ -62,8 +65,8 @@ export class Backend {
   ) {
     // Sessions don't survive an app restart; anything mid-flight is now idle and resumes on the next message.
     for (const t of store.listThreads()) {
-      if (t.status === "running" || t.status === "awaiting-approval") store.updateThread(t.id, { status: "idle" });
-      if (t.status === "creating" || t.status === "setting-up") {
+      if (isBusy(t.status)) store.updateThread(t.id, { status: "idle" });
+      if (isSettingUp(t.status)) {
         const error = "nimis quit while this thread was being set up.";
         store.appendEvent(t.id, { kind: "error", text: error, during: "setup" });
         store.updateThread(t.id, { status: "error", error });
@@ -191,7 +194,7 @@ export class Backend {
         const code = await runSetupScript(
           project.setupScript,
           worktreePath,
-          { NIMIS_PROJECT_ROOT: project.path, NIMIS_WORKTREE_PATH: worktreePath, NIMIS_BRANCH: branch, NIMIS_THREAD_ID: thread.id },
+          { NIMIS_PROJECT_ROOT: project.path, NIMIS_WORKTREE_PATH: worktreePath, NIMIS_BRANCH: branch, NIMIS_THREAD_ID: thread.id } satisfies SetupEnv,
           (stream, text) => this.appendEvent(thread.id, { kind: "setup", stream, text }),
           signal,
         );
@@ -218,7 +221,7 @@ export class Backend {
 
   sendMessage(threadId: string, text: string): void {
     const thread = this.mustThread(threadId);
-    if (thread.status === "creating" || thread.status === "setting-up") throw new Error("This thread is still being set up.");
+    if (isSettingUp(thread.status)) throw new Error("This thread is still being set up.");
     if (thread.workspace === "worktree" && !thread.worktreePath) {
       // Running it anyway would put Claude in the project's main checkout, next to the user's own work.
       throw new Error("This thread's worktree was never created, so it has nowhere safe to run. Delete it and start a new thread.");
@@ -321,7 +324,7 @@ export class Backend {
     const runner = this.runners.get(threadId);
     const status = this.store.getThread(threadId)?.status;
     // Only a running turn can be stopped; a stray Stop must not mark the next turn as stopped.
-    if (!runner || (status !== "running" && status !== "awaiting-approval")) return;
+    if (!runner || !status || !isBusy(status)) return;
     this.interrupted.add(threadId);
     await runner.interrupt();
   }

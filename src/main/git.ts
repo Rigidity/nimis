@@ -39,12 +39,7 @@ async function defaultRemote(repo: string): Promise<string | null> {
   }
 }
 
-/** The default remote and its default branch as a ref (e.g. "origin/main"), from what was last fetched. */
-async function remoteDefaultBranch(repo: string): Promise<{ remote: string; ref: string | null } | null> {
-  const remote = await defaultRemote(repo);
-  return remote ? { remote, ref: await remoteDefaultRef(repo, remote) } : null;
-}
-
+/** The remote's default branch as a ref (e.g. "origin/main"), from what was last fetched. */
 async function remoteDefaultRef(repo: string, remote: string): Promise<string | null> {
   try {
     return await git(repo, "symbolic-ref", "--short", `refs/remotes/${remote}/HEAD`);
@@ -100,7 +95,8 @@ export async function removeWorktree(repo: string, path: string, branch: string 
     // Worktree branches have no upstream, so -d compares with the main checkout's HEAD, which is
     // often a stale local default branch. The branch is just as safe to delete if every commit
     // on it is already on the remote's default branch.
-    const ref = (await remoteDefaultBranch(repo))?.ref;
+    const remote = await defaultRemote(repo);
+    const ref = remote ? await remoteDefaultRef(repo, remote) : null;
     if (ref) {
       try {
         await git(repo, "merge-base", "--is-ancestor", branch, ref);
@@ -129,12 +125,19 @@ export function slugify(text: string, max = 40): string {
   return slug || "thread";
 }
 
-/** Runs a project's setup script in a new worktree, streaming its output. Resolves with the exit code. */
+/** How long to wait for a setup script's output after it exits, before giving up on the pipes. */
+const OUTPUT_GRACE_MS = 1000;
+
+/**
+ * Runs a project's setup script in a new worktree, streaming its output. Resolves with the exit
+ * code once the script exits, even if it left a background process (a dev server, a watcher)
+ * holding its output open.
+ */
 export function runSetupScript(
   script: string,
   cwd: string,
   env: Record<string, string>,
-  onOutput: (stream: "stdout" | "stderr", text: string) => void,
+  onOutput: (stream: "stdout" | "stderr" | "info", text: string) => void,
   signal?: AbortSignal,
 ): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -145,33 +148,46 @@ export function runSetupScript(
       try {
         if (child.pid) process.kill(-child.pid, sig);
       } catch {
-        // Already exited.
+        // The whole group has exited.
       }
     };
-    let forceKill: NodeJS.Timeout | undefined;
+    let settled = false;
+    const settle = (finish: () => void) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", cancel);
+      finish();
+    };
+    // Cancelling settles once the script has exited, so the caller can then remove its worktree.
     const cancel = () => {
       signalGroup("SIGTERM");
-      // A script that ignores SIGTERM must not hold up deleting its thread.
-      forceKill = setTimeout(() => signalGroup("SIGKILL"), 3000);
-      forceKill.unref();
+      // Anything in the group that ignores SIGTERM gets SIGKILL, even after the shell itself exits.
+      setTimeout(() => signalGroup("SIGKILL"), 3000).unref();
     };
     signal?.addEventListener("abort", cancel, { once: true });
     child.stdout.on("data", (d: Buffer) => onOutput("stdout", d.toString()));
     child.stderr.on("data", (d: Buffer) => onOutput("stderr", d.toString()));
-    child.on("error", reject);
-    // Once cancelled, settle when the script exits rather than when its pipes close: a process it
-    // left running in the background could keep them open indefinitely.
-    child.on("exit", () => {
+    child.on("error", (err) => settle(() => reject(err)));
+    child.on("exit", (code) => {
       if (signal?.aborted) {
-        clearTimeout(forceKill);
-        reject(new Error("Setup was cancelled."));
+        settle(() => reject(new Error("Setup was cancelled.")));
+        return;
       }
-    });
-    child.on("close", (code) => {
-      signal?.removeEventListener("abort", cancel);
-      clearTimeout(forceKill);
-      if (signal?.aborted) reject(new Error("Setup was cancelled."));
-      else resolve(code ?? 1);
+      // Output usually finishes within moments of exit; if a background process still holds the
+      // pipes after the grace period, stop reading them rather than wait for it.
+      const grace = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        settle(() => {
+          onOutput("info", "The setup script left processes running in the background.");
+          resolve(code ?? 1);
+        });
+      }, OUTPUT_GRACE_MS);
+      grace.unref();
+      child.once("close", () => {
+        clearTimeout(grace);
+        settle(() => resolve(code ?? 1));
+      });
     });
   });
 }
