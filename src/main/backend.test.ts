@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -329,6 +329,26 @@ describe("worktree threads", () => {
     expect(result.keptBranch).toBe(branch);
     expect(existsSync(worktreePath!)).toBe(false);
     expect(sh(repo, "branch", "--list", branch!)).toContain(branch!);
+  });
+  it("deleting a thread whose worktree folder was deleted by hand cleans up its branch, or says it kept it", async () => {
+    const t = await makeProject();
+    const { repo, project } = t;
+    const make = async () => {
+      const thread = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "worktree" });
+      await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+      return { thread, ...t.thread(thread.id)! };
+    };
+    const merged = await make();
+    const ownWork = await make();
+    commit(ownWork.worktreePath!, "work.txt", "work\n");
+    rmSync(merged.worktreePath!, { recursive: true });
+    rmSync(ownWork.worktreePath!, { recursive: true });
+
+    expect(await t.backend.deleteThread(merged.thread.id, true)).toEqual({ keptBranch: null });
+    expect(sh(repo, "branch", "--list", merged.branch!)).toBe("");
+    expect(await t.backend.deleteThread(ownWork.thread.id, true)).toEqual({ keptBranch: ownWork.branch });
+    expect(sh(repo, "branch", "--list", ownWork.branch!)).toContain(ownWork.branch!);
+    expect(sh(repo, "worktree", "list").split("\n")).toHaveLength(1);
   });
 });
 

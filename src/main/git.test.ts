@@ -1,8 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { commit, isAlive, makeClone, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
-import { addWorktree, isValidBranchPrefix, removeWorktree, resolveBaseRef, runSetupScript, slugify, workAtRisk } from "./git";
+import { addWorktree, isRegisteredWorktree, isValidBranchPrefix, removeWorktree, resolveBaseRef, runSetupScript, slugify, workAtRisk } from "./git";
 
 /** A worktree on `branch`, created from the freshly fetched remote default branch like nimis does. */
 async function worktreeFromOrigin(dir: string, branch: string) {
@@ -127,6 +127,18 @@ describe("removeWorktree", () => {
     // A detached HEAD on a commit a branch contains is fine.
     sh(path, "checkout", "-q", "--detach", "test/detached");
     expect(await workAtRisk(path)).toBeNull();
+  });
+
+  it("recognises a registered worktree by either its real path or a path through a symlink", async () => {
+    const dir = realpathSync(tempDir());
+    const link = join(dir, "link");
+    symlinkSync(dir, link);
+    const repo = makeClone(dir);
+    const path = join(link, "wt", "thread"); // git records the path it was given, through the link
+    await addWorktree(repo.clone, path, "test/symlinked", await resolveBaseRef(repo.clone));
+    expect(await isRegisteredWorktree(repo.clone, path)).toBe(true);
+    expect(await isRegisteredWorktree(repo.clone, join(dir, "wt", "thread"))).toBe(true);
+    expect(await isRegisteredWorktree(repo.clone, join(dir, "wt", "other"))).toBe(false);
   });
 
   it("refuses to remove a worktree with uncommitted changes and leaves it alone", async () => {

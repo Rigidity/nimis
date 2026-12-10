@@ -110,10 +110,6 @@ export async function workAtRisk(path: string): Promise<string | null> {
   return null;
 }
 
-/**
- * Removes a worktree (refusing if it has uncommitted changes) and then its branch, unless the
- * branch has commits that aren't merged anywhere. Resolves with whether the branch was kept.
- */
 /** Whether git still lists `path` as one of `repo`'s worktrees. */
 export async function isRegisteredWorktree(repo: string, path: string): Promise<boolean> {
   const list = await git(repo, "worktree", "list", "--porcelain");
@@ -127,10 +123,28 @@ export async function isRegisteredWorktree(repo: string, path: string): Promise<
   return list.split("\n").some((line) => line.startsWith("worktree ") && real(line.slice("worktree ".length)) === real(path));
 }
 
+/**
+ * Removes a worktree (refusing if it has uncommitted changes) and then its branch, unless the
+ * branch has commits that aren't merged anywhere. Resolves with whether the branch was kept.
+ */
 export async function removeWorktree(repo: string, path: string, branch: string | null): Promise<{ branchKept: boolean }> {
   // `git worktree remove` checks for untracked files the way `git status` lists them, so with
   // status.showUntrackedFiles=no in the user's config it would delete them. Override it.
   await git(repo, "-c", "status.showUntrackedFiles=normal", "worktree", "remove", path);
+  return deleteBranch(repo, branch);
+}
+
+/**
+ * For a worktree whose folder is already gone: forgets the missing worktree (`git worktree prune`
+ * only drops entries whose folders no longer exist) and deletes its branch as `removeWorktree` would.
+ */
+export async function forgetMissingWorktree(repo: string, branch: string | null): Promise<{ branchKept: boolean }> {
+  await git(repo, "worktree", "prune");
+  return deleteBranch(repo, branch);
+}
+
+/** Deletes a worktree's branch unless it has commits that aren't merged anywhere. */
+async function deleteBranch(repo: string, branch: string | null): Promise<{ branchKept: boolean }> {
   if (!branch) return { branchKept: false };
   try {
     // -d: git refuses if the branch isn't merged into HEAD (or its upstream).

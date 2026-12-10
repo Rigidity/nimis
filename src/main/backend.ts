@@ -20,7 +20,7 @@ import {
   resultFailure,
 } from "@shared/types";
 import type { Store } from "./db";
-import { addWorktree, isGitRepo, isRegisteredWorktree, isValidBranchPrefix, removeWorktree, resolveBaseRef, runSetupScript, slugify, workAtRisk } from "./git";
+import { addWorktree, forgetMissingWorktree, isGitRepo, isRegisteredWorktree, isValidBranchPrefix, removeWorktree, resolveBaseRef, runSetupScript, slugify, workAtRisk } from "./git";
 import { type AgentRunner, type RunnerFactory, ThreadRunner } from "./runner";
 
 /** How long a delete waits for a stopped session to exit before removing its worktree anyway. */
@@ -421,6 +421,15 @@ export class Backend {
           throw new Error(`${error} The thread was kept.`);
         }
         throw new Error(`Couldn't remove the worktree. The thread was kept.\n${errorMessage(err)}`);
+      }
+    }
+    if (removeWorktreeToo && project && thread.worktreePath && !worktreePath) {
+      // The folder was deleted outside nimis: there are no files to lose, but the branch is still there.
+      try {
+        const { branchKept } = await forgetMissingWorktree(project.path, thread.branch);
+        if (branchKept) keptBranch = thread.branch;
+      } catch (err) {
+        throw new Error(`Couldn't delete the thread's branch. The thread was kept.\n${errorMessage(err)}`);
       }
     }
     void this.stopRunner(threadId); // In case anything started a session while the worktree was being removed.
