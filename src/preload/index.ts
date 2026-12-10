@@ -16,6 +16,7 @@ const api: NimisApi = {
   sendMessage: call("sendMessage"),
   interruptThread: call("interruptThread"),
   setPermissionMode: call("setPermissionMode"),
+  setEffort: call("setEffort"),
   renameThread: call("renameThread"),
   deleteThread: call("deleteThread"),
   getEvents: call("getEvents"),

@@ -11,6 +11,7 @@ A desktop orchestrator for Claude Code: projects, threads that each run a Claude
 - **Worktrees**: a new thread can get its own branch and worktree, created from the freshly fetched remote default branch, and then runs the project's setup script inside it. Setup output streams into the thread.
 - **Streaming**: replies stream in as Claude writes them and render as markdown, with highlighted code blocks and tables.
 - **Approvals**: in "Ask before tools" mode, a tool call waiting for permission shows Allow/Deny on its card. You can switch a thread's permission mode while it runs.
+- **Reasoning effort**: each thread has its own effort level (Low to Max), starting from the default in settings (Medium). You can change it at any time, including while a turn runs.
 - **Stop, rename, delete**: deleting a thread can also remove its worktree and branch. Git refuses if the worktree has uncommitted changes, and branches with unmerged work are kept.
 
 Planned next: linking issues and PRs, an MCP server so threads can control other threads, snoozing and settling, and other cleanup tools.

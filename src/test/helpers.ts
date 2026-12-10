@@ -112,9 +112,13 @@ export async function makeBackend(dir: string) {
   const events: BackendEvent[] = [];
   /** The thread each session was started for, as the runner saw it (cwd, session id, mode). */
   const runnerThreads: Thread[] = [];
+  /** Every session started, oldest first. */
+  const runners: FakeRunner[] = [];
   const backend = new Backend(store, (e) => events.push(e), (thread, hooks) => {
     runnerThreads.push(thread);
-    return new FakeRunner(thread, hooks, { timeScale: 0.02 });
+    const runner = new FakeRunner(thread, hooks, { timeScale: 0.02 });
+    runners.push(runner);
+    return runner;
   });
   await backend.updateSettings({ worktreesDir: join(dir, "worktrees"), branchPrefix: "test/" });
   return {
@@ -122,6 +126,7 @@ export async function makeBackend(dir: string) {
     backend,
     events,
     runnerThreads,
+    runners,
     runnersCreated: () => runnerThreads.length,
     thread: (id: string) => store.getThread(id),
     statusOf: (id: string) => store.getThread(id)?.status,

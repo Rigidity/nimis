@@ -66,8 +66,8 @@ if (backend.getSettings().worktreesDir === DEFAULT_SETTINGS.worktreesDir) {
   await backend.updateSettings({ worktreesDir: join(dir, "worktrees"), branchPrefix: "sandbox/" });
 }
 
-// Real sessions here are for testing nimis, so default new threads to the cheapest model. A thread
-// can still pick another, and a default chosen in the sandbox's settings is kept.
+// Real sessions here are for testing nimis, so default new threads to the cheapest model instead of
+// the app's default. A thread can still pick another, and a sandbox default other than the app's is kept.
 if (backend.getSettings().defaultModel === DEFAULT_SETTINGS.defaultModel) {
   await backend.updateSettings({ defaultModel: "claude-haiku-5-5" });
 }

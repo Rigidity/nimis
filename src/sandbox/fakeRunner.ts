@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { PermissionMode, Thread } from "@shared/types";
+import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import type { AgentRunner, RunnerHooks } from "../main/runner";
 
 export interface FakeRunnerOptions {
@@ -30,6 +30,8 @@ export interface FakeRunnerOptions {
 export class FakeRunner implements AgentRunner {
   private sessionId: string;
   private mode: PermissionMode;
+  /** The level the fake was told to use; it doesn't change what the fake does. */
+  effort: EffortLevel;
   private queue: { text: string; uuid: string }[] = [];
   private busy = false;
   private cancelTurn: (() => void) | null = null;
@@ -45,6 +47,7 @@ export class FakeRunner implements AgentRunner {
   ) {
     this.sessionId = thread.sessionId ?? randomUUID();
     this.mode = thread.permissionMode;
+    this.effort = thread.effort;
     this.timeScale = options.timeScale ?? 1;
   }
 
@@ -59,6 +62,10 @@ export class FakeRunner implements AgentRunner {
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
     this.mode = mode;
+  }
+
+  async setEffort(effort: EffortLevel): Promise<void> {
+    this.effort = effort;
   }
 
   private exited?: Promise<void>;

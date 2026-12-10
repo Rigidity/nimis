@@ -1,4 +1,4 @@
-import type { CreateThreadInput, NimisApi, PermissionMode, Project, Settings } from "@shared/types";
+import type { CreateThreadInput, EffortLevel, NimisApi, PermissionMode, Project, Settings } from "@shared/types";
 import type { Backend } from "./backend";
 
 /** What differs between hosts: the Electron app uses native dialogs, the browser sandbox does not. */
@@ -28,6 +28,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     sendMessage: (threadId: string, text: string) => backend.sendMessage(threadId, text),
     interruptThread: (threadId: string) => backend.interruptThread(threadId),
     setPermissionMode: (threadId: string, mode: PermissionMode) => backend.setPermissionMode(threadId, mode),
+    setEffort: (threadId: string, effort: EffortLevel) => backend.setEffort(threadId, effort),
     renameThread: (threadId: string, title: string) => backend.renameThread(threadId, title),
     deleteThread: (threadId: string, removeWorktree: boolean) => backend.deleteThread(threadId, removeWorktree),
     getEvents: (threadId: string) => backend.getEvents(threadId),

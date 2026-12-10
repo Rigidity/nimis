@@ -1,8 +1,11 @@
-import { ArrowUp, ChevronRight, Cpu, FolderOpen, FolderPlus, GitBranch, HardDrive, Plus, Settings as SettingsIcon, Shield, SlidersHorizontal, Trash2 } from "lucide-react";
+import { ArrowUp, Brain, ChevronDown, ChevronRight, Cpu, FolderOpen, FolderPlus, GitBranch, HardDrive, Plus, Settings as SettingsIcon, Shield, SlidersHorizontal, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { toast } from "sonner";
 import {
   type ApprovalRequest,
+  EFFORT_LEVELS,
+  type EffortLevel,
+  effortLabel,
   MODELS,
   modelLabel,
   PERMISSION_MODES,
@@ -28,6 +31,15 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -63,9 +75,6 @@ const STATUS: Record<ThreadStatus, { label: string; tone: keyof typeof TONE }> =
   "awaiting-approval": { label: "Needs approval", tone: "warning" },
   error: { label: "Error", tone: "destructive" },
 };
-
-/** Radix Select can't hold an empty value, so "Claude Code default" ("") uses a sentinel. */
-const DEFAULT_MODEL = "__default";
 
 function StatusDot({ status }: { status: ThreadStatus }) {
   return <span className={cn("size-1.75 shrink-0 rounded-full", TONE[STATUS[status].tone].dot)} />;
@@ -129,15 +138,23 @@ function IconButton({
 
 const pillTrigger = "h-7! rounded-full px-2.5 text-xs gap-1.5 shadow-none";
 
-function PermissionSelect({ value, onChange, pill }: { value: PermissionMode; onChange: (mode: PermissionMode) => void; pill?: boolean }) {
+/** A select over a fixed list. As a `pill` it shows `icon` and sits in a composer's toolbar. */
+function OptionSelect<T extends string>(props: {
+  label: string;
+  icon?: ReactNode;
+  options: { value: T; label: string }[];
+  value: T;
+  onChange: (value: T) => void;
+  pill?: boolean;
+}) {
   return (
-    <Select value={value} onValueChange={(v) => onChange(v as PermissionMode)}>
-      <SelectTrigger size="sm" className={pill ? pillTrigger : "w-full"} aria-label="Permission mode">
-        {pill && <Shield className="size-3.5" />}
+    <Select value={props.value} onValueChange={(v) => props.onChange(v as T)}>
+      <SelectTrigger size="sm" className={props.pill ? pillTrigger : "w-full"} aria-label={props.label}>
+        {props.pill && props.icon}
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        {PERMISSION_MODES.map((m) => (
+        {props.options.map((m) => (
           <SelectItem key={m.value} value={m.value}>
             {m.label}
           </SelectItem>
@@ -147,27 +164,55 @@ function PermissionSelect({ value, onChange, pill }: { value: PermissionMode; on
   );
 }
 
-/** Model choices, keeping a value that isn't in the list (e.g. set before the list changed) selectable. */
-function modelOptions(current: string) {
-  const options = MODELS.some((m) => m.value === current) ? MODELS : [...MODELS, { value: current, label: current }];
-  return options.map((m) => ({ ...m, value: m.value || DEFAULT_MODEL }));
+function PermissionSelect(props: { value: PermissionMode; onChange: (mode: PermissionMode) => void; pill?: boolean }) {
+  return <OptionSelect label="Permission mode" icon={<Shield className="size-3.5" />} options={PERMISSION_MODES} {...props} />;
 }
 
-function ModelSelect({ value, onChange, pill }: { value: string; onChange: (model: string) => void; pill?: boolean }) {
+function EffortSelect(props: { value: EffortLevel; onChange: (effort: EffortLevel) => void; pill?: boolean }) {
+  return <OptionSelect label="Reasoning effort" icon={<Brain className="size-3.5" />} options={EFFORT_LEVELS} {...props} />;
+}
+
+/** Model choices, keeping a value that isn't in the list (e.g. set before the list changed) selectable. */
+function modelOptions(current: string) {
+  return MODELS.some((m) => m.value === current) ? MODELS : [...MODELS, { value: current, label: current }];
+}
+
+function ModelSelect(props: { value: string; onChange: (model: string) => void }) {
+  return <OptionSelect label="Model" options={modelOptions(props.value)} {...props} />;
+}
+
+/** One composer pill for a new thread's model and reasoning effort, e.g. "Opus 5.5 · Medium". */
+function ModelEffortMenu(props: { model: string; onModelChange: (model: string) => void; effort: EffortLevel; onEffortChange: (effort: EffortLevel) => void }) {
+  const summary = `${modelLabel(props.model)} · ${effortLabel(props.effort)}`;
   return (
-    <Select value={value || DEFAULT_MODEL} onValueChange={(v) => onChange(v === DEFAULT_MODEL ? "" : v)}>
-      <SelectTrigger size="sm" className={pill ? pillTrigger : "w-full"} aria-label="Model">
-        {pill && <Cpu className="size-3.5" />}
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        {modelOptions(value).map((m) => (
-          <SelectItem key={m.value} value={m.value}>
-            {m.label}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="outline" size="sm" className={cn(pillTrigger, "font-normal text-muted-foreground")} aria-label={`Model and reasoning effort: ${summary}`}>
+          <Cpu className="size-3.5" />
+          <span>{summary}</span>
+          <ChevronDown className="size-3.5 opacity-50" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-48">
+        <DropdownMenuLabel className="text-xs text-muted-foreground">Model</DropdownMenuLabel>
+        <DropdownMenuRadioGroup value={props.model} onValueChange={props.onModelChange}>
+          {modelOptions(props.model).map((m) => (
+            <DropdownMenuRadioItem key={m.value} value={m.value}>
+              {m.label}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel className="text-xs text-muted-foreground">Reasoning effort</DropdownMenuLabel>
+        <DropdownMenuRadioGroup value={props.effort} onValueChange={(v) => props.onEffortChange(v as EffortLevel)}>
+          {EFFORT_LEVELS.map((e) => (
+            <DropdownMenuRadioItem key={e.value} value={e.value}>
+              {e.label}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -480,6 +525,7 @@ function ThreadView({ thread, approvals }: { thread: Thread; approvals: Approval
             <PromptInputFooter>
               <PromptInputTools>
                 <PermissionSelect pill value={thread.permissionMode} onChange={(mode) => window.nimis.setPermissionMode(thread.id, mode).catch(showError)} />
+                <EffortSelect pill value={thread.effort} onChange={(effort) => window.nimis.setEffort(thread.id, effort).catch(showError)} />
               </PromptInputTools>
               {busy && !draft.trim() ? (
                 <StopButton onClick={() => window.nimis.interruptThread(thread.id).catch(showError)} />
@@ -527,13 +573,14 @@ function NewThread({ project, settings, onCreated }: { project: Project; setting
   const [workspace, setWorkspace] = useState<Workspace>("worktree");
   const [mode, setMode] = useState<PermissionMode>(settings.defaultPermissionMode);
   const [model, setModel] = useState(settings.defaultModel);
+  const [effort, setEffort] = useState<EffortLevel>(settings.defaultEffort);
   const [submitting, setSubmitting] = useState(false);
 
   const submit = async () => {
     if (!prompt.trim() || submitting) return;
     setSubmitting(true);
     try {
-      onCreated(await window.nimis.createThread({ projectId: project.id, prompt, workspace, permissionMode: mode, model: model || undefined }));
+      onCreated(await window.nimis.createThread({ projectId: project.id, prompt, workspace, permissionMode: mode, model, effort }));
     } catch (err) {
       showError(err);
       setSubmitting(false);
@@ -550,7 +597,7 @@ function NewThread({ project, settings, onCreated }: { project: Project; setting
           <PromptInputTextarea autoFocus className="min-h-30" placeholder="Describe the task…" value={prompt} onChange={(e) => setPrompt(e.target.value)} />
         </PromptInputBody>
         <PromptInputFooter>
-          <PromptInputTools className="gap-2">
+          <PromptInputTools className="min-w-0 flex-wrap gap-2">
             <ToggleGroup
               type="single"
               variant="outline"
@@ -560,14 +607,14 @@ function NewThread({ project, settings, onCreated }: { project: Project; setting
               aria-label="Where the thread runs"
             >
               <ToggleGroupItem value="worktree" className="h-7 gap-1.5 px-2.5 text-xs">
-                <GitBranch className="size-3.5" /> New worktree
+                <GitBranch className="size-3.5" /> Worktree
               </ToggleGroupItem>
               <ToggleGroupItem value="local" className="h-7 gap-1.5 px-2.5 text-xs">
-                <HardDrive className="size-3.5" /> Project folder
+                <HardDrive className="size-3.5" /> Local
               </ToggleGroupItem>
             </ToggleGroup>
             <PermissionSelect pill value={mode} onChange={setMode} />
-            <ModelSelect value={model} onChange={setModel} pill />
+            <ModelEffortMenu model={model} onModelChange={setModel} effort={effort} onEffortChange={setEffort} />
           </PromptInputTools>
           <PromptInputSubmit className="rounded-full" disabled={!prompt.trim() || submitting} status={submitting ? "submitted" : undefined} aria-label="Start thread">
             {submitting ? undefined : <ArrowUp />}
@@ -747,6 +794,9 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
         </SettingRow>
         <SettingRow title="Default permissions" description="How new threads handle tool calls. You can change it per thread.">
           <PermissionSelect value={draft.defaultPermissionMode} onChange={(v) => set("defaultPermissionMode", v)} />
+        </SettingRow>
+        <SettingRow title="Default reasoning effort" description="How much new threads think before answering. You can change it per thread at any time.">
+          <EffortSelect value={draft.defaultEffort} onChange={(v) => set("defaultEffort", v)} />
         </SettingRow>
       </Card>
       <SaveBar saved={saved} onSave={save} />

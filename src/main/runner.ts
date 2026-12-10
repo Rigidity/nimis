@@ -1,5 +1,5 @@
 import { query, type PermissionResult, type Query, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { PermissionMode, Thread } from "@shared/types";
+import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 
 /** A push-based async iterable used as the streaming prompt for a Claude Code session. */
 class MessageQueue implements AsyncIterable<SDKUserMessage> {
@@ -56,6 +56,7 @@ export interface AgentRunner {
   send(text: string, uuid: string): void;
   interrupt(): Promise<void>;
   setPermissionMode(mode: PermissionMode): Promise<void>;
+  setEffort(effort: EffortLevel): Promise<void>;
   /** Ends the session. Resolves once it has exited, so nothing it ran is still writing. */
   stop(): Promise<void>;
 }
@@ -81,6 +82,7 @@ export class ThreadRunner implements AgentRunner {
         resume: thread.sessionId ?? undefined,
         model: thread.model ?? undefined,
         permissionMode: thread.permissionMode,
+        effort: thread.effort,
         // Lets the user switch a live session into bypass mode later; it does not enable it.
         allowDangerouslySkipPermissions: true,
         systemPrompt: { type: "preset", preset: "claude_code" },
@@ -118,6 +120,11 @@ export class ThreadRunner implements AgentRunner {
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
     await this.q.setPermissionMode(mode);
+  }
+
+  async setEffort(effort: EffortLevel): Promise<void> {
+    // The flag settings layer is the session's own, so this doesn't change the user's Claude Code settings.
+    await this.q.applyFlagSettings({ effortLevel: effort });
   }
 
   stop(): Promise<void> {

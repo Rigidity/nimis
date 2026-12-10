@@ -524,6 +524,7 @@ describe("restarts", () => {
       sessionId: "s",
       model: null,
       permissionMode: "default",
+      effort: "medium",
       costUsd: 0,
       error: null,
       createdAt: 0,
@@ -640,6 +641,7 @@ describe("restarts", () => {
 
     expect(store.getThread("with-worktree")!.workspace).toBe("worktree");
     expect(store.getThread("local")!.workspace).toBe("local");
+    expect(store.getThread("local")!.effort).toBe("medium");
     // Opening it again doesn't run anything twice.
     expect(new Store(file).listThreads()).toHaveLength(2);
   });
@@ -650,5 +652,63 @@ describe("settings", () => {
     const t = await makeBackend(tempDir());
     await expect(t.backend.updateSettings({ branchPrefix: "bad prefix/" })).rejects.toThrow(/branch name/);
     expect(t.backend.getSettings().branchPrefix).toBe("test/");
+  });
+
+  it("starts new threads on Opus 5.5, including when an old \"Claude Code default\" setting is stored", async () => {
+    const t = await makeProject();
+    expect(t.backend.getSettings().defaultModel).toBe("claude-opus-5-5");
+    t.store.setSetting("defaultModel", ""); // what "Claude Code default" saved
+    expect(t.backend.getSettings().defaultModel).toBe("claude-opus-5-5");
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    expect(thread.model).toBe("claude-opus-5-5");
+  });
+
+  it("gives new threads the default reasoning effort unless they pick one", async () => {
+    const t = await makeProject();
+    expect(t.backend.getSettings().defaultEffort).toBe("medium");
+    const plain = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    expect(plain.effort).toBe("medium");
+    await t.backend.updateSettings({ defaultEffort: "high" });
+    expect((await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local" })).effort).toBe("high");
+    const picked = await t.backend.createThread({ projectId: t.project.id, prompt: "hey", workspace: "local", effort: "low" });
+    expect(picked.effort).toBe("low");
+    await waitFor(() => t.runnerThreads.some((r) => r.id === picked.id), "the session to start");
+    expect(t.runnerThreads.find((r) => r.id === picked.id)!.effort).toBe("low");
+  });
+});
+
+describe("reasoning effort", () => {
+  it("changes a live session's effort mid-thread, and a later session starts with it", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    expect(t.runners[0].effort).toBe("medium");
+
+    await t.backend.setEffort(thread.id, "xhigh");
+    expect(t.runners[0].effort).toBe("xhigh");
+    expect(t.thread(thread.id)!.effort).toBe("xhigh");
+
+    // After a restart there's no session; a change then is kept, and the resumed session starts with it.
+    t.backend.shutdown();
+    const restarted = new Backend(t.store, () => {}, (th, hooks) => {
+      t.runnerThreads.push(th);
+      return new FakeRunner(th, hooks, { timeScale: 0.02 });
+    });
+    expect(t.thread(thread.id)!.effort).toBe("xhigh");
+    await restarted.setEffort(thread.id, "low");
+    restarted.sendMessage(thread.id, "again");
+    expect(t.runnerThreads.at(-1)!.effort).toBe("low");
+    restarted.shutdown();
+  });
+
+  it("keeps the thread's level when the live session refuses a change", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    t.runners[0].setEffort = async () => {
+      throw new Error("refused");
+    };
+    await expect(t.backend.setEffort(thread.id, "max")).rejects.toThrow(/refused/);
+    expect(t.thread(thread.id)!.effort).toBe("medium");
   });
 });

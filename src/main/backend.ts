@@ -7,6 +7,7 @@ import {
   type ApprovalRequest,
   type BackendEvent,
   type CreateThreadInput,
+  type EffortLevel,
   type PermissionMode,
   type Project,
   type Settings,
@@ -29,8 +30,9 @@ const STOP_TIMEOUT_MS = 5000;
 export const DEFAULT_SETTINGS: Settings = {
   branchPrefix: "nimis/",
   worktreesDir: join(homedir(), ".nimis", "worktrees"),
-  defaultModel: "",
+  defaultModel: "claude-opus-5-5",
   defaultPermissionMode: "default",
+  defaultEffort: "medium",
 };
 
 interface PendingApproval {
@@ -99,7 +101,9 @@ export class Backend {
   // Settings
 
   getSettings(): Settings {
-    return this.store.getSettings(DEFAULT_SETTINGS);
+    const settings = this.store.getSettings(DEFAULT_SETTINGS);
+    // "" meant "Claude Code's default", which is no longer offered.
+    return { ...settings, defaultModel: settings.defaultModel || DEFAULT_SETTINGS.defaultModel };
   }
 
   async updateSettings(patch: Partial<Settings>): Promise<Settings> {
@@ -172,8 +176,9 @@ export class Backend {
       worktreePath: null,
       branch: null,
       sessionId: null,
-      model: input.model || settings.defaultModel || null,
+      model: input.model || settings.defaultModel,
       permissionMode: input.permissionMode ?? settings.defaultPermissionMode,
+      effort: input.effort ?? settings.defaultEffort,
       costUsd: 0,
       error: null,
       createdAt: now,
@@ -376,6 +381,12 @@ export class Backend {
   async setPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
     this.update(threadId, { permissionMode: mode });
     await this.runners.get(threadId)?.setPermissionMode(mode);
+  }
+
+  async setEffort(threadId: string, effort: EffortLevel): Promise<void> {
+    // Apply it to a live session first, so a level the session refused isn't shown as the thread's.
+    await this.runners.get(threadId)?.setEffort(effort);
+    this.update(threadId, { effort });
   }
 
   renameThread(threadId: string, title: string): void {
