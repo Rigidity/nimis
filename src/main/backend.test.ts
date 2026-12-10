@@ -514,7 +514,7 @@ describe("restarts", () => {
     const dir = tempDir();
     const store = new Store(join(dir, "nimis.db"));
     store.insertProject({ id: "p", name: "p", path: dir, setupScript: "", createdAt: 0 });
-    const base: Omit<Thread, "id" | "status"> = {
+    const base: Omit<Thread, "id" | "status" | "position"> = {
       projectId: "p",
       title: "t",
       workspace: "local",
@@ -710,5 +710,61 @@ describe("reasoning effort", () => {
     };
     await expect(t.backend.setEffort(thread.id, "max")).rejects.toThrow(/refused/);
     expect(t.thread(thread.id)!.effort).toBe("medium");
+  });
+});
+
+describe("sidebar order", () => {
+  it("puts new projects last and new threads first, and keeps a manual order", async () => {
+    const t = await makeProject();
+    const second = await t.backend.addProject(makeRepo(join(t.dir, "second")));
+    const third = await t.backend.addProject(makeRepo(join(t.dir, "third")));
+    expect(t.backend.listProjects().map((p) => p.id)).toEqual([t.project.id, second.id, third.id]);
+
+    t.backend.reorderProjects([third.id, t.project.id, second.id]);
+    expect(t.backend.listProjects().map((p) => p.id)).toEqual([third.id, t.project.id, second.id]);
+    expect(t.events.at(-1)).toEqual({ type: "projects-changed" });
+
+    const a = await t.backend.createThread({ projectId: t.project.id, prompt: "a", workspace: "local" });
+    const b = await t.backend.createThread({ projectId: t.project.id, prompt: "b", workspace: "local" });
+    const c = await t.backend.createThread({ projectId: t.project.id, prompt: "c", workspace: "local" });
+    const other = await t.backend.createThread({ projectId: second.id, prompt: "other", workspace: "local" });
+    const ids = () => t.backend.listThreads(t.project.id).map((th) => th.id);
+    expect(ids()).toEqual([c.id, b.id, a.id]);
+    await waitFor(() => [a, b, c, other].every((th) => t.statusOf(th.id) === "idle"), "the first turns");
+
+    // A thread from another project, or one that doesn't exist, is ignored.
+    t.backend.reorderThreads(t.project.id, [a.id, other.id, "missing", c.id]);
+    expect(ids()).toEqual([a.id, c.id, b.id]);
+    expect(t.thread(other.id)!.projectId).toBe(second.id);
+
+    // Activity doesn't move a thread, and a new one still goes on top.
+    const before = t.thread(b.id)!.updatedAt;
+    t.backend.sendMessage(b.id, "again");
+    await waitFor(() => t.thread(b.id)!.updatedAt > before && t.statusOf(b.id) === "idle", "the second turn");
+    expect(ids()).toEqual([a.id, c.id, b.id]);
+    const d = await t.backend.createThread({ projectId: t.project.id, prompt: "d", workspace: "local" });
+    expect(ids()).toEqual([d.id, a.id, c.id, b.id]);
+  });
+
+  it("starts a migrated database from the old order: projects by name, threads by last update", () => {
+    const dir = tempDir();
+    const file = join(dir, "nimis.db");
+    const old = new DatabaseSync(file);
+    for (const m of MIGRATIONS.slice(0, 3)) old.exec(m);
+    old.exec("PRAGMA user_version = 3");
+    old.exec("INSERT INTO projects (id, name, path, created_at) VALUES ('b', 'Beta', '/b', 0), ('a', 'alpha', '/a', 1)");
+    const insert = old.prepare(
+      "INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at) VALUES (?, ?, 't', 'idle', '/tmp', 'default', 0, ?)",
+    );
+    insert.run("old", "a", 10);
+    insert.run("new", "a", 30);
+    insert.run("mid", "a", 20);
+    insert.run("only", "b", 5);
+    old.close();
+
+    const store = new Store(file);
+    expect(store.listProjects().map((p) => p.id)).toEqual(["a", "b"]);
+    expect(store.listThreads("a").map((th) => th.id)).toEqual(["new", "mid", "old"]);
+    expect(store.listThreads("b").map((th) => th.id)).toEqual(["only"]);
   });
 });

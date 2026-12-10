@@ -44,6 +44,8 @@ export interface Project {
   path: string;
   /** Shell script run in every new worktree, with the worktree as its working directory. */
   setupScript: string;
+  /** Place in the sidebar, ascending. */
+  position: number;
   createdAt: number;
 }
 
@@ -69,6 +71,8 @@ export interface Thread {
   effort: EffortLevel;
   costUsd: number;
   error: string | null;
+  /** Place among its project's threads in the sidebar, ascending. */
+  position: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -143,8 +147,12 @@ export interface NimisApi {
   addProject(): Promise<Project | null>;
   updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript">>): Promise<Project>;
   removeProject(id: string): Promise<void>;
+  /** Puts the projects in the sidebar in this order. */
+  reorderProjects(ids: string[]): Promise<void>;
 
   listThreads(projectId?: string): Promise<Thread[]>;
+  /** Puts one project's threads in the sidebar in this order. */
+  reorderThreads(projectId: string, ids: string[]): Promise<void>;
   createThread(input: CreateThreadInput): Promise<Thread>;
   sendMessage(threadId: string, text: string): Promise<void>;
   interruptThread(threadId: string): Promise<void>;

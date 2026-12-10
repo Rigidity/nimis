@@ -126,8 +126,7 @@ export class Backend {
     const existing = this.store.findProjectByPath(path);
     if (existing) return existing;
     if (!(await isGitRepo(path))) throw new Error(`${path} is not a git repository.`);
-    const project: Project = { id: randomUUID(), name: basename(path), path, setupScript: "", createdAt: Date.now() };
-    this.store.insertProject(project);
+    const project = this.store.insertProject({ id: randomUUID(), name: basename(path), path, setupScript: "", createdAt: Date.now() });
     this.emit({ type: "projects-changed" });
     return project;
   }
@@ -136,6 +135,11 @@ export class Backend {
     this.store.updateProject(id, patch);
     this.emit({ type: "projects-changed" });
     return this.store.getProject(id)!;
+  }
+
+  reorderProjects(ids: string[]): void {
+    this.store.reorderProjects(ids);
+    this.emit({ type: "projects-changed" });
   }
 
   async removeProject(id: string): Promise<void> {
@@ -152,6 +156,12 @@ export class Backend {
     return this.store.listThreads(projectId);
   }
 
+  /** Reorders without touching `updatedAt`: moving a thread isn't activity in it. */
+  reorderThreads(projectId: string, ids: string[]): void {
+    this.store.reorderThreads(projectId, ids);
+    this.emit({ type: "projects-changed" });
+  }
+
   getEvents(threadId: string): StoredEvent[] {
     return this.store.listEvents(threadId);
   }
@@ -166,7 +176,7 @@ export class Backend {
     const now = Date.now();
     const id = randomUUID();
     const title = input.title?.trim() || prompt.split("\n")[0].slice(0, 80);
-    const thread: Thread = {
+    const thread = this.store.insertThread({
       id,
       projectId: project.id,
       title,
@@ -183,8 +193,7 @@ export class Backend {
       error: null,
       createdAt: now,
       updatedAt: now,
-    };
-    this.store.insertThread(thread);
+    });
     this.emit({ type: "thread-updated", thread });
     this.appendEvent(id, { kind: "user", text: prompt });
 
