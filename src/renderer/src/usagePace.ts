@@ -16,8 +16,10 @@ export function windowLength(id: string): number | null {
 /** Within this much of the elapsed share, usage counts as on pace rather than ahead or behind. */
 const ON_PACE = 0.02;
 /**
- * Before this share of a window has gone by, its pace says too little: one session early in the
- * week would otherwise read as far over pace. A tenth is 30 minutes of a 5-hour window, 17 hours of a week.
+ * Before this share of a window has gone by, the rate so far says too little to project from: one
+ * session early in the week would otherwise read as heading far past the limit. Usage is still
+ * compared with the elapsed share, as headroom or as how long until it's back on pace. A tenth is
+ * 30 minutes of a 5-hour window, 17 hours of a week.
  */
 const TOO_EARLY = 0.1;
 /**
@@ -60,13 +62,14 @@ export interface Pace {
   elapsed: number;
   /** How much of the limit is used, from 0 to 1. */
   used: number;
-  /**
-   * "reserve" when usage is behind the elapsed share, "deficit" when ahead, "even" within ON_PACE,
-   * and "early" while too little of the window has gone by to tell.
-   */
-  state: "reserve" | "deficit" | "even" | "early";
+  /** "reserve" when usage is behind the elapsed share, "deficit" when ahead, "even" within ON_PACE. */
+  state: "reserve" | "deficit" | "even";
   /** How far usage is from the elapsed share, as a share of the limit (always positive). */
   gap: number;
+  /** Too little of the window has gone by to project from (see TOO_EARLY). */
+  early: boolean;
+  /** When over pace, how long until the elapsed share catches up with usage if no more is used. */
+  backOnPaceMs: number | null;
   /**
    * Usage at the reset if it carries on as it has; null too early in the window. That's the recent
    * rate for as long as it was measured over (see recentRate), then the window's average rate so
@@ -93,7 +96,8 @@ export function windowPace(w: UsageWindow, now: number): Pace | null {
   const used = Math.min(1, Math.max(0, w.utilization));
   const diff = elapsed - used;
   const early = elapsed < TOO_EARLY;
-  const state = early ? "early" : Math.abs(diff) < ON_PACE ? "even" : diff > 0 ? "reserve" : "deficit";
+  const state = Math.abs(diff) < ON_PACE ? "even" : diff > 0 ? "reserve" : "deficit";
+  const backOnPaceMs = state === "deficit" ? -diff * length : null;
   // Recent use is the better guide to the next few hours, but a burst can't be assumed to last for
   // days, so the recent rate holds for as long as it was measured over and the average after that.
   const average = elapsedMs > 0 ? used / elapsedMs : 0;
@@ -107,15 +111,19 @@ export function windowPace(w: UsageWindow, now: number): Pace | null {
   const untilLimit = early || used <= 0 ? null : rate * burst >= left ? left / rate : burst + (left - rate * burst) / average;
   const untilLimitMs = untilLimit !== null && untilLimit < remaining ? untilLimit : null;
   const limitReached = w.status === "rejected" || used >= 1;
-  return { elapsed, used, state, gap: Math.abs(diff), projected, recent: recent !== null, limitReached, untilLimitMs };
+  return { elapsed, used, state, gap: Math.abs(diff), early, backOnPaceMs, projected, recent: recent !== null, limitReached, untilLimitMs };
 }
 
 /** The pace in a sentence, for the hover card. */
 export function describePace(pace: Pace): string {
   if (pace.limitReached) return "Limit reached.";
-  if (pace.state === "early" || pace.projected === null) return "Too early in the window to tell the pace.";
   const head =
     pace.state === "even" ? "On pace" : pace.state === "reserve" ? `${formatPercent(pace.gap)} in reserve` : `${formatPercent(pace.gap)} over pace`;
+  if (pace.early || pace.projected === null) {
+    if (pace.backOnPaceMs !== null) return `${head} — back on pace in ~${formatDuration(pace.backOnPaceMs)} if you stop now.`;
+    if (pace.state === "reserve") return `${head} — you can use ${formatPercent(pace.gap)} more before you're over pace.`;
+    return `${head}.`;
+  }
   const atPace = pace.recent ? "at your recent pace" : "at this pace";
   if (pace.untilLimitMs !== null) return `${head} — ${atPace} you'll hit the limit in ~${formatDuration(pace.untilLimitMs)}.`;
   return `${head} — ${atPace} you'll use ~${formatPercent(Math.min(1, pace.projected))} by reset.`;

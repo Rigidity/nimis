@@ -62,7 +62,7 @@ function Bar({ window, pace, className }: { window: UsageWindow; pace: Pace | nu
   );
 }
 
-const PACE_TEXT: Record<Pace["state"], string> = { reserve: "text-success", deficit: "text-warning", even: "text-muted-foreground", early: "text-muted-foreground" };
+const PACE_TEXT: Record<Pace["state"], string> = { reserve: "text-success", deficit: "text-warning", even: "text-muted-foreground" };
 
 /**
  * The plan's usage at a glance, in the top right corner: the limit closest to running out, its
@@ -122,7 +122,7 @@ export function UsageMeter({ usage, stopPercent, onOpenHistory }: { usage: PlanU
                   <span className={cn("tabular-nums", tone(w).text)}>{formatPercent(w.utilization)} used</span>
                 </div>
                 <Bar window={w} pace={p} />
-                {p && <div className={cn("text-[11px]", p.limitReached ? "text-destructive" : PACE_TEXT[p.state])}>{describePace(p)}</div>}
+                {p && <div className={cn("text-[11px]", p.limitReached ? "text-destructive" : p.early ? "text-muted-foreground" : PACE_TEXT[p.state])}>{describePace(p)}</div>}
                 {w.resetsAt !== null && (
                   <div className="text-[11px] text-muted-foreground">{windowHasReset(w, now) ? "Reset since the last report" : `Resets in ${timeUntil(w.resetsAt)}`}</div>
                 )}
