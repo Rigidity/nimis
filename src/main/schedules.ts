@@ -150,14 +150,24 @@ export class Scheduler {
     return this.run(this.must(id));
   }
 
-  /** Runs every schedule that's due, once each, and moves it on to its next run. Then waits for the next one. */
+  /**
+   * Runs every schedule that's due, once each, and moves it on to its next run. Then waits for the
+   * next one. Never rejects: timers call it, and each run's failure is recorded on its schedule.
+   */
   async runDue(): Promise<void> {
-    const now = this.host.now();
-    const due = this.store.listSchedules().filter((s) => !s.paused && s.nextRunAt !== null && s.nextRunAt <= now);
-    // Moved on before running, so a run that's slow to start (or a timer firing again) doesn't run it twice.
-    for (const s of due) this.store.saveSchedule({ ...s, nextRunAt: safeNextRun(s, now) });
-    if (due.length) this.changed();
-    else this.arm();
+    if (this.stopped) return;
+    let due: Schedule[];
+    try {
+      const now = this.host.now();
+      due = this.store.listSchedules().filter((s) => !s.paused && s.nextRunAt !== null && s.nextRunAt <= now);
+      // Moved on before running, so a run that's slow to start (or a timer firing again) doesn't run it twice.
+      for (const s of due) this.store.saveSchedule({ ...s, nextRunAt: safeNextRun(s, now) });
+      if (due.length) this.changed();
+      else this.arm();
+    } catch (err) {
+      console.warn(`[nimis] Couldn't check schedules: ${errorMessage(err)}`);
+      return;
+    }
     await Promise.all(due.map((s) => this.run(s).catch(() => {})));
   }
 
