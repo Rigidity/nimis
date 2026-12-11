@@ -1618,8 +1618,8 @@ export class Backend {
 
   /**
    * Generates a title, replacing any generation in progress. A `force`d one (the user asked) may not
-   * keep the current title. Resolves with whether it stored a title, which it doesn't if it was cancelled
-   * (by a rename, settling, deleting or another generation) or the thread is gone.
+   * keep the current title. Resolves with whether it stored a new title, which it doesn't if the model kept
+   * the old one, it was cancelled (by a rename, settling, deleting or another generation) or the thread is gone.
    */
   private retitle(threadId: string, force: boolean): Promise<boolean> {
     const current = this.titling.get(threadId);
@@ -1673,7 +1673,7 @@ export class Backend {
       else if (title) this.branchNames.delete(threadId);
     }
     this.update(threadId, { ...(title ? { title } : {}), titleSource: "auto", titledAtTurn: turns, updatedAt: latest.updatedAt });
-    return true;
+    return title !== null;
   }
 
   /** How many of the user's messages the session has finished answering. */

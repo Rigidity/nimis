@@ -1112,7 +1112,7 @@ function renameOpenThreads(): Promise<unknown> {
     .then(({ renamed, failed, error }) => {
       if (failed > 0) toast.error(`Couldn't rename ${plural(failed)}${renamed > 0 ? ` (renamed ${renamed})` : ""}: ${error}`);
       else if (renamed > 0) toast.success(`Renamed ${plural(renamed)}.`);
-      else toast.info("No open threads to rename.");
+      else toast.info("No thread needed a new name. Names you set yourself are kept.");
     }, showError)
     .finally(() => (renamingOpenThreads = null));
   return renamingOpenThreads;

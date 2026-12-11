@@ -395,7 +395,8 @@ describe("thread titles", () => {
           inFlight--;
         }
         if (fail.has(ctx.firstMessage)) throw new Error("rate limited");
-        return { text: `Renamed ${ctx.firstMessage}`, costUsd: 0 };
+        // "same" answers with its current name, which isn't a new one.
+        return { text: ctx.firstMessage === "same" ? ctx.currentTitle : `Renamed ${ctx.firstMessage}`, costUsd: 0 };
       },
     };
     const release = () => {
@@ -418,8 +419,8 @@ describe("thread titles", () => {
   describe("renaming every open thread", () => {
     it("renames open threads three at a time, skipping settled ones and names set by hand, and reports failures", async () => {
       const g = gatedTitler(new Set(["broken"]));
-      const { t, threads } = await bulkProject(g.titler, ["one", "two", "three", "four", "five", "broken", "mine", "done"]);
-      const [mine, done] = threads.slice(6);
+      const { t, threads } = await bulkProject(g.titler, ["one", "two", "three", "four", "five", "broken", "same", "mine", "done"]);
+      const [mine, done] = threads.slice(7);
       await t.backend.renameThread(mine.id, "My name");
       await t.backend.settleThread(done.id);
 
@@ -428,7 +429,7 @@ describe("thread titles", () => {
       g.release();
       expect(await run).toEqual({ renamed: 5, failed: 1, error: "rate limited" });
       expect(g.peak()).toBe(3);
-      expect(g.asked.sort()).toEqual(["broken", "five", "four", "one", "three", "two"]);
+      expect(g.asked.sort()).toEqual(["broken", "five", "four", "one", "same", "three", "two"]);
       for (const thread of threads.slice(0, 5)) expect(t.thread(thread.id)).toMatchObject({ title: `Renamed ${thread.title}`, titleSource: "auto" });
       expect(t.thread(mine.id)!.title).toBe("My name");
       expect(t.thread(done.id)!.title).toBe("done");

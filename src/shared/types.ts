@@ -485,7 +485,6 @@ export interface RelaunchInfo {
   state: RelaunchState;
 }
 
-/** The API the preload script exposes to the renderer as `window.nimis`. */
 /** How renaming every open thread went (see NimisApi.regenerateOpenTitles). */
 export interface BulkTitleResult {
   renamed: number;
@@ -494,6 +493,7 @@ export interface BulkTitleResult {
   error: string | null;
 }
 
+/** The API the preload script exposes to the renderer as `window.nimis`. */
 export interface NimisApi {
   listProjects(): Promise<Project[]>;
   addProject(): Promise<Project | null>;
