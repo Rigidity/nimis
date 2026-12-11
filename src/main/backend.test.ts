@@ -875,12 +875,13 @@ describe("resuming after a restart", () => {
     const { dir, store } = cutOffThreads([{ id: "t" }]);
     const settledAt = Date.now();
     store.updateThread("t", { settledAt });
-    const t = await makeBackend(dir);
-    await t.backend.resumeInterrupted();
+    // A transcript that would let it resume, so only the settle keeps it from resuming.
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(["u-t"]), compactedAt: null }) } });
     expect(t.statusOf("t")).toBe("idle");
+    await t.backend.resumeInterrupted();
     expect(t.runnersCreated()).toBe(0);
     expect(t.thread("t")!.settledAt).toBe(settledAt);
-    expect(t.backend.getEvents("t").at(-1)?.event).toMatchObject({ kind: "error", text: "nimis quit during this turn." });
+    expect(t.backend.getEvents("t").at(-1)?.event).toMatchObject({ kind: "error", text: "nimis quit during this turn.", closes: ["u-t"] });
   });
 
   it("doesn't resume a thread settled while it waited, nor send what was held for it", async () => {
