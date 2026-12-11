@@ -167,6 +167,30 @@ describe("attention", () => {
     expect(t.statusOf(thread.id)).toBe("idle");
   });
 
+  it("subagent output after the turn isn't a turn of the session's own", async () => {
+    const t = await makeProject();
+    const thread = await local(t, "hello");
+    await waitFor(() => alerts(t, thread.id).length === 1, "the first turn");
+    feed(t, thread.id, { type: "assistant", parent_tool_use_id: "toolu_bg", message: { role: "assistant", content: [{ type: "text", text: "still reading" }] } });
+    feed(t, thread.id, { type: "stream_event", parent_tool_use_id: "toolu_bg", event: { type: "message_start" } });
+    expect(t.statusOf(thread.id)).toBe("idle");
+    expect(t.thread(thread.id)!.attentionAt).not.toBeNull();
+  });
+
+  it("alerts once for approvals opened together", async () => {
+    const t = await makeProject();
+    const thread = await local(t, "hello");
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    const backend = t.backend as unknown as {
+      requestApproval(id: string, tool: string, input: Record<string, unknown>, toolUseId: string, reason: string | undefined, signal: AbortSignal): Promise<unknown>;
+    };
+    const signal = new AbortController().signal;
+    void backend.requestApproval(thread.id, "Bash", {}, "toolu_1", undefined, signal);
+    void backend.requestApproval(thread.id, "Edit", {}, "toolu_2", undefined, signal);
+    expect(alerts(t, thread.id)).toEqual(["finished", "approval"]);
+    for (const a of t.backend.pendingApprovals()) t.backend.resolveApproval(a.id, false);
+  });
+
   it("doesn't alert for a thread that was settled or deleted while it worked", async () => {
     // A slower agent, so both turns are still running once both have started.
     const t = await makeProject({ fake: { timeScale: 0.2 } });
@@ -235,6 +259,24 @@ describe("subagents", () => {
     // The turn ends without any of their ends reported.
     ownResult(t, thread.id);
     expect(t.backend.runningSubagents()).toEqual({ [thread.id]: 3 });
+  });
+
+  it("counts only subagents, and stops counting one that ends or pauses", async () => {
+    const t = await makeProject();
+    const thread = await local(t, "hello");
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    const task = (subtype: string, fields: Record<string, unknown>) => feed(t, thread.id, { type: "system", subtype, ...fields });
+    task("task_started", { task_id: "shell", description: "", task_type: "local_bash" });
+    task("task_started", { task_id: "housekeeping", description: "", task_type: "local_agent", ambient: true });
+    expect(t.backend.runningSubagents()).toEqual({});
+    for (const id of ["a", "b", "c"]) task("task_started", { task_id: id, description: "", task_type: "local_agent", is_backgrounded: true });
+    expect(t.backend.runningSubagents()).toEqual({ [thread.id]: 3 });
+    const before = subagentCounts(t, thread.id).length;
+    task("task_notification", { task_id: "unknown", status: "completed", output_file: "", summary: "" });
+    expect(subagentCounts(t, thread.id)).toHaveLength(before);
+    task("task_updated", { task_id: "a", patch: { status: "paused" } });
+    task("task_updated", { task_id: "b", patch: { status: "completed" } });
+    expect(t.backend.runningSubagents()).toEqual({ [thread.id]: 1 });
   });
 
   it("forgets a session's subagents when it ends", async () => {

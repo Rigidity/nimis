@@ -405,6 +405,8 @@ export class FakeRunner implements AgentRunner {
           this.toolResult(second.id, "Async agent launched successfully; it is running in the background.", false);
           // Ends a few seconds after the turn, unless the session stops first, and reports in a turn of its own.
           setTimeout(() => {
+            // Its own traffic goes on after the turn; it isn't a turn of the session's.
+            this.assistant([{ type: "text", text: "Subagent: still reading." }], second.id);
             this.emit({ type: "system", subtype: "task_notification", task_id: second.taskId, tool_use_id: second.id, status: "completed", output_file: "", summary: second.description });
             void this.ownTurn("The background subagent finished: the README is the only file.");
           }, 4000 * this.timeScale);
