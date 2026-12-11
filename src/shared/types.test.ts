@@ -18,7 +18,7 @@ describe("usageAt", () => {
 });
 
 describe("toolResultParts", () => {
-  it("splits images out of the text, in either content shape, and leaves out formats it won't show", () => {
+  it("splits images out of the text, in either content shape, and leaves a placeholder for ones it won't show", () => {
     const content = [
       { type: "text", text: "Saved page.png" },
       { type: "image", source: { type: "base64", media_type: "image/png", data: "AAA" } },
@@ -26,7 +26,7 @@ describe("toolResultParts", () => {
       { type: "image", source: { type: "base64", media_type: "image/svg+xml", data: "CCC" } },
       { type: "image", source: { type: "url", url: "https://example.com/a.png" } },
     ];
-    expect(toolResultParts(content)).toEqual({ text: "Saved page.png", images: ["data:image/png;base64,AAA", "data:image/jpeg;base64,BBB"] });
+    expect(toolResultParts(content)).toEqual({ text: "Saved page.png\n[image]\n[image]", images: ["data:image/png;base64,AAA", "data:image/jpeg;base64,BBB"] });
     // The backend's link detection still sees a placeholder.
     expect(toolResultText(content.slice(0, 2))).toBe("Saved page.png\n[image]");
   });

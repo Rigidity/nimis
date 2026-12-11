@@ -609,8 +609,8 @@ export function toolResultText(content: unknown): string {
 const SHOWN_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 
 /**
- * A tool_result block's content split for display: the text without "[image]" placeholders, and
- * each image as a data: URL. Images come as Anthropic content blocks (`source: { type: "base64",
+ * A tool_result block's content split for display: each image it can show as a data: URL, and the
+ * text, with "[image]" only for images it can't. Images come as Anthropic content blocks (`source: { type: "base64",
  * media_type, data }`), or in MCP's shape (`data`, `mimeType`) from some servers.
  */
 export function toolResultParts(content: unknown): { text: string; images: string[] } {
@@ -624,6 +624,8 @@ export function toolResultParts(content: unknown): { text: string; images: strin
     }
     const [mediaType, data] = block.source?.type === "base64" ? [block.source.media_type, block.source.data] : [block.mimeType, block.data];
     if (typeof mediaType === "string" && SHOWN_IMAGE_TYPES.has(mediaType) && typeof data === "string" && data) images.push(`data:${mediaType};base64,${data}`);
+    // One that can't be shown still says there was an image.
+    else rest.push(block);
   }
   return { text: toolResultText(rest), images };
 }

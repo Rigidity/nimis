@@ -23,6 +23,15 @@ describe("buildItems", () => {
     expect(items[0]).toMatchObject({ kind: "tools", tools: [{ result: { text: "Took a screenshot", images: ["data:image/png;base64,iVBORw0K"], isError: false } }] });
   });
 
+  it("keeps the images of a failed tool call too", () => {
+    const content = [
+      { type: "text", text: "Timed out waiting for the page" },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0K" } },
+    ];
+    const items = buildItems(stored(toolUse("a", "mcp__playwright__browser_click"), toolResult("a", content, true)));
+    expect(items[0]).toMatchObject({ kind: "tools", tools: [{ result: { text: "Timed out waiting for the page", images: ["data:image/png;base64,iVBORw0K"], isError: true } }] });
+  });
+
   it("shows a row where something was linked, as it was then", () => {
     const link = {
       id: "l",
