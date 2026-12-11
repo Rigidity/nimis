@@ -1,0 +1,139 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { type PlanUsage, usageStopFor } from "@shared/types";
+import { resetFakeUsage } from "../sandbox/fakeRunner";
+import { makeBackend, makeProject, waitFor } from "../test/helpers";
+import { nimisMcp } from "./mcp";
+
+const STOPPED = /nimis stopped all work: the weekly limit is at \d+%, and Settings say to stop at \d+%/;
+
+const usage = (windows: [string, number, number | null][], at = Date.now()): PlanUsage => ({
+  windows: windows.map(([id, utilization, resetsAt]) => ({ id, utilization, resetsAt, status: "allowed" })),
+  at,
+});
+
+describe("usageStopFor", () => {
+  const now = 1_000_000;
+  it("stops at the threshold of any weekly window, and only once it's set", () => {
+    const u = usage([
+      ["five_hour", 0.99, now + 1000],
+      ["seven_day", 0.5, now + 5000],
+      ["seven_day_opus", 0.9, now + 9000],
+    ]);
+    expect(usageStopFor(u, null, now)).toBeNull();
+    expect(usageStopFor(null, 90, now)).toBeNull();
+    // The 5-hour window doesn't count, however full.
+    expect(usageStopFor(u, 95, now)).toBeNull();
+    expect(usageStopFor(u, 90, now)).toMatchObject({ percent: 90, window: { id: "seven_day_opus" }, liftsAt: now + 9000 });
+    // Lifts when every window past the threshold has reset.
+    expect(usageStopFor(u, 50, now)).toMatchObject({ window: { id: "seven_day_opus" }, liftsAt: now + 9000 });
+    expect(usageStopFor(u, 50, now + 9000)).toBeNull();
+    expect(usageStopFor(u, 50, now + 6000)).toMatchObject({ window: { id: "seven_day_opus" } });
+  });
+
+  it("doesn't know when it lifts if a window past the threshold has no reset time", () => {
+    expect(usageStopFor(usage([["seven_day", 0.95, null]]), 90, 0)).toMatchObject({ liftsAt: null });
+  });
+});
+
+describe("stopping all work at a weekly usage threshold", () => {
+  beforeEach(resetFakeUsage); // the fake's weekly limit starts at 15% and rises 1 point a turn, or 30 with "burn"
+
+  it("stops every thread's session when a report crosses it, and refuses new work until it's raised", async () => {
+    const t = await makeProject();
+    await t.backend.updateSettings({ usageStopPercent: 40 });
+    // Held at an approval: working, with no end in sight.
+    const held = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local" });
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
+    const burner = await t.backend.createThread({ projectId: t.project.id, prompt: "burn", workspace: "local", permissionMode: "bypassPermissions" });
+
+    await waitFor(() => t.statusOf(held.id) === "idle" && t.statusOf(burner.id) === "idle", "both threads to stop");
+    expect(t.backend.pendingApprovals()).toEqual([]);
+    const lastEvent = (id: string) => t.backend.getEvents(id).at(-1)!.event;
+    expect(lastEvent(held.id)).toMatchObject({ kind: "error", text: expect.stringMatching(STOPPED) });
+    // The held turn never finished: its message is closed, so a restart doesn't resume it.
+    expect(lastEvent(held.id)).toMatchObject({ closes: [expect.any(String)] });
+    expect(t.results(held.id)).toHaveLength(0);
+
+    // Nothing new starts: not the user's messages or threads, nor an agent's, nor a name.
+    expect(() => t.backend.sendMessage(held.id, "go on")).toThrow(STOPPED);
+    await expect(t.backend.createThread({ projectId: t.project.id, prompt: "new", workspace: "local" })).rejects.toThrow(STOPPED);
+    const agent = nimisMcp(t.backend, burner.id);
+    const sent = await agent.call("send_message", { threadId: held.id, text: "go on" });
+    expect(sent).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/Don't try again: end your turn and tell the user/) }] });
+    expect((await agent.call("create_thread", { prompt: "new", workspace: "local" })).isError).toBe(true);
+    await expect(t.backend.regenerateTitle(held.id)).rejects.toThrow(STOPPED);
+    await expect(t.backend.regenerateOpenTitles()).rejects.toThrow(STOPPED);
+    expect(t.backend.listThreads()).toHaveLength(2);
+
+    // Raising the threshold lets work start again; the stopped session is resumed.
+    await t.backend.updateSettings({ usageStopPercent: 90 });
+    t.backend.sendMessage(held.id, "carry on");
+    await waitFor(() => t.results(held.id).length === 1 && t.statusOf(held.id) === "idle", "the next turn");
+    expect(t.runnerThreads.at(-1)!.sessionId).toBe(t.thread(held.id)!.sessionId);
+  });
+
+  it("stops at once when the threshold is lowered past usage, pausing queues, and lets them go when it's turned off", async () => {
+    const t = await makeProject();
+    // Usage reported, at 16%.
+    const first = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.results(first.id).length === 1 && t.statusOf(first.id) === "idle", "the first turn");
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local" });
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
+    t.backend.sendMessage(thread.id, "queued");
+    expect(t.queued(thread.id)).toEqual(["queued"]);
+    await t.backend.updateSettings({ usageStopPercent: 10 });
+    expect(t.statusOf(thread.id)).toBe("idle");
+    expect(t.backend.getQueue(thread.id).paused).toMatch(/stopped all work/);
+    expect(() => t.backend.resumeQueue(thread.id)).toThrow(STOPPED);
+    await expect(t.backend.sendQueuedMessage(t.backend.getQueue(thread.id).items[0].id, "now")).rejects.toThrow(STOPPED);
+
+    await t.backend.updateSettings({ usageStopPercent: null });
+    t.backend.resumeQueue(thread.id);
+    await waitFor(() => t.results(thread.id).length === 1 && t.statusOf(thread.id) === "idle", "the queued message's turn");
+  });
+
+  it("doesn't send a new thread's first message when work stops during its setup", async () => {
+    const t = await makeProject();
+    // Usage reported, at 16%.
+    const first = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.results(first.id).length === 1, "the first turn");
+    t.backend.updateProject(t.project.id, { setupScript: "sleep 0.5" });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => t.statusOf(thread.id) === "setting-up", "setup to start");
+    await t.backend.updateSettings({ usageStopPercent: 10 });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "setup to finish");
+    expect(t.backend.getEvents(thread.id).at(-1)!.event).toMatchObject({ kind: "error", text: expect.stringMatching(STOPPED) });
+    expect(t.runnerThreads.some((r) => r.id === thread.id)).toBe(false);
+  });
+
+  it("doesn't resume threads cut off by a quit, and lets work start again once the limit resets", async () => {
+    const first = await makeProject();
+    const thread = await first.backend.createThread({ projectId: first.project.id, prompt: "use a tool", workspace: "local" });
+    await waitFor(() => first.backend.pendingApprovals().length === 1, "the approval request");
+    first.backend.shutdown();
+    await new Promise((r) => setTimeout(r, 50));
+    // Over the threshold when nimis starts again, until the weekly limit resets in a moment.
+    const resetsAt = Date.now() + 300;
+    first.store.setSetting("planUsage", usage([["seven_day", 0.95, resetsAt]]));
+    first.store.setSetting("usageStopPercent", 90);
+
+    const second = await makeBackend(first.dir); // same database
+    expect(second.statusOf(thread.id)).toBe("idle");
+    await second.backend.resumeInterrupted();
+    expect(second.runnersCreated()).toBe(0);
+    expect(second.backend.getEvents(thread.id).at(-1)!.event).toMatchObject({ kind: "error", text: expect.stringMatching(STOPPED) });
+    expect(() => second.backend.sendMessage(thread.id, "go on")).toThrow(STOPPED);
+
+    await waitFor(() => Date.now() > resetsAt, "the reset");
+    second.backend.sendMessage(thread.id, "go on");
+    await waitFor(() => second.results(thread.id).length === 1, "the turn");
+    second.backend.shutdown();
+  });
+
+  it("refuses a threshold that isn't a whole percentage", async () => {
+    const t = await makeProject();
+    for (const bad of [0, 101, 50.5, "90"]) await expect(t.backend.updateSettings({ usageStopPercent: bad as number })).rejects.toThrow(/whole percentage/);
+    expect((await t.backend.updateSettings({ usageStopPercent: 95 })).usageStopPercent).toBe(95);
+    expect((await t.backend.updateSettings({ usageStopPercent: null })).usageStopPercent).toBeNull();
+  });
+});

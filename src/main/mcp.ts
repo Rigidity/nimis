@@ -253,11 +253,12 @@ const TOOLS = {
 
   get_usage: def({
     description:
-      "Shows the Claude plan's usage limits (how much of each is used and when it resets) as last reported, and what the calling thread has cost so far. With an API key there are no plan limits, only cost.",
+      "Shows the Claude plan's usage limits (how much of each is used and when it resets) as last reported, the weekly usage at which the user has nimis stop all work (if they set one), and what the calling thread has cost so far. With an API key there are no plan limits, only cost.",
     shape: {},
     readOnly: true,
     run: ({ backend, self }) => {
       const usage = backend.getUsage();
+      const stopAt = backend.getSettings().usageStopPercent;
       const now = Date.now();
       return {
         limits: usage
@@ -269,6 +270,7 @@ const TOOLS = {
             }))
           : "None reported yet (an API key login has none).",
         ...(usage ? { reportedAt: new Date(usage.at).toISOString() } : {}),
+        ...(stopAt !== null ? { stopsAllWorkAtWeekly: `${stopAt}%` } : {}),
         thisThreadCostUsd: usd(mustThread(backend, self).costUsd),
       };
     },

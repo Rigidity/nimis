@@ -62,6 +62,8 @@ export interface FakeRunnerOptions {
  *              in "Ask before tools" mode)
  * - "quiet"    moves no usage limit by a whole point, so no usage report is sent (on a plan, every
  *              other completed turn moves the 5-hour limit 4 points and the weekly one 1 point)
+ * - "burn"     moves the weekly limit 30 points instead of 1, to reach the usage at which nimis stops
+ *              all work (Settings.usageStopPercent)
  * - nimis's resume note (after a restart) calls Bash again, like "tool"
  * - anything else gets a short echo reply
  *
@@ -198,17 +200,17 @@ export class FakeRunner implements AgentRunner {
   }
 
   /** Reports plan usage like a claude.ai login does, climbing a little with every turn. */
-  private reportUsage(): void {
+  private reportUsage(burn: boolean): void {
     const now = Date.now() / 1000;
-    const window = (w: FakeWindow) => {
+    const window = (w: FakeWindow, step = w.perTurn) => {
       // A full window starts a new period, like a real one resetting.
-      if (w.used + w.perTurn > 1 || w.resetsAt <= now) Object.assign(w, { used: 0, resetsAt: now + w.periodSeconds });
-      w.used += w.perTurn;
+      if (w.used + step > 1 || w.resetsAt <= now) Object.assign(w, { used: 0, resetsAt: now + w.periodSeconds });
+      w.used += step;
       return { utilization: w.used, resetsAt: w.resetsAt, status: "allowed" };
     };
     this.emit({
       type: "rate_limit_event",
-      rate_limit_info: { status: "allowed", unifiedWindows: { five_hour: window(fakeUsage.fiveHour), seven_day: window(fakeUsage.weekly) } },
+      rate_limit_info: { status: "allowed", unifiedWindows: { five_hour: window(fakeUsage.fiveHour), seven_day: window(fakeUsage.weekly, burn ? 0.3 : undefined) } },
     });
   }
 
@@ -607,7 +609,7 @@ export class FakeRunner implements AgentRunner {
       }
 
       this.totalCost += 0.01;
-      if (this.plan && !lower.includes("quiet")) this.reportUsage();
+      if (this.plan && !lower.includes("quiet")) this.reportUsage(lower.includes("burn"));
       if (lower.includes("apierror")) {
         this.assistant([{ type: "text", text: "API Error: 529 Overloaded" }]);
         result({ subtype: "success", is_error: true, result: "API Error: 529 Overloaded" });

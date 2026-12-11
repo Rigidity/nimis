@@ -37,6 +37,9 @@ import {
   imageBlockData,
   toolResultText,
   usageAt,
+  describeUsageStop,
+  type UsageStop,
+  usageStopFor,
 } from "@shared/types";
 import { publicLink, type StoredQueuedMessage, type Store } from "./db";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
@@ -158,18 +161,6 @@ const REPO_LOOKUP_WAIT_MS = 2000;
 /** How many titles regenerateOpenTitles generates at once, so renaming every thread doesn't start dozens of calls. */
 const BULK_TITLE_CONCURRENCY = 3;
 
-/**
- * How many messages in a row threads may pass to each other (through nimis's tools) before a user
- * writes in between, so two agents can't keep each other running, and spending, on their own.
- */
-export const MAX_AGENT_HOPS = 10;
-
-/**
- * How many threads agents may start, between them, from one message of the user's (a thread's agent
- * starting threads whose agents start threads...), so a fan-out can't run away either.
- */
-export const MAX_AGENT_THREADS = 10;
-
 /** How often settled threads are checked for cleanup. */
 const SWEEP_INTERVAL_MS = 60_000;
 
@@ -199,6 +190,7 @@ const QUEUE_PAUSED = {
   crashed: "The session ended with an error.",
   ended: "The session ended before the turn finished.",
   settled: "The thread was settled.",
+  usage: "nimis stopped all work at the weekly usage limit set in Settings.",
 };
 /** How often unsettled threads' GitHub links are checked (they're checked after each turn too). */
 const GITHUB_POLL_MS = 180_000;
@@ -262,6 +254,7 @@ export const DEFAULT_SETTINGS: Settings = {
   editorCommand: "",
   terminal: TERMINALS[0]!.id,
   terminalCommand: "",
+  usageStopPercent: null,
 };
 
 /**
@@ -293,16 +286,6 @@ type SetupStart =
   | { kind: "new"; naming: Promise<void>; since: number }
   /** The worktree was created before nimis quit during the setup script: run the script again in it. */
   | { kind: "rerun"; worktreePath: string; branch: string };
-
-/**
- * A run of messages and threads agents started among themselves, begun by one of the user's messages:
- * how many agent-sent messages led to a thread's latest one (0 for the user's own), and how many
- * threads agents have started in the run so far (shared by every thread in it).
- */
-interface AgentChain {
-  hops: number;
-  budget: { threads: number };
-}
 
 /** A worktree thread that's still being created and set up. */
 interface Setup {
@@ -368,6 +351,13 @@ export class Backend {
   private usage: PlanUsage | null;
   /** How usage tracks cost, learned from turns over time; turns a turn's cost into a share of each limit. */
   private calibration: Calibration;
+  /**
+   * Why all work is stopped, while it is (see usageStopFor and stopAllWork): no turn starts and no
+   * title is generated. Kept up to date by updateUsageStop.
+   */
+  private usageStop: UsageStop | null = null;
+  /** Fires when the weekly limits that stopped work have reset, to let work start again. */
+  private usageLiftTimer: ReturnType<typeof setTimeout> | null = null;
   /**
    * Threads whose current session has reported plan usage. Claude Code reports it on a session's
    * first request and then only when a limit moves by a whole percentage point, so a turn with no
@@ -437,8 +427,6 @@ export class Backend {
   private linkCalls = new Map<string, Map<string, ToolCall>>();
   /** Threads whose agent settled them through nimis's tools: they're settled once their turn ends (see settleWhenTurnEnds). */
   private settleAfterTurn = new Set<string>();
-  /** The chain each thread's latest message belongs to, for the limits on agents working among themselves. */
-  private agentChains = new Map<string, AgentChain>();
   /** The GitHub check in progress, if any (see refreshLinks), and what's been asked for since it started. */
   private refreshing: Promise<void> | null = null;
   private refreshAll = false;
@@ -521,6 +509,8 @@ export class Backend {
         else this.setupCutOff(t.id, QUIT_MID_SETUP);
       }
     }
+    // Past the threshold already: nothing that was cut off is resumed.
+    this.updateUsageStop();
     // Bring back threads whose snooze ended while nimis was closed, and wait for the rest.
     this.wakeSnoozed();
     // Catch up on cleanups that came due while nimis was closed, then keep checking.
@@ -790,6 +780,70 @@ export class Backend {
     return this.usage;
   }
 
+  /**
+   * Works out again whether work is stopped, after usage was reported, the threshold changed or a
+   * weekly limit reset. Stops all work when it has just been crossed.
+   */
+  private updateUsageStop(): void {
+    if (this.usageLiftTimer) clearTimeout(this.usageLiftTimer);
+    this.usageLiftTimer = null;
+    const was = this.usageStop;
+    this.usageStop = usageStopFor(this.usage, this.getSettings().usageStopPercent, this.now());
+    if (this.usageStop) {
+      if (!was) this.stopAllWork(this.usageStop);
+      const liftsAt = this.usageStop.liftsAt;
+      if (liftsAt !== null) {
+        // Just after the reset; one further off than the longest timer waits in steps.
+        const delay = Math.min(Math.max(liftsAt - this.now(), 0) + 1000, MAX_TIMER_MS);
+        this.usageLiftTimer = setTimeout(() => this.updateUsageStop(), delay);
+        this.usageLiftTimer.unref?.();
+      }
+    }
+  }
+
+  /**
+   * Why work is stopped, if it is. Checks whether the limits have reset first, in case the timer
+   * that lets work start again is late (it waits through the computer sleeping, say).
+   */
+  private stopped(): UsageStop | null {
+    const liftsAt = this.usageStop?.liftsAt;
+    if (liftsAt != null && liftsAt <= this.now()) this.updateUsageStop();
+    return this.usageStop;
+  }
+
+  /** Throws while work is stopped. `fromThread` is the thread whose agent asked, through nimis's tools, if one did. */
+  private checkUsageStop(fromThread?: string): void {
+    const stop = this.stopped();
+    if (!stop) return;
+    const why = describeUsageStop(stop);
+    throw new Error(fromThread === undefined ? why : `${why} Don't try again: end your turn and tell the user.`);
+  }
+
+  /**
+   * Stops every session, which cuts off running turns along with their sub-agents and background
+   * tasks (an interrupt would leave those running), cancels title generation and pauses every
+   * queue. Threads that were working, and ones waiting to be resumed after a restart, say why in
+   * their timeline. A session stopped this way is resumed by the next message, as after a settle.
+   */
+  private stopAllWork(stop: UsageStop): void {
+    const why = describeUsageStop(stop);
+    for (const thread of this.store.listThreads()) {
+      const id = thread.id;
+      this.cancelTitling(id);
+      if (this.resumes.has(id)) {
+        this.resumes.delete(id);
+        this.cutOff(id, why);
+      }
+      const runner = this.runners.get(id);
+      if (runner) {
+        const working = isBusy(thread.status) || (this.tasks.get(id)?.size ?? 0) > 0;
+        this.stopRunner(id).catch((err) => console.warn(`[nimis] Couldn't stop thread ${id}'s session: ${errorMessage(err)}`));
+        if (working) this.cutOff(id, why);
+      }
+      this.pauseQueue(id, QUEUE_PAUSED.usage);
+    }
+  }
+
   // Settings
 
   getSettings(): Settings {
@@ -807,6 +861,10 @@ export class Backend {
     const words = patch.titleMaxWords;
     if (words !== undefined && !(Number.isInteger(words) && words >= TITLE_WORDS_RANGE.min && words <= TITLE_WORDS_RANGE.max)) {
       throw new Error(`The name length must be a whole number of words from ${TITLE_WORDS_RANGE.min} to ${TITLE_WORDS_RANGE.max}.`);
+    }
+    const stopAt = patch.usageStopPercent;
+    if (stopAt !== undefined && stopAt !== null && !(Number.isInteger(stopAt) && stopAt >= 1 && stopAt <= 100)) {
+      throw new Error("The usage limit to stop work at must be a whole percentage from 1 to 100, or off.");
     }
     if (patch.branchPrefix !== undefined && !(await isValidBranchPrefix(patch.branchPrefix))) {
       throw new Error(`"${patch.branchPrefix}" can't start a git branch name. Use something like "nimis/" or "yourname/".`);
@@ -827,6 +885,7 @@ export class Backend {
       if (key in DEFAULT_SETTINGS) this.store.setSetting(key, value);
     }
     if (jiraSite) this.fillJiraUrls(jiraSite);
+    if (stopAt !== undefined) this.updateUsageStop();
     return this.getSettings();
   }
 
@@ -917,21 +976,17 @@ export class Backend {
     const settings = this.getSettings();
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A thread needs a first message.");
-    const chain = this.chainFrom(fromThread, true);
-    try {
-      // Up to date before the thread's first links are found, so they land where they were found. A
-      // stuck filesystem mustn't hold up the thread, though; detection waits for it then.
-      await Promise.race([this.lookUpGitHubRepo(project.path), sleep(REPO_LOOKUP_WAIT_MS, undefined, { ref: false })]);
-      if (!this.store.getProject(project.id)) throw new Error("Unknown project.");
-      // The thread that asked was deleted or settled meanwhile, so nothing wants this one any more.
-      if (fromThread !== undefined && (!this.runners.has(fromThread) || this.deleting.has(fromThread))) {
-        throw new Error("The thread that asked for this one has stopped.");
-      }
-    } catch (err) {
-      // Give back the place chainFrom kept for it.
-      if (fromThread !== undefined) chain.budget.threads--;
-      throw err;
+    this.checkUsageStop(fromThread);
+    // Up to date before the thread's first links are found, so they land where they were found. A
+    // stuck filesystem mustn't hold up the thread, though; detection waits for it then.
+    await Promise.race([this.lookUpGitHubRepo(project.path), sleep(REPO_LOOKUP_WAIT_MS, undefined, { ref: false })]);
+    if (!this.store.getProject(project.id)) throw new Error("Unknown project.");
+    // The thread that asked was deleted or settled meanwhile, so nothing wants this one any more.
+    if (fromThread !== undefined && (!this.runners.has(fromThread) || this.deleting.has(fromThread))) {
+      throw new Error("The thread that asked for this one has stopped.");
     }
+    // Work may have stopped while waiting.
+    this.checkUsageStop(fromThread);
 
     const now = Date.now();
     const id = randomUUID();
@@ -965,7 +1020,6 @@ export class Backend {
       createdAt: now,
       updatedAt: now,
     });
-    this.agentChains.set(id, chain);
     this.emit({ type: "thread-updated", thread });
     const uuid = randomUUID();
     this.appendEvent(id, { kind: "user", text: prompt, uuid, ...withAttachments(attachments) });
@@ -1170,11 +1224,8 @@ export class Backend {
     this.checkCanSend(thread);
     const trimmed = text.trim();
     if (!trimmed && !uploads?.length) return;
+    this.checkUsageStop(fromThread);
     const attachments = saveAttachments(this.images, threadId, uploads);
-    // The latest message's chain counts, even while the thread works on earlier ones (or the message
-    // waits in its queue): keeping theirs would let two busy threads pass messages back and forth
-    // without ever reaching the limit.
-    this.agentChains.set(threadId, this.chainFrom(fromThread, false));
     // Writing to a settled thread means you're back on it, and to one about to settle, that it isn't
     // done, even if the message waits in the queue.
     this.cancelSettleAfterTurn(threadId);
@@ -1297,6 +1348,7 @@ export class Backend {
     const thread = this.mustThread(threadId);
     if (!this.queuePaused.has(threadId)) return;
     this.checkCanSend(thread);
+    this.checkUsageStop();
     if (thread.settledAt !== null) this.unsettleThread(threadId);
     if (thread.snoozedUntil !== null) this.unsnoozeThread(threadId);
     this.queuePaused.delete(threadId);
@@ -1312,6 +1364,7 @@ export class Backend {
   async sendQueuedMessage(id: string, how: QueueSend): Promise<void> {
     const item = this.mustQueued(id);
     if (this.queueEditing.has(id)) throw new Error("Finish editing this message first.");
+    this.checkUsageStop();
     const threadId = item.threadId;
     const thread = this.mustThread(threadId);
     this.checkCanSend(thread);
@@ -1359,7 +1412,7 @@ export class Backend {
     if (!thread || this.quitting || this.queuePaused.has(threadId) || this.forcing.has(threadId)) return;
     if (isBusy(thread.status) || isSettingUp(thread.status) || thread.settledAt !== null || this.resumes.has(threadId) || this.deleting.has(threadId)) return;
     const head = this.store.listQueue(threadId)[0];
-    if (!head || this.queueEditing.has(head.id)) return;
+    if (!head || this.queueEditing.has(head.id) || this.stopped()) return;
     try {
       this.checkCanSend(thread);
     } catch (err) {
@@ -1385,35 +1438,17 @@ export class Backend {
   }
 
   /**
-   * The chain a message (or a new thread's prompt) sent by `fromThread`'s agent belongs to; a new one
-   * for the user's own. Throws past MAX_AGENT_HOPS, or for a new thread past MAX_AGENT_THREADS, and
-   * otherwise counts the new thread at once, so calls made together can't all slip under the limit.
-   */
-  private chainFrom(fromThread: string | undefined, newThread: boolean): AgentChain {
-    if (fromThread === undefined) return { hops: 0, budget: { threads: 0 } };
-    let parent = this.agentChains.get(fromThread);
-    if (!parent) {
-      // It has had no message since nimis started, so it's as if the user had written to it.
-      parent = { hops: 0, budget: { threads: 0 } };
-      this.agentChains.set(fromThread, parent);
-    }
-    if (parent.hops >= MAX_AGENT_HOPS) {
-      throw new Error(`Threads have passed ${MAX_AGENT_HOPS} messages in a row to each other without the user writing in between. Ask the user before going on.`);
-    }
-    if (newThread) {
-      if (parent.budget.threads >= MAX_AGENT_THREADS) {
-        throw new Error(`Agents have started ${MAX_AGENT_THREADS} threads since the user last wrote. Ask the user before starting more.`);
-      }
-      parent.budget.threads++;
-    }
-    return { hops: parent.hops + 1, budget: parent.budget };
-  }
-
-  /**
    * Sends a message to the thread's session, starting the session if it isn't running.
    * `userMessages` is how many of the user's messages it stands for (see `pending`).
    */
   private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[]): void {
+    const stop = this.stopped();
+    if (stop) {
+      // Messages are refused before they get here while work is stopped; this is a turn starting by
+      // itself, such as a new thread's first once its setup finishes. It isn't sent.
+      this.cutOff(threadId, describeUsageStop(stop));
+      return;
+    }
     let runner = this.runners.get(threadId);
     if (!runner) {
       const thread = this.mustThread(threadId);
@@ -1480,6 +1515,7 @@ export class Backend {
         this.reportingSessions.add(threadId);
         this.store.setSetting(USAGE_KEY, usage);
         this.emit({ type: "usage-updated", usage });
+        this.updateUsageStop();
       }
     }
     if (message.type === "result") {
@@ -1770,6 +1806,7 @@ export class Backend {
   async regenerateTitle(threadId: string): Promise<void> {
     this.mustThread(threadId);
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
+    this.checkUsageStop();
     await this.retitle(threadId, true);
   }
 
@@ -1779,6 +1816,8 @@ export class Backend {
    * many failed and the first failure's message. A call while a run is going joins that run.
    */
   regenerateOpenTitles(): Promise<BulkTitleResult> {
+    const stop = this.stopped();
+    if (stop) return Promise.reject(new Error(describeUsageStop(stop)));
     this.bulkTitling ??= this.runBulkTitling().finally(() => (this.bulkTitling = null));
     return this.bulkTitling;
   }
@@ -1786,10 +1825,10 @@ export class Backend {
   private async runBulkTitling(): Promise<BulkTitleResult> {
     const queue = this.store.listThreads().map((t) => t.id);
     const result: BulkTitleResult = { renamed: 0, failed: 0, error: null };
-    // Checked as each thread's turn comes, so one settled, deleted or renamed by hand meanwhile is skipped.
+    // Checked as each thread's turn comes, so one settled, deleted or renamed by hand meanwhile is skipped, as is the rest once work stops.
     const due = (id: string) => {
       const thread = this.store.getThread(id);
-      return !!thread && thread.settledAt === null && thread.titleSource !== "user" && !this.deleting.has(id) && !this.titling.has(id);
+      return !!thread && thread.settledAt === null && thread.titleSource !== "user" && !this.deleting.has(id) && !this.titling.has(id) && !this.stopped();
     };
     const worker = async () => {
       for (let id = queue.shift(); id !== undefined && !this.quitting; id = queue.shift()) {
@@ -1815,7 +1854,7 @@ export class Backend {
   private autoRetitle(threadId: string): Promise<void> {
     const thread = this.store.getThread(threadId);
     // Settling cancels naming and stops the session; this guards a result that arrives anyway.
-    if (!thread || thread.settledAt !== null || this.quitting || this.deleting.has(threadId) || !this.getSettings().autoTitle) return Promise.resolve();
+    if (!thread || thread.settledAt !== null || this.quitting || this.deleting.has(threadId) || this.stopped() || !this.getSettings().autoTitle) return Promise.resolve();
     const current = this.titling.get(threadId);
     if (current) {
       this.retitleAfter.add(threadId);
@@ -2185,7 +2224,6 @@ export class Backend {
     this.forgetQueue(threadId);
     this.store.deleteThread(threadId);
     this.cleanupTried.delete(threadId);
-    this.agentChains.delete(threadId);
     this.settleWaiting.delete(threadId);
     this.uncheckedSinceSettled.delete(threadId);
     this.lastTurnStopped.delete(threadId);
@@ -2289,6 +2327,7 @@ export class Backend {
     if (this.sweepTimer) clearTimeout(this.sweepTimer);
     if (this.wakeTimer) clearTimeout(this.wakeTimer);
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    if (this.usageLiftTimer) clearTimeout(this.usageLiftTimer);
     for (const timer of this.partialTimers.values()) clearTimeout(timer);
     this.partialTimers.clear();
     this.githubAsker.stop();
