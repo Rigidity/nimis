@@ -1,4 +1,4 @@
-import { ArrowUp, Brain, ChevronDown, ChevronRight, CircleCheck, Cpu, FolderOpen, FolderPlus, GitBranch, HardDrive, Pencil, Plus, Settings as SettingsIcon, Shield, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2 } from "lucide-react";
+import { ArrowUp, Brain, ChevronDown, ChevronRight, CircleCheck, Cpu, FolderOpen, FolderPlus, GitBranch, Globe, HardDrive, Pencil, Plus, Settings as SettingsIcon, Shield, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2 } from "lucide-react";
 import { type DragEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -57,6 +57,7 @@ import { cn } from "@/lib/utils";
 import { showError } from "./errors";
 import { LinkChips, LinkIndicator, LinksContext } from "./Links";
 import { jiraSites, linksLine } from "./linkView";
+import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
 import { type DropPlace, moveId } from "./reorder";
 import { QueuePanel } from "./QueuePanel";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
@@ -736,6 +737,7 @@ function ThreadView({
   settings: Settings | null;
 }) {
   const { events, partial } = useThreadEvents(thread.id);
+  const browser = useBrowserPanel(thread.id);
   const [draft, setDraft] = useState("");
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -781,8 +783,9 @@ function ThreadView({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <header className="drag flex items-center gap-4 border-b pt-9 pr-4 pb-3 pl-6">
+    // The browser panel, when open, takes a column beside the timeline and composer.
+    <div className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_minmax(0,1fr)_auto]">
+      <header className="drag col-span-2 flex items-center gap-4 border-b pt-9 pr-4 pb-3 pl-6">
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           {renaming ? (
             <TitleInput thread={thread} onDone={() => setRenaming(false)} className="h-7 max-w-140 text-[15px] font-semibold" />
@@ -844,6 +847,13 @@ function ThreadView({
             <LinkChips threadId={thread.id} links={thread.links} repo={repo} />
           </div>
         </div>
+        <IconButton
+          label={browser.open ? "Hide browser" : "Show browser"}
+          onClick={() => browser.setOpen(!browser.open)}
+          className={cn(browser.open && "bg-accent text-foreground")}
+        >
+          <Globe />
+        </IconButton>
         {thread.settledAt === null ? (
           <IconButton label="Settle thread" onClick={() => void settleThread(thread.id)} disabled={settingUp || removing}>
             <CircleCheck />
@@ -862,7 +872,7 @@ function ThreadView({
         <Timeline events={events} partial={partial} approvals={approvals} running={busy} settingUp={settingUp} />
       </LinksContext.Provider>
 
-      <div className="px-6 pb-5">
+      <div className="col-start-1 px-6 pb-5">
         <div className="mx-auto max-w-3xl">
           {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
           <QueuePanel key={thread.id} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
@@ -892,6 +902,11 @@ function ThreadView({
           </PromptInput>
         </div>
       </div>
+      {browser.open && (
+        <div className="col-start-2 row-span-2 row-start-2 flex min-h-0">
+          <BrowserPanel threadId={thread.id} state={browser.state} onHide={() => browser.setOpen(false)} onError={showError} />
+        </div>
+      )}
 
       <AlertDialog open={deleting} onOpenChange={setDeleting}>
         <AlertDialogContent>

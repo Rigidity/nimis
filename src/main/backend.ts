@@ -67,6 +67,9 @@ import {
   type ToolCall,
 } from "./links";
 import { nimisMcp } from "./mcp";
+import type { BrowserNavigation, BrowserRect, BrowserState } from "@shared/types";
+import { type BrowserHost, browserPartition } from "./browser";
+import { browserTools } from "./browserTools";
 import { type AgentRunner, readTranscript, type RunnerFactory, ThreadRunner, type TranscriptReader } from "./runner";
 import { answeredUuids, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost } from "./usage";
@@ -158,6 +161,8 @@ export interface BackendOptions {
   resumeGapMs?: number;
   /** Reads a session's transcript; the sandbox and tests read the fake agent's. */
   readTranscript?: TranscriptReader;
+  /** The host's embedded browser. Without one, sessions get no browser tools and the browser calls fail. */
+  browser?: BrowserHost;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -723,6 +728,7 @@ export class Backend {
       this.stopRunner(t.id);
       this.cancelTitling(t.id);
       this.forgetQueue(t.id);
+      this.options.browser?.close(t.id);
     }
     this.store.deleteProject(id);
     this.emit({ type: "projects-changed" });
@@ -1243,6 +1249,7 @@ export class Backend {
         nimis: nimisMcp(this, threadId),
         requestApproval: (toolName, input, toolUseId, reason, signal) =>
           this.requestApproval(threadId, toolName, input, toolUseId, reason, signal),
+        browserTools: this.options.browser && browserTools(threadId, thread.projectId, this.options.browser),
         onExit: (error) => {
           // A session stopped earlier can finish exiting after a new one has started; leave that one be.
           if (this.runners.has(threadId) && this.runners.get(threadId) !== created) return;
@@ -1314,7 +1321,7 @@ export class Backend {
     }
     // Keep the transcript to what the UI renders; skip high-frequency status chatter.
     if (message.type === "assistant" || message.type === "user" || message.type === "result" || (message.type === "system" && message.subtype === "init")) {
-      this.appendEvent(threadId, { kind: "sdk", message });
+      this.appendEvent(threadId, { kind: "sdk", message: withoutImageData(message) });
     }
     // Subagents (reviewers, explorers) read plenty of PRs and tickets that aren't the thread's.
     if ((message.type === "assistant" || message.type === "user") && !message.parent_tool_use_id) this.detectInToolCalls(threadId, message);
@@ -1608,6 +1615,7 @@ export class Backend {
     this.update(threadId, { settledAt: this.now(), cleanupBlocked: null, updatedAt: thread.updatedAt });
     this.pauseQueue(threadId, QUEUE_PAUSED.settled);
     await this.stopRunner(threadId);
+    this.options.browser?.close(threadId);
   }
 
   /**
@@ -1771,6 +1779,7 @@ export class Backend {
     this.settleWaiting.delete(threadId);
     this.uncheckedSinceSettled.delete(threadId);
     this.lastTurnStopped.delete(threadId);
+    this.options.browser?.close(threadId);
     this.emit({ type: "thread-deleted", threadId });
     return { keptBranch };
   }
@@ -1822,6 +1831,34 @@ export class Backend {
     for (const [id, a] of this.approvals) {
       if (a.request.threadId === threadId) this.settleApproval(id, false, "Session ended.", false);
     }
+  }
+
+  // Browser
+
+  getBrowser(threadId: string): BrowserState | null {
+    return this.options.browser?.state(threadId) ?? null;
+  }
+
+  /** Navigates the thread's page, opening one first if it has none. */
+  async navigateBrowser(threadId: string, navigation: BrowserNavigation): Promise<void> {
+    const thread = this.mustThread(threadId);
+    const browser = this.mustBrowser();
+    if (!browser.state(threadId)) browser.open(threadId, browserPartition(thread.projectId));
+    // The user watches it load in the panel, so don't wait for it.
+    await browser.navigate(threadId, navigation, 0);
+  }
+
+  closeBrowser(threadId: string): void {
+    this.options.browser?.close(threadId);
+  }
+
+  placeBrowser(threadId: string, rect: BrowserRect | null): void {
+    this.options.browser?.place(threadId, rect);
+  }
+
+  private mustBrowser(): BrowserHost {
+    if (!this.options.browser) throw new Error("This version of nimis has no browser.");
+    return this.options.browser;
   }
 
   // Lifecycle
@@ -2205,4 +2242,25 @@ export class Backend {
     if (!this.store.hasThread(threadId)) return;
     this.emit({ type: "thread-event", event: this.store.appendEvent(threadId, event) });
   }
+}
+
+/**
+ * An SDK message as stored: images in tool results (a browser screenshot, a Read of a picture) are
+ * dropped, keeping their type, so the timeline still shows that there was one without the database
+ * holding every screenshot.
+ */
+export function withoutImageData(message: SDKMessage): SDKMessage {
+  if (message.type !== "user" || !Array.isArray(message.message.content)) return message;
+  let changed = false;
+  const strip = (block: unknown): unknown => {
+    const b = block as { type?: string; source?: { type?: string; data?: unknown }; content?: unknown };
+    if (b?.type === "image" && b.source?.type === "base64" && typeof b.source.data === "string") {
+      changed = true;
+      return { ...b, source: { ...b.source, data: "" } };
+    }
+    if (b?.type === "tool_result" && Array.isArray(b.content)) return { ...b, content: b.content.map(strip) };
+    return block;
+  };
+  const content = message.message.content.map(strip);
+  return changed ? ({ ...message, message: { ...message.message, content } } as SDKMessage) : message;
 }

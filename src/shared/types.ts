@@ -364,6 +364,71 @@ export function tightestWindow(usage: PlanUsage | null | undefined): UsageWindow
   return usage.windows.reduce((a, b) => (b.utilization > a.utilization ? b : a));
 }
 
+/**
+ * A thread's embedded browser page, as the panel shows it. Pages live in memory only: they're gone
+ * after a restart, and when the thread is settled or deleted.
+ */
+export interface BrowserState {
+  threadId: string;
+  url: string;
+  title: string;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  /** Why the page's last load failed (a refused connection, a crash), until the next load starts. */
+  error: string | null;
+  /**
+   * How the panel shows the page: "native" means the host draws it over the panel's placeholder
+   * (Electron's WebContentsView, placed with `placeBrowser`); "frame" means the panel shows `url`
+   * in an iframe itself (the browser sandbox).
+   */
+  display: "native" | "frame";
+}
+
+/**
+ * The name of the MCP server that gives a session its browser tools, so they're named
+ * `mcp__nimis-browser__navigate` and so on. Prefixed so it can't clash with a "browser" server in
+ * the user's own Claude Code settings.
+ */
+export const BROWSER_SERVER = "nimis-browser";
+export const BROWSER_TOOL_PREFIX = `mcp__${BROWSER_SERVER}__`;
+
+/** Where the thread's page sits in the window, in CSS pixels from the top left of the page. */
+export interface BrowserRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type BrowserNavigation = { kind: "url"; url: string } | { kind: "back" } | { kind: "forward" } | { kind: "reload" };
+
+/**
+ * What the user typed in the URL bar as a URL to load: a scheme is kept, something that looks like
+ * a host (localhost:3000, example.com/path, 127.0.0.1) gets http:// for local hosts and https://
+ * otherwise. Returns null for anything else, which the panel shows as an error.
+ */
+export function normalizeUrl(input: string): string | null {
+  const text = input.trim();
+  if (!text) return null;
+  if (text === "about:blank") return text;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
+    try {
+      return new URL(text).href;
+    } catch {
+      return null;
+    }
+  }
+  if (/\s/.test(text)) return null;
+  const local = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(text);
+  if (!local && !/^[^/:]+\.[^/:]+(:\d+)?(\/|$)/.test(text)) return null;
+  try {
+    return new URL(`${local ? "http" : "https"}://${text}`).href;
+  } catch {
+    return null;
+  }
+}
+
 /** Pushed from main to renderer. */
 export type BackendEvent =
   | { type: "thread-updated"; thread: Thread }
@@ -379,7 +444,9 @@ export type BackendEvent =
   | { type: "usage-updated"; usage: PlanUsage }
   /** Building nimis from a branch made progress (desktop app only; not persisted). */
   | { type: "relaunch-updated"; state: RelaunchState }
-  | { type: "queue-updated"; queue: ThreadQueue };
+  | { type: "queue-updated"; queue: ThreadQueue }
+  /** A thread's browser page changed, opened (it had none) or closed (null). Not persisted. */
+  | { type: "browser-updated"; threadId: string; state: BrowserState | null };
 
 /** Building nimis from a branch to relaunch into it (see src/main/relaunch.ts). */
 export type RelaunchState =
@@ -463,6 +530,18 @@ export interface NimisApi {
 
   /** The plan's usage limits as last reported, or null before any session has reported them. */
   getUsage(): Promise<PlanUsage | null>;
+
+  /** The thread's browser page, or null if it has none open. */
+  getBrowser(threadId: string): Promise<BrowserState | null>;
+  /** Navigates the thread's page (opening one if needed); resolves once loading has started. */
+  navigateBrowser(threadId: string, navigation: BrowserNavigation): Promise<void>;
+  /** Closes the thread's page. */
+  closeBrowser(threadId: string): Promise<void>;
+  /**
+   * Shows the thread's page at this spot in the window, or hides it (null). Only hosts that draw the
+   * page themselves ("native") use it; elsewhere it does nothing.
+   */
+  placeBrowser(threadId: string, rect: BrowserRect | null): Promise<void>;
 
   getSettings(): Promise<Settings>;
   updateSettings(patch: Partial<Settings>): Promise<Settings>;

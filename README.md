@@ -16,6 +16,7 @@ A desktop orchestrator for Claude Code: projects, threads that each run a Claude
 - **Reasoning effort**: each thread has its own effort level (Low to Max), starting from the default in settings (Medium). You can change it at any time, including while a turn runs.
 - **Plan usage**: on a claude.ai plan, the top right corner shows the usage limit closest to running out and how long until it resets. A tick in the bar marks where usage would be at an even pace through the window: the headroom up to it shows green when you're in reserve, and usage past it amber when you're over pace. Hover or click it for every limit, how far ahead or behind each one is, and where it's heading by the reset. Once nimis has learned how your usage rises with cost (after the limit has gone up a few points a couple of times), each turn's summary estimates the turn's own share of it, like `~0.6% of 5-hour limit`; the title model's calls count toward what it learns. With an API key, turns show the session's cost instead.
 - **Thread names**: Haiku names each thread from its first message, names it again once the first turn shows what the work is, and checks the name at 3, 6, 12, 24… messages, renaming the thread only if it has moved on. A worktree's branch and folder are named after the title when it arrives within a few seconds, with "-2", "-3"… added when a branch, worktree or folder already has that name. Rename a thread yourself (double-click its title, or right-click it in the sidebar) and nimis leaves the name alone; Regenerate, or saving an empty name, hands naming back. Turn automatic naming off in Settings.
+- **Browser**: each thread has a browser panel (the globe in its header) beside the chat, with an address bar and a live page you can click and type into. The thread's Claude Code session gets browser tools (navigate, snapshot, screenshot, click, type, press a key, scroll, evaluate, wait, console messages) that act on that same page, so you watch it work and can take over; the panel opens by itself when Claude first uses it. The tools ask for approval like any other. Threads in a project share cookies and storage, so a login to your dev server carries over. Pages can't open windows, ask for permissions or download files, and are closed when the thread is settled or deleted (or nimis quits).
 - **Stop, rename, delete**: deleting a thread can also remove its worktree and branch. Git refuses if the worktree has uncommitted changes, and branches with unmerged work are kept.
 - **Settling**: settle a thread you're done with (the check on its row when you hover it, its right-click menu, or the header) and it moves to its project's Settled group, with its session stopped. Unsettle it from there, or just reply to it. After 3 days settled, nimis deletes it in the background with its worktree and branch, as Delete would: a worktree with work that would be lost is kept, and the thread says why. Change the delay or turn cleanup off in Settings.
 
@@ -69,6 +70,7 @@ npm run sandbox        # real Claude Code sessions; new threads default to Haiku
 - All sandbox state lives in `.sandbox/`, which is gitignored: the database, a seeded `demo` repository and the worktrees. Delete the folder to start over.
 - The sandbox refuses to start if anything else is listening on its port, on IPv4 or IPv6.
 - "Add project" asks for a path with a prompt dialog instead of a folder picker. Opening paths in Finder is a no-op.
+- The browser panel shows pages in an iframe, and a stand-in (`src/sandbox/fakeBrowser.ts`) answers the browser tools from the page's HTML: snapshots and link clicks work, screenshots are a placeholder, and it can't run JavaScript. The sandbox serves a demo shop at `/browser-demo/` to browse. Sites that refuse to be framed show blank.
 - Vite hot reload works for UI changes. Restart the sandbox after changing backend code (`src/main`, `src/sandbox`).
 
 With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTitler.ts`), which takes about a second and uses the first few words of the latest message. The fake agent (`src/sandbox/fakeRunner.ts`) acts like a claude.ai plan login, reporting usage limits as turns run. Start it with `npm run sandbox:fake -- --api-key` to act like an API key login instead, which reports no plan usage. It reacts to words in each message:
@@ -88,6 +90,7 @@ With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTi
 | `openpr` | Opens a PR from the thread's branch with `gh pr create`, in a fake GitHub. With `--fake`, the demo repository's `origin` is a local bare repository that nimis takes for octo/demo, where octo/demo#12 and #21 are open PRs, and nimis checks linked PRs every 10 seconds. |
 | `mergepr` | Merges the thread's open PR with `gh pr merge`, in the fake GitHub, then reads it back with `gh pr view`. Each call needs approval in "Ask before tools" mode. Once the turn ends, nimis settles the thread if all its PRs are done. |
 | `closepr` | Closes the thread's open PR with `gh pr close`, the same way. |
+| `browse` | Drives the thread's browser with the real browser tools: opens the sandbox's demo shop, reads it, follows its About link and takes a screenshot, each needing approval in "Ask before tools" mode. |
 | `notitle` | Makes the fake title model fail when it names the thread. |
 | `quiet` | Moves no usage limit by a whole point, so Claude Code sends no usage report for the turn. Every other completed turn adds 4 points to the 5-hour limit and 1 to the weekly one. |
 | anything else | Echoes the message back. |
@@ -104,6 +107,9 @@ src/main/                 backend: SQLite store, git and worktrees, Agent SDK ru
   relaunch.ts             building a branch into ~/.nimis/app and relaunching into it
   mcp.ts                  the nimis MCP server's tools, given to every thread's session
   github.ts               asks GitHub (through gh) about linked issues and PRs and the PRs from threads' branches
+  browser.ts              BrowserHost, what the backend and the browser tools need from a host's embedded browser
+  browserTools.ts         the browser tools, an in-process MCP server each session gets
+  electronBrowser.ts      the desktop app's BrowserHost: a WebContentsView per thread, driven over the DevTools protocol
 src/preload/              Electron bridge: window.nimis over IPC
 src/renderer/             React UI (shadcn/ui + Tailwind CSS); httpBridge.ts provides window.nimis over HTTP in the sandbox
   src/components/ui/      shadcn/ui components, added with `npx shadcn@latest add <name>`

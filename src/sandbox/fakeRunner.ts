@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
-import type { NimisToolResult } from "../main/mcp";
+import { BROWSER_TOOL_PREFIX, type EffortLevel, type PermissionMode, type Thread } from "@shared/types";
 import { RESUME_NUDGE, type Transcript } from "../main/resume";
 import type { AgentRunner, RunnerHooks } from "../main/runner";
 import type { FakeGitHub, FakeItem } from "./fakeGitHub";
@@ -22,6 +21,8 @@ export interface FakeRunnerOptions {
   turnCost?: boolean;
   /** The fake GitHub the "openpr", "mergepr" and "closepr" triggers work in. Without one, they fail. */
   github?: FakeGitHub;
+  /** Where the "browse" trigger points the browser. Default: the sandbox's demo page on its default port. */
+  browseUrl?: string;
 }
 
 /**
@@ -49,6 +50,9 @@ export interface FakeRunnerOptions {
  *              fake GitHub, then reads it back with `gh pr view <n>`, which shows nimis it's merged;
  *              nimis settles the thread after the turn if all its PRs are done
  * - "closepr"  closes the thread's open PR with `gh pr close`, the same way
+ * - "browse"   drives the thread's browser with nimis's real browser tools: navigate to the demo
+ *              page, snapshot it, click its About link and take a screenshot (each needs approval
+ *              in "Ask before tools" mode)
  * - "quiet"    moves no usage limit by a whole point, so no usage report is sent (on a plan, every
  *              other completed turn moves the 5-hour limit 4 points and the weekly one 1 point)
  * - nimis's resume note (after a restart) calls Bash again, like "tool"
@@ -76,6 +80,7 @@ export class FakeRunner implements AgentRunner {
   private reportsTurnCost: boolean;
   private github: FakeGitHub | undefined;
   private branch: string;
+  private browseUrl: string;
 
   constructor(
     thread: Thread,
@@ -90,6 +95,7 @@ export class FakeRunner implements AgentRunner {
     this.reportsTurnCost = options.turnCost ?? true;
     this.github = options.github;
     this.branch = thread.branch ?? "main";
+    this.browseUrl = options.browseUrl ?? "http://127.0.0.1:4791/browser-demo/";
   }
 
   send(text: string, uuid: string, priority?: "next"): void {
@@ -228,7 +234,7 @@ export class FakeRunner implements AgentRunner {
       id: string,
       name: string,
       input: Record<string, unknown>,
-      output: ToolOutput | (() => Promise<NimisToolResult>),
+      output: ToolOutput | (() => Promise<{ content: ToolOutput; isError?: boolean }>),
     ): Promise<boolean> => {
       let allowed = true;
       let denial = "";
@@ -246,6 +252,26 @@ export class FakeRunner implements AgentRunner {
         this.toolResult(id, ran.content, !!ran.isError);
       } else this.toolResult(id, output, false);
       return allowed;
+    };
+
+    /** Calls one of nimis's browser tools by its short name, with the real handler. Resolves with its text, or null if denied. */
+    const browserTool = async (short: string, input: Record<string, unknown>): Promise<string | null> => {
+      const handler = this.hooks.browserTools?.find((t) => t.name === short)?.handler;
+      if (!handler) throw new Error(`No browser tool ${short}`);
+      const id = `toolu_${randomUUID().slice(0, 8)}`;
+      const name = `${BROWSER_TOOL_PREFIX}${short}`;
+      this.assistant([{ type: "tool_use", id, name, input }]);
+      let text = "";
+      const ran = await callTool(id, name, input, async () => {
+        const result = await handler(input, undefined);
+        text = result.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("\n");
+        // Like the SDK, an image comes back as a base64 image block.
+        const content = result.content.map((c) =>
+          c.type === "image" ? { type: "image", source: { type: "base64", media_type: c.mimeType, data: c.data } } : { type: "text", text: c.type === "text" ? c.text : "" },
+        );
+        return { content, isError: result.isError === true };
+      });
+      return ran ? text : null;
     };
 
     try {
@@ -339,6 +365,20 @@ export class FakeRunner implements AgentRunner {
         );
         await wait(300);
         this.assistant([{ type: "text", text: "I reviewed octo/demo#12, opened octo/demo#13 for DEMO-7." }]);
+      } else if (lower.includes("browse")) {
+        steps++;
+        if (!this.hooks.browserTools) {
+          this.assistant([{ type: "text", text: "There's no browser in this host." }]);
+        } else {
+          this.assistant([{ type: "text", text: "I'll open the app in the browser and look around." }]);
+          const opened = await browserTool("navigate", { url: this.browseUrl });
+          const snapshot = opened !== null ? await browserTool("snapshot", {}) : null;
+          const about = snapshot && /\[(e\d+)\] link "About"/.exec(snapshot)?.[1];
+          if (about) await browserTool("click", { ref: about });
+          if (snapshot !== null) await browserTool("screenshot", {});
+          await wait(300);
+          this.assistant([{ type: "text", text: snapshot !== null ? "I opened the shop, read the page and followed its About link." : "OK, I'll leave the browser alone." }]);
+        }
       } else if (lower.includes("agent")) {
         steps++;
         const taskId = `toolu_${randomUUID().slice(0, 8)}`;

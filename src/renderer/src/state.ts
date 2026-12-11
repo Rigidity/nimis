@@ -58,6 +58,8 @@ export function useBackendState() {
           break; // Handled by the settings page's relaunch section.
         case "queue-updated":
           break; // Per-thread; handled by useThreadQueue.
+        case "browser-updated":
+          break; // Per-thread; handled by useBrowserPanel (BrowserPanel.tsx).
         default: {
           const unhandled: never = e;
           void unhandled;

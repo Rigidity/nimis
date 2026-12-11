@@ -4,11 +4,17 @@ import type { BackendEvent } from "@shared/types";
 import { createHandlers } from "./api";
 import { Backend } from "./backend";
 import { Store } from "./db";
+import { ElectronBrowserHost } from "./electronBrowser";
 import { defaultRunRoot, readDatabaseState, Relauncher, removePidFile, writePidFile } from "./relaunch";
 
 let mainWindow: BrowserWindow | null = null;
 let backend: Backend;
 let quitting = false;
+// Threads' browser pages live in the main window, so they're shown and hidden by the renderer.
+const browser = new ElectronBrowserHost(
+  () => mainWindow,
+  (threadId, state) => emit({ type: "browser-updated", threadId, state }),
+);
 const runRoot = defaultRunRoot();
 const databaseFile = () => join(app.getPath("userData"), "nimis.db");
 /** How long a new nimis waits for the one it replaces to finish quitting and let go of the lock. */
@@ -29,7 +35,11 @@ function createWindow(): void {
       sandbox: true,
     },
   });
-  mainWindow.on("closed", () => (mainWindow = null));
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+    // The pages were in the window; a new window starts without them.
+    browser.closeAll();
+  });
 
   // Open external links in the browser, never inside the app window.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -104,7 +114,7 @@ app.whenReady().then(async () => {
   }
   const store = new Store(databaseFile());
   writePidFile(runRoot, { pid: process.pid, dir: app.getAppPath() });
-  backend = new Backend(store, emit);
+  backend = new Backend(store, emit, undefined, undefined, undefined, { browser });
   registerIpc();
   createWindow();
   void backend.resumeInterrupted();

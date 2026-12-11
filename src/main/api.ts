@@ -1,4 +1,4 @@
-import type { CreateThreadInput, EffortLevel, LinkRole, NimisApi, PermissionMode, Project, QueueSend, Settings } from "@shared/types";
+import type { BrowserNavigation, BrowserRect, CreateThreadInput, EffortLevel, LinkRole, NimisApi, PermissionMode, Project, QueueSend, Settings } from "@shared/types";
 import type { Backend } from "./backend";
 import type { Relauncher } from "./relaunch";
 
@@ -55,6 +55,11 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     pendingApprovals: () => backend.pendingApprovals(),
     resolveApproval: (id: string, allow: boolean, message?: string) => backend.resolveApproval(id, allow, message),
     openPath: (path: string) => host.openPath(path),
+
+    getBrowser: (threadId: string) => backend.getBrowser(threadId),
+    navigateBrowser: (threadId: string, navigation: BrowserNavigation) => backend.navigateBrowser(threadId, navigation),
+    closeBrowser: (threadId: string) => backend.closeBrowser(threadId),
+    placeBrowser: (threadId: string, rect: BrowserRect | null) => backend.placeBrowser(threadId, rect),
 
     getUsage: () => backend.getUsage(),
     getSettings: () => backend.getSettings(),
