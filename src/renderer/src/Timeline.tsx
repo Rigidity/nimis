@@ -358,7 +358,7 @@ const ItemList = memo(function ItemList({
       case "user":
         return (
           <Message key={item.key} from="user" className="max-w-[82%]">
-            {item.attachments && item.threadId && <AttachmentList threadId={item.threadId} attachments={item.attachments} large className="ml-auto justify-end" />}
+            {item.attachments && <AttachmentList threadId={ctx.threadId} attachments={item.attachments} large className="ml-auto justify-end" />}
             {item.text && (
               <MessageContent className="whitespace-pre-wrap break-words">
                 <TextWithLinks text={item.text} />

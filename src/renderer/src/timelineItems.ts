@@ -33,8 +33,8 @@ export type ToolItem = {
 
 /** A rendered row. Tool results are folded into the call they answer, and adjacent calls are grouped. */
 export type Item =
-  /** `attachments` are what the user attached to it; `threadId` is the thread their images were saved for. */
-  | { kind: "user"; key: string; text: string; attachments?: MessageAttachment[]; threadId?: string }
+  /** `attachments` are what the user attached to it. */
+  | { kind: "user"; key: string; text: string; attachments?: MessageAttachment[] }
   | { kind: "assistant-text"; key: string; text: string }
   | { kind: "tools"; key: string; tools: ToolItem[] }
   | { kind: "setup"; key: string; lines: { stream: string; text: string }[]; failed: boolean }
@@ -193,7 +193,7 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
     const key = String(seq);
     switch (event.kind) {
       case "user":
-        items.push({ kind: "user", key, text: event.text, ...(event.attachments?.length ? { attachments: event.attachments, threadId } : {}) });
+        items.push({ kind: "user", key, text: event.text, ...(event.attachments?.length ? { attachments: event.attachments } : {}) });
         break;
       case "interrupted":
         stopped = true;

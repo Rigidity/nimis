@@ -1,11 +1,10 @@
-import { FileText, ImageOff, X } from "lucide-react";
+import { FileText, X } from "lucide-react";
 import { useState } from "react";
-import { type AttachmentInput, isShownImageType, type ToolImage } from "@shared/types";
+import { type AttachmentInput, base64Bytes, isShownImageType, type ToolImage } from "@shared/types";
 import { Button } from "@/components/ui/button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { fileSize } from "./attachmentFiles";
-import { ImageLightbox, useImageUrl } from "./ToolImages";
+import { ImageLightbox, SavedThumbnail } from "./ToolImages";
 
 /**
  * The images and files attached to a message (or being attached, while a queued message is edited):
@@ -34,9 +33,11 @@ export function AttachmentList({
           const remove = onRemove && (() => onRemove(i));
           const image = imageOf(a, threadId);
           return image ? (
-            <SavedImage key={i} image={image} name={a.name} large={large} onOpen={(url) => setOpen({ url, name: a.name })} onRemove={remove} />
+            <SavedThumbnail key={i} image={image} alt={a.name} size={large ? "large" : "small"} onOpen={(url) => setOpen({ url, name: a.name })}>
+              {remove && <RemoveButton name={a.name} onRemove={remove} />}
+            </SavedThumbnail>
           ) : (
-            <AttachedFile key={i} name={a.name} size={a.kind === "file" ? a.size : uploadSize(a.kind === "upload" ? a.data : "")} path={a.kind === "file" ? a.path : null} onRemove={remove} />
+            <AttachedFile key={i} name={a.name} size={a.kind === "file" ? a.size : base64Bytes(a.kind === "upload" ? a.data : "")} path={a.kind === "file" ? a.path : null} onRemove={remove} />
           );
         })}
       </div>
@@ -52,17 +53,14 @@ function imageOf(a: AttachmentInput, threadId: string): ToolImage | null {
   return null;
 }
 
-function uploadSize(base64: string): number {
-  return Math.floor((base64.length * 3) / 4);
-}
-
-function RemoveButton({ name, onRemove, className }: { name: string; onRemove: () => void; className?: string }) {
+/** Takes an attachment off, from the corner of its thumbnail or chip. */
+export function RemoveButton({ name, onRemove }: { name: string; onRemove: () => void }) {
   return (
     <Button
       type="button"
       variant="secondary"
       size="icon-xs"
-      className={cn("size-5 rounded-full shadow-sm [&_svg]:size-3", className)}
+      className="absolute -top-1.5 -right-1.5 size-5 rounded-full shadow-sm [&_svg]:size-3"
       aria-label={`Remove ${name}`}
       onClick={(e) => {
         e.stopPropagation();
@@ -71,50 +69,6 @@ function RemoveButton({ name, onRemove, className }: { name: string; onRemove: (
     >
       <X />
     </Button>
-  );
-}
-
-function SavedImage({ image, ...props }: { image: ToolImage; name: string; large?: boolean; onOpen: (url: string) => void; onRemove?: () => void }) {
-  return <AttachedImage url={useImageUrl(image)} {...props} />;
-}
-
-/**
- * An image's thumbnail: `url` is undefined while it loads, and null if it's gone. A `large` one
- * keeps the image's shape, for reading in the chat; otherwise it's a small square.
- */
-export function AttachedImage({
-  url,
-  name,
-  large = false,
-  onOpen,
-  onRemove,
-}: {
-  url: string | null | undefined;
-  name: string;
-  large?: boolean;
-  onOpen: (url: string) => void;
-  onRemove?: () => void;
-}) {
-  return (
-    <div className="group/attachment relative">
-      {url === undefined ? (
-        <div className="size-16 animate-pulse rounded-md border bg-muted" />
-      ) : url === null ? (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <div className="flex size-16 items-center justify-center rounded-md border border-dashed text-muted-foreground" aria-label={`${name} (no longer available)`}>
-              <ImageOff className="size-4" />
-            </div>
-          </TooltipTrigger>
-          <TooltipContent>{name}: no longer available</TooltipContent>
-        </Tooltip>
-      ) : (
-        <button type="button" className="block overflow-hidden rounded-md border bg-muted/40 hover:border-ring" title={name} onClick={() => onOpen(url)}>
-          <img src={url} alt={name} className={cn("block", large ? "max-h-40 max-w-64 object-contain" : "size-16 object-cover")} />
-        </button>
-      )}
-      {onRemove && <RemoveButton name={name} onRemove={onRemove} className="absolute -top-1.5 -right-1.5" />}
-    </div>
   );
 }
 
@@ -139,7 +93,7 @@ export function AttachedFile({ name, size, path, onRemove }: { name: string; siz
           {body}
         </div>
       )}
-      {onRemove && <RemoveButton name={name} onRemove={onRemove} className="absolute -top-1.5 -right-1.5" />}
+      {onRemove && <RemoveButton name={name} onRemove={onRemove} />}
     </div>
   );
 }

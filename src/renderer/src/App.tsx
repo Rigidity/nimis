@@ -72,7 +72,7 @@ import { type DropPlace, moveId } from "./reorder";
 import { CUSTOM_APP, openPresets } from "@shared/openIn";
 import { type OpenApps, OpenInButtons, OpenInMenuItems } from "./OpenIn";
 import { QueuePanel } from "./QueuePanel";
-import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, composerUploads, useHasAttachments } from "./ComposerAttachments";
+import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, composerUploads, useHasAttachments, useSendGuard } from "./ComposerAttachments";
 import { addSnoozeLength } from "./snoozeLengths";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { useBackendState, useThreadEvents } from "./state";
@@ -1025,23 +1025,28 @@ const Composer = memo(function Composer({
   textareaRef: RefObject<HTMLTextAreaElement | null>;
 }) {
   const [draft, setDraft] = useState("");
+  const guard = useSendGuard();
 
   // Rejects when it fails, so the composer keeps the attachments to try again.
   const send = async (files: FileUIPart[]) => {
-    const text = draft.trim();
-    if (!text && !files.length) return;
-    setDraft("");
     try {
-      await window.nimis.sendMessage(threadId, text, composerUploads(files));
-    } catch (err) {
-      setDraft(text);
-      showError(err);
-      throw err;
+      const text = draft.trim();
+      if (!text && !files.length) return;
+      setDraft("");
+      try {
+        await window.nimis.sendMessage(threadId, text, composerUploads(files));
+      } catch (err) {
+        setDraft(text);
+        showError(err);
+        throw err;
+      }
+    } finally {
+      guard.done();
     }
   };
 
   return (
-    <PromptInput className={composerClass} onSubmit={(message) => send(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
+    <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => send(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
       <ComposerAttachments />
       <PromptInputBody>
         <PromptInputTextarea ref={textareaRef} className="min-h-13" placeholder={placeholder} value={draft} disabled={!canSend} onChange={(e) => setDraft(e.target.value)} />
@@ -1050,7 +1055,7 @@ const Composer = memo(function Composer({
         <ComposerOptions threadId={threadId} permissionMode={permissionMode} effort={effort} />
         <div className="flex items-center gap-1">
           <AttachButton disabled={!canSend} />
-          <ComposerSend threadId={threadId} busy={busy} canSend={canSend} hasText={!!draft.trim()} />
+          <ComposerSend threadId={threadId} busy={busy} canSend={canSend && !guard.sending} hasText={!!draft.trim()} />
         </div>
       </PromptInputFooter>
     </PromptInput>
@@ -1363,18 +1368,19 @@ function NewThread({ project, settings, onCreated }: { project: Project; setting
   const [mode, setMode] = useState<PermissionMode>(settings.defaultPermissionMode);
   const [model, setModel] = useState(settings.defaultModel);
   const [effort, setEffort] = useState<EffortLevel>(settings.defaultEffort);
-  const [submitting, setSubmitting] = useState(false);
+  // Set from the submit on, while the files are read and the thread is made.
+  const { sending: submitting, ...guard } = useSendGuard();
 
   // Rejects when it fails, so the composer keeps the attachments to try again.
   const submit = async (files: FileUIPart[]) => {
-    if (!prompt.trim() || submitting) return;
-    setSubmitting(true);
     try {
+      if (!prompt.trim()) return;
       onCreated(await window.nimis.createThread({ projectId: project.id, prompt, attachments: composerUploads(files), workspace, permissionMode: mode, model, effort }));
     } catch (err) {
       showError(err);
-      setSubmitting(false);
       throw err;
+    } finally {
+      guard.done();
     }
   };
 
@@ -1383,7 +1389,7 @@ function NewThread({ project, settings, onCreated }: { project: Project; setting
       <h1 className="text-center text-[22px] font-semibold tracking-tight">
         What should Claude work on in <span className="text-muted-foreground">{project.name}</span>?
       </h1>
-      <PromptInput className={composerClass} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
+      <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
         <ComposerAttachments />
         <PromptInputBody>
           <PromptInputTextarea autoFocus className="min-h-30" placeholder="Describe the task…" value={prompt} onChange={(e) => setPrompt(e.target.value)} />

@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronUp, CornerDownRight, GripVertical, ListOrdered, Paperclip, Pencil, Play, SendHorizontal, TriangleAlert, X, Zap } from "lucide-react";
 import { type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { type AttachmentInput, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, type QueuedMessage, type QueueSend, type ThreadQueue } from "@shared/types";
+import { ATTACHMENT_LIMIT_TEXT, type AttachmentInput, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, type QueuedMessage, type QueueSend, type ThreadQueue } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
@@ -283,11 +283,11 @@ function QueueEditor({
   const add = (files: File[]) => {
     if (!files.length) return;
     const fitting = files.filter((f) => f.size <= MAX_ATTACHMENT_BYTES);
-    if (fitting.length < files.length) toast.error(`Files can be up to ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB.`);
+    if (fitting.length < files.length) toast.error(ATTACHMENT_LIMIT_TEXT.size);
     void Promise.all(fitting.map(readUpload)).then(
       (uploads) =>
         onAttachmentsChange((current) => {
-          if (current.length + uploads.length > MAX_ATTACHMENTS) toast.error(`A message can have up to ${MAX_ATTACHMENTS} attachments. Some weren't added.`);
+          if (current.length + uploads.length > MAX_ATTACHMENTS) toast.error(ATTACHMENT_LIMIT_TEXT.count);
           return [...current, ...uploads].slice(0, MAX_ATTACHMENTS);
         }),
       (err: unknown) => toast.error(err instanceof Error ? err.message : String(err)),

@@ -1,7 +1,8 @@
 import { ImageOff } from "lucide-react";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import type { ToolImage } from "@shared/types";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { cn } from "@/lib/utils";
 
 /** Saved images recently read from the backend, as data: URLs, so scrolling back doesn't read them again. */
 const loaded = new Map<string, Promise<string | null>>();
@@ -35,22 +36,54 @@ export function useImageUrl(image: ToolImage): string | null | undefined {
   return inline ?? (url?.key === name ? url.url : undefined);
 }
 
-function Thumbnail({ image, alt, onOpen }: { image: ToolImage; alt: string; onOpen: (url: string) => void }) {
-  const url = useImageUrl(image);
-  if (url === undefined) return <div className="h-32 w-52 animate-pulse rounded-md border bg-muted" />;
-  if (url === null) {
-    return (
-      <div className="flex h-9 items-center gap-1.5 rounded-md border border-dashed px-2.5 text-xs text-muted-foreground">
-        <ImageOff className="size-3.5" />
-        Image no longer available
-      </div>
+/** How big a thumbnail is: a tool's result, an image on a message in the chat, or a small square (composers, the queue). */
+export type ThumbnailSize = "tool" | "large" | "small";
+
+const THUMBNAIL: Record<ThumbnailSize, { loading: string; image: string }> = {
+  tool: { loading: "h-32 w-52", image: "max-h-56 max-w-full object-contain" },
+  large: { loading: "h-32 w-48", image: "max-h-40 max-w-64 object-contain" },
+  small: { loading: "size-16", image: "size-16 object-cover" },
+};
+
+/**
+ * An image's thumbnail, which opens it full size: `url` is undefined while it loads, and null if it's
+ * gone. `children` go over its corner (a remove button, say).
+ */
+export function Thumbnail({ url, alt, size, onOpen, children }: { url: string | null | undefined; alt: string; size: ThumbnailSize; onOpen: (url: string) => void; children?: ReactNode }) {
+  let body: ReactNode;
+  if (url === undefined) body = <div className={cn("animate-pulse rounded-md border bg-muted", THUMBNAIL[size].loading)} />;
+  else if (url === null) {
+    body =
+      size === "small" ? (
+        <div className="flex size-16 items-center justify-center rounded-md border border-dashed text-muted-foreground" title={`${alt}: no longer available`}>
+          <ImageOff className="size-4" />
+        </div>
+      ) : (
+        <div className="flex h-9 items-center gap-1.5 rounded-md border border-dashed px-2.5 text-xs text-muted-foreground">
+          <ImageOff className="size-3.5" />
+          Image no longer available
+        </div>
+      );
+  } else {
+    body = (
+      <button type="button" className="block overflow-hidden rounded-md border bg-muted/40 hover:border-ring" title={alt} onClick={() => onOpen(url)}>
+        <img src={url} alt={alt} className={cn("block", THUMBNAIL[size].image)} />
+      </button>
     );
   }
-  return (
-    <button type="button" className="overflow-hidden rounded-md border bg-muted/40 hover:border-ring" onClick={() => onOpen(url)}>
-      <img src={url} alt={alt} className="block max-h-56 max-w-full object-contain" />
-    </button>
+  return children ? (
+    <div className="relative">
+      {body}
+      {children}
+    </div>
+  ) : (
+    body
   );
+}
+
+/** The thumbnail of an image saved for a thread, or given inline. */
+export function SavedThumbnail({ image, ...props }: { image: ToolImage; alt: string; size: ThumbnailSize; onOpen: (url: string) => void; children?: ReactNode }) {
+  return <Thumbnail url={useImageUrl(image)} {...props} />;
 }
 
 /**
@@ -64,7 +97,7 @@ export function ToolImages({ images, label }: { images: ToolImage[]; label: stri
     <>
       <div className="flex flex-wrap gap-2 px-3 pt-1 pb-3">
         {images.map((image, i) => (
-          <Thumbnail key={i} image={image} alt={alt} onOpen={setOpen} />
+          <SavedThumbnail key={i} image={image} alt={alt} size="tool" onOpen={setOpen} />
         ))}
       </div>
       <ImageLightbox url={open} alt={alt} onClose={() => setOpen(null)} />

@@ -357,6 +357,17 @@ export const MAX_ATTACHMENTS = 20;
 /** The largest file that can be attached, in bytes. */
 export const MAX_ATTACHMENT_BYTES = 32 * 1024 * 1024;
 
+/** What the composers say when files go past the limits above. */
+export const ATTACHMENT_LIMIT_TEXT = {
+  size: `Files can be up to ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB.`,
+  count: `A message can have up to ${MAX_ATTACHMENTS} attachments. Some weren't added.`,
+};
+
+/** How many bytes base64 data decodes to. */
+export function base64Bytes(data: string): number {
+  return Math.floor((data.length * 3) / 4) - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
+}
+
 /** How to send a queued message before its turn: into the running turn, or by stopping it. */
 export type QueueSend = "steer" | "now";
 

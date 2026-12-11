@@ -14,11 +14,11 @@ const toolResult = (id: string, content: unknown, isError = false) =>
 const result = (fields: Record<string, unknown>) => sdk({ type: "result", duration_ms: 1000, num_turns: 1, total_cost_usd: 0.01, ...fields });
 
 describe("buildItems", () => {
-  it("keeps the attachments on the user's message, with the thread their images were saved for", () => {
+  it("keeps the attachments on the user's message", () => {
     const image = { kind: "image" as const, name: "shot.png", mediaType: "image/png", file: "abc.png" };
     const [plain, attached] = buildItems(stored({ kind: "user", text: "hi" }, { kind: "user", text: "", attachments: [image] }));
     expect(plain).toEqual({ kind: "user", key: "1", text: "hi" });
-    expect(attached).toEqual({ kind: "user", key: "2", text: "", attachments: [image], threadId: "t" });
+    expect(attached).toEqual({ kind: "user", key: "2", text: "", attachments: [image] });
   });
 
   it("shows the images a tool returned, such as a screenshot, apart from its text", () => {

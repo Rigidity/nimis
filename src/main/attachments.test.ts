@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AttachmentUpload, MessageAttachment } from "@shared/types";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
-import { MAX_IMAGE_BASE64, type MessageContent, messageContent, saveAttachments } from "./attachments";
+import { MAX_IMAGE_BASE64, MAX_MESSAGE_IMAGES_BASE64, type MessageContent, messageContent, saveAttachments, sniffImageType } from "./attachments";
 import { ImageFiles, safeFileName } from "./images";
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGO4c+cOAAWAAr+nwcFpAAAAAElFTkSuQmCC";
@@ -40,6 +40,27 @@ describe("saveAttachments", () => {
     const big = { ...png("huge.png"), data: "A".repeat(MAX_IMAGE_BASE64 + 4) };
     const svg = text("logo.svg", "<svg/>", "image/svg+xml");
     expect(saveAttachments(files, "t1", [big, svg]).map((a) => a.kind)).toEqual(["file", "file"]);
+  });
+
+  it("goes by what an image's bytes are, not the type it was given", () => {
+    const { images: files } = images();
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10]).toString("base64");
+    const [misnamed, notAnImage] = saveAttachments(files, "t1", [
+      { kind: "upload", name: "shot.png", mediaType: "image/png", data: jpeg },
+      { kind: "upload", name: "fake.png", mediaType: "image/png", data: Buffer.from("not a picture").toString("base64") },
+    ]);
+    expect(misnamed).toMatchObject({ kind: "image", mediaType: "image/jpeg", file: expect.stringMatching(/\.jpg$/) });
+    expect(notAnImage).toMatchObject({ kind: "file", name: "fake.png" });
+    expect(sniffImageType(PNG)).toBe("image/png");
+  });
+
+  it("sends at most so much image data in one message as images, and the rest as files", () => {
+    const { images: files } = images();
+    // A valid PNG header padded out, each just under the per-image limit.
+    const big = (n: number): AttachmentUpload => ({ ...png(`${n}.png`), data: PNG.slice(0, 16) + "A".repeat(MAX_IMAGE_BASE64 - 16 - n * 4) });
+    const kinds = saveAttachments(files, "t1", [big(1), big(2), big(3), big(4), big(5)]).map((a) => a.kind);
+    expect(kinds).toEqual(["image", "image", "image", "image", "file"]);
+    expect(MAX_MESSAGE_IMAGES_BASE64).toBeLessThan(5 * MAX_IMAGE_BASE64);
   });
 
   it("keeps two files of the same name apart, and a name from reaching outside its folder", () => {
@@ -123,6 +144,28 @@ describe("attachments in a thread", () => {
     expect(t.backend.toolImage(thread.id, file)).toBe(`data:image/png;base64,${PNG}`);
   });
 
+  it("sends a new worktree thread's attachments once its worktree is set up, and again when a quit cut setup off", async () => {
+    const sent = spySends();
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "what's wrong here?", attachments: [png()], workspace: "worktree" });
+    await waitFor(() => t.results(thread.id).length === 1, "the first turn");
+    expect(t.thread(thread.id)!.worktreePath).not.toBeNull();
+    expect(blockTypes(sent[0])).toBe("image,text");
+
+    // Cut off while the setup script runs; the next start sets it up again and sends the first message then.
+    const runs = join(t.dir, "runs");
+    t.backend.updateProject(t.project.id, { setupScript: `echo run >> "${runs}"; [ $(wc -l < "${runs}") -ge 2 ] || exec sleep 60` });
+    const cut = await t.backend.createThread({ projectId: t.project.id, prompt: "and here?", attachments: [png()], workspace: "worktree" });
+    await waitFor(() => existsSync(runs) && t.statusOf(cut.id) === "setting-up", "the setup script to start");
+    t.backend.shutdown();
+    await new Promise((r) => setTimeout(r, 20));
+    sent.length = 0;
+    const second = await makeBackend(t.dir);
+    await second.backend.resumeInterrupted();
+    await waitFor(() => second.results(cut.id).length === 1, "the first turn after setting up again");
+    expect(sent.map(blockTypes)).toEqual(["image,text"]);
+  });
+
   it("leaves nothing behind when a new thread's attachments are refused", async () => {
     const t = await makeProject();
     await expect(t.backend.createThread({ projectId: t.project.id, prompt: "hi", attachments: [{ ...png(), data: "%%%" }], workspace: "local" })).rejects.toThrow(/couldn't be read/);
@@ -157,8 +200,13 @@ describe("attachments in a thread", () => {
     t.backend.updateQueuedMessage(queued.id, { editor: "w", text: "with these", attachments: [queued.attachments[1], png("c.png")] });
     const edited = t.backend.getQueue(thread.id).items[0];
     expect(edited.attachments.map((a) => a.name)).toEqual(["b.txt", "c.png"]);
+    // An editor that was taken over can't save attachments any more than text.
+    t.backend.updateQueuedMessage(queued.id, { editor: "other", editing: true });
+    expect(() => t.backend.updateQueuedMessage(queued.id, { editor: "w", attachments: [] })).toThrow(/another window/);
+    t.backend.updateQueuedMessage(queued.id, { editor: "w", editing: true });
     // Taking every attachment and the text away would leave nothing to send.
     expect(() => t.backend.updateQueuedMessage(queued.id, { editor: "w", text: "", attachments: [] })).toThrow(/empty/);
+    t.backend.updateQueuedMessage(queued.id, { editor: "w", editing: false });
 
     await waitFor(() => t.results(thread.id).length === 2, "the queued message's turn");
     expect(blockTypes(sent[1])).toBe("image,text");
