@@ -88,13 +88,14 @@ export const loginShell: CommandRunner = (command, cwd, onLine) =>
     };
     // Each stream has its own unfinished last line, so the two never run together.
     const partial = { stdout: "", stderr: "" };
-    const take = (stream: "stdout" | "stderr") => (chunk: Buffer) => {
-      const lines = (partial[stream] + chunk.toString()).split("\n");
+    const take = (stream: "stdout" | "stderr") => (chunk: string) => {
+      const lines = (partial[stream] + chunk).split("\n");
       partial[stream] = lines.pop() ?? "";
       lines.forEach(add);
     };
-    child.stdout.on("data", take("stdout"));
-    child.stderr.on("data", take("stderr"));
+    // Decoded per stream, so a character split across chunks comes through whole.
+    child.stdout.setEncoding("utf8").on("data", take("stdout"));
+    child.stderr.setEncoding("utf8").on("data", take("stderr"));
     child.on("error", reject);
     child.on("close", (code) => {
       for (const rest of [partial.stdout, partial.stderr]) if (rest) add(rest);
@@ -374,10 +375,13 @@ export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> 
   // Checked now, after the build, since nimis may have been started or quit meanwhile.
   const recorded = readPidFile(o.root);
   const openers = await (o.processesUsing ?? processesUsing)(o.database);
-  // With lsof, the recorded nimis is the one only if it has the database open (a pid file left by a
-  // crash may name some other process by now); without lsof, if a process with its pid is alive.
-  const running = recorded && (openers ? openers.includes(recorded.pid) : isAlive(recorded.pid)) ? recorded : null;
-  const others = (openers ?? []).filter((pid) => pid !== running?.pid && pid !== process.pid);
+  // The recorded nimis is the one only if it has the database open: a pid file left by a crash may
+  // name some other process by now. Without lsof that can't be told, so don't signal anything.
+  if (!openers && recorded && isAlive(recorded.pid)) {
+    throw new Error(`Couldn't check whether nimis (pid ${recorded.pid}) is still running (lsof didn't work). Quit nimis, then run this again.`);
+  }
+  const running = recorded && openers?.includes(recorded.pid) ? recorded : null;
+  const others = (openers ?? []).filter((pid) => pid !== running?.pid);
   if (others.length) {
     throw new Error(
       `Process ${others.join(", ")} has nimis's database open but can't be asked to quit (it may be a nimis from before relaunching existed). Quit it, then run this again.`,
@@ -415,6 +419,15 @@ export interface RelauncherOptions {
   /** Overrides for tests. */
   build?: (o: BuildOptions) => Promise<BuiltApp>;
   launch?: (root: string, dir: string, pid: number | null) => void;
+  verify?: (built: BuiltApp) => Promise<void>;
+}
+
+/** Checks a slot still holds the build it was said to: `npm run relaunch` may have built over it since. */
+export async function verifyBuild(built: BuiltApp): Promise<void> {
+  const commit = await git(built.dir, "rev-parse", "HEAD").catch(() => null);
+  if (commit !== built.commit || !existsSync(join(built.dir, "out", "main", "index.js"))) {
+    throw new Error(`The build of ${built.branch} has changed since it finished (was something else built meanwhile?). Build it again.`);
+  }
 }
 
 /** The app's side of relaunching: one build at a time, then a relaunch into it. */
@@ -446,19 +459,20 @@ export class Relauncher {
       branch,
       running: this.o.running,
       onStep: (step) => this.set({ status: "building", branch, step }),
-    }).then(
-      (built) => {
+    })
+      .then((built) => {
         this.ready = built;
         this.set({ status: "ready", branch, commit: built.commit, subject: built.subject, warning: migrationWarning(built, this.o.database()) });
-      },
-      (err: unknown) => this.set({ status: "failed", branch, error: err instanceof Error ? err.message : String(err) }),
-    );
+      })
+      // Anything going wrong, reading the database included, ends the build, so another can start.
+      .catch((err: unknown) => this.set({ status: "failed", branch, error: err instanceof Error ? err.message : String(err) }));
   }
 
   /** Quits into the ready build. */
   async relaunch(confirmed: boolean): Promise<void> {
     const built = this.ready;
     if (!built || this.state.status !== "ready") throw new Error("There's no build ready to relaunch into.");
+    await (this.o.verify ?? verifyBuild)(built);
     // Read again: the database may have moved on since the build finished. If it has, ask again.
     const warning = migrationWarning(built, this.o.database());
     if (warning && !confirmed) {

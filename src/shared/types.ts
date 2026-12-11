@@ -335,7 +335,7 @@ export interface NimisApi {
   getSettings(): Promise<Settings>;
   updateSettings(patch: Partial<Settings>): Promise<Settings>;
 
-  /** Running nimis from a branch; null where it isn't possible (the sandbox, or an app not run from a git checkout). */
+  /** Running nimis from a branch; null where it isn't possible (the real-agent sandbox, or an app not run from a git checkout). */
   relaunchInfo(): Promise<RelaunchInfo | null>;
   /** Starts building `branch` from the remote; progress arrives as relaunch-updated events. */
   buildForRelaunch(branch: string): Promise<void>;

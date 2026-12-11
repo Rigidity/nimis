@@ -139,26 +139,21 @@ const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace"
 export class Store {
   private db: DatabaseSync;
 
-  constructor(file: string) {
+  /** `migrations` is for tests, which play a database's history forward; nimis always runs them all. */
+  constructor(file: string, migrations: readonly string[] = MIGRATIONS) {
     this.db = new DatabaseSync(file);
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
-    const version = this.schemaVersion();
-    for (let i = version; i < MIGRATIONS.length; i++) {
+    const version = (this.db.prepare("PRAGMA user_version").get() as Row).user_version as number;
+    for (let i = version; i < migrations.length; i++) {
       this.db.exec("BEGIN");
-      this.db.exec(MIGRATIONS[i]);
+      this.db.exec(migrations[i]);
       this.db.exec(`PRAGMA user_version = ${i + 1}`);
+      // Noted with the migration itself (the settings table exists from the first one on), keeping
+      // what earlier code noted, so nothing runs without its record.
+      const applied = this.getValue<(string | null)[]>(APPLIED_MIGRATIONS_KEY) ?? [];
+      this.setSetting(APPLIED_MIGRATIONS_KEY, Array.from({ length: i + 1 }, (_, j) => (j === i ? migrationHash(migrations[i]) : (applied[j] ?? null))));
       this.db.exec("COMMIT");
     }
-    if (version < MIGRATIONS.length) {
-      const applied = this.getValue<(string | null)[]>(APPLIED_MIGRATIONS_KEY) ?? [];
-      for (let i = 0; i < MIGRATIONS.length; i++) applied[i] = i < version ? (applied[i] ?? null) : migrationHash(MIGRATIONS[i]);
-      this.setSetting(APPLIED_MIGRATIONS_KEY, applied);
-    }
-  }
-
-  /** How many migrations this database has run. */
-  private schemaVersion(): number {
-    return (this.db.prepare("PRAGMA user_version").get() as Row).user_version as number;
   }
 
   // Projects

@@ -36,5 +36,6 @@ export function fakeRelauncher(root: string, running: string, database: string, 
     quit: () => console.log("[sandbox] relaunch: would quit and start the build now"),
     build,
     launch: () => {},
+    verify: async () => {},
   });
 }

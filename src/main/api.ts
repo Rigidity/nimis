@@ -6,7 +6,7 @@ import type { Relauncher } from "./relaunch";
 export interface HostServices {
   pickDirectory(): Promise<string | null>;
   openPath(path: string): Promise<void>;
-  /** Running nimis from a branch, where the host can (the Electron app). */
+  /** Running nimis from a branch, where the host can: the Electron app, and the fake sandbox (pretending). */
   relaunch?: Pick<Relauncher, "info" | "build" | "relaunch">;
 }
 

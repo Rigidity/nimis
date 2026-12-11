@@ -1201,7 +1201,7 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
   );
 }
 
-/** Building nimis from a branch and relaunching into it. Shown only where that's possible (not in the sandbox). */
+/** Building nimis from a branch and relaunching into it. Shown only where the host can (the app, and the fake sandbox pretending). */
 function RelaunchCard() {
   const [info, setInfo] = useState<RelaunchInfo | null>(null);
   const [branch, setBranch] = useState("");
@@ -1218,7 +1218,7 @@ function RelaunchCard() {
 
   if (!info) return null;
   const { running, state } = info;
-  const building = state.status === "building" || state.status === "relaunching";
+  const busy = state.status === "building" || state.status === "relaunching";
 
   const build = async () => {
     try {
@@ -1254,8 +1254,8 @@ function RelaunchCard() {
             void build();
           }}
         >
-          <Input id="relaunch-branch" value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="main" disabled={building} spellCheck={false} />
-          <Button type="submit" variant="outline" disabled={building || !branch.trim()}>
+          <Input id="relaunch-branch" value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="main" disabled={busy} spellCheck={false} />
+          <Button type="submit" variant="outline" disabled={busy || !branch.trim()}>
             Build
           </Button>
         </form>

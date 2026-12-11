@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import type { RelaunchState } from "@shared/types";
 import { commit, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
+import { DEFAULT_SETTINGS } from "./backend";
 import { APPLIED_MIGRATIONS_KEY, MIGRATIONS, migrationHash, Store } from "./db";
 import {
   type BuildOptions,
@@ -25,6 +26,7 @@ import {
   processesUsing,
   relaunchFromCli,
   Relauncher,
+  verifyBuild,
   removePidFile,
   slotToBuild,
   writePidFile,
@@ -117,6 +119,8 @@ describe("building a branch", () => {
     await buildBranch(options(root, source));
     commit(source, "package-lock.json", '{"lockfileVersion":3,"packages":{}}\n', "Change the lockfile");
     await expect(buildBranch(options(root, source, { run: fakeNpm([], "npm ci") }))).rejects.toThrow();
+    // Back to the lockfile the last good install was for: the failed one may have left node_modules half replaced.
+    sh(source, "revert", "--no-edit", "HEAD");
     const commands: string[] = [];
     await buildBranch(options(root, source, {}, commands));
     expect(commands).toEqual(["npm ci --no-audit --no-fund", "npm run build"]);
@@ -224,6 +228,14 @@ describe("the database check", () => {
     expect(readDatabaseState(file)).toEqual({ version: MIGRATIONS.length, applied: MIGRATIONS.map(migrationHash) });
   });
 
+  it("keeps the record of earlier migrations when a later one runs", () => {
+    const file = join(tempDir(), "nimis.db");
+    new Store(file, MIGRATIONS.slice(0, 3));
+    expect(readDatabaseState(file)).toEqual({ version: 3, applied: MIGRATIONS.slice(0, 3).map(migrationHash) });
+    new Store(file);
+    expect(readDatabaseState(file)).toEqual({ version: MIGRATIONS.length, applied: MIGRATIONS.map(migrationHash) });
+  });
+
   it("keeps no record for migrations run before nimis kept them", () => {
     const file = join(tempDir(), "nimis.db");
     const db = new DatabaseSync(file);
@@ -305,6 +317,18 @@ describe("launching", () => {
   });
 });
 
+describe("checking a build before relaunching into it", () => {
+  it("accepts a slot as built, and refuses one changed since", async () => {
+    const source = makeSource();
+    const root = tempDir();
+    const built = await buildBranch(options(root, source));
+    await verifyBuild(built);
+    rmSync(join(built.dir, "out"), { recursive: true });
+    await expect(verifyBuild(built)).rejects.toThrow(/has changed since it finished/);
+    await expect(verifyBuild({ ...built, commit: "0".repeat(40) })).rejects.toThrow(/has changed since it finished/);
+  });
+});
+
 describe("what's running", () => {
   it("finds the processes with the database open", async () => {
     const file = join(tempDir(), "nimis.db");
@@ -326,6 +350,10 @@ describe("what's running", () => {
     expect(await describeCheckout(root, slot)).toEqual({ source, commit, branch: null });
     recordLaunch(root, { dir: slot, branch: "feature", commit });
     expect((await describeCheckout(root, slot))?.branch).toBe("feature");
+    // Not for a record of another slot at the same commit.
+    recordLaunch(root, { dir: join(tempDir(), "other"), branch: "feature", commit });
+    expect((await describeCheckout(root, slot))?.branch).toBeNull();
+    recordLaunch(root, { dir: slot, branch: "feature", commit });
     // Not once the slot holds something else.
     sh(slot, "checkout", "-q", "--detach", "HEAD~1");
     expect((await describeCheckout(root, slot))?.branch).toBeNull();
@@ -408,6 +436,37 @@ describe("relaunching from the command line", () => {
     expect(t.launches).toEqual([{ dir: "/slot", pid: null }]);
   });
 
+  it("records nothing when the launcher can't start", async () => {
+    const t = cli({
+      launch: () => {
+        throw new Error("no Electron");
+      },
+    });
+    await expect(t.run()).rejects.toThrow("no Electron");
+    expect(launchedSlot(t.root)).toBeNull();
+  });
+
+  it("without lsof, won't signal a pid file's process it can't tell is nimis", async () => {
+    const app = spawn("sleep", ["30"]);
+    try {
+      const t = cli({ processesUsing: async () => null });
+      writePidFile(t.root, { pid: app.pid!, dir: "/running" });
+      await expect(t.run()).rejects.toThrow(/Couldn't check whether nimis \(pid \d+\) is still running/);
+      expect(t.launches).toEqual([]);
+      expect(app.exitCode).toBeNull();
+      expect(app.signalCode).toBeNull();
+    } finally {
+      app.kill();
+    }
+    // A pid file whose process is gone is no obstacle.
+    const gone = spawn("true");
+    await new Promise((r) => gone.on("exit", r));
+    const t = cli({ processesUsing: async () => null });
+    writePidFile(t.root, { pid: gone.pid!, dir: "/running" });
+    await t.run();
+    expect(t.launches).toEqual([{ dir: "/slot", pid: null }]);
+  });
+
   it("needs --force to relaunch into code that doesn't match the database", async () => {
     const old = (o: BuildOptions) => Promise.resolve({ dir: "/slot", branch: o.branch, commit: "c0ffee1234", subject: "s", migrations: MIGRATIONS.slice(0, 1).map(migrationHash) });
     const t = cli({ build: old });
@@ -438,6 +497,9 @@ describe("the app's relauncher", () => {
       quit: () => quits++,
       build,
       launch: (...args) => launch(...args),
+      verify: async (b) => {
+        if (b.commit === "changed") throw new Error("The build of main has changed since it finished");
+      },
     });
     return { r, root, origin, source, states, launched, quits: () => quits, failLaunch: () => (launch = () => { throw new Error("no Electron"); }) };
   }
@@ -485,6 +547,15 @@ describe("the app's relauncher", () => {
     await expect(t.r.relaunch(true)).rejects.toThrow("There's no build ready to relaunch into.");
     await expect(t.r.build("main")).rejects.toThrow("nimis is relaunching.");
     expect(t.launched).toHaveLength(1);
+  });
+
+  it("won't relaunch into a slot that was built over since", async () => {
+    const t = relauncher(async (o) => ({ ...built(o), commit: "changed" }));
+    await t.r.build("main");
+    await ready(t);
+    await expect(t.r.relaunch(true)).rejects.toThrow(/has changed since it finished/);
+    expect(t.launched).toEqual([]);
+    expect(t.quits()).toBe(0);
   });
 
   it("neither records nor quits when the launcher can't start", async () => {
@@ -550,4 +621,5 @@ describe("the app's relauncher", () => {
 it("keeps the applied-migrations record out of the user's settings", () => {
   const store = new Store(join(tempDir(), "nimis.db"));
   expect(store.getValue(APPLIED_MIGRATIONS_KEY)).toHaveLength(MIGRATIONS.length);
+  expect(store.getSettings(DEFAULT_SETTINGS)).not.toHaveProperty(APPLIED_MIGRATIONS_KEY);
 });
