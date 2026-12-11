@@ -81,4 +81,25 @@ describe("DraftStore", () => {
     expect([...storage.items.keys()].sort()).toEqual([DRAFT_PREFIX + "fork:t10:2", DRAFT_PREFIX + "thread:t10"]);
     expect(store.get(forkDraftKey("t1", 2))).toBe("");
   });
+
+  it("tells subscribers to a key when its draft is saved, and stops once unsubscribed", () => {
+    const store = new DraftStore(() => memoryStorage());
+    const seen: string[] = [];
+    const stop = store.subscribe(threadDraftKey("t1"), () => seen.push(store.get(threadDraftKey("t1"))));
+    store.set(threadDraftKey("t2"), "other thread");
+    store.set(threadDraftKey("t1"), "typed");
+    store.set(threadDraftKey("t1"), "");
+    stop();
+    store.set(threadDraftKey("t1"), "after");
+    expect(seen).toEqual(["typed", ""]);
+  });
+
+  it("doesn't bring back an emptied draft that storage failed to remove", () => {
+    const storage = { ...memoryStorage({ [DRAFT_PREFIX + "thread:t1"]: "sent already" }), removeItem: () => {
+      throw new Error("disabled");
+    } };
+    const store = new DraftStore(() => storage);
+    store.set(threadDraftKey("t1"), "");
+    expect(store.get(threadDraftKey("t1"))).toBe("");
+  });
 });

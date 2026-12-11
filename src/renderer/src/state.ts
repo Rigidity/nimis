@@ -10,10 +10,6 @@ function taskCounts({ subagents, otherTasks }: TaskCounts, old?: TaskCounts): Ta
   return old && old.subagents === subagents && old.otherTasks === otherTasks ? old : { subagents, otherTasks };
 }
 
-function pruneDrafts(projects: Project[], threads: Thread[]) {
-  drafts.prune(new Set(threads.map((t) => t.id)), new Set(projects.map((p) => p.id)));
-}
-
 /** Live projects, threads, pending approvals, the tasks (sub-agents, background commands…) threads are running, and plan usage, kept in sync with backend events. */
 export function useBackendState() {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -30,12 +26,15 @@ export function useBackendState() {
 
   useEffect(() => {
     const api = window.nimis;
-    void Promise.all([api.listProjects(), api.listThreads()]).then(([projects, threads]) => {
-      setProjects(projects);
-      setThreads(threads);
-      // Drafts of threads and projects deleted while the app was closed.
-      pruneDrafts(projects, threads);
-    });
+    // Also drops the drafts of threads and projects that are gone: deleted while the app was closed,
+    // or the threads of a removed project, which get no thread-deleted each.
+    const loadProjectsAndThreads = () =>
+      void Promise.all([api.listProjects(), api.listThreads()]).then(([projects, threads]) => {
+        setProjects(projects);
+        setThreads(threads);
+        drafts.prune(new Set(threads.map((t) => t.id)), new Set(projects.map((p) => p.id)));
+      });
+    loadProjectsAndThreads();
     void api.pendingApprovals().then(setApprovals);
     void api.getSettings().then(setSettings);
     void api.listTemplates().then(setTemplates);
@@ -55,12 +54,7 @@ export function useBackendState() {
     return api.onEvent((e) => {
       switch (e.type) {
         case "projects-changed":
-          // Removing a project deletes its threads without a thread-deleted for each, so their drafts go here.
-          void Promise.all([api.listProjects(), api.listThreads()]).then(([projects, threads]) => {
-            setProjects(projects);
-            setThreads(threads);
-            pruneDrafts(projects, threads);
-          });
+          loadProjectsAndThreads();
           break;
         case "templates-changed":
           void api.listTemplates().then(setTemplates);

@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 
 /**
  * Unsent text in the composers, so nothing typed is lost: kept in memory, so it survives switching
@@ -28,6 +28,7 @@ type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" |
 
 export class DraftStore {
   private readonly memory = new Map<string, string>();
+  private readonly listeners = new Map<string, Set<() => void>>();
 
   constructor(private readonly storage: () => DraftStorage | undefined) {}
 
@@ -41,10 +42,21 @@ export class DraftStore {
     }
   }
 
+  /** Calls `listener` whenever the draft under `key` is saved; returns the unsubscribe. */
+  subscribe(key: string, listener: () => void): () => void {
+    const set = this.listeners.get(key) ?? new Set();
+    set.add(listener);
+    this.listeners.set(key, set);
+    return () => {
+      set.delete(listener);
+      if (!set.size) this.listeners.delete(key);
+    };
+  }
+
   /** Saves the draft; an empty one is removed rather than kept. */
   set(key: string, text: string): void {
-    if (text) this.memory.set(key, text);
-    else this.memory.delete(key);
+    // Kept in memory even when empty, so a draft storage couldn't drop doesn't come back from it.
+    this.memory.set(key, text);
     try {
       const storage = this.storage();
       if (text) storage?.setItem(DRAFT_PREFIX + key, text);
@@ -52,6 +64,7 @@ export class DraftStore {
     } catch {
       // Storage can be full or disabled; the draft is still kept in memory until a restart.
     }
+    for (const listener of this.listeners.get(key) ?? []) listener();
   }
 
   /** Drops the drafts of threads and projects that no longer exist. */
@@ -92,17 +105,13 @@ export class DraftStore {
 export const drafts = new DraftStore(() => globalThis.localStorage);
 
 /**
- * Like `useState` for a composer's text, starting from the saved draft under `key` and saving every
- * change. It reads the draft only when it mounts, so callers remount (a React `key`) per draft key.
+ * Like `useState` for a composer's text: the saved draft under `key`, saving every change. It follows
+ * the store, so a write that outlives the component it came from (a failed send restoring the text
+ * after the user switched threads and back, a toast's Undo) shows in whichever composer has the key.
  */
 export function useDraft(key: string): [string, (text: string) => void] {
-  const [text, setText] = useState(() => drafts.get(key));
-  const set = useCallback(
-    (next: string) => {
-      drafts.set(key, next);
-      setText(next);
-    },
-    [key],
-  );
+  const subscribe = useCallback((listener: () => void) => drafts.subscribe(key, listener), [key]);
+  const text = useSyncExternalStore(subscribe, () => drafts.get(key));
+  const set = useCallback((next: string) => drafts.set(key, next), [key]);
   return [text, set];
 }

@@ -1314,7 +1314,9 @@ const Composer = memo(function Composer({
       try {
         await window.nimis.sendMessage(threadId, text, composerUploads(files));
       } catch (err) {
-        setDraft(text);
+        // Back where it was, ahead of anything typed since (the user may have switched threads and back while it was sending).
+        const since = drafts.get(threadDraftKey(threadId));
+        setDraft(since.trim() ? `${text}\n\n${since}` : text);
         showError(err);
         throw err;
       }
@@ -1858,16 +1860,17 @@ function NewThread({
       if (!prompt.trim()) return;
       if (fork && !parent) throw new Error("The thread to fork has been deleted.");
       const created = await window.nimis.createThread({
-          projectId: project.id,
-          prompt,
-          attachments: composerUploads(files),
-          workspace,
-          permissionMode: mode,
-          model,
-          effort,
-          ...(fork && parent && { fork: { threadId: parent.id, seq: fork.seq } }),
-        });
-      setPrompt("");
+        projectId: project.id,
+        prompt,
+        attachments: composerUploads(files),
+        workspace,
+        permissionMode: mode,
+        model,
+        effort,
+        ...(fork && parent && { fork: { threadId: parent.id, seq: fork.seq } }),
+      });
+      // Unless it was changed while the thread was being made (from this page opened again): that's a new draft.
+      if (drafts.get(draftKey) === prompt) setPrompt("");
       onCreated(created);
     } catch (err) {
       showError(err);
