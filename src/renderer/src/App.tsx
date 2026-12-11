@@ -1203,6 +1203,13 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
           <Checkbox id="auto-link" checked={draft.autoLink} onCheckedChange={(v) => set("autoLink", v === true)} />
         </SettingRow>
         <SettingRow
+          id="auto-settle-merged"
+          title="Settle threads when their PRs are done"
+          description="Settles a thread once every PR linked to it has been merged or closed, when it isn't working on anything. nimis checks linked issues and PRs with your gh login every few minutes and after each turn. Linking a PR that's already merged doesn't settle a thread."
+        >
+          <Checkbox id="auto-settle-merged" checked={draft.autoSettleMerged} onCheckedChange={(v) => set("autoSettleMerged", v === true)} />
+        </SettingRow>
+        <SettingRow
           id="jira-site"
           title="Jira site"
           description="Where Jira tickets open, and what lets nimis recognize ticket keys like ABC-123 in your messages. Filled in from the first Atlassian link nimis sees."

@@ -137,7 +137,7 @@ export interface ThreadLink {
   url: string | null;
   role: LinkRole;
   source: LinkSource;
-  /** Filled in when known, from a tool result. */
+  /** Filled in when known, from a tool result or GitHub. */
   title: string | null;
   /** GitHub: "open", "draft", "merged" or "closed"; Jira: its status name. Null until known. */
   state: string | null;
@@ -198,7 +198,12 @@ export type ThreadEvent =
    */
   | { kind: "usage"; usage: PlanUsage; shares?: Record<string, number> }
   /** An issue, PR or ticket was linked to the thread here (as it was then). Not recorded for role changes or removals. */
-  | { kind: "linked"; link: ThreadLink };
+  | { kind: "linked"; link: ThreadLink }
+  /**
+   * nimis settled the thread on its own because every PR linked to it was merged or closed (see
+   * Settings.autoSettleMerged). `links` are the thread's PR links as they were then.
+   */
+  | { kind: "auto-settled"; links: ThreadLink[] };
 
 export interface StoredEvent {
   seq: number;
@@ -275,6 +280,8 @@ export interface Settings {
   jiraSite: string;
   /** Link the issues, PRs and tickets a thread works on or reviews automatically. Linking by hand works either way. */
   autoLink: boolean;
+  /** Settle a thread once every PR linked to it has been merged or closed (seen happen, not already so when linked). */
+  autoSettleMerged: boolean;
 }
 
 export interface CreateThreadInput {

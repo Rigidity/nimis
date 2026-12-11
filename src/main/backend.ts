@@ -31,6 +31,7 @@ import {
   usageAt,
 } from "@shared/types";
 import { publicLink, type StoredQueuedMessage, type Store } from "./db";
+import { GhCli, type GitHub, type GitHubAnswer, GitHubUnavailable } from "./github";
 import {
   addWorktree,
   deleteBranch,
@@ -52,6 +53,7 @@ import {
 import {
   type Detection,
   type FoundLink,
+  githubLink,
   type LinkContext,
   linksInBranch,
   linksInToolCall,
@@ -135,13 +137,32 @@ const QUEUE_PAUSED = {
   ended: "The session ended before the turn finished.",
   settled: "The thread was settled.",
 };
+/** How often unsettled threads' GitHub links are checked (they're checked after each turn too). */
+const GITHUB_POLL_MS = 180_000;
+
+/** How long a repository GitHub couldn't be asked about is left alone, the first time; it doubles each time after. */
+const GITHUB_RETRY_MS = 300_000;
+const GITHUB_RETRY_MAX_MS = 3_600_000;
+
+/** How long nothing is asked of GitHub after gh turned out to be missing or logged out. */
+const GITHUB_UNAVAILABLE_MS = 900_000;
+
+/** The most issue numbers and branches asked about in one gh call. */
+const GITHUB_MAX_NUMBERS = 50;
+const GITHUB_MAX_HEADS = 20;
+
+/** A PR's states before and after it's done with: auto-settle watches for the move from one to the other. */
+const OPEN_STATES = new Set<string | null>(["open", "draft"]);
+const DONE_STATES = new Set<string | null>(["merged", "closed"]);
 
 export interface BackendOptions {
   /** Overrides BRANCH_NAME_WAIT_MS; tests use a short wait. */
   branchNameWaitMs?: number;
   /** Overrides SWEEP_INTERVAL_MS. 0 turns off the timer (and the sweep at startup); tests call sweepSettled() themselves. */
   sweepIntervalMs?: number;
-  /** The clock settling and cleanup go by; tests move it forward. */
+  /** Overrides GITHUB_POLL_MS. 0 turns off the timer (and the check at startup); tests call refreshLinks() themselves. */
+  githubPollIntervalMs?: number;
+  /** The clock settling, cleanup and GitHub's back-off go by; tests move it forward. */
   now?: () => number;
   /** Overrides RESUME_GAP_MS; tests use a short gap. */
   resumeGapMs?: number;
@@ -161,6 +182,7 @@ export const DEFAULT_SETTINGS: Settings = {
   resumeOnLaunch: true,
   jiraSite: "",
   autoLink: true,
+  autoSettleMerged: true,
 };
 
 interface PendingApproval {
@@ -205,6 +227,12 @@ class ThreadKeptError extends Error {
     super(`${reason} The thread was kept.${detail ? `\n${detail}` : ""}`);
     this.reason = detail ? `${reason}\n${detail}` : reason;
   }
+}
+
+/** The repository and number of a GitHub ref ("owner/repo#12"), or null. */
+function githubItem(ref: string): { repo: string; number: number } | null {
+  const m = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(ref);
+  return m ? { repo: m[1], number: Number(m[2]) } : null;
 }
 
 function errorMessage(err: unknown): string {
@@ -300,12 +328,29 @@ export class Backend {
   private settleAfterTurn = new Set<string>();
   /** The chain each thread's latest message belongs to, for the limits on agents working among themselves. */
   private agentChains = new Map<string, AgentChain>();
+  /** The GitHub check in progress, if any (see refreshLinks), and what's been asked for since it started. */
+  private refreshing: Promise<void> | null = null;
+  private refreshAll = false;
+  private refreshWanted = new Set<string>();
+  private refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Cancels gh calls when nimis quits. */
+  private githubAbort = new AbortController();
+  /** Repositories GitHub couldn't be asked about lately (by lowercase "owner/repo"), and until when they're left alone. */
+  private githubRetry = new Map<string, { failures: number; until: number }>();
+  /** Until when nothing is asked of GitHub, because gh is missing or logged out; 0 when it was fine last time. */
+  private githubUnavailableUntil = 0;
+  /**
+   * Threads one of whose PRs was seen being merged or closed, waiting to be settled (see autoSettle):
+   * usually just until their turn ends.
+   */
+  private settleWaiting = new Set<string>();
 
   constructor(
     private store: Store,
     private emit: (event: BackendEvent) => void,
     private createRunner: RunnerFactory = (thread, hooks) => new ThreadRunner(thread, hooks),
     private titler: Titler = new SdkTitler(),
+    private github: GitHub = new GhCli(),
     private options: BackendOptions = {},
   ) {
     this.usage = store.getValue<PlanUsage>(USAGE_KEY);
@@ -342,6 +387,9 @@ export class Backend {
     const interval = options.sweepIntervalMs ?? SWEEP_INTERVAL_MS;
     if (interval > 0) this.scheduleSweep(0, interval);
     for (const project of store.listProjects()) void this.lookUpGitHubRepo(project.path);
+    // Catch up on PRs merged while nimis was closed, then keep checking.
+    const poll = options.githubPollIntervalMs ?? GITHUB_POLL_MS;
+    if (poll > 0) this.scheduleRefresh(0, poll);
   }
 
   private now(): number {
@@ -1265,8 +1313,11 @@ export class Backend {
         this.settleThread(threadId).catch((err) => console.warn(`[nimis] Couldn't settle thread ${threadId}: ${errorMessage(err)}`));
         return;
       }
-      // A finished turn may have shown what the thread is really about.
-      if (!waiting) void this.autoRetitle(threadId);
+      if (!waiting) {
+        // A finished turn may have shown what the thread is really about, and opened or merged a PR.
+        void this.autoRetitle(threadId);
+        void this.refreshLinks(threadId);
+      }
     }
     if (message.type === "result") this.afterResult(threadId, resultFailed(message));
   }
@@ -1529,6 +1580,7 @@ export class Backend {
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
     this.cancelTitling(threadId);
     this.cleanupTried.delete(threadId);
+    this.settleWaiting.delete(threadId);
     if (this.resumes.has(threadId)) {
       // Settled before its session was resumed: it's done, so it isn't resumed, nor are messages held for it sent.
       this.resumes.delete(threadId);
@@ -1557,6 +1609,7 @@ export class Backend {
   unsettleThread(threadId: string): void {
     const thread = this.mustThread(threadId);
     this.settleAfterTurn.delete(threadId);
+    this.settleWaiting.delete(threadId);
     if (thread.settledAt === null) return;
     // Cleanup may be deleting it right now; taking it back must not leave you a thread about to vanish.
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
@@ -1686,6 +1739,7 @@ export class Backend {
     this.store.deleteThread(threadId);
     this.cleanupTried.delete(threadId);
     this.agentChains.delete(threadId);
+    this.settleWaiting.delete(threadId);
     this.emit({ type: "thread-deleted", threadId });
     return { keptBranch };
   }
@@ -1744,6 +1798,8 @@ export class Backend {
   shutdown(): void {
     this.quitting = true;
     if (this.sweepTimer) clearTimeout(this.sweepTimer);
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.githubAbort.abort();
     // Nothing will wait for setup scripts, so kill them outright, including ones already being cancelled.
     for (const setup of this.setups.values()) {
       setup.kill.abort();
@@ -1834,16 +1890,24 @@ export class Backend {
     if (!this.store.hasThread(threadId)) return [];
     const now = Date.now();
     let changed = false;
+    let done = false;
     const saved = found.map((f) => {
-      const { record, change } = mergeLink(this.store.findLink(threadId, f.ref), f, source, { id: randomUUID(), threadId, now });
+      const existing = this.store.findLink(threadId, f.ref);
+      const { record, change } = mergeLink(existing, f, source, { id: randomUUID(), threadId, now });
       if (change) {
         this.store.saveLink(record);
         changed = true;
       }
       if (change === "added") this.appendEvent(threadId, { kind: "linked", link: publicLink(record) });
+      // Seen being merged or closed just now, not linked that way: that's what auto-settle waits for.
+      if (change === "updated" && record.kind === "github-pr" && OPEN_STATES.has(existing!.state) && DONE_STATES.has(record.state)) done = true;
       return publicLink(record);
     });
     if (changed) this.emitThread(threadId);
+    if (done) {
+      this.settleWaiting.add(threadId);
+      this.autoSettle(threadId);
+    }
     return saved;
   }
 
@@ -1919,6 +1983,160 @@ export class Backend {
       });
     this.githubRepoLookups.set(path, lookup);
     return lookup;
+  }
+
+  // Link status
+
+  private scheduleRefresh(delay: number, interval: number): void {
+    this.refreshTimer = setTimeout(() => {
+      void this.refreshLinks().finally(() => {
+        if (!this.quitting) this.scheduleRefresh(interval, interval);
+      });
+    }, delay);
+    this.refreshTimer.unref?.();
+  }
+
+  /**
+   * Asks GitHub about the GitHub links of every unsettled thread, or just `threadId`'s: their state,
+   * title and kind (a "#12" linked as an issue may be a PR), skipping ones already merged or closed.
+   * Links the PRs opened from each thread's branch too, if automatic linking is on. Then settles
+   * threads whose PRs were seen being merged or closed, once they're idle (see autoSettle). Checks
+   * never overlap; one asked for meanwhile runs after. Never rejects.
+   */
+  refreshLinks(threadId?: string): Promise<void> {
+    if (threadId === undefined) this.refreshAll = true;
+    else this.refreshWanted.add(threadId);
+    return this.startRefresh();
+  }
+
+  private startRefresh(): Promise<void> {
+    this.refreshing ??= this.refreshLoop().finally(() => {
+      this.refreshing = null;
+      // Asked for after the loop's last look, but before it ended.
+      if (!this.quitting && (this.refreshAll || this.refreshWanted.size)) void this.startRefresh();
+    });
+    return this.refreshing;
+  }
+
+  private async refreshLoop(): Promise<void> {
+    while (!this.quitting && (this.refreshAll || this.refreshWanted.size)) {
+      const only = this.refreshAll ? undefined : new Set(this.refreshWanted);
+      this.refreshAll = false;
+      this.refreshWanted.clear();
+      try {
+        await this.refreshNow(only);
+      } catch (err) {
+        console.warn(`[nimis] Couldn't check linked issues and PRs: ${errorMessage(err)}`);
+      }
+      // Threads that were busy when their PRs were merged may be idle by now.
+      for (const id of [...this.settleWaiting]) this.autoSettle(id);
+    }
+  }
+
+  private async refreshNow(only: Set<string> | undefined): Promise<void> {
+    if (this.now() < this.githubUnavailableUntil) return;
+    const autoLink = this.getSettings().autoLink;
+    const threads = this.store.listThreads().filter((t) => t.settledAt === null && !this.deleting.has(t.id) && (!only || only.has(t.id)));
+    // What to ask about each repository, by lowercase "owner/repo".
+    const asks = new Map<string, { repo: string; cwd: string; numbers: Set<number>; heads: Set<string> }>();
+    const ask = (repo: string, cwd: string) => {
+      const key = repo.toLowerCase();
+      if (!asks.has(key)) asks.set(key, { repo, cwd, numbers: new Set(), heads: new Set() });
+      return asks.get(key)!;
+    };
+    /** Each thread's project repository, for its branch's PRs. */
+    const branchRepos = new Map<string, string>();
+    for (const thread of threads) {
+      const project = this.store.getProject(thread.projectId);
+      if (!project) continue;
+      for (const link of thread.links) {
+        const item = githubItem(link.ref);
+        if (item && link.kind !== "jira" && !DONE_STATES.has(link.state)) ask(item.repo, project.path).numbers.add(item.number);
+      }
+      if (!autoLink || !thread.branch) continue;
+      const repo = this.githubRepos.has(project.path) ? this.githubRepos.get(project.path)! : await (this.githubRepoLookups.get(project.path) ?? this.lookUpGitHubRepo(project.path));
+      if (!repo) continue;
+      ask(repo, project.path).heads.add(thread.branch);
+      branchRepos.set(thread.id, repo);
+    }
+
+    const answers = new Map<string, GitHubAnswer>();
+    for (const [key, { repo, cwd, numbers, heads }] of asks) {
+      const retry = this.githubRetry.get(key);
+      if (this.quitting || this.now() < this.githubUnavailableUntil) return;
+      if (retry && this.now() < retry.until) continue;
+      try {
+        answers.set(key, await this.askGitHub(repo, cwd, [...numbers], [...heads]));
+        this.githubRetry.delete(key);
+        this.githubUnavailableUntil = 0;
+      } catch (err) {
+        if (this.githubAbort.signal.aborted) return;
+        if (err instanceof GitHubUnavailable) {
+          // Logged once, not every time it's tried again.
+          if (this.githubUnavailableUntil === 0) console.warn(`[nimis] ${err.message}`);
+          this.githubUnavailableUntil = this.now() + GITHUB_UNAVAILABLE_MS;
+          break;
+        }
+        const failures = (retry?.failures ?? 0) + 1;
+        this.githubRetry.set(key, { failures, until: this.now() + Math.min(GITHUB_RETRY_MS * 2 ** (failures - 1), GITHUB_RETRY_MAX_MS) });
+        if (failures === 1) console.warn(`[nimis] Couldn't check issues and PRs in ${repo}: ${errorMessage(err)}`);
+      }
+    }
+
+    for (const thread of threads) {
+      const found: FoundLink[] = [];
+      for (const link of thread.links) {
+        const ref = githubItem(link.ref);
+        const item = ref && link.kind !== "jira" ? answers.get(ref.repo.toLowerCase())?.items[ref.number] : undefined;
+        if (!item) continue;
+        // Detection may have seen it merged or closed while GitHub was asked; that's newer.
+        const current = this.store.findLink(thread.id, link.ref);
+        if (!current || current.dismissed || (DONE_STATES.has(current.state) && !DONE_STATES.has(item.state))) continue;
+        found.push({ ...githubLink(ref!.repo, item.kind, item.number), ref: link.ref, title: item.title, state: item.state });
+      }
+      const repo = branchRepos.get(thread.id);
+      const branchPrs = (repo && answers.get(repo.toLowerCase())?.heads[thread.branch!]) || [];
+      for (const pr of branchPrs) {
+        // Opened from the thread's own branch: the thread is working on it.
+        const link: FoundLink = { ...githubLink(repo!, "github-pr", pr.number), role: "implementing", upgrades: true, title: pr.title, state: pr.state };
+        const current = this.store.findLink(thread.id, link.ref);
+        if (current && DONE_STATES.has(current.state) && !DONE_STATES.has(pr.state)) continue;
+        const same = found.findIndex((f) => f.ref.toLowerCase() === link.ref.toLowerCase());
+        if (same < 0) found.push(link);
+        else found[same] = { ...link, ref: found[same].ref };
+      }
+      if (found.length) this.saveLinks(thread.id, found, "auto");
+    }
+  }
+
+  /** Asks GitHub about one repository, a few dozen issues and branches per gh call. */
+  private async askGitHub(repo: string, cwd: string, numbers: number[], heads: string[]): Promise<GitHubAnswer> {
+    const answer: GitHubAnswer = { items: {}, heads: {} };
+    while (numbers.length || heads.length) {
+      const part = await this.github.query({ repo, numbers: numbers.splice(0, GITHUB_MAX_NUMBERS), heads: heads.splice(0, GITHUB_MAX_HEADS) }, cwd, this.githubAbort.signal);
+      Object.assign(answer.items, part.items);
+      Object.assign(answer.heads, part.heads);
+    }
+    return answer;
+  }
+
+  /**
+   * Settles a thread one of whose PRs was seen being merged or closed (see saveLinks), if every PR
+   * linked to it is now merged or closed, automatic settling is on, and it's idle. A busy thread waits
+   * for its turn to end; anything else drops it, so a PR still open settles it when it's merged in turn.
+   */
+  private autoSettle(threadId: string): void {
+    if (!this.settleWaiting.has(threadId)) return;
+    const thread = this.store.getThread(threadId);
+    const prs = thread?.links.filter((l) => l.kind === "github-pr") ?? [];
+    if (!thread || thread.settledAt !== null || this.deleting.has(threadId) || !this.getSettings().autoSettleMerged || !prs.length || !prs.every((l) => DONE_STATES.has(l.state))) {
+      this.settleWaiting.delete(threadId);
+      return;
+    }
+    if (isBusy(thread.status) || isSettingUp(thread.status) || this.pending.has(threadId) || this.hasPendingApproval(threadId)) return;
+    this.settleWaiting.delete(threadId);
+    this.appendEvent(threadId, { kind: "auto-settled", links: prs });
+    this.settleThread(threadId).catch((err) => console.warn(`[nimis] Couldn't settle thread ${threadId}: ${errorMessage(err)}`));
   }
 
   /** Saves the Jira site nimis came across, if none is set yet, and gives links waiting for it their URLs. */

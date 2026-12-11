@@ -5,9 +5,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { StoredEvent, Thread, ThreadEvent } from "@shared/types";
 import { buildItems, currentTurnStart, toolCallState } from "../renderer/src/timelineItems";
 import { FakeRunner, type FakeRunnerOptions, resetFakeUsage } from "../sandbox/fakeRunner";
+import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import { commit, isAlive, makeBackend, makeClone, makeProject, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
-import { Backend } from "./backend";
+import { Backend, type BackendOptions } from "./backend";
+import { GitHubUnavailable } from "./github";
 import { MIGRATIONS, Store } from "./db";
 import type { Calibration } from "./usage";
 
@@ -533,7 +535,7 @@ describe("restarts", () => {
     store.appendEvent("running", { kind: "user", text: "go" });
     store.appendEvent("running", { kind: "sdk", message: { type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: {} }] } } });
 
-    const backend = new Backend(store, () => {}, undefined, undefined, { readTranscript: async () => ({ received: new Set(["some-uuid"]), compactedAt: null }) });
+    const backend = new Backend(store, () => {}, undefined, undefined, undefined, { readTranscript: async () => ({ received: new Set(["some-uuid"]), compactedAt: null }), githubPollIntervalMs: 0 });
     await backend.resumeInterrupted();
     const status = (id: string) => backend.listThreads().find((t) => t.id === id)!.status;
 
@@ -1050,7 +1052,7 @@ describe("resuming after a restart", () => {
       if (thread.id === failing) throw new Error("Claude Code couldn't start.");
       started.push(thread.id);
       return new FakeRunner(thread, hooks, { timeScale: 0.02 });
-    }, undefined, { readTranscript: async () => ({ received: new Set(), compactedAt: null }), resumeGapMs: 10 });
+    }, undefined, undefined, { readTranscript: async () => ({ received: new Set(), compactedAt: null }), resumeGapMs: 10, githubPollIntervalMs: 0 });
     await backend.resumeInterrupted();
     expect(store.getThread(failing)!.status).toBe("idle");
     expect(backend.getEvents(failing).at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/Resuming it failed: Claude Code couldn't start/) });
@@ -2446,5 +2448,292 @@ describe("links", () => {
     old.exec("INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at) VALUES ('t', 'p', 't', 'idle', '/tmp', 'default', 0, 0)");
     old.close();
     expect(new Store(file).getThread("t")).toMatchObject({ links: [] });
+  });
+});
+
+describe("link status and auto-settle", () => {
+  /**
+   * A project whose repository gh takes for acme/app (its origin is a local bare repository, so
+   * nothing goes over the network), with a fake GitHub where the fake agent opens its PRs.
+   */
+  async function ghProject(backend: BackendOptions = {}) {
+    const github = new FakeGitHub({ repo: "acme/app" });
+    const dir = tempDir();
+    const { clone } = makeClone(dir);
+    sh(clone, "config", "remote.origin.gh-resolved", "acme/app");
+    const t = await makeBackend(dir, { github, backend });
+    const project = await t.backend.addProject(clone);
+    /** Starts a thread and waits for its first turn to end. */
+    const start = async (prompt = "hello", workspace: "worktree" | "local" = "worktree", permissionMode: Thread["permissionMode"] = "bypassPermissions") => {
+      const thread = await t.backend.createThread({ projectId: project.id, prompt, workspace, permissionMode });
+      await waitFor(() => t.results(thread.id).length > 0 && t.statusOf(thread.id) === "idle", "the first turn");
+      return thread.id;
+    };
+    const send = async (id: string, text: string) => {
+      const turns = t.results(id).length;
+      t.backend.sendMessage(id, text);
+      await waitFor(() => t.results(id).length > turns && t.statusOf(id) === "idle", "the turn");
+    };
+    const link = (id: string, ref: string) => t.thread(id)!.links.find((l) => l.ref === ref);
+    const settledBy = (id: string) => t.backend.getEvents(id).flatMap((e) => (e.event.kind === "auto-settled" ? [e.event.links.map((l) => `${l.ref} ${l.state}`)] : []));
+    return { ...t, github, project, clone, start, send, link, settledBy };
+  }
+
+  it("fills in the state, title and kind of a thread's GitHub links, one call per repository", async () => {
+    const t = await ghProject();
+    const id = await t.start("Fix issue #12, see other/lib#3 and acme/app#99", "local");
+    await waitFor(() => t.thread(id)!.links.length === 3, "the links");
+    // Linked as an issue, since "#12" could be either; GitHub had none of them when the turn ended.
+    expect(t.link(id, "acme/app#12")).toMatchObject({ kind: "github-issue", state: null, title: null });
+    t.github.put("acme/app", { kind: "github-pr", number: 12, title: "Fix the parser", state: "draft" });
+    t.github.put("other/lib", { kind: "github-issue", number: 3, title: "Crash on start", state: "closed" });
+    t.github.queries.length = 0;
+    await t.backend.refreshLinks(id);
+    // GitHub says #12 is a PR, a draft.
+    expect(t.link(id, "acme/app#12")).toMatchObject({ kind: "github-pr", url: "https://github.com/acme/app/pull/12", title: "Fix the parser", state: "draft" });
+    expect(t.link(id, "other/lib#3")).toMatchObject({ kind: "github-issue", title: "Crash on start", state: "closed" });
+    // One GitHub doesn't know is left as it was.
+    expect(t.link(id, "acme/app#99")).toMatchObject({ state: null, title: null });
+    expect(t.github.queries.map((q) => `${q.repo} ${q.numbers.join(",")} ${q.heads.length}`).sort()).toEqual(["acme/app 99,12 0", "other/lib 3 0"]);
+    // Every change reaches the UI.
+    const last = t.events.findLast((e) => e.type === "thread-updated" && e.thread.id === id);
+    expect(last?.type === "thread-updated" && last.thread.links.find((l) => l.ref === "acme/app#12")?.state).toBe("draft");
+    // A closed issue isn't asked about again.
+    t.github.queries.length = 0;
+    await t.backend.refreshLinks(id);
+    expect(t.github.queries.map((q) => `${q.repo} ${q.numbers.join(",")}`)).toEqual(["acme/app 99,12"]);
+    t.backend.shutdown();
+  });
+
+  it("checks every unsettled thread, skipping settled ones, done links and threads with nothing to ask", async () => {
+    const t = await ghProject();
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "merged" });
+    t.github.put("acme/app", { kind: "github-pr", number: 2, title: "Two", state: "open" });
+    const one = await t.start("review PR #1", "local");
+    const two = await t.start("review PR #2", "local");
+    const plain = await t.start("hello", "local");
+    await t.backend.refreshLinks();
+    expect(t.link(one, "acme/app#1")?.state).toBe("merged");
+    expect(t.link(two, "acme/app#2")?.state).toBe("open");
+    t.github.queries.length = 0;
+    await t.backend.settleThread(two);
+    await t.backend.refreshLinks();
+    // #1 is merged, #2's thread is settled, and the third thread has no links (and no branch).
+    expect(t.github.queries).toEqual([]);
+    expect(t.thread(plain)!.links).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("links the PR opened from a thread's branch as implementing, upgrading a reviewing link to it", async () => {
+    const t = await ghProject();
+    const id = await t.start();
+    const branch = t.thread(id)!.branch!;
+    // The user mentions a PR GitHub doesn't have yet, then someone opens it from the branch outside nimis.
+    await t.send(id, "review PR #1");
+    expect(t.link(id, "acme/app#1")).toMatchObject({ kind: "github-issue", role: "reviewing", source: "auto" });
+    const pr = t.github.openPr(branch, "Add retries");
+    expect(pr.number).toBe(1);
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, `acme/app#${pr.number}`)).toMatchObject({ kind: "github-pr", role: "implementing", source: "auto", title: "Add retries", state: "open" });
+    expect(t.github.queries.at(-1)).toMatchObject({ repo: "acme/app", heads: [branch] });
+    // A second PR from the branch (after closing the first) is linked too, with a linked row.
+    t.github.setState("acme/app", pr.number, "closed");
+    const next = t.github.openPr(branch, "Add retries, again");
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, `acme/app#${next.number}`)).toMatchObject({ role: "implementing", state: "open" });
+    expect(t.backend.getEvents(id).flatMap((e) => (e.event.kind === "linked" ? [e.event.link.ref] : []))).toContain(`acme/app#${next.number}`);
+    // The first one was seen closing, but the second is open, so the thread stays.
+    expect(t.thread(id)!.settledAt).toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("leaves a removed or user-set link to the branch's PR alone, and doesn't link it with automatic linking off", async () => {
+    const t = await ghProject();
+    const id = await t.start();
+    const pr = t.github.openPr(t.thread(id)!.branch!, "Add retries");
+    await t.backend.updateSettings({ autoLink: false });
+    t.github.queries.length = 0;
+    await t.backend.refreshLinks(id);
+    expect(t.thread(id)!.links).toEqual([]);
+    expect(t.github.queries.at(-1)?.heads ?? []).toEqual([]);
+    await t.backend.updateSettings({ autoLink: true });
+    const added = await t.backend.addLink(id, `#${pr.number}`, "reviewing");
+    await t.backend.refreshLinks(id);
+    // Its facts are filled in, but the role the user gave stays.
+    expect(t.link(id, `acme/app#${pr.number}`)).toMatchObject({ kind: "github-pr", role: "reviewing", source: "user", state: "open" });
+    t.backend.removeLink(id, added.id);
+    await t.backend.refreshLinks(id);
+    expect(t.thread(id)!.links).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("settles a thread when a poll sees its PR merged, and records why", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    const pr = t.thread(id)!.links[0];
+    // gh pr create's link is open from the start.
+    expect(pr).toMatchObject({ kind: "github-pr", role: "implementing", state: "open" });
+    expect(t.runners.at(-1)).toBeDefined();
+    const number = Number(pr.ref.split("#")[1]);
+    await t.backend.refreshLinks();
+    expect(t.thread(id)!.settledAt).toBeNull();
+    t.github.setState("acme/app", number, "merged");
+    await t.backend.refreshLinks();
+    expect(t.thread(id)!.settledAt).not.toBeNull();
+    expect(t.settledBy(id)).toEqual([[`${pr.ref} merged`]]);
+    expect(buildItems(t.backend.getEvents(id)).at(-1)).toMatchObject({ kind: "auto-settled", links: [{ ref: pr.ref, state: "merged" }] });
+    // Settling stopped the session, like settling by hand does.
+    await waitFor(() => t.statusOf(id) === "idle", "the session to stop");
+    // Taking it back doesn't settle it again: nothing new happened to its PR.
+    t.backend.unsettleThread(id);
+    await t.backend.refreshLinks();
+    expect(t.thread(id)!.settledAt).toBeNull();
+    expect(t.settledBy(id)).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
+  it("settles when the thread's agent merges or closes its PR, once the turn ends", async () => {
+    const t = await ghProject();
+    const merged = await t.start("openpr");
+    await t.send(merged, "mergepr");
+    await waitFor(() => t.thread(merged)!.settledAt !== null, "the thread to settle");
+    expect(t.settledBy(merged)).toEqual([[`${t.thread(merged)!.links[0].ref} merged`]]);
+    // The row comes after the turn that merged it.
+    expect(t.eventKinds(merged).slice(-2)).toEqual(["sdk", "auto-settled"]);
+    const closed = await t.start("openpr");
+    await t.send(closed, "closepr");
+    await waitFor(() => t.thread(closed)!.settledAt !== null, "the thread to settle");
+    expect(t.settledBy(closed)[0][0]).toMatch(/ closed$/);
+    t.backend.shutdown();
+  });
+
+  it("doesn't settle for a PR that was already merged when it was linked", async () => {
+    const t = await ghProject();
+    t.github.put("acme/app", { kind: "github-pr", number: 7, title: "Old", state: "merged" });
+    const id = await t.start("review PR #7", "local");
+    await t.backend.refreshLinks();
+    expect(t.link(id, "acme/app#7")).toMatchObject({ kind: "github-pr", state: "merged" });
+    expect(t.thread(id)!.settledAt).toBeNull();
+    // Nor for a branch PR found already merged.
+    const branchy = await t.start();
+    const pr = t.github.openPr(t.thread(branchy)!.branch!, "Done elsewhere");
+    t.github.setState("acme/app", pr.number, "merged");
+    await t.backend.refreshLinks();
+    expect(t.link(branchy, `acme/app#${pr.number}`)?.state).toBe("merged");
+    expect(t.thread(branchy)!.settledAt).toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("waits until every PR is done, and ignores issues", async () => {
+    const t = await ghProject();
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open" });
+    t.github.put("acme/app", { kind: "github-pr", number: 2, title: "Two", state: "open" });
+    t.github.put("acme/app", { kind: "github-issue", number: 3, title: "Bug", state: "open" });
+    const id = await t.start("PRs #1 and #2 fix issue #3", "local");
+    await t.backend.refreshLinks();
+    t.github.setState("acme/app", 1, "merged");
+    await t.backend.refreshLinks();
+    expect(t.thread(id)!.settledAt).toBeNull();
+    t.github.setState("acme/app", 2, "closed");
+    await t.backend.refreshLinks();
+    expect(t.thread(id)!.settledAt).not.toBeNull();
+    // The issue is still open; only PRs count.
+    expect(t.settledBy(id)).toEqual([["acme/app#1 merged", "acme/app#2 closed"]]);
+    t.backend.shutdown();
+  });
+
+  it("waits for a busy thread's turn, or an approval, to end before settling it", async () => {
+    const t = await ghProject();
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open" });
+    const id = await t.start("review PR #1", "local", "default");
+    await t.backend.refreshLinks();
+    // A turn waiting for an approval.
+    t.backend.sendMessage(id, "tool");
+    await waitFor(() => t.statusOf(id) === "awaiting-approval", "the approval");
+    t.github.setState("acme/app", 1, "merged");
+    await t.backend.refreshLinks();
+    expect(t.link(id, "acme/app#1")?.state).toBe("merged");
+    expect(t.thread(id)!.settledAt).toBeNull();
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+    await waitFor(() => t.thread(id)!.settledAt !== null, "the thread to settle after its turn");
+    expect(t.results(id).at(-1)).toMatchObject({ subtype: "success" });
+    t.backend.shutdown();
+  });
+
+  it("drops a waiting settle when the thread is settled and taken back meanwhile", async () => {
+    const t = await ghProject();
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open" });
+    const id = await t.start("review PR #1", "local");
+    await t.backend.refreshLinks();
+    t.backend.sendMessage(id, "slow");
+    await waitFor(() => t.statusOf(id) === "running", "the turn");
+    t.github.setState("acme/app", 1, "merged");
+    await t.backend.refreshLinks();
+    await t.backend.settleThread(id);
+    t.backend.unsettleThread(id);
+    await t.send(id, "hello again");
+    await t.backend.refreshLinks();
+    expect(t.thread(id)!.settledAt).toBeNull();
+    expect(t.settledBy(id)).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("only updates states with automatic settling off", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ autoSettleMerged: false });
+    const id = await t.start("openpr");
+    await t.send(id, "mergepr");
+    await t.backend.refreshLinks();
+    expect(t.thread(id)!.links[0].state).toBe("merged");
+    expect(t.thread(id)!.settledAt).toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("backs off a repository GitHub can't be asked about, and everything when gh can't be used, logging once", async () => {
+    let clock = Date.now();
+    const t = await ghProject({ now: () => clock });
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open" });
+    const id = await t.start("review PR #1", "local");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    t.github.failWith = new Error("error connecting to api.github.com");
+    t.github.queries.length = 0;
+    await t.backend.refreshLinks();
+    await t.backend.refreshLinks(id);
+    expect(t.github.queries).toHaveLength(1);
+    clock += 5 * 60_000;
+    await t.backend.refreshLinks();
+    expect(t.github.queries).toHaveLength(2);
+    // Twice as long after the second failure.
+    clock += 5 * 60_000;
+    await t.backend.refreshLinks();
+    expect(t.github.queries).toHaveLength(2);
+    clock += 5 * 60_000;
+    t.github.failWith = null;
+    await t.backend.refreshLinks();
+    expect(t.github.queries).toHaveLength(3);
+    expect(t.link(id, "acme/app#1")?.title).toBe("One");
+    expect(warn).toHaveBeenCalledTimes(1);
+    // gh missing or logged out: nothing is asked for a while.
+    t.github.failWith = new GitHubUnavailable("gh isn't installed");
+    await t.backend.refreshLinks();
+    await t.backend.refreshLinks();
+    expect(t.github.queries).toHaveLength(4);
+    clock += 15 * 60_000;
+    await t.backend.refreshLinks();
+    expect(t.github.queries).toHaveLength(5);
+    expect(warn).toHaveBeenCalledTimes(2);
+    warn.mockRestore();
+    t.backend.shutdown();
+  });
+
+  it("checks on a timer when one is set, and stops when nimis quits", async () => {
+    const t = await ghProject({ githubPollIntervalMs: 30 });
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open" });
+    const id = await t.start("review PR #1", "local");
+    await waitFor(() => t.link(id, "acme/app#1")?.title === "One", "a timed check");
+    t.backend.shutdown();
+    const count = t.github.queries.length;
+    await new Promise((r) => setTimeout(r, 150));
+    expect(t.github.queries.length).toBe(count);
   });
 });

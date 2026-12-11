@@ -98,7 +98,7 @@ export function pickGitHubRepo(remotes: Remote[]): string | null {
   return null;
 }
 
-function githubLink(repo: string, kind: "github-issue" | "github-pr", n: number | string): FoundLink {
+export function githubLink(repo: string, kind: "github-issue" | "github-pr", n: number | string): FoundLink {
   return { kind, ref: `${repo}#${n}`, url: `https://github.com/${repo}/${kind === "github-pr" ? "pull" : "issues"}/${n}` };
 }
 
@@ -301,7 +301,8 @@ function ghCommandLinks(command: string, result: string, ctx: LinkContext): Foun
     const [group, sub] = [words[at + 1], words[at + 2]];
     if (group === "pr" && sub === "create") {
       const pr = createdPr(result);
-      if (pr) links.push(pr);
+      // A PR just opened is open, or a draft: knowing that lets a merge seen later count as one.
+      if (pr) links.push({ ...pr, state: hasFlag(words.slice(at + 3), "-d", "--draft") ? "draft" : "open" });
       continue;
     }
     const role = group === "pr" ? GH_PR_ROLES[sub] : GH_ISSUE_COMMANDS.has(sub) ? "implementing" : undefined;
@@ -339,6 +340,15 @@ function ghCommandLinks(command: string, result: string, ctx: LinkContext): Foun
   // What a single `gh pr view`/`gh issue view` printed describes that one item.
   if (links.length === 1) Object.assign(links[0], githubDetails(result));
   return links;
+}
+
+/** Whether a gh command's arguments include one of these flags (not as the value of another flag). */
+function hasFlag(args: string[], ...flags: string[]): boolean {
+  for (let i = 0; i < args.length; i++) {
+    if (flags.includes(args[i])) return true;
+    if (GH_VALUE_FLAGS.has(args[i])) i++;
+  }
+  return false;
 }
 
 /** "owner/repo" from gh's -R value ("owner/repo", "github.com/owner/repo" or a URL), or null for another host. */

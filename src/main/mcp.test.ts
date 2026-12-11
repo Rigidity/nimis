@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { FakeRunner } from "../sandbox/fakeRunner";
+import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import { makeProject, sh, waitFor } from "../test/helpers";
 import { Backend, MAX_AGENT_HOPS, MAX_AGENT_THREADS } from "./backend";
@@ -396,7 +397,7 @@ describe("steering threads", () => {
     await pingPong(t.backend, t.self, second);
     await waitFor(() => t.statusOf(t.self) === "idle" && t.statusOf(second) === "idle", "the threads to finish");
     t.backend.shutdown();
-    const restarted = new Backend(t.store, () => {}, (thread, hooks) => new FakeRunner(thread, hooks, { timeScale: 0.02 }), new FakeTitler({ timeScale: 0.02, costUsd: 0 }), { sweepIntervalMs: 0 });
+    const restarted = new Backend(t.store, () => {}, (thread, hooks) => new FakeRunner(thread, hooks, { timeScale: 0.02 }), new FakeTitler({ timeScale: 0.02, costUsd: 0 }), new FakeGitHub(), { sweepIntervalMs: 0, githubPollIntervalMs: 0 });
     // Neither has had a message since, so each starts as if the user had written to it.
     await pingPong(restarted, t.self, second);
     restarted.shutdown();

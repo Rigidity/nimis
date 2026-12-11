@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
-import { LinkedRow, RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
+import { AutoSettledRow, LinkedRow, RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
 import { buildItems, currentTurnStart, type ToolItem, toolCallState, turnSpend } from "./timelineItems";
 
 const TOOL_ICONS: Record<string, LucideIcon> = {
@@ -181,6 +181,8 @@ export function Timeline({
               return <SetupCard key={item.key} lines={item.lines} failed={item.failed} active={settingUp && item.key === lastSetupKey} />;
             case "linked":
               return <LinkedRow key={item.key} link={item.link} />;
+            case "auto-settled":
+              return <AutoSettledRow key={item.key} links={item.links} />;
             case "error":
               return (
                 <div key={item.key} className="flex items-start gap-2.5 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-sm whitespace-pre-wrap break-words">

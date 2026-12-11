@@ -21,6 +21,10 @@ A desktop orchestrator for Claude Code: projects, threads that each run a Claude
 
 - **Links**: nimis links the GitHub issues and PRs and Jira tickets a thread works on, each marked as "implementing" or "reviewing". It finds them in your messages (GitHub URLs, `owner/repo#12`, `#12` after a word like "issue", "PR" or "fixes" (a bare `#2` is usually an item in a list) in the project's GitHub repository (the one `gh` uses, so a fork's upstream), Jira URLs, and Jira keys like `ABC-123` once it knows your Jira site), in the `gh pr` and `gh issue` commands the thread runs on one PR or issue (`view`, `diff` and `review` mean reviewing; `edit`, `ready` and `merge` mean working on it), in the PR `gh pr create` opens, in GitHub and Atlassian MCP calls on one PR, issue or ticket, and in a Jira key in the thread's branch. Subagents' calls don't count, since reviewers and explorers read plenty that isn't the thread's. Making or changing a PR it was reviewing (`gh pr create`, `edit`, `ready`, `merge`) upgrades the link to working on it, never the reverse; mentioning it doesn't. Links you add, change or remove yourself are left alone, and a removed link isn't brought back unless you add it again. Jira tickets open on the Jira site in Settings, which nimis fills in from the first `https://<site>.atlassian.net` link in your messages or the thread's Atlassian tool calls. Turn automatic linking off in Settings.
 
+  nimis asks GitHub, through your own `gh` login, for the state and title of the issues and PRs linked to unsettled threads every few minutes and after each turn, and links the PR opened from a thread's branch as one it's working on. A `#12` linked as an issue becomes a PR if GitHub says it's one. Links already merged or closed aren't asked about again. Without `gh`, or logged out of it, links just keep the state nimis last saw; nimis tries again every 15 minutes. Jira tickets keep the status their Atlassian tool calls showed.
+
+  When every PR linked to a thread has been merged or closed, nimis settles the thread once it isn't working on anything, and the chat says why ("Settled because #12 was merged"). It only does this when it sees a PR go from open to merged or closed, so linking a PR that's already merged, or unsettling the thread afterwards, doesn't settle it. Turn this off in Settings.
+
   A thread's links show as chips under its title (`#12` for the project's own repository): click one to open it in your browser, or use its menu to copy the link, mark it as reviewing or implementing, or remove it, and **+** to link one by URL, `owner/repo#12`, `#12` or ticket key. A sidebar row shows the thread's PR (or first link) and how many it has. The chat shows where each was linked, and GitHub issue and PR and Jira ticket URLs in messages show as compact chips that open in the browser.
 - **nimis tools for agents**: every thread's session has a `nimis` MCP server, so its agent can see and steer your other threads: list projects and threads, read a thread's status, links and last few messages, start a thread (in a new worktree by default, at a permission mode no more permissive than its own: your default, lowered to its own if needed, unless it picks a lower one), send a thread a message (noting which thread sent it), stop its turn, settle or unsettle it, rename it, link, unlink or re-role an issue, PR or ticket, and check plan usage. It can't delete threads, or send a message to or stop its own thread. Until you write to one of them again, threads can pass each other at most 10 messages in a row, and agents can start at most 10 threads between them. Settling its own thread happens once its turn ends, unless the turn fails or is stopped, or a message arrives first. The calls need approval like any other tool's in "Ask before tools" mode.
 
@@ -81,6 +85,9 @@ With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTi
 | `long` | Streams a long markdown reply, for testing streaming and scrolling. |
 | `link` | Reviews PR octo/demo#12 with `gh pr view`, has a subagent read octo/other#99 (not linked: subagents' reads aren't the thread's), opens PR octo/demo#13 with `gh pr create`, and reads Jira ticket DEMO-7 through the Atlassian MCP, which also teaches nimis the Jira site. Each call needs approval in "Ask before tools" mode. |
 | `mcp` | Calls nimis's own MCP tools through the same code a real session's `nimis` server runs: links octo/demo#21 as "reviewing" (`mcp__nimis__link`), then lists the threads (`mcp__nimis__list_threads`). Each call needs approval in "Ask before tools" mode. |
+| `openpr` | Opens a PR from the thread's branch with `gh pr create`, in a fake GitHub. With `--fake`, the demo repository's `origin` is a local bare repository that nimis takes for octo/demo, where octo/demo#12 and #21 are open PRs, and nimis checks linked PRs every 10 seconds. |
+| `mergepr` | Merges the thread's open PR with `gh pr merge`, in the fake GitHub. nimis sees it merged after the turn and settles the thread, if all its PRs are done. |
+| `closepr` | Closes the thread's open PR with `gh pr close`, the same way. |
 | `notitle` | Makes the fake title model fail when it names the thread. |
 | `quiet` | Moves no usage limit by a whole point, so Claude Code sends no usage report for the turn. Every other completed turn adds 4 points to the 5-hour limit and 1 to the weekly one. |
 | anything else | Echoes the message back. |
@@ -96,10 +103,11 @@ src/main/                 backend: SQLite store, git and worktrees, Agent SDK ru
   backend.ts              threads, sessions, approvals, worktree setup
   relaunch.ts             building a branch into ~/.nimis/app and relaunching into it
   mcp.ts                  the nimis MCP server's tools, given to every thread's session
+  github.ts               asks GitHub (through gh) about linked issues and PRs and the PRs from threads' branches
 src/preload/              Electron bridge: window.nimis over IPC
 src/renderer/             React UI (shadcn/ui + Tailwind CSS); httpBridge.ts provides window.nimis over HTTP in the sandbox
   src/components/ui/      shadcn/ui components, added with `npx shadcn@latest add <name>`
   src/components/ai-elements/  Vercel AI Elements (conversation, message, tool, prompt input), adapted for nimis
-src/sandbox/              browser sandbox server and fake agent
+src/sandbox/              browser sandbox server, fake agent, title model and GitHub
 scripts/relaunch.ts       `npm run relaunch`
 ```

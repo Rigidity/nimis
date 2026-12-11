@@ -5,6 +5,7 @@ import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import type { NimisToolResult } from "../main/mcp";
 import { RESUME_NUDGE, type Transcript } from "../main/resume";
 import type { AgentRunner, RunnerHooks } from "../main/runner";
+import type { FakeGitHub } from "./fakeGitHub";
 
 export interface FakeRunnerOptions {
   /** Multiplies every delay; tests use a small value to run quickly. Default 1. */
@@ -19,6 +20,8 @@ export interface FakeRunnerOptions {
    * do. False leaves only the session's running total, as older ones do. Default true.
    */
   turnCost?: boolean;
+  /** The fake GitHub the "openpr", "mergepr" and "closepr" triggers work in. Without one, they fail. */
+  github?: FakeGitHub;
 }
 
 /**
@@ -41,6 +44,11 @@ export interface FakeRunnerOptions {
  *              uses: links octo/demo#21 to the thread as "reviewing" (`mcp__nimis__link`), then
  *              lists the threads (`mcp__nimis__list_threads`), each needing approval in "Ask
  *              before tools" mode
+ * - "openpr"   opens a PR from the thread's branch with `gh pr create`, in the fake GitHub
+ * - "mergepr"  merges the thread's open PR with `gh pr merge` (no number: the branch's PR), in the
+ *              fake GitHub; nimis sees it merged when it checks after the turn, and settles the
+ *              thread if all its PRs are done
+ * - "closepr"  closes the thread's open PR with `gh pr close`, the same way
  * - "quiet"    moves no usage limit by a whole point, so no usage report is sent (on a plan, every
  *              other completed turn moves the 5-hour limit 4 points and the weekly one 1 point)
  * - nimis's resume note (after a restart) calls Bash again, like "tool"
@@ -66,6 +74,8 @@ export class FakeRunner implements AgentRunner {
   private timeScale: number;
   private plan: boolean;
   private reportsTurnCost: boolean;
+  private github: FakeGitHub | undefined;
+  private branch: string;
 
   constructor(
     thread: Thread,
@@ -78,6 +88,8 @@ export class FakeRunner implements AgentRunner {
     this.timeScale = options.timeScale ?? 1;
     this.plan = options.plan ?? true;
     this.reportsTurnCost = options.turnCost ?? true;
+    this.github = options.github;
+    this.branch = thread.branch ?? "main";
   }
 
   send(text: string, uuid: string, priority?: "next"): void {
@@ -236,7 +248,39 @@ export class FakeRunner implements AgentRunner {
         return;
       }
 
-      if (lower.includes("mcp")) {
+      const prCommand = ["openpr", "mergepr", "closepr"].find((w) => lower.includes(w));
+      if (prCommand) {
+        steps++;
+        const command =
+          prCommand === "openpr" ? `git push -u origin ${this.branch} && gh pr create --fill` : prCommand === "mergepr" ? "gh pr merge --squash" : "gh pr close";
+        const bash = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command, description: prCommand === "openpr" ? "Open a PR" : prCommand === "mergepr" ? "Merge the PR" : "Close the PR" } };
+        this.assistant([{ type: "tool_use", id: bash.id, name: "Bash", input: bash.input }]);
+        const github = this.github;
+        let output = "";
+        let failed = false;
+        const ran = await callTool(bash.id, "Bash", bash.input, () => {
+          // Runs once it's allowed, like the command would.
+          if (!github) {
+            failed = true;
+            output = "gh: the fake agent has no fake GitHub to work in.";
+          } else if (prCommand === "openpr") {
+            const pr = github.openPr(this.branch, `Work from ${this.branch}`);
+            output = `https://github.com/${github.repo}/pull/${pr.number}\n`;
+          } else {
+            const pr = github.openPrsFrom(this.branch)[0];
+            if (!pr) {
+              failed = true;
+              output = `no open pull requests found for branch "${this.branch}"`;
+            } else {
+              github.setState(github.repo, pr.number, prCommand === "mergepr" ? "merged" : "closed");
+              output = prCommand === "mergepr" ? `✓ Squashed and merged pull request ${github.repo}#${pr.number} (${pr.title})` : `✓ Closed pull request ${github.repo}#${pr.number} (${pr.title})`;
+            }
+          }
+          return Promise.resolve({ content: [{ type: "text" as const, text: output }], isError: failed });
+        });
+        await wait(300);
+        this.assistant([{ type: "text", text: !ran ? "OK, I won't." : failed ? `That didn't work: ${output.trim()}` : `Done: ${output.trim()}` }]);
+      } else if (lower.includes("mcp")) {
         steps++;
         const link = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { target: "octo/demo#21", role: "reviewing" } };
         const list = { id: `toolu_${randomUUID().slice(0, 8)}`, input: {} };

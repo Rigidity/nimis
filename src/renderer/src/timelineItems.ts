@@ -35,6 +35,8 @@ export type Item =
   | { kind: "setup"; key: string; lines: { stream: string; text: string }[]; failed: boolean }
   /** An issue, PR or ticket was linked to the thread here; `link` is how it was then. */
   | { kind: "linked"; key: string; link: ThreadLink }
+  /** nimis settled the thread because its PRs were merged or closed; `links` are its PR links then. */
+  | { kind: "auto-settled"; key: string; links: ThreadLink[] }
   /** `setup` is true for a failure to create or set up the worktree. */
   | { kind: "error"; key: string; text: string; setup: boolean }
   /** nimis restarted during the turn and picked it up again. */
@@ -97,6 +99,9 @@ export function buildItems(events: StoredEvent[]): Item[] {
         break;
       case "linked":
         items.push({ kind: "linked", key, link: event.link });
+        break;
+      case "auto-settled":
+        items.push({ kind: "auto-settled", key, links: event.links });
         break;
       case "usage":
         usage = event.usage;

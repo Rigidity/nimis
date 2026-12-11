@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ThreadLink } from "@shared/types";
-import { githubState, jiraSites, leadLink, linkedUrl, linksLine, linkTooltip, shortRef, textWithItems, threadLinkFor, urlItem, writtenText } from "./linkView";
+import { doneVerb, githubState, listTail, jiraSites, leadLink, linkedUrl, linksLine, linkTooltip, shortRef, textWithItems, threadLinkFor, urlItem, writtenText } from "./linkView";
 
 const link = (fields: Partial<ThreadLink>): ThreadLink => ({
   id: "l",
@@ -15,6 +15,15 @@ const link = (fields: Partial<ThreadLink>): ThreadLink => ({
   createdAt: 0,
   updatedAt: 0,
   ...fields,
+});
+
+describe("doneVerb and listTail", () => {
+  it("say what happened to each PR, in a list", () => {
+    const sentence = (states: string[]) => states.map((s, i) => `#${i + 1} ${doneVerb(s)}${listTail(i, states.length)}`).join(" ");
+    expect(sentence(["merged"])).toBe("#1 was merged");
+    expect(sentence(["merged", "closed"])).toBe("#1 was merged and #2 was closed");
+    expect(sentence(["merged", "merged", "closed"])).toBe("#1 was merged, #2 was merged and #3 was closed");
+  });
 });
 
 describe("shortRef", () => {

@@ -31,6 +31,10 @@ describe("buildItems", () => {
     const items = buildItems(stored(toolUse("a"), toolResult("a", "ok"), { kind: "linked", link }, toolUse("b")));
     expect(items.map((i) => i.kind)).toEqual(["tools", "linked", "tools"]);
     expect(items[1]).toEqual({ kind: "linked", key: "3", link });
+    // And where nimis settled the thread because its PRs were done.
+    const merged = { ...link, state: "merged" };
+    const settled = buildItems(stored(toolUse("a"), { kind: "auto-settled", links: [merged] }));
+    expect(settled.at(-1)).toEqual({ kind: "auto-settled", key: "2", links: [merged] });
   });
 
   it("gives a turn's summary the usage recorded for it, and no later turn's", () => {

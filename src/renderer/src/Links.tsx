@@ -1,7 +1,7 @@
 // The issues, PRs and tickets linked to a thread: chips in its header, an indicator on its sidebar
 // row, rows in its timeline, and chips for such URLs in messages. linkView.ts holds the logic.
 
-import { ChevronDown, CircleCheck, CircleDot, Copy, ExternalLink, Eye, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Hammer, Plus, Ticket, X, type LucideIcon } from "lucide-react";
+import { ChevronDown, CircleCheck, CircleCheckBig, CircleDot, Copy, ExternalLink, Eye, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Hammer, Plus, Ticket, X, type LucideIcon } from "lucide-react";
 import { type ComponentProps, createContext, type ReactNode, useContext, useRef, useState } from "react";
 import { toast } from "sonner";
 import { defaultComponents, type ExtraProps } from "streamdown";
@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { showError } from "./errors";
-import { type GitHubState, githubState, KIND_NOUN, leadLink, linkedUrl, linkTooltip, NO_JIRA_SITE, shortRef, textWithItems, threadLinkFor, type UrlItem, urlItem, writtenText } from "./linkView";
+import { doneVerb, type GitHubState, githubState, KIND_NOUN, listTail, leadLink, linkedUrl, linkTooltip, NO_JIRA_SITE, shortRef, textWithItems, threadLinkFor, type UrlItem, urlItem, writtenText } from "./linkView";
 
 /**
  * What links in a thread's view are shown relative to: its project's GitHub repository, the thread's
@@ -221,6 +221,31 @@ export function LinkedRow({ link }: { link: ThreadLink }) {
       )}
       {link.title && <span className="min-w-0 truncate">{link.title}</span>}
       <span className="shrink-0">· {link.role}</span>
+    </div>
+  );
+}
+
+/** A timeline row where nimis settled the thread because its PRs were done: "Settled because #12 was merged". */
+export function AutoSettledRow({ links }: { links: ThreadLink[] }) {
+  const { repo } = useContext(LinksContext);
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-x-1 px-1 text-xs text-muted-foreground">
+      <CircleCheckBig className="mr-0.5 size-3.25 shrink-0" />
+      Settled because
+      {links.map((link, i) => (
+        <span key={link.id} className="flex shrink-0 items-center gap-1">
+          <LinkIcon kind={link.kind} state={link.state} />
+          {link.url ? (
+            <a href={link.url} target="_blank" rel="noreferrer" title={link.title ?? undefined} className="flex items-center gap-0.5 font-medium text-foreground/85 hover:underline">
+              {shortRef(link.ref, repo)}
+              <ExternalLink className="size-3" />
+            </a>
+          ) : (
+            <span className="font-medium text-foreground/85">{shortRef(link.ref, repo)}</span>
+          )}
+          {`${doneVerb(link.state)}${listTail(i, links.length)}`}
+        </span>
+      ))}
     </div>
   );
 }

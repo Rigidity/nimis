@@ -225,9 +225,17 @@ describe("gh commands", () => {
 
   it("links the PR gh pr create opened, as implementing", () => {
     expect(bash('gh pr create --title "x" --body "Fixes #3"', "Creating pull request\nhttps://github.com/acme/app/pull/13\n")).toMatchObject([
-      { kind: "github-pr", ref: "acme/app#13", role: "implementing", upgrades: true },
+      { kind: "github-pr", ref: "acme/app#13", role: "implementing", upgrades: true, state: "open" },
     ]);
     expect(bash("gh pr create --fill", "")).toEqual([]);
+  });
+
+  it("records a PR gh pr create opened as a draft as one", () => {
+    const url = "https://github.com/acme/app/pull/13\n";
+    expect(bash("gh pr create --draft --fill", url)).toMatchObject([{ state: "draft" }]);
+    expect(bash("gh pr create -d --fill", url)).toMatchObject([{ state: "draft" }]);
+    // "--draft" as the value of --title isn't the flag.
+    expect(bash('gh pr create --title --draft --body "x"', url)).toMatchObject([{ state: "open" }]);
   });
 
   it("takes the title and state from what a single view printed", () => {

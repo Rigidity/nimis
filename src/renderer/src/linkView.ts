@@ -122,6 +122,16 @@ export function textWithItems(text: string, sites: string[]): (string | UrlItem)
   return parts;
 }
 
+/** What happened to a merged or closed PR, for "Settled because #12 was merged". */
+export function doneVerb(state: string | null): string {
+  return state === "merged" ? "was merged" : "was closed";
+}
+
+/** What follows the `i`th of `n` items listed in a sentence: ",", " and", or nothing after the last. */
+export function listTail(i: number, n: number): string {
+  return i === n - 1 ? "" : i === n - 2 ? " and" : ",";
+}
+
 /** A line for a sidebar row's tooltip naming the thread's links, or null when it has none. */
 export function linksLine(links: ThreadLink[], repo: string | null): string | null {
   return links.length ? `Linked: ${links.map((l) => shortRef(l.ref, repo)).join(", ")}` : null;
