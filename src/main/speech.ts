@@ -1,70 +1,117 @@
-// Voice input's transcription: Whisper, through transformers.js, on this machine. The model is
-// downloaded from Hugging Face the first time it's used, into the models folder, and runs in a worker
-// thread (speechWorker.ts) so the backend's event loop isn't held up while it works. The worker, and
-// the model in memory with it, goes away after a while unused, and comes back on the next recording.
+// Voice input's transcription: Whisper, run on this machine by whisper.cpp's `whisper-server` (on a Mac,
+// on the GPU through Metal). The user installs whisper.cpp (`brew install whisper-cpp`); nimis
+// downloads the model from Hugging Face the first time it's used, into the models folder, then starts
+// the server on a local port with the model loaded and sends it each recording. The server, and the
+// model in memory with it, goes away after a while unused, and comes back on the next recording.
 
-import { readdirSync, rmSync } from "node:fs";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { join } from "node:path";
-import { Worker } from "node:worker_threads";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { SPEECH_SAMPLE_RATE } from "@shared/pcm";
 import type { SpeechModel, SpeechState } from "@shared/types";
-import type { SpeechWorkerData, SpeechWorkerMessage, SpeechWorkerRequest } from "./speechWorker";
+import { findOnPath } from "./commands";
 
-/** What transcribes voice input: Whisper (WhisperSpeech), or a stand-in in the fake sandbox. */
+/** What transcribes voice input: whisper.cpp (WhisperCppSpeech), or a stand-in in the fake sandbox. */
 export interface SpeechEngine {
   state(): SpeechState;
-  /** Starts loading `model` (downloading it if needed), unless it's loaded or loading. */
+  /** Starts loading `model` (downloading it if needed), unless it's loaded or loading. Throws if there's nothing to run it with. */
   prepare(model: SpeechModel): void;
-  /** Transcribes 16 kHz mono samples with `model`, loading it first if needed. */
-  transcribe(model: SpeechModel, pcm: Float32Array): Promise<string>;
+  /** Transcribes 16 kHz mono samples with `model`, loading it first if needed. `prompt` is text that helps Whisper spell what's said. */
+  transcribe(model: SpeechModel, pcm: Float32Array, prompt?: string): Promise<string>;
   /** Stops any work and frees the model. */
   close(): void;
 }
 
+/** Each model's file in whisper.cpp's Hugging Face repository, and the language it's told to expect ("auto" to detect it). */
+export const SPEECH_MODEL_FILES: Record<SpeechModel, { file: string; language: string }> = {
+  turbo: { file: "ggml-large-v3-turbo-q5_0.bin", language: "en" },
+  "turbo-any": { file: "ggml-large-v3-turbo-q5_0.bin", language: "auto" },
+  "base.en": { file: "ggml-base.en.bin", language: "en" },
+};
+
+export const MODELS_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
+
+/** Where whisper-server is usually installed, for when nimis's PATH doesn't have it (an app started from the Dock). */
+const SERVER_PLACES = ["/opt/homebrew/bin/whisper-server", "/usr/local/bin/whisper-server"];
+
+export const INSTALL_HINT = "Voice input needs whisper.cpp. Install it with `brew install whisper-cpp`, then try again.";
+
 /** How long the model stays in memory after it was last used. */
 const IDLE_MS = 10 * 60_000;
+/** How long the server may take to load the model and start answering. */
+const START_TIMEOUT_MS = 2 * 60_000;
+/** The file the running server's pid is kept in, under the models folder, so one left behind by a crash is stopped next time. */
+const PID_FILE = "whisper-server.pid";
 
-/** The worker running one model, and the transcriptions waiting on it. */
+/** The server running one model. */
 interface Loaded {
   model: SpeechModel;
-  worker: Worker;
-  pending: Map<number, { resolve: (text: string) => void; reject: (err: Error) => void }>;
+  /** Resolves with the server's port once it answers; rejects if the model can't be downloaded or loaded. */
+  ready: Promise<number>;
+  process?: ChildProcess;
+  abort: AbortController;
+  /** Transcriptions waiting on it. */
+  pending: number;
 }
 
-export interface WhisperSpeechOptions {
-  /** speechWorker's built file: a path, or a file: URL. */
-  workerFile: string | URL;
+export interface WhisperCppSpeechOptions {
   /** Where downloaded models are kept. */
   modelsDir: string;
   emit: (state: SpeechState) => void;
+  /** whisper-server's path, or null when it isn't installed. Looked for on the PATH and in Homebrew's folders by default. */
+  findServer?: () => string | null;
+  /** Where models are downloaded from. */
+  modelsUrl?: string;
   idleMs?: number;
 }
 
-export class WhisperSpeech implements SpeechEngine {
+export class WhisperCppSpeech implements SpeechEngine {
   private current: SpeechState = { status: "idle" };
   private loaded: Loaded | null = null;
-  private nextId = 1;
   private idleTimer: NodeJS.Timeout | null = null;
+  private readonly findServer: () => string | null;
 
-  constructor(private readonly options: WhisperSpeechOptions) {}
+  constructor(private readonly options: WhisperCppSpeechOptions) {
+    this.findServer = options.findServer ?? (() => findOnPath("whisper-server") ?? SERVER_PLACES.find((p) => existsSync(p)) ?? null);
+  }
 
   state(): SpeechState {
+    // Looked for each time nothing's running, so installing whisper.cpp takes effect without a restart.
+    if (!this.loaded && !this.findServer()) return { status: "unavailable", error: INSTALL_HINT };
     return this.current;
   }
 
   prepare(model: SpeechModel): void {
-    this.load(model);
+    void this.load(model).ready.catch(() => {}); // Reported through the state; transcribe() rejects with it.
     this.touch();
   }
 
-  async transcribe(model: SpeechModel, pcm: Float32Array): Promise<string> {
+  async transcribe(model: SpeechModel, pcm: Float32Array, prompt = ""): Promise<string> {
     const loaded = this.load(model);
-    const id = this.nextId++;
-    const done = new Promise<string>((resolve, reject) => loaded.pending.set(id, { resolve, reject }));
-    loaded.worker.postMessage({ id, pcm } satisfies SpeechWorkerRequest, [pcm.buffer as ArrayBuffer]);
+    loaded.pending++;
     this.touch();
     try {
-      return await done;
+      const port = await loaded.ready;
+      const form = new FormData();
+      form.append("file", new Blob([new Uint8Array(wavFile(pcm))], { type: "audio/wav" }), "recording.wav");
+      form.append("response_format", "json");
+      form.append("temperature", "0");
+      if (prompt) form.append("prompt", prompt);
+      let res: Response;
+      try {
+        res = await fetch(`http://127.0.0.1:${port}/inference`, { method: "POST", body: form, signal: loaded.abort.signal });
+      } catch (err) {
+        if (loaded.abort.signal.aborted) throw new Error(String(loaded.abort.signal.reason?.message ?? "Voice input was stopped."));
+        throw new Error(`Transcription failed: ${message(err)}`);
+      }
+      const body = (await res.json().catch(() => ({}))) as { text?: string; error?: string };
+      if (!res.ok || typeof body.text !== "string") throw new Error(`Transcription failed: ${body.error ?? `whisper-server answered ${res.status}`}`);
+      return body.text.trim();
     } finally {
+      loaded.pending--;
       this.touch();
     }
   }
@@ -75,73 +122,92 @@ export class WhisperSpeech implements SpeechEngine {
     this.idleTimer = null;
   }
 
-  /** The worker for `model`, started if it isn't running (replacing one for another model). */
+  /** The server for `model`, started if it isn't running (replacing one for another model). Throws if whisper.cpp isn't installed. */
   private load(model: SpeechModel): Loaded {
     if (this.loaded?.model === model) return this.loaded;
+    const server = this.findServer();
+    if (!server) {
+      this.setState({ status: "unavailable", error: INSTALL_HINT });
+      throw new Error(INSTALL_HINT);
+    }
     this.unload(new Error("The voice input model was changed in Settings."));
-    // A download cut short (nimis quit, the model changed) leaves its partial file behind.
-    removePartialDownloads(this.options.modelsDir);
-    const worker = new Worker(this.options.workerFile, {
-      workerData: { repo: `onnx-community/${model}`, cacheDir: this.options.modelsDir } satisfies SpeechWorkerData,
-    });
-    // Only a transcription waiting on it keeps nimis from quitting.
-    worker.unref();
-    const loaded: Loaded = { model, worker, pending: new Map() };
+    const loaded: Loaded = { model, abort: new AbortController(), pending: 0, ready: Promise.resolve(0) };
     this.loaded = loaded;
-    this.setState({ status: "loading", model });
-    const fail = (error: string) => {
-      if (this.loaded !== loaded) return;
-      this.unload(new Error(`The voice input model couldn't be loaded: ${error}`));
-      this.setState({ status: "failed", model, error });
-    };
-    worker.on("message", (m: SpeechWorkerMessage) => {
-      if (this.loaded !== loaded) return;
-      switch (m.type) {
-        case "progress":
-          // Once it's all downloaded, it's loaded from disk.
-          if (m.loaded < m.total) this.setState({ status: "downloading", model, loaded: m.loaded, total: m.total });
-          else this.setState({ status: "loading", model });
-          break;
-        case "ready":
-          this.setState({ status: "ready", model });
-          break;
-        case "load-failed":
-          fail(m.error);
-          break;
-        case "result":
-        case "error": {
-          const waiting = loaded.pending.get(m.id);
-          loaded.pending.delete(m.id);
-          if (m.type === "result") waiting?.resolve(m.text);
-          else waiting?.reject(new Error(`Transcription failed: ${m.error}`));
-          if (!loaded.pending.size) worker.unref();
-          break;
-        }
-      }
-    });
-    worker.on("error", (err) => fail(err.message));
-    worker.on("exit", (code) => fail(`its worker stopped (exit code ${code})`));
+    loaded.ready = this.start(loaded, server);
+    loaded.ready.then(
+      () => this.loaded === loaded && this.setState({ status: "ready", model }),
+      (err) => {
+        if (this.loaded !== loaded) return;
+        this.unload(err);
+        this.setState({ status: "failed", model, error: message(err) });
+      },
+    );
     return loaded;
   }
 
-  /** Stops the worker, failing whatever was waiting on it with `reason`. */
+  /** Downloads the model if needed, then starts the server and waits for it to answer. Resolves with its port. */
+  private async start(loaded: Loaded, server: string): Promise<number> {
+    const { model, abort } = loaded;
+    const { modelsDir } = this.options;
+    const { file, language } = SPEECH_MODEL_FILES[model];
+    this.setState({ status: "loading", model });
+    mkdirSync(modelsDir, { recursive: true });
+    stopLeftoverServer(modelsDir);
+    removePartialDownloads(modelsDir);
+    const path = join(modelsDir, file);
+    if (!existsSync(path)) {
+      await download(`${this.options.modelsUrl ?? MODELS_URL}/${file}`, path, abort.signal, (bytes, total) => {
+        if (this.loaded === loaded) this.setState({ status: "downloading", model, loaded: bytes, total });
+      });
+      if (this.loaded === loaded) this.setState({ status: "loading", model });
+    }
+    abort.signal.throwIfAborted();
+    const port = await freePort();
+    const child = spawn(server, ["--model", path, "--host", "127.0.0.1", "--port", String(port), "--language", language, "--no-timestamps"], {
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    loaded.process = child;
+    if (child.pid) writeFileSync(join(modelsDir, PID_FILE), String(child.pid));
+    // Kept for the error, if it fails to start: whisper.cpp says why on stderr.
+    let stderr = "";
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderr = (stderr + chunk.toString()).slice(-4000);
+    });
+    const exited = new Promise<never>((_, reject) => {
+      child.once("error", (err) => reject(new Error(`whisper-server couldn't be started: ${err.message}`)));
+      child.once("exit", (code, signal) => {
+        const last = stderr.trim().split("\n").filter(Boolean).at(-1);
+        reject(new Error(`whisper-server stopped (${signal ?? `exit code ${code}`})${last ? `: ${last}` : ""}`));
+      });
+    });
+    // Once it's up, a server that stops is reported, and the next recording starts it again.
+    exited.catch((err) => {
+      if (this.loaded !== loaded || abort.signal.aborted) return;
+      this.unload(err);
+      this.setState({ status: "failed", model, error: message(err) });
+    });
+    await Promise.race([exited, waitForServer(port, abort.signal)]);
+    return port;
+  }
+
+  /** Stops the server (or the download), failing whatever was waiting on it with `reason`. */
   private unload(reason: Error): void {
     const loaded = this.loaded;
     if (!loaded) return;
     this.loaded = null;
-    for (const { reject } of loaded.pending.values()) reject(reason);
-    void loaded.worker.terminate();
+    loaded.abort.abort(reason);
+    if (loaded.process && loaded.process.exitCode === null) loaded.process.kill();
+    rmSync(join(this.options.modelsDir, PID_FILE), { force: true });
     this.setState({ status: "idle" });
   }
 
-  /** Puts off unloading the model, and keeps nimis running while a transcription waits. */
+  /** Puts off unloading the model. */
   private touch(): void {
-    if (this.loaded?.pending.size) this.loaded.worker.ref();
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
       // Not while something waits on it, or while it's still downloading or loading: that would start it over.
-      if (this.loaded?.pending.size || this.current.status === "downloading" || this.current.status === "loading") return this.touch();
+      if (this.loaded?.pending || this.current.status === "downloading" || this.current.status === "loading") return this.touch();
       this.unload(new Error("Voice input was unloaded."));
     }, this.options.idleMs ?? IDLE_MS);
     this.idleTimer.unref();
@@ -153,15 +219,123 @@ export class WhisperSpeech implements SpeechEngine {
   }
 }
 
-/** Deletes the temporary files transformers.js downloads into (`<file>.tmp.<pid>.<random>`) under `dir`. */
-export function removePartialDownloads(dir: string): void {
-  let entries;
+/**
+ * Downloads `url` to `path`, through a `.part` file renamed into place once it's complete, so a download
+ * cut short never passes for a model. Reports the bytes so far as they arrive, once per whole percent.
+ */
+export async function download(url: string, path: string, signal: AbortSignal, progress: (loaded: number, total: number) => void): Promise<void> {
+  const part = `${path}.part`;
   try {
-    entries = readdirSync(dir, { recursive: true, withFileTypes: true });
+    const res = await fetch(url, { signal });
+    if (!res.ok || !res.body) throw new Error(`downloading ${url} failed (${res.status})`);
+    const total = Number(res.headers.get("content-length")) || 0;
+    let loaded = 0;
+    let lastPercent = -1;
+    progress(0, total);
+    const body = Readable.fromWeb(res.body as import("node:stream/web").ReadableStream<Uint8Array>);
+    body.on("data", (chunk: Buffer) => {
+      loaded += chunk.length;
+      const percent = total ? Math.floor((loaded / total) * 100) : 0;
+      if (percent !== lastPercent) {
+        lastPercent = percent;
+        progress(loaded, total);
+      }
+    });
+    await pipeline(body, createWriteStream(part), { signal });
+    if (total && statSync(part).size !== total) throw new Error(`the download of ${url} was cut short`);
+    renameSync(part, path);
+  } catch (err) {
+    rmSync(part, { force: true });
+    if (signal.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("The download was stopped.");
+    throw new Error(`The speech model couldn't be downloaded: ${message(err)}`);
+  }
+}
+
+/** Deletes downloads cut short (`*.part`) in `dir`. */
+export function removePartialDownloads(dir: string): void {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
   } catch {
     return; // Nothing downloaded yet.
   }
-  for (const entry of entries) {
-    if (entry.isFile() && /\.tmp\.\d+\.[0-9a-z]+$/.test(entry.name)) rmSync(join(entry.parentPath, entry.name), { force: true });
+  for (const name of names) if (name.endsWith(".part")) rmSync(join(dir, name), { force: true });
+}
+
+/**
+ * Stops a whisper-server nimis started and didn't get to stop (it crashed, or was killed), which would
+ * otherwise hold its model in memory for good. Only one that's still whisper-server: the pid may since
+ * have gone to another process.
+ */
+function stopLeftoverServer(modelsDir: string): void {
+  const file = join(modelsDir, PID_FILE);
+  let pid: number;
+  try {
+    pid = Number(readFileSync(file, "utf8"));
+  } catch {
+    return;
   }
+  rmSync(file, { force: true });
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  try {
+    const name = execFileSync("/bin/ps", ["-p", String(pid), "-o", "comm="], { encoding: "utf8" }).trim();
+    if (name.endsWith("whisper-server")) process.kill(pid);
+  } catch {
+    // Not running.
+  }
+}
+
+/** A port nothing is listening on, from the OS. */
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const { port } = probe.address() as { port: number };
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+/** Waits until the server on `port` answers, which it does once the model is loaded. */
+async function waitForServer(port: number, signal: AbortSignal): Promise<void> {
+  const deadline = Date.now() + START_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    signal.throwIfAborted();
+    try {
+      await fetch(`http://127.0.0.1:${port}/`, { signal });
+      return;
+    } catch {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+  throw new Error("whisper-server didn't start in time");
+}
+
+/** 16 kHz mono samples as a 16-bit WAV file, which whisper-server reads without ffmpeg. */
+export function wavFile(samples: Float32Array): Buffer {
+  const data = Buffer.alloc(samples.length * 2);
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]!));
+    data.writeInt16LE(Math.round(s < 0 ? s * 0x8000 : s * 0x7fff), i * 2);
+  }
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + data.length, 4);
+  header.write("WAVE", 8);
+  header.write("fmt ", 12);
+  header.writeUInt32LE(16, 16); // fmt chunk size
+  header.writeUInt16LE(1, 20); // PCM
+  header.writeUInt16LE(1, 22); // mono
+  header.writeUInt32LE(SPEECH_SAMPLE_RATE, 24);
+  header.writeUInt32LE(SPEECH_SAMPLE_RATE * 2, 28); // bytes per second
+  header.writeUInt16LE(2, 32); // bytes per sample frame
+  header.writeUInt16LE(16, 34); // bits per sample
+  header.write("data", 36);
+  header.writeUInt32LE(data.length, 40);
+  return Buffer.concat([header, data]);
+}
+
+function message(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }

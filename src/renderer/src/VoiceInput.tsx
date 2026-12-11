@@ -3,7 +3,7 @@ import { type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { toast } from "sonner";
 import { encodePcm16, SPEECH_SAMPLE_RATE } from "@shared/pcm";
-import type { SpeechState } from "@shared/types";
+import type { SpeechContext, SpeechState } from "@shared/types";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { PromptInputButton } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
@@ -36,15 +36,27 @@ interface Recording {
   timeout?: number;
 }
 
+const NO_MICROPHONE_API = "The microphone can't be used on this page: browsers only allow it over HTTPS. Open nimis through its https:// address (tailscale serve) to dictate.";
 const NOTHING_HEARD = "Nothing was heard. Check that the right microphone is selected in your system's sound settings.";
 
 /**
  * The composer's microphone: click it (or press the shortcut) to start recording and again to stop,
  * or hold the shortcut and let go to stop. The recording is transcribed on this machine and handed to
  * `onText` for the draft, to edit before sending. Escape drops a recording. Shows nothing when voice
- * input is off in Settings.
+ * input is off in Settings. `context` (the thread or project it's for) lends its names to the
+ * transcription, so they come out spelled right.
  */
-export function VoiceInput({ enabled, disabled, onText }: { enabled: boolean; disabled?: boolean; onText: (text: string) => void }) {
+export function VoiceInput({
+  enabled,
+  disabled,
+  context,
+  onText,
+}: {
+  enabled: boolean;
+  disabled?: boolean;
+  context?: SpeechContext;
+  onText: (text: string) => void;
+}) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [startedAt, setStartedAt] = useState(0);
   const speech = useSpeechState();
@@ -54,6 +66,8 @@ export function VoiceInput({ enabled, disabled, onText }: { enabled: boolean; di
   const meterEl = useRef<HTMLSpanElement>(null);
   const onTextRef = useRef(onText);
   onTextRef.current = onText;
+  const contextRef = useRef(context);
+  contextRef.current = context;
 
   /** Lets go of the microphone and stops the meter. Safe to call more than once. */
   const release = (r: Recording) => {
@@ -86,10 +100,20 @@ export function VoiceInput({ enabled, disabled, onText }: { enabled: boolean; di
     const r: Recording = { cancelled: false, chunks: [] };
     recording.current = r;
     setPhase("starting");
-    // The model loads (or downloads, the first time) while you talk.
-    window.nimis.prepareSpeech().catch(showError);
+    // The model loads (or downloads, the first time) while you talk. This fails at once, without
+    // recording, when there's nothing to run it with (whisper.cpp isn't installed).
+    try {
+      await window.nimis.prepareSpeech();
+    } catch (err) {
+      reset(r);
+      if (!r.cancelled) showError(err);
+      return;
+    }
+    if (r.cancelled) return;
     let stream: MediaStream;
     try {
+      // Browsers only offer the microphone to secure pages: nimis opened over plain HTTP from another device has none.
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error(NO_MICROPHONE_API);
       stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
     } catch (err) {
       reset(r);
@@ -139,7 +163,7 @@ export function VoiceInput({ enabled, disabled, onText }: { enabled: boolean; di
       release(r);
       const samples = await decodeRecording(new Blob(r.chunks, { type: recorder.mimeType }));
       if (!samples || isSilent(samples)) return void toast(NOTHING_HEARD);
-      const text = await window.nimis.transcribe(encodePcm16(samples));
+      const text = await window.nimis.transcribe(encodePcm16(samples), contextRef.current);
       if (!text) return void toast(NOTHING_HEARD);
       // A composer that's gone (its thread closed) has no draft to add to.
       if (mounted.current) onTextRef.current(text);
@@ -273,7 +297,7 @@ export function insertIntoDraft(textarea: RefObject<HTMLTextAreaElement | null>,
 }
 
 /** The speech model's state, as the backend reports it. */
-function useSpeechState(): SpeechState {
+export function useSpeechState(): SpeechState {
   const [state, setState] = useState<SpeechState>({ status: "idle" });
   useEffect(() => {
     let live = true;
@@ -340,6 +364,7 @@ async function decodeRecording(blob: Blob): Promise<Float32Array | null> {
 
 /** What to tell the user when the microphone can't be used. */
 function microphoneError(err: unknown): string {
+  if (err instanceof Error && err.message === NO_MICROPHONE_API) return err.message;
   const name = err instanceof DOMException ? err.name : "";
   if (name === "NotAllowedError" || name === "SecurityError") {
     return "nimis isn't allowed to use the microphone. Allow it in System Settings → Privacy & Security → Microphone, then try again.";

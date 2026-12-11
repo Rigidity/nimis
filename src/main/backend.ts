@@ -315,7 +315,8 @@ export const DEFAULT_SETTINGS: Settings = {
   terminal: TERMINALS[0]!.id,
   terminalCommand: "",
   usageStopPercent: null,
-  voiceModel: "whisper-base.en",
+  voiceModel: "turbo",
+  voiceVocabulary: "",
 };
 
 /**
@@ -1127,8 +1128,13 @@ export class Backend {
 
   getSettings(): Settings {
     const settings = this.store.getSettings(DEFAULT_SETTINGS);
-    // "" meant "Claude Code's default", which is no longer offered.
-    return { ...settings, defaultModel: settings.defaultModel || DEFAULT_SETTINGS.defaultModel };
+    return {
+      ...settings,
+      // "" meant "Claude Code's default", which is no longer offered.
+      defaultModel: settings.defaultModel || DEFAULT_SETTINGS.defaultModel,
+      // A speech model nimis no longer offers falls back to the default.
+      voiceModel: VOICE_MODELS.some((o) => o.value === settings.voiceModel) ? settings.voiceModel : DEFAULT_SETTINGS.voiceModel,
+    };
   }
 
   async updateSettings(patch: Partial<Settings>): Promise<Settings> {

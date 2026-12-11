@@ -98,7 +98,7 @@ import { SearchField, SearchResults, useSearch } from "./Search";
 import { liveResults, resultMessage } from "./searchView";
 import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
 import { voiceShortcutLabel } from "./voice";
-import { insertIntoDraft, VoiceInput } from "./VoiceInput";
+import { insertIntoDraft, useSpeechState, VoiceInput } from "./VoiceInput";
 import { UsageHistoryView } from "./UsageHistoryView";
 import { UsageMeter, UsageStopBanner } from "./UsageMeter";
 import { forkPoints } from "@shared/forks";
@@ -1338,7 +1338,7 @@ const Composer = memo(function Composer({
         <PromptInputFooter>
           <ComposerOptions threadId={threadId} permissionMode={permissionMode} effort={effort} />
           <div className="flex items-center gap-1">
-            <VoiceInput enabled={voice} disabled={!canSend || guard.sending} onText={insertIntoDraft(textareaRef, draft, setDraft)} />
+            <VoiceInput enabled={voice} disabled={!canSend || guard.sending} context={{ threadId }} onText={insertIntoDraft(textareaRef, draft, setDraft)} />
             <SnippetMenu snippets={snippets} onPick={insertSnippet} returnFocus={focusComposer} disabled={!canSend || guard.sending} />
             <AttachButton disabled={!canSend || guard.sending} />
             <ComposerSend threadId={threadId} busy={busy} canSend={canSend && !guard.sending} hasText={!!draft.trim()} />
@@ -1926,7 +1926,7 @@ function NewThread({
             <ModelEffortMenu model={model} onModelChange={(model) => choose({ model })} effort={effort} onEffortChange={(effort) => choose({ effort })} />
           </PromptInputTools>
           <div className="flex items-center gap-1">
-            <VoiceInput enabled={settings.voiceModel !== "off"} disabled={submitting} onText={insertIntoDraft(promptRef, prompt, setPrompt)} />
+            <VoiceInput enabled={settings.voiceModel !== "off"} disabled={submitting} context={{ projectId: project.id }} onText={insertIntoDraft(promptRef, prompt, setPrompt)} />
             <TemplateMenu templates={offered} onPick={applyTemplate} onManage={onManageTemplates} returnFocus={focusPrompt} disabled={submitting} />
             <AttachButton disabled={submitting} />
             <PromptInputSubmit
@@ -2141,6 +2141,8 @@ function SettingsView({
   const [snoozeText, setSnoozeText] = useState("");
   const [saved, flash] = useFlash();
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setDraft((d) => ({ ...d, [key]: value }));
+  /** To warn when voice input can't work: whisper.cpp isn't installed. */
+  const speech = useSpeechState();
 
   useEffect(() => {
     if (section) document.getElementById(section)?.scrollIntoView({ block: "start" });
@@ -2370,10 +2372,36 @@ function SettingsView({
         <SettingRow
           id="voice-model"
           title="Voice input"
-          description={`The microphone in the composer (${voiceShortcutLabel()}, or hold it to talk) puts what you say in the draft, to edit before sending. Whisper transcribes it on this computer: the model is downloaded from Hugging Face the first time you use it, and your recordings never leave the computer. Small is more accurate, and a bigger download.`}
+          description={
+            <>
+              The microphone in the composer ({voiceShortcutLabel()}, or hold it to talk) puts what you say in the draft, to edit before sending. OpenAI's Whisper transcribes it on
+              this computer, run by whisper.cpp (install it with <code>brew install whisper-cpp</code>): the model is downloaded from Hugging Face the first time you use it, and
+              your recordings never leave the computer.
+              {draft.voiceModel !== "off" && speech.status === "unavailable" && (
+                <span className="mt-1 flex items-center gap-1.5 text-warning">
+                  <TriangleAlert className="size-3.5 shrink-0" />
+                  whisper.cpp isn't installed, so voice input won't work until it is.
+                </span>
+              )}
+            </>
+          }
         >
           <OptionSelect id="voice-model" label="Voice input" options={VOICE_MODELS} value={draft.voiceModel} onChange={(v) => set("voiceModel", v)} />
         </SettingRow>
+        {draft.voiceModel !== "off" && (
+          <SettingRow
+            id="voice-vocabulary"
+            title="Words to listen for"
+            description="Names and terms voice input should spell your way, separated by commas: people, products, libraries. The thread's and project's names are added on their own."
+          >
+            <Input
+              id="voice-vocabulary"
+              placeholder="nimis, Tailwind, shadcn, SQLite"
+              value={draft.voiceVocabulary}
+              onChange={(e) => set("voiceVocabulary", e.target.value)}
+            />
+          </SettingRow>
+        )}
       </Card>
       <SaveBar saved={saved} onSave={save} />
       <TemplatesSettings templates={templates} projects={projects} />

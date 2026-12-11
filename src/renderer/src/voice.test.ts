@@ -70,13 +70,13 @@ describe("isSilent", () => {
 
 describe("speechProgressText", () => {
   it("says how the model is coming along, and nothing once it's ready", () => {
-    expect(speechProgressText({ status: "downloading", model: "whisper-base.en", loaded: 38_500_000, total: 77_000_000 })).toBe(
+    expect(speechProgressText({ status: "downloading", model: "base.en", loaded: 38_500_000, total: 77_000_000 })).toBe(
       "Downloading model, 50% of 77 MB…",
     );
-    expect(speechProgressText({ status: "loading", model: "whisper-base.en" })).toBe("Loading model…");
-    expect(speechProgressText({ status: "ready", model: "whisper-base.en" })).toBeNull();
+    expect(speechProgressText({ status: "loading", model: "base.en" })).toBe("Loading model…");
+    expect(speechProgressText({ status: "ready", model: "base.en" })).toBeNull();
     expect(speechProgressText({ status: "idle" })).toBeNull();
-    expect(speechProgressText({ status: "failed", model: "whisper-base.en", error: "x" })).toBe("Model didn't load");
+    expect(speechProgressText({ status: "failed", model: "base.en", error: "x" })).toBe("Model didn't load");
   });
 });
 
