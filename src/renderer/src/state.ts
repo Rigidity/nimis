@@ -103,12 +103,14 @@ export function useBackendState() {
  * A thread's timeline, loaded once and then appended to from live events, plus the text
  * Claude is streaming right now (null when nothing is streaming).
  */
-export function useThreadEvents(threadId: string): { events: StoredEvent[]; partial: string | null } {
+export function useThreadEvents(threadId: string, onError: (err: unknown) => void): { events: StoredEvent[]; partial: string | null; loaded: boolean } {
   const [events, setEvents] = useState<StoredEvent[]>([]);
   const [partial, setPartial] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
   useEffect(() => {
     setEvents([]);
     setPartial(null);
+    setLoaded(false);
     let live: StoredEvent[] = [];
     let loaded = false;
     const off = window.nimis.onEvent((e) => {
@@ -117,15 +119,31 @@ export function useThreadEvents(threadId: string): { events: StoredEvent[]; part
       if (loaded) setEvents((es) => (es.some((x) => x.seq === e.event.seq) ? es : [...es, e.event]));
       else live.push(e.event);
     });
-    void window.nimis.getEvents(threadId).then((initial) => {
+    const finishLoading = (initial: StoredEvent[]) => {
       loaded = true;
       const seen = new Set(initial.map((e) => e.seq));
       setEvents([...initial, ...live.filter((e) => !seen.has(e.seq))]);
+      setLoaded(true);
       live = [];
-    });
-    return off;
+    };
+    // On failure, still show the timeline with what has arrived live, so approvals stay answerable.
+    let cancelled = false;
+    window.nimis.getEvents(threadId).then(
+      (initial) => {
+        if (!cancelled) finishLoading(initial);
+      },
+      (err: unknown) => {
+        if (cancelled) return;
+        onError(err);
+        finishLoading([]);
+      },
+    );
+    return () => {
+      cancelled = true;
+      off();
+    };
   }, [threadId]);
-  return { events, partial };
+  return { events, partial, loaded };
 }
 
 /** A thread's queued messages, loaded once and then kept current from queue-updated events. */
