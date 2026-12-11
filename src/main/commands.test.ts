@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { command, findOnPath, forgetCommand } from "./commands";
+import { command, findCommand, findOnPath, forgetCommand } from "./commands";
 
 describe("findOnPath", () => {
   let root: string;
@@ -41,6 +41,15 @@ describe("findOnPath", () => {
   it("is null when nothing on the PATH has it", () => {
     expect(findOnPath("tool", dir("a"))).toBeNull();
     expect(findOnPath("tool", "")).toBeNull();
+  });
+
+  it("findCommand looks on the PATH first, then in the fallback folders (Homebrew's)", () => {
+    const [path, brew] = [dir("path"), dir("brew")];
+    const installed = tool(brew, "tool");
+    expect(findCommand("tool", path, [brew])).toBe(installed);
+    const onPath = tool(path, "tool");
+    expect(findCommand("tool", path, [brew])).toBe(onPath);
+    expect(findCommand("other", path, [brew])).toBeNull();
   });
 });
 

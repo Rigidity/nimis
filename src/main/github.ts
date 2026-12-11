@@ -122,7 +122,6 @@ const PRS_PER_HEAD = 5;
 /** How long one gh call may take. */
 const GH_TIMEOUT_MS = 30_000;
 
-/** Where gh usually is, for an app started from the Finder or Dock, whose PATH has only the system folders. */
 /** How many checks and review threads per PR to look at. */
 const PER_PR = 100;
 

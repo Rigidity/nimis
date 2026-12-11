@@ -66,7 +66,12 @@ describe("WhisperCppSpeech", () => {
       speech.prepare("base.en");
       await waitFor(() => speech.state().status === "ready", "the model to be ready");
       expect(states[0]).toEqual({ status: "loading", model: "base.en" });
-      expect(states.filter((s) => s.status === "downloading").at(-1)).toEqual({ status: "downloading", model: "base.en", loaded: 100, total: 100 });
+      // From nothing to all of it, once per whole percent at most (the 100 bytes arrive in a few pieces).
+      const loaded = states.flatMap((s) => (s.status === "downloading" ? [s.loaded] : []));
+      expect(loaded[0]).toBe(0);
+      expect(loaded.at(-1)).toBe(100);
+      expect(new Set(loaded).size).toBe(loaded.length);
+      expect(states.find((s) => s.status === "downloading")).toEqual({ status: "downloading", model: "base.en", loaded: 0, total: 100 });
       expect(states.slice(-2)).toEqual([
         { status: "loading", model: "base.en" },
         { status: "ready", model: "base.en" },
@@ -188,6 +193,9 @@ describe("WhisperCppSpeech", () => {
       // Starting and transcribing take longer than the idle time.
       expect(await speech.transcribe("base.en", samples(3))).toContain("heard 3 samples");
       expect(speech.state().status).toBe("ready");
+      // The idle time counts from when it finished, not when it started.
+      await new Promise((r) => setTimeout(r, 100));
+      expect(speech.state().status).toBe("ready");
       const pid = serverPid(modelsDir);
       await waitFor(() => speech.state().status === "idle", "the model to be unloaded");
       await waitFor(() => !isAlive(pid), "the server to stop");
@@ -201,9 +209,9 @@ describe("WhisperCppSpeech", () => {
     try {
       // Starting takes longer than the idle time.
       speech.prepare("base.en");
-      await waitFor(() => speech.state().status === "ready", "the model to load");
-      expect(states.map((s) => s.status)).not.toContain("idle");
-      await waitFor(() => speech.state().status === "idle", "the model to be unloaded once it's ready and unused");
+      // Read from the states reported, since once it's ready and unused it's unloaded soon after.
+      await waitFor(() => states.some((s) => s.status === "idle"), "the model to be unloaded once it's ready and unused");
+      expect(states.map((s) => s.status).filter((s) => s !== "downloading")).toEqual(["loading", "loading", "ready", "idle"]);
     } finally {
       speech.close();
     }
