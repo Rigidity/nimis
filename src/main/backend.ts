@@ -75,7 +75,7 @@ import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
 import { type AgentRunner, readTranscript, type RunnerFactory, ThreadRunner, type TranscriptReader } from "./runner";
 import { answeredUuids, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
-import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost } from "./usage";
+import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
 
 /**
  * The system messages kept in a thread's timeline: the session's start, and its tasks' (sub-agents')
@@ -1417,8 +1417,9 @@ export class Backend {
     this.calibration = calibrate(this.calibration, this.usage, cost, this.usageInFlight(threadId, "turn"));
     this.store.setSetting(CALIBRATION_KEY, this.calibration);
     const shares = cost === null ? {} : estimateShares(this.calibration, cost);
-    // A limit that has reset since the last report shows as empty, as the meter shows it.
-    this.appendEvent(threadId, { kind: "usage", usage: usageAt(this.usage, Date.now()), shares });
+    // A limit that has reset since the last report shows as empty, as the meter shows it. The
+    // readings are only for the meter's pace, so they stay out of the stored event.
+    this.appendEvent(threadId, { kind: "usage", usage: withoutReadings(usageAt(this.usage, Date.now())), shares });
   }
 
   /**

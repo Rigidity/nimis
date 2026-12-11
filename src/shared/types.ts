@@ -321,7 +321,21 @@ export interface UsageWindow {
   resetsAt: number | null;
   /** "rejected" once the limit is reached. */
   status: string;
+  /**
+   * Recent utilization readings in this period, oldest first, from which the pace is told (see
+   * `recentRate` in the renderer's usagePace.ts). Kept by nimis, not reported by Claude Code.
+   */
+  readings?: UsageReading[];
 }
+
+/** A window's utilization as reported at a moment. */
+export interface UsageReading {
+  at: number;
+  utilization: number;
+}
+
+/** How far back a window's readings go. */
+export const USAGE_READINGS_MS = 2 * 3_600_000;
 
 /** The plan's usage limits as last reported by any session. Account-wide, not per thread. */
 export interface PlanUsage {
