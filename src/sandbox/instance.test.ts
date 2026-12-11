@@ -1,13 +1,10 @@
-import { execFile, spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { listenOnFreePort, lockFolder, portFree } from "./instance";
-
-const run = promisify(execFile);
 
 describe("data folder lock", () => {
   let dir: string;
@@ -32,18 +29,21 @@ describe("data folder lock", () => {
     if ("lock" in second) second.lock.release();
   });
 
-  it("replaces a lock file that isn't a database", () => {
-    writeFileSync(join(dir, "sandbox.lock"), JSON.stringify({ pid: 1, url: "http://127.0.0.1:4791" }));
-    const result = lockFolder(dir);
-    expect("lock" in result).toBe(true);
-    if ("lock" in result) result.lock.release();
+  it("reports a lock file that isn't a database as an error, not as held", () => {
+    writeFileSync(join(dir, "sandbox.lock"), JSON.stringify({ pid: 1 }));
+    expect(() => lockFolder(dir)).toThrow(/^Could not lock .*delete .*sandbox\.lock/);
   });
 
   it("reports a folder it can't lock as an error, not as held", () => {
     expect(() => lockFolder(join(dir, "missing"))).toThrow(/^Could not lock/);
   });
 
-  // Holds the folder in a child process, printing "locked" or "refused" and holding a won lock until killed or done.
+  const children: ChildProcess[] = [];
+  afterEach(() => {
+    for (const child of children.splice(0)) child.kill("SIGKILL");
+  });
+
+  // Locks the folder in a child process, printing "locked" or "refused", and keeps running until killed.
   // Run with node directly rather than the tsx CLI, which runs the script in a child that a kill wouldn't reach.
   // From the repo root, where `--import tsx` resolves (the test setup moves into a temporary folder).
   const node = (script: string, ...args: string[]) =>
@@ -55,7 +55,7 @@ describe("data folder lock", () => {
       `import { lockFolder } from ${JSON.stringify(resolve(import.meta.dirname, "instance.ts"))};
        const result = lockFolder(process.argv[2]);
        console.log("lock" in result ? "locked" : "refused");
-       await new Promise((r) => setTimeout(r, Number(process.argv[3])));`,
+       setInterval(() => {}, 1000); // Hold until killed.`,
     );
     return script;
   }
@@ -63,7 +63,8 @@ describe("data folder lock", () => {
   it("is free again once its holder is killed", async () => {
     const data = join(dir, "data");
     mkdirSync(data);
-    const child = spawn(...node(writeScript(), data, "60000"));
+    const child = spawn(...node(writeScript(), data));
+    children.push(child);
     await new Promise<void>((r) => child.stdout.once("data", () => r()));
     expect("owner" in lockFolder(data)).toBe(true);
     child.kill("SIGKILL");
@@ -78,8 +79,15 @@ describe("data folder lock", () => {
     mkdirSync(data);
     const script = writeScript();
     for (let trial = 0; trial < 3; trial++) {
-      const results = await Promise.all(Array.from({ length: 6 }, () => run(...node(script, data, "1500"))));
-      expect(results.map((r) => r.stdout.trim()).sort()).toEqual(["locked", "refused", "refused", "refused", "refused", "refused"]);
+      const started = Array.from({ length: 6 }, () => spawn(...node(script, data)));
+      children.push(...started);
+      // Each prints once it knows; all keep running, so a slow starter can't find the lock already free.
+      const results = await Promise.all(
+        started.map((child) => new Promise<string>((r) => child.stdout.once("data", (d: Buffer) => r(d.toString().trim())))),
+      );
+      for (const child of started) child.kill("SIGKILL");
+      await Promise.all(started.map((child) => new Promise((r) => child.exitCode !== null ? r(null) : child.once("exit", r))));
+      expect(results.sort()).toEqual(["locked", "refused", "refused", "refused", "refused", "refused"]);
     }
   }, 60_000);
 });

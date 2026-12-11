@@ -19,7 +19,10 @@ export interface FolderLock {
 }
 
 const SQLITE_BUSY = 5;
-const SQLITE_NOTADB = 26;
+
+// Held locks, so a caller that drops what lockFolder returned can't lose the lock: a collected
+// DatabaseSync closes, and closing it unlocks the file.
+const heldLocks = new Set<DatabaseSync>();
 
 function readOwner(dir: string): LockOwner {
   try {
@@ -40,26 +43,20 @@ function readOwner(dir: string): LockOwner {
 export function lockFolder(dir: string): { lock: FolderLock } | { owner: LockOwner } {
   const file = join(dir, "sandbox.lock");
   let db: DatabaseSync | undefined;
-  for (let attempt = 0; !db; attempt++) {
-    let candidate: DatabaseSync | undefined;
-    try {
-      candidate = new DatabaseSync(file);
-      candidate.exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;");
-      db = candidate;
-    } catch (err) {
-      candidate?.close();
-      const code = (err as { errcode?: number }).errcode;
-      if (code === SQLITE_BUSY) return { owner: readOwner(dir) };
-      // Not a database, such as a lock file from before it was one. Nothing can hold a lock on
-      // it, so it's safe to replace.
-      if (code === SQLITE_NOTADB && attempt === 0) {
-        rmSync(file, { force: true });
-        continue;
-      }
-      throw new Error(`Could not lock ${dir} (${file}): ${err instanceof Error ? err.message : String(err)}`);
-    }
+  try {
+    db = new DatabaseSync(file);
+    // Without a busy timeout, two sandboxes starting together can each see the other's partial
+    // lock and both give up. With one, SQLite backs off and retries, so exactly one gets it; a
+    // folder that's really held is refused after the timeout.
+    db.exec("PRAGMA busy_timeout = 1000; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;");
+  } catch (err) {
+    db?.close();
+    if ((err as { errcode?: number }).errcode === SQLITE_BUSY) return { owner: readOwner(dir) };
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(`Could not lock ${dir}: ${message}. If no sandbox is using it, delete ${file}.`);
   }
   const held = db;
+  heldLocks.add(held);
   const info = join(dir, "sandbox.json");
   const write = (owner: LockOwner) => writeFileSync(info, JSON.stringify(owner));
   write({ pid: process.pid });
@@ -71,6 +68,7 @@ export function lockFolder(dir: string): { lock: FolderLock } | { owner: LockOwn
         if (released) return;
         released = true;
         rmSync(info, { force: true });
+        heldLocks.delete(held);
         held.close();
       },
     },

@@ -53,7 +53,8 @@ mkdirSync(dir, { recursive: true });
 const folder = lockFolder(dir);
 if ("owner" in folder) {
   const { owner } = folder;
-  const where = owner.url ? ` at ${owner.url}` : "";
+  // The URL is recorded once the other sandbox is listening, a few seconds after it takes the folder.
+  const where = owner.url ? ` at ${owner.url}` : " and is still starting; run this again in a few seconds for its URL";
   console.error(`Another sandbox (pid ${owner.pid ?? "unknown"}) is already using ${dir}${where}.`);
   console.error(`Use that one, or give this one its own data folder: npm run sandbox${args.fake ? ":fake" : ""} -- --dir .sandbox-<name>`);
   process.exit(1);
