@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronUp, CornerDownRight, GripVertical, ListOrdered, Pencil, Play, SendHorizontal, TriangleAlert, X, Zap } from "lucide-react";
 import { type DragEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import type { QueuedMessage, QueueSend } from "@shared/types";
+import type { QueuedMessage, QueueSend, ThreadQueue } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
@@ -21,8 +21,11 @@ export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: str
   const queue = useThreadQueue(threadId);
   /** Names this panel's editor to the backend, so only it can let go of a message it holds. */
   const [editor] = useState(() => crypto.randomUUID());
-  /** The message open in this panel's editor, its draft, and whether the backend has shown it held by this editor yet. */
-  const [editing, setEditing] = useState<{ id: string; text: string; claimed: boolean } | null>(null);
+  /**
+   * The message open in this panel's editor, its draft, whether the backend has shown it held by this
+   * editor yet, and the queue as it was when it opened (an older hold of this editor's may still show there).
+   */
+  const [editing, setEditing] = useState<{ id: string; text: string; claimed: boolean; openedWith: ThreadQueue | null } | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
   const [drop, setDrop] = useState<{ id: string; place: DropPlace } | null>(null);
   const items = queue?.items ?? [];
@@ -42,7 +45,7 @@ export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: str
   // Closed here when the message is gone (removed in another window) or another window took it over.
   // Until its own hold shows up, another window's (the one being taken over) is expected.
   const open = editing && queue ? queue.items.find((m) => m.id === editing.id) : undefined;
-  const claimed = !!editing && (editing.claimed || open?.editor === editor);
+  const claimed = !!editing && (editing.claimed || (queue !== editing.openedWith && open?.editor === editor));
   const takenOver = !!editing && !!queue && (!open || (claimed && open.editor !== editor));
   useEffect(() => {
     if (claimed && editing && !editing.claimed) setEditing({ ...editing, claimed: true });
@@ -59,7 +62,7 @@ export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: str
   const startEditing = (m: QueuedMessage) => {
     // One editor at a time: opening another lets the first go as it was.
     if (editing && editing.id !== m.id) run(release(editing.id));
-    setEditing({ id: m.id, text: m.text, claimed: false });
+    setEditing({ id: m.id, text: m.text, claimed: false, openedWith: queue });
     window.nimis.updateQueuedMessage(m.id, { editor, editing: true }).catch((err: unknown) => {
       setEditing((e) => (e?.id === m.id ? null : e));
       onError(err);
