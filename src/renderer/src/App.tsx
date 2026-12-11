@@ -20,6 +20,7 @@ import {
   type Workspace,
   isBusy,
   isSettingUp,
+  needsAttention,
   SETUP_ENV,
 } from "@shared/types";
 import {
@@ -57,6 +58,8 @@ import { cn } from "@/lib/utils";
 import { showError } from "./errors";
 import { LinkChips, LinkIndicator, LinksContext } from "./Links";
 import { jiraSites, linksLine } from "./linkView";
+import { ActivitySummary, attentionBadge } from "./ActivitySummary";
+import { useAttentionAlerts, useWindowFocused } from "./alerts";
 import { type DropPlace, moveId } from "./reorder";
 import { QueuePanel } from "./QueuePanel";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
@@ -319,6 +322,8 @@ function SidebarThreadRow(props: {
   action?: { label: string; icon: ReactNode; onClick: () => void };
   /** Settled threads are shown fainter. */
   dimmed?: boolean;
+  /** The thread is waiting on the user: it stands out, with why in place of `trailing`. */
+  attention?: { label: string; className: string } | null;
   drag?: RowDrag;
 }) {
   const { thread, action, drag } = props;
@@ -338,6 +343,7 @@ function SidebarThreadRow(props: {
             className={cn(
               "relative flex h-7.5 w-full items-center gap-2.5 rounded-md pr-2 pl-6.5 text-left hover:bg-sidebar-accent hover:text-sidebar-foreground group-hover/row:bg-sidebar-accent",
               props.dimmed ? "text-sidebar-foreground/55" : "text-sidebar-foreground/75",
+              props.attention && "font-medium text-sidebar-foreground",
               props.active && "bg-sidebar-accent text-sidebar-foreground",
               drag?.dragging && "opacity-50",
             )}
@@ -353,8 +359,14 @@ function SidebarThreadRow(props: {
             {props.icon}
             <ThreadTitle thread={thread} titling={props.titling} className="min-w-0 flex-1" />
             <LinkIndicator links={thread.links} />
-            {props.trailing && (
-              <span className={cn("shrink-0 text-[11px] tabular-nums text-muted-foreground/60", action && "group-hover/row:invisible")}>{props.trailing}</span>
+            {props.attention ? (
+              <span className={cn("shrink-0 rounded px-1.5 py-px text-[10px] font-medium", props.attention.className, action && "group-hover/row:invisible")}>
+                {props.attention.label}
+              </span>
+            ) : (
+              props.trailing && (
+                <span className={cn("shrink-0 text-[11px] tabular-nums text-muted-foreground/60", action && "group-hover/row:invisible")}>{props.trailing}</span>
+              )
             )}
           </button>
         </ContextMenuTrigger>
@@ -388,7 +400,7 @@ function Logo({ className }: { className?: string }) {
 }
 
 export function App() {
-  const { projects, threads, approvals, titling, settings, usage, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
+  const { projects, threads, approvals, titling, subagents, settings, usage, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
   const sidebar = useSidebarWidth();
   const [view, setView] = useState<View>({ kind: "empty" });
   /** The sidebar thread whose name is being edited. */
@@ -421,6 +433,10 @@ export function App() {
   };
 
   const currentThread = view.kind === "thread" ? threads.find((t) => t.id === view.threadId) : undefined;
+  useAttentionAlerts(currentThread, settings);
+  const focused = useWindowFocused();
+  /** How a thread waiting on the user stands out in the sidebar; not the one in front of them. */
+  const attentionOf = (t: Thread) => (needsAttention(t) && !(focused && currentThread?.id === t.id) ? attentionBadge(t) : null);
 
   /** What every sidebar thread row needs, active or settled. */
   const rowProps = (t: Thread) => ({
@@ -535,6 +551,8 @@ export function App() {
             const settledThreads = projectThreads.filter((t) => t.settledAt !== null).sort((a, b) => b.settledAt! - a.settledAt!);
             const open = !collapsed.has(p.id);
             const showSettled = settledOpen.has(p.id);
+            // Folded away, the project shows how many of its threads are waiting on the user.
+            const waiting = open ? 0 : activeThreads.filter((t) => attentionOf(t)).length;
             const acceptsProject = dragging?.kind === "project";
             return (
               <div
@@ -548,6 +566,11 @@ export function App() {
                   <button className="flex h-7.5 min-w-0 flex-1 items-center gap-1.5 px-1.5 text-left font-medium text-sidebar-foreground/80" onClick={() => toggle(p.id)} title={p.path}>
                     <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground/60 transition-transform", open && "rotate-90")} />
                     <span className="truncate">{p.name}</span>
+                    {waiting > 0 && (
+                      <span className="ml-auto shrink-0 rounded-full bg-info/15 px-1.5 text-[10px] font-medium text-info tabular-nums" title={`${waiting} waiting on you`}>
+                        {waiting}
+                      </span>
+                    )}
                   </button>
                   <div className="flex pr-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                     <IconButton label="Project settings" onClick={() => setView({ kind: "project-settings", projectId: p.id })} className="size-6">
@@ -568,6 +591,7 @@ export function App() {
                         {...rowProps(t)}
                         icon={<StatusDot status={t.status} />}
                         trailing={timeAgo(t.updatedAt)}
+                        attention={attentionOf(t)}
                         tooltip={[t.title, STATUS[t.status].label, t.status === "error" ? t.error : null, linksLine(t.links, p.githubRepo)]}
                         menu={
                           <>
@@ -698,7 +722,8 @@ export function App() {
         applies drag and no-drag areas in document order, whatever the stacking, so the headers
         below, which reach up under the strip, would otherwise mark the usage meter a drag area again.
       */}
-      <div className="drag fixed inset-x-0 top-0 z-10 flex h-8 items-center justify-end pr-3">
+      <div className="drag fixed inset-x-0 top-0 z-10 flex h-8 items-center justify-end gap-2 pr-3">
+        <ActivitySummary threads={threads} projects={projects} subagents={subagents} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
         <UsageMeter usage={usage} />
       </div>
     </div>
@@ -1284,6 +1309,20 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
           description="When nimis starts, threads that were working when it quit carry on where they left off, without waiting for a message. Turns they finish use your plan or API credit as usual."
         >
           <Checkbox id="resume-on-launch" checked={draft.resumeOnLaunch} onCheckedChange={(v) => set("resumeOnLaunch", v === true)} />
+        </SettingRow>
+        <SettingRow
+          id="alert-sound"
+          title="Play a sound when a thread needs you"
+          description="When a thread finishes, fails or asks to approve a tool call. Not for the thread you're looking at."
+        >
+          <Checkbox id="alert-sound" checked={draft.alertSound} onCheckedChange={(v) => set("alertSound", v === true)} />
+        </SettingRow>
+        <SettingRow
+          id="alert-bounce"
+          title="Bounce the Dock icon when a thread needs you"
+          description="Once, while you're in another app. On Windows and Linux, the taskbar button flashes instead."
+        >
+          <Checkbox id="alert-bounce" checked={draft.alertBounce} onCheckedChange={(v) => set("alertBounce", v === true)} />
         </SettingRow>
       </Card>
       <SaveBar saved={saved} onSave={save} />

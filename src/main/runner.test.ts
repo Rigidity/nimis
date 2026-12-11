@@ -48,6 +48,7 @@ const thread: Thread = {
   updatedAt: 0,
   settledAt: null,
   cleanupBlocked: null,
+  attentionAt: null,
 };
 
 describe("ThreadRunner", () => {

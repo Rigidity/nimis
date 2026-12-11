@@ -30,7 +30,9 @@ export interface FakeRunnerOptions {
  *
  * - "tools"    calls Bash and Edit in one message (each needs approval in "Ask before tools" mode)
  * - "tool"     calls Bash; in "Ask before tools" mode this raises an approval request
- * - "agent"    runs a subagent (Task) whose own messages must stay out of the main timeline
+ * - "agent"    runs two subagents (Task) side by side for a few seconds, reporting them as tasks like
+ *              Claude Code does; their own messages must stay out of the main timeline
+ * - "background" (with "agent") runs one of them in the background, so it outlives the turn by a few seconds
  * - "slow"     takes about 8 seconds, so Stop can be tested
  * - "fail"     ends the turn with an error result
  * - "apierror" ends the turn with an API error (subtype "success" with is_error, like a rate limit)
@@ -341,16 +343,37 @@ export class FakeRunner implements AgentRunner {
         this.assistant([{ type: "text", text: "I reviewed octo/demo#12, opened octo/demo#13 for DEMO-7." }]);
       } else if (lower.includes("agent")) {
         steps++;
-        const taskId = `toolu_${randomUUID().slice(0, 8)}`;
-        this.assistant([{ type: "tool_use", id: taskId, name: "Task", input: { description: "Survey the repo", prompt: "List the files" } }]);
-        // The subagent's own traffic carries parent_tool_use_id and belongs to the Task, not the thread.
-        const childId = `toolu_${randomUUID().slice(0, 8)}`;
-        await wait(300);
-        this.assistant([{ type: "text", text: "Subagent: looking around." }, { type: "tool_use", id: childId, name: "Glob", input: { pattern: "*" } }], taskId);
-        this.toolResult(childId, "README.md", false, taskId);
-        await wait(300);
-        this.toolResult(taskId, "The repo has a README and nothing else.", false);
-        this.assistant([{ type: "text", text: "The subagent found only a README." }]);
+        const background = lower.includes("background");
+        const tasks = [
+          { id: `toolu_${randomUUID().slice(0, 8)}`, taskId: `task_${randomUUID().slice(0, 8)}`, description: "Survey the repo" },
+          { id: `toolu_${randomUUID().slice(0, 8)}`, taskId: `task_${randomUUID().slice(0, 8)}`, description: "Read the README" },
+        ];
+        this.assistant(tasks.map((t) => ({ type: "tool_use", id: t.id, name: "Task", input: { description: t.description, prompt: "List the files" } })));
+        for (const [i, t] of tasks.entries()) {
+          const inBackground = background && i === 1;
+          this.emit({ type: "system", subtype: "task_started", task_id: t.taskId, tool_use_id: t.id, description: t.description, task_type: "local_agent", subagent_type: "general-purpose", is_backgrounded: inBackground });
+        }
+        // The subagents' own traffic carries parent_tool_use_id and belongs to the Task, not the thread.
+        await wait(1000);
+        for (const t of tasks) {
+          const childId = `toolu_${randomUUID().slice(0, 8)}`;
+          this.assistant([{ type: "text", text: "Subagent: looking around." }, { type: "tool_use", id: childId, name: "Glob", input: { pattern: "*" } }], t.id);
+          this.toolResult(childId, "README.md", false, t.id);
+        }
+        await wait(2000);
+        const [foreground, second] = background ? [tasks.slice(0, 1), tasks[1]] : [tasks, null];
+        for (const t of foreground) {
+          this.emit({ type: "system", subtype: "task_notification", task_id: t.taskId, tool_use_id: t.id, status: "completed", output_file: "", summary: t.description });
+          this.toolResult(t.id, "The repo has a README and nothing else.", false);
+        }
+        if (second) {
+          this.toolResult(second.id, "Async agent launched successfully; it is running in the background.", false);
+          // Ends a few seconds after the turn, unless the session stops first.
+          setTimeout(() => {
+            this.emit({ type: "system", subtype: "task_notification", task_id: second.taskId, tool_use_id: second.id, status: "completed", output_file: "", summary: second.description });
+          }, 4000 * this.timeScale);
+        }
+        this.assistant([{ type: "text", text: second ? "One subagent found only a README; the other is still looking." : "The subagents found only a README." }]);
       } else if (lower.includes("long")) {
         // Stream it in chunks like the real SDK's partial messages, then send the finished block.
         this.emit({ type: "stream_event", parent_tool_use_id: null, event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } });

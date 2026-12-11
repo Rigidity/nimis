@@ -35,6 +35,8 @@ const api: NimisApi = {
   addLink: call("addLink"),
   removeLink: call("removeLink"),
   setLinkRole: call("setLinkRole"),
+  markThreadSeen: call("markThreadSeen"),
+  runningSubagents: call("runningSubagents"),
   pendingApprovals: call("pendingApprovals"),
   resolveApproval: call("resolveApproval"),
   openPath: call("openPath"),

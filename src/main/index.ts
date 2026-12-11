@@ -30,6 +30,8 @@ function createWindow(): void {
     },
   });
   mainWindow.on("closed", () => (mainWindow = null));
+  // flashFrame keeps flashing until it's turned off.
+  mainWindow.on("focus", () => mainWindow?.flashFrame(false));
 
   // Open external links in the browser, never inside the app window.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -43,6 +45,18 @@ function createWindow(): void {
 
 function emit(event: BackendEvent): void {
   mainWindow?.webContents.send("nimis:event", event);
+  if (event.type === "thread-attention") requestAttention();
+}
+
+/**
+ * Bounces the Dock icon once (flashes the taskbar button elsewhere) when a thread needs the user while
+ * nimis is in the background. The window plays the sound; this is what reaches someone in another app.
+ */
+function requestAttention(): void {
+  // The backend can raise alerts while it starts, before it's assigned.
+  if (!mainWindow || mainWindow.isFocused() || !backend?.getSettings().alertBounce) return;
+  if (process.platform === "darwin") app.dock?.bounce("informational");
+  else mainWindow.flashFrame(true);
 }
 
 function registerIpc(): void {

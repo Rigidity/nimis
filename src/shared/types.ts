@@ -111,6 +111,11 @@ export interface Thread {
   settledAt: number | null;
   /** Why automatic cleanup last refused to delete this settled thread, or null. */
   cleanupBlocked: string | null;
+  /**
+   * When the thread last stopped working (its turn finished or failed, or setup failed) without the
+   * user having looked at it since, or null. Cleared once they open it, or when it starts working again.
+   */
+  attentionAt: number | null;
   /** The issues, PRs and tickets linked to the thread (not ones removed from it), oldest first. */
   links: ThreadLink[];
 }
@@ -146,6 +151,15 @@ export interface ThreadLink {
   state: string | null;
   createdAt: number;
   updatedAt: number;
+}
+
+/**
+ * Whether a thread is waiting on the user: it finished or failed and they haven't looked yet, or a
+ * tool call is waiting for their approval. Settled threads never are.
+ */
+export function needsAttention(thread: Pick<Thread, "status" | "attentionAt" | "settledAt">): boolean {
+  if (thread.settledAt !== null) return false;
+  return thread.status === "awaiting-approval" || thread.attentionAt !== null;
 }
 
 /**
@@ -285,6 +299,10 @@ export interface Settings {
   autoLink: boolean;
   /** Settle a thread once every PR linked to it has been merged or closed (seen happen, not already so when linked). */
   autoSettleMerged: boolean;
+  /** Play a sound when a thread needs the user (it finished, failed or wants an approval). */
+  alertSound: boolean;
+  /** Bounce the Dock icon (flash the taskbar button elsewhere) when a thread needs the user while nimis is in the background. */
+  alertBounce: boolean;
 }
 
 export interface CreateThreadInput {
@@ -379,7 +397,16 @@ export type BackendEvent =
   | { type: "usage-updated"; usage: PlanUsage }
   /** Building nimis from a branch made progress (desktop app only; not persisted). */
   | { type: "relaunch-updated"; state: RelaunchState }
-  | { type: "queue-updated"; queue: ThreadQueue };
+  | { type: "queue-updated"; queue: ThreadQueue }
+  /**
+   * The thread just started needing the user (see needsAttention): its turn finished or failed, or a
+   * tool call wants approval. For alerts (a sound, a bounce); the thread's state arrives as thread-updated.
+   */
+  | { type: "thread-attention"; threadId: string; reason: AttentionReason }
+  /** How many subagents the thread's session is running now (not persisted). */
+  | { type: "subagents-updated"; threadId: string; count: number };
+
+export type AttentionReason = "finished" | "failed" | "approval";
 
 /** Building nimis from a branch to relaunch into it (see src/main/relaunch.ts). */
 export type RelaunchState =
@@ -457,6 +484,10 @@ export interface NimisApi {
   /** Removes a link. nimis won't link it again on its own; adding it by hand does. */
   removeLink(threadId: string, linkId: string): Promise<void>;
   setLinkRole(threadId: string, linkId: string, role: LinkRole): Promise<void>;
+  /** The user has looked at the thread, so it no longer needs their attention for what it last finished. */
+  markThreadSeen(threadId: string): Promise<void>;
+  /** How many subagents each thread's session is running now, by thread id; threads running none are left out. */
+  runningSubagents(): Promise<Record<string, number>>;
   pendingApprovals(): Promise<ApprovalRequest[]>;
   resolveApproval(id: string, allow: boolean, message?: string): Promise<void>;
   openPath(path: string): Promise<void>;

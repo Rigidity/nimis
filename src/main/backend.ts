@@ -173,6 +173,8 @@ export const DEFAULT_SETTINGS: Settings = {
   jiraSite: "",
   autoLink: true,
   autoSettleMerged: true,
+  alertSound: true,
+  alertBounce: true,
 };
 
 interface PendingApproval {
@@ -350,6 +352,13 @@ export class Backend {
    * may have happened then, and doesn't settle the thread again.
    */
   private uncheckedSinceSettled = new Map<string, Set<string>>();
+  /**
+   * The subagents each thread's session is running, by task id, each with whether it runs in the
+   * background (and so can outlive the turn that started it). In memory only, like the sessions.
+   */
+  private subagents = new Map<string, Map<string, { backgrounded: boolean }>>();
+  /** Threads that just stopped working, to check once whatever stopped them has finished (see update). */
+  private attentionChecks = new Set<string>();
 
   constructor(
     private store: Store,
@@ -1275,7 +1284,7 @@ export class Backend {
     }
     this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages }]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
-    this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null });
+    this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
     runner.send(text, uuid, steer ? "next" : undefined);
   }
 
@@ -1289,6 +1298,7 @@ export class Backend {
     if (message.type === "system" && message.subtype === "init") {
       this.update(threadId, { sessionId: message.session_id, model: message.model });
     }
+    if (message.type === "system") this.trackSubagents(threadId, message);
     if (message.type === "rate_limit_event") {
       const usage = applyRateLimitInfo(this.usage, message.rate_limit_info, Date.now());
       if (usage) {
@@ -1299,6 +1309,7 @@ export class Backend {
       }
     }
     if (message.type === "result") {
+      this.endForegroundSubagents(threadId);
       this.recordTurnUsage(threadId, message);
       const wasInterrupted = this.interrupted.delete(threadId);
       const failed = resultFailed(message);
@@ -1605,7 +1616,7 @@ export class Backend {
       this.cutOff(threadId, `${QUIT_MID_TURN} It was settled before it resumed.`);
     }
     // Settling isn't activity, so the thread keeps its age.
-    this.update(threadId, { settledAt: this.now(), cleanupBlocked: null, updatedAt: thread.updatedAt });
+    this.update(threadId, { settledAt: this.now(), cleanupBlocked: null, attentionAt: null, updatedAt: thread.updatedAt });
     this.pauseQueue(threadId, QUEUE_PAUSED.settled);
     await this.stopRunner(threadId);
   }
@@ -1791,10 +1802,13 @@ export class Backend {
   ): Promise<PermissionResult> {
     const request: ApprovalRequest = { id: randomUUID(), threadId, toolUseId, toolName, input, reason };
     return new Promise((resolve) => {
+      // Only the first of several approvals at once starts the thread needing the user.
+      const alreadyWaiting = this.hasPendingApproval(threadId);
       this.approvals.set(request.id, { request, resolve });
       signal.addEventListener("abort", () => this.settleApproval(request.id, false, "Cancelled.", false), { once: true });
       this.update(threadId, { status: "awaiting-approval" });
       this.emit({ type: "approval-requested", request });
+      if (!alreadyWaiting) this.emit({ type: "thread-attention", threadId, reason: "approval" });
     });
   }
 
@@ -2186,6 +2200,8 @@ export class Backend {
     this.reportingSessions.delete(threadId);
     this.clearPartial(threadId);
     this.clearApprovals(threadId);
+    // A session's subagents run inside its process, so they end with it.
+    this.setSubagents(threadId, null);
   }
 
   private mustThread(id: string): Thread {
@@ -2196,8 +2212,81 @@ export class Backend {
 
   /** Updates a thread; a thread deleted in the meantime is left alone. */
   private update(id: string, patch: Partial<Thread>): void {
+    const before = patch.status !== undefined ? this.store.getThread(id)?.status : undefined;
     const thread = this.store.updateThread(id, patch);
-    if (thread) this.emit({ type: "thread-updated", thread });
+    if (!thread) return;
+    this.emit({ type: "thread-updated", thread });
+    if (before && (isBusy(before) || isSettingUp(before)) && !isBusy(thread.status) && !isSettingUp(thread.status)) this.checkAttention(id);
+  }
+
+  /**
+   * A thread just stopped working. Once whatever stopped it has finished (a result moves the queue on
+   * straight after, which starts the next turn), it needs the user if it's still stopped: unless it was
+   * settled, is being deleted, or nimis is quitting.
+   */
+  private checkAttention(threadId: string): void {
+    if (this.attentionChecks.has(threadId)) return;
+    this.attentionChecks.add(threadId);
+    queueMicrotask(() => {
+      this.attentionChecks.delete(threadId);
+      const thread = this.store.getThread(threadId);
+      if (!thread || this.quitting || this.deleting.has(threadId) || thread.settledAt !== null) return;
+      if (thread.status !== "idle" && thread.status !== "error") return;
+      if (thread.attentionAt === null) this.update(threadId, { attentionAt: this.now(), updatedAt: thread.updatedAt });
+      this.emit({ type: "thread-attention", threadId, reason: thread.status === "error" ? "failed" : "finished" });
+    });
+  }
+
+  /** The user has looked at the thread: what it last finished no longer needs them. */
+  markThreadSeen(threadId: string): void {
+    const thread = this.store.getThread(threadId);
+    if (thread?.attentionAt != null) this.update(threadId, { attentionAt: null, updatedAt: thread.updatedAt });
+  }
+
+  // Subagents
+
+  runningSubagents(): Record<string, number> {
+    return Object.fromEntries([...this.subagents].map(([id, tasks]) => [id, tasks.size]));
+  }
+
+  /**
+   * Follows the subagents a session starts and ends, from Claude Code's task messages. Only subagents
+   * (local_agent tasks) count, not shell commands or monitors, and not housekeeping ("ambient") tasks.
+   */
+  private trackSubagents(threadId: string, message: Extract<SDKMessage, { type: "system" }>): void {
+    const tasks = new Map(this.subagents.get(threadId));
+    if (message.subtype === "task_started") {
+      if (message.task_type !== "local_agent" || message.ambient) return;
+      tasks.set(message.task_id, { backgrounded: message.is_backgrounded ?? false });
+    } else if (message.subtype === "task_updated") {
+      const task = tasks.get(message.task_id);
+      if (!task) return;
+      const { status, is_backgrounded } = message.patch;
+      if (status === "completed" || status === "failed" || status === "killed") tasks.delete(message.task_id);
+      else if (is_backgrounded !== undefined) tasks.set(message.task_id, { backgrounded: is_backgrounded });
+      else return;
+    } else if (message.subtype === "task_notification") {
+      if (!tasks.delete(message.task_id)) return;
+    } else {
+      return;
+    }
+    this.setSubagents(threadId, tasks);
+  }
+
+  /** A turn has ended, so the subagents it was waiting on have too, even if their end went unreported. */
+  private endForegroundSubagents(threadId: string): void {
+    const tasks = this.subagents.get(threadId);
+    if (tasks && [...tasks.values()].some((t) => !t.backgrounded)) {
+      this.setSubagents(threadId, new Map([...tasks].filter(([, t]) => t.backgrounded)));
+    }
+  }
+
+  private setSubagents(threadId: string, tasks: Map<string, { backgrounded: boolean }> | null): void {
+    const before = this.subagents.get(threadId)?.size ?? 0;
+    if (tasks?.size) this.subagents.set(threadId, tasks);
+    else this.subagents.delete(threadId);
+    const count = tasks?.size ?? 0;
+    if (count !== before && this.store.getThread(threadId)) this.emit({ type: "subagents-updated", threadId, count });
   }
 
   private appendEvent(threadId: string, event: ThreadEvent): void {
