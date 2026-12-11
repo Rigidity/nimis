@@ -1,0 +1,48 @@
+import { accessSync, constants, statSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+
+/**
+ * Finds `name` on `path` (a PATH-style list) as libuv would: the first entry holding an executable file
+ * of that name. Null if there's none. Only absolute entries count; libuv would try relative ones (and a
+ * literal `~/...`) against the working folder, which never finds the tools nimis runs.
+ */
+export function findOnPath(name: string, path = process.env.PATH ?? ""): string | null {
+  for (const dir of path.split(":")) {
+    if (!dir || !isAbsolute(dir)) continue;
+    const file = join(dir, name);
+    try {
+      if (!statSync(file).isFile()) continue;
+      accessSync(file, constants.X_OK);
+      return file;
+    } catch {
+      // Not here; try the next entry.
+    }
+  }
+  return null;
+}
+
+const resolved = new Map<string, string>();
+
+/**
+ * The absolute path of a command nimis runs often (git, gh), found on the PATH once and remembered.
+ *
+ * Spawning a bare name makes libuv try `posix_spawn` in each PATH entry in turn until one works, and
+ * spawning blocks the calling thread: on Electron's main thread, which also delivers the window's
+ * keystrokes, scrolling and IPC replies. With a long PATH (44 entries, git near the end) on a busy
+ * machine that's 80–200 ms per call, against about 2 ms for an absolute path.
+ *
+ * Falls back to the bare name when it isn't found, so a missing tool still fails with ENOENT.
+ */
+export function command(name: string): string {
+  const known = resolved.get(name);
+  if (known) return known;
+  const found = findOnPath(name);
+  if (!found) return name;
+  resolved.set(name, found);
+  return found;
+}
+
+/** Forgets where `name` was found, after running it failed with ENOENT (uninstalled or moved), so the next run looks again. */
+export function forgetCommand(name: string, err: unknown): void {
+  if ((err as { code?: unknown } | null)?.code === "ENOENT") resolved.delete(name);
+}

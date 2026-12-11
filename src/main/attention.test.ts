@@ -172,12 +172,14 @@ describe("attention", () => {
   it("follows a turn Claude Code starts by itself, and alerts when it ends", async () => {
     const t = await makeProject();
     const thread = await local(t, "agent");
-    await waitFor(() => alerts(t, thread.id).length === 1, "the first turn");
+    await waitFor(() => t.results(thread.id).length === 1, "the first turn");
     const before = t.events.length;
-    // The background subagent finishes, and the session reports it in a turn of its own.
-    await waitFor(() => alerts(t, thread.id).length === 2, "its own turn to end");
+    // The background subagent finishes, and the session reports it in a turn of its own. The thread
+    // waited on the subagent, not on the user, so the alert comes once, when that turn ends.
+    await waitFor(() => alerts(t, thread.id).length === 1, "its own turn to end");
+    expect(t.results(thread.id)).toHaveLength(2);
     const updates = t.events.slice(before).flatMap((e) => (e.type === "thread-updated" && e.thread.id === thread.id ? [e.thread] : []));
-    // Working (and no longer waiting on the user) while it ran, then waiting on the user again.
+    // Working (and not waiting on the user) while it ran, then waiting on the user.
     expect(updates.find((u) => u.status === "running")).toMatchObject({ attentionAt: null });
     expect(t.statusOf(thread.id)).toBe("idle");
     expect(t.thread(thread.id)!.attentionAt).not.toBeNull();
@@ -351,7 +353,7 @@ describe("subagents", () => {
     // The fake's "agent": a foreground subagent that starts a nested one, and one in the background.
     const thread = await local(t, "agent");
     await waitFor(() => running(t)[thread.id] === 3, "the subagents to start");
-    await waitFor(() => alerts(t, thread.id).length === 1, "the turn to finish");
+    await waitFor(() => t.results(thread.id).length === 1, "the turn to finish");
     expect(running(t)).toEqual({ [thread.id]: 1 });
     await waitFor(() => running(t)[thread.id] === undefined, "the background subagent to end");
     expect(subagentCounts(t, thread.id)).toEqual([1, 2, 3, 2, 1, 0]);
@@ -406,8 +408,10 @@ describe("subagents", () => {
   it("forgets a session's subagents when it ends", async () => {
     const t = await makeProject();
     const thread = await local(t, "agent");
-    await waitFor(() => alerts(t, thread.id).length === 1, "the turn to finish");
+    await waitFor(() => t.results(thread.id).length === 1, "the turn to finish");
     expect(running(t)).toEqual({ [thread.id]: 1 });
+    // Its turn is over, but the thread waits on the background subagent rather than on the user.
+    expect(alerts(t, thread.id)).toEqual([]);
     await t.backend.settleThread(thread.id);
     expect(running(t)).toEqual({});
     expect(subagentCounts(t, thread.id).at(-1)).toBe(0);
@@ -418,8 +422,9 @@ describe("migration", () => {
   it("adds attention_at to an existing database", () => {
     const file = join(tempDir(), "nimis.db");
     const old = new DatabaseSync(file);
-    for (const m of MIGRATIONS.slice(0, -1)) old.exec(m);
-    old.exec(`PRAGMA user_version = ${MIGRATIONS.length - 1}`);
+    // Every migration before the one that added attention_at.
+    for (const m of MIGRATIONS.slice(0, 8)) old.exec(m);
+    old.exec("PRAGMA user_version = 8");
     old.exec("INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'p', '/p', 0)");
     old.exec("INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at) VALUES ('t', 'p', 't', 'idle', '/tmp', 'default', 0, 0)");
     old.close();
