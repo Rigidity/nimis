@@ -13,6 +13,7 @@ import type {
   Project,
   QueuedMessagePatch,
   QueueSend,
+  ScheduleInput,
   Settings,
 } from "@shared/types";
 import type { Backend } from "./backend";
@@ -105,6 +106,13 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     placeBrowser: (threadId: string, rect: BrowserRect | null) => backend.placeBrowser(threadId, rect),
 
     getUsage: () => backend.getUsage(),
+    listSchedules: () => backend.listSchedules(),
+    createSchedule: (input: ScheduleInput) => backend.createSchedule(input),
+    updateSchedule: (id: string, input: ScheduleInput) => backend.updateSchedule(id, input),
+    setSchedulePaused: (id: string, paused: boolean) => backend.setSchedulePaused(id, paused),
+    deleteSchedule: (id: string) => backend.deleteSchedule(id),
+    runScheduleNow: (id: string) => backend.runScheduleNow(id),
+
     getSettings: () => backend.getSettings(),
     updateSettings: (patch: Partial<Settings>) => backend.updateSettings(patch),
 

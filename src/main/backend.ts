@@ -18,6 +18,8 @@ import {
   type Project,
   type QueuedMessagePatch,
   type QueueSend,
+  type Schedule,
+  type ScheduleInput,
   type Settings,
   type SearchResult,
   type StoredEvent,
@@ -43,6 +45,7 @@ import {
   usageStopFor,
 } from "@shared/types";
 import { publicLink, type StoredQueuedMessage, type Store } from "./db";
+import { Scheduler } from "./schedules";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
 import {
   addWorktree,
@@ -209,6 +212,8 @@ export interface BackendOptions {
   sweepIntervalMs?: number;
   /** False turns off the timer that wakes snoozed threads; tests call wakeSnoozed() themselves. */
   snoozeTimer?: boolean;
+  /** False turns off the timer that runs schedules (not the catch-up at start); tests call runDueSchedules() themselves. */
+  scheduleTimer?: boolean;
   /** Overrides GITHUB_POLL_MS. 0 turns off the timer (and the check at startup); tests call refreshLinks() themselves. */
   githubPollIntervalMs?: number;
   /** The clock settling, cleanup and GitHub's back-off go by; tests move it forward. */
@@ -474,6 +479,7 @@ export class Backend {
 
   private images: ImageFiles | null;
   private changes: ChangeTracker;
+  private scheduler: Scheduler;
 
   constructor(
     private store: Store,
@@ -520,6 +526,20 @@ export class Backend {
     this.updateUsageStop();
     // Bring back threads whose snooze ended while nimis was closed, and wait for the rest.
     this.wakeSnoozed();
+    // Run, once each, schedules that came due while nimis was closed, and wait for the rest. Usage
+    // stops were worked out above, so a run that would go past the limit is refused.
+    this.scheduler = new Scheduler(
+      store,
+      emit,
+      {
+        now: () => this.now(),
+        getThread: (id) => this.store.getThread(id),
+        createThread: (input) => this.createThread(input),
+        sendMessage: (threadId, text) => this.sendMessage(threadId, text),
+      },
+      options.scheduleTimer !== false,
+    );
+    void this.scheduler.runDue();
     // Catch up on cleanups that came due while nimis was closed, then keep checking.
     const interval = options.sweepIntervalMs ?? SWEEP_INTERVAL_MS;
     if (interval > 0) this.scheduleSweep(0, interval);
@@ -842,6 +862,37 @@ export class Backend {
     }
   }
 
+  // Schedules
+
+  listSchedules(): Schedule[] {
+    return this.scheduler.list();
+  }
+
+  createSchedule(input: ScheduleInput): Schedule {
+    return this.scheduler.create(input);
+  }
+
+  updateSchedule(id: string, input: ScheduleInput): Schedule {
+    return this.scheduler.update(id, input);
+  }
+
+  setSchedulePaused(id: string, paused: boolean): Schedule {
+    return this.scheduler.setPaused(id, paused);
+  }
+
+  deleteSchedule(id: string): void {
+    this.scheduler.delete(id);
+  }
+
+  runScheduleNow(id: string): Promise<Thread> {
+    return this.scheduler.runNow(id);
+  }
+
+  /** Runs the schedules that are due; the timer does this by itself unless `scheduleTimer` is false. */
+  runDueSchedules(): Promise<void> {
+    return this.scheduler.runDue();
+  }
+
   // Settings
 
   getSettings(): Settings {
@@ -933,6 +984,8 @@ export class Backend {
     this.store.deleteProject(id);
     for (const t of threads) this.images?.removeThread(t.id);
     this.emit({ type: "projects-changed" });
+    // Its schedules went with it.
+    this.scheduler.changed();
   }
 
   // Threads
@@ -2113,6 +2166,7 @@ export class Backend {
     this.sweepTimer = setTimeout(() => {
       // A backstop for the wake timer, which runs late when the computer has been asleep.
       this.wakeSnoozed();
+      void this.scheduler.runDue();
       void this.sweepSettled().finally(() => {
         if (!this.quitting) this.scheduleSweep(interval, interval);
       });
@@ -2360,6 +2414,7 @@ export class Backend {
     this.quitting = true;
     if (this.sweepTimer) clearTimeout(this.sweepTimer);
     if (this.wakeTimer) clearTimeout(this.wakeTimer);
+    this.scheduler.stop();
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
     for (const timer of this.partialTimers.values()) clearTimeout(timer);
     this.partialTimers.clear();

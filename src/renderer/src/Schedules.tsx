@@ -1,0 +1,345 @@
+import { CalendarClock, GitBranch, HardDrive, Pause, Pencil, Play, Plus, Trash2, Zap } from "lucide-react";
+import { type ReactNode, useEffect, useState } from "react";
+import { toast } from "sonner";
+import { describeCron, WEEKDAYS } from "@shared/schedule";
+import type { Project, Schedule, Settings, Thread } from "@shared/types";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { showError } from "./errors";
+import { EffortSelect, FormPage, ModelSelect, OptionSelect, PermissionSelect, SettingRow } from "./FormParts";
+import { draftFrom, draftInput, draftNextRun, NEW_THREAD, newDraft, REPEATS, type ScheduleDraft } from "./scheduleDraft";
+import { clockTime, timeAgoPhrase, timeUntil } from "./time";
+
+/** Every schedule, kept current from the backend's schedules-changed events. */
+function useSchedules(): Schedule[] | null {
+  const [schedules, setSchedules] = useState<Schedule[] | null>(null);
+  useEffect(() => {
+    let live = false;
+    void window.nimis.listSchedules().then((loaded) => {
+      if (!live) setSchedules(loaded);
+    });
+    return window.nimis.onEvent((e) => {
+      if (e.type !== "schedules-changed") return;
+      live = true;
+      setSchedules(e.schedules);
+    });
+  }, []);
+  return schedules;
+}
+
+/** When a schedule runs, in words: "Once, Fri 3:00 PM" or "Weekdays at 9:00 AM". */
+function whenText(s: Schedule): string {
+  return s.when.kind === "once" ? `Once, ${clockTime(s.when.at)}` : describeCron(s.when.cron);
+}
+
+/** The Schedules page: the list, with an editor for a new or existing schedule above it. */
+export function SchedulesView({
+  projects,
+  threads,
+  settings,
+  defaultProjectId,
+  openThread,
+}: {
+  projects: Project[];
+  threads: Thread[];
+  settings: Settings;
+  defaultProjectId: string | null;
+  openThread: (threadId: string) => void;
+}) {
+  const schedules = useSchedules();
+  /** The schedule being edited: "new", or its id. */
+  const [editing, setEditing] = useState<string | null>(null);
+  const editingSchedule = schedules?.find((s) => s.id === editing);
+
+  return (
+    <FormPage
+      title="Schedules"
+      subtitle="Prompts nimis sends by itself: as a new thread each time, or as a message to a thread you pick. A run missed while nimis was closed happens once when it next starts."
+    >
+      {editing === null ? (
+        <div>
+          <Button size="sm" disabled={!defaultProjectId} onClick={() => setEditing("new")}>
+            <Plus /> New schedule
+          </Button>
+          {!defaultProjectId && <p className="mt-2 text-xs text-muted-foreground">Add a project first.</p>}
+        </div>
+      ) : (
+        <ScheduleEditor
+          key={editing}
+          initial={editingSchedule ? draftFrom(editingSchedule) : newDraft(defaultProjectId ?? projects[0]?.id ?? "", settings)}
+          scheduleId={editingSchedule?.id ?? null}
+          projects={projects}
+          threads={threads}
+          onDone={() => setEditing(null)}
+        />
+      )}
+
+      {schedules?.length === 0 && editing === null && (
+        <Card className="items-center gap-2 py-10 text-center text-muted-foreground">
+          <CalendarClock className="size-6" />
+          <p className="max-w-90 text-sm">No schedules yet. A schedule can start a thread every weekday morning, or remind a thread to check on something tomorrow.</p>
+        </Card>
+      )}
+
+      {schedules?.map(
+        (s) =>
+          s.id !== editing && (
+            <ScheduleCard key={s.id} schedule={s} projects={projects} threads={threads} onEdit={() => setEditing(s.id)} openThread={openThread} />
+          ),
+      )}
+    </FormPage>
+  );
+}
+
+function ScheduleCard({
+  schedule: s,
+  projects,
+  threads,
+  onEdit,
+  openThread,
+}: {
+  schedule: Schedule;
+  projects: Project[];
+  threads: Thread[];
+  onEdit: () => void;
+  openThread: (threadId: string) => void;
+}) {
+  const [deleting, setDeleting] = useState(false);
+  const [running, setRunning] = useState(false);
+  const project = projects.find((p) => p.id === s.projectId);
+  const target = s.threadId === null ? null : threads.find((t) => t.id === s.threadId);
+  const lastThread = s.lastThreadId === null ? undefined : threads.find((t) => t.id === s.lastThreadId);
+  const done = s.when.kind === "once" && s.nextRunAt === null && !s.paused;
+
+  const runNow = async () => {
+    setRunning(true);
+    try {
+      const thread = await window.nimis.runScheduleNow(s.id);
+      toast.success(s.threadId === null ? "Started a thread." : "Sent the prompt.", { action: { label: "Open", onClick: () => openThread(thread.id) } });
+    } catch (err) {
+      showError(err);
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  return (
+    <Card className="gap-1.5 px-4.5 py-4">
+      <div className="flex items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <span className="truncate font-medium">{s.name}</span>
+            {s.paused && <Badge variant="secondary">Paused</Badge>}
+            {done && <Badge variant="secondary">Done</Badge>}
+          </div>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {whenText(s)} · {project?.name ?? "Unknown project"} ·{" "}
+            {s.threadId === null ? (
+              `new ${s.workspace === "worktree" ? "worktree" : "local"} thread`
+            ) : target ? (
+              <button type="button" className="underline-offset-2 hover:underline" onClick={() => openThread(target.id)}>
+                to “{target.title}”
+              </button>
+            ) : (
+              "to a deleted thread"
+            )}
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <CardButton label="Run now" onClick={() => void runNow()} disabled={running}>
+            <Zap />
+          </CardButton>
+          <CardButton label={s.paused ? "Resume" : "Pause"} onClick={() => window.nimis.setSchedulePaused(s.id, !s.paused).catch(showError)} disabled={done}>
+            {s.paused ? <Play /> : <Pause />}
+          </CardButton>
+          <CardButton label="Edit" onClick={onEdit}>
+            <Pencil />
+          </CardButton>
+          <CardButton label="Delete" onClick={() => setDeleting(true)}>
+            <Trash2 />
+          </CardButton>
+        </div>
+      </div>
+      <p className="line-clamp-2 text-xs whitespace-pre-wrap text-muted-foreground/80">{s.prompt}</p>
+      <div className="flex flex-wrap gap-x-4 text-xs">
+        {s.nextRunAt !== null && (
+          <span>
+            Next run {clockTime(s.nextRunAt)} <span className="text-muted-foreground">(in {timeUntil(s.nextRunAt)})</span>
+          </span>
+        )}
+        {s.lastRunAt !== null && (
+          <span className="text-muted-foreground">
+            Last ran {timeAgoPhrase(s.lastRunAt)}
+            {lastThread && s.lastError === null && (
+              <>
+                {" · "}
+                <button type="button" className="text-foreground underline-offset-2 hover:underline" onClick={() => openThread(lastThread.id)}>
+                  {lastThread.title}
+                </button>
+              </>
+            )}
+          </span>
+        )}
+      </div>
+      {s.lastError && <p className="text-xs text-destructive">Last run didn't happen: {s.lastError}</p>}
+
+      <AlertDialog open={deleting} onOpenChange={setDeleting}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this schedule?</AlertDialogTitle>
+            <AlertDialogDescription>"{s.name}" won't run again. Threads it already started are kept.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={() => window.nimis.deleteSchedule(s.id).catch(showError)}>
+              Delete schedule
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </Card>
+  );
+}
+
+function CardButton({ label, onClick, disabled, children }: { label: string; onClick: () => void; disabled?: boolean; children: ReactNode }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button variant="ghost" size="icon-sm" aria-label={label} className="text-muted-foreground" onClick={onClick} disabled={disabled}>
+          {children}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+function ScheduleEditor({
+  initial,
+  scheduleId,
+  projects,
+  threads,
+  onDone,
+}: {
+  initial: ScheduleDraft;
+  scheduleId: string | null;
+  projects: Project[];
+  threads: Thread[];
+  onDone: () => void;
+}) {
+  const [draft, setDraft] = useState(initial);
+  const [saving, setSaving] = useState(false);
+  const set = <K extends keyof ScheduleDraft>(key: K, value: ScheduleDraft[K]) => setDraft((d) => ({ ...d, [key]: value }));
+  // The threads it can write to: the project's open ones, and the one it writes to now, wherever that is.
+  const targets = threads.filter((t) => t.projectId === draft.projectId && (t.settledAt === null || t.id === initial.target));
+  const next = draftNextRun(draft);
+  const input = draftInput(draft);
+
+  const save = async () => {
+    if (!input) return;
+    setSaving(true);
+    try {
+      if (scheduleId) await window.nimis.updateSchedule(scheduleId, input);
+      else await window.nimis.createSchedule(input);
+      onDone();
+    } catch (err) {
+      showError(err);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Card className="gap-0 py-0">
+      <SettingRow id="schedule-prompt" stacked title="Prompt" description="Sent as you'd send it: the first message of a new thread, or a message to the thread you pick.">
+        <Textarea id="schedule-prompt" rows={4} autoFocus placeholder="Check my open PRs for review comments and address them." value={draft.prompt} onChange={(e) => set("prompt", e.target.value)} />
+      </SettingRow>
+      <SettingRow id="schedule-name" title="Name" description="What the list calls it. Left empty, it's named after the prompt.">
+        <Input id="schedule-name" value={draft.name} placeholder="Named after the prompt" onChange={(e) => set("name", e.target.value)} />
+      </SettingRow>
+      <SettingRow id="schedule-project" title="Project" description="Where its threads run.">
+        <OptionSelect
+          id="schedule-project"
+          label="Project"
+          options={projects.map((p) => ({ value: p.id, label: p.name }))}
+          value={draft.projectId}
+          onChange={(projectId) => setDraft((d) => ({ ...d, projectId, target: NEW_THREAD }))}
+        />
+      </SettingRow>
+      <SettingRow id="schedule-target" title="Sends to" description="A new thread each time it runs, or a message to a thread of this project.">
+        <OptionSelect
+          id="schedule-target"
+          label="Sends to"
+          options={[{ value: NEW_THREAD, label: "A new thread" }, ...targets.map((t) => ({ value: t.id, label: t.title }))]}
+          value={draft.target}
+          onChange={(v) => set("target", v)}
+        />
+      </SettingRow>
+      {draft.target === NEW_THREAD && (
+        <SettingRow title="New thread" description="Where it runs, and its model, permission mode and reasoning effort. In “Ask before tools” mode, it waits for you at the first tool call.">
+          <div className="flex flex-col gap-2">
+            <ToggleGroup type="single" variant="outline" size="sm" value={draft.workspace} onValueChange={(v) => v && set("workspace", v as ScheduleDraft["workspace"])} aria-label="Where the thread runs">
+              <ToggleGroupItem value="worktree" className="gap-1.5 text-xs">
+                <GitBranch className="size-3.5" /> Worktree
+              </ToggleGroupItem>
+              <ToggleGroupItem value="local" className="gap-1.5 text-xs">
+                <HardDrive className="size-3.5" /> Local
+              </ToggleGroupItem>
+            </ToggleGroup>
+            <ModelSelect value={draft.model} onChange={(v) => set("model", v)} />
+            <PermissionSelect value={draft.permissionMode} onChange={(v) => set("permissionMode", v)} />
+            <EffortSelect value={draft.effort} onChange={(v) => set("effort", v)} />
+          </div>
+        </SettingRow>
+      )}
+      <SettingRow id="schedule-repeat" title="When" description="In this computer's time zone.">
+        <div className="flex flex-col gap-2">
+          <OptionSelect id="schedule-repeat" label="Repeat" options={REPEATS} value={draft.repeat} onChange={(v) => set("repeat", v)} />
+          {draft.repeat === "once" && <Input type="datetime-local" aria-label="Date and time" value={draft.onceAt} onChange={(e) => set("onceAt", e.target.value)} />}
+          {draft.repeat === "hourly" && (
+            <div className="flex items-center gap-2 text-sm">
+              At
+              <Input type="number" min={0} max={59} aria-label="Minutes past the hour" className="w-20" value={draft.minute} onChange={(e) => set("minute", Number(e.target.value))} />
+              minutes past
+            </div>
+          )}
+          {draft.repeat === "weekly" && (
+            <OptionSelect label="Day" options={WEEKDAYS.map((d, i) => ({ value: String(i), label: d }))} value={String(draft.weekday)} onChange={(v) => set("weekday", Number(v))} />
+          )}
+          {(draft.repeat === "daily" || draft.repeat === "weekdays" || draft.repeat === "weekly") && (
+            <Input type="time" aria-label="Time" value={draft.time} onChange={(e) => set("time", e.target.value)} />
+          )}
+          {draft.repeat === "custom" && (
+            <Input aria-label="Cron expression" className="font-mono" placeholder="0 9 * * 1-5" value={draft.cron} onChange={(e) => set("cron", e.target.value)} />
+          )}
+          <p className={"error" in next ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+            {"error" in next ? next.error : `Next run ${clockTime(next.at)} (in ${timeUntil(next.at)})`}
+          </p>
+        </div>
+      </SettingRow>
+      <div className="flex justify-end gap-2 border-t px-4.5 py-3">
+        <Button variant="ghost" size="sm" onClick={onDone}>
+          Cancel
+        </Button>
+        <Button size="sm" disabled={!input || "error" in next || saving} onClick={() => void save()}>
+          {scheduleId ? "Save" : "Create schedule"}
+        </Button>
+      </div>
+    </Card>
+  );
+}

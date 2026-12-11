@@ -1,0 +1,173 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import type { PlanUsage, ScheduleInput } from "@shared/types";
+import { resetFakeUsage } from "../sandbox/fakeRunner";
+import { makeBackend, makeProject, waitFor } from "../test/helpers";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+/** A backend whose schedules run only when the test says (or at start), on a clock the test moves. */
+async function scheduling() {
+  // A whole minute, so cron times line up with it.
+  let clock = Math.floor(Date.now() / MINUTE) * MINUTE;
+  const t = await makeProject({ backend: { sweepIntervalMs: 0, snoozeTimer: false, scheduleTimer: false, now: () => clock } });
+  const input = (patch: Partial<ScheduleInput> = {}): ScheduleInput => ({
+    projectId: t.project.id,
+    name: "",
+    prompt: "check my PRs",
+    when: { kind: "cron", cron: "0 * * * *" },
+    threadId: null,
+    workspace: "local",
+    model: "claude-haiku-5-5",
+    permissionMode: "acceptEdits",
+    effort: "low",
+    ...patch,
+  });
+  const threads = () => t.backend.listThreads(t.project.id);
+  return { ...t, input, threads, advance: (ms: number) => (clock += ms), now: () => clock, setClock: (ms: number) => (clock = ms) };
+}
+
+const nextHour = (ms: number) => Math.floor(ms / HOUR) * HOUR + HOUR;
+
+describe("schedules", () => {
+  beforeEach(resetFakeUsage);
+
+  it("checks what it's given, and names a schedule after its prompt", async () => {
+    const t = await scheduling();
+    expect(() => t.backend.createSchedule(t.input({ prompt: "  " }))).toThrow(/needs a prompt/);
+    expect(() => t.backend.createSchedule(t.input({ when: { kind: "once", at: t.now() - 1 } }))).toThrow(/has passed/);
+    expect(() => t.backend.createSchedule(t.input({ when: { kind: "cron", cron: "0 9 * *" } }))).toThrow(/five fields/);
+    expect(() => t.backend.createSchedule(t.input({ when: { kind: "cron", cron: "0 0 31 2 *" } }))).toThrow(/never matches/);
+    expect(() => t.backend.createSchedule(t.input({ threadId: "nope" }))).toThrow(/isn't in this project/);
+    expect(() => t.backend.createSchedule(t.input({ projectId: "nope" }))).toThrow(/Unknown project/);
+    expect(() => t.backend.createSchedule(t.input({ permissionMode: "yolo" as never }))).toThrow(/isn't a permission mode/);
+
+    const s = t.backend.createSchedule(t.input({ prompt: "check my PRs\nand fix them" }));
+    expect(s).toMatchObject({ name: "check my PRs", paused: false, nextRunAt: nextHour(t.now()), lastRunAt: null });
+    expect(t.events.at(-1)).toEqual({ type: "schedules-changed", schedules: [s] });
+  });
+
+  it("starts a new thread with its settings when due, then waits for its next time", async () => {
+    const t = await scheduling();
+    const s = t.backend.createSchedule(t.input());
+    await t.backend.runDueSchedules();
+    expect(t.threads()).toHaveLength(0); // not due yet
+
+    t.setClock(s.nextRunAt!);
+    await t.backend.runDueSchedules();
+    expect(t.threads()).toHaveLength(1);
+    const thread = t.threads()[0];
+    expect(thread).toMatchObject({ workspace: "local", permissionMode: "acceptEdits", effort: "low" });
+    // The fake agent reports a model of its own once it runs; the session was started with the schedule's.
+    expect(t.runnerThreads[0]).toMatchObject({ model: "claude-haiku-5-5" });
+    expect(t.backend.getEvents(thread.id)[0].event).toMatchObject({ kind: "user", text: "check my PRs" });
+    expect(t.backend.listSchedules()[0]).toMatchObject({ nextRunAt: s.nextRunAt! + HOUR, lastRunAt: s.nextRunAt, lastThreadId: thread.id, lastError: null });
+    // It finishes like any thread, and then needs the user.
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the scheduled turn");
+    await waitFor(() => t.thread(thread.id)!.attentionAt !== null, "the thread to need the user");
+
+    // Running again at the same moment doesn't run it twice.
+    await t.backend.runDueSchedules();
+    expect(t.threads()).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
+  it("runs a one-off once, after which it's done and can't be resumed without a new time", async () => {
+    const t = await scheduling();
+    const s = t.backend.createSchedule(t.input({ when: { kind: "once", at: t.now() + 30 * MINUTE } }));
+    t.advance(30 * MINUTE);
+    await t.backend.runDueSchedules();
+    expect(t.threads()).toHaveLength(1);
+    expect(t.backend.listSchedules()[0]).toMatchObject({ nextRunAt: null, paused: false });
+    t.backend.setSchedulePaused(s.id, true);
+    expect(() => t.backend.setSchedulePaused(s.id, false)).toThrow(/has passed/);
+    t.backend.shutdown();
+  });
+
+  it("catches up once at launch on runs missed while nimis was closed, then goes on from then", async () => {
+    const first = await scheduling();
+    const s = first.backend.createSchedule(first.input());
+    first.backend.shutdown();
+    // Closed for five and a half hours: five runs missed.
+    const reopened = first.now() + 5.5 * HOUR;
+    const second = await makeBackend(first.dir, { backend: { sweepIntervalMs: 0, scheduleTimer: false, now: () => reopened } }); // same database
+    await waitFor(() => second.backend.listThreads(first.project.id).length === 1, "the caught-up run");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(second.backend.listThreads(first.project.id)).toHaveLength(1);
+    expect(second.backend.listSchedules()[0]).toMatchObject({ id: s.id, nextRunAt: nextHour(reopened), lastRunAt: reopened });
+    second.backend.shutdown();
+  });
+
+  it("skips its runs while paused, and resuming goes on from its next time", async () => {
+    const t = await scheduling();
+    const s = t.backend.createSchedule(t.input());
+    expect(t.backend.setSchedulePaused(s.id, true)).toMatchObject({ paused: true, nextRunAt: null });
+    t.advance(3 * HOUR);
+    await t.backend.runDueSchedules();
+    expect(t.threads()).toHaveLength(0);
+    expect(t.backend.setSchedulePaused(s.id, false)).toMatchObject({ paused: false, nextRunAt: nextHour(t.now()) });
+    await t.backend.runDueSchedules();
+    expect(t.threads()).toHaveLength(0);
+  });
+
+  it("runs now without moving its next run, and resolves with the thread", async () => {
+    const t = await scheduling();
+    const s = t.backend.createSchedule(t.input());
+    const thread = await t.backend.runScheduleNow(s.id);
+    expect(t.threads().map((th) => th.id)).toEqual([thread.id]);
+    expect(t.backend.listSchedules()[0]).toMatchObject({ nextRunAt: s.nextRunAt, lastRunAt: t.now(), lastThreadId: thread.id });
+    t.backend.shutdown();
+  });
+
+  it("sends its prompt to the thread it's for, and pauses once that thread is deleted", async () => {
+    const t = await scheduling();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    await t.backend.settleThread(thread.id);
+    const s = t.backend.createSchedule(t.input({ threadId: thread.id, prompt: "check again" }));
+
+    t.setClock(s.nextRunAt!);
+    await t.backend.runDueSchedules();
+    expect(t.threads()).toHaveLength(1);
+    // Sent as the user would, which takes it back from the settled threads.
+    expect(t.thread(thread.id)!.settledAt).toBeNull();
+    await waitFor(() => t.results(thread.id).length === 2, "the scheduled turn");
+    expect(t.backend.getEvents(thread.id).filter((e) => e.event.kind === "user").map((e) => (e.event as { text: string }).text)).toEqual(["first", "check again"]);
+    expect(t.backend.listSchedules()[0]).toMatchObject({ lastThreadId: thread.id, lastError: null });
+
+    await t.backend.deleteThread(thread.id, false);
+    t.advance(HOUR);
+    await t.backend.runDueSchedules();
+    expect(t.backend.listSchedules()[0]).toMatchObject({ paused: true, nextRunAt: null, lastError: expect.stringMatching(/thread was deleted/) });
+    await expect(t.backend.runScheduleNow(s.id)).rejects.toThrow(/thread was deleted/);
+  });
+
+  it("is refused while work is stopped at the usage limit, says why, and runs again at its next time", async () => {
+    const t = await scheduling();
+    const s = t.backend.createSchedule(t.input());
+    t.store.setSetting("planUsage", { windows: [{ id: "seven_day", utilization: 0.95, resetsAt: t.now() + 10 * HOUR, status: "allowed" }], at: t.now() } satisfies PlanUsage);
+    await t.backend.updateSettings({ usageStopPercent: 90 });
+    // The backend reads usage at start; a reopened one sees it.
+    const reopened = await makeBackend(t.dir, { backend: { sweepIntervalMs: 0, scheduleTimer: false, now: () => s.nextRunAt! } });
+    await waitFor(() => reopened.backend.listSchedules()[0].lastRunAt !== null, "the run at launch");
+    expect(reopened.backend.listThreads(t.project.id)).toHaveLength(0);
+    expect(reopened.backend.listSchedules()[0]).toMatchObject({ paused: false, nextRunAt: s.nextRunAt! + HOUR, lastError: expect.stringMatching(/nimis stopped all work/) });
+  });
+
+  it("goes with its project", async () => {
+    const t = await scheduling();
+    t.backend.createSchedule(t.input());
+    await t.backend.removeProject(t.project.id);
+    expect(t.backend.listSchedules()).toEqual([]);
+    expect(t.events.at(-1)).toEqual({ type: "schedules-changed", schedules: [] });
+  });
+
+  it("keeps a paused schedule paused when it's edited, and checks the edit", async () => {
+    const t = await scheduling();
+    const s = t.backend.createSchedule(t.input());
+    t.backend.setSchedulePaused(s.id, true);
+    expect(() => t.backend.updateSchedule(s.id, t.input({ when: { kind: "once", at: t.now() - 1 } }))).toThrow(/has passed/);
+    expect(t.backend.updateSchedule(s.id, t.input({ name: "Renamed", when: { kind: "cron", cron: "30 * * * *" } }))).toMatchObject({ name: "Renamed", paused: true, nextRunAt: null });
+    expect(t.backend.setSchedulePaused(s.id, false).nextRunAt).toBe(Math.floor(t.now() / HOUR) * HOUR + (t.now() % HOUR < 30 * MINUTE ? 30 * MINUTE : 90 * MINUTE));
+  });
+});
