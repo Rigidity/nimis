@@ -869,7 +869,7 @@ function ThreadView({
       </header>
 
       <LinksContext.Provider value={linksContext}>
-        <Timeline events={events} partial={partial} approvals={approvals} running={busy} settingUp={settingUp} />
+        <Timeline threadId={thread.id} events={events} partial={partial} approvals={approvals} running={busy} settingUp={settingUp} />
       </LinksContext.Provider>
 
       <div className="col-start-1 px-6 pb-5">

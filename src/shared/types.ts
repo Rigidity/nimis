@@ -223,6 +223,8 @@ export interface ApprovalRequest {
   toolName: string;
   input: Record<string, unknown>;
   reason?: string;
+  /** Set when a sub-agent made the call: its task id (the `task_id` of its task events). */
+  agentId?: string;
 }
 
 /**
@@ -440,6 +442,8 @@ export type BackendEvent =
   | { type: "thread-titling"; threadId: string; titling: boolean }
   | { type: "approval-requested"; request: ApprovalRequest }
   | { type: "approval-resolved"; id: string; threadId: string }
+  /** The thread's session's sub-agent tasks that are running now, by task id (not persisted). */
+  | { type: "tasks-changed"; threadId: string; taskIds: string[] }
   | { type: "projects-changed" }
   | { type: "usage-updated"; usage: PlanUsage }
   /** Building nimis from a branch made progress (desktop app only; not persisted). */
@@ -526,6 +530,15 @@ export interface NimisApi {
   setLinkRole(threadId: string, linkId: string, role: LinkRole): Promise<void>;
   pendingApprovals(): Promise<ApprovalRequest[]>;
   resolveApproval(id: string, allow: boolean, message?: string): Promise<void>;
+  /** The sub-agent tasks running right now in each thread's session, by thread id. */
+  liveTasks(): Promise<Record<string, string[]>>;
+  /** Stops one sub-agent (or other task) of the thread's session; the rest of the turn goes on. */
+  stopTask(threadId: string, taskId: string): Promise<void>;
+  /**
+   * Moves the sub-agent the tool call started to the background, so the turn goes on without
+   * waiting for it. Resolves false if it wasn't running in the foreground.
+   */
+  backgroundTask(threadId: string, toolUseId: string): Promise<boolean>;
   openPath(path: string): Promise<void>;
 
   /** The plan's usage limits as last reported, or null before any session has reported them. */

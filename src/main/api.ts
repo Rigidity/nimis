@@ -54,6 +54,9 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     setLinkRole: (threadId: string, linkId: string, role: LinkRole) => backend.setLinkRole(threadId, linkId, role, "user"),
     pendingApprovals: () => backend.pendingApprovals(),
     resolveApproval: (id: string, allow: boolean, message?: string) => backend.resolveApproval(id, allow, message),
+    liveTasks: () => backend.liveTasks(),
+    stopTask: (threadId: string, taskId: string) => backend.stopTask(threadId, taskId),
+    backgroundTask: (threadId: string, toolUseId: string) => backend.backgroundTask(threadId, toolUseId),
     openPath: (path: string) => host.openPath(path),
 
     getBrowser: (threadId: string) => backend.getBrowser(threadId),

@@ -60,6 +60,8 @@ export function useBackendState() {
           break; // Per-thread; handled by useThreadQueue.
         case "browser-updated":
           break; // Per-thread; handled by useBrowserPanel (BrowserPanel.tsx).
+        case "tasks-changed":
+          break; // Per-thread; handled by useThreadEvents and useLiveTasks.
         default: {
           const unhandled: never = e;
           void unhandled;
@@ -144,4 +146,24 @@ export function useThreadQueue(threadId: string): ThreadQueue | null {
     return off;
   }, [threadId]);
   return queue;
+}
+
+/** The ids of the sub-agent tasks running right now in a thread's session. */
+export function useLiveTasks(threadId: string): ReadonlySet<string> {
+  const [tasks, setTasks] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    setTasks(new Set());
+    // A change that arrives while the snapshot loads is newer than it.
+    let changed = false;
+    const off = window.nimis.onEvent((e) => {
+      if (e.type !== "tasks-changed" || e.threadId !== threadId) return;
+      changed = true;
+      setTasks(new Set(e.taskIds));
+    });
+    void window.nimis.liveTasks().then((all) => {
+      if (!changed) setTasks(new Set(all[threadId] ?? []));
+    });
+    return off;
+  }, [threadId]);
+  return tasks;
 }

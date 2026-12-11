@@ -57,6 +57,8 @@ export interface RunnerHooks {
     toolUseId: string,
     reason: string | undefined,
     signal: AbortSignal,
+    /** Set when a sub-agent made the call: its task id. */
+    agentId?: string,
   ): Promise<PermissionResult>;
   /** The session ended, either because it was stopped or because it failed. */
   onExit(error: Error | null): void;
@@ -77,6 +79,10 @@ export interface AgentRunner {
   interrupt(): Promise<void>;
   setPermissionMode(mode: PermissionMode): Promise<void>;
   setEffort(effort: EffortLevel): Promise<void>;
+  /** Stops one task (a sub-agent, say) without ending the turn. */
+  stopTask(taskId: string): Promise<void>;
+  /** Moves the foreground task the tool call started to the background; false if there was none. */
+  backgroundTask(toolUseId: string): Promise<boolean>;
   /** Ends the session. Resolves once it has exited, so nothing it ran is still writing. */
   stop(): Promise<void>;
 }
@@ -137,8 +143,10 @@ export class ThreadRunner implements AgentRunner {
             [BROWSER_SERVER]: createSdkMcpServer({ name: BROWSER_SERVER, version: "1.0.0", instructions: BROWSER_INSTRUCTIONS, tools: hooks.browserTools }),
           }),
         },
-        canUseTool: (toolName, input, { signal, decisionReason, toolUseID }) =>
-          hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal),
+        // Sub-agents' text and thinking too, not only their tool calls, so their whole chat can be shown.
+        forwardSubagentText: true,
+        canUseTool: (toolName, input, { signal, decisionReason, toolUseID, agentID }) =>
+          hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID),
       },
     });
     this.q = q;
@@ -174,6 +182,14 @@ export class ThreadRunner implements AgentRunner {
   async setEffort(effort: EffortLevel): Promise<void> {
     // The flag settings layer is the session's own, so this doesn't change the user's Claude Code settings.
     await this.q.applyFlagSettings({ effortLevel: effort });
+  }
+
+  async stopTask(taskId: string): Promise<void> {
+    await this.q.stopTask(taskId);
+  }
+
+  backgroundTask(toolUseId: string): Promise<boolean> {
+    return this.q.backgroundTasks(toolUseId);
   }
 
   stop(): Promise<void> {

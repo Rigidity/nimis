@@ -74,6 +74,12 @@ import { type AgentRunner, readTranscript, type RunnerFactory, ThreadRunner, typ
 import { answeredUuids, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost } from "./usage";
 
+/**
+ * The system messages kept in a thread's timeline: the session's start, and its tasks' (sub-agents')
+ * lifecycle, which the timeline needs to show their status and totals after a restart.
+ */
+const STORED_SYSTEM = new Set(["init", "task_started", "task_progress", "task_updated", "task_notification"]);
+
 /** Where the last reported plan usage is kept, in the settings table. */
 const USAGE_KEY = "planUsage";
 /**
@@ -243,6 +249,8 @@ export class Backend {
   private setups = new Map<string, Setup>();
   /** Text of the content block each thread is currently streaming. */
   private partials = new Map<string, string>();
+  /** The tasks (sub-agents, background commands) running in each thread's session, by task id. */
+  private tasks = new Map<string, Set<string>>();
   /**
    * Messages sent to each thread's session that no result has answered yet, with how many of the
    * user's messages each stands for (more than one for a resume nudge). The thread is busy until this
@@ -1247,8 +1255,8 @@ export class Backend {
       const created: AgentRunner = (runner = this.createRunner(thread, {
         onMessage: (m) => this.onSdkMessage(threadId, m),
         nimis: nimisMcp(this, threadId),
-        requestApproval: (toolName, input, toolUseId, reason, signal) =>
-          this.requestApproval(threadId, toolName, input, toolUseId, reason, signal),
+        requestApproval: (toolName, input, toolUseId, reason, signal, agentId) =>
+          this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId),
         browserTools: this.options.browser && browserTools(threadId, thread.projectId, this.options.browser),
         onExit: (error) => {
           // A session stopped earlier can finish exiting after a new one has started; leave that one be.
@@ -1319,8 +1327,9 @@ export class Backend {
       if (!stillBusy) this.endAutoResume(threadId);
       this.update(threadId, { status, costUsd: message.total_cost_usd, error });
     }
+    if (message.type === "system") this.trackTask(threadId, message);
     // Keep the transcript to what the UI renders; skip high-frequency status chatter.
-    if (message.type === "assistant" || message.type === "user" || message.type === "result" || (message.type === "system" && message.subtype === "init")) {
+    if (message.type === "assistant" || message.type === "user" || message.type === "result" || (message.type === "system" && STORED_SYSTEM.has(message.subtype))) {
       this.appendEvent(threadId, { kind: "sdk", message: withoutImageData(message) });
     }
     // Subagents (reviewers, explorers) read plenty of PRs and tickets that aren't the thread's.
@@ -1423,6 +1432,37 @@ export class Backend {
     return rest.length > 0;
   }
 
+  /** Keeps track of which of the session's tasks are running, from their start and end messages. */
+  private trackTask(threadId: string, message: Extract<SDKMessage, { type: "system" }>): void {
+    const live = this.tasks.get(threadId) ?? new Set<string>();
+    const size = live.size;
+    if (message.subtype === "task_started") live.add(message.task_id);
+    else if (message.subtype === "task_notification") live.delete(message.task_id);
+    else if (message.subtype === "task_updated" && ["completed", "failed", "killed"].includes(message.patch.status ?? "")) live.delete(message.task_id);
+    else return;
+    if (live.size === size) return;
+    if (live.size) this.tasks.set(threadId, live);
+    else this.tasks.delete(threadId);
+    this.emit({ type: "tasks-changed", threadId, taskIds: [...live] });
+  }
+
+  /** The tasks running in each thread's session, by thread id. */
+  liveTasks(): Record<string, string[]> {
+    return Object.fromEntries([...this.tasks].map(([id, live]) => [id, [...live]]));
+  }
+
+  async stopTask(threadId: string, taskId: string): Promise<void> {
+    const runner = this.runners.get(threadId);
+    if (!runner || !this.tasks.get(threadId)?.has(taskId)) throw new Error("That sub-agent isn't running.");
+    await runner.stopTask(taskId);
+  }
+
+  async backgroundTask(threadId: string, toolUseId: string): Promise<boolean> {
+    const runner = this.runners.get(threadId);
+    if (!runner) throw new Error("The thread's session isn't running.");
+    return runner.backgroundTask(toolUseId);
+  }
+
   private onStreamEvent(threadId: string, event: Extract<SDKMessage, { type: "stream_event" }>["event"]): void {
     if (event.type === "content_block_start") {
       // Each text block streams separately; tool calls and thinking aren't streamed to the UI.
@@ -1453,7 +1493,9 @@ export class Backend {
     // Stop means stop: nothing queued goes by itself afterwards, including a message being sent now.
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
     this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
-    this.interrupted.add(threadId);
+    // Busy with no turn of the user's: a background sub-agent waits for an approval. Stopping ends it,
+    // and there's no result to come that the mark would label.
+    if (this.pending.has(threadId)) this.interrupted.add(threadId);
     // Stopped by hand, the thread isn't done; it shouldn't settle when the turn ends.
     this.cancelSettleAfterTurn(threadId);
     await runner.interrupt();
@@ -1797,8 +1839,9 @@ export class Backend {
     toolUseId: string,
     reason: string | undefined,
     signal: AbortSignal,
+    agentId?: string,
   ): Promise<PermissionResult> {
-    const request: ApprovalRequest = { id: randomUUID(), threadId, toolUseId, toolName, input, reason };
+    const request: ApprovalRequest = { id: randomUUID(), threadId, toolUseId, toolName, input, reason, ...(agentId ? { agentId } : {}) };
     return new Promise((resolve) => {
       this.approvals.set(request.id, { request, resolve });
       signal.addEventListener("abort", () => this.settleApproval(request.id, false, "Cancelled.", false), { once: true });
@@ -1820,7 +1863,10 @@ export class Backend {
     if (!allow && byUser) this.appendEvent(threadId, { kind: "denied", toolUseId });
     pending.resolve(allow ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: message || "The user denied this tool call." });
     this.emit({ type: "approval-resolved", id, threadId });
-    if (!this.hasPendingApproval(threadId) && this.store.getThread(threadId)?.status === "awaiting-approval") this.update(threadId, { status: "running" });
+    // A background sub-agent can ask after the turn that started it has ended; then nothing is running.
+    if (!this.hasPendingApproval(threadId) && this.store.getThread(threadId)?.status === "awaiting-approval") {
+      this.update(threadId, { status: this.pending.has(threadId) ? "running" : "idle" });
+    }
   }
 
   private hasPendingApproval(threadId: string): boolean {
@@ -2223,6 +2269,8 @@ export class Backend {
     this.reportingSessions.delete(threadId);
     this.clearPartial(threadId);
     this.clearApprovals(threadId);
+    // The session's tasks end with it.
+    if (this.tasks.delete(threadId) && this.store.getThread(threadId)) this.emit({ type: "tasks-changed", threadId, taskIds: [] });
   }
 
   private mustThread(id: string): Thread {
