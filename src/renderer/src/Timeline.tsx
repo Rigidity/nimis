@@ -224,8 +224,9 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
     place();
     // Again once the markdown inside it and above it has had a frame to lay out.
     const frame = requestAnimationFrame(place);
-    // The bubble, not the row: a user's message is narrower than the row it's in.
-    const ringed = el.firstElementChild ?? el;
+    // The bubble, not the row: a user's message is narrower than the row it's in, and its text comes
+    // after any attachments.
+    const ringed = el.lastElementChild ?? el;
     ringed.classList.add(...FOCUS_RING);
     const timer = setTimeout(() => ringed.classList.remove(...FOCUS_RING), 2000);
     return () => {
