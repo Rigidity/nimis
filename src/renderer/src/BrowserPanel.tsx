@@ -22,6 +22,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { PanelButton, PanelNotice, PlacementButtons, SidePanel } from "./SidePanel";
+import { viaHttp } from "./httpBridge";
 
 /**
  * Whether the user opened (true) or hid (false) each thread's panel, kept while the app runs so
@@ -241,7 +242,9 @@ export function BrowserPanel({
 
   // Tell the host where to draw the native page, following every resize; hide it when it can't show.
   // A blank page would cover the "No page open" notice.
-  const showNative = state?.display === "native" && !state.error && url !== "" && !dragging && !covered;
+  // A page drawn natively is drawn in the desktop app's window; a paired device (over HTTP) can't show it.
+  const elsewhere = state?.display === "native" && viaHttp();
+  const showNative = state?.display === "native" && !elsewhere && !state.error && url !== "" && !dragging && !covered;
   useLayoutEffect(() => {
     if (!showNative || !placeholder.current) return;
     const el = placeholder.current;
@@ -306,7 +309,8 @@ export function BrowserPanel({
             }}
           />
         </form>
-        {state && <ViewportMenu viewport={state.viewport} onChange={(v) => void window.nimis.setBrowserViewport(threadId, v).catch(onError)} />}
+        {/* The viewport sizes the page on the Mac's screen, which a paired device can't change. */}
+        {state && !elsewhere && <ViewportMenu viewport={state.viewport} onChange={(v) => void window.nimis.setBrowserViewport(threadId, v).catch(onError)} />}
         {state && (
           <PanelButton label="Close page" onClick={() => void window.nimis.closeBrowser(threadId).catch(onError)}>
             <X />
@@ -333,7 +337,7 @@ export function BrowserPanel({
           state.display === "native" &&
           !showNative && (
             <PanelNotice className={NOTICE} icon={<Globe />} title={state.title || url}>
-              {dragging ? "Resizing…" : "Hidden while a dialog, menu or notification is over it."}
+              {elsewhere ? "This page shows on the Mac running nimis." : dragging ? "Resizing…" : "Hidden while a dialog, menu or notification is over it."}
             </PanelNotice>
           )
         )}

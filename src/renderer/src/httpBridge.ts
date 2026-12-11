@@ -66,14 +66,21 @@ export function connectEvents(host: EventsHost): void {
   connect();
 }
 
+let installed = false;
+
+/** Whether window.nimis is this HTTP bridge (the sandbox, or a paired device) rather than the desktop app's IPC. */
+export const viaHttp = () => installed;
+
+/** One request to a window.nimis handler: its arguments as a JSON array. */
+function post(name: string, args: unknown[]): Promise<Response> {
+  return fetch(`/api/call/${name}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(args) });
+}
+
 export function installHttpBridge(): void {
+  installed = true;
   // The response type is whatever the named handler returns; NimisApi types the callers.
   async function call<T>(name: string, ...args: unknown[]): Promise<T> {
-    const res = await fetch(`/api/call/${name}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(args),
-    });
+    const res = await post(name, args);
     const body = await res.json();
     // Remote access, from a device that was revoked (or never paired): pair it again.
     if (res.status === 401 && body?.unpaired) window.location.assign("/pair");
@@ -89,7 +96,7 @@ export function installHttpBridge(): void {
     },
     async reach() {
       try {
-        const res = await fetch("/api/call/getSettings", { method: "POST", headers: { "content-type": "application/json" }, body: "[]" });
+        const res = await post("getSettings", []);
         return res.ok ? "paired" : res.status === 401 ? "unpaired" : "down";
       } catch {
         return "down";

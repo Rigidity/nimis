@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
-import type { StoredEvent } from "@shared/types";
-import { mergeEvents } from "./mergeEvents";
+import { describe, expect, it, vi } from "vitest";
+import type { BackendEvent, StoredEvent } from "@shared/types";
+import { mergeEvents, timelineSync } from "./mergeEvents";
 
 const ev = (seq: number) => ({ seq, threadId: "t", at: seq, event: { kind: "user", text: String(seq) } }) as unknown as StoredEvent;
 const seqs = (es: StoredEvent[]) => es.map((e) => e.seq);
@@ -16,5 +16,86 @@ describe("mergeEvents", () => {
 
   it("keeps what the page has when the snapshot failed to load", () => {
     expect(seqs(mergeEvents([], [ev(1), ev(2), ev(3)]))).toEqual([1, 2, 3]);
+  });
+});
+
+describe("timelineSync", () => {
+  const event = (seq: number, threadId = "t") => ({ type: "thread-event", event: { ...ev(seq), threadId } }) as BackendEvent;
+
+  function setup() {
+    let events: StoredEvent[] = [];
+    const loads: { resolve: (es: StoredEvent[]) => void; reject: (err: unknown) => void }[] = [];
+    const host = {
+      getEvents: () => new Promise<StoredEvent[]>((resolve, reject) => loads.push({ resolve, reject })),
+      setEvents: (update: (es: StoredEvent[]) => StoredEvent[]) => (events = update(events)),
+      loaded: vi.fn(),
+      onError: vi.fn(),
+    };
+    const sync = timelineSync("t", host);
+    const settle = () => new Promise((r) => setTimeout(r, 0));
+    return { sync, host, loads, settle, seqs: () => seqs(events) };
+  }
+
+  it("holds events that arrive while it loads, then adds them after the snapshot", async () => {
+    const t = setup();
+    t.sync.load();
+    t.sync.onEvent(event(3));
+    t.sync.onEvent(event(9, "other"));
+    expect(t.seqs()).toEqual([]);
+    t.loads[0].resolve([ev(1), ev(2), ev(3)]);
+    await t.settle();
+    expect(t.seqs()).toEqual([1, 2, 3]);
+    expect(t.host.loaded).toHaveBeenCalledOnce();
+    t.sync.onEvent(event(4));
+    expect(t.seqs()).toEqual([1, 2, 3, 4]);
+  });
+
+  it("after a resync, adds what was missed and what arrived while reloading", async () => {
+    const t = setup();
+    t.sync.load();
+    t.loads[0].resolve([ev(1)]);
+    await t.settle();
+    t.sync.onEvent({ type: "resync" });
+    t.sync.onEvent(event(4)); // arrives while the reload is in flight
+    t.loads[1].resolve([ev(1), ev(2), ev(3)]); // 2 and 3 were missed; the snapshot predates 4
+    await t.settle();
+    expect(t.seqs()).toEqual([1, 2, 3, 4]);
+  });
+
+  it("keeps what the page has when a reload fails", async () => {
+    const t = setup();
+    t.sync.load();
+    t.loads[0].resolve([ev(1), ev(2)]);
+    await t.settle();
+    t.sync.onEvent({ type: "resync" });
+    t.sync.onEvent(event(3));
+    t.loads[1].reject(new Error("offline"));
+    await t.settle();
+    expect(t.host.onError).toHaveBeenCalledOnce();
+    expect(t.seqs()).toEqual([1, 2, 3]);
+  });
+
+  it("gives each event once, in order, when a resync overlaps the first load", async () => {
+    const t = setup();
+    t.sync.load();
+    t.sync.onEvent({ type: "resync" });
+    t.sync.onEvent(event(3));
+    t.loads[1].resolve([ev(1), ev(2)]); // the resync's load finishes first
+    await t.settle();
+    expect(t.seqs()).toEqual([1, 2]);
+    t.sync.onEvent(event(4));
+    t.loads[0].resolve([ev(1)]); // the older snapshot, last
+    await t.settle();
+    expect(t.seqs()).toEqual([1, 2, 3, 4]);
+  });
+
+  it("does nothing once cancelled (the thread was closed)", async () => {
+    const t = setup();
+    t.sync.load();
+    t.sync.cancel();
+    t.loads[0].resolve([ev(1)]);
+    await t.settle();
+    expect(t.seqs()).toEqual([]);
+    expect(t.host.loaded).not.toHaveBeenCalled();
   });
 });

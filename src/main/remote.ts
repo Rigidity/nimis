@@ -383,6 +383,14 @@ export class RemoteAccess {
     let host = "127.0.0.1";
     if (bind === "tailnet") {
       const addresses = this.tailnetAddresses();
+      // Keep watching the addresses, and start again when they change: Tailscale may still be starting
+      // (nimis opened at login, before it), or another VPN may have come up first, and nobody may be at
+      // the Mac to turn this off and on.
+      const seen = addresses.join(",");
+      this.tailnetRetry = setInterval(() => {
+        if (this.tailnetAddresses().join(",") !== seen) void this.apply();
+      }, this.options.tailnetRetryMs ?? TAILNET_RETRY_MS);
+      this.tailnetRetry.unref();
       // Other VPNs (Cloudflare WARP, NetBird) use the same range on the same kind of interface. Rather than guess, which
       // could open the pairing page to that network's peers, refuse.
       if (addresses.length > 1) {
@@ -392,11 +400,6 @@ export class RemoteAccess {
       const address = addresses[0];
       if (!address) {
         this.error = "This Mac has no Tailscale address. nimis will start listening once Tailscale connects.";
-        // Tailscale may still be starting (nimis opened at login, before it): keep looking, since nobody may be at the Mac to turn this off and on.
-        this.tailnetRetry = setInterval(() => {
-          if (this.tailnetAddresses().length > 0) void this.apply();
-        }, this.options.tailnetRetryMs ?? TAILNET_RETRY_MS);
-        this.tailnetRetry.unref();
         return;
       }
       host = address;

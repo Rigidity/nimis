@@ -356,6 +356,16 @@ describe("RemoteAccess", () => {
     stream.res.destroy();
   });
 
+  it("stops listening when a second Tailscale-like address appears after it started", async () => {
+    // Another VPN came up first, then Tailscale: which one is the tailnet is now a guess.
+    let addresses = ["127.0.0.1"];
+    const env = await setup({ tailnetAddresses: () => addresses, tailnetRetryMs: 20 });
+    expect((await env.remote.update({ enabled: true, bind: "tailnet", port: env.port })).url).toBe(env.base);
+    addresses = ["127.0.0.1", "100.101.1.1"];
+    await waitFor(() => env.remote.state().url === null, "it to stop listening");
+    expect(env.remote.state().error).toMatch(/More than one address/);
+  });
+
   it("won't guess between several addresses that look like Tailscale's", async () => {
     const env = await setup({ tailnetAddresses: () => ["100.101.1.1", "100.96.0.2"] });
     const state = await env.remote.update({ enabled: true, bind: "tailnet", port: env.port });

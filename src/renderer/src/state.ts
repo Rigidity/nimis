@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { ApprovalRequest, PlanUsage, Project, Settings, StoredEvent, TaskCounts, Thread, ThreadQueue } from "@shared/types";
 import type { PromptTemplate } from "@shared/templates";
 import { taskCount } from "./activity";
-import { mergeEvents } from "./mergeEvents";
+import { timelineSync } from "./mergeEvents";
 import { bySidebarOrder } from "./reorder";
 import { drafts } from "./drafts";
 
@@ -165,41 +165,16 @@ export function useThreadEvents(threadId: string, onError: (err: unknown) => voi
   useEffect(() => {
     setEvents([]);
     setLoaded(false);
-    // Events that arrive while the timeline loads, merged in once it has.
-    let live: StoredEvent[] = [];
-    let loading = true;
-    let cancelled = false;
-    const finishLoading = (snapshot: StoredEvent[]) => {
-      loading = false;
-      const arrived = live;
-      live = [];
-      setEvents((es) => mergeEvents(snapshot, [...es, ...arrived]));
-      setLoaded(true);
-    };
-    // Loads the timeline; again after a resync, when events may have been missed. On failure, it still
-    // shows what it has, with what arrived live, so approvals stay answerable.
-    const load = () => {
-      loading = true;
-      window.nimis.getEvents(threadId).then(
-        (snapshot) => {
-          if (!cancelled) finishLoading(snapshot);
-        },
-        (err: unknown) => {
-          if (cancelled) return;
-          onError(err);
-          finishLoading([]);
-        },
-      );
-    };
-    const off = window.nimis.onEvent((e) => {
-      if (e.type === "resync") return load();
-      if (e.type !== "thread-event" || e.event.threadId !== threadId) return;
-      if (loading) live.push(e.event);
-      else setEvents((es) => mergeEvents(es, [e.event]));
+    const sync = timelineSync(threadId, {
+      getEvents: () => window.nimis.getEvents(threadId),
+      setEvents,
+      loaded: () => setLoaded(true),
+      onError,
     });
-    load();
+    const off = window.nimis.onEvent((e) => sync.onEvent(e));
+    sync.load();
     return () => {
-      cancelled = true;
+      sync.cancel();
       off();
     };
   }, [threadId]);
