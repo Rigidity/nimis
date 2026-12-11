@@ -1,9 +1,12 @@
 import { useEffect, useState } from "react";
 import type { ApprovalRequest, PlanUsage, Project, Settings, StoredEvent, TaskCounts, Thread, ThreadQueue } from "@shared/types";
-import { activeTasks } from "./activity";
+import { taskCount } from "./activity";
 import { bySidebarOrder } from "./reorder";
 
-const counts = ({ subagents, otherTasks }: TaskCounts): TaskCounts => ({ subagents, otherTasks });
+/** A thread's task counts from what the backend sent, keeping `old` when they're unchanged so rows showing them don't re-render. */
+function taskCounts({ subagents, otherTasks }: TaskCounts, old?: TaskCounts): TaskCounts {
+  return old && old.subagents === subagents && old.otherTasks === otherTasks ? old : { subagents, otherTasks };
+}
 
 /** Live projects, threads, pending approvals, the tasks (sub-agents, background commands…) threads are running, and plan usage, kept in sync with backend events. */
 export function useBackendState() {
@@ -31,7 +34,7 @@ export function useBackendState() {
     void api.liveTasks().then((loaded) =>
       setTasks((live) => {
         const merged: Record<string, TaskCounts> = {};
-        for (const [id, t] of Object.entries(loaded)) if (!tasksLive.has(id) && activeTasks(t)) merged[id] = counts(t);
+        for (const [id, t] of Object.entries(loaded)) if (!tasksLive.has(id) && taskCount(t)) merged[id] = taskCounts(t);
         for (const id of tasksLive) if (live[id]) merged[id] = live[id];
         return merged;
       }),
@@ -80,7 +83,7 @@ export function useBackendState() {
         case "tasks-changed":
           // The tasks themselves are per-thread, handled by useThreadEvents and useLiveTasks; this keeps the counts.
           tasksLive.add(e.threadId);
-          setTasks(({ [e.threadId]: _old, ...rest }) => (activeTasks(e) ? { ...rest, [e.threadId]: counts(e) } : rest));
+          setTasks(({ [e.threadId]: old, ...rest }) => (taskCount(e) ? { ...rest, [e.threadId]: taskCounts(e, old) } : rest));
           break;
         case "thread-attention":
           break; // An alert; handled by useAttentionAlerts.

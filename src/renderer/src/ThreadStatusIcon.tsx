@@ -1,6 +1,6 @@
 import type { TaskCounts, ThreadStatus } from "@shared/types";
 import { cn } from "@/lib/utils";
-import { activeTasks, count } from "./activity";
+import { taskCount, tasksText } from "./activity";
 import { STATUS } from "./status";
 
 /**
@@ -25,7 +25,7 @@ export function threadIndicator(status: ThreadStatus, waiting: boolean, tasks?: 
     case "error":
       return "error";
     case "idle":
-      if (activeTasks(tasks) > 0) return "pending";
+      if (taskCount(tasks) > 0) return "pending";
       return waiting ? "ready" : "seen";
   }
 }
@@ -35,14 +35,6 @@ export function indicatorLabel(status: ThreadStatus, indicator: Indicator, tasks
   if (indicator === "pending") return `Waiting on ${tasksText(tasks)}`;
   if (indicator === "ready") return "Ready for you";
   return STATUS[status].label;
-}
-
-/** What a thread's session is running, in words: "1 sub-agent", "2 sub-agents and 1 background task". */
-export function tasksText(tasks: TaskCounts | undefined): string {
-  const parts = [];
-  if (tasks?.subagents) parts.push(count(tasks.subagents, "sub-agent"));
-  if (tasks?.otherTasks) parts.push(count(tasks.otherTasks, "background task"));
-  return parts.join(" and ");
 }
 
 /** Each state's color, for the icon and the label next to it: neutral unless the state wants the user. */

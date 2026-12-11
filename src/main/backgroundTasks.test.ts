@@ -26,6 +26,30 @@ const sendSystem = (t: T, m: Record<string, unknown>) => {
 /** Lets the backend's deferred attention check run. */
 const settle = () => new Promise((r) => setTimeout(r, 10));
 
+/** A background command that started and finished, as Claude Code reports it: its update, then its notification. */
+const commandRanAndEnded = (t: T, id = "b1") => {
+  sendSystem(t, { subtype: "task_started", task_id: id, tool_use_id: `toolu_${id}`, description: "sleep", task_type: "local_bash", is_backgrounded: true });
+  sendSystem(t, { subtype: "task_updated", task_id: id, patch: { status: "completed", end_time: Date.now() } });
+  sendSystem(t, { subtype: "task_notification", task_id: id, tool_use_id: `toolu_${id}`, status: "completed", output_file: "", summary: "done" });
+};
+
+/** Hands the backend a message of the main thread as if the session had sent it. */
+const feed = (t: T, threadId: string, m: Record<string, unknown>) =>
+  (t.backend as unknown as { onSdkMessage(id: string, m: unknown): void }).onSdkMessage(threadId, { uuid: crypto.randomUUID(), session_id: "s", ...m });
+const ownTurnBegins = (t: T, threadId: string) =>
+  feed(t, threadId, { type: "assistant", parent_tool_use_id: null, message: { role: "assistant", content: [{ type: "text", text: "The command finished." }] } });
+const ownTurnEnds = (t: T, threadId: string) => feed(t, threadId, { type: "result", subtype: "success", is_error: false, result: "", total_cost_usd: 0 });
+
+/** A thread whose first turn is over and seen, so later alerts are its own. */
+const idleThread = async (t: T) => {
+  const thread = await start(t, "hello");
+  await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+  await settle();
+  t.backend.markThreadSeen(thread.id);
+  return thread;
+};
+
+
 describe("background tasks", () => {
   it("keeps a thread working while its background command runs, and calls the user over once it's reported", async () => {
     const t = await project();
@@ -58,8 +82,7 @@ describe("background tasks", () => {
     t.backend.markThreadSeen(thread.id);
     const before = alerts(t, thread.id);
 
-    sendSystem(t, { subtype: "task_started", task_id: "b1", tool_use_id: "toolu_b1", description: "sleep", task_type: "local_bash", is_backgrounded: true });
-    sendSystem(t, { subtype: "task_notification", task_id: "b1", tool_use_id: "toolu_b1", status: "completed", output_file: "", summary: "done" });
+    commandRanAndEnded(t);
     // A report turn is expected, so it's working meanwhile.
     expect(t.statusOf(thread.id)).toBe("running");
     expect(alerts(t, thread.id)).toBe(before);
@@ -148,5 +171,86 @@ describe("background tasks", () => {
     expect(second.thread(thread.id)).toMatchObject({ status: "idle" });
     expect(second.thread(thread.id)!.attentionAt).not.toBeNull();
     second.backend.shutdown();
+  });
+
+  it("leaves a thread snoozed while its command ran alone after a restart", async () => {
+    const t = await project();
+    const thread = await start(t, "run a slow command in the background");
+    await waitFor(() => t.results(thread.id).length === 1, "the turn's result");
+    t.backend.snoozeThread(thread.id, 60);
+    t.backend.shutdown();
+    const second = await makeBackend(t.dir);
+    expect(second.thread(thread.id)!.attentionAt).toBeNull();
+    second.backend.shutdown();
+  });
+
+  it("counts a task that ends with its update, before its notification, as reported", async () => {
+    const t = await project({ ownTurnWaitMs: 60_000 });
+    const thread = await idleThread(t);
+    const before = alerts(t, thread.id);
+    sendSystem(t, { subtype: "task_started", task_id: "b1", description: "sleep", task_type: "local_bash", is_backgrounded: true });
+    sendSystem(t, { subtype: "task_updated", task_id: "b1", patch: { status: "completed" } });
+    await settle();
+    // Not called over before the report turn, nor by the notification that follows the update.
+    expect(t.statusOf(thread.id)).toBe("running");
+    sendSystem(t, { subtype: "task_notification", task_id: "b1", status: "completed", output_file: "", summary: "done" });
+    ownTurnBegins(t, thread.id);
+    ownTurnEnds(t, thread.id);
+    await settle();
+    expect(t.statusOf(thread.id)).toBe("idle");
+    expect(alerts(t, thread.id)).toBe(before + 1);
+    t.backend.shutdown();
+  });
+
+  it("keeps working through a report turn that outlasts the wait", async () => {
+    const t = await project({ ownTurnWaitMs: 50 });
+    const thread = await idleThread(t);
+    commandRanAndEnded(t);
+    ownTurnBegins(t, thread.id);
+    await new Promise((r) => setTimeout(r, 150));
+    expect(t.statusOf(thread.id)).toBe("running");
+    ownTurnEnds(t, thread.id);
+    await settle();
+    expect(t.statusOf(thread.id)).toBe("idle");
+    t.backend.shutdown();
+  });
+
+  it("sends a message queued during the wait once it gives up", async () => {
+    const t = await project({ ownTurnWaitMs: 100 });
+    const thread = await idleThread(t);
+    commandRanAndEnded(t);
+    t.backend.sendMessage(thread.id, "hello again");
+    expect(t.queued(thread.id)).toEqual(["hello again"]);
+    await waitFor(() => t.results(thread.id).length === 2 && t.statusOf(thread.id) === "idle", "the queued message's turn");
+    expect(t.queued(thread.id)).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("sends a queued message at once with Send now during the wait", async () => {
+    const t = await project({ ownTurnWaitMs: 60_000 });
+    const thread = await idleThread(t);
+    commandRanAndEnded(t);
+    t.backend.sendMessage(thread.id, "hello again");
+    await t.backend.sendQueuedMessage(t.backend.getQueue(thread.id).items[0].id, "now");
+    expect(t.queued(thread.id)).toEqual([]);
+    await waitFor(() => t.results(thread.id).length === 2 && t.statusOf(thread.id) === "idle", "the message's turn");
+    t.backend.shutdown();
+  });
+
+  it("stops at once when Stop is pressed during the wait, and doesn't label a later report turn stopped", async () => {
+    const t = await project({ ownTurnWaitMs: 60_000 });
+    const thread = await idleThread(t);
+    commandRanAndEnded(t);
+    expect(t.statusOf(thread.id)).toBe("running");
+    await t.backend.interruptThread(thread.id);
+    expect(t.statusOf(thread.id)).toBe("idle");
+    // The session takes its report turn anyway.
+    ownTurnBegins(t, thread.id);
+    expect(t.statusOf(thread.id)).toBe("running");
+    ownTurnEnds(t, thread.id);
+    await settle();
+    expect(t.statusOf(thread.id)).toBe("idle");
+    expect(t.eventKinds(thread.id)).not.toContain("interrupted");
+    t.backend.shutdown();
   });
 });

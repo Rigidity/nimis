@@ -374,6 +374,8 @@ export class FakeRunner implements AgentRunner {
       )
       .then(async (status) => {
         this.tasks.delete(taskId);
+        // Like Claude Code: the task's own update first, then the notification.
+        this.emit({ type: "system", subtype: "task_updated", task_id: taskId, patch: { status: status === "completed" ? "completed" : "killed", end_time: Date.now() } });
         const summary = status === "completed" ? `Background command "${description}" completed (exit code 0)` : `Background command "${description}" was stopped`;
         this.emit({ type: "system", subtype: "task_notification", task_id: taskId, tool_use_id: toolUseId, status, output_file: `/tmp/fake/${taskId}.output`, summary, duration_ms: Date.now() - startedAt });
         if (status === "completed") await this.reportInOwnTurn(`The background command "${description}" finished: every benchmark ran within 2% of the last run.`);

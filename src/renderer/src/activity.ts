@@ -21,8 +21,8 @@ function attentionSince(thread: Thread): number {
   return thread.attentionAt ?? thread.updatedAt;
 }
 
-/** How many of a thread's tasks count as activity, of any kind; none when it has no counts. */
-export function activeTasks(tasks: TaskCounts | undefined): number {
+/** How many of a thread's tasks count as activity, of any kind; 0 when it has no counts. */
+export function taskCount(tasks: TaskCounts | undefined): number {
   return (tasks?.subagents ?? 0) + (tasks?.otherTasks ?? 0);
 }
 
@@ -32,12 +32,12 @@ export function activeTasks(tasks: TaskCounts | undefined): number {
  * isn't done until they end.
  */
 export function waitingOnUser(thread: Thread, isSeen: (t: Thread) => boolean, tasks?: TaskCounts): boolean {
-  return needsAttention(thread) && !isSeen(thread) && !(thread.status === "idle" && activeTasks(tasks) > 0);
+  return needsAttention(thread) && !isSeen(thread) && !(thread.status === "idle" && taskCount(tasks) > 0);
 }
 
 /** `isSeen` picks out the thread in front of the user, which doesn't wait on them whatever it last did. */
 export function activity(threads: Thread[], tasks: Readonly<Record<string, TaskCounts>>, isSeen: (t: Thread) => boolean = () => false): Activity {
-  const running = threads.filter((t) => t.status === "running" || isSettingUp(t.status) || activeTasks(tasks[t.id]) > 0);
+  const running = threads.filter((t) => t.status === "running" || isSettingUp(t.status) || taskCount(tasks[t.id]) > 0);
   return {
     running,
     agents: threads.filter((t) => t.status === "running").length,
@@ -54,4 +54,12 @@ export function plural(n: number, noun: string): string {
 /** "1 thread", "3 threads". */
 export function count(n: number, noun: string): string {
   return `${n} ${plural(n, noun)}`;
+}
+
+/** What a thread's session is running, in words: "1 sub-agent", "2 sub-agents and 1 background task". */
+export function tasksText(tasks: TaskCounts | undefined): string {
+  const parts = [];
+  if (tasks?.subagents) parts.push(count(tasks.subagents, "sub-agent"));
+  if (tasks?.otherTasks) parts.push(count(tasks.otherTasks, "background task"));
+  return parts.join(" and ");
 }

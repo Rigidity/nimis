@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { indicatorLabel, tasksText, threadIndicator } from "./ThreadStatusIcon";
+import { tasksText } from "./activity";
+import { indicatorLabel, threadIndicator } from "./ThreadStatusIcon";
 
 const agents = (n: number) => ({ subagents: n, otherTasks: 0 });
 const commands = (n: number) => ({ subagents: 0, otherTasks: n });
