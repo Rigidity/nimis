@@ -1,3 +1,5 @@
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { BROWSER_TOOL_PREFIX, type BrowserState } from "@shared/types";
 import { DEMO_PAGES, FakeBrowserHost } from "../sandbox/fakeBrowser";
@@ -87,6 +89,51 @@ describe("the embedded browser", () => {
     });
     expect(images).toHaveLength(1);
     expect(images[0].source?.data).toBe("");
+    // But saved to a file the timeline shows it from, which goes with the thread.
+    const name = (images[0] as { nimisImage?: string }).nimisImage!;
+    expect(name).toMatch(/^[0-9a-f]{64}\.png$/);
+    expect(t.backend.toolImage(thread.id, name)).toMatch(/^data:image\/png;base64,iVBORw0KGgo/);
+    await t.backend.deleteThread(thread.id, false);
+    expect(t.backend.toolImage(thread.id, name)).toBeNull();
+  });
+
+  /** Runs a "browse" turn, whose screenshot is saved for the thread, and returns the image's file name. */
+  async function browseAndShoot(t: Awaited<ReturnType<typeof browsing>>, workspace: "local" | "worktree") {
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "browse", workspace, permissionMode: "bypassPermissions" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
+    const name = JSON.stringify(t.backend.getEvents(thread.id)).match(/"nimisImage":"([^"]+)"/)?.[1];
+    expect(name).toBeDefined();
+    expect(t.backend.toolImage(thread.id, name!)).not.toBeNull();
+    return { thread, name: name! };
+  }
+
+  it("removes the images of a removed project's threads", async () => {
+    const t = await browsing();
+    const { thread, name } = await browseAndShoot(t, "local");
+    await t.backend.removeProject(t.project.id);
+    expect(t.backend.toolImage(thread.id, name)).toBeNull();
+  });
+
+  it("keeps a thread's images when its delete is refused", async () => {
+    const t = await browsing();
+    const { thread, name } = await browseAndShoot(t, "worktree");
+    writeFileSync(join(t.thread(thread.id)!.worktreePath!, "work.txt"), "unsaved\n");
+    await expect(t.backend.deleteThread(thread.id, true)).rejects.toThrow(/uncommitted changes/);
+    expect(t.backend.toolImage(thread.id, name)).not.toBeNull();
+  });
+
+  it("saves no images from a session's late output after its thread is deleted", async () => {
+    const t = await browsing();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
+    await t.backend.deleteThread(thread.id, false);
+    const late = {
+      type: "user",
+      parent_tool_use_id: null,
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: "x", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } }] }] },
+    };
+    (t.backend as unknown as { onSdkMessage(threadId: string, message: unknown): void }).onSdkMessage(thread.id, late);
+    expect(existsSync(join(t.dir, "images", thread.id))).toBe(false);
   });
 
   it("closes the thread's page when the thread is settled or deleted", async () => {
@@ -171,6 +218,35 @@ describe("withoutImageData", () => {
     expect(JSON.stringify(message)).toContain("AAAA");
     const plain = { type: "user", message: { role: "user", content: "text" } } as never;
     expect(withoutImageData(plain)).toBe(plain);
+  });
+
+  it("hands each image to `save` first and keeps the name it gives", () => {
+    const message = {
+      type: "user",
+      message: {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "x",
+            content: [
+              { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } },
+              { type: "image", data: "BBBB", mimeType: "image/svg+xml" },
+            ],
+          },
+        ],
+      },
+    } as never;
+    const saved: string[] = [];
+    const stored = withoutImageData(message, (type, data) => {
+      saved.push(`${type} ${data}`);
+      return type === "image/png" ? "a.png" : null;
+    }) as unknown as { message: { content: { content: unknown[] }[] } };
+    expect(saved).toEqual(["image/png AAAA", "image/svg+xml BBBB"]);
+    expect(stored.message.content[0].content).toEqual([
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "" }, nimisImage: "a.png" },
+      { type: "image", data: "", mimeType: "image/svg+xml" },
+    ]);
   });
 
   it("drops image data from the tool's own output too, which for MCP tools repeats the content", () => {

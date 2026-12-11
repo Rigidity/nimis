@@ -28,6 +28,7 @@ import {
   toolCallState,
   turnSpend,
 } from "./timelineItems";
+import { ToolImages } from "./ToolImages";
 
 const TOOL_ICONS: Record<string, LucideIcon> = {
   Bash: SquareTerminal,
@@ -101,15 +102,19 @@ function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?:
 function ToolCall({ item, approval, live }: { item: ToolItem; approval?: ApprovalRequest; live: boolean }) {
   const state = toolCallState(item, !!approval, live);
   const command = bashCommand(item.name, item.input);
+  const label = toolLabel(item.name);
+  const images = item.result?.images ?? [];
+  const output = item.result && !item.result.isError ? item.result.text.slice(0, 20000) || (images.length ? undefined : "(no output)") : undefined;
   return (
     // Open while waiting for approval so the full input is visible before deciding.
     <Tool defaultOpen={!!approval} className="rounded-none border-0 not-first:border-t">
-      <ToolHeader title={toolLabel(item.name)} summary={toolSummary(item.input)} state={state} icon={toolIcon(item.name)} />
+      <ToolHeader title={label} summary={toolSummary(item.input)} state={state} icon={toolIcon(item.name)} />
       <ToolContent>
         <ToolInput input={item.input} code={command} language="bash" />
-        <ToolOutput output={item.result && !item.result.isError ? item.result.text.slice(0, 20000) || "(no output)" : undefined} errorText={item.result?.isError ? item.result.text : undefined} />
-        {!item.result && <div className="h-3" />}
+        <ToolOutput output={output} errorText={item.result?.isError ? item.result.text : undefined} />
+        {(!item.result || (!output && !item.result.isError)) && <div className="h-3" />}
       </ToolContent>
+      {images.length > 0 && <ToolImages images={images} label={label} />}
       {approval && <Approval request={approval} />}
     </Tool>
   );

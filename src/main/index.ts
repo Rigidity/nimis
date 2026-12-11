@@ -114,7 +114,7 @@ app.whenReady().then(async () => {
   }
   const store = new Store(databaseFile());
   writePidFile(runRoot, { pid: process.pid, dir: app.getAppPath() });
-  backend = new Backend(store, emit, undefined, undefined, undefined, { browser });
+  backend = new Backend(store, emit, undefined, undefined, undefined, { browser, imagesDir: join(app.getPath("userData"), "images") });
   registerIpc();
   createWindow();
   void backend.resumeInterrupted();

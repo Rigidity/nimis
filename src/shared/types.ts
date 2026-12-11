@@ -530,6 +530,8 @@ export interface NimisApi {
   /** Resolves with the branch it kept, if removing the worktree left a branch with unmerged commits. */
   deleteThread(threadId: string, removeWorktree: boolean): Promise<{ keptBranch: string | null }>;
   getEvents(threadId: string): Promise<StoredEvent[]>;
+  /** An image a thread's tool call returned (a `ToolImage` of kind "file") as a data: URL; null if it's gone. */
+  toolImage(threadId: string, name: string): Promise<string | null>;
   /**
    * Links an issue, PR or ticket to a thread: a GitHub URL, "owner/repo#12", "#12" (in the project's
    * GitHub repository), a Jira URL or a Jira key. Linking one that was removed brings it back.
@@ -603,6 +605,58 @@ export function toolResultText(content: unknown): string {
       .join("\n");
   }
   return content == null ? "" : JSON.stringify(content, null, 2);
+}
+
+/** The image formats the timeline shows (raster only: no SVG), and the extension nimis saves each as. */
+export const IMAGE_EXTENSIONS: Readonly<Record<string, string>> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
+
+export function isShownImageType(mediaType: unknown): mediaType is string {
+  return typeof mediaType === "string" && Object.hasOwn(IMAGE_EXTENSIONS, mediaType);
+}
+
+/**
+ * An image block's media type and base64 data: in the Messages API's shape (`source: { type:
+ * "base64", media_type, data }`) or MCP's (`data`, `mimeType`). Null for anything else, including
+ * images given by URL. Stored blocks have empty data (see `withoutImageData`).
+ */
+export function imageBlockData(block: unknown): { shape: "source" | "mcp"; mediaType: unknown; data: string } | null {
+  const b = block as { type?: unknown; source?: { type?: unknown; media_type?: unknown; data?: unknown }; data?: unknown; mimeType?: unknown } | null;
+  if (b?.type !== "image") return null;
+  if (b.source?.type === "base64" && typeof b.source.data === "string") return { shape: "source", mediaType: b.source.media_type, data: b.source.data };
+  if (typeof b.data === "string") return { shape: "mcp", mediaType: b.mimeType, data: b.data };
+  return null;
+}
+
+/**
+ * An image a tool returned, as the timeline shows it: inline, for events stored with their image
+ * data (before nimis kept images out of the database), or a file nimis saved for the thread, which
+ * `NimisApi.toolImage` reads.
+ */
+export type ToolImage = { kind: "inline"; url: string } | { kind: "file"; threadId: string; name: string };
+
+/**
+ * A tool_result block's content split for display: the images it can show, and the text, with
+ * "[image]" only for images it can't. Images come as Anthropic content blocks (`source: { type:
+ * "base64", media_type, data }`) or in MCP's shape (`data`, `mimeType`); a stored one has its data
+ * dropped and the name of the file nimis saved it to in `nimisImage` (see `withoutImageData`).
+ */
+export function toolResultParts(content: unknown, threadId: string): { text: string; images: ToolImage[] } {
+  if (!Array.isArray(content)) return { text: toolResultText(content), images: [] };
+  const images: ToolImage[] = [];
+  const rest: unknown[] = [];
+  for (const block of content as { type?: unknown; nimisImage?: unknown }[]) {
+    if (block?.type !== "image") {
+      rest.push(block);
+      continue;
+    }
+    const image = imageBlockData(block);
+    const shown = isShownImageType(image?.mediaType);
+    if (shown && typeof block.nimisImage === "string" && block.nimisImage) images.push({ kind: "file", threadId, name: block.nimisImage });
+    else if (shown && image!.data) images.push({ kind: "inline", url: `data:${image!.mediaType};base64,${image!.data}` });
+    // One that can't be shown still says there was an image.
+    else rest.push(block);
+  }
+  return { text: toolResultText(rest), images };
 }
 
 /** A thread whose session is working on a turn (including waiting for an approval). */
