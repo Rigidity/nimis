@@ -329,6 +329,25 @@ export async function fileDiff(cwd: string, base: string | null, section: Change
   return privateIndex(cwd, (env) => gitOutput(cwd, [...DIFF, "HEAD", "--", ...paths], { env, maxChars }));
 }
 
+/** The commit a checkout is on, or null if it has none (no commits yet, or it isn't a checkout). */
+export async function headCommit(cwd: string): Promise<string | null> {
+  try {
+    return await git(cwd, "rev-parse", "--verify", "--quiet", "HEAD^{commit}");
+  } catch {
+    return null;
+  }
+}
+
+/** Whether the repository has this commit. */
+export async function hasCommit(repo: string, commit: string): Promise<boolean> {
+  try {
+    await git(repo, "cat-file", "-e", `${commit}^{commit}`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function addWorktree(repo: string, path: string, branch: string, baseRef: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   await git(repo, "worktree", "add", "--no-track", "-b", branch, path, baseRef);
@@ -382,20 +401,20 @@ export function realPath(path: string): string {
  * Removes a worktree (refusing if it has uncommitted changes) and then its branch, unless the
  * branch has commits that aren't merged anywhere. Resolves with whether the branch was kept.
  */
-export async function removeWorktree(repo: string, path: string, branch: string | null): Promise<{ branchKept: boolean }> {
+export async function removeWorktree(repo: string, path: string, branch: string | null, startedAt?: BranchStart): Promise<{ branchKept: boolean }> {
   // `git worktree remove` checks for untracked files the way `git status` lists them, so with
   // status.showUntrackedFiles=no in the user's config it would delete them. Override it.
   await git(repo, "-c", "status.showUntrackedFiles=normal", "worktree", "remove", path);
-  return deleteBranch(repo, branch);
+  return deleteBranch(repo, branch, startedAt);
 }
 
 /**
  * For a worktree whose folder is already gone: forgets the missing worktree (`git worktree prune`
  * only drops entries whose folders no longer exist) and deletes its branch as `removeWorktree` would.
  */
-export async function forgetMissingWorktree(repo: string, branch: string | null): Promise<{ branchKept: boolean }> {
+export async function forgetMissingWorktree(repo: string, branch: string | null, startedAt?: BranchStart): Promise<{ branchKept: boolean }> {
   await git(repo, "worktree", "prune");
-  return deleteBranch(repo, branch);
+  return deleteBranch(repo, branch, startedAt);
 }
 
 /** `repo`'s worktrees, the main checkout first, with the branch each has checked out (null when detached). */
@@ -426,8 +445,19 @@ export async function listRemoteBranches(repo: string): Promise<string[]> {
   });
 }
 
-/** Deletes a worktree's branch unless it has commits that aren't merged anywhere. */
-export async function deleteBranch(repo: string, branch: string | null): Promise<{ branchKept: boolean }> {
+/**
+ * Where a branch was created, when that isn't from the default branch (a fork's starts where its
+ * original was). A branch still at `commit` has nothing of its own. One made just now (by a setup cut
+ * short) is deleted then; any other only if another branch has that commit too, since it may be the
+ * last one holding it (the original's branch was deleted, say).
+ */
+export interface BranchStart {
+  commit: string;
+  justMade?: boolean;
+}
+
+/** Deletes a worktree's branch unless it has commits that aren't merged anywhere (see BranchStart for `startedAt`). */
+export async function deleteBranch(repo: string, branch: string | null, startedAt?: BranchStart): Promise<{ branchKept: boolean }> {
   if (!branch) return { branchKept: false };
   try {
     // -d: git refuses if the branch isn't merged into HEAD (or its upstream).
@@ -448,12 +478,28 @@ export async function deleteBranch(repo: string, branch: string | null): Promise
         // Has commits of its own: keep it.
       }
     }
+    if (startedAt && (await unused(repo, branch, startedAt))) {
+      await git(repo, "branch", "-D", branch);
+      return { branchKept: false };
+    }
     try {
       await git(repo, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`);
       return { branchKept: true };
     } catch {
       return { branchKept: false }; // Already gone.
     }
+  }
+}
+
+/** Whether `branch` is still where it started, and so can go (see BranchStart). */
+async function unused(repo: string, branch: string, { commit, justMade }: BranchStart): Promise<boolean> {
+  try {
+    if ((await git(repo, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`)) !== commit) return false;
+    if (justMade) return true;
+    const holders = await git(repo, "for-each-ref", "--contains", commit, "--format=%(refname)", "refs/heads", "refs/remotes");
+    return holders.split("\n").some((ref) => ref && ref !== `refs/heads/${branch}`);
+  } catch {
+    return false;
   }
 }
 

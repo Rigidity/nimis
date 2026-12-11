@@ -157,6 +157,34 @@ export interface Thread {
   attentionAt: number | null;
   /** The issues, PRs and tickets linked to the thread (not ones removed from it), oldest first. */
   links: ThreadLink[];
+  /** Where the thread was forked from, if it's a fork (see NimisApi.createThread's `fork`). */
+  forkedFrom: ForkOrigin | null;
+}
+
+/**
+ * Where a fork came from: its parent thread (which may have been deleted since) and the reply it
+ * continues from, with what its session and branch start from.
+ */
+export interface ForkOrigin {
+  threadId: string;
+  /** The seq of the parent's reply the fork continues after. */
+  seq: number;
+  /** The parent's session, which the fork's session is forked from on its first message. */
+  sessionId: string;
+  /** The reply's message uuid in that session, where the fork's session cuts it off. */
+  messageUuid: string;
+  /** The commit the fork's branch started from. */
+  commit: string;
+  /**
+   * The folders the conversation's earlier messages worked in: the parent's, after its own
+   * ancestors' when it was a fork too (see forkPrompt in runner.ts).
+   */
+  cwds: string[];
+}
+
+/** A commit's short form, as git shows it. */
+export function shortCommit(commit: string): string {
+  return commit.slice(0, 7);
 }
 
 export type LinkKind = "github-issue" | "github-pr" | "jira";
@@ -479,6 +507,11 @@ export interface CreateThreadInput {
   model?: string;
   permissionMode?: PermissionMode;
   effort?: EffortLevel;
+  /**
+   * Forks this thread from the end of one of its turns: `seq` is the turn's last reply (see
+   * forkPoints). The fork runs in a new worktree whatever `workspace` says, in the same project.
+   */
+  fork?: { threadId: string; seq: number };
 }
 
 /**
@@ -1031,6 +1064,15 @@ export function resultFailed(result: { subtype?: unknown; is_error?: unknown }):
 export function resultFailure(result: { subtype?: unknown; result?: unknown }): string {
   if (result.subtype === "success") return `API error${typeof result.result === "string" && result.result ? `: ${result.result.replace(/^API Error:\s*/i, "")}` : ""}`;
   return String(result.subtype).replaceAll("_", " ");
+}
+
+/** The text blocks of an Agent SDK assistant message, joined by `separator`. */
+export function assistantText(message: unknown, separator = "\n"): string {
+  const content = (message as { message?: { content?: unknown } } | null)?.message?.content;
+  if (!Array.isArray(content)) return "";
+  return (content as { type?: unknown; text?: unknown }[])
+    .flatMap((b) => (b?.type === "text" && typeof b.text === "string" && b.text ? [b.text] : []))
+    .join(separator);
 }
 
 /** The text of a tool_result block's content: its text blocks, "[image]" for images, JSON for anything else. */

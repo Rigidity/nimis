@@ -13,6 +13,7 @@ import {
   EFFORT_LEVELS,
   PERMISSION_MODES,
   WORKSPACES,
+  type ForkOrigin,
   type LinkRole,
   type LinkSource,
   type MessageAttachment,
@@ -40,6 +41,7 @@ import {
   isBusy,
   isSettingUp,
   resultFailed,
+  shortCommit,
   resultFailure,
   imageBlockData,
   toolResultText,
@@ -48,13 +50,17 @@ import {
   type UsageStop,
   usageStopFor,
 } from "@shared/types";
+import { forkPoints } from "@shared/forks";
 import { publicLink, type StoredQueuedMessage, type Store } from "./db";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
 import {
   addWorktree,
+  type BranchStart,
   deleteBranch,
   forgetMissingWorktree,
+  hasCommit,
+  headCommit,
   isGitRepo,
   isRegisteredWorktree,
   isValidBranchPrefix,
@@ -356,6 +362,14 @@ class ThreadKeptError extends Error {
 function pollable(link: ThreadLink): { repo: string; number: number } | null {
   const item = parseGitHubRef(link.ref);
   return item && isIssueNumber(item.number) && !DONE_STATES.has(link.state) ? item : null;
+}
+
+/**
+ * Where a fork's branch started, for deleting it (see BranchStart): `justMade` while its setup is
+ * being cleaned up, before anything ran in it.
+ */
+function forkStart(thread: Thread, justMade: boolean): BranchStart | undefined {
+  return thread.forkedFrom ? { commit: thread.forkedFrom.commit, justMade } : undefined;
 }
 
 function errorMessage(err: unknown): string {
@@ -807,9 +821,9 @@ export class Backend {
       if (existsSync(w.path)) {
         const risk = await workAtRisk(w.path);
         if (risk) throw new Error(`the worktree ${w.path} it had started creating wasn't removed because ${risk}.`);
-        ({ branchKept } = await removeWorktree(project.path, w.path, w.branch));
+        ({ branchKept } = await removeWorktree(project.path, w.path, w.branch, forkStart(thread, true)));
       } else {
-        ({ branchKept } = await forgetMissingWorktree(project.path, w.branch));
+        ({ branchKept } = await forgetMissingWorktree(project.path, w.branch, forkStart(thread, true)));
       }
       // Say what was removed even when the branch was kept, so the folder going isn't a surprise.
       this.appendEvent(thread.id, { kind: "setup", stream: "info", text: branchKept ? `Removed the unfinished worktree ${w.path}.` : `Removed the unfinished worktree ${w.path} and its branch ${w.branch}.` });
@@ -819,7 +833,7 @@ export class Backend {
     const checkedOut = new Set(worktrees.map((w) => w.branch));
     for (const branch of await listBranches(project.path)) {
       if (!ours(branch) || others.has(branch) || checkedOut.has(branch)) continue;
-      if ((await deleteBranch(project.path, branch)).branchKept) throw kept(branch);
+      if ((await deleteBranch(project.path, branch, forkStart(thread, true))).branchKept) throw kept(branch);
       this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Removed the unfinished branch ${branch}.` });
     }
     this.releaseWorktreeName(thread.id);
@@ -1130,14 +1144,19 @@ export class Backend {
     return file;
   }
 
-  /** `fromThread` is the thread whose agent started this one through nimis's tools. */
+  /**
+   * `fromThread` is the thread whose agent started this one through nimis's tools. With `input.fork`,
+   * the thread is a fork of another (see prepareFork), in that thread's project.
+   */
   async createThread(input: CreateThreadInput, fromThread?: string): Promise<Thread> {
-    const project = this.store.getProject(input.projectId);
-    if (!project) throw new Error("Unknown project.");
-    const settings = this.getSettings();
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A thread needs a first message.");
     this.checkUsageStop(fromThread);
+    const fork = input.fork ? await this.prepareFork(input.fork.threadId, input.fork.seq) : null;
+    const project = fork?.project ?? this.store.getProject(input.projectId);
+    if (!project) throw new Error("Unknown project.");
+    const settings = this.getSettings();
+    const workspace = fork ? "worktree" : input.workspace;
     // Up to date before the thread's first links are found, so they land where they were found. A
     // stuck filesystem mustn't hold up the thread, though; detection waits for it then.
     await Promise.race([this.lookUpGitHubRepo(project.path), sleep(REPO_LOOKUP_WAIT_MS, undefined, { ref: false })]);
@@ -1166,8 +1185,8 @@ export class Backend {
       title: customTitle || prompt.split("\n")[0].slice(0, 80),
       titleSource: customTitle ? "user" : "prompt",
       titledAtTurn: 0,
-      status: input.workspace === "worktree" ? "creating" : "idle",
-      workspace: input.workspace,
+      status: workspace === "worktree" ? "creating" : "idle",
+      workspace,
       cwd: project.path,
       worktreePath: null,
       branch: null,
@@ -1177,6 +1196,7 @@ export class Backend {
       effort: input.effort ?? settings.defaultEffort,
       costUsd: 0,
       error: null,
+      forkedFrom: fork?.origin ?? null,
       createdAt: now,
       updatedAt: now,
     });
@@ -1184,6 +1204,7 @@ export class Backend {
     const uuid = randomUUID();
     this.appendEvent(id, { kind: "user", text: prompt, uuid, ...withAttachments(attachments) });
     this.detectLinks(id, (ctx) => linksInUserText(prompt, ctx));
+    if (fork) this.appendEvent(id, { kind: "setup", stream: "info", text: fork.note });
 
     if (thread.workspace === "worktree") {
       // Name it alongside the fetch, so the branch can be named after the title (see setUpWorktree).
@@ -1196,6 +1217,42 @@ export class Backend {
       void this.autoRetitle(id);
     }
     return thread;
+  }
+
+  /**
+   * Checks that a thread can be forked from the reply at `seq` (the end of a turn that finished, see
+   * forkPoints), and picks what the fork's branch starts from: the commit the thread was on as that
+   * turn ended, or, if none was recorded or it's gone, the commit it's on now. Returns where the fork
+   * comes from, and what setup says about it.
+   */
+  private async prepareFork(threadId: string, seq: number): Promise<{ project: Project; origin: ForkOrigin; note: string }> {
+    const parent = this.mustThread(threadId);
+    const project = this.store.getProject(parent.projectId);
+    if (!project) throw new Error("Unknown project.");
+    const point = forkPoints(this.store.listEvents(threadId)).find((p) => p.seq === seq);
+    if (!point) throw new Error("A thread can only be forked from Claude's last reply in a turn that finished.");
+    // Claude Code deletes old sessions' transcripts (after cleanupPeriodDays), and a fork can't carry
+    // on from one that's gone; say so before making anything.
+    const transcript = await this.readTranscript(point.sessionId, parent.cwd).catch(() => null);
+    if (!transcript || (!transcript.received.size && transcript.compactedAt === null)) {
+      throw new Error("Claude Code no longer has this thread's session (it deletes old ones after a while), so there's nothing for a fork to carry on from.");
+    }
+    const from = `Forked from “${parent.title}”.`;
+    const recorded = this.store.turnCommit(threadId, point.resultSeq);
+    let commit: string;
+    let note: string;
+    if (recorded && (await hasCommit(project.path, recorded))) {
+      commit = recorded;
+      note = `${from} Its branch starts from ${shortCommit(commit)}, the commit that thread was on when the reply was written.`;
+    } else {
+      const head = existsSync(parent.cwd) ? await headCommit(parent.cwd) : null;
+      if (!head) throw new Error(`Nothing to start the fork's branch from: ${recorded ? `the commit recorded for that reply (${shortCommit(recorded)}) is gone` : "no commit was recorded for that reply"}, and the thread's folder ${parent.cwd} has none either.`);
+      commit = head;
+      const why = recorded ? `The commit it was on when the reply was written (${shortCommit(recorded)}) is gone` : "No commit was recorded when the reply was written";
+      note = `${from} ${why}, so its branch starts from ${shortCommit(commit)}, the commit that thread is on now.`;
+    }
+    note += " Uncommitted changes aren't carried over.";
+    return { project, origin: { threadId, seq, sessionId: point.sessionId, messageUuid: point.uuid, commit, cwds: [...new Set([...(parent.forkedFrom?.cwds ?? []), parent.cwd])] }, note };
   }
 
   /**
@@ -1277,8 +1334,12 @@ export class Backend {
     start: Extract<SetupStart, { kind: "new" }>,
     signal: AbortSignal,
   ): Promise<{ worktreePath: string; branch: string } | null> {
-    this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Fetching and resolving the base branch…` });
-    const base = await resolveBaseRef(project.path, signal);
+    // A fork starts where its parent was (see prepareFork); anything else from the latest default branch.
+    let base = thread.forkedFrom?.commit;
+    if (!base) {
+      this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Fetching and resolving the base branch…` });
+      base = await resolveBaseRef(project.path, signal);
+    }
     signal.throwIfAborted();
     // Give the title a moment to arrive, so the branch says what the work is. If the user asks for
     // a new name meanwhile, wait for that one instead, within the same deadline.
@@ -1300,7 +1361,7 @@ export class Backend {
       await addWorktree(project.path, worktreePath, branch, base);
       if (signal.aborted) {
         // Deleted while the worktree was being created: it's brand new and nothing has run in it.
-        await removeWorktree(project.path, worktreePath, branch).catch(() => {});
+        await removeWorktree(project.path, worktreePath, branch, forkStart(thread, true)).catch(() => {});
         return null;
       }
       this.update(thread.id, { worktreePath, branch, cwd: worktreePath, status: "setting-up" });
@@ -1715,7 +1776,9 @@ export class Backend {
     if (message.type === "assistant" || message.type === "user" || message.type === "result" || (message.type === "system" && STORED_SYSTEM.has(message.subtype))) {
       // Late output from a session winding down can arrive after its thread is deleted, images and all.
       const images = this.store.hasThread(threadId) ? this.images : null;
-      this.appendEvent(threadId, { kind: "sdk", message: withoutImageData(message, images ? (type, data) => images.save(threadId, type, data) : undefined) });
+      const stored = this.appendEvent(threadId, { kind: "sdk", message: withoutImageData(message, images ? (type, data) => images.save(threadId, type, data) : undefined) });
+      // Where the thread's code was as the turn ended, for a fork from it to start from.
+      if (stored && message.type === "result" && !resultFailed(message)) void this.recordTurnCommit(threadId, stored.seq);
     }
     // Subagents (reviewers, explorers) read plenty of PRs and tickets that aren't the thread's.
     if ((message.type === "assistant" || message.type === "user") && !message.parent_tool_use_id) this.detectInToolCalls(threadId, message);
@@ -1753,6 +1816,16 @@ export class Backend {
     const status = this.store.getThread(threadId)?.status;
     if (status === "error" && failed) this.pauseQueue(threadId, QUEUE_PAUSED.failed);
     else this.drainQueue(threadId);
+  }
+
+  /** Records the commit the thread's folder is on, as the turn whose result is `resultSeq` ends. */
+  private async recordTurnCommit(threadId: string, resultSeq: number): Promise<void> {
+    const thread = this.store.getThread(threadId);
+    if (!thread || (thread.workspace === "worktree" && !thread.worktreePath)) return;
+    const commit = await headCommit(thread.cwd);
+    // The thread may have gone meanwhile, or nimis be quitting with the store closed.
+    if (!commit || this.quitting || !this.store.hasThread(threadId)) return;
+    this.store.saveTurnCommit(threadId, resultSeq, commit);
   }
 
   /**
@@ -2484,7 +2557,7 @@ export class Backend {
       // The session may have written something between the first check and exiting.
       await refuseIfAtRisk();
       try {
-        const { branchKept } = await removeWorktree(project.path, worktreePath, thread.branch);
+        const { branchKept } = await removeWorktree(project.path, worktreePath, thread.branch, forkStart(thread, false));
         if (branchKept) keptBranch = thread.branch;
       } catch (err) {
         if (!(await isRegisteredWorktree(project.path, worktreePath).catch(() => true))) {
@@ -2501,7 +2574,7 @@ export class Backend {
     if (removeWorktreeToo && project && thread.worktreePath && !worktreePath) {
       // The folder was deleted outside nimis: there are no files to lose, but the branch is still there.
       try {
-        const { branchKept } = await forgetMissingWorktree(project.path, thread.branch);
+        const { branchKept } = await forgetMissingWorktree(project.path, thread.branch, forkStart(thread, false));
         if (branchKept) keptBranch = thread.branch;
       } catch (err) {
         throw new ThreadKeptError("Couldn't delete the thread's branch.", errorMessage(err));
@@ -3130,10 +3203,13 @@ export class Backend {
     }
   }
 
-  private appendEvent(threadId: string, event: ThreadEvent): void {
+  /** Stores and sends out an event; returns it, or nothing if the thread is gone. */
+  private appendEvent(threadId: string, event: ThreadEvent): StoredEvent | undefined {
     // Late output (a runner or setup script winding down) can arrive after the thread is deleted.
     if (!this.store.hasThread(threadId)) return;
-    this.emit({ type: "thread-event", event: this.store.appendEvent(threadId, event) });
+    const stored = this.store.appendEvent(threadId, event);
+    this.emit({ type: "thread-event", event: stored });
+    return stored;
   }
 }
 

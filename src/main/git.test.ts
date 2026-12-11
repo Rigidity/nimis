@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { commit, isAlive, makeClone, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
-import { addWorktree, git, isRegisteredWorktree, isValidBranchPrefix, listBranches, listWorktrees, removeWorktree, resolveBaseRef, runSetupScript, slugify, wordSlug, workAtRisk } from "./git";
+import { commit, isAlive, makeClone, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
+import { addWorktree, deleteBranch, git, isRegisteredWorktree, isValidBranchPrefix, listBranches, listWorktrees, removeWorktree, resolveBaseRef, runSetupScript, slugify, wordSlug, workAtRisk } from "./git";
 
 /** A worktree on `branch`, created from the freshly fetched remote default branch like nimis does. */
 async function worktreeFromOrigin(dir: string, branch: string) {
@@ -163,6 +163,60 @@ describe("removeWorktree", () => {
     await expect(removeWorktree(clone, path, "test/dirty")).rejects.toThrow();
     expect(existsSync(join(path, "README.md"))).toBe(true);
     expect(sh(clone, "branch", "--list", "test/dirty")).toContain("test/dirty");
+  });
+});
+
+describe("deleteBranch with where a fork's branch started", () => {
+  /** A repository where `parent` has a commit main doesn't, and `fork` was made at it. */
+  function forked() {
+    const repo = makeRepo(join(tempDir(), "repo"));
+    sh(repo, "switch", "-q", "-c", "parent");
+    commit(repo, "p.txt", "p\n");
+    const start = sh(repo, "rev-parse", "HEAD");
+    sh(repo, "switch", "-q", "main");
+    sh(repo, "branch", "fork", start);
+    const has = (b: string) => sh(repo, "branch", "--list", b) !== "";
+    return { repo, start, has };
+  }
+
+  it("deletes a branch still at its start while another branch has that commit", async () => {
+    const { repo, start, has } = forked();
+    expect(await deleteBranch(repo, "fork", { commit: start })).toEqual({ branchKept: false });
+    expect(has("fork")).toBe(false);
+    expect(has("parent")).toBe(true);
+  });
+
+  it("counts a remote-tracking branch as holding the commit", async () => {
+    const { repo, start, has } = forked();
+    sh(repo, "update-ref", "refs/remotes/origin/parent", start);
+    sh(repo, "branch", "-D", "parent");
+    expect(await deleteBranch(repo, "fork", { commit: start })).toEqual({ branchKept: false });
+    expect(has("fork")).toBe(false);
+  });
+
+  it("keeps a branch that's the last to hold its start commit, unless it was made just now", async () => {
+    const { repo, start, has } = forked();
+    sh(repo, "branch", "-D", "parent");
+    expect(await deleteBranch(repo, "fork", { commit: start })).toEqual({ branchKept: true });
+    expect(has("fork")).toBe(true);
+    // A setup cut short made it moments ago: nothing but nimis has used it.
+    expect(await deleteBranch(repo, "fork", { commit: start, justMade: true })).toEqual({ branchKept: false });
+    expect(has("fork")).toBe(false);
+  });
+
+  it("keeps a branch that has moved on from its start, even one made just now", async () => {
+    const { repo, start, has } = forked();
+    sh(repo, "switch", "-q", "fork");
+    commit(repo, "f.txt", "f\n");
+    sh(repo, "switch", "-q", "main");
+    expect(await deleteBranch(repo, "fork", { commit: start, justMade: true })).toEqual({ branchKept: true });
+    expect(has("fork")).toBe(true);
+  });
+
+  it("keeps the branch when its start isn't a commit in the repository", async () => {
+    const { repo, has } = forked();
+    expect(await deleteBranch(repo, "fork", { commit: "0123456789abcdef0123456789abcdef01234567" })).toEqual({ branchKept: true });
+    expect(has("fork")).toBe(true);
   });
 });
 
