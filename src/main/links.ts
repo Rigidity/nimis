@@ -428,7 +428,7 @@ function parseJson(text: string): Record<string, unknown> | null {
  * A GitHub PR's or issue's title and state, from `gh … view` (JSON with --json, or its plain
  * "title:\t…" lines when not on a terminal) or a GitHub MCP read. Empty when the output has neither.
  */
-export function githubDetails(output: string): { title?: string; state?: string } {
+export function githubDetails(output: string): { title?: string; state?: GitHubState } {
   const json = parseJson(output.trim());
   const fields: Record<string, unknown> = json ?? {};
   if (!json) {

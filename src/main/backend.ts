@@ -339,7 +339,7 @@ export class Backend {
    */
   private settleWaiting = new Set<string>();
   /**
-   * Threads whose last turn the user stopped, or nimis quitting cut off. Like one that failed (its
+   * Threads whose last turn the user stopped, or that was cut off (by nimis quitting, say). Like one that failed (its
    * status is "error"), such a thread needs a look, so it isn't settled on its own until a turn ends
    * well. Only kept in memory: a stop before a restart is forgotten.
    */
@@ -1263,6 +1263,7 @@ export class Backend {
           if (isBusy(current.status)) {
             this.endTurnWithError(threadId, "The session ended before this turn finished.");
             this.pauseQueue(threadId, QUEUE_PAUSED.ended);
+            this.lastTurnStopped.add(threadId);
           }
           // An idle session ending (a settle, say) isn't activity in the thread.
           if (current.status !== "error" && current.status !== "idle") {
@@ -1486,10 +1487,6 @@ export class Backend {
   }
 
   /** Names the thread again if it's due (see titleDue) and automatic naming is on. Never rejects. */
-  private settleQuietly(threadId: string): void {
-    this.settleThread(threadId).catch((err) => console.warn(`[nimis] Couldn't settle thread ${threadId}: ${errorMessage(err)}`));
-  }
-
   private autoRetitle(threadId: string): Promise<void> {
     const thread = this.store.getThread(threadId);
     // Settling cancels naming and stops the session; this guards a result that arrives anyway.
@@ -1584,6 +1581,11 @@ export class Backend {
   }
 
   // Settling
+
+  /** Settles a thread, logging a failure rather than rejecting. */
+  private settleQuietly(threadId: string): void {
+    this.settleThread(threadId).catch((err) => console.warn(`[nimis] Couldn't settle thread ${threadId}: ${errorMessage(err)}`));
+  }
 
   /**
    * Marks a thread as done for now. Its session stops (cutting off a running turn and cancelling any

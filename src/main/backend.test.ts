@@ -2939,11 +2939,33 @@ describe("link status and auto-settle", () => {
     t.github.setState("acme/app", 1, "merged");
     await t.backend.refreshLinks();
     expect(t.thread(id)!.settledAt).toBeNull();
+    // #1's merge was dropped while #2 was open: removing #2 doesn't settle the thread for it.
+    t.backend.removeLink(id, t.link(id, "acme/app#2")!.id);
+    await t.backend.refreshLinks();
+    expect(t.thread(id)!.settledAt).toBeNull();
+    await t.backend.addLink(id, "#2");
+    await t.backend.refreshLinks();
     t.github.setState("acme/app", 2, "closed");
     await t.backend.refreshLinks();
     expect(t.thread(id)!.settledAt).not.toBeNull();
     // The issue is still open; only PRs count.
     expect(t.settledBy(id)).toEqual([["acme/app#1 merged", "acme/app#2 closed"]]);
+    t.backend.shutdown();
+  });
+
+  it("doesn't settle a thread whose session ended partway through a turn", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    t.backend.sendMessage(id, "slow");
+    await waitFor(() => t.statusOf(id) === "running", "the turn");
+    // A locked worktree is clean, so the delete stops the session, but git refuses to remove it.
+    sh(t.clone, "worktree", "lock", t.thread(id)!.worktreePath!);
+    await expect(t.backend.deleteThread(id, true)).rejects.toThrow(/thread was kept/);
+    expect(t.statusOf(id)).toBe("idle");
+    t.github.setState("acme/app", t.pr(id).number, "merged");
+    await t.backend.refreshLinks();
+    expect(t.link(id, t.pr(id).ref)?.state).toBe("merged");
+    expect(t.thread(id)!.settledAt).toBeNull();
     t.backend.shutdown();
   });
 
