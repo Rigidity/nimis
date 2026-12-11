@@ -79,6 +79,7 @@ import { type DropPlace, moveId } from "./reorder";
 import { CUSTOM_APP, openPresets } from "@shared/openIn";
 import { type OpenApps, OpenInButtons, OpenInMenuItems } from "./OpenIn";
 import { QueuePanel } from "./QueuePanel";
+import { forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
 import { ancestorIds, descendants, nestThreads, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, composerUploads, useHasAttachments, useSendGuard } from "./ComposerAttachments";
@@ -1154,7 +1155,7 @@ export function App() {
             project={currentProject}
             workspace={view.workspace}
             request={view.request}
-            fork={view.fork && { thread: forkParent, seq: view.fork.seq }}
+            fork={view.fork && { threadId: view.fork.threadId, thread: forkParent, seq: view.fork.seq }}
             template={view.templateId ? templates.find((t) => t.id === view.templateId) : undefined}
             templates={templates}
             onManageTemplates={openTemplateSettings}
@@ -1257,7 +1258,7 @@ const ComposerOptions = memo(function ComposerOptions({ threadId, permissionMode
 
 /**
  * The reply box under a thread. It holds the draft itself, so a keystroke re-renders only the
- * composer, not the thread view and its timeline.
+ * composer, not the thread view and its timeline. The draft is saved as it's typed (see drafts.ts).
  */
 const Composer = memo(function Composer({
   threadId,
@@ -1279,7 +1280,7 @@ const Composer = memo(function Composer({
   /** The snippets offered in the thread's project. */
   snippets: PromptTemplate[];
 }) {
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useDraft(threadDraftKey(threadId));
   const guard = useSendGuard();
   const focusComposer = () => textareaRef.current?.focus({ preventScroll: true });
   const { fill, dialog: fillDialog } = useTemplateFill(focusComposer);
@@ -1790,8 +1791,8 @@ function NewThread({
   /** Where the thread was asked to run; asking again (a new `request`) applies it again, keeping the prompt. Without one, the page keeps its own. */
   workspace: Workspace | undefined;
   request: number;
-  /** Makes the thread a fork of `thread` (undefined once it's deleted) after the reply at `seq`. */
-  fork?: { thread: Thread | undefined; seq: number };
+  /** Makes the thread a fork of `thread` (`threadId`; undefined once it's deleted) after the reply at `seq`. */
+  fork?: { threadId: string; thread: Thread | undefined; seq: number };
   /** A template to fill the composer with, applied again with each new `request`. */
   template: PromptTemplate | undefined;
   templates: PromptTemplate[];
@@ -1802,7 +1803,8 @@ function NewThread({
 }) {
   // A fork starts out like the thread it's forked from.
   const parent = fork?.thread;
-  const [prompt, setPrompt] = useState("");
+  // Saved as it's typed (see drafts.ts), so leaving the page or quitting doesn't lose it.
+  const [prompt, setPrompt] = useDraft(fork ? forkDraftKey(fork.threadId, fork.seq) : newThreadDraftKey(project.id));
   // What the thread will run with: one state, so a template's presets apply to the latest choices.
   const [choices, setChoices] = useState<{ workspace: Workspace; permissionMode: PermissionMode; model: string; effort: EffortLevel }>(() => ({
     workspace: requested ?? "worktree",
@@ -1843,8 +1845,7 @@ function NewThread({
     try {
       if (!prompt.trim()) return;
       if (fork && !parent) throw new Error("The thread to fork has been deleted.");
-      onCreated(
-        await window.nimis.createThread({
+      const created = await window.nimis.createThread({
           projectId: project.id,
           prompt,
           attachments: composerUploads(files),
@@ -1853,8 +1854,9 @@ function NewThread({
           model,
           effort,
           ...(fork && parent && { fork: { threadId: parent.id, seq: fork.seq } }),
-        }),
-      );
+        });
+      setPrompt("");
+      onCreated(created);
     } catch (err) {
       showError(err);
       throw err;

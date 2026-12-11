@@ -3,6 +3,7 @@ import type { ApprovalRequest, PlanUsage, Project, Settings, StoredEvent, TaskCo
 import type { PromptTemplate } from "@shared/templates";
 import { taskCount } from "./activity";
 import { bySidebarOrder } from "./reorder";
+import { drafts } from "./drafts";
 
 /** A thread's task counts from what the backend sent, keeping `old` when they're unchanged so rows showing them don't re-render. */
 function taskCounts({ subagents, otherTasks }: TaskCounts, old?: TaskCounts): TaskCounts {
@@ -25,8 +26,12 @@ export function useBackendState() {
 
   useEffect(() => {
     const api = window.nimis;
-    void api.listProjects().then(setProjects);
-    void api.listThreads().then(setThreads);
+    void Promise.all([api.listProjects(), api.listThreads()]).then(([projects, threads]) => {
+      setProjects(projects);
+      setThreads(threads);
+      // Drafts of threads and projects deleted since (by an agent, say, while the app was closed).
+      drafts.prune(new Set(threads.map((t) => t.id)), new Set(projects.map((p) => p.id)));
+    });
     void api.pendingApprovals().then(setApprovals);
     void api.getSettings().then(setSettings);
     void api.listTemplates().then(setTemplates);
@@ -57,6 +62,7 @@ export function useBackendState() {
           break;
         case "thread-deleted":
           setThreads((ts) => ts.filter((t) => t.id !== e.threadId));
+          drafts.discardThread(e.threadId);
           setTasks(({ [e.threadId]: _gone, ...rest }) => rest);
           setApprovals((as) => as.filter((a) => a.threadId !== e.threadId));
           break;
