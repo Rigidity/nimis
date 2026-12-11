@@ -5,9 +5,9 @@ import type { FileUIPart } from "ai";
 import {
   type ApprovalRequest,
   CLEANUP_DELAYS,
+  DEFAULT_SNOOZE_MINUTES,
   TITLE_LENGTHS,
   cleanupDueAt,
-  DEFAULT_SNOOZE_MINUTES,
   EFFORT_LEVELS,
   snoozeLabel,
   type EffortLevel,
@@ -82,6 +82,17 @@ import { clockTime, timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
 import { Timeline } from "./Timeline";
 import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
 import { UsageMeter } from "./UsageMeter";
+import {
+  interruptThread,
+  regenerateTitle,
+  setEffort,
+  setPermissionMode,
+  settleThread,
+  snoozeChoices,
+  snoozeThread,
+  unsettleThread,
+  unsnoozeThread,
+} from "./threadActions";
 import logoUrl from "../../../assets/icon.png";
 
 type View =
@@ -113,23 +124,12 @@ function cleanupBlocked(thread: Thread, settings: Settings | null): string | nul
   return thread.cleanupBlocked && settings && cleanupDueAt(thread, settings) !== null ? thread.cleanupBlocked : null;
 }
 
-/** The lengths a thread can be snoozed for, in minutes, from Settings (the defaults until they've loaded). */
-function snoozeChoices(settings: Settings | null): readonly number[] {
-  return settings?.snoozeMinutes ?? DEFAULT_SNOOZE_MINUTES;
-}
-
 /** When a snoozed thread comes back, in a few words: "in 2h", "soon". */
 function wakeText(thread: Thread, long = false): string {
   const left = thread.snoozedUntil! - Date.now();
   if (long) return `Back ${clockTime(thread.snoozedUntil!)}${left > 0 ? ` (in ${shortDuration(left)})` : ""}`;
   return left <= 0 ? "soon" : `in ${shortDuration(left)}`;
 }
-
-const snoozeThread = (threadId: string, minutes: number) => window.nimis.snoozeThread(threadId, minutes).catch(showError);
-const unsnoozeThread = (threadId: string) => window.nimis.unsnoozeThread(threadId).catch(showError);
-
-const settleThread = (threadId: string) => window.nimis.settleThread(threadId).catch(showError);
-const unsettleThread = (threadId: string) => window.nimis.unsettleThread(threadId).catch(showError);
 
 function basename(path: string): string {
   return path.split("/").filter(Boolean).pop() ?? path;
@@ -202,8 +202,6 @@ function TitleInput({ thread, onDone, className }: { thread: Thread; onDone: () 
     />
   );
 }
-
-const regenerateTitle = (threadId: string) => window.nimis.regenerateTitle(threadId).catch(showError);
 
 const pillTrigger = "h-7! rounded-full px-2.5 text-xs gap-1.5 shadow-none";
 
@@ -1043,8 +1041,8 @@ function StopButton({ onClick }: { onClick: () => void }) {
 const ComposerOptions = memo(function ComposerOptions({ threadId, permissionMode, effort }: { threadId: string; permissionMode: PermissionMode; effort: EffortLevel }) {
   return (
     <PromptInputTools>
-      <PermissionSelect pill value={permissionMode} onChange={(mode) => window.nimis.setPermissionMode(threadId, mode).catch(showError)} />
-      <EffortSelect pill value={effort} onChange={(effort) => window.nimis.setEffort(threadId, effort).catch(showError)} />
+      <PermissionSelect pill value={permissionMode} onChange={(mode) => void setPermissionMode(threadId, mode)} />
+      <EffortSelect pill value={effort} onChange={(effort) => void setEffort(threadId, effort)} />
     </PromptInputTools>
   );
 });
@@ -1112,7 +1110,7 @@ const Composer = memo(function Composer({
 function ComposerSend({ threadId, busy, canSend, hasText }: { threadId: string; busy: boolean; canSend: boolean; hasText: boolean }) {
   const hasAttachments = useHasAttachments();
   const hasDraft = hasText || hasAttachments;
-  if (busy && !hasDraft) return <StopButton onClick={() => window.nimis.interruptThread(threadId).catch(showError)} />;
+  if (busy && !hasDraft) return <StopButton onClick={() => void interruptThread(threadId)} />;
   return (
     <PromptInputSubmit className="rounded-full" disabled={!canSend || !hasDraft} aria-label="Send">
       <ArrowUp />
