@@ -8,7 +8,7 @@ import {
   type SDKMessage,
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import { BROWSER_SERVER, type EffortLevel, type PermissionMode, type Thread } from "@shared/types";
+import { BROWSER_SERVER, type EffortLevel, type ForkOrigin, type PermissionMode, type Thread } from "@shared/types";
 import type { MessageContent } from "./attachments";
 import { BROWSER_INSTRUCTIONS } from "./browserTools";
 import type { Transcript } from "./resume";
@@ -158,6 +158,18 @@ export function safetyCheckOf(options: AskDetails): SafetyCheck | null {
 }
 
 /**
+ * Tells a fork's session that the conversation so far happened in another thread's folder, so it
+ * works in its own worktree rather than following the earlier messages' paths into the original's.
+ */
+export function forkPrompt(thread: Pick<Thread, "cwd" | "branch">, origin: ForkOrigin): string {
+  return [
+    `This conversation was forked from another thread, which works in ${origin.cwd}.`,
+    `From the fork on, you work in a separate worktree of your own, ${thread.cwd}${thread.branch ? ` on branch ${thread.branch}` : ""}, which started from commit ${origin.commit.slice(0, 7)}.`,
+    `Files and commands in the earlier messages that use paths under ${origin.cwd} belong to the other thread: don't read, run anything in, or change that folder. Use the same paths under ${thread.cwd} instead.`,
+  ].join(" ");
+}
+
+/**
  * Owns one live Claude Code session for a thread. The session stays open between turns,
  * so follow-up messages go to the same process; after an app restart the thread resumes
  * from its stored session id.
@@ -183,7 +195,8 @@ export class ThreadRunner implements AgentRunner {
         effort: thread.effort,
         // Lets the user switch a live session into bypass mode later; it does not enable it.
         allowDangerouslySkipPermissions: true,
-        systemPrompt: { type: "preset", preset: "claude_code" },
+        // A fork's conversation is full of its parent's paths; every session of it is told where it works now.
+        systemPrompt: { type: "preset", preset: "claude_code", ...(thread.forkedFrom && { append: forkPrompt(thread, thread.forkedFrom) }) },
         tools: { type: "preset", preset: "claude_code" },
         // Stream text as it is written; the backend relays it without storing it.
         includePartialMessages: true,

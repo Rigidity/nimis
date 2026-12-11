@@ -78,16 +78,29 @@ describe("ThreadRunner", () => {
   it("forks a fork's first session from its parent's, cut off after the reply, and resumes its own after that", async () => {
     const nimis: NimisMcp = { server: vi.fn(() => ({}) as unknown as ReturnType<NimisMcp["server"]>), call: async () => ({ content: [] }) };
     const hooks = { onMessage: () => {}, requestApproval: async () => ({ behavior: "deny" as const, message: "" }), onExit: () => {}, nimis };
-    const forkedFrom = { threadId: "parent", seq: 7, sessionId: "parent-session", messageUuid: "reply-uuid", commit: "abc" };
-    const first = new ThreadRunner({ ...thread, forkedFrom }, hooks);
+    const forkedFrom = { threadId: "parent", seq: 7, sessionId: "parent-session", messageUuid: "reply-uuid", commit: "abcdef0123", cwd: "/work/parent" };
+    const fork = { ...thread, cwd: "/work/fork", branch: "me/fork", forkedFrom };
+    const first = new ThreadRunner(fork, hooks);
     expect(session.options).toMatchObject({ resume: "parent-session", forkSession: true, resumeSessionAt: "reply-uuid" });
+    // Told where it works now, since the conversation's paths are the parent's.
+    const prompt = session.options?.systemPrompt as { append?: string };
+    expect(prompt).toMatchObject({ type: "preset", preset: "claude_code" });
+    expect(prompt.append).toContain("forked from another thread, which works in /work/parent");
+    expect(prompt.append).toContain("/work/fork on branch me/fork, which started from commit abcdef0");
     await first.stop();
 
-    const later = new ThreadRunner({ ...thread, forkedFrom, sessionId: "own-session" }, hooks);
+    const later = new ThreadRunner({ ...fork, sessionId: "own-session" }, hooks);
     expect(session.options?.resume).toBe("own-session");
     expect(session.options).not.toHaveProperty("forkSession");
     expect(session.options).not.toHaveProperty("resumeSessionAt");
+    // Still told, every session: the earlier paths are still in the conversation.
+    expect((session.options?.systemPrompt as { append?: string }).append).toContain("/work/parent");
     await later.stop();
+
+    // A thread that isn't a fork gets the plain preset.
+    const plain = new ThreadRunner(thread, hooks);
+    expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code" });
+    await plain.stop();
   });
 
   it("forwards sub-agents' whole chat, their controls, and which sub-agent asks for approval", async () => {

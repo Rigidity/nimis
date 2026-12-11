@@ -49,6 +49,7 @@ import { publicLink, type StoredQueuedMessage, type Store } from "./db";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
 import {
   addWorktree,
+  type BranchStart,
   deleteBranch,
   forgetMissingWorktree,
   hasCommit,
@@ -326,6 +327,14 @@ class ThreadKeptError extends Error {
 function pollable(link: ThreadLink): { repo: string; number: number } | null {
   const item = parseGitHubRef(link.ref);
   return item && isIssueNumber(item.number) && !DONE_STATES.has(link.state) ? item : null;
+}
+
+/**
+ * Where a fork's branch started, for deleting it (see BranchStart): `justMade` while its setup is
+ * being cleaned up, before anything ran in it.
+ */
+function forkStart(thread: Thread, justMade: boolean): BranchStart | undefined {
+  return thread.forkedFrom ? { commit: thread.forkedFrom.commit, justMade } : undefined;
 }
 
 /** A commit's short form, as the rest of nimis shows them. */
@@ -754,9 +763,9 @@ export class Backend {
       if (existsSync(w.path)) {
         const risk = await workAtRisk(w.path);
         if (risk) throw new Error(`the worktree ${w.path} it had started creating wasn't removed because ${risk}.`);
-        ({ branchKept } = await removeWorktree(project.path, w.path, w.branch, thread.forkedFrom?.commit));
+        ({ branchKept } = await removeWorktree(project.path, w.path, w.branch, forkStart(thread, true)));
       } else {
-        ({ branchKept } = await forgetMissingWorktree(project.path, w.branch, thread.forkedFrom?.commit));
+        ({ branchKept } = await forgetMissingWorktree(project.path, w.branch, forkStart(thread, true)));
       }
       // Say what was removed even when the branch was kept, so the folder going isn't a surprise.
       this.appendEvent(thread.id, { kind: "setup", stream: "info", text: branchKept ? `Removed the unfinished worktree ${w.path}.` : `Removed the unfinished worktree ${w.path} and its branch ${w.branch}.` });
@@ -766,7 +775,7 @@ export class Backend {
     const checkedOut = new Set(worktrees.map((w) => w.branch));
     for (const branch of await listBranches(project.path)) {
       if (!ours(branch) || others.has(branch) || checkedOut.has(branch)) continue;
-      if ((await deleteBranch(project.path, branch, thread.forkedFrom?.commit)).branchKept) throw kept(branch);
+      if ((await deleteBranch(project.path, branch, forkStart(thread, true))).branchKept) throw kept(branch);
       this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Removed the unfinished branch ${branch}.` });
     }
     this.releaseWorktreeName(thread.id);
@@ -994,7 +1003,7 @@ export class Backend {
     if (!prompt) throw new Error("A thread needs a first message.");
     this.checkUsageStop(fromThread);
     const fork = input.fork ? await this.prepareFork(input.fork.threadId, input.fork.seq) : null;
-    const project = this.store.getProject(fork?.projectId ?? input.projectId);
+    const project = fork?.project ?? this.store.getProject(input.projectId);
     if (!project) throw new Error("Unknown project.");
     const settings = this.getSettings();
     const workspace = fork ? "worktree" : input.workspace;
@@ -1066,7 +1075,7 @@ export class Backend {
    * turn ended, or, if none was recorded or it's gone, the commit it's on now. Returns where the fork
    * comes from, and what setup says about it.
    */
-  private async prepareFork(threadId: string, seq: number): Promise<{ projectId: string; origin: ForkOrigin; note: string }> {
+  private async prepareFork(threadId: string, seq: number): Promise<{ project: Project; origin: ForkOrigin; note: string }> {
     const parent = this.mustThread(threadId);
     const project = this.store.getProject(parent.projectId);
     if (!project) throw new Error("Unknown project.");
@@ -1093,7 +1102,7 @@ export class Backend {
       note = `${from} ${why}, so its branch starts from ${shortCommit(commit)}, the commit that thread is on now.`;
     }
     note += " Uncommitted changes aren't carried over.";
-    return { projectId: project.id, origin: { threadId, seq, sessionId: point.sessionId, messageUuid: point.uuid, commit }, note };
+    return { project, origin: { threadId, seq, sessionId: point.sessionId, messageUuid: point.uuid, commit, cwd: parent.cwd }, note };
   }
 
   /**
@@ -1202,7 +1211,7 @@ export class Backend {
       await addWorktree(project.path, worktreePath, branch, base);
       if (signal.aborted) {
         // Deleted while the worktree was being created: it's brand new and nothing has run in it.
-        await removeWorktree(project.path, worktreePath, branch, thread.forkedFrom?.commit).catch(() => {});
+        await removeWorktree(project.path, worktreePath, branch, forkStart(thread, true)).catch(() => {});
         return null;
       }
       this.update(thread.id, { worktreePath, branch, cwd: worktreePath, status: "setting-up" });
@@ -2293,7 +2302,7 @@ export class Backend {
       // The session may have written something between the first check and exiting.
       await refuseIfAtRisk();
       try {
-        const { branchKept } = await removeWorktree(project.path, worktreePath, thread.branch, thread.forkedFrom?.commit);
+        const { branchKept } = await removeWorktree(project.path, worktreePath, thread.branch, forkStart(thread, false));
         if (branchKept) keptBranch = thread.branch;
       } catch (err) {
         if (!(await isRegisteredWorktree(project.path, worktreePath).catch(() => true))) {
@@ -2310,7 +2319,7 @@ export class Backend {
     if (removeWorktreeToo && project && thread.worktreePath && !worktreePath) {
       // The folder was deleted outside nimis: there are no files to lose, but the branch is still there.
       try {
-        const { branchKept } = await forgetMissingWorktree(project.path, thread.branch, thread.forkedFrom?.commit);
+        const { branchKept } = await forgetMissingWorktree(project.path, thread.branch, forkStart(thread, false));
         if (branchKept) keptBranch = thread.branch;
       } catch (err) {
         throw new ThreadKeptError("Couldn't delete the thread's branch.", errorMessage(err));

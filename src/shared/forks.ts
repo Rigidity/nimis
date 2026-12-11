@@ -1,7 +1,7 @@
 // Where a thread can be forked from. Shared by the backend, which checks a fork's point and finds
 // the session message to cut it at, and the timeline, which offers Fork on those replies.
 
-import { resultFailed, type StoredEvent } from "./types";
+import { assistantText, resultFailed, type StoredEvent } from "./types";
 
 /** The end of a turn a thread can be forked from. */
 export interface ForkPoint {
@@ -15,7 +15,6 @@ export interface ForkPoint {
   resultSeq: number;
 }
 
-type Block = { type?: unknown; text?: unknown };
 type Message = { type?: unknown; uuid?: unknown; session_id?: unknown; parent_tool_use_id?: unknown; message?: { content?: unknown } };
 
 /**
@@ -38,9 +37,9 @@ export function forkPoints(events: readonly StoredEvent[]): ForkPoint[] {
     // A sub-agent's traffic isn't the thread's conversation.
     if (typeof m.parent_tool_use_id === "string" && m.parent_tool_use_id) continue;
     if (m.type === "assistant") {
-      const content = Array.isArray(m.message?.content) ? (m.message.content as Block[]) : [];
+      const content = Array.isArray(m.message?.content) ? (m.message.content as { type?: unknown }[]) : [];
       if (content.some((b) => b?.type === "tool_use")) reply = null;
-      else if (content.some((b) => b?.type === "text" && typeof b.text === "string" && b.text.trim()) && typeof m.uuid === "string" && typeof m.session_id === "string") {
+      else if (assistantText(m).trim() && typeof m.uuid === "string" && typeof m.session_id === "string") {
         reply = { seq, uuid: m.uuid, sessionId: m.session_id };
       }
       // Thinking alone leaves the reply before it standing.

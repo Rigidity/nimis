@@ -435,16 +435,18 @@ export class Store {
 
   /** Adds the thread above its project's other threads, not settled. Returns it as stored. */
   insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked" | "snoozedUntil" | "links" | "attentionAt" | "forkedFrom"> & { forkedFrom?: ForkOrigin | null }): Thread {
+    // Named only for a fork, so tests that play an older schema forward can still add threads.
+    const fork = t.forkedFrom ? { column: ", forked_from", value: ", ?", params: [JSON.stringify(t.forkedFrom)] } : { column: "", value: "", params: [] };
     this.db
       .prepare(
         `INSERT INTO threads (id, project_id, title, title_source, titled_at_turn, status, workspace, cwd, worktree_path, branch, session_id, model,
-           permission_mode, effort, cost_usd, error, forked_from, position, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+           permission_mode, effort, cost_usd, error${fork.column}, position, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${fork.value},
            (SELECT COALESCE(MIN(position), 1) - 1 FROM threads WHERE project_id = ?), ?, ?)`,
       )
       .run(
         t.id, t.projectId, t.title, t.titleSource, t.titledAtTurn, t.status, t.workspace, t.cwd, t.worktreePath, t.branch, t.sessionId, t.model,
-        t.permissionMode, t.effort, t.costUsd, t.error, t.forkedFrom ? JSON.stringify(t.forkedFrom) : null, t.projectId, t.createdAt, t.updatedAt,
+        t.permissionMode, t.effort, t.costUsd, t.error, ...fork.params, t.projectId, t.createdAt, t.updatedAt,
       );
     return this.getThread(t.id)!;
   }

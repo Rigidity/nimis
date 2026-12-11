@@ -160,6 +160,8 @@ export interface ForkOrigin {
   messageUuid: string;
   /** The commit the fork's branch started from. */
   commit: string;
+  /** The folder the parent worked in, which the conversation's paths point to (see forkPrompt in runner.ts). */
+  cwd: string;
 }
 
 export type LinkKind = "github-issue" | "github-pr" | "jira";

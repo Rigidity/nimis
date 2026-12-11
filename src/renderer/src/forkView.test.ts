@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ForkOrigin, StoredEvent, Thread } from "@shared/types";
 import { forkAnchors, forksByReply, replyText, threadFamily } from "./forkView";
 
-const origin = (threadId: string, seq: number): ForkOrigin => ({ threadId, seq, sessionId: "s", messageUuid: "m", commit: "c" });
+const origin = (threadId: string, seq: number): ForkOrigin => ({ threadId, seq, sessionId: "s", messageUuid: "m", commit: "c", cwd: "/p" });
 const thread = (id: string, createdAt: number, forkedFrom: ForkOrigin | null = null) => ({ id, title: `T ${id}`, createdAt, forkedFrom }) as Thread;
 
 describe("threadFamily", () => {

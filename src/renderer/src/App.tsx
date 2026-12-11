@@ -730,8 +730,8 @@ export function App() {
     setView({ kind: "new-thread", projectId, workspace, request: ++newThreadRequests.current });
   // Kept for the app's lifetime, so the memoized thread view and timeline don't re-render for them.
   const forkThread = useCallback(
-    (thread: Thread, seq: number) =>
-      setView({ kind: "new-thread", projectId: thread.projectId, workspace: "worktree", request: ++newThreadRequests.current, fork: { threadId: thread.id, seq } }),
+    (projectId: string, threadId: string, seq: number) =>
+      setView({ kind: "new-thread", projectId, workspace: "worktree", request: ++newThreadRequests.current, fork: { threadId, seq } }),
     [],
   );
   const openThreadAt = useCallback((threadId: string, seq?: number) => setView({ kind: "thread", threadId, ...(seq === undefined ? {} : { at: { seq } }) }), []);
@@ -1231,7 +1231,7 @@ const ThreadView = memo(function ThreadView({
   /** The thread it was forked from, and its forks. */
   family: ThreadFamily | null;
   /** Starts a fork of the thread after the reply at `seq`. */
-  onFork: (thread: Thread, seq: number) => void;
+  onFork: (projectId: string, threadId: string, seq: number) => void;
   /** Opens a thread, at a message if `seq` is given. */
   onOpenThread: (threadId: string, seq?: number) => void;
 }) {
@@ -1239,10 +1239,7 @@ const ThreadView = memo(function ThreadView({
   // The replies it can be forked after; the latest is what the header's Fork forks from.
   const forkSeqs = useMemo(() => new Set(forkPoints(events).map((p) => p.seq)), [events]);
   const latestForkPoint = forkSeqs.size ? [...forkSeqs].at(-1)! : null;
-  // Read through a ref, so the timeline (which gets this) doesn't re-render whenever the thread updates.
-  const latestThread = useRef(thread);
-  latestThread.current = thread;
-  const forkAt = useCallback((seq: number) => onFork(latestThread.current, seq), [onFork]);
+  const forkAt = useCallback((seq: number) => onFork(thread.projectId, thread.id, seq), [onFork, thread.projectId, thread.id]);
   const browser = useBrowserPanel(thread.id);
   const [changesOpen, setChangesOpen] = useChangesPanel(thread.id);
   const changeTotals = useChangeTotals(thread.id);
