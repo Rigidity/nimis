@@ -310,10 +310,10 @@ interface FakeWindow {
 }
 const fakeUsage = { fiveHour: {} as FakeWindow, weekly: {} as FakeWindow };
 
-/** Puts the fake account's usage back where it starts: 50% of the 5-hour limit, 15% of the weekly one. */
+/** Puts the fake account's usage back where it starts: 42% of the 5-hour limit halfway through it (in reserve, and over pace after three turns), 15% of the weekly one. */
 export function resetFakeUsage(): void {
   const now = Date.now() / 1000;
-  fakeUsage.fiveHour = { used: 0.5, perTurn: 0.04, resetsAt: now + 2.5 * 3600, periodSeconds: 5 * 3600 };
+  fakeUsage.fiveHour = { used: 0.42, perTurn: 0.04, resetsAt: now + 2.5 * 3600, periodSeconds: 5 * 3600 };
   fakeUsage.weekly = { used: 0.15, perTurn: 0.01, resetsAt: now + 3.2 * 86400, periodSeconds: 7 * 86400 };
 }
 resetFakeUsage();
