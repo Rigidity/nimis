@@ -37,17 +37,24 @@ export function lostTasksNote(tasks: LostTask[], turnEnded: boolean): string {
 }
 
 /**
- * Whether nothing has happened in the thread since nimis last resumed it only for background tasks a
- * quit ended: no message of the user's, and no turn after the resumed one (such as one reporting a
- * task it started again). Resuming it again would start a turn every time nimis restarts, for work
- * (a dev server, say) nobody is waiting on.
+ * How many times in a row nimis has resumed the thread after a restart only for background tasks the
+ * restart ended, with nothing else happening since each: no message of the user's, and no turn but the
+ * resumed one (such as one reporting a task it started again). A thread waiting on a watcher it starts
+ * again each time is resumed again; one running a dev server nobody waits on would be, every restart.
  */
-export function idleSinceLostTasks(events: StoredEvent[]): boolean {
-  const resumed = events.findLastIndex(({ event }) => event.kind === "resumed" && event.turnEnded === true);
-  if (resumed < 0) return false;
-  const after = events.slice(resumed + 1);
-  if (after.some(({ event }) => event.kind === "user")) return false;
-  return after.filter(({ event }) => event.kind === "sdk" && (event.message as ResultMessage).type === "result").length <= 1;
+export function lostTaskResumesInARow(events: StoredEvent[]): number {
+  let count = 0;
+  let results = 0;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const { event } = events[i];
+    if (event.kind === "user") break;
+    if (event.kind === "sdk" && (event.message as ResultMessage).type === "result") results++;
+    if (event.kind !== "resumed") continue;
+    if (!event.turnEnded || results > 1) break;
+    count++;
+    results = 0;
+  }
+  return count;
 }
 
 /** The command of the Bash call `toolUseId` among the thread's stored events, if it's there. */

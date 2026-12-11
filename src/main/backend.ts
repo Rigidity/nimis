@@ -104,7 +104,7 @@ import { messageContent, saveAttachments, withAttachments } from "./attachments"
 import { ChangeTracker } from "./changes";
 import type { ChangeSection, ChangeTotals, ThreadChanges } from "@shared/types";
 import { type AgentRunner, readTranscript, type RunnerFactory, type SafetyCheck, ThreadRunner, type TranscriptReader } from "./runner";
-import { answeredUuids, commandOf, idleSinceLostTasks, inOwnTurn, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
+import { answeredUuids, commandOf, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
 
 /**
@@ -217,6 +217,11 @@ const OWN_TURN_WAIT_MS = 30_000;
 
 const QUIT_MID_TURN = "nimis quit during this turn.";
 const QUIT_WITH_TASKS = "nimis quit while this thread's background tasks were running, which ended them.";
+/**
+ * How many times in a row a thread is resumed after a restart only for background tasks the restart
+ * ended, with nothing else happening in between (see lostTaskResumesInARow), before it's left for the user.
+ */
+const MAX_LOST_TASK_RESUMES = 3;
 const QUIT_MID_SETUP = "nimis quit while this thread was being set up.";
 
 /** Why a thread's queue stopped sending by itself (see ThreadQueue.paused). */
@@ -584,7 +589,7 @@ export class Backend {
     // when it can't be resumed, it's idle and resumes on the next message.
     for (const t of store.listThreads()) {
       const tasks = lost[t.id]?.tasks ?? [];
-      // Shown as working while it waited to be resumed for lost tasks, when nimis crashed: no turn was cut off.
+      // Shown as working while it waited to be resumed for lost tasks when nimis quit or crashed: no turn was cut off.
       const waitedOnTasks = lost[t.id]?.turnEnded === true && t.status === "running";
       if (isBusy(t.status) && !waitedOnTasks) {
         // The turn ended without a result, so its usage was reported but its cost never will be,
@@ -598,14 +603,23 @@ export class Backend {
         else this.cutOff(t.id, QUIT_MID_TURN);
       } else if (tasks.length && (t.status === "idle" || waitedOnTasks)) {
         // Its turn was over, but it was waiting on background work the quit ended: it's resumed to
-        // deal with that, and works until then like a thread whose turn was cut off. Not when nothing
-        // has happened in it since it was last resumed for that (a dev server it started again, say),
-        // or every restart would cost a turn.
-        if (t.settledAt === null && resumeOnLaunch && !resumedBefore.has(t.id) && !idleSinceLostTasks(store.listEvents(t.id))) {
+        // deal with that, and works until then like a thread whose turn was cut off. Not when it has
+        // been resumed for that several times in a row with nothing else happening (a dev server it
+        // starts again each time, say), or every restart would cost a turn.
+        const inARow = resumeOnLaunch ? lostTaskResumesInARow(store.listEvents(t.id)) : 0;
+        if (t.settledAt !== null) {
+          // Settled as nimis quit, before its session had stopped: it's done.
+          if (waitedOnTasks) this.update(t.id, { status: "idle", updatedAt: t.updatedAt });
+        } else if (resumeOnLaunch && !resumedBefore.has(t.id) && inARow < MAX_LOST_TASK_RESUMES) {
           this.resumes.set(t.id, { held: [], lost: { tasks, turnEnded: true } });
           if (t.status !== "running") this.update(t.id, { status: "running", updatedAt: t.updatedAt });
-        } else if (waitedOnTasks) {
-          this.update(t.id, { status: "idle", updatedAt: t.updatedAt });
+        } else {
+          const why = !resumeOnLaunch
+            ? ""
+            : resumedBefore.has(t.id)
+              ? " It had already been resumed once after nimis quit, so it wasn't resumed again. Send a message to carry on."
+              : ` It had been resumed for that ${inARow} times in a row with nothing else happening in between, so it wasn't resumed again. Send a message to carry on.`;
+          this.cutOff(t.id, QUIT_WITH_TASKS + why);
         }
       }
       // A setup that was cut off waits for resumeInterrupted() to set the thread up again.
@@ -701,7 +715,8 @@ export class Backend {
     const record: Record<string, RecordedTasks> = {};
     for (const [threadId, tasks] of this.tasks) {
       const live = [...tasks].filter(([, t]) => t.active && inBackground(tasks, t));
-      if (live.length) record[threadId] = { tasks: live.map(([id, t]) => ({ id, ...(t.type ? { type: t.type } : {}), description: t.description, ...(t.toolUseId ? { toolUseId: t.toolUseId } : {}) })) };
+      // Stored as JSON, which leaves out the fields a task doesn't have.
+      if (live.length) record[threadId] = { tasks: live.map(([id, t]) => ({ id, type: t.type, description: t.description, toolUseId: t.toolUseId })) };
     }
     for (const [threadId, { lost }] of this.resumes) {
       if (lost) record[threadId] = { tasks: lost.tasks, ...(lost.turnEnded ? { turnEnded: true as const } : {}) };
@@ -2871,12 +2886,6 @@ export class Backend {
     for (const timer of this.ownTurnWaits.values()) clearTimeout(timer);
     this.ownTurnWaits.clear();
     this.quitting = true;
-    // Threads still waiting to be resumed only for the background tasks they lost had no turn cut off:
-    // the next start finds them idle, and still listed with those tasks, and resumes them as this one would have.
-    for (const [threadId, { lost }] of this.resumes) {
-      const thread = this.store.getThread(threadId);
-      if (lost?.turnEnded && thread?.status === "running") this.update(threadId, { status: "idle", updatedAt: thread.updatedAt });
-    }
     if (this.sweepTimer) clearTimeout(this.sweepTimer);
     if (this.wakeTimer) clearTimeout(this.wakeTimer);
     this.scheduler.stop();

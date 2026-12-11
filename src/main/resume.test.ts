@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { commandOf, idleSinceLostTasks, inOwnTurn, lostTasksNote, planResume, RESUME_NUDGE, type Unanswered, unansweredMessages } from "./resume";
+import { commandOf, inOwnTurn, lostTaskResumesInARow, lostTasksNote, planResume, RESUME_NUDGE, type Unanswered, unansweredMessages } from "./resume";
 
 /** Events stored one millisecond apart, starting at 1. */
 function stored(...events: ThreadEvent[]): StoredEvent[] {
@@ -183,19 +183,20 @@ describe("commandOf", () => {
   });
 });
 
-describe("idleSinceLostTasks", () => {
-  const lostResume: ThreadEvent = { kind: "resumed", uuid: "n", covers: [], lostTasks: [{ id: "b1", description: "Run the dev server" }], turnEnded: true };
+describe("lostTaskResumesInARow", () => {
+  const lostResume = (uuid: string): ThreadEvent => ({ kind: "resumed", uuid, covers: [], lostTasks: [{ id: "b1", description: "Run the dev server" }], turnEnded: true });
 
-  it("is true when only the resumed turn has ended since", () => {
-    expect(idleSinceLostTasks(stored(user("u"), result("u"), lostResume))).toBe(true);
-    expect(idleSinceLostTasks(stored(user("u"), result("u"), lostResume, result("n")))).toBe(true);
+  it("counts resumes for lost tasks with only their own turn after each", () => {
+    expect(lostTaskResumesInARow(stored(user("u"), result("u"), lostResume("n")))).toBe(1);
+    expect(lostTaskResumesInARow(stored(user("u"), result("u"), lostResume("n"), result("n"), lostResume("m"), result("m")))).toBe(2);
   });
 
-  it("is false after a message of the user's or another turn, or with no such resume", () => {
-    expect(idleSinceLostTasks(stored(lostResume, result("n"), user("v")))).toBe(false);
-    expect(idleSinceLostTasks(stored(lostResume, result("n"), result()))).toBe(false);
-    expect(idleSinceLostTasks(stored(user("u"), result("u")))).toBe(false);
-    // A resume of a cut-off turn doesn't count.
-    expect(idleSinceLostTasks(stored({ kind: "resumed", uuid: "n", covers: ["u"], lostTasks: [] }, result("n")))).toBe(false);
+  it("stops at a message of the user's, another turn, or a resume of a cut-off turn", () => {
+    expect(lostTaskResumesInARow(stored(lostResume("n"), result("n"), user("v"), result("v")))).toBe(0);
+    expect(lostTaskResumesInARow(stored(lostResume("n"), result("n"), user("v"), result("v"), lostResume("m")))).toBe(1);
+    // The watcher it started again fired, and the session reported it in a turn of its own.
+    expect(lostTaskResumesInARow(stored(lostResume("n"), result("n"), result(), lostResume("m"), result("m")))).toBe(1);
+    expect(lostTaskResumesInARow(stored(lostResume("n"), result("n"), { kind: "resumed", uuid: "c", covers: ["u"] }, result("c")))).toBe(0);
+    expect(lostTaskResumesInARow(stored(user("u"), result("u")))).toBe(0);
   });
 });
