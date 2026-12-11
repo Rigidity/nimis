@@ -1,7 +1,7 @@
 // Works out how to pick up a turn that was cut off when nimis quit, from the thread's stored events
 // and the session's transcript. Kept free of the backend's state so it can be unit tested.
 
-import type { MessageAttachment, StoredEvent } from "@shared/types";
+import type { LostTask, MessageAttachment, StoredEvent } from "@shared/types";
 import { withAttachments } from "./attachments";
 
 /**
@@ -12,6 +12,42 @@ export const RESUME_NUDGE =
   "nimis, the app running this session, was restarted while you were working, so your last step may have been cut off: " +
   "a tool call may not have finished, or may have finished without you seeing its result. " +
   "Check the current state before repeating anything, then carry on where you left off.";
+
+/** What kind of background task a Claude Code task type is, as the resume note names it. */
+function taskKind(type: string | undefined): string {
+  if (type === "local_bash") return "background command";
+  if (type === "local_agent") return "background sub-agent";
+  if (type === "local_workflow") return "workflow";
+  return "background task";
+}
+
+/**
+ * Sent, hidden from the timeline, when nimis resumes a session whose background tasks a restart ended,
+ * naming them so Claude can start again the ones still needed. `turnEnded`: no turn was cut off, so
+ * this is all the session is told; otherwise it follows RESUME_NUDGE.
+ */
+export function lostTasksNote(tasks: LostTask[], turnEnded: boolean): string {
+  const list = tasks.map((t) => `- ${t.description} (${taskKind(t.type)}, task ${t.id})${t.command ? `: \`${t.command}\`` : ""}`).join("\n");
+  return turnEnded
+    ? "nimis, the app running this session, was restarted after your last turn ended. That ended the background work this session was running, " +
+        `so it won't finish or report back:\n${list}\n` +
+        "Check what each was doing or waiting on, and start again any that are still needed. If none are, say so briefly."
+    : `${RESUME_NUDGE}\n\nThe restart also ended the background work this session was running, so it won't finish or report back:\n${list}\n` +
+        "Check what each was doing or waiting on, and start again any that are still needed.";
+}
+
+/** The command of the Bash call `toolUseId` among the thread's stored events, if it's there. */
+export function commandOf(events: StoredEvent[], toolUseId: string): string | undefined {
+  for (const { event } of events) {
+    if (event.kind !== "sdk") continue;
+    const m = event.message as { type?: string; message?: { content?: unknown } };
+    if (m.type !== "assistant" || !Array.isArray(m.message?.content)) continue;
+    for (const block of m.message.content as { type?: string; id?: string; input?: { command?: unknown } }[]) {
+      if (block.type === "tool_use" && block.id === toolUseId && typeof block.input?.command === "string") return block.input.command;
+    }
+  }
+  return undefined;
+}
 
 /** A message sent to a session that no result has answered. */
 export interface Unanswered {

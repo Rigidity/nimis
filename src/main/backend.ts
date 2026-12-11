@@ -96,7 +96,7 @@ import {
 import { nimisMcp } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import type { PromptTemplate, TemplateInput } from "@shared/templates";
-import type { BrowserNavigation, BrowserRect, BrowserState, BulkTitleResult, LiveTasks } from "@shared/types";
+import type { BrowserNavigation, BrowserRect, BrowserState, BulkTitleResult, LiveTasks, LostTask } from "@shared/types";
 import { type BrowserHost, browserPartition } from "./browser";
 import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
@@ -104,7 +104,7 @@ import { messageContent, saveAttachments, withAttachments } from "./attachments"
 import { ChangeTracker } from "./changes";
 import type { ChangeSection, ChangeTotals, ThreadChanges } from "@shared/types";
 import { type AgentRunner, readTranscript, type RunnerFactory, type SafetyCheck, ThreadRunner, type TranscriptReader } from "./runner";
-import { answeredUuids, inOwnTurn, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
+import { answeredUuids, commandOf, inOwnTurn, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
 
 /**
@@ -125,6 +125,15 @@ const CALIBRATION_KEY = "planUsageCalibration";
  * One still listed at the next start means nimis didn't quit cleanly during it (see resumeInterrupted).
  */
 const AUTO_RESUMED_KEY = "autoResumed";
+/**
+ * Where each thread's live background tasks are kept, by thread id, as they start and end (see
+ * recordBackgroundTasks). A quit ends them, so at the next start the threads listed here are resumed
+ * to deal with that, even when their turn had ended. Kept up to date as nimis runs, so a crash
+ * leaves them too.
+ */
+const BACKGROUND_TASKS_KEY = "backgroundTasks";
+/** A background task as it's kept under BACKGROUND_TASKS_KEY. */
+type RecordedTask = Omit<LostTask, "command"> & { toolUseId?: string };
 /**
  * Where the branch and folder each worktree being created will have are kept, by thread id, from when
  * the name is picked until the thread records them (or setup gives up). A restart finds what a cut-off
@@ -202,6 +211,7 @@ const PARTIAL_INTERVAL_MS = 50;
 const OWN_TURN_WAIT_MS = 30_000;
 
 const QUIT_MID_TURN = "nimis quit during this turn.";
+const QUIT_WITH_TASKS = "nimis quit while this thread's background tasks were running, which ended them.";
 const QUIT_MID_SETUP = "nimis quit while this thread was being set up.";
 
 /** Why a thread's queue stopped sending by itself (see ThreadQueue.paused). */
@@ -294,6 +304,10 @@ export const DEFAULT_SETTINGS: Settings = {
  */
 interface Task {
   subagent: boolean;
+  /** Claude Code's task type and description, and the tool call that started it, kept to name it after a restart. */
+  type?: string;
+  description: string;
+  toolUseId?: string;
   /** Whether it counts as activity: any task but housekeeping ("ambient") ones, such as watchers. */
   active: boolean;
   backgrounded: boolean;
@@ -451,6 +465,13 @@ export class Backend {
    */
   private resumes = new Map<string, { text: string; uuid: string; attachments?: MessageAttachment[] }[]>();
   /**
+   * Threads waiting to be resumed (they're in `resumes`) whose background tasks the last quit ended.
+   * `turnEnded`: no turn was cut off; the thread is resumed only because of them.
+   */
+  private lostTasks = new Map<string, { tasks: RecordedTask[]; turnEnded: boolean }>();
+  /** What was last written under BACKGROUND_TASKS_KEY, as JSON, so unchanged records aren't written again. */
+  private recordedTasks = "";
+  /**
    * Worktree threads whose setup the last quit cut off, waiting for resumeInterrupted() to set them
    * up again. A delete takes a thread out once it goes through.
    */
@@ -555,18 +576,29 @@ export class Backend {
     const resumeOnLaunch = this.getSettings().resumeOnLaunch;
     // Messages left queued when nimis quit wait for the user to look at them before they're sent.
     for (const threadId of store.threadsWithQueue()) this.queuePaused.set(threadId, QUEUE_PAUSED.restarted);
+    // Background tasks that were running when nimis quit, which ended with their sessions.
+    const lost = store.getValue<Record<string, RecordedTask[]>>(BACKGROUND_TASKS_KEY) ?? {};
     // Sessions don't survive an app restart. A turn that was cut off waits for resumeInterrupted();
     // when it can't be resumed, it's idle and resumes on the next message.
     for (const t of store.listThreads()) {
+      const tasks = lost[t.id] ?? [];
       if (isBusy(t.status)) {
         // The turn ended without a result, so its usage was reported but its cost never will be,
         // even if it's resumed: the resumed turn's result only covers what it does.
         this.turnCutOff();
         // Settled as nimis quit, before its session had stopped: it's done, so it isn't resumed.
         if (t.settledAt !== null) this.cutOff(t.id, QUIT_MID_TURN);
-        else if (resumeOnLaunch && !resumedBefore.has(t.id)) this.resumes.set(t.id, []);
-        else if (resumeOnLaunch) this.cutOff(t.id, `${QUIT_MID_TURN} It had already been resumed once after nimis quit, so it wasn't resumed again. Send a message to carry on.`);
+        else if (resumeOnLaunch && !resumedBefore.has(t.id)) {
+          this.resumes.set(t.id, []);
+          if (tasks.length) this.lostTasks.set(t.id, { tasks, turnEnded: false });
+        } else if (resumeOnLaunch) this.cutOff(t.id, `${QUIT_MID_TURN} It had already been resumed once after nimis quit, so it wasn't resumed again. Send a message to carry on.`);
         else this.cutOff(t.id, QUIT_MID_TURN);
+      } else if (tasks.length && t.status === "idle" && t.settledAt === null && resumeOnLaunch && !resumedBefore.has(t.id)) {
+        // Its turn was over, but it was waiting on background work the quit ended: it's resumed to
+        // deal with that, and works until then like a thread whose turn was cut off.
+        this.resumes.set(t.id, []);
+        this.lostTasks.set(t.id, { tasks, turnEnded: true });
+        this.update(t.id, { status: "running", updatedAt: t.updatedAt });
       }
       // A setup that was cut off waits for resumeInterrupted() to set the thread up again.
       if (isSettingUp(t.status)) {
@@ -575,6 +607,8 @@ export class Backend {
         else this.setupCutOff(t.id, QUIT_MID_SETUP);
       }
     }
+    // Only those waiting to be resumed are kept: the rest won't be, and a later quit shouldn't find them.
+    this.recordBackgroundTasks();
     // Past the threshold already: nothing that was cut off is resumed.
     this.updateUsageStop();
     // Bring back threads whose snooze ended while nimis was closed, and wait for the rest.
@@ -636,6 +670,35 @@ export class Backend {
     this.appendEvent(threadId, { kind: "error", text, ...(closes.length ? { closes } : {}) });
   }
 
+  /** What a thread waiting to be resumed says it was cut off by, if it's not resumed after all. */
+  private quitNote(threadId: string): string {
+    return this.lostTasks.get(threadId)?.turnEnded ? QUIT_WITH_TASKS : QUIT_MID_TURN;
+  }
+
+  /** The thread is no longer waiting to be resumed. */
+  private dropResume(threadId: string): void {
+    this.resumes.delete(threadId);
+    if (this.lostTasks.delete(threadId)) this.recordBackgroundTasks();
+  }
+
+  /**
+   * Keeps each thread's live background tasks (see BACKGROUND_TASKS_KEY), and the ones lost by the
+   * last quit of threads still waiting to be resumed. Housekeeping tasks aren't kept, nor ones a turn
+   * waits for: resuming the turn picks those up.
+   */
+  private recordBackgroundTasks(): void {
+    const record: Record<string, RecordedTask[]> = {};
+    for (const [threadId, tasks] of this.tasks) {
+      const live = [...tasks].filter(([, t]) => t.active && inBackground(tasks, t));
+      if (live.length) record[threadId] = live.map(([id, t]) => ({ id, ...(t.type ? { type: t.type } : {}), description: t.description, ...(t.toolUseId ? { toolUseId: t.toolUseId } : {}) }));
+    }
+    for (const [threadId, { tasks }] of this.lostTasks) record[threadId] = tasks;
+    const json = JSON.stringify(record);
+    if (json === this.recordedTasks) return;
+    this.recordedTasks = json;
+    this.store.setSetting(BACKGROUND_TASKS_KEY, record);
+  }
+
   private setupRecoveryFailed(threadId: string, err: unknown): void {
     this.setupCutOff(threadId, `${QUIT_MID_SETUP} Setting it up again failed: ${errorMessage(err)}`);
   }
@@ -677,11 +740,11 @@ export class Backend {
         this.endAutoResume(threadId);
         void this.stopRunner(threadId);
         if (this.store.getThread(threadId)) {
-          this.cutOff(threadId, `${QUIT_MID_TURN} Resuming it failed: ${errorMessage(err)}`);
+          this.cutOff(threadId, `${this.quitNote(threadId)} Resuming it failed: ${errorMessage(err)}`);
           this.drainQueue(threadId);
         }
       } finally {
-        this.resumes.delete(threadId);
+        this.dropResume(threadId);
       }
     }
   }
@@ -691,6 +754,7 @@ export class Backend {
     await this.deleting.get(threadId)?.catch(() => {});
     const thread = this.store.getThread(threadId);
     if (!thread || !this.resumes.has(threadId)) return;
+    const lost = this.lostTasks.get(threadId);
     let reason: string | null = null;
     let transcript: Transcript = { received: new Set(), compactedAt: null };
     if (thread.workspace === "worktree" && !thread.worktreePath) reason = "it has no worktree to run in";
@@ -701,8 +765,9 @@ export class Backend {
       } catch (err) {
         console.warn(`[nimis] Couldn't read the transcript of session ${thread.sessionId}: ${errorMessage(err)}`);
       }
-      // A session that started has at least the first message in its transcript.
-      if (!transcript.received.size && transcript.compactedAt === null) reason = "nimis couldn't read its session's transcript to see where it stopped";
+      // A session that started has at least the first message in its transcript. One whose turn had
+      // ended answered every message it received, so the transcript only matters for a cut-off turn.
+      if (!lost?.turnEnded && !transcript.received.size && transcript.compactedAt === null) reason = "nimis couldn't read its session's transcript to see where it stopped";
     }
     await this.deleting.get(threadId)?.catch(() => {});
     if (!this.resumes.has(threadId) || this.quitting || !this.store.getThread(threadId)) return;
@@ -714,19 +779,32 @@ export class Backend {
     // A turn Claude Code started by itself answers none of the user's messages, so it shows only in
     // its output; a busy thread with neither (one whose session crashed, say) has nothing to pick up.
     const ownTurn = !!plan && inOwnTurn(events);
-    if (!plan || (!plan.covers.length && !plan.resend.length && !ownTurn)) {
-      this.abandonResume(threadId, reason ? `${QUIT_MID_TURN} It wasn't resumed automatically because ${reason}. Send a message to carry on.` : QUIT_MID_TURN);
+    if (!plan || (!plan.covers.length && !plan.resend.length && !ownTurn && !lost)) {
+      const quit = this.quitNote(threadId);
+      this.abandonResume(threadId, reason ? `${quit} It wasn't resumed automatically because ${reason}. Send a message to carry on.` : quit);
       return;
     }
     // From here, messages go straight to the session; the ones held so far are in the plan's resend.
-    this.resumes.delete(threadId);
+    this.dropResume(threadId);
     this.autoResumed.add(threadId);
     this.store.setSetting(AUTO_RESUMED_KEY, [...this.autoResumed]);
-    // The note also picks up a turn of the session's own, standing for none of the user's messages then.
-    const nudge = plan.covers.length || ownTurn ? randomUUID() : undefined;
+    // The note also picks up a turn of the session's own, or tells it about background tasks it lost,
+    // standing for none of the user's messages then.
+    const nudge = plan.covers.length || ownTurn || lost ? randomUUID() : undefined;
     const resends = plan.resend.map((m) => m.uuid);
-    this.appendEvent(threadId, { kind: "resumed", ...(nudge ? { uuid: nudge } : {}), covers: plan.covers, ...(resends.length ? { resends } : {}) });
-    if (nudge) this.startTurn(threadId, RESUME_NUDGE, nudge, plan.coveredUserMessages);
+    const lostTasks = lost?.tasks.map(({ toolUseId, ...t }): LostTask => {
+      const command = toolUseId && t.type === "local_bash" ? commandOf(events, toolUseId) : undefined;
+      return { ...t, ...(command ? { command } : {}) };
+    });
+    this.appendEvent(threadId, {
+      kind: "resumed",
+      ...(nudge ? { uuid: nudge } : {}),
+      covers: plan.covers,
+      ...(resends.length ? { resends } : {}),
+      ...(lostTasks ? { lostTasks } : {}),
+      ...(lost?.turnEnded ? { turnEnded: true as const } : {}),
+    });
+    if (nudge) this.startTurn(threadId, lostTasks ? lostTasksNote(lostTasks, !!lost?.turnEnded) : RESUME_NUDGE, nudge, plan.coveredUserMessages);
     for (const m of plan.resend) this.startTurn(threadId, m.text, m.uuid, 1, false, m.attachments);
   }
 
@@ -843,7 +921,7 @@ export class Backend {
   /** Gives up on resuming a thread: closes the cut-off turn, then sends what was sent to it meanwhile. */
   private abandonResume(threadId: string, text: string, drain = true): void {
     const held = this.resumes.get(threadId) ?? [];
-    this.resumes.delete(threadId);
+    this.dropResume(threadId);
     this.cutOff(threadId, text, held.map((m) => m.uuid));
     for (const m of held) this.startTurn(threadId, m.text, m.uuid, 1, false, m.attachments);
     // Free again (if nothing was held) with no result to move the queue on.
@@ -913,7 +991,7 @@ export class Backend {
       // A branch name already suggested still names a worktree being set up.
       this.cancelTitling(id, true);
       if (this.resumes.has(id)) {
-        this.resumes.delete(id);
+        this.dropResume(id);
         this.cutOff(id, why);
       }
       const runner = this.runners.get(id);
@@ -1097,7 +1175,7 @@ export class Backend {
     const threads = this.store.listThreads(id);
     await Promise.all(threads.map((t) => this.cancelSetup(t.id)));
     for (const t of threads) {
-      this.resumes.delete(t.id);
+      this.dropResume(t.id);
       this.setupResumes.delete(t.id);
       this.endAutoResume(t.id);
       this.stopRunner(t.id);
@@ -1605,7 +1683,7 @@ export class Backend {
     if (how === "now" && this.resumes.has(threadId)) {
       // Waiting to be resumed: there's no turn to stop, only the cut-off one to close. Messages held
       // for the resume go then, and this one right after them rather than cutting them off.
-      this.abandonResume(threadId, `${QUIT_MID_TURN} It was stopped before it resumed.`, false);
+      this.abandonResume(threadId, `${this.quitNote(threadId)} It was stopped before it resumed.`, false);
       this.dispatchQueued(item);
       return;
     }
@@ -1923,6 +2001,9 @@ export class Backend {
     if (message.subtype === "task_started") {
       tasks.set(message.task_id, {
         subagent: message.task_type === "local_agent",
+        type: message.task_type,
+        description: message.description,
+        toolUseId: message.tool_use_id,
         active: !message.ambient,
         // Only sub-agents and commands say: either can run in the foreground. Other tasks (workflows,
         // backgrounded MCP tasks…) always run in the background.
@@ -1965,6 +2046,8 @@ export class Backend {
     const before = this.tasks.get(threadId);
     if (tasks?.size) this.tasks.set(threadId, tasks);
     else this.tasks.delete(threadId);
+    // Quitting ends every task, but the record is what the next start resumes threads from.
+    if (!this.quitting) this.recordBackgroundTasks();
     if (!this.store.getThread(threadId)) return;
     // A task moved to the background changes the counts but not the ids.
     const now = liveTasks(tasks);
@@ -2094,7 +2177,7 @@ export class Backend {
     if (this.resumes.has(threadId)) {
       // Stopped before its session was resumed: there's nothing to interrupt, only the cut-off turn to close.
       this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
-      this.abandonResume(threadId, `${QUIT_MID_TURN} It was stopped before it resumed.`);
+      this.abandonResume(threadId, `${this.quitNote(threadId)} It was stopped before it resumed.`);
       return;
     }
     const runner = this.runners.get(threadId);
@@ -2356,8 +2439,9 @@ export class Backend {
     this.settleWaiting.delete(threadId);
     if (this.resumes.has(threadId)) {
       // Settled before its session was resumed: it's done, so it isn't resumed, nor are messages held for it sent.
-      this.resumes.delete(threadId);
-      this.cutOff(threadId, `${QUIT_MID_TURN} It was settled before it resumed.`);
+      const quit = this.quitNote(threadId);
+      this.dropResume(threadId);
+      this.cutOff(threadId, `${quit} It was settled before it resumed.`);
     }
     // Settling isn't activity, so the thread keeps its age. A settled thread isn't snoozed: it stays settled.
     this.update(threadId, { settledAt: this.now(), cleanupBlocked: null, snoozedUntil: null, attentionAt: null, updatedAt: thread.updatedAt });
@@ -2596,7 +2680,7 @@ export class Backend {
     }
     void this.stopRunner(threadId); // In case anything started a session while the worktree was being removed.
     this.endAutoResume(threadId);
-    this.resumes.delete(threadId);
+    this.dropResume(threadId);
     this.setupResumes.delete(threadId);
     this.forgetQueue(threadId);
     const children = this.store.childThreadIds(threadId);
@@ -2773,6 +2857,12 @@ export class Backend {
     for (const timer of this.ownTurnWaits.values()) clearTimeout(timer);
     this.ownTurnWaits.clear();
     this.quitting = true;
+    // Threads still waiting to be resumed only for the background tasks they lost had no turn cut off:
+    // the next start finds them idle, and still listed with those tasks, and resumes them as this one would have.
+    for (const [threadId, { turnEnded }] of this.lostTasks) {
+      const thread = this.store.getThread(threadId);
+      if (turnEnded && thread?.status === "running") this.update(threadId, { status: "idle", updatedAt: thread.updatedAt });
+    }
     if (this.sweepTimer) clearTimeout(this.sweepTimer);
     if (this.wakeTimer) clearTimeout(this.wakeTimer);
     this.scheduler.stop();

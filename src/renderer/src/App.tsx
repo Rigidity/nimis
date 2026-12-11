@@ -2282,7 +2282,7 @@ function SettingsView({
         <SettingRow
           id="resume-on-launch"
           title="Resume interrupted threads"
-          description="When nimis starts, threads that were working when it quit carry on where they left off, without waiting for a message. Turns they finish use your plan or API credit as usual."
+          description="When nimis starts, threads that were working when it quit, or waiting on background tasks the quit ended, carry on where they left off, without waiting for a message. Turns they finish use your plan or API credit as usual."
         >
           <Checkbox id="resume-on-launch" checked={draft.resumeOnLaunch} onCheckedChange={(v) => set("resumeOnLaunch", v === true)} />
         </SettingRow>

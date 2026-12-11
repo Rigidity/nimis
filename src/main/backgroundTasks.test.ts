@@ -2,11 +2,13 @@
 // real backend and the fake agent: a thread whose turn is over waits on it rather than on the user,
 // and calls the user over once it has ended and the session is done reporting it.
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { BackendOptions } from "./backend";
 import type { RunnerHooks } from "./runner";
+import { FakeRunner } from "../sandbox/fakeRunner";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
+import { RESUME_NUDGE } from "./resume";
 
 type T = Awaited<ReturnType<typeof makeProject>>;
 
@@ -153,8 +155,9 @@ describe("background tasks", () => {
     t.backend.shutdown();
   });
 
-  it("leaves a thread that was waiting on background work needing the user after a restart", async () => {
+  it("leaves a thread that was waiting on background work needing the user after a restart that doesn't resume it", async () => {
     const t = await project();
+    await t.backend.updateSettings({ resumeOnLaunch: false });
     const thread = await start(t, "run a slow command in the background");
     await waitFor(() => t.results(thread.id).length === 1, "the turn's result");
     await settle();
@@ -397,5 +400,181 @@ describe("background tasks", () => {
     sendSystem(t, { subtype: "task_started", task_id: "c1", description: "npm test", task_type: "local_bash", is_backgrounded: false, parent_task_id: "a1" });
     expect(t.backend.liveTasks()[thread.id]).toMatchObject({ subagents: 1, otherTasks: 1 });
     t.backend.shutdown();
+  });
+});
+
+describe("resuming threads whose background tasks a restart ended", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  type B = Awaited<ReturnType<typeof makeBackend>>;
+  const resumedEvents = (b: B, threadId: string) => b.backend.getEvents(threadId).flatMap((e) => (e.event.kind === "resumed" ? [e.event] : []));
+  /** The texts sent to sessions from now on. */
+  const sentTexts = () => {
+    const sent: string[] = [];
+    vi.spyOn(FakeRunner.prototype, "send").mockImplementation(function (this: FakeRunner, content, uuid, priority) {
+      sent.push(typeof content === "string" ? content : "");
+      // The spy replaces the method; pass the message on to the fake agent as it would have gone.
+      (this as unknown as { queue: unknown[]; drain(): Promise<void> }).queue.push({ text: content, uuid, priority });
+      void (this as unknown as { drain(): Promise<void> }).drain();
+    });
+    return sent;
+  };
+
+  /** A thread whose turn has ended while its slow background command runs, and nimis quit; returns the backend started after. */
+  async function quitWithCommandRunning(options: { clean?: boolean } = {}) {
+    const first = await project();
+    const thread = await start(first, "run a slow command in the background");
+    await waitFor(() => first.results(thread.id).length === 1, "the turn's result");
+    await settle();
+    expect(first.backend.liveTasks()[thread.id]).toMatchObject({ otherTasks: 1 });
+    if (options.clean !== false) first.backend.shutdown();
+    const second = await makeBackend(first.dir);
+    // Without a clean quit, the old backend goes only once the new one has read what it left.
+    if (options.clean === false) first.backend.shutdown();
+    return { first, thread, second };
+  }
+
+  it("resumes the thread with a hidden note naming the tasks, and shows why in the timeline", async () => {
+    const { thread, second } = await quitWithCommandRunning();
+    // Working until it's resumed, like a thread whose turn was cut off.
+    expect(second.statusOf(thread.id)).toBe("running");
+    const sent = sentTexts();
+    await second.backend.resumeInterrupted();
+
+    const [resumed] = resumedEvents(second, thread.id);
+    expect(resumed).toMatchObject({
+      uuid: expect.any(String),
+      covers: [],
+      turnEnded: true,
+      lostTasks: [{ id: expect.stringMatching(/^b/), type: "local_bash", description: "Run the benchmarks", command: "sleep 5 && npm run bench" }],
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain("was restarted after your last turn ended");
+    expect(sent[0]).toContain(`- Run the benchmarks (background command, task ${resumed.lostTasks![0].id}): \`sleep 5 && npm run bench\``);
+    expect(sent[0]).not.toContain(RESUME_NUDGE);
+    // Not shown as a message from the user.
+    expect(second.eventKinds(thread.id).filter((k) => k === "user")).toHaveLength(1);
+    // The fake agent starts the command again, and the turn ends.
+    await waitFor(() => second.results(thread.id).length === 2, "the resumed turn");
+    expect(second.results(thread.id).at(-1)!.user_message_uuids).toEqual([resumed.uuid]);
+    expect(second.store.getValue("autoResumed")).toEqual([]);
+    expect(second.backend.liveTasks()[thread.id]).toMatchObject({ otherTasks: 1 });
+    second.backend.shutdown();
+  });
+
+  it("doesn't resume a thread whose background task finished before the quit", async () => {
+    const first = await project();
+    const thread = await start(first, "run the benchmarks in the background");
+    // The command finishes and the session reports it in a turn of its own.
+    await waitFor(() => first.results(thread.id).length === 2, "the report's turn");
+    await settle();
+    first.backend.shutdown();
+    const second = await makeBackend(first.dir);
+    expect(second.statusOf(thread.id)).toBe("idle");
+    await second.backend.resumeInterrupted();
+    expect(second.runnersCreated()).toBe(0);
+    expect(resumedEvents(second, thread.id)).toEqual([]);
+    second.backend.shutdown();
+  });
+
+  it("resumes after a crash too", async () => {
+    const { thread, second } = await quitWithCommandRunning({ clean: false });
+    expect(second.statusOf(thread.id)).toBe("running");
+    await second.backend.resumeInterrupted();
+    expect(resumedEvents(second, thread.id)[0]).toMatchObject({ turnEnded: true, lostTasks: [{ description: "Run the benchmarks" }] });
+    await waitFor(() => second.results(thread.id).length === 2, "the resumed turn");
+    second.backend.shutdown();
+  });
+
+  it("names the lost tasks in the note that resumes a cut-off turn", async () => {
+    const first = await project();
+    const thread = await start(first, "run a slow command in the background");
+    await waitFor(() => first.results(thread.id).length === 1, "the turn's result");
+    first.backend.sendMessage(thread.id, "a slow one");
+    await waitFor(() => first.statusOf(thread.id) === "running", "the next turn");
+    first.backend.shutdown();
+    const second = await makeBackend(first.dir);
+    const sent = sentTexts();
+    await second.backend.resumeInterrupted();
+    const [resumed] = resumedEvents(second, thread.id);
+    expect(resumed.turnEnded).toBeUndefined();
+    expect(resumed.covers).toHaveLength(1);
+    expect(resumed.lostTasks).toMatchObject([{ description: "Run the benchmarks" }]);
+    expect(sent[0].startsWith(RESUME_NUDGE)).toBe(true);
+    expect(sent[0]).toContain("The restart also ended the background work");
+    second.backend.shutdown();
+  });
+
+  it("doesn't resume it when resuming after a restart is off", async () => {
+    const first = await project();
+    await first.backend.updateSettings({ resumeOnLaunch: false });
+    const thread = await start(first, "run a slow command in the background");
+    await waitFor(() => first.results(thread.id).length === 1, "the turn's result");
+    first.backend.shutdown();
+    const second = await makeBackend(first.dir);
+    await second.backend.resumeInterrupted();
+    expect(second.statusOf(thread.id)).toBe("idle");
+    expect(second.runnersCreated()).toBe(0);
+    // Nor at a later restart with it back on: the tasks were lost once, and that's been dealt with.
+    await second.backend.updateSettings({ resumeOnLaunch: true });
+    second.backend.shutdown();
+    const third = await makeBackend(first.dir);
+    await third.backend.resumeInterrupted();
+    expect(third.runnersCreated()).toBe(0);
+    third.backend.shutdown();
+  });
+
+  it("doesn't resume a settled thread", async () => {
+    const first = await project();
+    const thread = await start(first, "run a slow command in the background");
+    await waitFor(() => first.results(thread.id).length === 1, "the turn's result");
+    // Settling stops the session, so its tasks end then, not at the quit.
+    first.backend.settleThread(thread.id);
+    first.backend.shutdown();
+    const second = await makeBackend(first.dir);
+    await second.backend.resumeInterrupted();
+    expect(second.runnersCreated()).toBe(0);
+    second.backend.shutdown();
+  });
+
+  it("sends a message written while it waits after the note", async () => {
+    const { thread, second } = await quitWithCommandRunning();
+    const sent = sentTexts();
+    second.backend.sendMessage(thread.id, "hello again");
+    await second.backend.resumeInterrupted();
+    expect(sent).toHaveLength(2);
+    expect(sent[0]).toContain("was restarted after your last turn ended");
+    expect(sent[1]).toBe("hello again");
+    const [resumed] = resumedEvents(second, thread.id);
+    expect(resumed.resends).toHaveLength(1);
+    await waitFor(() => second.results(thread.id).length === 3, "both turns");
+    second.backend.shutdown();
+  });
+
+  it("stopping it before it resumes leaves it idle, saying why", async () => {
+    const { first, thread, second } = await quitWithCommandRunning();
+    await second.backend.interruptThread(thread.id);
+    expect(second.statusOf(thread.id)).toBe("idle");
+    const last = second.backend.getEvents(thread.id).at(-1)!.event;
+    expect(last).toMatchObject({ kind: "error", text: "nimis quit while this thread's background tasks were running, which ended them. It was stopped before it resumed." });
+    await second.backend.resumeInterrupted();
+    expect(second.runnersCreated()).toBe(0);
+    // Nothing is left for a later restart.
+    second.backend.shutdown();
+    const third = await makeBackend(first.dir);
+    await third.backend.resumeInterrupted();
+    expect(third.runnersCreated()).toBe(0);
+    third.backend.shutdown();
+  });
+
+  it("resumes it at the next start if nimis quits again before it's resumed", async () => {
+    const { first, thread, second } = await quitWithCommandRunning();
+    second.backend.shutdown();
+    const third = await makeBackend(first.dir);
+    expect(third.statusOf(thread.id)).toBe("running");
+    await third.backend.resumeInterrupted();
+    expect(resumedEvents(third, thread.id)).toMatchObject([{ turnEnded: true, lostTasks: [{ description: "Run the benchmarks" }] }]);
+    await waitFor(() => third.results(thread.id).length === 2, "the resumed turn");
+    third.backend.shutdown();
   });
 });

@@ -294,6 +294,20 @@ export function parseSnoozeLength(text: string): number | null {
  * One entry in a thread's timeline. `sdk` entries hold a raw Agent SDK message;
  * the others are produced by nimis itself.
  */
+/**
+ * A background task (a command run with `run_in_background`, a background sub-agent, a workflow…) that
+ * a thread's session was running when nimis quit, which ended it.
+ */
+export interface LostTask {
+  /** Claude Code's task id. */
+  id: string;
+  /** Claude Code's task type, such as "local_bash" or "local_agent", if it gave one. */
+  type?: string;
+  description: string;
+  /** The command, for a background Bash command whose call nimis stored. */
+  command?: string;
+}
+
 export type ThreadEvent =
   /**
    * `uuid` is the one sent to the session with it, which comes back in the result that answers it.
@@ -319,8 +333,10 @@ export type ThreadEvent =
    * session to carry on, if one was needed; it stands for `covers`, the messages the session had
    * received but not answered, so they count as answered once it is (none, for a turn Claude Code
    * started by itself). `resends` are the messages the session never received, sent again after it.
+   * `lostTasks` are the background tasks the restart ended, which the hidden message named.
+   * `turnEnded` means no turn was cut off: the thread was resumed only because it lost those tasks.
    */
-  | { kind: "resumed"; uuid?: string; covers: string[]; resends?: string[] }
+  | { kind: "resumed"; uuid?: string; covers: string[]; resends?: string[]; lostTasks?: LostTask[]; turnEnded?: true }
   /**
    * Plan usage as the turn whose result follows it ended. Only for claude.ai plans, not API keys.
    * `shares` estimates how much of each window's limit the turn itself used, by window id, for

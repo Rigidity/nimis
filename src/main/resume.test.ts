@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { inOwnTurn, planResume, type Unanswered, unansweredMessages } from "./resume";
+import { commandOf, inOwnTurn, lostTasksNote, planResume, RESUME_NUDGE, type Unanswered, unansweredMessages } from "./resume";
 
 /** Events stored one millisecond apart, starting at 1. */
 function stored(...events: ThreadEvent[]): StoredEvent[] {
@@ -150,5 +150,35 @@ describe("planResume", () => {
     // Restarted twice: the first resume sent note n1 and then b again; the session took only n1.
     const events = stored(user("a"), user("b"), { kind: "resumed", uuid: "n1", covers: ["a"], resends: ["b"] });
     expect(planResume(unansweredMessages(events)!, transcript(["a", "n1"]))).toEqual({ covers: ["n1"], coveredUserMessages: 1, resend: [{ uuid: "b", text: "b" }] });
+  });
+});
+
+describe("lostTasksNote", () => {
+  const tasks = [
+    { id: "b1", type: "local_bash", description: "Watch CI", command: "gh run watch" },
+    { id: "a1", type: "local_agent", description: "Review the diff" },
+    { id: "w1", type: "local_workflow", description: "spec" },
+    { id: "m1", description: "Tail the log" },
+  ];
+
+  it("names each task with its kind, id and command", () => {
+    const note = lostTasksNote(tasks, true);
+    expect(note).toContain("- Watch CI (background command, task b1): `gh run watch`");
+    expect(note).toContain("- Review the diff (background sub-agent, task a1)\n");
+    expect(note).toContain("- spec (workflow, task w1)");
+    expect(note).toContain("- Tail the log (background task, task m1)");
+    expect(note).not.toContain(RESUME_NUDGE);
+  });
+
+  it("follows the resume note when a turn was cut off too", () => {
+    expect(lostTasksNote(tasks, false).startsWith(`${RESUME_NUDGE}\n\n`)).toBe(true);
+  });
+});
+
+describe("commandOf", () => {
+  it("finds the command of a stored Bash call", () => {
+    const events = stored({ kind: "sdk", message: { type: "assistant", message: { content: [{ type: "text", text: "hi" }, { type: "tool_use", id: "t1", name: "Bash", input: { command: "npm run dev" } }] } } });
+    expect(commandOf(events, "t1")).toBe("npm run dev");
+    expect(commandOf(events, "t2")).toBeUndefined();
   });
 });

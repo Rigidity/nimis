@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { agentChain, buildItems, buildTimeline, currentTurnStart, placeApprovals, subagentStatus, toolCallState, turnSpend } from "./timelineItems";
+import { agentChain, buildItems, buildTimeline, currentTurnStart, placeApprovals, resumedLabel, subagentStatus, toolCallState, turnSpend } from "./timelineItems";
 
 function stored(...events: ThreadEvent[]): StoredEvent[] {
   return events.map((event, i) => ({ seq: i + 1, threadId: "t", at: 0, event }));
@@ -344,5 +344,20 @@ describe("sub-agents", () => {
   it("ignores background shell tasks, and traffic under a call that isn't an agent's", () => {
     const { agents } = buildTimeline(stored(toolUse("b"), task("task_started", { task_id: "s1", tool_use_id: "b", task_type: "local_bash" }), toolUse("e", "Edit"), toolUse("x", "Glob", "e")));
     expect(agents.size).toBe(0);
+  });
+});
+
+describe("resumed rows", () => {
+  const task = { id: "b1", type: "local_bash", description: "Watch CI" };
+
+  it("says when only background tasks were lost, and keeps them", () => {
+    const [item] = buildItems(stored({ kind: "resumed", uuid: "n", covers: [], lostTasks: [task], turnEnded: true }));
+    expect(item).toEqual({ kind: "resumed", key: "1", lostTasks: [task], turnEnded: true });
+    expect(resumedLabel(item as { lostTasks?: (typeof task)[]; turnEnded?: boolean })).toBe("nimis restarted, which ended this thread's background tasks, and picked it up again");
+  });
+
+  it("says when a cut-off turn also lost background tasks", () => {
+    expect(resumedLabel({ lostTasks: [task] })).toBe("nimis restarted during this turn, which also ended its background tasks, and picked it up again");
+    expect(resumedLabel({})).toBe("nimis restarted during this turn and picked it up again");
   });
 });
