@@ -1,0 +1,175 @@
+import { describe, expect, it, vi } from "vitest";
+import type { Project, Thread } from "@shared/types";
+import { type PaletteInput, paletteGroups, shortcutCommand, type ThreadCommands } from "./paletteCommands";
+
+function thread(id: string, patch: Partial<Thread> = {}): Thread {
+  return {
+    id,
+    title: `Thread ${id}`,
+    projectId: "p1",
+    status: "idle",
+    settledAt: null,
+    snoozedUntil: null,
+    updatedAt: 0,
+    permissionMode: "default",
+    effort: "medium",
+    model: "claude-opus-5-5",
+    cwd: "/tmp/x",
+    ...patch,
+  } as Thread;
+}
+
+const projects = [{ id: "p1", name: "web" } as Project, { id: "p2", name: "api" } as Project];
+
+function view(threadId: string, browserOpen = false): ThreadCommands {
+  return { threadId, rename: vi.fn(), browserOpen, setBrowserOpen: vi.fn() };
+}
+
+function input(patch: Partial<PaletteInput> = {}): PaletteInput {
+  return {
+    page: null,
+    search: "",
+    projects,
+    threads: [],
+    currentThread: undefined,
+    view: null,
+    titling: new Set(),
+    attention: [],
+    settings: null,
+    defaultProjectId: "p1",
+    openThread: vi.fn(),
+    newThread: vi.fn(),
+    openSettings: vi.fn(),
+    ...patch,
+  };
+}
+
+const headings = (i: PaletteInput) => paletteGroups(i).map((g) => g.heading);
+const group = (i: PaletteInput, heading: string) => paletteGroups(i).find((g) => g.heading === heading)?.items ?? [];
+const ids = (i: PaletteInput, heading: string) => group(i, heading).map((x) => x.id);
+const item = (i: PaletteInput, id: string) => paletteGroups(i).flatMap((g) => g.items).find((x) => x.id === id);
+
+describe("the thread on screen's commands", () => {
+  it("aren't there without a thread on screen", () => {
+    expect(headings(input())).toEqual(["Go to", "New thread"]);
+  });
+
+  it("offer the idle thread's actions, and Rename and the browser once its view is there", () => {
+    const t = thread("a");
+    expect(ids(input({ currentThread: t }), "This thread")).toEqual(["regenerate", "snooze", "settle", "mode", "effort", "model", "open-editor", "open-terminal", "open-finder"]);
+    expect(ids(input({ currentThread: t, view: view("a") }), "This thread")).toEqual([
+      "rename",
+      "regenerate",
+      "snooze",
+      "settle",
+      "mode",
+      "effort",
+      "model",
+      "browser",
+      "open-editor", "open-terminal", "open-finder",
+    ]);
+  });
+
+  it("follow the thread's state", () => {
+    expect(ids(input({ currentThread: thread("a", { status: "running" }) }), "This thread")).toContain("stop");
+    expect(ids(input({ currentThread: thread("a") }), "This thread")).not.toContain("stop");
+
+    const waiting = input({ currentThread: thread("a", { status: "awaiting-approval" }) });
+    expect(ids(waiting, "This thread")).toContain("stop");
+    expect(item(waiting, "snooze")?.disabled).toBe(true);
+
+    const snoozed = ids(input({ currentThread: thread("a", { snoozedUntil: 1 }) }), "This thread");
+    expect(snoozed).toContain("unsnooze");
+    expect(snoozed).not.toContain("snooze");
+
+    const settled = ids(input({ currentThread: thread("a", { settledAt: 1 }) }), "This thread");
+    expect(settled).toContain("unsettle");
+    expect(settled).not.toContain("settle");
+    expect(settled).not.toContain("snooze");
+
+    expect(item(input({ currentThread: thread("a", { status: "setting-up" }) }), "settle")?.disabled).toBe(true);
+    expect(item(input({ currentThread: thread("a"), titling: new Set(["a"]) }), "regenerate")?.disabled).toBe(true);
+  });
+
+  it("show the current settings as hints, and the browser's state", () => {
+    const i = input({ currentThread: thread("a", { permissionMode: "acceptEdits", effort: "high" }), view: view("a", true) });
+    expect(item(i, "mode")?.hint).toBe("Accept edits");
+    expect(item(i, "effort")?.hint).toBe("High");
+    expect(item(i, "model")?.hint).toBe("Opus 5.5");
+    expect(item(i, "browser")?.label).toBe("Hide browser");
+    item(i, "browser")!.run!();
+    expect(i.view!.setBrowserOpen).toHaveBeenCalledWith(false);
+  });
+  it("open the thread's folder in the editor and terminal chosen in Settings, or Finder", () => {
+    const settings = { editor: "cursor", terminal: "ghostty" } as PaletteInput["settings"];
+    const i = input({ currentThread: thread("a"), settings });
+    expect(["open-editor", "open-terminal", "open-finder"].map((id) => item(i, id)?.label)).toEqual(["Open in Cursor", "Open in Ghostty", "Show in Finder"]);
+  });
+});
+
+describe("pages", () => {
+  it("list the choices with the current one checked, filtered by what's typed", () => {
+    const t = thread("a", { permissionMode: "plan" });
+    const modes = group(input({ currentThread: t, page: "mode" }), "Permission mode");
+    expect(modes.map((m) => m.label)).toEqual(["Ask before tools", "Accept edits", "Auto (classifier)", "Plan only", "Bypass permissions"]);
+    expect(modes.filter((m) => m.checked).map((m) => m.id)).toEqual(["mode:plan"]);
+    expect(ids(input({ currentThread: t, page: "mode", search: "bypass" }), "Permission mode")).toEqual(["mode:bypassPermissions"]);
+  });
+
+  it("keep a model that isn't in the list choosable, and use Settings' snooze lengths", () => {
+    const models = group(input({ currentThread: thread("a", { model: "claude-old-1" }), page: "model" }), "Model");
+    expect(models.at(-1)).toMatchObject({ id: "model:claude-old-1", checked: true });
+    const settings = { snoozeMinutes: [30, 120] } as PaletteInput["settings"];
+    expect(ids(input({ currentThread: thread("a"), page: "snooze", settings }), "Snooze for…")).toEqual(["snooze:30", "snooze:120"]);
+  });
+
+  it("fall back to the main list without a thread on screen", () => {
+    expect(headings(input({ page: "mode" }))).toEqual(["Go to", "New thread"]);
+  });
+});
+
+describe("going to a thread", () => {
+  it("offers the thread that has waited longest, other than the one on screen", () => {
+    const a = thread("a");
+    const b = thread("b", { title: "Waiting one" });
+    expect(item(input({ attention: [a, b], currentThread: a }), "need-you")?.hint).toBe("Waiting one");
+    expect(item(input({ attention: [a], currentThread: a }), "need-you")).toBeUndefined();
+    const i = input({ attention: [b] });
+    item(i, "need-you")!.run!();
+    expect(i.openThread).toHaveBeenCalledWith("b");
+  });
+
+  it("lists open threads, then snoozed, then settled, with each thread's project", () => {
+    const threads = [thread("a", { settledAt: 1, updatedAt: 3 }), thread("b", { snoozedUntil: 1 }), thread("c", { projectId: "p2" })];
+    const i = input({ threads });
+    expect(headings(i)).toEqual(["Go to", "New thread", "Threads", "Snoozed", "Settled"]);
+    expect(item(i, "thread:c")?.hint).toBe("api");
+    item(i, "thread:a")!.run!();
+    expect(i.openThread).toHaveBeenCalledWith("a");
+  });
+
+  it("matches commands on their label and keywords, not their hint", () => {
+    const i = input({ attention: [thread("b", { title: "Quarterly report" })], search: "quarterly" });
+    expect(item(i, "need-you")).toBeUndefined();
+    expect(ids(input({ search: "preferences" }), "Go to")).toEqual(["settings"]);
+  });
+});
+
+describe("new threads", () => {
+  it("offer each project with and without a worktree, with ⌘N on the default project's worktree one", () => {
+    const i = input();
+    expect(ids(i, "New thread")).toEqual(["new:p1", "new-local:p1", "new:p2", "new-local:p2"]);
+    expect(group(i, "New thread").filter((x) => x.shortcut).map((x) => x.id)).toEqual(["new:p1"]);
+    item(i, "new-local:p2")!.run!();
+    expect(i.newThread).toHaveBeenCalledWith("p2", "local");
+  });
+});
+
+describe("shortcutCommand", () => {
+  it("finds the command a shortcut runs, whatever is typed or whichever page is open", () => {
+    const i = input({ currentThread: thread("a"), page: "mode", search: "zzz" });
+    expect(shortcutCommand(i, "settings")?.id).toBe("settings");
+    expect(shortcutCommand(i, "new-thread")?.id).toBe("new:p1");
+    expect(shortcutCommand(input({ defaultProjectId: null }), "new-thread")).toBeUndefined();
+  });
+});

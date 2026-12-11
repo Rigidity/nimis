@@ -1017,6 +1017,37 @@ describe("resuming after a restart", () => {
     expect(answered(third, thread.id).slice(-1)).toEqual([resumes(third, thread.id).at(-1)!.uuid]);
   });
 
+  it("resumes a turn Claude Code started by itself, which answers none of the user's messages", async () => {
+    const said = (text: string): ThreadEvent => ({ kind: "sdk", message: { type: "assistant", parent_tool_use_id: null, message: { role: "assistant", content: [{ type: "text", text }] } } });
+    // The user's message was answered; then a background task finished and the session took a turn of its own.
+    const { dir } = cutOffThreads([
+      {
+        id: "t",
+        events: [
+          { kind: "user", text: "hello", uuid: "u-t" },
+          said("Started a background task."),
+          { kind: "sdk", message: { type: "result", subtype: "success", is_error: false, result: "", total_cost_usd: 0, user_message_uuids: ["u-t"] } },
+          { kind: "sdk", message: { type: "system", subtype: "task_notification", task_id: "b1", status: "completed" } },
+          said("The background task finished."),
+        ],
+      },
+    ]);
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(["u-t"]), compactedAt: null }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.runnerThreads.map((r) => r.sessionId)).toEqual(["s"]);
+    const [resumed] = resumes(t, "t");
+    // The note stands for none of the user's messages.
+    expect(resumed).toEqual({ kind: "resumed", uuid: expect.any(String), covers: [] });
+    await finishTurn(t, "t");
+    expect(answered(t, "t").at(-1)).toBe(resumed.uuid);
+    expect(t.store.getValue("autoResumed")).toEqual([]);
+    // Every turn has ended, so a later restart has nothing to resume.
+    t.backend.shutdown();
+    const again = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(["u-t"]), compactedAt: null }) } });
+    await again.backend.resumeInterrupted();
+    expect(again.runnersCreated()).toBe(0);
+  });
+
   it("doesn't resume the messages of a turn whose session crashed", async () => {
     const first = await makeProject();
     const thread = await first.backend.createThread({ projectId: first.project.id, prompt: "crash", workspace: "local" });
@@ -1764,6 +1795,70 @@ describe("reasoning effort", () => {
     };
     await expect(t.backend.setEffort(thread.id, "max")).rejects.toThrow(/refused/);
     expect(t.thread(thread.id)!.effort).toBe("medium");
+  });
+
+  it("keeps the thread's permission mode when the live session refuses a change", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "default" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    t.runners[0].setPermissionMode = async () => {
+      throw new Error("refused");
+    };
+    // The stored mode decides whether the bypassAsks setting answers safety checks, so it mustn't claim bypass.
+    await expect(t.backend.setPermissionMode(thread.id, "bypassPermissions")).rejects.toThrow(/refused/);
+    expect(t.thread(thread.id)!.permissionMode).toBe("default");
+  });
+
+  it("leaves bypass in the stored mode before the live session does, and goes back if the session refuses", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    let storedWhileSwitching: string | undefined;
+    t.runners[0].setPermissionMode = async () => {
+      storedWhileSwitching = t.thread(thread.id)!.permissionMode;
+      throw new Error("refused");
+    };
+    await expect(t.backend.setPermissionMode(thread.id, "default")).rejects.toThrow(/refused/);
+    // A safety check arriving mid-switch already sees the less permissive mode.
+    expect(storedWhileSwitching).toBe("default");
+    expect(t.thread(thread.id)!.permissionMode).toBe("bypassPermissions");
+  });
+});
+
+describe("model", () => {
+  it("switches a live session's model mid-thread, and a later session starts with it", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", model: "claude-opus-5-5" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    expect(t.runners[0].model).toBe("claude-opus-5-5");
+
+    await t.backend.setModel(thread.id, "claude-haiku-5-5");
+    expect(t.runners[0].model).toBe("claude-haiku-5-5");
+    expect(t.thread(thread.id)!.model).toBe("claude-haiku-5-5");
+
+    t.backend.shutdown();
+    const restarted = new Backend(t.store, () => {}, (th, hooks) => {
+      t.runnerThreads.push(th);
+      return new FakeRunner(th, hooks, { timeScale: 0.02 });
+    });
+    await restarted.setModel(thread.id, "claude-sonnet-5-5");
+    restarted.sendMessage(thread.id, "again");
+    expect(t.runnerThreads.at(-1)!.model).toBe("claude-sonnet-5-5");
+    restarted.shutdown();
+  });
+
+  it("keeps the thread's model when the live session refuses a change, and refuses an empty one", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", model: "claude-opus-5-5" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    // The session's own report of its model, which the fake gives as "fake-agent".
+    const before = t.thread(thread.id)!.model;
+    t.runners[0].setModel = async () => {
+      throw new Error("refused");
+    };
+    await expect(t.backend.setModel(thread.id, "claude-haiku-5-5")).rejects.toThrow(/refused/);
+    await expect(t.backend.setModel(thread.id, "  ")).rejects.toThrow(/model/);
+    expect(t.thread(thread.id)!.model).toBe(before);
   });
 });
 

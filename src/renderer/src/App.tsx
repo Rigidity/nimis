@@ -1,20 +1,23 @@
-import { AlarmClock, AlarmClockOff, ArrowUp, Brain, ChevronDown, ChevronRight, CircleCheck, Cpu, FolderOpen, FolderPlus, GitBranch, Globe, HardDrive, Pencil, Plus, Settings as SettingsIcon, Shield, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowUp, Brain, ChevronDown, ChevronRight, CircleCheck, Cpu, FileDiff, FolderPlus, GitBranch, Globe, HardDrive, Pencil, Plus, Search, Settings as SettingsIcon, Shield, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { type DragEvent, memo, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import type { FileUIPart } from "ai";
 import {
   type ApprovalRequest,
   CLEANUP_DELAYS,
+  DEFAULT_SNOOZE_MINUTES,
   TITLE_LENGTHS,
   cleanupDueAt,
-  DEFAULT_SNOOZE_MINUTES,
   EFFORT_LEVELS,
   snoozeLabel,
   type EffortLevel,
   effortLabel,
-  MODELS,
   modelLabel,
+  modelOptions,
   PERMISSION_MODES,
+  BYPASS_ASKS,
   type PermissionMode,
+  type PlanUsage,
   type Project,
   type RelaunchInfo,
   type Settings,
@@ -24,6 +27,7 @@ import {
   isBusy,
   isSettingUp,
   SETUP_ENV,
+  USAGE_STOP_PERCENTS,
 } from "@shared/types";
 import {
   AlertDialog,
@@ -62,27 +66,49 @@ import { showError } from "./errors";
 import { LinkChips, LinkIndicator, LinksContext } from "./Links";
 import { jiraSites, linksLine } from "./linkView";
 import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
-import { waitingOnUser } from "./activity";
+import { activity, waitingOnUser } from "./activity";
+import { CommandPalette, type ThreadCommands } from "./CommandPalette";
+import { shortcutFor, shortcutLabel } from "./shortcuts";
+import { ChangeCounts, ChangesPanel, useChangesPanel } from "./ChangesPanel";
+import { useChangeTotals } from "./changeTotals";
 import { ActivitySummary } from "./ActivitySummary";
 import { useAttentionAlerts, useWindowFocused } from "./alerts";
 import { Badge } from "@/components/ui/badge";
 import { AttentionBadge, STATUS, TONE } from "./status";
 import { INDICATOR_TEXT, indicatorLabel, ThreadStatusIcon, threadIndicator } from "./ThreadStatusIcon";
 import { type DropPlace, moveId } from "./reorder";
+import { CUSTOM_APP, openPresets } from "@shared/openIn";
+import { type OpenApps, OpenInButtons, OpenInMenuItems } from "./OpenIn";
 import { QueuePanel } from "./QueuePanel";
+import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, composerUploads, useHasAttachments, useSendGuard } from "./ComposerAttachments";
 import { addSnoozeLength } from "./snoozeLengths";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { useBackendState, useThreadEvents } from "./state";
 import { clockTime, timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
-import { Timeline } from "./Timeline";
+import { type MessageFocus, Timeline } from "./Timeline";
+import { SearchField, SearchResults, useSearch } from "./Search";
+import { liveResults, resultMessage } from "./searchView";
 import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
-import { UsageMeter } from "./UsageMeter";
+import { UsageMeter, UsageStopBanner } from "./UsageMeter";
+import {
+  interruptThread,
+  regenerateTitle,
+  setEffort,
+  setPermissionMode,
+  settleThread,
+  snoozeChoices,
+  snoozeThread,
+  unsettleThread,
+  unsnoozeThread,
+} from "./threadActions";
 import logoUrl from "../../../assets/icon.png";
 
 type View =
   | { kind: "empty" }
-  | { kind: "thread"; threadId: string }
-  | { kind: "new-thread"; projectId: string }
+  /** `at` is a message to show, from a search result; a new object each time, so choosing it again shows it again. */
+  | { kind: "thread"; threadId: string; at?: MessageFocus }
+  /** `request` tells one ask for a new thread from the next, so asking again applies `workspace` again. */
+  | { kind: "new-thread"; projectId: string; workspace: Workspace; request: number }
   | { kind: "project-settings"; projectId: string }
   | { kind: "settings" };
 
@@ -108,23 +134,12 @@ function cleanupBlocked(thread: Thread, settings: Settings | null): string | nul
   return thread.cleanupBlocked && settings && cleanupDueAt(thread, settings) !== null ? thread.cleanupBlocked : null;
 }
 
-/** The lengths a thread can be snoozed for, in minutes, from Settings (the defaults until they've loaded). */
-function snoozeChoices(settings: Settings | null): readonly number[] {
-  return settings?.snoozeMinutes ?? DEFAULT_SNOOZE_MINUTES;
-}
-
 /** When a snoozed thread comes back, in a few words: "in 2h", "soon". */
 function wakeText(thread: Thread, long = false): string {
   const left = thread.snoozedUntil! - Date.now();
   if (long) return `Back ${clockTime(thread.snoozedUntil!)}${left > 0 ? ` (in ${shortDuration(left)})` : ""}`;
   return left <= 0 ? "soon" : `in ${shortDuration(left)}`;
 }
-
-const snoozeThread = (threadId: string, minutes: number) => window.nimis.snoozeThread(threadId, minutes).catch(showError);
-const unsnoozeThread = (threadId: string) => window.nimis.unsnoozeThread(threadId).catch(showError);
-
-const settleThread = (threadId: string) => window.nimis.settleThread(threadId).catch(showError);
-const unsettleThread = (threadId: string) => window.nimis.unsettleThread(threadId).catch(showError);
 
 function basename(path: string): string {
   return path.split("/").filter(Boolean).pop() ?? path;
@@ -198,8 +213,6 @@ function TitleInput({ thread, onDone, className }: { thread: Thread; onDone: () 
   );
 }
 
-const regenerateTitle = (threadId: string) => window.nimis.regenerateTitle(threadId).catch(showError);
-
 const pillTrigger = "h-7! rounded-full px-2.5 text-xs gap-1.5 shadow-none";
 
 /** A select over a fixed list. As a `pill` it shows `icon` and sits in a composer's toolbar. */
@@ -210,10 +223,12 @@ function OptionSelect<T extends string>(props: {
   value: T;
   onChange: (value: T) => void;
   pill?: boolean;
+  id?: string;
+  disabled?: boolean;
 }) {
   return (
-    <Select value={props.value} onValueChange={(v) => props.onChange(v as T)}>
-      <SelectTrigger size="sm" className={props.pill ? pillTrigger : "w-full"} aria-label={props.label}>
+    <Select value={props.value} onValueChange={(v) => props.onChange(v as T)} disabled={props.disabled}>
+      <SelectTrigger id={props.id} size="sm" className={props.pill ? pillTrigger : "w-full"} aria-label={props.label}>
         {props.pill && props.icon}
         <SelectValue />
       </SelectTrigger>
@@ -236,9 +251,10 @@ function EffortSelect(props: { value: EffortLevel; onChange: (effort: EffortLeve
   return <OptionSelect label="Reasoning effort" icon={<Brain className="size-3.5" />} options={EFFORT_LEVELS} {...props} />;
 }
 
-/** Model choices, keeping a value that isn't in the list (e.g. set before the list changed) selectable. */
-function modelOptions(current: string) {
-  return MODELS.some((m) => m.value === current) ? MODELS : [...MODELS, { value: current, label: current }];
+/** The choices for Settings.usageStopPercent, keeping one set outside them (through the API). */
+function usageStopOptions(current: number | null) {
+  const percents = current === null || USAGE_STOP_PERCENTS.includes(current) ? USAGE_STOP_PERCENTS : [...USAGE_STOP_PERCENTS, current].sort((a, b) => a - b);
+  return [{ value: "off", label: "Never" }, ...percents.map((p) => ({ value: String(p), label: `At ${p}% of a weekly limit` }))];
 }
 
 function ModelSelect(props: { value: string; onChange: (model: string) => void }) {
@@ -361,6 +377,7 @@ function SidebarThreadRow(props: {
             {drag?.dropPlace && <DropLine place={drag.dropPlace} />}
             {props.icon}
             <ThreadTitle thread={thread} titling={props.titling} className="min-w-0 flex-1" />
+            <RowChangeCounts threadId={thread.id} />
             <LinkIndicator links={thread.links} />
             {props.attention ? (
               <AttentionBadge thread={thread} className={cn(action && "group-hover/row:invisible")} />
@@ -390,6 +407,13 @@ function SidebarThreadRow(props: {
       )}
     </div>
   );
+}
+
+/** A sidebar row's change totals, when its worktree has any. */
+function RowChangeCounts({ threadId }: { threadId: string }) {
+  const totals = useChangeTotals(threadId);
+  if (!totals?.files) return null;
+  return <ChangeCounts totals={totals} className="gap-0.5 text-[10.5px] opacity-70" />;
 }
 
 /** The fold button over a project's Snoozed or Settled threads. */
@@ -456,6 +480,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   acceptsDrop,
   dropPlace,
   snoozeChoices: choices,
+  openApps,
   actions,
 }: {
   thread: Thread;
@@ -477,6 +502,8 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   dropPlace: DropPlace | null;
   /** The lengths its Snooze menu offers. */
   snoozeChoices: readonly number[];
+  /** The editor and terminal its menu opens the folder in. */
+  openApps: OpenApps | null;
   actions: RowActions;
 }) {
   const indicator = threadIndicator(t.status, attention, tasks);
@@ -503,6 +530,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
           <ContextMenuItem disabled={isSettingUp(t.status)} onSelect={() => void settleThread(t.id)}>
             <CircleCheck /> Settle
           </ContextMenuItem>
+          <OpenInMenuItems threadId={t.id} apps={openApps} />
         </>
       }
       // Not on a busy thread, where a stray click would cut its turn off; the menu and header still offer it.
@@ -530,6 +558,7 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
   wake,
   wakeLong,
   snoozeChoices: choices,
+  openApps,
   actions,
 }: {
   thread: Thread;
@@ -541,6 +570,7 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
   wake: string;
   wakeLong: string;
   snoozeChoices: readonly number[];
+  openApps: OpenApps | null;
   actions: RowActions;
 }) {
   return (
@@ -566,6 +596,7 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
           <ContextMenuItem disabled={isSettingUp(t.status)} onSelect={() => void settleThread(t.id)}>
             <CircleCheck /> Settle
           </ContextMenuItem>
+          <OpenInMenuItems threadId={t.id} apps={openApps} />
         </>
       }
       action={{ label: "Unsnooze", icon: <AlarmClockOff />, onClick: () => void unsnoozeThread(t.id) }}
@@ -583,6 +614,7 @@ const SettledThreadRow = memo(function SettledThreadRow({
   blocked,
   cleanup,
   cleanupLong,
+  openApps,
   actions,
 }: {
   thread: Thread;
@@ -595,6 +627,7 @@ const SettledThreadRow = memo(function SettledThreadRow({
   /** When it will be cleaned up, briefly and in full; null if it won't be. */
   cleanup: string | null;
   cleanupLong: string | null;
+  openApps: OpenApps | null;
   actions: RowActions;
 }) {
   return (
@@ -616,6 +649,7 @@ const SettledThreadRow = memo(function SettledThreadRow({
           <ContextMenuItem onSelect={() => actions.rename(t.id)}>
             <Pencil /> Rename
           </ContextMenuItem>
+          <OpenInMenuItems threadId={t.id} apps={openApps} />
         </>
       }
       action={{ label: "Unsettle", icon: <Undo2 />, onClick: () => void unsettleThread(t.id) }}
@@ -641,6 +675,16 @@ export function App() {
   const [snoozedOpen, setSnoozedOpen] = useState<Set<string>>(new Set());
   const [dragging, setDragging] = useState<Dragging | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  /** What the open thread's view lets the palette do; ThreadView fills it in. */
+  const threadCommands = useRef<ThreadCommands | null>(null);
+  const newThreadRequests = useRef(0);
+  /** What's typed in the sidebar's search field. While it has words, the sidebar shows what it finds. */
+  const [search, setSearch] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
+  const found = useSearch(search);
+  // Not once the last project has gone, which takes the field with it.
+  const searching = projects.length > 0 && search.trim() !== "";
   useMinuteTick();
 
   // Leave views whose thread or project was deleted.
@@ -656,7 +700,7 @@ export function App() {
       if (project) {
         // Add it locally first: the view below needs it before the backend's refresh arrives.
         upsertProject(project);
-        setView({ kind: "new-thread", projectId: project.id });
+        newThread(project.id);
       }
     } catch (err) {
       showError(err);
@@ -676,6 +720,30 @@ export function App() {
   const currentProject =
     view.kind === "new-thread" || view.kind === "project-settings" ? projects.find((p) => p.id === view.projectId) : undefined;
 
+  /** The project a new thread goes in by default: the one on screen, else the first. */
+  const defaultProjectId = currentThread?.projectId ?? currentProject?.id ?? projects[0]?.id ?? null;
+  const newThread = (projectId: string, workspace: Workspace = "worktree") =>
+    setView({ kind: "new-thread", projectId, workspace, request: ++newThreadRequests.current });
+
+  // The app's keyboard shortcuts (see shortcuts.ts), read through a ref so the listener stays put.
+  const onShortcut = useRef<(e: KeyboardEvent) => void>(() => {});
+  onShortcut.current = (e) => {
+    const shortcut = shortcutFor(e);
+    if (!shortcut) return;
+    e.preventDefault();
+    // Not over a confirmation that's waiting for an answer, like Delete thread's.
+    if (document.querySelector("[role=alertdialog]")) return;
+    if (shortcut === "palette") return setPaletteOpen((open) => !open);
+    setPaletteOpen(false);
+    if (shortcut === "settings") setView({ kind: "settings" });
+    else if (defaultProjectId) newThread(defaultProjectId);
+  };
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => onShortcut.current(e);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const toggleIn = (set: typeof setCollapsed) => (id: string) =>
     set((s) => {
       const next = new Set(s);
@@ -686,6 +754,8 @@ export function App() {
   const toggle = toggleIn(setCollapsed);
   const toggleSettled = toggleIn(setSettledOpen);
   const toggleSnoozed = toggleIn(setSnoozedOpen);
+
+  const openResult = (threadId: string, seq: number | null) => setView({ kind: "thread", threadId, ...(seq === null ? {} : { at: { seq } }) });
 
   const startDrag = (e: DragEvent<HTMLElement>, item: Dragging) => {
     e.dataTransfer.effectAllowed = "move";
@@ -746,6 +816,8 @@ export function App() {
     }),
     [],
   );
+  // One object while the choices stay the same, so the memoized rows don't re-render for other settings.
+  const openApps = useMemo<OpenApps | null>(() => (settings ? { editor: settings.editor, terminal: settings.terminal } : null), [settings?.editor, settings?.terminal]);
 
   return (
     <div className="flex h-full">
@@ -755,12 +827,34 @@ export function App() {
           <Logo className="-my-1.5 -mr-1 -ml-1.5" />
           <span className="text-sm font-semibold tracking-tight">nimis</span>
           <span className="flex-1" />
+          <IconButton label={`Search and commands (${shortcutLabel("palette")})`} onClick={() => setPaletteOpen(true)}>
+            <Search />
+          </IconButton>
           <IconButton label="Settings" onClick={() => setView({ kind: "settings" })}>
             <SettingsIcon />
           </IconButton>
         </div>
 
-        <div className="flex min-h-10 items-center justify-between pt-3 pr-2.5 pb-1 pl-4 text-xs font-medium text-muted-foreground">
+        {projects.length > 0 && (
+          <div className="px-2.5 pt-2">
+            <SearchField
+              value={search}
+              onChange={setSearch}
+              inputRef={searchRef}
+              onSubmit={() => {
+                const first = found?.query === search.trim() ? liveResults(found.results, threads)[0] : undefined;
+                if (first) openResult(first.result.threadId, resultMessage(first.result));
+              }}
+            />
+          </div>
+        )}
+
+        {searching && (
+          <nav className="flex-1 overflow-y-auto px-2 pt-2 pb-3">
+            <SearchResults found={found} threads={threads} projects={projects} activeThreadId={openThreadId} onOpen={openResult} />
+          </nav>
+        )}
+        <div className={cn("flex min-h-10 items-center justify-between pt-3 pr-2.5 pb-1 pl-4 text-xs font-medium text-muted-foreground", searching && "hidden")}>
           Projects
           {/* Labelled, with a folder icon, so it isn't mistaken for the project rows' New thread "+". Until there's a
               project, the empty state below has the same button. */}
@@ -777,7 +871,8 @@ export function App() {
         </div>
 
         <nav
-          className="flex-1 overflow-y-auto px-2 pb-3"
+          // Hidden rather than unmounted while searching, so the folds and drags in it are kept.
+          className={cn("flex-1 overflow-y-auto px-2 pb-3", searching && "hidden")}
           // Only drags no row accepted get here (accepted ones stop propagating), so hide the drop line.
           onDragOver={() => dropTarget && setDropTarget(null)}
           onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDropTarget(null)}
@@ -825,7 +920,7 @@ export function App() {
                     <IconButton label="Project settings" onClick={() => setView({ kind: "project-settings", projectId: p.id })} className="size-6">
                       <SlidersHorizontal />
                     </IconButton>
-                    <IconButton label="New thread" onClick={() => setView({ kind: "new-thread", projectId: p.id })} className="size-6">
+                    <IconButton label="New thread" onClick={() => newThread(p.id)} className="size-6">
                       <Plus />
                     </IconButton>
                   </div>
@@ -850,6 +945,7 @@ export function App() {
                         acceptsDrop={acceptsDrop}
                         dropPlace={acceptsDrop && dropTarget?.id === t.id ? dropTarget.place : null}
                         snoozeChoices={snoozeChoices(settings)}
+                        openApps={openApps}
                         actions={rowActions}
                       />
                     );
@@ -869,6 +965,7 @@ export function App() {
                           wake={wakeText(t)}
                           wakeLong={wakeText(t, true)}
                           snoozeChoices={snoozeChoices(settings)}
+                          openApps={openApps}
                           actions={rowActions}
                         />
                       ))}
@@ -889,6 +986,7 @@ export function App() {
                           blocked={cleanupBlocked(t, settings)}
                           cleanup={cleanupText(t, settings)}
                           cleanupLong={cleanupText(t, settings, true)}
+                          openApps={openApps}
                           actions={rowActions}
                         />
                       ))}
@@ -911,7 +1009,7 @@ export function App() {
                 : "Add a git repository, then start threads that each run Claude Code in their own worktree."}
             </p>
             {projects.length ? (
-              <Button onClick={() => setView({ kind: "new-thread", projectId: projects[0].id })}>
+              <Button onClick={() => newThread(projects[0].id)}>
                 <Plus /> New thread in {projects[0].name}
               </Button>
             ) : (
@@ -929,15 +1027,20 @@ export function App() {
             titling={titling.has(view.threadId)}
             approvals={threadApprovals}
             tasks={tasks[view.threadId]}
-            onPlan={usage !== null}
+            usage={usage}
             settings={settings}
+            commands={threadCommands}
+            focus={view.at}
           />
         )}
         {view.kind === "new-thread" && settings && currentProject && (
           <NewThread
             key={view.projectId}
             project={currentProject}
+            workspace={view.workspace}
+            request={view.request}
             settings={settings}
+            usage={usage}
             onCreated={(t) => {
               upsertThread(t);
               setView({ kind: "thread", threadId: t.id });
@@ -945,7 +1048,7 @@ export function App() {
           />
         )}
         {view.kind === "project-settings" && currentProject && <ProjectSettings key={view.projectId} project={currentProject} />}
-        {view.kind === "settings" && settings && <SettingsView settings={settings} onSaved={setSettings} />}
+        {view.kind === "settings" && settings && <SettingsView settings={settings} onPlan={usage !== null} onSaved={setSettings} />}
       </main>
 
       {/*
@@ -955,8 +1058,26 @@ export function App() {
       */}
       <div className="drag fixed inset-x-0 top-0 z-10 flex h-8 items-center justify-end gap-2 pr-3">
         <ActivitySummary threads={threads} projects={projects} tasks={tasks} isSeen={isSeen} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
-        <UsageMeter usage={usage} />
+        <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
       </div>
+
+      <CommandPalette
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        projects={projects}
+        threads={threads}
+        currentThread={currentThread}
+        threadCommands={threadCommands}
+        titling={titling}
+        tasks={tasks}
+        attention={paletteOpen ? activity(threads, tasks, isSeen).attention : []}
+        isSeen={isSeen}
+        settings={settings}
+        defaultProjectId={defaultProjectId}
+        openThread={(threadId) => setView({ kind: "thread", threadId })}
+        newThread={newThread}
+        openSettings={() => setView({ kind: "settings" })}
+      />
     </div>
   );
 }
@@ -979,8 +1100,8 @@ function StopButton({ onClick }: { onClick: () => void }) {
 const ComposerOptions = memo(function ComposerOptions({ threadId, permissionMode, effort }: { threadId: string; permissionMode: PermissionMode; effort: EffortLevel }) {
   return (
     <PromptInputTools>
-      <PermissionSelect pill value={permissionMode} onChange={(mode) => window.nimis.setPermissionMode(threadId, mode).catch(showError)} />
-      <EffortSelect pill value={effort} onChange={(effort) => window.nimis.setEffort(threadId, effort).catch(showError)} />
+      <PermissionSelect pill value={permissionMode} onChange={(mode) => void setPermissionMode(threadId, mode)} />
+      <EffortSelect pill value={effort} onChange={(effort) => void setEffort(threadId, effort)} />
     </PromptInputTools>
   );
 });
@@ -1007,40 +1128,56 @@ const Composer = memo(function Composer({
   textareaRef: RefObject<HTMLTextAreaElement | null>;
 }) {
   const [draft, setDraft] = useState("");
+  const guard = useSendGuard();
 
-  const send = async () => {
-    const text = draft.trim();
-    if (!text) return;
-    setDraft("");
+  // Rejects when it fails, so the composer keeps the attachments to try again.
+  const send = async (files: FileUIPart[]) => {
     try {
-      await window.nimis.sendMessage(threadId, text);
-    } catch (err) {
-      setDraft(text);
-      showError(err);
+      const text = draft.trim();
+      if (!text && !files.length) return;
+      setDraft("");
+      try {
+        await window.nimis.sendMessage(threadId, text, composerUploads(files));
+      } catch (err) {
+        setDraft(text);
+        showError(err);
+        throw err;
+      }
+    } finally {
+      guard.done();
     }
   };
 
   return (
-    <PromptInput className={composerClass} onSubmit={() => void send()}>
+    <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => send(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
+      <ComposerAttachments />
       <PromptInputBody>
-        <PromptInputTextarea ref={textareaRef} className="min-h-13" placeholder={placeholder} value={draft} disabled={!canSend} onChange={(e) => setDraft(e.target.value)} />
+        <PromptInputTextarea ref={textareaRef} className="min-h-13" placeholder={placeholder} value={draft} disabled={!canSend} readOnly={guard.sending} onChange={(e) => setDraft(e.target.value)} />
       </PromptInputBody>
       <PromptInputFooter>
         <ComposerOptions threadId={threadId} permissionMode={permissionMode} effort={effort} />
-        {busy && !draft.trim() ? (
-          <StopButton onClick={() => window.nimis.interruptThread(threadId).catch(showError)} />
-        ) : (
-          <PromptInputSubmit className="rounded-full" disabled={!canSend || !draft.trim()} aria-label="Send">
-            <ArrowUp />
-          </PromptInputSubmit>
-        )}
+        <div className="flex items-center gap-1">
+          <AttachButton disabled={!canSend || guard.sending} />
+          <ComposerSend threadId={threadId} busy={busy} canSend={canSend && !guard.sending} hasText={!!draft.trim()} />
+        </div>
       </PromptInputFooter>
     </PromptInput>
   );
 });
 
+/** Sends the draft, or stops the running turn while there's nothing to send. */
+function ComposerSend({ threadId, busy, canSend, hasText }: { threadId: string; busy: boolean; canSend: boolean; hasText: boolean }) {
+  const hasAttachments = useHasAttachments();
+  const hasDraft = hasText || hasAttachments;
+  if (busy && !hasDraft) return <StopButton onClick={() => void interruptThread(threadId)} />;
+  return (
+    <PromptInputSubmit className="rounded-full" disabled={!canSend || !hasDraft} aria-label="Send">
+      <ArrowUp />
+    </PromptInputSubmit>
+  );
+}
+
 /**
- * `onPlan`: the account is on a claude.ai plan, where usage is measured against limits rather than in dollars.
  * Memoized: the app re-renders on every thread's updates, and this only needs to for its own.
  */
 const ThreadView = memo(function ThreadView({
@@ -1049,8 +1186,10 @@ const ThreadView = memo(function ThreadView({
   titling,
   approvals,
   tasks,
-  onPlan,
+  usage,
   settings,
+  commands,
+  focus,
 }: {
   thread: Thread;
   /** The project's GitHub repository, which links' refs are shown relative to. */
@@ -1059,11 +1198,27 @@ const ThreadView = memo(function ThreadView({
   approvals: ApprovalRequest[];
   /** What the thread's session is running: sub-agents, background commands… */
   tasks: TaskCounts | undefined;
-  onPlan: boolean;
+  /** The plan's usage, or null if none was reported (an API key login). */
+  usage: PlanUsage | null;
   settings: Settings | null;
+  /** Filled in with what the command palette can do to this thread. */
+  commands: RefObject<ThreadCommands | null>;
+  /** A message to scroll to, from a search result. */
+  focus?: MessageFocus;
 }) {
   const { events, loaded } = useThreadEvents(thread.id, showError);
   const browser = useBrowserPanel(thread.id);
+  const [changesOpen, setChangesOpen] = useChangesPanel(thread.id);
+  const changeTotals = useChangeTotals(thread.id);
+  // One side panel at a time, so the chat keeps its room: opening one hides the other, and the browser
+  // opening by itself (a page Claude opened) takes the place of the changes.
+  const showChanges = (open: boolean) => {
+    if (open) browser.setOpen(false);
+    setChangesOpen(open);
+  };
+  useEffect(() => {
+    if (browser.open) setChangesOpen(false);
+  }, [browser.open]);
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [removeWorktree, setRemoveWorktree] = useState(true);
@@ -1103,6 +1258,17 @@ const ThreadView = memo(function ThreadView({
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, []);
+  // What the command palette can do here, kept current as the browser panel opens and closes.
+  useEffect(() => {
+    commands.current = { threadId: thread.id, rename: () => setRenaming(true), browserOpen: browser.open, setBrowserOpen: browser.setOpen };
+  });
+  useEffect(
+    () => () => {
+      if (commands.current?.threadId === thread.id) commands.current = null;
+    },
+    [commands, thread.id],
+  );
+
   const composerPlaceholder = () => {
     if (removing) return "Deleting this thread…";
     if (settingUp) return "Setting up the worktree…";
@@ -1168,26 +1334,36 @@ const ThreadView = memo(function ThreadView({
                 Project folder
               </span>
             )}
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button className="flex items-center gap-1.5 hover:text-foreground" onClick={() => window.nimis.openPath(thread.cwd)}>
-                  <FolderOpen />
-                  {/* A worktree folder is named after its branch, so only the project folder needs a label. */}
-                  {!thread.branch && basename(thread.cwd)}
-                </button>
-              </TooltipTrigger>
-              <TooltipContent>Open {thread.cwd}</TooltipContent>
-            </Tooltip>
+            {/* A worktree folder is named after its branch, so only the project folder needs a label. */}
+            <OpenInButtons thread={thread} apps={settings} folderName={thread.branch ? undefined : basename(thread.cwd)} />
+            {changeTotals && changeTotals.files > 0 && (
+              <button
+                className="no-drag flex items-center gap-1.5 hover:text-foreground"
+                title={`${changeTotals.files} ${changeTotals.files === 1 ? "file" : "files"} changed since the branch started. Click to see the changes.`}
+                onClick={() => showChanges(true)}
+              >
+                <FileDiff />
+                <ChangeCounts totals={changeTotals} />
+              </button>
+            )}
             {thread.model && (
               <span className="flex items-center gap-1.5" title="Model">
                 <Cpu />
                 {modelLabel(thread.model)}
               </span>
             )}
-            {!onPlan && thread.costUsd > 0 && <span className="tabular-nums">${thread.costUsd.toFixed(2)}</span>}
+            {/* On a claude.ai plan, usage is measured against limits rather than in dollars. */}
+            {usage === null && thread.costUsd > 0 && <span className="tabular-nums">${thread.costUsd.toFixed(2)}</span>}
             <LinkChips threadId={thread.id} links={thread.links} repo={repo} />
           </div>
         </div>
+        <IconButton
+          label={changesOpen ? "Hide changes" : "Show changes"}
+          onClick={() => showChanges(!changesOpen)}
+          className={cn(changesOpen && "bg-accent text-foreground")}
+        >
+          <FileDiff />
+        </IconButton>
         <IconButton
           label={browser.open ? "Hide browser" : "Show browser"}
           onClick={() => browser.setOpen(!browser.open)}
@@ -1218,7 +1394,7 @@ const ThreadView = memo(function ThreadView({
       </header>
 
       <LinksContext.Provider value={linksContext}>
-        <Timeline threadId={thread.id} loaded={loaded} onError={showError} events={events} approvals={approvals} running={busy} settingUp={settingUp} />
+        <Timeline threadId={thread.id} loaded={loaded} onError={showError} events={events} approvals={approvals} running={busy} settingUp={settingUp} focus={focus} />
       </LinksContext.Provider>
 
       <div className="col-start-1 px-6 pb-5">
@@ -1226,6 +1402,7 @@ const ThreadView = memo(function ThreadView({
           {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
           {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
           <QueuePanel key={thread.id} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
+          <UsageStopBanner usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
           <Composer
             threadId={thread.id}
             permissionMode={thread.permissionMode}
@@ -1237,9 +1414,10 @@ const ThreadView = memo(function ThreadView({
           />
         </div>
       </div>
-      {browser.open && (
+      {(browser.open || changesOpen) && (
         <div className="col-start-2 row-span-2 row-start-2 flex min-h-0">
-          <BrowserPanel threadId={thread.id} state={browser.state} onHide={() => browser.setOpen(false)} onError={showError} />
+          {changesOpen && !browser.open && <ChangesPanel thread={thread} onHide={() => setChangesOpen(false)} />}
+          {browser.open && <BrowserPanel threadId={thread.id} state={browser.state} onHide={() => browser.setOpen(false)} onError={showError} />}
         </div>
       )}
 
@@ -1335,22 +1513,41 @@ function SettledBanner({ thread, settings }: { thread: Thread; settings: Setting
   );
 }
 
-function NewThread({ project, settings, onCreated }: { project: Project; settings: Settings; onCreated: (t: Thread) => void }) {
+function NewThread({
+  project,
+  workspace: requested,
+  request,
+  settings,
+  usage,
+  onCreated,
+}: {
+  project: Project;
+  /** Where the thread was asked to run; asking again (a new `request`) applies it again, keeping the prompt. */
+  workspace: Workspace;
+  request: number;
+  settings: Settings;
+  usage: PlanUsage | null;
+  onCreated: (t: Thread) => void;
+}) {
   const [prompt, setPrompt] = useState("");
-  const [workspace, setWorkspace] = useState<Workspace>("worktree");
+  const [workspace, setWorkspace] = useState<Workspace>(requested);
+  useEffect(() => setWorkspace(requested), [requested, request]);
   const [mode, setMode] = useState<PermissionMode>(settings.defaultPermissionMode);
   const [model, setModel] = useState(settings.defaultModel);
   const [effort, setEffort] = useState<EffortLevel>(settings.defaultEffort);
-  const [submitting, setSubmitting] = useState(false);
+  // Set from the submit on, while the files are read and the thread is made.
+  const { sending: submitting, ...guard } = useSendGuard();
 
-  const submit = async () => {
-    if (!prompt.trim() || submitting) return;
-    setSubmitting(true);
+  // Rejects when it fails, so the composer keeps the attachments to try again.
+  const submit = async (files: FileUIPart[]) => {
     try {
-      onCreated(await window.nimis.createThread({ projectId: project.id, prompt, workspace, permissionMode: mode, model, effort }));
+      if (!prompt.trim()) return;
+      onCreated(await window.nimis.createThread({ projectId: project.id, prompt, attachments: composerUploads(files), workspace, permissionMode: mode, model, effort }));
     } catch (err) {
       showError(err);
-      setSubmitting(false);
+      throw err;
+    } finally {
+      guard.done();
     }
   };
 
@@ -1359,9 +1556,11 @@ function NewThread({ project, settings, onCreated }: { project: Project; setting
       <h1 className="text-center text-[22px] font-semibold tracking-tight">
         What should Claude work on in <span className="text-muted-foreground">{project.name}</span>?
       </h1>
-      <PromptInput className={composerClass} onSubmit={() => void submit()}>
+      <UsageStopBanner usage={usage} stopPercent={settings.usageStopPercent} />
+      <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
+        <ComposerAttachments />
         <PromptInputBody>
-          <PromptInputTextarea autoFocus className="min-h-30" placeholder="Describe the task…" value={prompt} onChange={(e) => setPrompt(e.target.value)} />
+          <PromptInputTextarea autoFocus className="min-h-30" placeholder="Describe the task…" value={prompt} readOnly={submitting} onChange={(e) => setPrompt(e.target.value)} />
         </PromptInputBody>
         <PromptInputFooter>
           <PromptInputTools className="min-w-0 flex-wrap gap-2">
@@ -1383,9 +1582,12 @@ function NewThread({ project, settings, onCreated }: { project: Project; setting
             <PermissionSelect pill value={mode} onChange={setMode} />
             <ModelEffortMenu model={model} onModelChange={setModel} effort={effort} onEffortChange={setEffort} />
           </PromptInputTools>
-          <PromptInputSubmit className="rounded-full" disabled={!prompt.trim() || submitting} status={submitting ? "submitted" : undefined} aria-label="Start thread">
-            {submitting ? undefined : <ArrowUp />}
-          </PromptInputSubmit>
+          <div className="flex items-center gap-1">
+            <AttachButton disabled={submitting} />
+            <PromptInputSubmit className="rounded-full" disabled={!prompt.trim() || submitting} status={submitting ? "submitted" : undefined} aria-label="Start thread">
+              {submitting ? undefined : <ArrowUp />}
+            </PromptInputSubmit>
+          </div>
         </PromptInputFooter>
       </PromptInput>
       <p className="text-center text-xs text-muted-foreground/80">
@@ -1570,7 +1772,11 @@ function ProjectSettings({ project }: { project: Project }) {
   );
 }
 
-function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: Settings) => void }) {
+/**
+ * `onPlan`: a session has reported plan usage. Without it (an API key login, or none reported yet)
+ * there's nothing to stop work at.
+ */
+function SettingsView({ settings, onPlan, onSaved }: { settings: Settings; onPlan: boolean; onSaved: (s: Settings) => void }) {
   const [draft, setDraft] = useState(settings);
   /** A snooze length typed but not added yet; Save adds it. */
   const [snoozeText, setSnoozeText] = useState("");
@@ -1622,6 +1828,38 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
         </SettingRow>
         <SettingRow title="Default permissions" description="How new threads handle tool calls. You can change it per thread.">
           <PermissionSelect value={draft.defaultPermissionMode} onChange={(v) => set("defaultPermissionMode", v)} />
+        </SettingRow>
+        <SettingRow
+          title="Safety checks in bypass mode"
+          description={
+            <>
+              Even in Bypass permissions, Claude Code still asks before some risky calls: writing to <code>.git</code>, <code>.claude</code> or shell
+              config files, a dangerous <code>rm</code>, and the like. Choose whether nimis asks you, approves them or rejects them. Everything else
+              still asks: questions Claude asks you, your own <code>permissions.ask</code> rules and your hooks, except when a safety check flags the same
+              call. Calls answered this way are marked in the thread.
+              {draft.bypassAsks === "approve" && (
+                <span className="mt-1.5 flex gap-1.5 text-warning">
+                  <TriangleAlert className="mt-px size-3.5 shrink-0" />
+                  <span>
+                    Claude Code's own safety checks will no longer stop a thread in Bypass permissions: a mistaken or prompt-injected command can delete
+                    files outside the worktree, rewrite git history or change your shell and Claude Code settings without you seeing it first. Removals Claude
+                    Code recognizes as wiping your home folder, the filesystem root or another top-level folder are still rejected.
+                  </span>
+                </span>
+              )}
+              {draft.bypassAsks === "reject" && (
+                <span className="mt-1.5 flex gap-1.5 text-warning">
+                  <TriangleAlert className="mt-px size-3.5 shrink-0" />
+                  <span>
+                    Threads that need one of these calls (editing a git hook or <code>.claude</code> settings, say) will be refused and have to work around
+                    it or stop.
+                  </span>
+                </span>
+              )}
+            </>
+          }
+        >
+          <OptionSelect label="Safety checks in bypass mode" options={BYPASS_ASKS} value={draft.bypassAsks} onChange={(v) => set("bypassAsks", v)} />
         </SettingRow>
         <SettingRow title="Default reasoning effort" description="How much new threads think before answering. You can change it per thread at any time.">
           <EffortSelect value={draft.defaultEffort} onChange={(v) => set("defaultEffort", v)} />
@@ -1706,12 +1944,32 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
         >
           <SnoozeLengths value={draft.snoozeMinutes} onChange={(v) => set("snoozeMinutes", v)} text={snoozeText} onTextChange={setSnoozeText} />
         </SettingRow>
+        <OpenAppSetting target="editor" draft={draft} set={set} />
+        <OpenAppSetting target="terminal" draft={draft} set={set} />
         <SettingRow
           id="resume-on-launch"
           title="Resume interrupted threads"
           description="When nimis starts, threads that were working when it quit carry on where they left off, without waiting for a message. Turns they finish use your plan or API credit as usual."
         >
           <Checkbox id="resume-on-launch" checked={draft.resumeOnLaunch} onCheckedChange={(v) => set("resumeOnLaunch", v === true)} />
+        </SettingRow>
+        <SettingRow
+          id="usage-stop"
+          title="Stop all work near the weekly limit"
+          description={
+            onPlan
+              ? "Once a weekly plan limit reaches this, nimis stops every thread, sub-agents and all, and starts nothing new (your messages, agents' messages and threads, naming) until the limit resets or you raise or turn off this setting. Picking a level usage has already reached stops work when you save. Usage is reported in whole points, so it can stop a point late."
+              : "Not available with an API key, which reports no plan usage. On a claude.ai plan, it's available once a thread has reported usage."
+          }
+        >
+          <OptionSelect
+            id="usage-stop"
+            label="Stop all work at"
+            options={usageStopOptions(draft.usageStopPercent)}
+            value={draft.usageStopPercent === null ? "off" : String(draft.usageStopPercent)}
+            onChange={(v) => set("usageStopPercent", v === "off" ? null : Number(v))}
+            disabled={!onPlan}
+          />
         </SettingRow>
         <SettingRow
           id="alert-sound"
@@ -1731,6 +1989,43 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
       <SaveBar saved={saved} onSave={save} />
       <RelaunchCard />
     </FormPage>
+  );
+}
+
+/** What the editor and terminal settings are called, and the example custom command each shows. */
+const OPEN_APP_SETTINGS = {
+  editor: { title: "Editor", commandKey: "editorCommand", example: "subl" },
+  terminal: { title: "Terminal", commandKey: "terminalCommand", example: "wezterm start --cwd" },
+} as const;
+
+/** Choosing the editor or terminal a thread's folder opens in: one nimis knows, or a command of your own. */
+function OpenAppSetting({ target, draft, set }: { target: "editor" | "terminal"; draft: Settings; set: <K extends keyof Settings>(key: K, value: Settings[K]) => void }) {
+  const { title, commandKey, example } = OPEN_APP_SETTINGS[target];
+  const custom = draft[target] === CUSTOM_APP;
+  const options = [...openPresets(target).map((p) => ({ value: p.id, label: p.label })), { value: CUSTOM_APP, label: "Custom command" }];
+  return (
+    <SettingRow
+      id={`${target}-command`}
+      title={title}
+      description={
+        <>
+          What a thread's folder opens in from its header and its right-click menu.
+          {custom && (
+            <>
+              {" "}
+              The command runs in your login shell, in the folder, with the folder's path added as its last argument, like <code>{example}</code>.
+            </>
+          )}
+        </>
+      }
+    >
+      <div className="flex flex-col gap-2">
+        <OptionSelect label={title} options={options} value={draft[target]} onChange={(v) => set(target, v)} />
+        {custom && (
+          <Input id={`${target}-command`} className="font-mono text-xs" placeholder={example} value={draft[commandKey]} onChange={(e) => set(commandKey, e.target.value)} />
+        )}
+      </div>
+    </SettingRow>
   );
 }
 

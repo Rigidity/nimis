@@ -5,6 +5,7 @@ import {
   type ApprovalRequest,
   formatPercent,
   formatShare,
+  type MessageAttachment,
   type PlanUsage,
   resultFailed,
   resultFailure,
@@ -26,13 +27,16 @@ export type ToolItem = {
   input: unknown;
   /** `images` are what the tool returned to look at, e.g. a browser screenshot. */
   result?: { text: string; images: ToolImage[]; isError: boolean };
-  /** The user denied this call. */
+  /** The user, or the bypassAsks setting, denied this call. */
   denied: boolean;
+  /** The bypassAsks setting answered this call's safety check without asking the user. */
+  auto?: "approved" | "rejected";
 };
 
 /** A rendered row. Tool results are folded into the call they answer, and adjacent calls are grouped. */
 export type Item =
-  | { kind: "user"; key: string; text: string }
+  /** `attachments` are what the user attached to it. */
+  | { kind: "user"; key: string; text: string; attachments?: MessageAttachment[] }
   | { kind: "assistant-text"; key: string; text: string }
   | { kind: "tools"; key: string; tools: ToolItem[] }
   | { kind: "setup"; key: string; lines: { stream: string; text: string }[]; failed: boolean }
@@ -144,6 +148,7 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
   const toolOwner = new Map<string, string | null>();
   const tools = new Map<string, ToolItem>();
   const denied = new Set<string>();
+  const autoAnswered = new Map<string, "approved" | "rejected">();
   let stopped = false;
   let usage: PlanUsage | null = null;
   let shares: Record<string, number> = {};
@@ -191,7 +196,7 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
     const key = String(seq);
     switch (event.kind) {
       case "user":
-        items.push({ kind: "user", key, text: event.text });
+        items.push({ kind: "user", key, text: event.text, ...(event.attachments?.length ? { attachments: event.attachments } : {}) });
         break;
       case "interrupted":
         stopped = true;
@@ -214,6 +219,17 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
         denied.add(event.toolUseId);
         const tool = tools.get(event.toolUseId);
         if (tool) tool.denied = true;
+        break;
+      }
+      case "auto-answered": {
+        const auto = event.allowed ? "approved" : "rejected";
+        autoAnswered.set(event.toolUseId, auto);
+        if (!event.allowed) denied.add(event.toolUseId);
+        const tool = tools.get(event.toolUseId);
+        if (tool) {
+          tool.auto = auto;
+          if (!event.allowed) tool.denied = true;
+        }
         break;
       }
       case "error": {
@@ -244,6 +260,8 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
             } else if (block.type === "tool_use") {
               const id = String(block.id);
               const tool: ToolItem = { key: `${key}.${i}`, id, name: String(block.name), input: block.input, denied: denied.has(id) };
+              const auto = autoAnswered.get(id);
+              if (auto) tool.auto = auto;
               tools.set(id, tool);
               toolOwner.set(id, parent);
               pushTool(scope, tool);

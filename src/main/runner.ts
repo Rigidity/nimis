@@ -9,6 +9,7 @@ import {
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { BROWSER_SERVER, type EffortLevel, type PermissionMode, type Thread } from "@shared/types";
+import type { MessageContent } from "./attachments";
 import { BROWSER_INSTRUCTIONS } from "./browserTools";
 import type { Transcript } from "./resume";
 import { NIMIS_SERVER, type NimisMcp } from "./mcp";
@@ -59,6 +60,11 @@ export interface RunnerHooks {
     signal: AbortSignal,
     /** Set when a sub-agent made the call: its task id. */
     agentId?: string,
+    /**
+     * Set when this is only one of Claude Code's safety checks (a write to .git, .claude or a shell
+     * config file, a dangerous rm...), not a question for the user or one of their own ask rules.
+     */
+    safetyCheck?: SafetyCheck | null,
   ): Promise<PermissionResult>;
   /** The session ended, either because it was stopped or because it failed. */
   onExit(error: Error | null): void;
@@ -73,12 +79,15 @@ export interface AgentRunner {
   /**
    * Queues a user message; `uuid` comes back in the `user_message_uuids` of the result that consumed it.
    * Priority "next" asks Claude Code to fold it into the running turn after the current step (steering),
-   * as it does for a message typed mid-turn.
+   * as it does for a message typed mid-turn. `content` is the text, or content blocks when the
+   * message has images or files attached (see messageContent).
    */
-  send(text: string, uuid: string, priority?: "next"): void;
+  send(content: MessageContent, uuid: string, priority?: "next"): void;
   interrupt(): Promise<void>;
   setPermissionMode(mode: PermissionMode): Promise<void>;
   setEffort(effort: EffortLevel): Promise<void>;
+  /** Uses this model from the session's next request. */
+  setModel(model: string): Promise<void>;
   /** Stops one task (a sub-agent, say) without ending the turn. */
   stopTask(taskId: string): Promise<void>;
   /** Moves the foreground task the tool call started to the background; false if there was none. */
@@ -109,6 +118,44 @@ export const readTranscript: TranscriptReader = async (sessionId, cwd) => {
   }
   return { received, compactedAt };
 };
+
+/**
+ * The fields the SDK passes to canUseTool at run time but leaves out of its CanUseTool type (sdk.mjs
+ * copies them from the control request; sdk.d.ts documents them there as decision_reason_type,
+ * decision_reason_code, requires_user_interaction and ask_rule_source).
+ */
+interface AskDetails {
+  decisionReason?: string;
+  decisionReasonType?: string;
+  decisionReasonCode?: string;
+  requiresUserInteraction?: boolean;
+  matchedAskRule?: unknown;
+  askRuleSource?: string;
+}
+
+/**
+ * One of Claude Code's safety checks, which the bypassAsks setting may answer: "wide-removal" is a
+ * command that removes (or could remove) the filesystem root, the home folder or another top-level
+ * path, which nimis never approves without the user.
+ */
+export type SafetyCheck = "check" | "wide-removal";
+
+/**
+ * Whether Claude Code asks only because of one of its safety checks, and which kind. A compound Bash
+ * command reports "subcommandResults", whose reason is the nested safety check's warning; without one,
+ * a subcommand hit something else (an ask rule), so it doesn't count. An ask with a matched ask rule,
+ * one the user has to answer on the card, one with any other reason code (such as the user's own
+ * permissions.blockReadsOutsideWorkingDirectories), or one from an older CLI that doesn't give the
+ * type never counts.
+ */
+export function safetyCheckOf(options: AskDetails): SafetyCheck | null {
+  if (options.requiresUserInteraction || options.matchedAskRule !== undefined || options.askRuleSource !== undefined) return null;
+  const isCheck =
+    options.decisionReasonType === "safetyCheck" || (options.decisionReasonType === "subcommandResults" && !!options.decisionReason?.trim());
+  if (!isCheck) return null;
+  if (options.decisionReasonCode === undefined) return "check";
+  return options.decisionReasonCode === "wide_removal" ? "wide-removal" : null;
+}
 
 /**
  * Owns one live Claude Code session for a thread. The session stays open between turns,
@@ -145,8 +192,10 @@ export class ThreadRunner implements AgentRunner {
         },
         // Sub-agents' text and thinking too, not only their tool calls, so their whole chat can be shown.
         forwardSubagentText: true,
-        canUseTool: (toolName, input, { signal, decisionReason, toolUseID, agentID }) =>
-          hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID),
+        canUseTool: (toolName, input, options) => {
+          const { signal, decisionReason, toolUseID, agentID } = options;
+          return hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID, safetyCheckOf(options));
+        },
       },
     });
     this.q = q;
@@ -161,10 +210,10 @@ export class ThreadRunner implements AgentRunner {
     })();
   }
 
-  send(text: string, uuid: string, priority?: "next"): void {
+  send(content: MessageContent, uuid: string, priority?: "next"): void {
     this.queue.push({
       type: "user",
-      message: { role: "user", content: text },
+      message: { role: "user", content },
       parent_tool_use_id: null,
       uuid: uuid as SDKUserMessage["uuid"],
       ...(priority ? { priority } : {}),
@@ -182,6 +231,10 @@ export class ThreadRunner implements AgentRunner {
   async setEffort(effort: EffortLevel): Promise<void> {
     // The flag settings layer is the session's own, so this doesn't change the user's Claude Code settings.
     await this.q.applyFlagSettings({ effortLevel: effort });
+  }
+
+  async setModel(model: string): Promise<void> {
+    await this.q.setModel(model);
   }
 
   async stopTask(taskId: string): Promise<void> {

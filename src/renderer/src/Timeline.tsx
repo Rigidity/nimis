@@ -1,5 +1,5 @@
-import { AlertCircle, Bot, CircleStop, PanelRightOpen, FilePen, FileText, FolderGit2, Globe, ListTodo, RotateCcw, Search, ShieldAlert, SquareTerminal, type LucideIcon } from "lucide-react";
-import { memo, useLayoutEffect, useMemo, useState } from "react";
+import { AlertCircle, Bot, CircleStop, PanelRightOpen, FilePen, FileText, FolderGit2, Globe, ListTodo, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, type LucideIcon } from "lucide-react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, type StoredEvent } from "@shared/types";
 import { Conversation, ConversationContent, ConversationScrollButton } from "@/components/ai-elements/conversation";
@@ -10,8 +10,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
+import { AttachmentList } from "./Attachments";
 import { AutoSettledRow, LinkedRow, RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
 import { useLiveTasks, useThreadPartial } from "./state";
+import { EARLIER_ROWS, firstShownRow, rowOfMessage } from "./timelineWindow";
 import { SubagentControls, SubagentList, SubagentSheet, SubagentStats, SubagentStatusBadge, subagentName } from "./Subagents";
 import {
   type AgentApproval,
@@ -109,7 +111,15 @@ function ToolCall({ item, approval, live }: { item: ToolItem; approval?: Approva
   return (
     // Open while waiting for approval so the full input is visible before deciding.
     <Tool defaultOpen={!!approval} className="rounded-none border-0 not-first:border-t">
-      <ToolHeader title={label} summary={toolSummary(item.input)} state={state} icon={toolIcon(item.name)} />
+      <ToolHeader
+        title={label}
+        summary={toolSummary(item.input)}
+        state={state}
+        icon={toolIcon(item.name)}
+        badge={item.auto === "approved" && <AutoAnsweredBadge auto="approved" />}
+        // An auto-rejected call is denied; its badge says so, and by what.
+        status={item.auto === "rejected" && <AutoAnsweredBadge auto="rejected" />}
+      />
       <ToolContent>
         <ToolInput input={item.input} code={command} language="bash" />
         <ToolOutput output={output} errorText={item.result?.isError ? item.result.text : undefined} />
@@ -118,6 +128,19 @@ function ToolCall({ item, approval, live }: { item: ToolItem; approval?: Approva
       {images.length > 0 && <ToolImages images={images} label={label} />}
       {approval && <Approval request={approval} />}
     </Tool>
+  );
+}
+
+/** Marks a call whose safety check the "Safety checks in bypass mode" setting answered, so it ran (or didn't) unseen. */
+function AutoAnsweredBadge({ auto }: { auto: "approved" | "rejected" }) {
+  const approved = auto === "approved";
+  return (
+    <span title={`Claude Code's safety check asked about this call, and the "Safety checks in bypass mode" setting ${approved ? "approved" : "rejected"} it without asking you.`}>
+      <StatusBadge
+        label={approved ? "Auto-approved" : "Auto-rejected"}
+        icon={approved ? <ShieldCheck className="size-3.5 text-warning" /> : <ShieldX className="size-3.5 text-warning" />}
+      />
+    </span>
   );
 }
 
@@ -152,18 +175,21 @@ function formatDuration(ms: number): string {
 }
 
 /**
- * Where each thread was left, for this session: "bottom" when it was following the end,
- * else its scrollTop. Threads with no entry open at the bottom.
+ * Where each thread was left, for this session: "bottom" when it was following the end, else its
+ * scrollTop and the first row it had mounted, so the same rows are there to scroll back to.
+ * Threads with no entry open at the bottom.
  */
-const savedScroll = new Map<string, number | "bottom">();
+const savedScroll = new Map<string, "bottom" | { top: number; from: number }>();
 
 /**
  * Puts a thread back where it was when it was last open, or at the bottom, before the first
  * paint, and records where it's left when it closes. Without this the timeline would animate
  * down from the top every time a thread is opened.
  */
-function ScrollMemory({ threadId }: { threadId: string }) {
+function ScrollMemory({ threadId, from }: { threadId: string; from: number }) {
   const { scrollRef, stopScroll, state } = useStickToBottomContext();
+  const fromRef = useRef(from);
+  fromRef.current = from;
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -173,7 +199,7 @@ function ScrollMemory({ threadId }: { threadId: string }) {
     } else {
       // Let go of the bottom first, so the library doesn't pull the thread back down to it.
       stopScroll();
-      el.scrollTop = saved;
+      el.scrollTop = saved.top;
     }
     // Tracked as it scrolls rather than read on the way out, when it can already read 0.
     let top = el.scrollTop;
@@ -185,10 +211,88 @@ function ScrollMemory({ threadId }: { threadId: string }) {
       el.removeEventListener("scroll", onScroll);
       // The library's lock, not the distance from the end: while content streams in, its scroll
       // animation trails the end by hundreds of pixels even though the thread is following it.
-      savedScroll.set(threadId, state.isAtBottom ? "bottom" : top);
+      savedScroll.set(threadId, state.isAtBottom ? "bottom" : { top, from: fromRef.current });
     };
   }, [threadId, scrollRef, stopScroll, state]);
   return null;
+}
+
+/** A message to show in a thread: the event it was stored in. A new object each time it's asked for. */
+export type MessageFocus = { seq: number };
+
+const FOCUS_RING = ["rounded-lg", "ring-2", "ring-info/50", "ring-offset-4", "ring-offset-background"];
+
+/**
+ * Scrolls the timeline to the message `focus` names and rings it for a moment, after ScrollMemory
+ * has put the thread back where it was. Its first block, when it has several; nothing if it's gone.
+ */
+function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
+  const context = useStickToBottomContext();
+  // Read through a ref: the context's functions change as the timeline re-renders, and re-running
+  // for them would take the ring off early.
+  const latest = useRef(context);
+  latest.current = context;
+  useLayoutEffect(() => {
+    const { scrollRef, stopScroll } = latest.current;
+    const scroller = scrollRef.current;
+    const el = focus && scroller?.querySelector<HTMLElement>(`[data-seq="${focus.seq}"]`);
+    if (!scroller || !el) return;
+    // Let go of the bottom, so following new content doesn't pull the thread away from the message.
+    stopScroll();
+    const place = () => {
+      const box = el.getBoundingClientRect();
+      const view = scroller.getBoundingClientRect();
+      // Centred, or its top a little below the top when it's taller than the view.
+      const offset = box.height > view.height - 48 ? 24 : (view.height - box.height) / 2;
+      scroller.scrollTop += box.top - view.top - offset;
+    };
+    place();
+    // Again once the markdown inside it and above it has had a frame to lay out.
+    const frame = requestAnimationFrame(place);
+    // The bubble, not the row: a user's message is narrower than the row it's in, and its text comes
+    // after any attachments.
+    const ringed = el.lastElementChild ?? el;
+    ringed.classList.add(...FOCUS_RING);
+    const timer = setTimeout(() => ringed.classList.remove(...FOCUS_RING), 2000);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+      ringed.classList.remove(...FOCUS_RING);
+    };
+  }, [focus]);
+  return null;
+}
+
+/**
+ * Mounts the rows above the ones shown once the reader scrolls within a screen or so of them, and
+ * keeps what's on screen where it was while they push the content down.
+ */
+function EarlierRows({ from, onMore }: { from: number; onMore: () => void }) {
+  const { scrollRef } = useStickToBottomContext();
+  const sentinel = useRef<HTMLDivElement>(null);
+  // The distance from the end before the rows were added, to put back once they're in.
+  const fromEnd = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (el && fromEnd.current !== null) el.scrollTop = el.scrollHeight - fromEnd.current;
+    fromEnd.current = null;
+  }, [from, scrollRef]);
+  useEffect(() => {
+    const el = scrollRef.current;
+    const target = sentinel.current;
+    if (!el || !target) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((e) => e.isIntersecting) || fromEnd.current !== null) return;
+        fromEnd.current = el.scrollHeight - el.scrollTop;
+        onMore();
+      },
+      { root: el, rootMargin: "1200px 0px 0px 0px" },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [from, scrollRef, onMore]);
+  return <div ref={sentinel} aria-hidden className="h-px shrink-0" />;
 }
 
 /**
@@ -203,6 +307,7 @@ export const Timeline = memo(function Timeline({
   running,
   settingUp,
   onError,
+  focus,
 }: {
   threadId: string;
   /** Whether the thread's stored events have arrived yet. */
@@ -213,6 +318,8 @@ export const Timeline = memo(function Timeline({
   approvals: ApprovalRequest[];
   running: boolean;
   settingUp: boolean;
+  /** A message to scroll to and point out (see MessageFocus). */
+  focus?: MessageFocus;
 }) {
   const liveTasks = useLiveTasks(threadId);
   const [openAgent, setOpenAgent] = useState<string | null>(null);
@@ -249,6 +356,18 @@ export const Timeline = memo(function Timeline({
     };
   }, [threadId, onError, timeline, approvals, liveTasks, running, turnStartSeq]);
 
+  // The first row mounted. Opening a long thread used to build every message and tool call in it at
+  // once, freezing the window for a second or more; only the latest rows go in at first, and the
+  // earlier ones as the reader scrolls up to them. Pinned once the history is in, so rows that
+  // arrive later add to the end instead of pushing the first ones out. A message to scroll to
+  // (from search) reaches back to its row, so ScrollToMessage can find it.
+  const [pinnedFrom, setPinnedFrom] = useState<number | null>(null);
+  const focusRow = useMemo(() => (focus ? rowOfMessage(timeline.items, focus.seq) : -1), [focus, timeline.items]);
+  const windowFrom = pinnedFrom ?? firstShownRow(timeline.items.length, savedScroll.get(threadId));
+  const from = focusRow >= 0 ? Math.min(windowFrom, focusRow) : windowFrom;
+  if (loaded && pinnedFrom !== from) setPinnedFrom(from);
+  const showEarlier = useCallback(() => setPinnedFrom((f) => Math.max(0, (f ?? 0) - EARLIER_ROWS)), []);
+
   const agents = [...timeline.agents.values()];
   const shown = openAgent ? timeline.agents.get(openAgent) : undefined;
 
@@ -271,7 +390,8 @@ export const Timeline = memo(function Timeline({
           {/* Scrollable from the first render: the library only sets overflow in its own layout effect,
               which runs after ScrollMemory's, so ScrollMemory couldn't set scrollTop yet. */}
           <ConversationContent scrollClassName="overflow-y-auto" className="mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8">
-            <ItemList items={timeline.items} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} />
+            {from > 0 && <EarlierRows from={from} onMore={showEarlier} />}
+            <ItemList items={timeline.items} from={from} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} />
             {ctx.orphanApprovals.map((a) => (
               <div key={a.id} className="overflow-hidden rounded-lg border bg-card">
                 <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false }} approval={a} live />
@@ -279,7 +399,8 @@ export const Timeline = memo(function Timeline({
             ))}
             <StreamingReply threadId={threadId} working={running && approvals.length === 0} />
           </ConversationContent>
-          <ScrollMemory threadId={threadId} />
+          <ScrollMemory threadId={threadId} from={from} />
+          <ScrollToMessage focus={focus} />
           <ConversationScrollButton />
         </Conversation>
       )}
@@ -337,34 +458,40 @@ type Ctx = {
 /**
  * The rows of a chat: the thread's own, or a sub-agent's. Rows after index `liveAfter` belong to a
  * turn that is still being worked on; null when none is. A number rather than a callback, so the
- * memo can tell when it changes.
+ * memo can tell when it changes. Rows before `from` aren't mounted.
  */
 const ItemList = memo(function ItemList({
   items,
+  from = 0,
   ctx,
   liveAfter,
   settingUp = false,
   lastSetupKey,
 }: {
   items: Item[];
+  from?: number;
   ctx: Ctx;
   liveAfter: number | null;
   settingUp?: boolean;
   lastSetupKey?: string;
 }) {
-  return items.map((item, index) => {
+  return items.slice(from).map((item, i) => {
+    const index = from + i;
     switch (item.kind) {
       case "user":
         return (
-          <Message key={item.key} from="user" className="max-w-[82%]">
-            <MessageContent className="whitespace-pre-wrap break-words">
-              <TextWithLinks text={item.text} />
-            </MessageContent>
+          <Message key={item.key} from="user" className="max-w-[82%]" data-seq={item.key}>
+            {item.attachments && <AttachmentList threadId={ctx.threadId} attachments={item.attachments} large className="ml-auto justify-end" />}
+            {item.text && (
+              <MessageContent className="whitespace-pre-wrap break-words">
+                <TextWithLinks text={item.text} />
+              </MessageContent>
+            )}
           </Message>
         );
       case "assistant-text":
         return (
-          <Message key={item.key} from="assistant" className="max-w-full">
+          <Message key={item.key} from="assistant" className="max-w-full" data-seq={Number.parseInt(item.key, 10)}>
             <MessageContent className="w-full">
               <MessageResponse components={RESPONSE_COMPONENTS}>{item.text}</MessageResponse>
             </MessageContent>

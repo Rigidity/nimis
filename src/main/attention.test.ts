@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { type AttentionReason, type BackendEvent, needsAttention } from "@shared/types";
+import type { Backend } from "./backend";
 import { MIGRATIONS, Store } from "./db";
 import { makeBackend, makeProject, tempDir, waitFor } from "../test/helpers";
 
@@ -245,6 +246,64 @@ describe("attention", () => {
     void backend.requestApproval(thread.id, "Edit", {}, "toolu_2", undefined, signal);
     expect(alerts(t, thread.id)).toEqual(["finished", "approval"]);
     for (const a of t.backend.pendingApprovals()) t.backend.resolveApproval(a.id, false);
+  });
+
+  it("answers safety checks in bypass mode as the setting says, and asks about everything else", async () => {
+    const t = await makeProject();
+    const thread = await local(t, "hello", { permissionMode: "default" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    // Typed from the real method, so a change to its parameters breaks this test rather than fooling it.
+    const backend = t.backend as unknown as { requestApproval(...args: Parameters<Backend["requestApproval"]>): ReturnType<Backend["requestApproval"]> };
+    const ask = (toolUseId: string, safetyCheck: "check" | "wide-removal" | null = "check") =>
+      backend.requestApproval(thread.id, "Bash", { command: "rm -rf x" }, toolUseId, "safety", new AbortController().signal, undefined, safetyCheck);
+    const pending = () => t.backend.pendingApprovals().map((a) => a.toolUseId);
+    const answered = () => t.backend.getEvents(thread.id).flatMap((e) => (e.event.kind === "auto-answered" ? [[e.event.toolUseId, e.event.allowed]] : []));
+    const denyAll = () => {
+      for (const a of t.backend.pendingApprovals()) t.backend.resolveApproval(a.id, false);
+    };
+
+    // The setting only applies in bypass mode.
+    await t.backend.updateSettings({ bypassAsks: "approve" });
+    void ask("toolu_1");
+    expect(pending()).toEqual(["toolu_1"]);
+    denyAll();
+
+    await t.backend.setPermissionMode(thread.id, "bypassPermissions");
+    expect(await ask("toolu_2")).toMatchObject({ behavior: "allow" });
+    expect(t.statusOf(thread.id)).toBe("idle");
+    // Removing the home folder or the filesystem root is never approved unseen.
+    expect(await ask("toolu_3", "wide-removal")).toMatchObject({ behavior: "deny", message: expect.stringMatching(/never approves/) });
+    // Not a safety check (an ask rule, a hook, a question for the user): it asks.
+    void ask("toolu_4", null);
+    expect(pending()).toEqual(["toolu_4"]);
+    denyAll();
+
+    await t.backend.updateSettings({ bypassAsks: "reject" });
+    const alertsBefore = alerts(t, thread.id).length;
+    expect(await ask("toolu_5")).toMatchObject({ behavior: "deny", message: expect.stringMatching(/settings reject/) });
+    expect(await ask("toolu_5b", "wide-removal")).toMatchObject({ behavior: "deny", message: expect.stringMatching(/settings reject/) });
+    expect(pending()).toEqual([]);
+    expect(t.statusOf(thread.id)).toBe("idle");
+    expect(alerts(t, thread.id)).toHaveLength(alertsBefore);
+    void ask("toolu_6", null);
+    expect(pending()).toEqual(["toolu_6"]);
+    denyAll();
+
+    await t.backend.updateSettings({ bypassAsks: "ask" });
+    void ask("toolu_7");
+    void ask("toolu_8", "wide-removal");
+    expect(pending()).toEqual(["toolu_7", "toolu_8"]);
+    denyAll();
+
+    // Each call the setting answered is marked in the thread; the ones the user answered aren't.
+    expect(answered()).toEqual([
+      ["toolu_2", true],
+      ["toolu_3", false],
+      ["toolu_5", false],
+      ["toolu_5b", false],
+    ]);
+
+    await expect(t.backend.updateSettings({ bypassAsks: "always" as never })).rejects.toThrow();
   });
 
   it("an approval answered in a turn Claude Code started by itself leaves that turn running", async () => {

@@ -1,5 +1,7 @@
 // Types shared by the main process, the preload bridge and the renderer.
 
+import type { OpenTarget } from "./openIn";
+
 export type PermissionMode = "default" | "acceptEdits" | "auto" | "plan" | "bypassPermissions";
 
 export const PERMISSION_MODES: { value: PermissionMode; label: string }[] = [
@@ -27,6 +29,18 @@ export function leastPermissive(a: PermissionMode, b: PermissionMode): Permissio
   return permissionWithin(a, b) ? a : b;
 }
 
+/**
+ * What a thread in "Bypass permissions" does with the calls Claude Code still asks about there: its
+ * safety checks (writes to .git, .claude or shell config files, a dangerous rm and the like).
+ */
+export type BypassAsks = "ask" | "approve" | "reject";
+
+export const BYPASS_ASKS: { value: BypassAsks; label: string }[] = [
+  { value: "ask", label: "Ask me" },
+  { value: "approve", label: "Approve them" },
+  { value: "reject", label: "Reject them" },
+];
+
 export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
 /** How much Claude thinks before answering. A model without a level runs at the nearest one it has. */
@@ -49,6 +63,11 @@ export const MODELS: { value: string; label: string }[] = [
   { value: "claude-sonnet-5-5", label: "Sonnet 5.5" },
   { value: "claude-haiku-5-5", label: "Haiku 5.5" },
 ];
+
+/** Model choices, keeping a value that isn't in the list (e.g. set before the list changed) selectable. */
+export function modelOptions(current: string | null): { value: string; label: string }[] {
+  return !current || MODELS.some((m) => m.value === current) ? MODELS : [...MODELS, { value: current, label: current }];
+}
 
 /** A readable name for a model id, falling back to the id itself. */
 export function modelLabel(id: string): string {
@@ -228,8 +247,11 @@ export function parseSnoozeLength(text: string): number | null {
  * the others are produced by nimis itself.
  */
 export type ThreadEvent =
-  /** `uuid` is the one sent to the session with it, which comes back in the result that answers it. */
-  | { kind: "user"; text: string; uuid?: string }
+  /**
+   * `uuid` is the one sent to the session with it, which comes back in the result that answers it.
+   * `attachments` are the images and files sent with it; `text` can be empty when there are some.
+   */
+  | { kind: "user"; text: string; uuid?: string; attachments?: MessageAttachment[] }
   | { kind: "sdk"; message: unknown }
   | { kind: "setup"; stream: "stdout" | "stderr" | "info"; text: string }
   /**
@@ -240,13 +262,15 @@ export type ThreadEvent =
   | { kind: "error"; text: string; during?: "setup"; closes?: string[] }
   /** The user denied this tool call (with or without a reason). */
   | { kind: "denied"; toolUseId: string }
+  /** The bypassAsks setting answered this tool call's safety check, without asking the user. */
+  | { kind: "auto-answered"; toolUseId: string; allowed: boolean }
   /** The user stopped the turn; the turn's result that follows is not a failure. */
   | { kind: "interrupted" }
   /**
    * nimis restarted during this turn and picked it up again. `uuid` is the hidden message sent to the
    * session to carry on, if one was needed; it stands for `covers`, the messages the session had
-   * received but not answered, so they count as answered once it is. `resends` are the messages the
-   * session never received, sent again after it.
+   * received but not answered, so they count as answered once it is (none, for a turn Claude Code
+   * started by itself). `resends` are the messages the session never received, sent again after it.
    */
   | { kind: "resumed"; uuid?: string; covers: string[]; resends?: string[] }
   /**
@@ -291,7 +315,9 @@ export interface ApprovalRequest {
 export interface QueuedMessage {
   id: string;
   threadId: string;
+  /** Can be empty when it has attachments. */
   text: string;
+  attachments: MessageAttachment[];
   /** Place in the thread's queue, ascending; the first is sent next. */
   position: number;
   createdAt: number;
@@ -315,6 +341,52 @@ export interface ThreadQueue {
   paused: string | null;
 }
 
+/**
+ * An image or file as the composer sends it, before nimis has saved it: its file name, media type
+ * (empty if unknown) and contents in base64.
+ */
+export interface AttachmentUpload {
+  kind: "upload";
+  name: string;
+  mediaType: string;
+  data: string;
+}
+
+/**
+ * An image or file attached to a message, as nimis keeps it: saved beside the database in the
+ * thread's folder, and deleted with the thread. An image goes to the session as an image (`file` is
+ * the name `NimisApi.toolImage` reads it by); any other file goes as its path, for Claude to read.
+ */
+export type MessageAttachment =
+  | { kind: "image"; name: string; mediaType: string; file: string }
+  | { kind: "file"; name: string; size: number; path: string };
+
+/** A queued message's attachments as an edit leaves them: the ones it keeps, and new uploads. */
+export type AttachmentInput = MessageAttachment | AttachmentUpload;
+
+export interface QueuedMessagePatch {
+  editor: string;
+  text?: string;
+  editing?: boolean;
+  attachments?: AttachmentInput[];
+}
+
+/** The most files one message can carry. */
+export const MAX_ATTACHMENTS = 20;
+/** The largest file that can be attached, in bytes. */
+export const MAX_ATTACHMENT_BYTES = 32 * 1024 * 1024;
+
+/** What the composers say when files go past the limits above. */
+export const ATTACHMENT_LIMIT_TEXT = {
+  size: `Files can be up to ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB.`,
+  count: `A message can have up to ${MAX_ATTACHMENTS} attachments. Some weren't added.`,
+};
+
+/** How many bytes base64 data decodes to. */
+export function base64Bytes(data: string): number {
+  return Math.floor((data.length * 3) / 4) - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
+}
+
 /** How to send a queued message before its turn: into the running turn, or by stopping it. */
 export type QueueSend = "steer" | "now";
 
@@ -334,6 +406,12 @@ export interface Settings {
   worktreesDir: string;
   defaultModel: string;
   defaultPermissionMode: PermissionMode;
+  /**
+   * What threads in "Bypass permissions" do with Claude Code's safety checks. Anything else asked there
+   * (a question for the user, the user's own ask rules) always asks. A removal of the home folder, the
+   * filesystem root or another top-level path is rejected rather than approved.
+   */
+  bypassAsks: BypassAsks;
   defaultEffort: EffortLevel;
   /** Name threads from what they're about, and rename them as the work moves on. */
   autoTitle: boolean;
@@ -360,11 +438,26 @@ export interface Settings {
   alertSound: boolean;
   /** Bounce the Dock icon (flash the taskbar button elsewhere) when a thread needs the user while nimis is in the background. */
   alertBounce: boolean;
+  /** The editor a thread's folder opens in: a preset id from EDITORS (src/shared/openIn.ts), or "custom" for `editorCommand`. */
+  editor: string;
+  /** The editor command when `editor` is "custom", run in the user's login shell with the folder as its last argument. */
+  editorCommand: string;
+  /** The terminal a thread's folder opens in: a preset id from TERMINALS, or "custom" for `terminalCommand`. */
+  terminal: string;
+  /** The terminal command when `terminal` is "custom", like `editorCommand`. */
+  terminalCommand: string;
+  /**
+   * Stop all work once a weekly plan limit reaches this percentage (see usageStopFor), or null for
+   * never. Has no effect with an API key, which reports no plan usage.
+   */
+  usageStopPercent: number | null;
 }
 
 export interface CreateThreadInput {
   projectId: string;
   prompt: string;
+  /** Images and files to send with the first message. */
+  attachments?: AttachmentUpload[];
   title?: string;
   /** "worktree" creates a new branch and worktree; "local" runs in the project root. */
   workspace: Workspace;
@@ -453,6 +546,49 @@ export function tightestWindow(usage: PlanUsage | null | undefined): UsageWindow
   return usage.windows.reduce((a, b) => (b.utilization > a.utilization ? b : a));
 }
 
+/** The thresholds Settings offers for Settings.usageStopPercent. */
+export const USAGE_STOP_PERCENTS = [80, 90, 95];
+
+/** Whether a window is one of the plan's weekly limits: the overall one or a model's ("seven_day_opus"...). */
+const isWeeklyWindow = (id: string) => id.startsWith("seven_day");
+
+/** Why nimis has stopped all work (see usageStopFor). */
+export interface UsageStop {
+  /** The threshold it stopped at, as a percentage (Settings.usageStopPercent). */
+  percent: number;
+  /** The weekly window closest to its limit, at or past the threshold. */
+  window: UsageWindow;
+  /** When every weekly window at or past the threshold has reset, if they all report a reset time. */
+  liftsAt: number | null;
+}
+
+/**
+ * Whether work is stopped at `now`: `percent` is set and a weekly window (one that hasn't reset
+ * since the last report) has reached it. Null otherwise, and always for an API key, which reports
+ * no usage. The backend and the UI both decide by this.
+ */
+export function usageStopFor(usage: PlanUsage | null, percent: number | null, now: number): UsageStop | null {
+  if (!usage || percent === null) return null;
+  const over = usageAt(usage, now).windows.filter((w) => isWeeklyWindow(w.id) && w.utilization * 100 >= percent - 1e-9);
+  const window = tightestWindow({ windows: over, at: usage.at });
+  if (!window) return null;
+  const liftsAt = over.every((w) => w.resetsAt !== null) ? Math.max(...over.map((w) => w.resetsAt!)) : null;
+  return { percent, window, liftsAt };
+}
+
+/**
+ * Why work is stopped and how it can start again, for a stopped thread's timeline, a refused
+ * message or thread, and the UI. `resetsIn` says when the limit resets ("3d 4h"), if known.
+ */
+export function describeUsageStop(stop: UsageStop, resetsIn?: string): string {
+  const limit = `the ${usageWindowLabel(stop.window.id).toLowerCase()} limit`;
+  const again =
+    stop.liftsAt === null
+      ? "Work can start again when you raise or turn off that setting (Claude Code didn't say when the limit resets)."
+      : `Work can start again when ${limit} resets${resetsIn ? ` in ${resetsIn}` : ""}, or when you raise or turn off that setting.`;
+  return `nimis stopped all work: ${limit} is at ${formatPercent(stop.window.utilization)}, and Settings say to stop at ${stop.percent}%. ${again}`;
+}
+
 /**
  * A thread's embedded browser page, as the panel shows it. Pages live in memory only: they're gone
  * after a restart, and when the thread is settled or deleted.
@@ -518,6 +654,54 @@ export function normalizeUrl(input: string): string | null {
   }
 }
 
+/** How a file differs from what it's compared with. */
+export type FileChangeStatus = "added" | "modified" | "deleted" | "renamed";
+
+/** One file's change in a thread's diff. */
+export interface FileChange {
+  path: string;
+  /** Where a renamed file was before. */
+  oldPath: string | null;
+  status: FileChangeStatus;
+  /** Lines added and removed; null for a binary file (or an untracked one too large to count). */
+  added: number | null;
+  removed: number | null;
+  /** A new file git doesn't track yet (only among uncommitted changes). */
+  untracked?: boolean;
+}
+
+/** The two parts of a thread's diff: commits since its base, and what isn't committed yet. */
+export type ChangeSection = "committed" | "uncommitted";
+
+/** Lines added and removed across a thread's changes, and how many files changed. */
+export interface ChangeTotals {
+  added: number;
+  removed: number;
+  files: number;
+}
+
+/** Whether two counts of a thread's changes are the same (two nulls, nothing counted, are). */
+export function sameTotals(a: ChangeTotals | null | undefined, b: ChangeTotals | null | undefined): boolean {
+  if (!a || !b) return !a && !b;
+  return a.added === b.added && a.removed === b.removed && a.files === b.files;
+}
+
+/** What a thread has changed. */
+export interface ThreadChanges {
+  /**
+   * What the committed changes are compared with: where the thread's branch forked from the remote's
+   * default branch (or the project's branch, with no remote). Null for a thread in the project folder,
+   * which shows only the checkout's uncommitted changes (whoever made them), or when no base can be found.
+   */
+  base: { ref: string; commit: string } | null;
+  committed: FileChange[];
+  /** Changes to tracked files (staged or not) and untracked files the repository doesn't ignore. */
+  uncommitted: FileChange[];
+  /** Untracked files beyond the first few hundred aren't listed or counted. */
+  untrackedOmitted: number;
+  totals: ChangeTotals;
+}
+
 /** Pushed from main to renderer. */
 export type BackendEvent =
   | { type: "thread-updated"; thread: Thread }
@@ -538,6 +722,8 @@ export type BackendEvent =
   | { type: "queue-updated"; queue: ThreadQueue }
   /** A thread's browser page changed, opened (it had none) or closed (null). Not persisted. */
   | { type: "browser-updated"; threadId: string; state: BrowserState | null }
+  /** A thread's change totals were counted again (and differ), or it no longer has any to show (null). Not persisted. */
+  | { type: "changes-updated"; threadId: string; totals: ChangeTotals | null }
   /**
    * The thread just started needing the user (see needsAttention): its turn finished or failed, a
    * tool call wants approval, or its snooze ended. For alerts (a sound, a bounce); the thread's state arrives as thread-updated.
@@ -591,6 +777,40 @@ export interface BulkTitleResult {
   error: string | null;
 }
 
+/** A piece of a search snippet: `match` marks the words the search found. */
+export interface SnippetPart {
+  text: string;
+  match: boolean;
+}
+
+/** A message that matched a search: the user's, or Claude's own (not a sub-agent's). */
+export interface SearchHit {
+  /** The message's event, to open the thread at. */
+  seq: number;
+  at: number;
+  from: "user" | "assistant";
+  /** The text around the match, cut short with "…" at either end. */
+  snippet: SnippetPart[];
+}
+
+/** A thread that matched a search. */
+export interface SearchResult {
+  threadId: string;
+  /** Its title matched. */
+  title: boolean;
+  /** The refs of its links that matched (by ref or title). */
+  links: string[];
+  /** Its best matching messages, best first, a few at most. */
+  hits: SearchHit[];
+  /** How many of its messages matched, counting those not in `hits`, among the few hundred most recent matches across threads. */
+  hitCount: number;
+}
+
+/** Whether the thread itself matched a search (its title or a link), not only its messages. */
+export function threadMatched(result: Pick<SearchResult, "title" | "links">): boolean {
+  return result.title || result.links.length > 0;
+}
+
 /** The API the preload script exposes to the renderer as `window.nimis`. */
 export interface NimisApi {
   listProjects(): Promise<Project[]>;
@@ -604,14 +824,18 @@ export interface NimisApi {
   /** Puts one project's threads in the sidebar in this order. */
   reorderThreads(projectId: string, ids: string[]): Promise<void>;
   createThread(input: CreateThreadInput): Promise<Thread>;
-  /** Sends the message, or queues it if the thread is busy (or other messages are waiting their turn). */
-  sendMessage(threadId: string, text: string): Promise<void>;
+  /**
+   * Sends the message, or queues it if the thread is busy (or other messages are waiting their turn).
+   * The text can be empty when there are attachments.
+   */
+  sendMessage(threadId: string, text: string, attachments?: AttachmentUpload[]): Promise<void>;
   getQueue(threadId: string): Promise<ThreadQueue>;
   /**
    * Opens a queued message in the editor named `editor` (`editing: true`, taking it over from any
-   * other), closes it, or saves its text, which closes it. Only the editor holding it can close or save.
+   * other), closes it, or saves its text and attachments, which closes it. Only the editor holding it
+   * can close or save. `attachments` replaces the message's: ones it already has, and new uploads.
    */
-  updateQueuedMessage(id: string, patch: { editor: string; text?: string; editing?: boolean }): Promise<void>;
+  updateQueuedMessage(id: string, patch: QueuedMessagePatch): Promise<void>;
   removeQueuedMessage(id: string): Promise<void>;
   /** Puts one thread's queued messages in this order. */
   reorderQueue(threadId: string, ids: string[]): Promise<void>;
@@ -623,6 +847,8 @@ export interface NimisApi {
   setPermissionMode(threadId: string, mode: PermissionMode): Promise<void>;
   /** Takes effect from the session's next request, including mid-turn. */
   setEffort(threadId: string, effort: EffortLevel): Promise<void>;
+  /** Switches the thread to another model; a live session uses it from its next request. */
+  setModel(threadId: string, model: string): Promise<void>;
   /** An empty title hands naming back to nimis, which generates a new one. */
   renameThread(threadId: string, title: string): Promise<void>;
   /** Generates a new title now, even for a thread you named, and lets nimis keep it current. */
@@ -648,7 +874,12 @@ export interface NimisApi {
   /** Resolves with the branch it kept, if removing the worktree left a branch with unmerged commits. */
   deleteThread(threadId: string, removeWorktree: boolean): Promise<{ keptBranch: string | null }>;
   getEvents(threadId: string): Promise<StoredEvent[]>;
-  /** An image a thread's tool call returned (a `ToolImage` of kind "file") as a data: URL; null if it's gone. */
+  /** Threads whose title, links or messages match `query`, best first (see SearchResult). */
+  searchThreads(query: string): Promise<SearchResult[]>;
+  /**
+   * An image saved for a thread, as a data: URL: one a tool call returned (a `ToolImage` of kind
+   * "file") or one attached to a message. Null if it's gone.
+   */
   toolImage(threadId: string, name: string): Promise<string | null>;
   /**
    * Links an issue, PR or ticket to a thread: a GitHub URL, "owner/repo#12", "#12" (in the project's
@@ -672,7 +903,23 @@ export interface NimisApi {
    * waiting for it. Resolves false if it wasn't running in the foreground.
    */
   backgroundTask(threadId: string, toolUseId: string): Promise<boolean>;
-  openPath(path: string): Promise<void>;
+  /**
+   * Opens the thread's folder (its worktree, or the project folder) in the editor or terminal chosen
+   * in Settings, or in Finder. Rejects if the folder is gone or the app couldn't be started.
+   */
+  openThreadIn(threadId: string, target: OpenTarget): Promise<void>;
+  /** Opens a file attached to one of the thread's messages (its `path`) in its app. Refuses any other path. */
+  openAttachment(threadId: string, path: string): Promise<void>;
+
+  /**
+   * What the thread has changed in its worktree (or, for a thread in the project folder, the
+   * checkout's uncommitted changes). Null when it has no folder to look at (still being set up, or gone).
+   */
+  getChanges(threadId: string): Promise<ThreadChanges | null>;
+  /** The unified diff of one file listed by getChanges, in that section (`untracked` as listed: a path can be both a tracked change and an untracked file). */
+  getFileDiff(threadId: string, section: ChangeSection, path: string, untracked: boolean): Promise<string>;
+  /** The last counted change totals of each worktree thread, by thread id; threads not yet counted are left out. */
+  changeTotals(): Promise<Record<string, ChangeTotals>>;
 
   /** The plan's usage limits as last reported, or null before any session has reported them. */
   getUsage(): Promise<PlanUsage | null>;

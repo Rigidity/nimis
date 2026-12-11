@@ -18,6 +18,8 @@ type CodeBlockProps = HTMLAttributes<HTMLDivElement> & {
   code: string;
   language: BundledLanguage;
   showLineNumbers?: boolean;
+  /** nimis: no height limit, for a block that sits in a scrolling panel of its own (a file's diff). */
+  unbounded?: boolean;
 };
 
 type CodeBlockContextType = {
@@ -72,18 +74,20 @@ export async function highlightCode(
   ]);
 }
 
-// nimis: compact, wrapped and height-limited, since tool output can be long.
+// nimis: compact, wrapped and (unless unbounded) height-limited, since tool output can be long.
 const highlighted =
-  "max-h-80 overflow-auto [&>pre]:m-0 [&>pre]:bg-background! [&>pre]:p-3 [&>pre]:text-foreground! [&>pre]:text-xs [&>pre]:whitespace-pre-wrap [&>pre]:break-words [&_code]:font-mono [&_code]:text-xs";
+  "overflow-auto [&>pre]:m-0 [&>pre]:bg-background! [&>pre]:p-3 [&>pre]:text-foreground! [&>pre]:text-xs [&>pre]:whitespace-pre-wrap [&>pre]:break-words [&_code]:font-mono [&_code]:text-xs";
 
 export const CodeBlock = ({
   code,
   language,
   showLineNumbers = false,
+  unbounded = false,
   className,
   children,
   ...props
 }: CodeBlockProps) => {
+  const height = unbounded ? "" : "max-h-80";
   const [html, setHtml] = useState<string>("");
   const [darkHtml, setDarkHtml] = useState<string>("");
   const mounted = useRef(false);
@@ -113,14 +117,14 @@ export const CodeBlock = ({
       >
         <div className="relative">
           {/* Plain text until shiki has highlighted it, so the block never flashes empty. */}
-          {!html && <pre className="max-h-80 overflow-auto p-3 font-mono text-xs whitespace-pre-wrap break-words">{code}</pre>}
+          {!html && <pre className={cn(height, "overflow-auto p-3 font-mono text-xs whitespace-pre-wrap break-words")}>{code}</pre>}
           <div
-            className={cn(highlighted, "dark:hidden")}
+            className={cn(highlighted, height, "dark:hidden")}
             // biome-ignore lint/security/noDangerouslySetInnerHtml: "this is needed."
             dangerouslySetInnerHTML={{ __html: html }}
           />
           <div
-            className={cn(highlighted, "hidden dark:block")}
+            className={cn(highlighted, height, "hidden dark:block")}
             // biome-ignore lint/security/noDangerouslySetInnerHtml: "this is needed."
             dangerouslySetInnerHTML={{ __html: darkHtml }}
           />

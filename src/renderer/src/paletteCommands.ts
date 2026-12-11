@@ -1,0 +1,268 @@
+// What the ⌘K command palette lists: the open thread's commands, places to go, new threads and every
+// thread, filtered by what's typed. Kept free of React so it can be tested; CommandPalette.tsx draws it.
+
+import {
+  AlarmClock,
+  AlarmClockOff,
+  BellDot,
+  Brain,
+  CircleCheck,
+  Cpu,
+  FolderOpen,
+  SquareCode,
+  SquareTerminal,
+  GitBranch,
+  Globe,
+  HardDrive,
+  type LucideIcon,
+  Pencil,
+  Settings as SettingsIcon,
+  Shield,
+  Sparkles,
+  Square,
+  Undo2,
+} from "lucide-react";
+import {
+  EFFORT_LEVELS,
+  effortLabel,
+  isBusy,
+  isSettingUp,
+  modelLabel,
+  modelOptions,
+  PERMISSION_MODES,
+  type Project,
+  type Settings,
+  snoozeLabel,
+  type Thread,
+  type Workspace,
+} from "@shared/types";
+import { openLabel, type OpenTarget } from "@shared/openIn";
+import { rankBy, rankThreads, type ThreadTier } from "./paletteSearch";
+import type { Shortcut } from "./shortcuts";
+import {
+  interruptThread,
+  openThreadIn,
+  regenerateTitle,
+  setEffort,
+  setModel,
+  setPermissionMode,
+  settleThread,
+  snoozeChoices,
+  snoozeThread,
+  unsettleThread,
+  unsnoozeThread,
+} from "./threadActions";
+
+/** What the open thread's view lets the palette do to it; ThreadView fills it in. */
+export interface ThreadCommands {
+  threadId: string;
+  rename: () => void;
+  browserOpen: boolean;
+  setBrowserOpen: (open: boolean) => void;
+}
+
+/** A sub-list the palette can open in place of the main one. */
+export type Page = "snooze" | "mode" | "effort" | "model";
+
+export const PAGE_TITLES: Record<Page, string> = {
+  snooze: "Snooze for…",
+  mode: "Permission mode",
+  effort: "Reasoning effort",
+  model: "Model",
+};
+
+export interface PaletteItem {
+  id: string;
+  label: string;
+  /** Other words it's found by. Its hint isn't searched, so a thread's title there doesn't put the command above the thread. */
+  keywords?: string[];
+  /** A command's icon; a thread's row shows the thread's status instead. */
+  icon?: LucideIcon;
+  /** The thread a row opens, in the palette's thread groups. */
+  thread?: { thread: Thread; tier: ThreadTier };
+  /** Shown faintly after the label, like the current setting or a thread's project. */
+  hint?: string;
+  shortcut?: Shortcut;
+  disabled?: boolean;
+  /** The current choice on a page. */
+  checked?: boolean;
+  /** Opens a page instead of running anything. */
+  page?: Page;
+  run?: () => void;
+  /**
+   * The command puts the focus somewhere itself (a title being renamed, a new thread's prompt, the
+   * composer of the thread it opens), so closing the palette doesn't hand it back to where it was.
+   */
+  focuses?: boolean;
+}
+
+export interface PaletteGroup {
+  heading: string;
+  items: PaletteItem[];
+}
+
+export interface PaletteInput {
+  page: Page | null;
+  search: string;
+  projects: Project[];
+  threads: Thread[];
+  /** The thread on screen, if one is. */
+  currentThread: Thread | undefined;
+  /** What the thread on screen's view can do, when it's that thread's. */
+  view: ThreadCommands | null;
+  titling: ReadonlySet<string>;
+  /** Threads waiting on the user, the one that has waited longest first. */
+  attention: Thread[];
+  settings: Settings | null;
+  /** The project ⌘N starts a thread in. */
+  defaultProjectId: string | null;
+  openThread: (threadId: string) => void;
+  newThread: (projectId: string, workspace: Workspace) => void;
+  openSettings: () => void;
+}
+
+const OPEN_ICONS: Record<OpenTarget, LucideIcon> = { editor: SquareCode, terminal: SquareTerminal, finder: FolderOpen };
+const OPEN_KEYWORDS: Record<OpenTarget, string[]> = { editor: ["editor", "code", "folder"], terminal: ["terminal", "shell", "folder"], finder: ["finder", "folder", "reveal"] };
+
+const TIER_HEADINGS: Record<ThreadTier, string> = { open: "Threads", snoozed: "Snoozed", settled: "Settled" };
+
+/** The groups the palette shows for what's typed, leaving out empty ones. A page needs a thread on screen. */
+export function paletteGroups(input: PaletteInput): PaletteGroup[] {
+  const t = input.currentThread;
+  if (input.page && t) {
+    const page = pageGroup(input.page, t, input.settings);
+    return [{ ...page, items: findCommands(page.items, input.search) }].filter((g) => g.items.length > 0);
+  }
+  return rootGroups(input).filter((g) => g.items.length > 0);
+}
+
+/** The command a shortcut runs from the palette's main list, if it shows one. */
+export function shortcutCommand(input: PaletteInput, shortcut: Shortcut): PaletteItem | undefined {
+  return rootGroups({ ...input, search: "" })
+    .flatMap((g) => g.items)
+    .find((i) => i.shortcut === shortcut);
+}
+
+const findCommands = (items: PaletteItem[], search: string) => rankBy(items, search, (i) => ({ text: i.label, keywords: i.keywords }));
+
+function rootGroups(input: PaletteInput): PaletteGroup[] {
+  const t = input.currentThread;
+  const groups: PaletteGroup[] = [];
+  if (t) groups.push({ heading: "This thread", items: findCommands(threadItems(t, input), input.search) });
+  groups.push({ heading: "Go to", items: findCommands(goToItems(input), input.search) });
+  groups.push({ heading: "New thread", items: findCommands(newThreadItems(input), input.search) });
+
+  const projectName = (id: string) => input.projects.find((p) => p.id === id)?.name ?? "";
+  const ranked = rankThreads(input.threads, input.search, projectName);
+  for (const tier of ["open", "snoozed", "settled"] as const) {
+    groups.push({
+      heading: TIER_HEADINGS[tier],
+      items: ranked[tier].map((thread) => ({
+        id: `thread:${thread.id}`,
+        label: thread.title,
+        thread: { thread, tier },
+        hint: projectName(thread.projectId),
+        focuses: true,
+        run: () => input.openThread(thread.id),
+      })),
+    });
+  }
+  return groups;
+}
+
+/** What can be done to the thread on screen. Rename and the browser need its view. */
+function threadItems(t: Thread, { view, titling, settings }: PaletteInput): PaletteItem[] {
+  const items: PaletteItem[] = [];
+  if (view) items.push({ id: "rename", label: "Rename thread", icon: Pencil, focuses: true, run: view.rename });
+  items.push({ id: "regenerate", label: "Regenerate name", icon: Sparkles, disabled: titling.has(t.id), run: () => void regenerateTitle(t.id) });
+  if (isBusy(t.status)) items.push({ id: "stop", label: "Stop", keywords: ["interrupt", "cancel"], icon: Square, run: () => void interruptThread(t.id) });
+  if (t.settledAt === null) {
+    if (t.snoozedUntil === null) {
+      // One waiting for an approval can't go on without you, so it can't be snoozed.
+      items.push({ id: "snooze", label: "Snooze thread…", icon: AlarmClock, disabled: t.status === "awaiting-approval", page: "snooze" });
+    } else {
+      items.push({ id: "unsnooze", label: "Unsnooze thread", icon: AlarmClockOff, run: () => void unsnoozeThread(t.id) });
+    }
+    items.push({ id: "settle", label: "Settle thread", keywords: ["done", "finish"], icon: CircleCheck, disabled: isSettingUp(t.status), run: () => void settleThread(t.id) });
+  } else {
+    items.push({ id: "unsettle", label: "Unsettle thread", icon: Undo2, run: () => void unsettleThread(t.id) });
+  }
+  items.push(
+    { id: "mode", label: "Change permission mode…", icon: Shield, hint: PERMISSION_MODES.find((m) => m.value === t.permissionMode)?.label, page: "mode" },
+    { id: "effort", label: "Change reasoning effort…", icon: Brain, hint: effortLabel(t.effort), page: "effort" },
+    { id: "model", label: "Change model…", icon: Cpu, hint: t.model ? modelLabel(t.model) : undefined, page: "model" },
+  );
+  if (view) {
+    items.push({
+      id: "browser",
+      label: view.browserOpen ? "Hide browser" : "Show browser",
+      keywords: ["browser panel", "toggle"],
+      icon: Globe,
+      run: () => view.setBrowserOpen(!view.browserOpen),
+    });
+  }
+  for (const target of ["editor", "terminal", "finder"] as const) {
+    items.push({ id: `open-${target}`, label: openLabel(target, settings), keywords: OPEN_KEYWORDS[target], icon: OPEN_ICONS[target], run: () => void openThreadIn(t.id, target) });
+  }
+  return items;
+}
+
+function goToItems(input: PaletteInput): PaletteItem[] {
+  const items: PaletteItem[] = [];
+  // Not the one on screen, which doesn't wait on the user.
+  const next = input.attention.find((t) => t.id !== input.currentThread?.id);
+  if (next) {
+    items.push({
+      id: "need-you",
+      label: "Go to the thread that needs you",
+      keywords: ["attention", "waiting", "next"],
+      icon: BellDot,
+      hint: next.title,
+      focuses: true,
+      run: () => input.openThread(next.id),
+    });
+  }
+  items.push({ id: "settings", label: "Settings", keywords: ["preferences", "options"], icon: SettingsIcon, shortcut: "settings", focuses: true, run: input.openSettings });
+  return items;
+}
+
+function newThreadItems(input: PaletteInput): PaletteItem[] {
+  return input.projects.flatMap((p): PaletteItem[] => [
+    {
+      id: `new:${p.id}`,
+      label: `New thread in ${p.name}`,
+      keywords: ["worktree", "start", "create"],
+      icon: GitBranch,
+      hint: "Worktree",
+      shortcut: p.id === input.defaultProjectId ? "new-thread" : undefined,
+      focuses: true,
+      run: () => input.newThread(p.id, "worktree"),
+    },
+    {
+      id: `new-local:${p.id}`,
+      label: `New thread in ${p.name}`,
+      keywords: ["local", "project folder", "no worktree", "start", "create"],
+      icon: HardDrive,
+      hint: "Project folder",
+      focuses: true,
+      run: () => input.newThread(p.id, "local"),
+    },
+  ]);
+}
+
+/** The choices on one of the palette's pages, for the thread on screen. */
+function pageGroup(page: Page, t: Thread, settings: Settings | null): PaletteGroup {
+  const choices = (): PaletteItem[] => {
+    switch (page) {
+      case "snooze":
+        return snoozeChoices(settings).map((m) => ({ id: `snooze:${m}`, label: snoozeLabel(m), icon: AlarmClock, run: () => void snoozeThread(t.id, m) }));
+      case "mode":
+        return PERMISSION_MODES.map((m) => ({ id: `mode:${m.value}`, label: m.label, checked: m.value === t.permissionMode, run: () => void setPermissionMode(t.id, m.value) }));
+      case "effort":
+        return EFFORT_LEVELS.map((e) => ({ id: `effort:${e.value}`, label: e.label, checked: e.value === t.effort, run: () => void setEffort(t.id, e.value) }));
+      case "model":
+        return modelOptions(t.model).map((m) => ({ id: `model:${m.value}`, label: m.label, checked: m.value === t.model, run: () => void setModel(t.id, m.value) }));
+    }
+  };
+  return { heading: PAGE_TITLES[page], items: choices() };
+}

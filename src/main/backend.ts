@@ -6,16 +6,20 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { PermissionResult, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import {
   type ApprovalRequest,
+  type AttachmentUpload,
   type BackendEvent,
   type CreateThreadInput,
   type EffortLevel,
   type LinkRole,
   type LinkSource,
+  type MessageAttachment,
   type PermissionMode,
   type PlanUsage,
   type Project,
+  type QueuedMessagePatch,
   type QueueSend,
   type Settings,
+  type SearchResult,
   type StoredEvent,
   type Thread,
   type SetupEnv,
@@ -23,6 +27,7 @@ import {
   type ThreadLink,
   type ThreadQueue,
   cleanupDueAt,
+  BYPASS_ASKS,
   DEFAULT_SNOOZE_MINUTES,
   MAX_SNOOZE_MINUTES,
   MAX_SNOOZE_OPTIONS,
@@ -34,6 +39,9 @@ import {
   imageBlockData,
   toolResultText,
   usageAt,
+  describeUsageStop,
+  type UsageStop,
+  usageStopFor,
 } from "@shared/types";
 import { publicLink, type StoredQueuedMessage, type Store } from "./db";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
@@ -73,12 +81,16 @@ import {
   type ToolCall,
 } from "./links";
 import { nimisMcp } from "./mcp";
+import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import type { BrowserNavigation, BrowserRect, BrowserState, BulkTitleResult, LiveTasks } from "@shared/types";
 import { type BrowserHost, browserPartition } from "./browser";
 import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
-import { type AgentRunner, readTranscript, type RunnerFactory, ThreadRunner, type TranscriptReader } from "./runner";
-import { answeredUuids, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
+import { messageContent, saveAttachments, withAttachments } from "./attachments";
+import { ChangeTracker } from "./changes";
+import type { ChangeSection, ChangeTotals, ThreadChanges } from "@shared/types";
+import { type AgentRunner, readTranscript, type RunnerFactory, type SafetyCheck, ThreadRunner, type TranscriptReader } from "./runner";
+import { answeredUuids, inOwnTurn, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
 
 /**
@@ -153,18 +165,6 @@ const REPO_LOOKUP_WAIT_MS = 2000;
 /** How many titles regenerateOpenTitles generates at once, so renaming every thread doesn't start dozens of calls. */
 const BULK_TITLE_CONCURRENCY = 3;
 
-/**
- * How many messages in a row threads may pass to each other (through nimis's tools) before a user
- * writes in between, so two agents can't keep each other running, and spending, on their own.
- */
-export const MAX_AGENT_HOPS = 10;
-
-/**
- * How many threads agents may start, between them, from one message of the user's (a thread's agent
- * starting threads whose agents start threads...), so a fan-out can't run away either.
- */
-export const MAX_AGENT_THREADS = 10;
-
 /** How often settled threads are checked for cleanup. */
 const SWEEP_INTERVAL_MS = 60_000;
 
@@ -201,6 +201,7 @@ const QUEUE_PAUSED = {
   crashed: "The session ended with an error.",
   ended: "The session ended before the turn finished.",
   settled: "The thread was settled.",
+  usage: "nimis stopped all work at the weekly usage limit set in Settings.",
 };
 /** How often unsettled threads' GitHub links are checked (they're checked after each turn too). */
 const GITHUB_POLL_MS = 180_000;
@@ -232,6 +233,10 @@ export interface BackendOptions {
   browser?: BrowserHost;
   /** Where images from tool results are saved, a folder per thread. Without it they're dropped. */
   imagesDir?: string;
+  /** Overrides COUNT_DELAY_MS, how long after a tool call a thread's changes are counted again. */
+  changesDelayMs?: number;
+  /** False skips counting every open worktree thread's changes at start; tests turn it off. */
+  countChangesOnStart?: boolean;
 }
 
 /** The snooze lengths to save from Settings, shortest first without repeats. Throws if they won't do. */
@@ -250,6 +255,7 @@ export const DEFAULT_SETTINGS: Settings = {
   worktreesDir: join(homedir(), ".nimis", "worktrees"),
   defaultModel: "claude-opus-5-5",
   defaultPermissionMode: "default",
+  bypassAsks: "ask",
   defaultEffort: "medium",
   autoTitle: true,
   titleMaxWords: 4,
@@ -262,6 +268,11 @@ export const DEFAULT_SETTINGS: Settings = {
   snoozeMinutes: [...DEFAULT_SNOOZE_MINUTES],
   alertSound: true,
   alertBounce: true,
+  editor: EDITORS[0]!.id,
+  editorCommand: "",
+  terminal: TERMINALS[0]!.id,
+  terminalCommand: "",
+  usageStopPercent: null,
 };
 
 /**
@@ -312,16 +323,6 @@ type SetupStart =
   | { kind: "new"; naming: Promise<void>; since: number }
   /** The worktree was created before nimis quit during the setup script: run the script again in it. */
   | { kind: "rerun"; worktreePath: string; branch: string };
-
-/**
- * A run of messages and threads agents started among themselves, begun by one of the user's messages:
- * how many agent-sent messages led to a thread's latest one (0 for the user's own), and how many
- * threads agents have started in the run so far (shared by every thread in it).
- */
-interface AgentChain {
-  hops: number;
-  budget: { threads: number };
-}
 
 /** A worktree thread that's still being created and set up. */
 interface Setup {
@@ -388,6 +389,11 @@ export class Backend {
   /** How usage tracks cost, learned from turns over time; turns a turn's cost into a share of each limit. */
   private calibration: Calibration;
   /**
+   * Why all work is stopped, while it is (see usageStopFor and stopAllWork): no turn starts and no
+   * title is generated. Kept up to date by updateUsageStop.
+   */
+  private usageStop: UsageStop | null = null;
+  /**
    * Threads whose current session has reported plan usage. Claude Code reports it on a session's
    * first request and then only when a limit moves by a whole percentage point, so a turn with no
    * report of its own still left usage as last reported; a session that never reports is on an
@@ -422,7 +428,7 @@ export class Backend {
    * Threads cut off mid-turn by the last quit that are waiting to be resumed, or being resumed, with
    * the messages sent to each meanwhile, which the resume sends. Stop or a delete takes a thread out.
    */
-  private resumes = new Map<string, { text: string; uuid: string }[]>();
+  private resumes = new Map<string, { text: string; uuid: string; attachments?: MessageAttachment[] }[]>();
   /**
    * Worktree threads whose setup the last quit cut off, waiting for resumeInterrupted() to set them
    * up again. A delete takes a thread out once it goes through.
@@ -456,8 +462,6 @@ export class Backend {
   private linkCalls = new Map<string, Map<string, ToolCall>>();
   /** Threads whose agent settled them through nimis's tools: they're settled once their turn ends (see settleWhenTurnEnds). */
   private settleAfterTurn = new Set<string>();
-  /** The chain each thread's latest message belongs to, for the limits on agents working among themselves. */
-  private agentChains = new Map<string, AgentChain>();
   /** The GitHub check in progress, if any (see refreshLinks), and what's been asked for since it started. */
   private refreshing: Promise<void> | null = null;
   private refreshAll = false;
@@ -506,6 +510,7 @@ export class Backend {
   private attentionChecks = new Set<string>();
 
   private images: ImageFiles | null;
+  private changes: ChangeTracker;
 
   constructor(
     private store: Store,
@@ -517,6 +522,7 @@ export class Backend {
   ) {
     this.githubAsker = new GitHubAsker(github, () => this.now());
     this.images = options.imagesDir ? new ImageFiles(options.imagesDir) : null;
+    this.changes = new ChangeTracker(store, emit, options.changesDelayMs);
     this.usage = store.getValue<PlanUsage>(USAGE_KEY);
     this.calibration = store.getValue<Calibration>(CALIBRATION_KEY) ?? {};
     // Threads resumed after the last start whose resumed turn never ended: nimis didn't quit cleanly
@@ -547,6 +553,8 @@ export class Backend {
         else this.setupCutOff(t.id, QUIT_MID_SETUP);
       }
     }
+    // Past the threshold already: nothing that was cut off is resumed.
+    this.updateUsageStop();
     // Bring back threads whose snooze ended while nimis was closed, and wait for the rest.
     this.wakeSnoozed();
     // Catch up on cleanups that came due while nimis was closed, then keep checking.
@@ -556,6 +564,7 @@ export class Backend {
     // Catch up on PRs merged while nimis was closed, then keep checking.
     const poll = options.githubPollIntervalMs ?? GITHUB_POLL_MS;
     if (poll > 0) this.scheduleRefresh(0, poll);
+    if (options.countChangesOnStart !== false) void this.changes.countAll();
   }
 
   /** How long to wait for a report turn (see backgroundWorkEnded). */
@@ -665,7 +674,10 @@ export class Backend {
     const unanswered = reason ? null : unansweredMessages(events);
     if (!reason && !unanswered) reason = "it was started by an older version of nimis";
     const plan = unanswered && planResume(unanswered, transcript, lastResultAt(events));
-    if (!plan || (!plan.covers.length && !plan.resend.length)) {
+    // A turn Claude Code started by itself answers none of the user's messages, so it shows only in
+    // its output; a busy thread with neither (one whose session crashed, say) has nothing to pick up.
+    const ownTurn = !!plan && inOwnTurn(events);
+    if (!plan || (!plan.covers.length && !plan.resend.length && !ownTurn)) {
       this.abandonResume(threadId, reason ? `${QUIT_MID_TURN} It wasn't resumed automatically because ${reason}. Send a message to carry on.` : QUIT_MID_TURN);
       return;
     }
@@ -673,11 +685,12 @@ export class Backend {
     this.resumes.delete(threadId);
     this.autoResumed.add(threadId);
     this.store.setSetting(AUTO_RESUMED_KEY, [...this.autoResumed]);
-    const nudge = plan.covers.length ? randomUUID() : undefined;
+    // The note also picks up a turn of the session's own, standing for none of the user's messages then.
+    const nudge = plan.covers.length || ownTurn ? randomUUID() : undefined;
     const resends = plan.resend.map((m) => m.uuid);
     this.appendEvent(threadId, { kind: "resumed", ...(nudge ? { uuid: nudge } : {}), covers: plan.covers, ...(resends.length ? { resends } : {}) });
     if (nudge) this.startTurn(threadId, RESUME_NUDGE, nudge, plan.coveredUserMessages);
-    for (const m of plan.resend) this.startTurn(threadId, m.text, m.uuid);
+    for (const m of plan.resend) this.startTurn(threadId, m.text, m.uuid, 1, false, m.attachments);
   }
 
   /**
@@ -699,7 +712,7 @@ export class Backend {
     this.setupResumes.delete(threadId);
     const project = this.store.getProject(thread.projectId);
     const first = this.store.listEvents(threadId).find((e) => e.event.kind === "user")?.event;
-    const prompt = first?.kind === "user" && first.uuid ? { text: first.text, uuid: first.uuid } : null;
+    const prompt = first?.kind === "user" && first.uuid ? { text: first.text, uuid: first.uuid, attachments: first.attachments } : null;
     if (!project || !prompt) {
       const reason = !project ? "its project is gone" : "it was started by an older version of nimis";
       this.setupCutOff(threadId, `${QUIT_MID_SETUP} It wasn't set up again because ${reason}. Delete the thread and start a new one.`);
@@ -795,7 +808,7 @@ export class Backend {
     const held = this.resumes.get(threadId) ?? [];
     this.resumes.delete(threadId);
     this.cutOff(threadId, text, held.map((m) => m.uuid));
-    for (const m of held) this.startTurn(threadId, m.text, m.uuid);
+    for (const m of held) this.startTurn(threadId, m.text, m.uuid, 1, false, m.attachments);
     // Free again (if nothing was held) with no result to move the queue on.
     if (drain) this.drainQueue(threadId);
   }
@@ -817,6 +830,60 @@ export class Backend {
     return this.usage;
   }
 
+  /**
+   * Works out again whether work is stopped, after usage was reported, the threshold changed or a
+   * weekly limit reset. Stops all work when it has just been crossed.
+   */
+  private updateUsageStop(): void {
+    const was = this.usageStop;
+    this.usageStop = usageStopFor(this.usage, this.getSettings().usageStopPercent, this.now());
+    if (this.usageStop && !was) this.stopAllWork(this.usageStop);
+  }
+
+  /**
+   * Why work is stopped, if it is. Every check comes through here, so a stop lifts the moment
+   * the limits that caused it have reset, with no timer: nothing can start in between anyway.
+   */
+  private stopped(): UsageStop | null {
+    const liftsAt = this.usageStop?.liftsAt;
+    if (liftsAt != null && liftsAt <= this.now()) this.updateUsageStop();
+    return this.usageStop;
+  }
+
+  /** Throws while work is stopped. `fromThread` is the thread whose agent asked, through nimis's tools, if one did. */
+  private checkUsageStop(fromThread?: string): void {
+    const stop = this.stopped();
+    if (!stop) return;
+    const why = describeUsageStop(stop);
+    throw new Error(fromThread === undefined ? why : `${why} Don't try again: end your turn and tell the user.`);
+  }
+
+  /**
+   * Stops every session, which cuts off running turns along with their sub-agents and background
+   * tasks (an interrupt would leave those running), cancels title generation and pauses every
+   * queue. Threads that were working, and ones waiting to be resumed after a restart, say why in
+   * their timeline. A session stopped this way is resumed by the next message, as after a settle.
+   */
+  private stopAllWork(stop: UsageStop): void {
+    const why = describeUsageStop(stop);
+    for (const thread of this.store.listThreads()) {
+      const id = thread.id;
+      // A branch name already suggested still names a worktree being set up.
+      this.cancelTitling(id, true);
+      if (this.resumes.has(id)) {
+        this.resumes.delete(id);
+        this.cutOff(id, why);
+      }
+      const runner = this.runners.get(id);
+      if (runner) {
+        const working = isBusy(thread.status) || (this.tasks.get(id)?.size ?? 0) > 0;
+        this.stopRunner(id).catch((err) => console.warn(`[nimis] Couldn't stop thread ${id}'s session: ${errorMessage(err)}`));
+        if (working) this.cutOff(id, why);
+      }
+      this.pauseQueue(id, QUEUE_PAUSED.usage);
+    }
+  }
+
   // Settings
 
   getSettings(): Settings {
@@ -835,8 +902,21 @@ export class Backend {
     if (words !== undefined && !(Number.isInteger(words) && words >= TITLE_WORDS_RANGE.min && words <= TITLE_WORDS_RANGE.max)) {
       throw new Error(`The name length must be a whole number of words from ${TITLE_WORDS_RANGE.min} to ${TITLE_WORDS_RANGE.max}.`);
     }
+    const stopAt = patch.usageStopPercent;
+    if (stopAt !== undefined && stopAt !== null && !(Number.isInteger(stopAt) && stopAt >= 1 && stopAt <= 100)) {
+      throw new Error("The usage limit to stop work at must be a whole percentage from 1 to 100, or off.");
+    }
     if (patch.branchPrefix !== undefined && !(await isValidBranchPrefix(patch.branchPrefix))) {
       throw new Error(`"${patch.branchPrefix}" can't start a git branch name. Use something like "nimis/" or "yourname/".`);
+    }
+    if (patch.bypassAsks !== undefined && !BYPASS_ASKS.some((o) => o.value === patch.bypassAsks)) {
+      throw new Error(`"${patch.bypassAsks}" isn't one of the choices for calls asked about in bypass mode.`);
+    }
+    const merged = { ...this.getSettings(), ...patch };
+    for (const key of ["editor", "terminal"] as const) {
+      const choice = patch[key];
+      if (choice !== undefined && choice !== CUSTOM_APP && !openPresets(key).some((p) => p.id === choice)) throw new Error(`"${choice}" isn't one of the ${key}s nimis offers.`);
+      if (merged[key] === CUSTOM_APP && !merged[`${key}Command`].trim()) throw new Error(`Enter the ${key} command to use, or choose one of the ${key}s offered.`);
     }
     let jiraSite: string | null = null;
     if (patch.jiraSite !== undefined) {
@@ -848,6 +928,7 @@ export class Backend {
       if (key in DEFAULT_SETTINGS) this.store.setSetting(key, value);
     }
     if (jiraSite) this.fillJiraUrls(jiraSite);
+    if (stopAt !== undefined) this.updateUsageStop();
     return this.getSettings();
   }
 
@@ -919,9 +1000,20 @@ export class Backend {
     return this.store.listEvents(threadId);
   }
 
+  searchThreads(query: string): SearchResult[] {
+    return this.store.search(query);
+  }
+
   /** An image saved from one of a thread's tool results, as a data: URL; null if there's none. */
   toolImage(threadId: string, name: string): string | null {
     return this.images?.read(threadId, name) ?? null;
+  }
+
+  /** The path of a file attached to one of the thread's messages; throws for any other path. */
+  attachmentPath(threadId: string, path: string): string {
+    const file = this.images?.attachedFile(threadId, path);
+    if (!file) throw new Error("That file isn't attached to this thread, or is gone.");
+    return file;
   }
 
   /** `fromThread` is the thread whose agent started this one through nimis's tools. */
@@ -931,24 +1023,27 @@ export class Backend {
     const settings = this.getSettings();
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A thread needs a first message.");
-    const chain = this.chainFrom(fromThread, true);
-    try {
-      // Up to date before the thread's first links are found, so they land where they were found. A
-      // stuck filesystem mustn't hold up the thread, though; detection waits for it then.
-      await Promise.race([this.lookUpGitHubRepo(project.path), sleep(REPO_LOOKUP_WAIT_MS, undefined, { ref: false })]);
-      if (!this.store.getProject(project.id)) throw new Error("Unknown project.");
-      // The thread that asked was deleted or settled meanwhile, so nothing wants this one any more.
-      if (fromThread !== undefined && (!this.runners.has(fromThread) || this.deleting.has(fromThread))) {
-        throw new Error("The thread that asked for this one has stopped.");
-      }
-    } catch (err) {
-      // Give back the place chainFrom kept for it.
-      if (fromThread !== undefined) chain.budget.threads--;
-      throw err;
+    this.checkUsageStop(fromThread);
+    // Up to date before the thread's first links are found, so they land where they were found. A
+    // stuck filesystem mustn't hold up the thread, though; detection waits for it then.
+    await Promise.race([this.lookUpGitHubRepo(project.path), sleep(REPO_LOOKUP_WAIT_MS, undefined, { ref: false })]);
+    if (!this.store.getProject(project.id)) throw new Error("Unknown project.");
+    // The thread that asked was deleted or settled meanwhile, so nothing wants this one any more.
+    if (fromThread !== undefined && (!this.runners.has(fromThread) || this.deleting.has(fromThread))) {
+      throw new Error("The thread that asked for this one has stopped.");
     }
+    // Work may have stopped while waiting.
+    this.checkUsageStop(fromThread);
 
     const now = Date.now();
     const id = randomUUID();
+    let attachments: MessageAttachment[];
+    try {
+      attachments = saveAttachments(this.images, id, input.attachments);
+    } catch (err) {
+      this.images?.removeThread(id);
+      throw err;
+    }
     const customTitle = input.title?.trim();
     const thread = this.store.insertThread({
       id,
@@ -971,10 +1066,9 @@ export class Backend {
       createdAt: now,
       updatedAt: now,
     });
-    this.agentChains.set(id, chain);
     this.emit({ type: "thread-updated", thread });
     const uuid = randomUUID();
-    this.appendEvent(id, { kind: "user", text: prompt, uuid });
+    this.appendEvent(id, { kind: "user", text: prompt, uuid, ...withAttachments(attachments) });
     this.detectLinks(id, (ctx) => linksInUserText(prompt, ctx));
 
     if (thread.workspace === "worktree") {
@@ -982,9 +1076,9 @@ export class Backend {
       const naming = this.autoRetitle(id);
       // Worktree setup can take a while (fetch, install scripts); return now and report progress as events.
       const start: SetupStart = { kind: "new", naming, since: thread.createdAt };
-      this.trackSetup(id, (signal, killSignal) => this.setUpWorktree(thread, project, settings, { text: prompt, uuid }, start, signal, killSignal));
+      this.trackSetup(id, (signal, killSignal) => this.setUpWorktree(thread, project, settings, { text: prompt, uuid, attachments }, start, signal, killSignal));
     } else {
-      this.startTurn(id, prompt, uuid);
+      this.startTurn(id, prompt, uuid, 1, false, attachments);
       void this.autoRetitle(id);
     }
     return thread;
@@ -1006,7 +1100,7 @@ export class Backend {
     thread: Thread,
     project: Project,
     settings: Settings,
-    prompt: { text: string; uuid: string },
+    prompt: { text: string; uuid: string; attachments?: MessageAttachment[] },
     start: SetupStart,
     signal: AbortSignal,
     killSignal: AbortSignal,
@@ -1035,7 +1129,7 @@ export class Backend {
         this.appendEvent(thread.id, { kind: "setup", stream: "info", text: "Setup script finished." });
       }
       signal.throwIfAborted();
-      this.startTurn(thread.id, prompt.text, prompt.uuid);
+      this.startTurn(thread.id, prompt.text, prompt.uuid, 1, false, prompt.attachments);
     } catch (err) {
       if (signal.aborted) {
         this.setupAborted(thread.id);
@@ -1096,6 +1190,7 @@ export class Backend {
         return null;
       }
       this.update(thread.id, { worktreePath, branch, cwd: worktreePath, status: "setting-up" });
+      this.changes.schedule(thread.id);
       this.detectLinks(thread.id, (ctx) => linksInBranch(branch, this.store.jiraProjects(), ctx));
       return { worktreePath, branch };
     } finally {
@@ -1171,15 +1266,13 @@ export class Backend {
    * waiting (one held for editing, say), unless the queue is paused: then it goes straight away.
    * `fromThread` is the thread whose agent sent it through nimis's tools; the user's own messages have none.
    */
-  sendMessage(threadId: string, text: string, fromThread?: string): void {
+  sendMessage(threadId: string, text: string, fromThread?: string, uploads?: AttachmentUpload[]): void {
     const thread = this.mustThread(threadId);
     this.checkCanSend(thread);
     const trimmed = text.trim();
-    if (!trimmed) return;
-    // The latest message's chain counts, even while the thread works on earlier ones (or the message
-    // waits in its queue): keeping theirs would let two busy threads pass messages back and forth
-    // without ever reaching the limit.
-    this.agentChains.set(threadId, this.chainFrom(fromThread, false));
+    if (!trimmed && !uploads?.length) return;
+    this.checkUsageStop(fromThread);
+    const attachments = saveAttachments(this.images, threadId, uploads);
     // Writing to a settled thread means you're back on it, and to one about to settle, that it isn't
     // done, even if the message waits in the queue.
     this.cancelSettleAfterTurn(threadId);
@@ -1188,13 +1281,13 @@ export class Backend {
     if (thread.snoozedUntil !== null && fromThread === undefined) this.unsnoozeThread(threadId);
     const waiting = this.store.listQueue(threadId).length > 0 && !this.queuePaused.has(threadId);
     if (!this.resumes.has(threadId) && (isBusy(thread.status) || waiting)) {
-      this.store.enqueue({ id: randomUUID(), threadId, text: trimmed, createdAt: Date.now() });
+      this.store.enqueue({ id: randomUUID(), threadId, text: trimmed, attachments, createdAt: Date.now() });
       this.emitQueue(threadId);
       // An idle thread whose queue is waiting on nothing (it was cut off, say) starts on it now.
       this.drainQueue(threadId);
       return;
     }
-    this.sendNow(threadId, trimmed);
+    this.sendNow(threadId, trimmed, attachments);
   }
 
   /** Throws if a message can't be sent to the thread now. */
@@ -1212,14 +1305,14 @@ export class Backend {
    * Records the message and sends it to the session: as a new turn if the thread is free, or into the
    * running turn (steering it) if not. `steer` asks Claude Code to fold it into the running turn.
    */
-  private sendNow(threadId: string, text: string, steer = false): void {
+  private sendNow(threadId: string, text: string, attachments: MessageAttachment[], steer = false): void {
     const uuid = randomUUID();
-    this.appendEvent(threadId, { kind: "user", text, uuid });
+    this.appendEvent(threadId, { kind: "user", text, uuid, ...withAttachments(attachments) });
     this.detectLinks(threadId, (ctx) => linksInUserText(text, ctx));
     // Waiting to be resumed after a restart: the resume sends it along with the rest.
     const held = this.resumes.get(threadId);
-    if (held) held.push({ text, uuid });
-    else this.startTurn(threadId, text, uuid, 1, steer);
+    if (held) held.push({ text, uuid, ...withAttachments(attachments) });
+    else this.startTurn(threadId, text, uuid, 1, steer, attachments);
   }
 
   // Queue
@@ -1248,22 +1341,24 @@ export class Backend {
    * closes it, or saves new text, which closes it. `editor` names the editor; only the one holding the
    * message can close it or save, so an editor that was taken over can't let the message go.
    */
-  updateQueuedMessage(id: string, patch: { editor: string; text?: string; editing?: boolean }): void {
+  updateQueuedMessage(id: string, patch: QueuedMessagePatch): void {
     const item = this.mustQueued(id);
     const holder = this.queueEditing.get(id);
     if (patch.editing === true) {
       if (this.forcing.get(item.threadId) === id) throw new Error("This message is being sent now.");
       this.queueEditing.set(id, patch.editor);
     } else if (holder !== undefined && holder !== patch.editor) {
-      if (patch.text !== undefined) throw new Error("This message is being edited in another window.");
+      if (patch.text !== undefined || patch.attachments !== undefined) throw new Error("This message is being edited in another window.");
       return;
     } else {
-      if (patch.text !== undefined) {
-        const text = patch.text.trim();
-        if (!text) throw new Error("A queued message can't be empty. Remove it instead.");
-        this.store.updateQueuedText(id, text);
+      const saving = patch.text !== undefined || patch.attachments !== undefined;
+      if (saving) {
+        const text = patch.text?.trim() ?? item.text;
+        const attachments = patch.attachments === undefined ? item.attachments : saveAttachments(this.images, item.threadId, patch.attachments, item.attachments);
+        if (!text && !attachments.length) throw new Error("A queued message can't be empty. Remove it instead.");
+        this.store.updateQueuedMessage(id, text, attachments);
       }
-      if (patch.editing === false || patch.text !== undefined) this.queueEditing.delete(id);
+      if (patch.editing === false || saving) this.queueEditing.delete(id);
     }
     this.emitQueue(item.threadId);
     this.drainQueue(item.threadId);
@@ -1300,6 +1395,7 @@ export class Backend {
     const thread = this.mustThread(threadId);
     if (!this.queuePaused.has(threadId)) return;
     this.checkCanSend(thread);
+    this.checkUsageStop();
     if (thread.settledAt !== null) this.unsettleThread(threadId);
     if (thread.snoozedUntil !== null) this.unsnoozeThread(threadId);
     this.queuePaused.delete(threadId);
@@ -1315,6 +1411,7 @@ export class Backend {
   async sendQueuedMessage(id: string, how: QueueSend): Promise<void> {
     const item = this.mustQueued(id);
     if (this.queueEditing.has(id)) throw new Error("Finish editing this message first.");
+    this.checkUsageStop();
     const threadId = item.threadId;
     const thread = this.mustThread(threadId);
     this.checkCanSend(thread);
@@ -1358,7 +1455,7 @@ export class Backend {
   private dispatchQueued(item: StoredQueuedMessage, steer = false): void {
     this.takeOffQueue(item);
     this.emitQueue(item.threadId);
-    this.sendNow(item.threadId, item.text, steer);
+    this.sendNow(item.threadId, item.text, item.attachments, steer);
   }
 
   /** Sends the first queued message if the thread is free, the queue isn't paused and it isn't being edited. */
@@ -1367,7 +1464,7 @@ export class Backend {
     if (!thread || this.quitting || this.queuePaused.has(threadId) || this.forcing.has(threadId)) return;
     if (isBusy(thread.status) || isSettingUp(thread.status) || thread.settledAt !== null || this.resumes.has(threadId) || this.deleting.has(threadId)) return;
     const head = this.store.listQueue(threadId)[0];
-    if (!head || this.queueEditing.has(head.id)) return;
+    if (!head || this.queueEditing.has(head.id) || this.stopped()) return;
     try {
       this.checkCanSend(thread);
     } catch (err) {
@@ -1393,43 +1490,25 @@ export class Backend {
   }
 
   /**
-   * The chain a message (or a new thread's prompt) sent by `fromThread`'s agent belongs to; a new one
-   * for the user's own. Throws past MAX_AGENT_HOPS, or for a new thread past MAX_AGENT_THREADS, and
-   * otherwise counts the new thread at once, so calls made together can't all slip under the limit.
-   */
-  private chainFrom(fromThread: string | undefined, newThread: boolean): AgentChain {
-    if (fromThread === undefined) return { hops: 0, budget: { threads: 0 } };
-    let parent = this.agentChains.get(fromThread);
-    if (!parent) {
-      // It has had no message since nimis started, so it's as if the user had written to it.
-      parent = { hops: 0, budget: { threads: 0 } };
-      this.agentChains.set(fromThread, parent);
-    }
-    if (parent.hops >= MAX_AGENT_HOPS) {
-      throw new Error(`Threads have passed ${MAX_AGENT_HOPS} messages in a row to each other without the user writing in between. Ask the user before going on.`);
-    }
-    if (newThread) {
-      if (parent.budget.threads >= MAX_AGENT_THREADS) {
-        throw new Error(`Agents have started ${MAX_AGENT_THREADS} threads since the user last wrote. Ask the user before starting more.`);
-      }
-      parent.budget.threads++;
-    }
-    return { hops: parent.hops + 1, budget: parent.budget };
-  }
-
-  /**
    * Sends a message to the thread's session, starting the session if it isn't running.
    * `userMessages` is how many of the user's messages it stands for (see `pending`).
    */
-  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false): void {
+  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[]): void {
+    const stop = this.stopped();
+    if (stop) {
+      // Messages are refused before they get here while work is stopped; this is a turn starting by
+      // itself, such as a new thread's first once its setup finishes. It isn't sent.
+      this.cutOff(threadId, describeUsageStop(stop));
+      return;
+    }
     let runner = this.runners.get(threadId);
     if (!runner) {
       const thread = this.mustThread(threadId);
       const created: AgentRunner = (runner = this.createRunner(thread, {
         onMessage: (m) => this.onSdkMessage(threadId, m),
         nimis: nimisMcp(this, threadId),
-        requestApproval: (toolName, input, toolUseId, reason, signal, agentId) =>
-          this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId),
+        requestApproval: (toolName, input, toolUseId, reason, signal, agentId, safetyCheck) =>
+          this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck),
         browserTools: this.options.browser && browserTools(threadId, thread.projectId, this.options.browser),
         onExit: (error) => {
           // A session stopped earlier can finish exiting after a new one has started; leave that one be.
@@ -1464,7 +1543,7 @@ export class Backend {
     this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages }]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
-    runner.send(text, uuid, steer ? "next" : undefined);
+    runner.send(messageContent(text, attachments, this.images, threadId), uuid, steer ? "next" : undefined);
   }
 
   private onSdkMessage(threadId: string, message: SDKMessage): void {
@@ -1492,6 +1571,7 @@ export class Backend {
         this.reportingSessions.add(threadId);
         this.store.setSetting(USAGE_KEY, usage);
         this.emit({ type: "usage-updated", usage });
+        this.updateUsageStop();
       }
     }
     if (message.type === "result") {
@@ -1539,6 +1619,8 @@ export class Backend {
         void this.refreshLinks(threadId);
       }
     }
+    // A tool call (the thread's own or a sub-agent's) may have changed files, and so may a turn.
+    if (message.type === "user" || message.type === "result") this.changes.schedule(threadId);
     if (message.type === "result") this.afterResult(threadId, resultFailed(message));
   }
 
@@ -1840,14 +1922,37 @@ export class Backend {
   }
 
   async setPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
+    // The stored mode decides whether bypassAsks answers the session's safety checks, so it moves into
+    // bypass only once the session has, and out of it before the session does.
+    const runner = this.runners.get(threadId);
+    if (mode === "bypassPermissions") {
+      await runner?.setPermissionMode(mode);
+      this.update(threadId, { permissionMode: mode });
+      return;
+    }
+    const before = this.mustThread(threadId).permissionMode;
     this.update(threadId, { permissionMode: mode });
-    await this.runners.get(threadId)?.setPermissionMode(mode);
+    try {
+      await runner?.setPermissionMode(mode);
+    } catch (err) {
+      this.update(threadId, { permissionMode: before });
+      throw err;
+    }
   }
 
   async setEffort(threadId: string, effort: EffortLevel): Promise<void> {
     // Apply it to a live session first, so a level the session refused isn't shown as the thread's.
     await this.runners.get(threadId)?.setEffort(effort);
     this.update(threadId, { effort });
+  }
+
+  async setModel(threadId: string, model: string): Promise<void> {
+    const trimmed = model.trim();
+    if (!trimmed) throw new Error("Choose a model.");
+    this.mustThread(threadId);
+    // Like effort: a model the live session refused isn't shown as the thread's.
+    await this.runners.get(threadId)?.setModel(trimmed);
+    this.update(threadId, { model: trimmed });
   }
 
   /** Sets a title by hand, which nimis then leaves alone. An empty title hands naming back to nimis. */
@@ -1866,6 +1971,7 @@ export class Backend {
   async regenerateTitle(threadId: string): Promise<void> {
     this.mustThread(threadId);
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
+    this.checkUsageStop();
     await this.retitle(threadId, true);
   }
 
@@ -1875,6 +1981,12 @@ export class Backend {
    * many failed and the first failure's message. A call while a run is going joins that run.
    */
   regenerateOpenTitles(): Promise<BulkTitleResult> {
+    // Not async: a call while a run is going returns that run's own promise.
+    try {
+      this.checkUsageStop();
+    } catch (err) {
+      return Promise.reject(err);
+    }
     this.bulkTitling ??= this.runBulkTitling().finally(() => (this.bulkTitling = null));
     return this.bulkTitling;
   }
@@ -1882,10 +1994,10 @@ export class Backend {
   private async runBulkTitling(): Promise<BulkTitleResult> {
     const queue = this.store.listThreads().map((t) => t.id);
     const result: BulkTitleResult = { renamed: 0, failed: 0, error: null };
-    // Checked as each thread's turn comes, so one settled, deleted or renamed by hand meanwhile is skipped.
+    // Checked as each thread's turn comes, so one settled, deleted or renamed by hand meanwhile is skipped, as is the rest once work stops.
     const due = (id: string) => {
       const thread = this.store.getThread(id);
-      return !!thread && thread.settledAt === null && thread.titleSource !== "user" && !this.deleting.has(id) && !this.titling.has(id);
+      return !!thread && thread.settledAt === null && thread.titleSource !== "user" && !this.deleting.has(id) && !this.titling.has(id) && !this.stopped();
     };
     const worker = async () => {
       for (let id = queue.shift(); id !== undefined && !this.quitting; id = queue.shift()) {
@@ -1900,6 +2012,9 @@ export class Backend {
       }
     };
     await Promise.all(Array.from({ length: BULK_TITLE_CONCURRENCY }, worker));
+    // Cut short: the calls in flight were cancelled and the rest skipped.
+    const stop = this.stopped();
+    if (stop) throw new Error(`Renamed ${result.renamed} ${result.renamed === 1 ? "thread" : "threads"} before ${describeUsageStop(stop)}`);
     return result;
   }
 
@@ -1911,7 +2026,7 @@ export class Backend {
   private autoRetitle(threadId: string): Promise<void> {
     const thread = this.store.getThread(threadId);
     // Settling cancels naming and stops the session; this guards a result that arrives anyway.
-    if (!thread || thread.settledAt !== null || this.quitting || this.deleting.has(threadId) || !this.getSettings().autoTitle) return Promise.resolve();
+    if (!thread || thread.settledAt !== null || this.quitting || this.deleting.has(threadId) || this.stopped() || !this.getSettings().autoTitle) return Promise.resolve();
     const current = this.titling.get(threadId);
     if (current) {
       this.retitleAfter.add(threadId);
@@ -2001,10 +2116,10 @@ export class Backend {
     return Math.max(0, total - unanswered);
   }
 
-  private cancelTitling(threadId: string): void {
+  private cancelTitling(threadId: string, keepBranchName = false): void {
     this.retitleAfter.delete(threadId);
     // The branch follows a name the user sets, and a deleted or settled thread needs none.
-    this.branchNames.delete(threadId);
+    if (!keepBranchName) this.branchNames.delete(threadId);
     const current = this.titling.get(threadId);
     if (!current) return;
     current.abort.abort();
@@ -2260,6 +2375,7 @@ export class Backend {
           const error = `The worktree was only partly removed: git no longer tracks it, and some files are left in ${worktreePath}.`;
           this.appendEvent(threadId, { kind: "error", text: error });
           this.update(threadId, { worktreePath: null, status: "error", error });
+          this.changes.forget(threadId);
           throw new ThreadKeptError(error);
         }
         throw new ThreadKeptError("Couldn't remove the worktree.", errorMessage(err));
@@ -2281,12 +2397,12 @@ export class Backend {
     this.forgetQueue(threadId);
     this.store.deleteThread(threadId);
     this.cleanupTried.delete(threadId);
-    this.agentChains.delete(threadId);
     this.settleWaiting.delete(threadId);
     this.uncheckedSinceSettled.delete(threadId);
     this.lastTurnStopped.delete(threadId);
     this.options.browser?.close(threadId);
     this.images?.removeThread(threadId);
+    this.changes.forget(threadId);
     this.emit({ type: "thread-deleted", threadId });
     return { keptBranch };
   }
@@ -2305,7 +2421,22 @@ export class Backend {
     reason: string | undefined,
     signal: AbortSignal,
     agentId?: string,
+    safetyCheck: SafetyCheck | null = null,
   ): Promise<PermissionResult> {
+    const answer = safetyCheck ? this.bypassAnswer(threadId) : null;
+    if (answer) {
+      // Removing the home folder, the filesystem root or another top-level path is never approved unseen.
+      const allowed = answer === "approve" && safetyCheck !== "wide-removal";
+      this.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed });
+      if (allowed) return Promise.resolve({ behavior: "allow", updatedInput: input });
+      return Promise.resolve({
+        behavior: "deny",
+        message:
+          answer === "approve"
+            ? "Denied by nimis: it never approves removing the filesystem root, the home folder or another top-level path while the user is away. Don't retry it; tell the user what you needed it for."
+            : "Denied by nimis: its settings reject the calls Claude Code's safety checks ask about in bypass permissions mode. Don't retry it; tell the user what you needed it for.",
+      });
+    }
     const request: ApprovalRequest = { id: randomUUID(), threadId, toolUseId, toolName, input, reason, ...(agentId ? { agentId } : {}) };
     return new Promise((resolve) => {
       // Only the first of several approvals at once starts the thread needing the user.
@@ -2318,6 +2449,16 @@ export class Backend {
       this.emit({ type: "approval-requested", request });
       if (!alreadyWaiting) this.emit({ type: "thread-attention", threadId, reason: "approval" });
     });
+  }
+
+  /**
+   * How nimis answers one of Claude Code's safety checks without the user, or null to ask them: only
+   * in "Bypass permissions", where the bypassAsks setting decides.
+   */
+  private bypassAnswer(threadId: string): "approve" | "reject" | null {
+    if (this.store.getThread(threadId)?.permissionMode !== "bypassPermissions") return null;
+    const setting = this.getSettings().bypassAsks;
+    return setting === "approve" || setting === "reject" ? setting : null;
   }
 
   resolveApproval(id: string, allow: boolean, message?: string): void {
@@ -2351,6 +2492,27 @@ export class Backend {
   }
 
   // Browser
+
+  // Changes
+
+  getChanges(threadId: string): Promise<ThreadChanges | null> {
+    this.mustThread(threadId);
+    return this.changes.getChanges(threadId);
+  }
+
+  getFileDiff(threadId: string, section: ChangeSection, path: string, untracked: boolean): Promise<string> {
+    this.mustThread(threadId);
+    return this.changes.getFileDiff(threadId, section, path, untracked === true);
+  }
+
+  changeTotals(): Record<string, ChangeTotals> {
+    return this.changes.all();
+  }
+
+  /** Resolves once no count of a thread's changes is waiting or running; for tests. */
+  changesCounted(): Promise<void> {
+    return this.changes.idle();
+  }
 
   getBrowser(threadId: string): BrowserState | null {
     return this.options.browser?.state(threadId) ?? null;
@@ -2407,6 +2569,7 @@ export class Backend {
     for (const timer of this.partialTimers.values()) clearTimeout(timer);
     this.partialTimers.clear();
     this.githubAsker.stop();
+    this.changes.stop();
     // Nothing will wait for setup scripts, so kill them outright, including ones already being cancelled.
     for (const setup of this.setups.values()) {
       setup.kill.abort();
@@ -2830,16 +2993,16 @@ export class Backend {
     if (thread?.attentionAt != null) this.update(threadId, { attentionAt: null, updatedAt: thread.updatedAt });
   }
 
-  /**
-   * Claude Code starts some turns by itself, answering no message (to report a background subagent
-   * that finished, say). Output from the session while the thread is neither working nor waiting
-   * for one of the user's messages is such a turn: the thread is working again until its result.
-   */
   /** Whether the thread's session is working on a turn: one of the user's, or one it started by itself. */
   private inTurn(threadId: string): boolean {
     return this.pending.has(threadId) || this.ownTurns.has(threadId);
   }
 
+  /**
+   * Claude Code starts some turns by itself, answering no message (to report a background subagent
+   * that finished, say). Output from the session while the thread is neither working nor waiting
+   * for one of the user's messages is such a turn: the thread is working again until its result.
+   */
   private noticeOwnTurn(threadId: string): void {
     if (this.pending.has(threadId) || !this.runners.has(threadId)) return;
     const thread = this.store.getThread(threadId);

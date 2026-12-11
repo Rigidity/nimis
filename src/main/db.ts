@@ -5,9 +5,12 @@ import type {
   LinkKind,
   LinkRole,
   LinkSource,
+  MessageAttachment,
   PermissionMode,
   Project,
   QueuedMessage,
+  SearchHit,
+  SearchResult,
   Settings,
   StoredEvent,
   Thread,
@@ -17,7 +20,9 @@ import type {
   TitleSource,
   Workspace,
 } from "@shared/types";
+import { threadMatched } from "@shared/types";
 import type { LinkRecord } from "./links";
+import { parseQuery, snippet } from "./search";
 
 /**
  * Where the hash of each migration this database ran is kept (by index; null where it ran before
@@ -123,7 +128,60 @@ export const MIGRATIONS = [
   `ALTER TABLE threads ADD COLUMN attention_at INTEGER;`,
   // Snoozing: when a snoozed thread comes back to its project's threads.
   `ALTER TABLE threads ADD COLUMN snoozed_until INTEGER;`,
+  // Images and files attached to queued messages, as JSON (MessageAttachment[]).
+  `ALTER TABLE queued_messages ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]';`,
+  // Search. The text of each finished message (the user's, and Claude's own with text, not a
+  // sub-agent's) is copied out of its event as it's stored, and indexed with FTS5; the index follows
+  // the copies, which go when their thread does. Existing messages are copied over here, oldest
+  // first: a search reads the newest matches first, by id.
+  `CREATE TABLE message_text (
+     id INTEGER PRIMARY KEY,
+     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+     seq INTEGER NOT NULL,
+     text TEXT NOT NULL,
+     UNIQUE (thread_id, seq)
+   );
+   CREATE VIRTUAL TABLE message_search USING fts5(text, content = 'message_text', content_rowid = 'id', tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3');
+   CREATE TRIGGER message_text_indexed AFTER INSERT ON message_text BEGIN
+     INSERT INTO message_search (rowid, text) VALUES (new.id, new.text);
+   END;
+   CREATE TRIGGER message_text_unindexed AFTER DELETE ON message_text BEGIN
+     INSERT INTO message_search (message_search, rowid, text) VALUES ('delete', old.id, old.text);
+   END;
+   CREATE TRIGGER events_message_text AFTER INSERT ON events BEGIN
+     INSERT INTO message_text (thread_id, seq, text)
+     SELECT new.thread_id, new.seq, text FROM (SELECT ${messageText("new.json")} AS text) WHERE trim(text, char(32, 9, 10, 13)) <> '';
+   END;
+   INSERT INTO message_text (thread_id, seq, text)
+   SELECT thread_id, seq, text FROM (SELECT thread_id, seq, at, rowid AS n, ${messageText("events.json")} AS text FROM events)
+   WHERE trim(text, char(32, 9, 10, 13)) <> ''
+   ORDER BY at, n;`,
 ];
+
+/**
+ * SQL for the searchable text of the event whose JSON is `json`: a user message's text, or the text
+ * blocks of an assistant message from the thread's own session (sub-agents' have a parent tool call),
+ * joined by blank lines. NULL for anything else, including JSON SQLite can't read (nested past its
+ * depth limit). Qualify `json` with its table: json_each has a
+ * column of that name. Guarded so an event of an unexpected shape gives NULL
+ * rather than an error, which would stop the event being stored. Part of a shipped migration: don't edit.
+ */
+function messageText(json: string): string {
+  return `CASE
+     WHEN NOT json_valid(${json}) THEN NULL
+     WHEN json_extract(${json}, '$.kind') = 'user' AND json_type(${json}, '$.text') = 'text' THEN json_extract(${json}, '$.text')
+     WHEN json_extract(${json}, '$.kind') = 'sdk' AND json_extract(${json}, '$.message.type') = 'assistant'
+       AND json_extract(${json}, '$.message.parent_tool_use_id') IS NULL
+       AND json_type(${json}, '$.message.message.content') = 'array'
+     THEN (SELECT group_concat(json_extract(block.value, '$.text'), char(10, 10)) FROM json_each(${json}, '$.message.message.content') AS block
+       WHERE CASE WHEN block.type = 'object' THEN json_extract(block.value, '$.type') = 'text' AND json_type(block.value, '$.text') = 'text' ELSE 0 END)
+   END`;
+}
+
+/** How many of the most recent matching messages a search looks at. */
+const MAX_MESSAGE_HITS = 500;
+/** How many of its matching messages a search result shows. */
+const HITS_PER_THREAD = 3;
 
 /** A queued message as stored, without what the backend tracks in memory. */
 export type StoredQueuedMessage = Omit<QueuedMessage, "editor" | "sending">;
@@ -194,11 +252,21 @@ function toThread(r: Row, links: ThreadLink[]): Thread {
   };
 }
 
+function parseAttachments(json: unknown): MessageAttachment[] {
+  try {
+    const parsed: unknown = typeof json === "string" ? JSON.parse(json) : [];
+    return Array.isArray(parsed) ? (parsed as MessageAttachment[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 function toQueued(r: Row): StoredQueuedMessage {
   return {
     id: r.id as string,
     threadId: r.thread_id as string,
     text: r.text as string,
+    attachments: parseAttachments(r.attachments),
     position: r.position as number,
     createdAt: r.created_at as number,
   };
@@ -235,7 +303,13 @@ export class Store {
   /** `migrations` is for tests, which play a database's history forward; nimis always runs them all. */
   constructor(file: string, migrations: readonly string[] = MIGRATIONS) {
     this.db = new DatabaseSync(file);
-    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+    // Every write runs on Electron's main thread, which also draws the window and routes its input,
+    // and a running thread stores one row per message. With the default synchronous = FULL each of
+    // those commits waited on an fsync, up to tens of milliseconds apiece on a busy disk, and the
+    // window stuttered with them. NORMAL is SQLite's recommended setting for WAL: it syncs only at
+    // checkpoints, so a commit still survives nimis crashing or being killed, and only a power loss
+    // or OS crash can lose the last few.
+    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;");
     const version = (this.db.prepare("PRAGMA user_version").get() as Row).user_version as number;
     for (let i = version; i < migrations.length; i++) {
       this.db.exec("BEGIN");
@@ -486,6 +560,77 @@ export class Store {
       .map((r) => storedEvent(threadId, r as Row));
   }
 
+  // Search
+
+  /**
+   * Threads whose title, links or messages match `query` (see parseQuery), at most `limit`. Threads
+   * whose title or a link matched come first, most recently updated first; then the rest, by how
+   * well their best message matched. Only the most recent MAX_MESSAGE_HITS matching messages count.
+   */
+  search(query: string, limit = 50): SearchResult[] {
+    const q = parseQuery(query);
+    if (!q) return [];
+    const results = new Map<string, SearchResult & { updatedAt: number }>();
+    const result = (threadId: string, updatedAt: number) => {
+      let r = results.get(threadId);
+      if (!r) results.set(threadId, (r = { threadId, title: false, links: [], hits: [], hitCount: 0, updatedAt }));
+      return r;
+    };
+    // Titles and links are few, and matched here rather than in SQL, whose LIKE folds only ASCII.
+    for (const row of this.db.prepare("SELECT id, title, updated_at FROM threads").all() as Row[]) {
+      if (q.title(row.title as string)) result(row.id as string, row.updated_at as number).title = true;
+    }
+    const links = this.db
+      .prepare("SELECT l.thread_id, l.ref, l.title, t.updated_at FROM thread_links l JOIN threads t ON t.id = l.thread_id WHERE l.dismissed = 0 ORDER BY l.created_at, l.rowid")
+      .all() as Row[];
+    for (const row of links) {
+      if (q.link(row.ref as string, row.title as string | null)) result(row.thread_id as string, row.updated_at as number).links.push(row.ref as string);
+    }
+    // The most recent matching messages, which FTS5 finds without scoring every match (ordering all of
+    // them by rank takes a second for a common word in a long history), then the best of those first,
+    // so a thread's first hit is its best, and threads come in the order of their best.
+    const matches = this.db
+      .prepare(`SELECT rowid AS id, bm25(message_search) AS score FROM message_search WHERE message_search MATCH ? ORDER BY rowid DESC LIMIT ${MAX_MESSAGE_HITS}`)
+      .all(q.fts) as Row[];
+    // Looked up apart from the match, which joined to them would no longer be read newest first.
+    const about = new Map(
+      (matches.length
+        ? (this.db
+            .prepare(
+              `SELECT m.id, m.thread_id, m.seq, e.at, json_extract(e.json, '$.kind') AS kind, t.updated_at${q.message ? ", m.text" : ""}
+               FROM message_text m
+               JOIN events e ON e.thread_id = m.thread_id AND e.seq = m.seq
+               JOIN threads t ON t.id = m.thread_id
+               WHERE m.id IN (${matches.map((r) => r.id as number).join(", ")})`,
+            )
+            .all() as Row[])
+        : []
+      ).map((r) => [r.id as number, r]),
+    );
+    const hits = matches.sort((a, b) => (a.score as number) - (b.score as number)).flatMap((m) => {
+      const row = about.get(m.id as number);
+      return row && (!q.message || q.message(row.text as string)) ? [row] : [];
+    });
+    const shown = new Map<number, SearchHit>();
+    for (const row of hits) {
+      const r = result(row.thread_id as string, row.updated_at as number);
+      r.hitCount++;
+      if (r.hits.length < HITS_PER_THREAD) {
+        const hit: SearchHit = { seq: row.seq as number, at: row.at as number, from: row.kind === "user" ? "user" : "assistant", snippet: [] };
+        r.hits.push(hit);
+        shown.set(row.id as number, hit);
+      }
+    }
+    // Snippets only for the hits shown.
+    if (shown.size) {
+      const texts = this.db.prepare(`SELECT id, text FROM message_text WHERE id IN (${[...shown.keys()].join(", ")})`).all() as Row[];
+      for (const row of texts) shown.get(row.id as number)!.snippet = snippet(row.text as string, q.word);
+    }
+    const all = [...results.values()];
+    const named = all.filter(threadMatched).sort((a, b) => b.updatedAt - a.updatedAt);
+    return [...named, ...all.filter((r) => !threadMatched(r))].slice(0, limit).map(({ updatedAt: _, ...r }) => r);
+  }
+
   // Queued messages
 
   listQueue(threadId: string): StoredQueuedMessage[] {
@@ -506,14 +651,14 @@ export class Store {
   enqueue(m: Omit<StoredQueuedMessage, "position">): void {
     this.db
       .prepare(
-        `INSERT INTO queued_messages (id, thread_id, text, position, created_at)
-         VALUES (?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM queued_messages WHERE thread_id = ?), ?)`,
+        `INSERT INTO queued_messages (id, thread_id, text, attachments, position, created_at)
+         VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM queued_messages WHERE thread_id = ?), ?)`,
       )
-      .run(m.id, m.threadId, m.text, m.threadId, m.createdAt);
+      .run(m.id, m.threadId, m.text, JSON.stringify(m.attachments), m.threadId, m.createdAt);
   }
 
-  updateQueuedText(id: string, text: string): void {
-    this.db.prepare("UPDATE queued_messages SET text = ? WHERE id = ?").run(text, id);
+  updateQueuedMessage(id: string, text: string, attachments: MessageAttachment[]): void {
+    this.db.prepare("UPDATE queued_messages SET text = ?, attachments = ? WHERE id = ?").run(text, JSON.stringify(attachments), id);
   }
 
   dequeue(id: string): void {

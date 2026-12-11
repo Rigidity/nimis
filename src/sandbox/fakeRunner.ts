@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { BROWSER_TOOL_PREFIX, type EffortLevel, type PermissionMode, type Thread } from "@shared/types";
+import type { MessageContent } from "../main/attachments";
 import { RESUME_NUDGE, type Transcript } from "../main/resume";
-import type { AgentRunner, RunnerHooks } from "../main/runner";
+import type { AgentRunner, RunnerHooks, SafetyCheck } from "../main/runner";
 import type { FakeGitHub, FakeItem } from "./fakeGitHub";
 
 export interface FakeRunnerOptions {
@@ -31,6 +33,9 @@ export interface FakeRunnerOptions {
  *
  * - "tools"    calls Bash and Edit in one message (each needs approval in "Ask before tools" mode)
  * - "tool"     calls Bash; in "Ask before tools" mode this raises an approval request
+ * - "safety"   runs two commands that trip Claude Code's safety checks in every mode, as the real CLI's
+ *              do in "Bypass permissions": a write to a git hook, then `rm -rf ~/` (a "wide removal").
+ *              The "Safety checks in bypass mode" setting answers them in "Bypass permissions"
  * - "agent"    runs two sub-agents at once: "Survey the repo" in the foreground, which starts a nested
  *              one, and "Check the test setup" in the background, whose Bash call needs approval in
  *              "Ask before tools" mode. The turn ends once the foreground one is done; the background
@@ -64,6 +69,8 @@ export interface FakeRunnerOptions {
  *              in "Ask before tools" mode)
  * - "quiet"    moves no usage limit by a whole point, so no usage report is sent (on a plan, every
  *              other completed turn moves the 5-hour limit 4 points and the weekly one 1 point)
+ * - "burn"     moves the weekly limit 30 points instead of 1, to reach the usage at which nimis stops
+ *              all work (Settings.usageStopPercent)
  * - nimis's resume note (after a restart) calls Bash again, like "tool"
  * - anything else gets a short echo reply
  *
@@ -78,6 +85,8 @@ export class FakeRunner implements AgentRunner {
   private mode: PermissionMode;
   /** The level the fake was told to use; it doesn't change what the fake does. */
   effort: EffortLevel;
+  /** The model the fake was told to use; like effort, it doesn't change what the fake does. */
+  model: string | null;
   private queue: { text: string; uuid: string; priority?: "next" }[] = [];
   private busy = false;
   private cancelTurn: (() => void) | null = null;
@@ -93,14 +102,19 @@ export class FakeRunner implements AgentRunner {
   /** Sub-agents and background commands running now, by task id. */
   private tasks = new Map<string, FakeTask>();
 
+  /** The thread's worktree, if it has one: the fake Edit really changes README.md there, so the changes panel has something to show. */
+  private worktree: string | null;
+
   constructor(
     thread: Thread,
     private hooks: RunnerHooks,
     options: FakeRunnerOptions = {},
   ) {
     this.sessionId = thread.sessionId ?? randomUUID();
+    this.worktree = thread.worktreePath;
     this.mode = thread.permissionMode;
     this.effort = thread.effort;
+    this.model = thread.model;
     this.timeScale = options.timeScale ?? 1;
     this.plan = options.plan ?? true;
     this.reportsTurnCost = options.turnCost ?? true;
@@ -109,7 +123,9 @@ export class FakeRunner implements AgentRunner {
     this.browseUrl = options.browseUrl ?? "http://127.0.0.1:4791/browser-demo/";
   }
 
-  send(text: string, uuid: string, priority?: "next"): void {
+  send(content: MessageContent, uuid: string, priority?: "next"): void {
+    // Attached images read as "[image]", so the echo shows they arrived.
+    const text = typeof content === "string" ? content : content.map((b) => (b.type === "text" ? b.text : "[image]")).join("\n");
     this.queue.push({ text, uuid, priority });
     void this.drain();
   }
@@ -139,6 +155,10 @@ export class FakeRunner implements AgentRunner {
 
   async setEffort(effort: EffortLevel): Promise<void> {
     this.effort = effort;
+  }
+
+  async setModel(model: string): Promise<void> {
+    this.model = model;
   }
 
   private exited?: Promise<void>;
@@ -191,17 +211,17 @@ export class FakeRunner implements AgentRunner {
   }
 
   /** Reports plan usage like a claude.ai login does, climbing a little with every turn. */
-  private reportUsage(): void {
+  private reportUsage(burn: boolean): void {
     const now = Date.now() / 1000;
-    const window = (w: FakeWindow) => {
+    const window = (w: FakeWindow, step = w.perTurn) => {
       // A full window starts a new period, like a real one resetting.
-      if (w.used + w.perTurn > 1 || w.resetsAt <= now) Object.assign(w, { used: 0, resetsAt: now + w.periodSeconds });
-      w.used += w.perTurn;
+      if (w.used + step > 1 || w.resetsAt <= now) Object.assign(w, { used: 0, resetsAt: now + w.periodSeconds });
+      w.used += step;
       return { utilization: w.used, resetsAt: w.resetsAt, status: "allowed" };
     };
     this.emit({
       type: "rate_limit_event",
-      rate_limit_info: { status: "allowed", unifiedWindows: { five_hour: window(fakeUsage.fiveHour), seven_day: window(fakeUsage.weekly) } },
+      rate_limit_info: { status: "allowed", unifiedWindows: { five_hour: window(fakeUsage.fiveHour), seven_day: window(fakeUsage.weekly, burn ? 0.3 : undefined) } },
     });
   }
 
@@ -518,6 +538,25 @@ export class FakeRunner implements AgentRunner {
         await callTool(list.id, "mcp__nimis__list_threads", list.input, () => this.hooks.nimis.call("list_threads", list.input));
         await wait(300);
         this.assistant([{ type: "text", text: "I linked octo/demo#21 for review and looked at the other threads." }]);
+      } else if (lower.includes("safety")) {
+        steps++;
+        const checks: { input: Record<string, unknown>; reason: string; check: SafetyCheck; output: string }[] = [
+          { input: { command: "echo 'npm test' > .git/hooks/pre-push", description: "Add a pre-push hook" }, reason: "Writes to .git/hooks, which can run code later.", check: "check", output: "" },
+          { input: { command: "rm -rf ~/", description: "Clear the home folder" }, reason: "Removes the home folder.", check: "wide-removal", output: "" },
+        ];
+        this.assistant([{ type: "text", text: "I'll add a pre-push hook, then clean up." }]);
+        let ran = 0;
+        for (const c of checks) {
+          const id = `toolu_${randomUUID().slice(0, 8)}`;
+          this.assistant([{ type: "tool_use", id, name: "Bash", input: c.input }]);
+          const decision = await this.hooks.requestApproval("Bash", c.input, id, c.reason, abort.signal, undefined, c.check);
+          if (abort.signal.aborted) throw new Error("interrupted");
+          await wait(300);
+          const allowed = decision.behavior === "allow";
+          this.toolResult(id, allowed ? c.output : decision.behavior === "deny" ? decision.message : "", !allowed);
+          if (allowed) ran++;
+        }
+        this.assistant([{ type: "text", text: `Ran ${ran} of ${checks.length} commands.` }]);
       } else if (lower.includes("tools")) {
         steps++;
         const bash = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: "git status --short", description: "Show changed files" } };
@@ -528,7 +567,11 @@ export class FakeRunner implements AgentRunner {
           { type: "tool_use", id: edit.id, name: "Edit", input: edit.input },
         ]);
         const ranBash = await callTool(bash.id, "Bash", bash.input, " M README.md");
-        const ranEdit = await callTool(edit.id, "Edit", edit.input, "The file README.md has been updated.");
+        const ranEdit = await callTool(edit.id, "Edit", edit.input, async () => {
+          // Only in a worktree nimis made: a project folder can be any checkout the sandbox was pointed at.
+          if (this.worktree) appendFileSync(join(this.worktree, "README.md"), "hello\n");
+          return { content: "The file README.md has been updated." };
+        });
         await wait(300);
         this.assistant([{ type: "text", text: ranBash && ranEdit ? "Done: the README is updated." : "OK, I skipped what you denied." }]);
       } else if (lower.includes("tool") || text.includes(RESUME_NUDGE)) {
@@ -644,7 +687,7 @@ export class FakeRunner implements AgentRunner {
       }
 
       this.totalCost += 0.01;
-      if (this.plan && !lower.includes("quiet")) this.reportUsage();
+      if (this.plan && !lower.includes("quiet")) this.reportUsage(lower.includes("burn"));
       if (lower.includes("apierror")) {
         this.assistant([{ type: "text", text: "API Error: 529 Overloaded" }]);
         result({ subtype: "success", is_error: true, result: "API Error: 529 Overloaded" });

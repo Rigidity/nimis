@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { QueuedMessage, ThreadQueue } from "@shared/types";
 import { queueHint } from "./queueView";
 
-const item = (patch: Partial<QueuedMessage> = {}): QueuedMessage => ({ id: "m", threadId: "t", text: "hi", position: 1, createdAt: 0, editor: null, sending: false, ...patch });
+const item = (patch: Partial<QueuedMessage> = {}): QueuedMessage => ({ id: "m", threadId: "t", text: "hi", attachments: [], position: 1, createdAt: 0, editor: null, sending: false, ...patch });
 const queue = (items: QueuedMessage[], paused: string | null = null): ThreadQueue => ({ threadId: "t", items, paused });
 
 describe("queueHint", () => {

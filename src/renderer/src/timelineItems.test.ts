@@ -14,6 +14,13 @@ const toolResult = (id: string, content: unknown, isError = false) =>
 const result = (fields: Record<string, unknown>) => sdk({ type: "result", duration_ms: 1000, num_turns: 1, total_cost_usd: 0.01, ...fields });
 
 describe("buildItems", () => {
+  it("keeps the attachments on the user's message", () => {
+    const image = { kind: "image" as const, name: "shot.png", mediaType: "image/png", file: "abc.png" };
+    const [plain, attached] = buildItems(stored({ kind: "user", text: "hi" }, { kind: "user", text: "", attachments: [image] }));
+    expect(plain).toEqual({ kind: "user", key: "1", text: "hi" });
+    expect(attached).toEqual({ kind: "user", key: "2", text: "", attachments: [image] });
+  });
+
   it("shows the images a tool returned, such as a screenshot, apart from its text", () => {
     const content = [
       { type: "text", text: "Took a screenshot" },
@@ -105,6 +112,17 @@ describe("buildItems", () => {
     const items = buildItems(stored({ kind: "denied", toolUseId: "a" }, toolUse("a")));
     const group = items.find((i) => i.kind === "tools");
     expect(group?.kind === "tools" && toolCallState(group.tools[0], false, false)).toBe("output-denied");
+  });
+
+  it("marks calls the bypass setting answered, recorded before or after the call", () => {
+    const tools = (items: ReturnType<typeof buildItems>) => items.flatMap((i) => (i.kind === "tools" ? i.tools : []));
+    const approved = tools(buildItems(stored(toolUse("a"), { kind: "auto-answered", toolUseId: "a", allowed: true }, toolResult("a", "ok"))));
+    expect(approved[0]).toMatchObject({ auto: "approved", denied: false });
+    expect(toolCallState(approved[0]!, false, false)).toBe("output-available");
+    const rejected = tools(buildItems(stored({ kind: "auto-answered", toolUseId: "b", allowed: false }, toolUse("b"))));
+    expect(rejected[0]).toMatchObject({ auto: "rejected", denied: true });
+    expect(toolCallState(rejected[0]!, false, false)).toBe("output-denied");
+    expect(tools(buildItems(stored(toolUse("c"))))[0]?.auto).toBeUndefined();
   });
 
   it("keeps a running tool call live when the user sends a follow-up mid-turn", () => {

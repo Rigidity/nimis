@@ -1,11 +1,30 @@
-import type { BrowserNavigation, BrowserRect, CreateThreadInput, EffortLevel, LinkRole, NimisApi, PermissionMode, Project, QueueSend, Settings } from "@shared/types";
+import { existsSync } from "node:fs";
+import type { OpenTarget } from "@shared/openIn";
+import type {
+  AttachmentUpload,
+  BrowserNavigation,
+  BrowserRect,
+  ChangeSection,
+  CreateThreadInput,
+  EffortLevel,
+  LinkRole,
+  NimisApi,
+  PermissionMode,
+  Project,
+  QueuedMessagePatch,
+  QueueSend,
+  Settings,
+} from "@shared/types";
 import type { Backend } from "./backend";
+import { openCommand, type OpenCommand } from "./openIn";
 import type { Relauncher } from "./relaunch";
 
 /** What differs between hosts: the Electron app uses native dialogs, the browser sandbox does not. */
 export interface HostServices {
   pickDirectory(): Promise<string | null>;
   openPath(path: string): Promise<void>;
+  /** Starts the process that opens a folder in an editor or terminal (see openIn.ts). */
+  launch(command: OpenCommand): Promise<void>;
   /** Running nimis from a branch, where the host can: the Electron app, and the fake sandbox (pretending). */
   relaunch?: Pick<Relauncher, "info" | "build" | "relaunch">;
 }
@@ -32,9 +51,9 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     listThreads: (projectId?: string) => backend.listThreads(projectId),
     reorderThreads: (projectId: string, ids: string[]) => backend.reorderThreads(projectId, ids),
     createThread: (input: CreateThreadInput) => backend.createThread(input),
-    sendMessage: (threadId: string, text: string) => backend.sendMessage(threadId, text),
+    sendMessage: (threadId: string, text: string, attachments?: AttachmentUpload[]) => backend.sendMessage(threadId, text, undefined, attachments),
     getQueue: (threadId: string) => backend.getQueue(threadId),
-    updateQueuedMessage: (id: string, patch: { editor: string; text?: string; editing?: boolean }) => backend.updateQueuedMessage(id, patch),
+    updateQueuedMessage: (id: string, patch: QueuedMessagePatch) => backend.updateQueuedMessage(id, patch),
     removeQueuedMessage: (id: string) => backend.removeQueuedMessage(id),
     reorderQueue: (threadId: string, ids: string[]) => backend.reorderQueue(threadId, ids),
     sendQueuedMessage: (id: string, how: QueueSend) => backend.sendQueuedMessage(id, how),
@@ -42,6 +61,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     interruptThread: (threadId: string) => backend.interruptThread(threadId),
     setPermissionMode: (threadId: string, mode: PermissionMode) => backend.setPermissionMode(threadId, mode),
     setEffort: (threadId: string, effort: EffortLevel) => backend.setEffort(threadId, effort),
+    setModel: (threadId: string, model: string) => backend.setModel(threadId, model),
     renameThread: (threadId: string, title: string) => backend.renameThread(threadId, title),
     regenerateTitle: (threadId: string) => backend.regenerateTitle(threadId),
     regenerateOpenTitles: () => backend.regenerateOpenTitles(),
@@ -52,6 +72,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     unsnoozeThread: (threadId: string) => backend.unsnoozeThread(threadId),
     deleteThread: (threadId: string, removeWorktree: boolean) => backend.deleteThread(threadId, removeWorktree),
     getEvents: (threadId: string) => backend.getEvents(threadId),
+    searchThreads: (query: string) => backend.searchThreads(query),
     toolImage: (threadId: string, name: string) => backend.toolImage(threadId, name),
     addLink: (threadId: string, target: string, role?: LinkRole) => backend.addLink(threadId, target, role, "user"),
     removeLink: (threadId: string, linkId: string) => backend.removeLink(threadId, linkId, "user"),
@@ -62,7 +83,21 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     liveTasks: () => backend.liveTasks(),
     stopTask: (threadId: string, taskId: string) => backend.stopTask(threadId, taskId),
     backgroundTask: (threadId: string, toolUseId: string) => backend.backgroundTask(threadId, toolUseId),
-    openPath: (path: string) => host.openPath(path),
+    openThreadIn: async (threadId: string, target: OpenTarget) => {
+      const thread = backend.getThread(threadId);
+      if (!thread) throw new Error("That thread no longer exists.");
+      // Until its worktree exists, a worktree thread's cwd is the project's own checkout, which isn't the thread's to open.
+      if (thread.workspace === "worktree" && !thread.worktreePath) throw new Error("This thread's worktree hasn't been created.");
+      // A worktree removed by hand has no folder to open.
+      if (!existsSync(thread.cwd)) throw new Error(`${thread.cwd} doesn't exist.`);
+      if (target === "finder") return host.openPath(thread.cwd);
+      return host.launch(openCommand(target, backend.getSettings(), thread.cwd));
+    },
+    openAttachment: (threadId: string, path: string) => host.openPath(backend.attachmentPath(threadId, path)),
+
+    getChanges: (threadId: string) => backend.getChanges(threadId),
+    getFileDiff: (threadId: string, section: ChangeSection, path: string, untracked: boolean) => backend.getFileDiff(threadId, section, path, untracked),
+    changeTotals: () => backend.changeTotals(),
 
     getBrowser: (threadId: string) => backend.getBrowser(threadId),
     navigateBrowser: (threadId: string, navigation: BrowserNavigation) => backend.navigateBrowser(threadId, navigation),
