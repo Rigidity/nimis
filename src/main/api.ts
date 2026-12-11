@@ -67,7 +67,6 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     liveTasks: () => backend.liveTasks(),
     stopTask: (threadId: string, taskId: string) => backend.stopTask(threadId, taskId),
     backgroundTask: (threadId: string, toolUseId: string) => backend.backgroundTask(threadId, toolUseId),
-    openPath: (path: string) => host.openPath(path),
     openThreadIn: async (threadId: string, target: OpenTarget) => {
       const thread = backend.getThread(threadId);
       if (!thread) throw new Error("That thread no longer exists.");

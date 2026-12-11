@@ -91,7 +91,9 @@ function registerIpc(): void {
       return result.canceled ? null : (result.filePaths[0] ?? null);
     },
     async openPath(path) {
-      await shell.openPath(path);
+      // Electron reports a failure as the returned message rather than by throwing.
+      const error = await shell.openPath(path);
+      if (error) throw new Error(`Couldn't open ${path}: ${error}`);
     },
     launch,
     relaunch: relauncher,

@@ -1,4 +1,7 @@
 import { spawn } from "node:child_process";
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { CUSTOM_APP, openPresets } from "@shared/openIn";
 import type { Settings } from "@shared/types";
 import { cleanEnv } from "./relaunch";
@@ -9,6 +12,8 @@ export interface OpenCommand {
   args: string[];
   /** Where it runs: the folder being opened. */
   cwd: string;
+  /** Added to its environment. */
+  env?: Record<string, string>;
   /** The app, for error messages. */
   label: string;
 }
@@ -18,15 +23,18 @@ export interface OpenCommand {
  * on macOS, so it works for an app started from the Dock, whose PATH lacks `code` and the like;
  * elsewhere through its command in the login shell. A custom command runs in the login shell with the
  * folder as its last argument. Throws, with what to do, when there's nothing to run.
+ *
+ * The folder reaches the shell as `$NIMIS_FOLDER`, so its path is never parsed as shell code, and the
+ * script reads the same in sh, bash, zsh and fish (which has no `$1`).
  */
 export function openCommand(target: "editor" | "terminal", settings: Settings, folder: string, platform: NodeJS.Platform = process.platform): OpenCommand {
   const choice = target === "editor" ? settings.editor : settings.terminal;
   const shell = process.env.SHELL || "/bin/sh";
   const inShell = (command: string, label: string): OpenCommand => ({
     file: shell,
-    // `$1` is the folder, passed as an argument so its path is never parsed by the shell.
-    args: ["-lc", `${command} "$1"`, "nimis", folder],
+    args: ["-lc", `${command} "$NIMIS_FOLDER"`],
     cwd: folder,
+    env: { NIMIS_FOLDER: folder },
     label,
   });
   if (choice === CUSTOM_APP) {
@@ -46,30 +54,47 @@ const LAUNCH_WAIT_MS = 3000;
 /**
  * Runs the command, detached, and resolves once it exits successfully or is still running after a few
  * seconds. Rejects with its error output if it fails, such as `open -a` for an app that isn't installed.
+ *
+ * Its error output goes to a file rather than a pipe: an app still running after the wait would be
+ * killed by SIGPIPE on its next warning once nimis stopped reading the pipe (or quit).
  */
 export function launch(command: OpenCommand, waitMs = LAUNCH_WAIT_MS): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command.file, command.args, { cwd: command.cwd, env: cleanEnv(), detached: true, stdio: ["ignore", "ignore", "pipe"] });
-    let stderr = "";
-    child.stderr.setEncoding("utf8");
-    child.stderr.on("data", (chunk: string) => {
-      stderr = (stderr + chunk).slice(-2000);
+  const dir = mkdtempSync(join(tmpdir(), "nimis-open-"));
+  const errFile = join(dir, "stderr");
+  const fd = openSync(errFile, "w");
+  const cleanUp = () => rmSync(dir, { recursive: true, force: true });
+  return new Promise<void>((resolve, reject) => {
+    const child = spawn(command.file, command.args, {
+      cwd: command.cwd,
+      env: { ...cleanEnv(), ...command.env },
+      detached: true,
+      stdio: ["ignore", "ignore", fd],
     });
+    /** Settled: by the wait running out, an error or the exit. The file is removed once it is. */
+    let done = false;
     const timer = setTimeout(() => {
-      // Still running: it's the app itself, or a launcher that waits for it. Leave it be.
-      child.stderr.destroy();
+      done = true;
+      // Still running: it's the app itself, or a launcher that waits for it. Leave it be; it keeps
+      // writing to the file it has open, which is gone from the folder.
       child.unref();
       resolve();
     }, waitMs);
     child.on("error", (err) => {
       clearTimeout(timer);
+      if (done) return;
+      done = true;
       reject(new Error(`Couldn't open ${command.label}: ${err.message}`));
     });
-    child.on("close", (code, signal) => {
+    child.on("exit", (code, signal) => {
       clearTimeout(timer);
+      if (done) return;
+      done = true;
       if (code === 0) return resolve();
-      const why = stderr.trim().split("\n").filter(Boolean).pop() ?? (signal ? `stopped by ${signal}` : `exit code ${code}`);
+      const why = readFileSync(errFile, "utf8").trim().split("\n").filter(Boolean).pop() ?? (signal ? `stopped by ${signal}` : `exit code ${code}`);
       reject(new Error(`Couldn't open ${command.label}: ${why}`));
     });
+  }).finally(() => {
+    closeSync(fd);
+    cleanUp();
   });
 }

@@ -673,7 +673,6 @@ export interface NimisApi {
    * waiting for it. Resolves false if it wasn't running in the foreground.
    */
   backgroundTask(threadId: string, toolUseId: string): Promise<boolean>;
-  openPath(path: string): Promise<void>;
   /**
    * Opens the thread's folder (its worktree, or the project folder) in the editor or terminal chosen
    * in Settings, or in Finder. Rejects if the folder is gone or the app couldn't be started.

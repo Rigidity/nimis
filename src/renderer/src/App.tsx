@@ -1744,38 +1744,37 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
   );
 }
 
+/** What the editor and terminal settings are called, and the example custom command each shows. */
+const OPEN_APP_SETTINGS = {
+  editor: { title: "Editor", commandKey: "editorCommand", example: "subl" },
+  terminal: { title: "Terminal", commandKey: "terminalCommand", example: "wezterm start --cwd" },
+} as const;
+
 /** Choosing the editor or terminal a thread's folder opens in: one nimis knows, or a command of your own. */
 function OpenAppSetting({ target, draft, set }: { target: "editor" | "terminal"; draft: Settings; set: <K extends keyof Settings>(key: K, value: Settings[K]) => void }) {
-  const commandKey = target === "editor" ? "editorCommand" : "terminalCommand";
+  const { title, commandKey, example } = OPEN_APP_SETTINGS[target];
   const custom = draft[target] === CUSTOM_APP;
   const options = [...openPresets(target).map((p) => ({ value: p.id, label: p.label })), { value: CUSTOM_APP, label: "Custom command" }];
   return (
     <SettingRow
       id={`${target}-command`}
-      title={target === "editor" ? "Editor" : "Terminal"}
+      title={title}
       description={
         <>
           What a thread's folder opens in from its header and its right-click menu.
           {custom && (
             <>
               {" "}
-              The command runs in your login shell, in the folder, with the folder's path added as its last argument
-              {target === "editor" ? <>, like <code>subl</code>.</> : <>, like <code>wezterm start --cwd</code>.</>}
+              The command runs in your login shell, in the folder, with the folder's path added as its last argument, like <code>{example}</code>.
             </>
           )}
         </>
       }
     >
       <div className="flex flex-col gap-2">
-        <OptionSelect label={target === "editor" ? "Editor" : "Terminal"} options={options} value={draft[target]} onChange={(v) => set(target, v)} />
+        <OptionSelect label={title} options={options} value={draft[target]} onChange={(v) => set(target, v)} />
         {custom && (
-          <Input
-            id={`${target}-command`}
-            className="font-mono text-xs"
-            placeholder={target === "editor" ? "subl" : "wezterm start --cwd"}
-            value={draft[commandKey]}
-            onChange={(e) => set(commandKey, e.target.value)}
-          />
+          <Input id={`${target}-command`} className="font-mono text-xs" placeholder={example} value={draft[commandKey]} onChange={(e) => set(commandKey, e.target.value)} />
         )}
       </div>
     </SettingRow>

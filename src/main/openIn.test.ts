@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { openLabel } from "@shared/openIn";
@@ -21,9 +21,15 @@ describe("openCommand", () => {
     expect(openCommand("terminal", settings({ terminal: "ghostty" }), "/w", "darwin").args).toEqual(["-a", "Ghostty", "/w"]);
   });
 
-  it("runs an editor's command in the login shell elsewhere, with the folder as an argument rather than in the script", () => {
+  it("runs an editor's command in the login shell elsewhere, with the folder in the environment rather than in the script", () => {
     const command = openCommand("editor", settings({ editor: "vscode" }), "/w/$(rm -rf x)", "linux");
-    expect(command).toEqual({ file: shell, args: ["-lc", 'code "$1"', "nimis", "/w/$(rm -rf x)"], cwd: "/w/$(rm -rf x)", label: "VS Code" });
+    expect(command).toEqual({
+      file: shell,
+      args: ["-lc", 'code "$NIMIS_FOLDER"'],
+      cwd: "/w/$(rm -rf x)",
+      env: { NIMIS_FOLDER: "/w/$(rm -rf x)" },
+      label: "VS Code",
+    });
   });
 
   it("says to choose a custom command for a macOS-only terminal elsewhere", () => {
@@ -33,9 +39,7 @@ describe("openCommand", () => {
   it("runs a custom command in the login shell on any platform, and asks for one when it's empty", () => {
     expect(openCommand("terminal", settings({ terminal: "custom", terminalCommand: " wezterm start --cwd " }), "/w", "darwin").args).toEqual([
       "-lc",
-      'wezterm start --cwd "$1"',
-      "nimis",
-      "/w",
+      'wezterm start --cwd "$NIMIS_FOLDER"',
     ]);
     expect(() => openCommand("editor", settings({ editor: "custom", editorCommand: "  " }), "/w", "darwin")).toThrow(/Set the editor command/);
   });
@@ -56,14 +60,18 @@ describe("openLabel", () => {
 describe("launch", () => {
   const inShell = (script: string, folder: string): OpenCommand => ({ file: "/bin/sh", args: ["-c", script, "nimis", folder], cwd: folder, label: "Test" });
 
-  it("runs in the folder and passes its path through untouched", async () => {
-    const folder = join(tempDir(), `it's a "folder" $HOME`);
+  it("runs a custom command in the folder, given the folder's path as its last argument, untouched by the shell", async () => {
+    const name = `it's a "folder" $HOME $(touch pwned)`;
+    const folder = join(tempDir(), name);
     mkdirSync(folder);
     const out = join(folder, "..", "out.txt");
-    await launch(inShell(`printf '%s\\n%s' "$1" "$(pwd -P)" > '${out}'`, folder));
-    const [arg, cwd] = readFileSync(out, "utf8").split("\n");
+    // The login shell, as for real; the folder is added after the redirect, as printf's second argument.
+    const command = openCommand("editor", settings({ editor: "custom", editorCommand: `printf '%s\\n%s' "$(pwd -P)" > '${out}'` }), folder);
+    await launch(command);
+    const [cwd, arg] = readFileSync(out, "utf8").split("\n");
+    expect(cwd?.endsWith(name)).toBe(true);
     expect(arg).toBe(folder);
-    expect(cwd?.endsWith(`it's a "folder" $HOME`)).toBe(true);
+    expect(existsSync(join(folder, "pwned"))).toBe(false);
   });
 
   it("rejects with the last line of what a failing command printed", async () => {
@@ -77,8 +85,15 @@ describe("launch", () => {
     await expect(launch({ file: join(tempDir(), "missing"), args: [], cwd: tempDir(), label: "Test" })).rejects.toThrow(/Couldn't open Test: .*ENOENT/);
   });
 
-  it("takes a command still running after the wait to have opened the app", async () => {
-    await expect(launch(inShell("sleep 1", tempDir()), 50)).resolves.toBeUndefined();
+  it("takes a command still running after the wait to have opened the app, even if it fails later", async () => {
+    await expect(launch(inShell("sleep 1; echo late >&2; exit 1", tempDir()), 50)).resolves.toBeUndefined();
+  });
+
+  it("leaves an app running after the wait able to write its warnings", async () => {
+    const dir = tempDir();
+    // With a pipe nobody reads any more, the warning would kill it with SIGPIPE before it got to "alive".
+    await launch(inShell(`sleep 0.3; echo warning >&2; echo alive > '${join(dir, "alive")}'`, dir), 50);
+    await waitFor(() => existsSync(join(dir, "alive")), "the app to carry on after its warning", 5000);
   });
 });
 
@@ -100,8 +115,8 @@ describe("openThreadIn", () => {
     await t.handlers.openThreadIn(t.thread.id, "finder");
     const cwd = t.thread.cwd;
     expect(vi.mocked(t.host.launch).mock.calls.map(([c]) => [c.cwd, c.args[1]])).toEqual([
-      [cwd, 'subl "$1"'],
-      [cwd, 'wezterm start --cwd "$1"'],
+      [cwd, 'subl "$NIMIS_FOLDER"'],
+      [cwd, 'wezterm start --cwd "$NIMIS_FOLDER"'],
     ]);
     expect(t.host.openPath).toHaveBeenCalledWith(cwd);
   });
