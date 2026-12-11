@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync,
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { commit, isAlive, makeClone, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
-import { addWorktree, isRegisteredWorktree, isValidBranchPrefix, removeWorktree, resolveBaseRef, runSetupScript, slugify, workAtRisk } from "./git";
+import { addWorktree, isRegisteredWorktree, isValidBranchPrefix, listBranches, listWorktrees, removeWorktree, resolveBaseRef, runSetupScript, slugify, workAtRisk } from "./git";
 
 /** A worktree on `branch`, created from the freshly fetched remote default branch like nimis does. */
 async function worktreeFromOrigin(dir: string, branch: string) {
@@ -148,6 +148,27 @@ describe("removeWorktree", () => {
     await expect(removeWorktree(clone, path, "test/dirty")).rejects.toThrow();
     expect(existsSync(join(path, "README.md"))).toBe(true);
     expect(sh(clone, "branch", "--list", "test/dirty")).toContain("test/dirty");
+  });
+});
+
+describe("listWorktrees and listBranches", () => {
+  it("lists each worktree with its branch, and every local branch by its full name", async () => {
+    const dir = tempDir();
+    const { clone, path } = await worktreeFromOrigin(dir, "test/listed");
+    sh(path, "checkout", "-q", "--detach");
+    const other = join(dir, "wt", "other");
+    sh(clone, "worktree", "add", "-q", "-b", "test/other", other);
+    // A tag with a branch's name makes the short ref name ambiguous.
+    sh(clone, "branch", "plain");
+    sh(clone, "tag", "plain");
+
+    const worktrees = await listWorktrees(clone);
+    expect(worktrees[0]).toEqual({ path: realpathSync(clone), branch: "main" });
+    expect(worktrees.slice(1).sort((a, b) => a.path.localeCompare(b.path))).toEqual([
+      { path: realpathSync(other), branch: "test/other" },
+      { path: realpathSync(path), branch: null },
+    ]);
+    expect((await listBranches(clone)).sort()).toEqual(["main", "plain", "test/listed", "test/other"]);
   });
 });
 

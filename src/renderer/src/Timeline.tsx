@@ -1,4 +1,4 @@
-import { AlertCircle, Bot, CircleStop, FilePen, FileText, FolderGit2, Globe, ListTodo, Search, ShieldAlert, SquareTerminal, type LucideIcon } from "lucide-react";
+import { AlertCircle, Bot, CircleStop, FilePen, FileText, FolderGit2, Globe, ListTodo, RotateCcw, Search, ShieldAlert, SquareTerminal, type LucideIcon } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { ApprovalRequest, StoredEvent } from "@shared/types";
 import { Conversation, ConversationContent, ConversationScrollButton } from "@/components/ai-elements/conversation";
@@ -181,6 +181,17 @@ export function Timeline({
                 <div key={item.key} className="flex items-start gap-2.5 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-sm whitespace-pre-wrap break-words">
                   <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" />
                   <span>{item.text}</span>
+                </div>
+              );
+            case "resumed":
+              return (
+                <div key={item.key} className="flex items-center gap-2.5 text-xs text-info">
+                  <Separator className="flex-1" />
+                  <span className="flex items-center gap-1.5">
+                    <RotateCcw className="size-3" />
+                    nimis restarted during this turn and picked it up again
+                  </span>
+                  <Separator className="flex-1" />
                 </div>
               );
             case "result": {

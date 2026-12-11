@@ -1,8 +1,8 @@
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Thread } from "@shared/types";
+import type { StoredEvent, Thread, ThreadEvent } from "@shared/types";
 import { buildItems, currentTurnStart, toolCallState } from "../renderer/src/timelineItems";
 import { FakeRunner, type FakeRunnerOptions, resetFakeUsage } from "../sandbox/fakeRunner";
 import { FakeTitler } from "../sandbox/fakeTitler";
@@ -512,7 +512,7 @@ describe("turns", () => {
 });
 
 describe("restarts", () => {
-  it("resets threads that were mid-flight when nimis quit", () => {
+  it("resets threads that were mid-flight when nimis quit, when it can't resume them", async () => {
     const dir = tempDir();
     const store = new Store(join(dir, "nimis.db"));
     store.insertProject({ id: "p", name: "p", path: dir, setupScript: "", createdAt: 0 });
@@ -538,11 +538,13 @@ describe("restarts", () => {
       store.insertThread({ ...base, id: status, status });
     }
     store.appendEvent("setting-up", { kind: "setup", stream: "info", text: "Running setup script…" });
-    // The running thread was partway through a tool call.
+    // The running thread was partway through a tool call. Its message has no uuid (it's from before
+    // nimis stored them), so there's no telling what the session had received, and it can't be resumed.
     store.appendEvent("running", { kind: "user", text: "go" });
     store.appendEvent("running", { kind: "sdk", message: { type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: {} }] } } });
 
-    const backend = new Backend(store, () => {});
+    const backend = new Backend(store, () => {}, undefined, undefined, { readTranscript: async () => ({ received: new Set(["some-uuid"]), compactedAt: null }) });
+    await backend.resumeInterrupted();
     const status = (id: string) => backend.listThreads().find((t) => t.id === id)!.status;
 
     expect(status("running")).toBe("idle");
@@ -576,7 +578,7 @@ describe("restarts", () => {
     expect(second.runnerThreads.map((r) => r.sessionId)).toEqual([sessionId]);
   });
 
-  it("quitting mid-turn leaves the turn to be recorded as cut off on the next start", async () => {
+  it("quitting mid-turn leaves the turn to be recorded as cut off on the next start, with resuming off", async () => {
     const first = await makeProject();
     const thread = await first.backend.createThread({ projectId: first.project.id, prompt: "use a tool", workspace: "local" });
     await waitFor(() => first.backend.pendingApprovals().length === 1, "the approval request");
@@ -586,15 +588,17 @@ describe("restarts", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(first.statusOf(thread.id)).not.toBe("idle");
     expect(first.eventKinds(thread.id)).not.toContain("error");
+    await first.backend.updateSettings({ resumeOnLaunch: false });
 
     const second = await makeBackend(first.dir); // same database
+    // Without waiting for resumeInterrupted(), which has nothing to do.
     expect(second.statusOf(thread.id)).toBe("idle");
     expect(second.backend.getEvents(thread.id).at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/quit during this turn/) });
     const items = buildItems(second.backend.getEvents(thread.id));
     expect(items.findIndex((i) => i.kind === "tools")).toBeLessThan(currentTurnStart(items));
   });
 
-  it("quitting during setup kills the script at once and leaves the restart to explain it", async () => {
+  it("quitting during setup kills the script at once and leaves the restart to deal with it", async () => {
     const first = await makeProject();
     const pidFile = join(first.dir, "pid");
     first.backend.updateProject(first.project.id, { setupScript: stubbornChildScript(pidFile) });
@@ -604,8 +608,37 @@ describe("restarts", () => {
       first.backend.shutdown();
       // Well under the 3 seconds a SIGTERM-then-SIGKILL cancel would take.
       await waitFor(() => !isAlive(pid), "the script's child to be killed", 1500);
+      // Quitting left the stored state alone for the next start.
+      expect(first.statusOf(thread.id)).toBe("setting-up");
+      expect(first.eventKinds(thread.id)).not.toContain("error");
+      first.backend.updateProject(first.project.id, { setupScript: "echo again" });
       const second = await makeBackend(first.dir); // same database
-      expect(second.backend.getEvents(thread.id).at(-1)?.event).toMatchObject({ kind: "error", during: "setup", text: expect.stringMatching(/quit while/) });
+      // Waiting to be set up again, still shown as setting up.
+      expect(second.statusOf(thread.id)).toBe("setting-up");
+      await second.backend.resumeInterrupted();
+      await waitFor(() => second.statusOf(thread.id) === "idle", "the first turn after setting up again");
+      expect(second.backend.getEvents(thread.id).some((e) => e.event.kind === "setup" && /restarted during setup/.test(e.event.text))).toBe(true);
+    } finally {
+      if (isAlive(pid)) process.kill(pid, "SIGKILL");
+    }
+  });
+
+  it("quitting during setup leaves the thread in error on the next start, with resuming off", async () => {
+    const first = await makeProject();
+    const pidFile = join(first.dir, "pid");
+    first.backend.updateProject(first.project.id, { setupScript: stubbornChildScript(pidFile) });
+    const thread = await first.backend.createThread({ projectId: first.project.id, prompt: "hello", workspace: "worktree" });
+    const pid = await waitForPid(pidFile);
+    try {
+      first.backend.shutdown();
+      await waitFor(() => !isAlive(pid), "the script's child to be killed", 1500);
+      await first.backend.updateSettings({ resumeOnLaunch: false });
+      const second = await makeBackend(first.dir); // same database
+      expect(second.statusOf(thread.id)).toBe("error");
+      expect(second.backend.getEvents(thread.id).at(-1)?.event).toEqual({ kind: "error", during: "setup", text: "nimis quit while this thread was being set up." });
+      await second.backend.resumeInterrupted();
+      expect(second.runnersCreated()).toBe(0);
+      expect(second.statusOf(thread.id)).toBe("error");
     } finally {
       if (isAlive(pid)) process.kill(pid, "SIGKILL");
     }
@@ -648,6 +681,732 @@ describe("restarts", () => {
     expect(store.getThread("local")!.effort).toBe("medium");
     // Opening it again doesn't run anything twice.
     expect(new Store(file).listThreads()).toHaveLength(2);
+  });
+});
+
+describe("resuming after a restart", () => {
+  /** A thread whose turn is waiting for an approval when nimis quits; returns the backend started after it. */
+  async function quitMidTurn(prompt = "use a tool") {
+    const first = await makeProject();
+    const thread = await first.backend.createThread({ projectId: first.project.id, prompt, workspace: "local" });
+    await waitFor(() => first.backend.pendingApprovals().length === 1, "the approval request");
+    first.backend.shutdown();
+    await new Promise((r) => setTimeout(r, 20));
+    return { first, thread, second: await makeBackend(first.dir) };
+  }
+
+  /** Approves whatever the thread's session asks for until its turn ends. */
+  async function finishTurn(t: Awaited<ReturnType<typeof makeBackend>>, threadId: string) {
+    await waitFor(() => {
+      for (const a of t.backend.pendingApprovals()) if (a.threadId === threadId) t.backend.resolveApproval(a.id, true);
+      return t.statusOf(threadId) === "idle";
+    }, "the turn to end");
+  }
+
+  /** Every message the thread's results answered, in order. */
+  const answered = (t: Awaited<ReturnType<typeof makeBackend>>, threadId: string) => t.results(threadId).flatMap((r) => r.user_message_uuids ?? []);
+
+  /** The thread's resume markers, oldest first. */
+  const resumes = (t: Awaited<ReturnType<typeof makeBackend>>, threadId: string) =>
+    t.backend.getEvents(threadId).flatMap((e) => (e.event.kind === "resumed" ? [e.event] : []));
+
+  /**
+   * A database with threads cut off mid-turn by a quit, each with one message (or the events given),
+   * in a project at the database's folder. `extra` adds fields that depend on that folder.
+   */
+  function cutOffThreads(threads: (Partial<Thread> & { id: string; events?: ThreadEvent[] })[], extra: (dir: string) => Partial<Thread> = () => ({})) {
+    const dir = tempDir();
+    const store = new Store(join(dir, "nimis.db"));
+    store.insertProject({ id: "p", name: "p", path: dir, setupScript: "", createdAt: 0 });
+    for (const { events, ...thread } of threads) {
+      store.insertThread({ ...threadBase(dir), status: "running", ...extra(dir), ...thread });
+      for (const event of events ?? [{ kind: "user", text: "hello", uuid: `u-${thread.id}` }]) store.appendEvent(thread.id, event);
+    }
+    return { dir, store };
+  }
+
+  const userUuids = (events: StoredEvent[]) => events.flatMap((e) => (e.event.kind === "user" && e.event.uuid ? [e.event.uuid] : []));
+
+  it("resumes the session with a hidden note and carries the turn through to the end", async () => {
+    const { first, thread, second } = await quitMidTurn();
+    const sessionId = first.thread(thread.id)!.sessionId;
+    // Still shown as working until it's resumed.
+    expect(second.statusOf(thread.id)).toBe("running");
+    await second.backend.resumeInterrupted();
+
+    expect(second.runnerThreads.map((r) => r.sessionId)).toEqual([sessionId]);
+    const [resumed] = resumes(second, thread.id);
+    // The note stands for the first message, which the session had received.
+    expect(resumed).toMatchObject({ kind: "resumed", uuid: expect.any(String), covers: userUuids(second.backend.getEvents(thread.id)) });
+    // It isn't shown as a message from the user.
+    expect(second.eventKinds(thread.id).filter((k) => k === "user")).toHaveLength(1);
+    // The fake agent asks again for the tool call that was cut off; the turn then finishes.
+    await waitFor(() => second.backend.pendingApprovals().length === 1, "the approval to be asked again");
+    second.backend.resolveApproval(second.backend.pendingApprovals()[0].id, true);
+    await waitFor(() => second.statusOf(thread.id) === "idle", "the resumed turn");
+    expect(second.results(thread.id).at(-1)!.user_message_uuids).toEqual([(resumed as { uuid: string }).uuid]);
+    // The turn ended, so a later crash wouldn't count against resuming it again.
+    expect(second.store.getValue("autoResumed")).toEqual([]);
+    // The old turn's unfinished tool call isn't live; the resumed turn's calls are its own.
+    const items = buildItems(second.backend.getEvents(thread.id));
+    expect(items.findIndex((i) => i.kind === "tools")).toBeLessThan(items.findIndex((i) => i.kind === "resumed"));
+    // Nothing is left over for the next restart to resume, and the guard is cleared.
+    second.backend.shutdown();
+    const third = await makeBackend(first.dir);
+    await third.backend.resumeInterrupted();
+    expect(third.runnersCreated()).toBe(0);
+    expect(third.store.getValue("autoResumed")).toEqual([]);
+  });
+
+  it("sends again the messages queued behind the cut-off turn that the session never received", async () => {
+    const first = await makeProject();
+    const thread = await first.backend.createThread({ projectId: first.project.id, prompt: "a slow one", workspace: "local" });
+    await waitFor(() => first.thread(thread.id)!.sessionId !== null, "the session to start");
+    first.backend.sendMessage(thread.id, "and then this");
+    first.backend.shutdown();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const second = await makeBackend(first.dir);
+    await second.backend.resumeInterrupted();
+    await finishTurn(second, thread.id);
+    const [firstUuid, followUp] = userUuids(second.backend.getEvents(thread.id));
+    const [resumed] = resumes(second, thread.id);
+    expect(resumed.covers).toEqual([firstUuid]);
+    // The follow-up went again with its own uuid, after the note.
+    expect(answered(second, thread.id)).toEqual([resumed.uuid, followUp]);
+    expect(second.eventKinds(thread.id).filter((k) => k === "user")).toHaveLength(2);
+  });
+
+  it("sends the first message again when the session never started", async () => {
+    const { dir } = cutOffThreads([{ id: "t", sessionId: null }]);
+    const t = await makeBackend(dir);
+    await t.backend.resumeInterrupted();
+    await waitFor(() => t.statusOf("t") === "idle", "the resumed turn");
+    expect(resumes(t, "t")).toEqual([{ kind: "resumed", covers: [], resends: ["u-t"] }]);
+    expect(t.results("t").at(-1)!.user_message_uuids).toEqual(["u-t"]);
+  });
+
+  it("doesn't resume a thread whose session's transcript can't be read", async () => {
+    const { dir } = cutOffThreads([{ id: "t", sessionId: "gone" }]);
+    const t = await makeBackend(dir);
+    await t.backend.resumeInterrupted();
+    expect(t.statusOf("t")).toBe("idle");
+    expect(t.runnersCreated()).toBe(0);
+    expect(t.backend.getEvents("t").at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/quit during this turn.*transcript/) });
+  });
+
+  it("doesn't resume a thread a second time when nimis didn't quit cleanly during the resumed turn", async () => {
+    const { first, thread, second } = await quitMidTurn();
+    await second.backend.resumeInterrupted();
+    await waitFor(() => second.backend.pendingApprovals().length === 1, "the approval to be asked again");
+    // A crash: the list of resumed threads is still stored, as no clean quit cleared it.
+    const resumed = second.store.getValue<string[]>("autoResumed");
+    expect(resumed).toEqual([thread.id]);
+    second.backend.shutdown();
+    second.store.setSetting("autoResumed", resumed);
+    await new Promise((r) => setTimeout(r, 20));
+
+    const third = await makeBackend(first.dir);
+    await third.backend.resumeInterrupted();
+    expect(third.runnersCreated()).toBe(0);
+    expect(third.statusOf(thread.id)).toBe("idle");
+    // The guard has been used; the next start begins with a clean list.
+    expect(third.store.getValue("autoResumed")).toEqual([]);
+    expect(third.backend.getEvents(thread.id).at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/resumed once/) });
+  });
+
+  it("resumes again after a clean quit during the resumed turn", async () => {
+    const { first, thread, second } = await quitMidTurn();
+    await second.backend.resumeInterrupted();
+    await waitFor(() => second.backend.pendingApprovals().length === 1, "the approval to be asked again");
+    second.backend.shutdown();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const third = await makeBackend(first.dir);
+    await third.backend.resumeInterrupted();
+    await waitFor(() => third.backend.pendingApprovals().length === 1, "the approval to be asked a third time");
+    // The new note stands for the old one, which stood for the first message.
+    const [before, after] = resumes(third, thread.id);
+    expect(after.covers).toEqual([before.uuid]);
+    third.backend.resolveApproval(third.backend.pendingApprovals()[0].id, true);
+    await waitFor(() => third.statusOf(thread.id) === "idle", "the resumed turn");
+    third.backend.shutdown();
+    const fourth = await makeBackend(first.dir);
+    await fourth.backend.resumeInterrupted();
+    expect(fourth.runnersCreated()).toBe(0);
+  });
+
+  it("resumes threads one at a time, and Stop, a message or a delete while one waits are handled", async () => {
+    const first = await makeProject();
+    const ids: string[] = [];
+    for (const prompt of ["use a tool", "use a tool too", "a tool again", "one more tool"]) {
+      ids.push((await first.backend.createThread({ projectId: first.project.id, prompt, workspace: "local" })).id);
+    }
+    await waitFor(() => first.backend.pendingApprovals().length === 4, "every approval request");
+    first.backend.shutdown();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const second = await makeBackend(first.dir, { backend: { resumeGapMs: 300 } });
+    const [a, stopped, messaged, deleted] = ids.map((id) => second.thread(id)!).sort((x, y) => x.position - y.position).map((t) => t.id);
+    const resuming = second.backend.resumeInterrupted();
+    await waitFor(() => second.runnersCreated() === 1, "the first resume");
+    expect(second.runnerThreads[0].id).toBe(a);
+
+    await second.backend.interruptThread(stopped);
+    expect(second.statusOf(stopped)).toBe("idle");
+    expect(second.backend.getEvents(stopped).at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/stopped before it resumed/) });
+    second.backend.sendMessage(messaged, "also this");
+    await second.backend.deleteThread(deleted, false);
+    await resuming;
+
+    // Only the first and the messaged thread started sessions; the message went with the resume.
+    expect(second.runnerThreads.map((r) => r.id)).toEqual([a, messaged]);
+    await finishTurn(second, messaged);
+    const [resumed] = resumes(second, messaged);
+    expect(answered(second, messaged)).toEqual([resumed.uuid, userUuids(second.backend.getEvents(messaged))[1]]);
+  });
+
+  /** Two threads cut off mid-turn, each with one message, whose sessions' transcripts are gone. */
+  async function unreadableThreads() {
+    const { dir } = cutOffThreads(["a", "b"].map((id) => ({ id, sessionId: `gone-${id}`, permissionMode: "bypassPermissions" as const })));
+    return makeBackend(dir, { backend: { resumeGapMs: 300 } });
+  }
+
+  it("sends a message held for a thread whose resume then falls back", async () => {
+    const t = await unreadableThreads();
+    const resuming = t.backend.resumeInterrupted();
+    await waitFor(() => t.backend.listThreads().some((x) => x.status === "idle"), "the first fallback");
+    const waiting = t.backend.listThreads().find((x) => x.status === "running")!.id;
+    t.backend.sendMessage(waiting, "also this");
+    await resuming;
+    await waitFor(() => t.statusOf(waiting) === "idle", "the held message's turn");
+    expect(answered(t, waiting)).toEqual([userUuids(t.backend.getEvents(waiting))[1]]);
+  });
+
+  it("sends a message held for a thread the user then stopped before it resumed", async () => {
+    const t = await unreadableThreads();
+    const resuming = t.backend.resumeInterrupted();
+    await waitFor(() => t.backend.listThreads().some((x) => x.status === "idle"), "the first fallback");
+    const waiting = t.backend.listThreads().find((x) => x.status === "running")!.id;
+    t.backend.sendMessage(waiting, "also this");
+    await t.backend.interruptThread(waiting);
+    await resuming;
+    await waitFor(() => t.statusOf(waiting) === "idle" && t.results(waiting).length === 1, "the held message's turn");
+    expect(answered(t, waiting)).toEqual([userUuids(t.backend.getEvents(waiting))[1]]);
+    expect(t.backend.getEvents(waiting).some((e) => e.event.kind === "error" && /stopped before it resumed/.test(e.event.text))).toBe(true);
+  });
+
+  it("doesn't resume a thread settled as nimis quit", async () => {
+    const { dir, store } = cutOffThreads([{ id: "t" }]);
+    const settledAt = Date.now();
+    store.updateThread("t", { settledAt });
+    // A transcript that would let it resume, so only the settle keeps it from resuming.
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(["u-t"]), compactedAt: null }) } });
+    expect(t.statusOf("t")).toBe("idle");
+    await t.backend.resumeInterrupted();
+    expect(t.runnersCreated()).toBe(0);
+    expect(t.thread("t")!.settledAt).toBe(settledAt);
+    expect(t.backend.getEvents("t").at(-1)?.event).toMatchObject({ kind: "error", text: "nimis quit during this turn.", closes: ["u-t"] });
+  });
+
+  it("doesn't resume a thread settled while it waited, nor send what was held for it", async () => {
+    const t = await unreadableThreads();
+    const resuming = t.backend.resumeInterrupted();
+    await waitFor(() => t.backend.listThreads().some((x) => x.status === "idle"), "the first fallback");
+    const waiting = t.backend.listThreads().find((x) => x.status === "running")!.id;
+    t.backend.sendMessage(waiting, "also this");
+    await t.backend.settleThread(waiting);
+    await resuming;
+    expect(t.statusOf(waiting)).toBe("idle");
+    expect(t.thread(waiting)!.settledAt).not.toBeNull();
+    expect(t.runnerThreads.some((r) => r.id === waiting)).toBe(false);
+    expect(t.backend.getEvents(waiting).at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/settled before it resumed/) });
+  });
+
+  it("doesn't resume a thread whose folder is gone", async () => {
+    const { dir } = cutOffThreads([{ id: "t" }], (d) => ({ cwd: join(d, "missing") }));
+    const t = await makeBackend(dir);
+    await t.backend.resumeInterrupted();
+    expect(t.runnersCreated()).toBe(0);
+    expect(t.statusOf("t")).toBe("idle");
+    expect(t.backend.getEvents("t").at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/no longer exists/) });
+  });
+
+  it("still resumes a thread whose delete git refused while it waited", async () => {
+    const first = await makeProject();
+    const thread = await first.backend.createThread({ projectId: first.project.id, prompt: "use a tool", workspace: "worktree" });
+    await waitFor(() => first.backend.pendingApprovals().length === 1, "the approval request");
+    writeFileSync(join(first.thread(thread.id)!.worktreePath!, "work.txt"), "uncommitted\n");
+    first.backend.shutdown();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const second = await makeBackend(first.dir);
+    const resuming = second.backend.resumeInterrupted();
+    await expect(second.backend.deleteThread(thread.id, true)).rejects.toThrow(/thread was kept/);
+    await resuming;
+    await waitFor(() => second.backend.pendingApprovals().length === 1, "the resumed approval");
+    expect(second.runnerThreads.map((r) => r.id)).toEqual([thread.id]);
+  });
+
+  it("still resumes a thread whose delete git refused partway while it waited", async () => {
+    const first = await makeProject();
+    const thread = await first.backend.createThread({ projectId: first.project.id, prompt: "use a tool", workspace: "worktree" });
+    await waitFor(() => first.backend.pendingApprovals().length === 1, "the approval request");
+    first.backend.shutdown();
+    await new Promise((r) => setTimeout(r, 20));
+    // A locked worktree passes the check for unsaved work, then git refuses to remove it.
+    sh(first.repo, "worktree", "lock", first.thread(thread.id)!.worktreePath!);
+
+    const second = await makeBackend(first.dir);
+    const resuming = second.backend.resumeInterrupted();
+    await expect(second.backend.deleteThread(thread.id, true)).rejects.toThrow(/Couldn't remove the worktree/);
+    await resuming;
+    await waitFor(() => second.backend.pendingApprovals().length === 1, "the resumed approval");
+    expect(second.runnerThreads.map((r) => r.id)).toEqual([thread.id]);
+  });
+
+  it("doesn't send again at a later restart a message the user gave up on by stopping", async () => {
+    // A queued follow-up the session never saw, then a Stop before the resume.
+    const first = await makeProject();
+    const thread = await first.backend.createThread({ projectId: first.project.id, prompt: "use a tool", workspace: "local" });
+    await waitFor(() => first.backend.pendingApprovals().length === 1, "the approval request");
+    first.backend.sendMessage(thread.id, "stale follow-up");
+    first.backend.shutdown();
+    await new Promise((r) => setTimeout(r, 20));
+    const second = await makeBackend(first.dir, { backend: { resumeGapMs: 300 } });
+    await second.backend.interruptThread(thread.id);
+    await second.backend.resumeInterrupted();
+    expect(second.runnersCreated()).toBe(0);
+
+    // Later: a new message, and nimis quits during its turn.
+    second.backend.sendMessage(thread.id, "use a tool again");
+    await waitFor(() => second.backend.pendingApprovals().length === 1, "the new turn's approval");
+    second.backend.shutdown();
+    await new Promise((r) => setTimeout(r, 20));
+    const third = await makeBackend(first.dir);
+    await third.backend.resumeInterrupted();
+    await finishTurn(third, thread.id);
+    // Only the new message is picked up: the note stands for it, and nothing older is sent.
+    const [, , latest] = userUuids(third.backend.getEvents(thread.id));
+    expect(resumes(third, thread.id).at(-1)!.covers).toEqual([latest]);
+    expect(answered(third, thread.id).slice(-1)).toEqual([resumes(third, thread.id).at(-1)!.uuid]);
+  });
+
+  it("doesn't resume the messages of a turn whose session crashed", async () => {
+    const first = await makeProject();
+    const thread = await first.backend.createThread({ projectId: first.project.id, prompt: "crash", workspace: "local" });
+    await waitFor(() => first.statusOf(thread.id) === "error", "the crash");
+    // Something marks it busy again (say a quit right as a new turn started) without a new message.
+    first.store.updateThread(thread.id, { status: "running" });
+    first.backend.shutdown();
+    const second = await makeBackend(first.dir);
+    await second.backend.resumeInterrupted();
+    expect(second.runnersCreated()).toBe(0);
+    expect(second.statusOf(thread.id)).toBe("idle");
+  });
+
+  it("doesn't resume a thread stopped, deleted or quit while its transcript was being read", async () => {
+    for (const action of ["stop", "delete", "quit"] as const) {
+      let release!: () => void;
+      const reading = new Promise<void>((r) => (release = r));
+      const { dir } = cutOffThreads([{ id: "t" }]);
+      const t = await makeBackend(dir, {
+        backend: { readTranscript: async () => (await reading, { received: new Set(["u-t"]), compactedAt: null }) },
+      });
+      const resuming = t.backend.resumeInterrupted();
+      if (action === "stop") await t.backend.interruptThread("t");
+      if (action === "delete") await t.backend.deleteThread("t", false);
+      if (action === "quit") t.backend.shutdown();
+      release();
+      await resuming;
+      expect(t.runnersCreated(), action).toBe(0);
+      if (action !== "delete") expect(resumes(t, "t"), action).toEqual([]);
+    }
+  });
+
+  it("clears the guard when a resumed session crashes", async () => {
+    const { dir } = cutOffThreads([{ id: "t", sessionId: null, events: [{ kind: "user", text: "crash", uuid: "u-t" }] }]);
+    const t = await makeBackend(dir);
+    await t.backend.resumeInterrupted();
+    await waitFor(() => t.statusOf("t") === "error", "the crash");
+    expect(t.store.getValue("autoResumed")).toEqual([]);
+  });
+
+  it("uses a compaction to see what the session had received only when it came after the last turn", async () => {
+    // A message queued (at 2000) during a turn whose result was stored at 3000.
+    const events: ThreadEvent[] = [
+      { kind: "user", text: "first", uuid: "u1" },
+      { kind: "user", text: "second", uuid: "u2" },
+      { kind: "sdk", message: { type: "result", subtype: "success", user_message_uuids: ["u1"] } },
+    ];
+    for (const [compactedAt, nudged] of [[2500, false], [4000, true]] as const) {
+      const { dir, store } = cutOffThreads([{ id: "t", permissionMode: "bypassPermissions", events: [] }]);
+      for (const event of events) store.appendEvent("t", event);
+      // Stored times can't be set through the store, so date them directly.
+      (store as unknown as { db: { prepare(sql: string): { run(...a: unknown[]): void } } }).db.prepare("UPDATE events SET at = seq * 1000 WHERE thread_id = 't'").run();
+      const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(), compactedAt }) } });
+      await t.backend.resumeInterrupted();
+      await finishTurn(t, "t");
+      // A compaction during the earlier turn proves nothing about the queued message: it goes again, with no note.
+      expect(resumes(t, "t"), String(compactedAt)).toEqual([nudged ? { kind: "resumed", uuid: expect.any(String), covers: ["u2"] } : { kind: "resumed", covers: [], resends: ["u2"] }]);
+    }
+  });
+
+  it("leaves a thread idle with the reason when resuming it fails, and carries on with the rest", async () => {
+    const { store } = cutOffThreads(["a", "b"].map((id) => ({ id, sessionId: null, permissionMode: "bypassPermissions" as const })));
+    const [failing] = store.listThreads().map((x) => x.id);
+    const started: string[] = [];
+    const backend = new Backend(store, () => {}, (thread, hooks) => {
+      if (thread.id === failing) throw new Error("Claude Code couldn't start.");
+      started.push(thread.id);
+      return new FakeRunner(thread, hooks, { timeScale: 0.02 });
+    }, undefined, { readTranscript: async () => ({ received: new Set(), compactedAt: null }), resumeGapMs: 10 });
+    await backend.resumeInterrupted();
+    expect(store.getThread(failing)!.status).toBe("idle");
+    expect(backend.getEvents(failing).at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/Resuming it failed: Claude Code couldn't start/) });
+    expect(store.getValue("autoResumed")).not.toContain(failing);
+    expect(started).toEqual(["a", "b"].filter((id) => id !== failing));
+    backend.shutdown();
+  });
+
+  it("counts the messages a resume note stands for, and held ones, as unanswered for naming", async () => {
+    // Restarted once already: a note stands for two messages the session had received. Asking before
+    // tools, so the resumed turn waits on the fake agent's approval request.
+    const { dir } = cutOffThreads(
+      ["a", "b"].map((id) => ({
+        id,
+        sessionId: `s-${id}`,
+        events: [
+          { kind: "user", text: "one", uuid: `${id}1` },
+          { kind: "user", text: "two", uuid: `${id}2` },
+          { kind: "resumed", uuid: `${id}n`, covers: [`${id}1`, `${id}2`] },
+        ],
+      })),
+    );
+    const t = await makeBackend(dir, { backend: { readTranscript: async (sid) => ({ received: new Set(sid === "s-a" ? ["a1", "a2", "an"] : ["b1", "b2", "bn"]), compactedAt: null }), resumeGapMs: 300 } });
+    const [first, second] = t.backend.listThreads().map((x) => x.id);
+    const resuming = t.backend.resumeInterrupted();
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the first resume");
+    expect(turns(t, first)).toBe(0);
+    // Waiting, with a message held: three unanswered.
+    t.backend.sendMessage(second, "three");
+    expect(turns(t, second)).toBe(0);
+    await resuming;
+    await finishTurn(t, first);
+    await finishTurn(t, second);
+    expect(turns(t, first)).toBe(2);
+    expect(turns(t, second)).toBe(3);
+  });
+
+  it("counts a resumed turn's messages as unanswered until it ends, for naming", async () => {
+    const { thread, second } = await quitMidTurn();
+    await second.backend.resumeInterrupted();
+    await waitFor(() => second.backend.pendingApprovals().length === 1, "the approval to be asked again");
+    // One message, not yet answered.
+    expect(turns(second, thread.id)).toBe(0);
+    second.backend.resolveApproval(second.backend.pendingApprovals()[0].id, true);
+    await waitFor(() => second.statusOf(thread.id) === "idle", "the resumed turn");
+    expect(turns(second, thread.id)).toBe(1);
+  });
+});
+
+/** How many of the thread's messages the backend counts as answered, for naming. */
+const turns = (t: Awaited<ReturnType<typeof makeBackend>>, threadId: string) =>
+  (t.backend as unknown as { completedTurns(th: Thread): number }).completedTurns(t.thread(threadId)!);
+
+function threadBase(dir: string): Omit<Thread, "id" | "status" | "position"> {
+  return {
+    projectId: "p",
+    title: "t",
+    titleSource: "user",
+    titledAtTurn: 0,
+    workspace: "local",
+    cwd: dir,
+    worktreePath: null,
+    branch: null,
+    sessionId: "s",
+    model: null,
+    permissionMode: "default",
+    effort: "medium",
+    costUsd: 0,
+    error: null,
+    createdAt: 0,
+    updatedAt: 0,
+    settledAt: null,
+    cleanupBlocked: null,
+  };
+}
+
+describe("setting up again after a restart", () => {
+  /** A setup script that logs each run to `runs` and, the first time, blocks until it's killed. */
+  const blockOnce = (runs: string) => `echo run >> "${runs}"; [ $(wc -l < "${runs}") -ge 2 ] || exec sleep 60`;
+  const runCount = (runs: string) => (existsSync(runs) ? readFileSync(runs, "utf8").split("\n").filter(Boolean).length : 0);
+
+  const setupLines = (t: Awaited<ReturnType<typeof makeBackend>>, threadId: string) =>
+    t.backend.getEvents(threadId).flatMap((e) => (e.event.kind === "setup" ? [e.event.text] : []));
+
+  /** Quits while a new worktree thread's setup script runs (see blockOnce). */
+  async function quitDuringSetup(prompt = "hello") {
+    const first = await makeProject();
+    const runs = join(first.dir, "runs");
+    first.backend.updateProject(first.project.id, { setupScript: blockOnce(runs) });
+    const thread = await first.backend.createThread({ projectId: first.project.id, prompt, workspace: "worktree" });
+    await waitFor(() => runCount(runs) === 1 && first.statusOf(thread.id) === "setting-up", "the setup script to start");
+    first.backend.shutdown();
+    await new Promise((r) => setTimeout(r, 20));
+    return { first, thread, runs };
+  }
+
+  const ID = "c0ffee00-0000-4000-8000-000000000001";
+
+  /** A project whose thread ID was cut off while its worktree was being fetched or created. Returns the folder its worktrees go in. */
+  async function cutOffCreating(uuid: string | null = "u-1") {
+    const first = await makeProject();
+    first.backend.shutdown();
+    first.store.insertThread({ ...threadBase(first.dir), id: ID, projectId: first.project.id, workspace: "worktree", status: "creating", cwd: first.repo, sessionId: null, title: "hello" });
+    first.store.appendEvent(ID, { kind: "user", text: "hello", ...(uuid ? { uuid } : {}) });
+    return { ...first, worktrees: join(first.dir, "worktrees", "repo") };
+  }
+
+  it("runs the setup script again in the worktree and sends the first message", async () => {
+    const { first, thread, runs } = await quitDuringSetup();
+    const { worktreePath, branch } = first.thread(thread.id)!;
+    const uuid = first.backend.getEvents(thread.id).flatMap((e) => (e.event.kind === "user" ? [e.event.uuid] : []))[0];
+
+    const second = await makeBackend(first.dir);
+    expect(second.statusOf(thread.id)).toBe("setting-up");
+    // The first message is still unanswered while it waits.
+    expect(turns(second, thread.id)).toBe(0);
+    await second.backend.resumeInterrupted();
+    await waitFor(() => second.statusOf(thread.id) === "idle", "the first turn");
+
+    expect(runCount(runs)).toBe(2);
+    expect(setupLines(second, thread.id)).toContain("nimis restarted during setup, so the setup script is running again from the start.");
+    // Same worktree and branch; the message went with its original uuid, once.
+    expect(second.thread(thread.id)).toMatchObject({ worktreePath, branch });
+    expect(second.runnerThreads.map((r) => r.cwd)).toEqual([worktreePath]);
+    expect(second.results(thread.id).map((r) => r.user_message_uuids)).toEqual([[uuid]]);
+    expect(second.eventKinds(thread.id).filter((k) => k === "user")).toHaveLength(1);
+    expect(turns(second, thread.id)).toBe(1);
+    // The guard is cleared once the first turn ends.
+    expect(second.store.getValue("autoResumed")).toEqual([]);
+  });
+
+  it("removes a worktree a cut-off setup left behind and sets the thread up from the start", async () => {
+    const t = await cutOffCreating();
+    const leftover = join(t.worktrees, "old-name-c0ffee");
+    sh(t.repo, "worktree", "add", "-q", "-b", "test/old-name-c0ffee", leftover);
+    // git names the folder with symlinks resolved.
+    const listed = realpathSync(leftover);
+    // Another thread's worktree that ends the same way, and an unrelated one, are left alone.
+    sh(t.repo, "worktree", "add", "-q", "-b", "test/mine-c0ffee", join(t.worktrees, "mine-c0ffee"));
+    t.store.insertThread({ ...threadBase(t.dir), id: "c0ffee00-other", projectId: t.project.id, workspace: "worktree", status: "idle", branch: "test/mine-c0ffee", worktreePath: join(t.worktrees, "mine-c0ffee") });
+    sh(t.repo, "worktree", "add", "-q", "-b", "elsewhere", join(t.dir, "elsewhere"));
+    // Names that end the same way, but outside the project's worktrees folder or the branch prefix.
+    sh(t.repo, "worktree", "add", "-q", "-b", "test/away-c0ffee", join(t.dir, "away-c0ffee"));
+    sh(t.repo, "branch", "other/x-c0ffee");
+
+    const second = await makeBackend(t.dir);
+    expect(second.statusOf(ID)).toBe("creating");
+    expect(turns(second, ID)).toBe(0);
+    await second.backend.resumeInterrupted();
+    await waitFor(() => second.statusOf(ID) === "idle", "the first turn");
+
+    expect(existsSync(leftover)).toBe(false);
+    expect(sh(t.repo, "branch", "--list", "test/old-name-c0ffee")).toBe("");
+    expect(second.thread(ID)).toMatchObject({ branch: "test/hello-c0ffee", worktreePath: join(t.worktrees, "hello-c0ffee") });
+    expect(second.runnerThreads.map((r) => r.cwd)).toEqual([join(t.worktrees, "hello-c0ffee")]);
+    expect(second.results(ID).map((r) => r.user_message_uuids)).toEqual([["u-1"]]);
+    expect(setupLines(second, ID)).toEqual(
+      expect.arrayContaining([expect.stringMatching(/while the worktree was being created/), `Removed the unfinished worktree ${listed} and its branch test/old-name-c0ffee.`]),
+    );
+    expect(existsSync(join(t.worktrees, "mine-c0ffee"))).toBe(true);
+    expect(existsSync(join(t.dir, "elsewhere"))).toBe(true);
+    expect(existsSync(join(t.dir, "away-c0ffee"))).toBe(true);
+    expect(sh(t.repo, "branch", "--list", "other/x-c0ffee")).toContain("other/x-c0ffee");
+    expect(second.store.getValue("autoResumed")).toEqual([]);
+  });
+
+  it("sets up from the start a thread cut off before it had a worktree, deleting a branch left without one", async () => {
+    const t = await cutOffCreating();
+    sh(t.repo, "branch", "test/old-name-c0ffee");
+    const second = await makeBackend(t.dir);
+    await second.backend.resumeInterrupted();
+    await waitFor(() => second.statusOf(ID) === "idle", "the first turn");
+    expect(sh(t.repo, "branch", "--list", "test/old-name-c0ffee")).toBe("");
+    expect(setupLines(second, ID)).toContain("Removed the unfinished branch test/old-name-c0ffee.");
+    expect(second.thread(ID)!.worktreePath).toBe(join(t.worktrees, "hello-c0ffee"));
+    expect(second.results(ID).map((r) => r.user_message_uuids)).toEqual([["u-1"]]);
+  });
+
+  it("sets up from the start a thread cut off with nothing left behind", async () => {
+    const t = await cutOffCreating();
+    const second = await makeBackend(t.dir);
+    await second.backend.resumeInterrupted();
+    await waitFor(() => second.statusOf(ID) === "idle", "the first turn");
+    expect(setupLines(second, ID).some((l) => l.startsWith("Removed"))).toBe(false);
+    expect(sh(t.repo, "worktree", "list").split("\n")).toHaveLength(2);
+    expect(second.runnerThreads.map((r) => r.cwd)).toEqual([join(t.worktrees, "hello-c0ffee")]);
+  });
+
+  it("keeps the thread guarded until the first turn after a recovered setup ends", async () => {
+    const { first, thread } = await quitDuringSetup("use a tool");
+    const second = await makeBackend(first.dir);
+    await second.backend.resumeInterrupted();
+    // Set up and waiting on an approval in its first turn: a crash now mustn't set it up or resume it again.
+    await waitFor(() => second.statusOf(thread.id) === "awaiting-approval", "the first turn's approval");
+    expect(second.store.getValue("autoResumed")).toEqual([thread.id]);
+    second.backend.resolveApproval(second.backend.pendingApprovals()[0].id, true);
+    await waitFor(() => second.statusOf(thread.id) === "idle", "the first turn");
+    expect(second.store.getValue("autoResumed")).toEqual([]);
+  });
+
+  it("removes a leftover worktree whose folder is already gone, with its branch", async () => {
+    const t = await cutOffCreating();
+    const leftover = join(t.worktrees, "old-name-c0ffee");
+    sh(t.repo, "worktree", "add", "-q", "-b", "test/old-name-c0ffee", leftover);
+    rmSync(leftover, { recursive: true });
+    const second = await makeBackend(t.dir);
+    await second.backend.resumeInterrupted();
+    await waitFor(() => second.statusOf(ID) === "idle", "the first turn");
+    expect(sh(t.repo, "branch", "--list", "test/old-name-c0ffee")).toBe("");
+    expect(sh(t.repo, "worktree", "list").split("\n")).toHaveLength(2);
+    expect(second.thread(ID)!.worktreePath).toBe(join(t.worktrees, "hello-c0ffee"));
+  });
+
+  it("keeps a leftover branch with commits of its own, says so, and leaves the thread in error", async () => {
+    const t = await cutOffCreating();
+    const leftover = join(t.worktrees, "old-name-c0ffee");
+    sh(t.repo, "worktree", "add", "-q", "-b", "test/old-name-c0ffee", leftover);
+    commit(leftover, "work.txt", "work\n");
+    const second = await makeBackend(t.dir);
+    await second.backend.resumeInterrupted();
+    await waitFor(() => second.statusOf(ID) === "error", "setting up again to fail");
+    expect(second.backend.getEvents(ID).at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/the branch test\/old-name-c0ffee it had started creating has commits of its own, so it was kept/) });
+    // The clean folder went; the commits are safe on the branch, and the log says both.
+    expect(sh(t.repo, "branch", "--list", "test/old-name-c0ffee")).toContain("test/old-name-c0ffee");
+    expect(setupLines(second, ID)).toContain(`Removed the unfinished worktree ${realpathSync(t.worktrees)}/old-name-c0ffee.`);
+    expect(second.runnersCreated()).toBe(0);
+  });
+
+  it("leaves a thread from an older nimis, whose message has no uuid, in error", async () => {
+    const t = await cutOffCreating(null);
+    const second = await makeBackend(t.dir);
+    await second.backend.resumeInterrupted();
+    expect(second.statusOf(ID)).toBe("error");
+    expect(second.backend.getEvents(ID).at(-1)?.event).toMatchObject({ kind: "error", during: "setup", text: expect.stringMatching(/wasn't set up again because it was started by an older version of nimis/) });
+    expect(second.runnersCreated()).toBe(0);
+    expect(second.store.getValue("autoResumed")).toEqual([]);
+  });
+
+  it("leaves a worktree with work in it alone, and the thread in error", async () => {
+    const t = await cutOffCreating();
+    const leftover = join(t.worktrees, "old-name-c0ffee");
+    sh(t.repo, "worktree", "add", "-q", "-b", "test/old-name-c0ffee", leftover);
+    writeFileSync(join(leftover, "work.txt"), "work\n");
+    const second = await makeBackend(t.dir);
+    await second.backend.resumeInterrupted();
+    await waitFor(() => second.statusOf(ID) === "error", "setting up again to fail");
+    expect(second.backend.getEvents(ID).at(-1)?.event).toMatchObject({
+      kind: "error",
+      during: "setup",
+      text: expect.stringMatching(/quit while.*Setting it up again failed: the worktree .*old-name-c0ffee it had started creating wasn't removed because it has uncommitted changes/),
+    });
+    expect(existsSync(join(leftover, "work.txt"))).toBe(true);
+    expect(sh(t.repo, "branch", "--list", "test/old-name-c0ffee")).toContain("test/old-name-c0ffee");
+    expect(sh(t.repo, "worktree", "list").split("\n")).toHaveLength(2);
+    expect(second.runnersCreated()).toBe(0);
+    expect(second.store.getValue("autoResumed")).toEqual([]);
+  });
+
+  it("leaves a thread whose worktree is gone in error", async () => {
+    const { first, thread } = await quitDuringSetup();
+    rmSync(first.thread(thread.id)!.worktreePath!, { recursive: true, force: true });
+    const second = await makeBackend(first.dir);
+    await second.backend.resumeInterrupted();
+    await waitFor(() => second.statusOf(thread.id) === "error", "setting up again to fail");
+    expect(second.backend.getEvents(thread.id).at(-1)?.event).toMatchObject({ kind: "error", during: "setup", text: expect.stringMatching(/quit while.*worktree .* is gone/) });
+    expect(second.runnersCreated()).toBe(0);
+  });
+
+  it("doesn't set a thread up a second time when nimis didn't quit cleanly during the first", async () => {
+    const { first, thread, runs } = await quitDuringSetup();
+    // The script blocks on its third run too.
+    first.backend.updateProject(first.project.id, { setupScript: `echo run >> "${runs}"; exec sleep 60` });
+    const second = await makeBackend(first.dir);
+    await second.backend.resumeInterrupted();
+    await waitFor(() => runCount(runs) === 2, "the setup script to run again");
+    // A crash: the guard is still stored, as no clean quit cleared it.
+    const resumed = second.store.getValue<string[]>("autoResumed");
+    expect(resumed).toEqual([thread.id]);
+    second.backend.shutdown();
+    second.store.setSetting("autoResumed", resumed);
+    await new Promise((r) => setTimeout(r, 20));
+
+    const third = await makeBackend(first.dir);
+    expect(third.statusOf(thread.id)).toBe("error");
+    expect(third.backend.getEvents(thread.id).at(-1)?.event).toMatchObject({ kind: "error", during: "setup", text: expect.stringMatching(/restarted once/) });
+    await third.backend.resumeInterrupted();
+    expect(runCount(runs)).toBe(2);
+    expect(third.runnersCreated()).toBe(0);
+  });
+
+  it("sets a thread up again after a clean quit during the first try", async () => {
+    const { first, thread, runs } = await quitDuringSetup();
+    first.backend.updateProject(first.project.id, { setupScript: `echo run >> "${runs}"; [ $(wc -l < "${runs}") -ge 3 ] || exec sleep 60` });
+    const second = await makeBackend(first.dir);
+    await second.backend.resumeInterrupted();
+    await waitFor(() => runCount(runs) === 2, "the setup script to run again");
+    second.backend.shutdown();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const third = await makeBackend(first.dir);
+    expect(third.statusOf(thread.id)).toBe("setting-up");
+    await third.backend.resumeInterrupted();
+    await waitFor(() => third.statusOf(thread.id) === "idle", "the first turn");
+    expect(runCount(runs)).toBe(3);
+  });
+
+  /**
+   * A worktree thread quit during its setup script, then a local thread quit mid-turn, which is
+   * newer and so goes first in the same pass. The setup waits behind it for a while.
+   */
+  async function setupBehindATurn() {
+    const first = await makeProject();
+    const runs = join(first.dir, "runs");
+    first.backend.updateProject(first.project.id, { setupScript: blockOnce(runs) });
+    const setUp = await first.backend.createThread({ projectId: first.project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => runCount(runs) === 1 && first.statusOf(setUp.id) === "setting-up", "the setup script to start");
+    const turn = await first.backend.createThread({ projectId: first.project.id, prompt: "use a tool", workspace: "local" });
+    await waitFor(() => first.backend.pendingApprovals().length === 1, "the approval request");
+    first.backend.shutdown();
+    await new Promise((r) => setTimeout(r, 20));
+    const second = await makeBackend(first.dir, { backend: { resumeGapMs: 300 } });
+    const resuming = second.backend.resumeInterrupted();
+    await waitFor(() => second.runnersCreated() === 1, "the turn to resume");
+    expect(second.runnerThreads[0].id).toBe(turn.id);
+    expect(second.statusOf(setUp.id)).toBe("setting-up");
+    return { second, runs, setUp, turn, resuming, worktree: first.thread(setUp.id)!.worktreePath! };
+  }
+
+  it("doesn't set up a thread deleted while it waited", async () => {
+    const { second, runs, setUp, turn, resuming, worktree } = await setupBehindATurn();
+    await second.backend.deleteThread(setUp.id, true);
+    await resuming;
+    expect(second.thread(setUp.id)).toBeUndefined();
+    expect(existsSync(worktree)).toBe(false);
+    expect(runCount(runs)).toBe(1);
+    expect(second.runnerThreads.map((r) => r.id)).toEqual([turn.id]);
+  });
+
+  it("still sets up a thread whose delete git refused while it waited", async () => {
+    const { second, runs, setUp, turn, resuming, worktree } = await setupBehindATurn();
+    writeFileSync(join(worktree, "work.txt"), "uncommitted\n");
+    await expect(second.backend.deleteThread(setUp.id, true)).rejects.toThrow(/thread was kept/);
+    await resuming;
+    await waitFor(() => second.statusOf(setUp.id) === "idle", "the first turn");
+    expect(runCount(runs)).toBe(2);
+    expect(second.runnerThreads.map((r) => r.id)).toEqual([turn.id, setUp.id]);
   });
 });
 

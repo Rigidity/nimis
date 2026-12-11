@@ -1186,6 +1186,13 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
             </Select>
           </div>
         </SettingRow>
+        <SettingRow
+          id="resume-on-launch"
+          title="Resume interrupted threads"
+          description="When nimis starts, threads that were working when it quit carry on where they left off, without waiting for a message. Turns they finish use your plan or API credit as usual."
+        >
+          <Checkbox id="resume-on-launch" checked={draft.resumeOnLaunch} onCheckedChange={(v) => set("resumeOnLaunch", v === true)} />
+        </SettingRow>
       </Card>
       <SaveBar saved={saved} onSave={save} />
     </FormPage>

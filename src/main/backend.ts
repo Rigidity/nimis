@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { PermissionResult, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import {
@@ -25,8 +25,24 @@ import {
   usageAt,
 } from "@shared/types";
 import type { Store } from "./db";
-import { addWorktree, forgetMissingWorktree, isGitRepo, isRegisteredWorktree, isValidBranchPrefix, removeWorktree, resolveBaseRef, runSetupScript, slugify, workAtRisk } from "./git";
-import { type AgentRunner, type RunnerFactory, ThreadRunner } from "./runner";
+import {
+  addWorktree,
+  deleteBranch,
+  forgetMissingWorktree,
+  isGitRepo,
+  isRegisteredWorktree,
+  isValidBranchPrefix,
+  listBranches,
+  listWorktrees,
+  realPath,
+  removeWorktree,
+  resolveBaseRef,
+  runSetupScript,
+  slugify,
+  workAtRisk,
+} from "./git";
+import { type AgentRunner, readTranscript, type RunnerFactory, ThreadRunner, type TranscriptReader } from "./runner";
+import { answeredUuids, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost } from "./usage";
 
 /** Where the last reported plan usage is kept, in the settings table. */
@@ -36,6 +52,11 @@ const USAGE_KEY = "planUsage";
  * under "usageCalibration", learning from turns this one leaves out; those samples are dropped.
  */
 const CALIBRATION_KEY = "planUsageCalibration";
+/**
+ * Where the threads resumed automatically after a restart are kept, until their resumed turn ends.
+ * One still listed at the next start means nimis didn't quit cleanly during it (see resumeInterrupted).
+ */
+const AUTO_RESUMED_KEY = "autoResumed";
 import { buildTitleContext, parseTitleReply, SdkTitler, type TitleReply, titleDue, type Titler } from "./titler";
 
 /** How long a delete waits for a stopped session to exit before removing its worktree anyway. */
@@ -54,6 +75,12 @@ const SWEEP_INTERVAL_MS = 60_000;
 /** How long after a settled thread's cleanup was refused (it has uncommitted work, say) it's tried again. */
 const CLEANUP_RETRY_MS = 3_600_000;
 
+/** How long after resuming one thread at launch the next one waits, so sessions don't all start at once. */
+const RESUME_GAP_MS = 750;
+
+const QUIT_MID_TURN = "nimis quit during this turn.";
+const QUIT_MID_SETUP = "nimis quit while this thread was being set up.";
+
 export interface BackendOptions {
   /** Overrides BRANCH_NAME_WAIT_MS; tests use a short wait. */
   branchNameWaitMs?: number;
@@ -61,6 +88,10 @@ export interface BackendOptions {
   sweepIntervalMs?: number;
   /** The clock settling and cleanup go by; tests move it forward. */
   now?: () => number;
+  /** Overrides RESUME_GAP_MS; tests use a short gap. */
+  resumeGapMs?: number;
+  /** Reads a session's transcript; the sandbox and tests read the fake agent's. */
+  readTranscript?: TranscriptReader;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -72,12 +103,23 @@ export const DEFAULT_SETTINGS: Settings = {
   autoTitle: true,
   cleanUpSettled: true,
   cleanUpSettledAfterHours: 72,
+  resumeOnLaunch: true,
 };
 
 interface PendingApproval {
   request: ApprovalRequest;
   resolve: (result: PermissionResult) => void;
 }
+
+/** Where setUpWorktree starts. */
+type SetupStart =
+  /**
+   * From the beginning: fetch, create the worktree, then run the setup script. The branch waits for
+   * `naming` until BRANCH_NAME_WAIT_MS after `since`, to be named after the title.
+   */
+  | { kind: "new"; naming: Promise<void>; since: number }
+  /** The worktree was created before nimis quit during the setup script: run the script again in it. */
+  | { kind: "rerun"; worktreePath: string; branch: string };
 
 /** A worktree thread that's still being created and set up. */
 interface Setup {
@@ -109,10 +151,11 @@ export class Backend {
   /** Text of the content block each thread is currently streaming. */
   private partials = new Map<string, string>();
   /**
-   * Messages sent to each thread's session that no result has answered yet. The thread is busy
-   * until this is empty; a session may answer several queued messages with one result.
+   * Messages sent to each thread's session that no result has answered yet, with how many of the
+   * user's messages each stands for (more than one for a resume nudge). The thread is busy until this
+   * is empty; a session may answer several queued messages with one result.
    */
-  private pending = new Map<string, string[]>();
+  private pending = new Map<string, Pick<Unanswered, "uuid" | "userMessages">[]>();
   /** Threads whose current turn the user stopped; their error result is expected, not a failure. */
   private interrupted = new Set<string>();
   /**
@@ -150,6 +193,22 @@ export class Backend {
   /** The sweep in progress, if any; sweeps never overlap. */
   private sweeping: Promise<void> | null = null;
   private sweepTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * Threads cut off mid-turn by the last quit that are waiting to be resumed, or being resumed, with
+   * the messages sent to each meanwhile, which the resume sends. Stop or a delete takes a thread out.
+   */
+  private resumes = new Map<string, { text: string; uuid: string }[]>();
+  /**
+   * Worktree threads whose setup the last quit cut off, waiting for resumeInterrupted() to set them
+   * up again. A delete takes a thread out once it goes through.
+   */
+  private setupResumes = new Set<string>();
+  /**
+   * Threads resumed automatically whose resumed turn hasn't ended, and threads set up again
+   * automatically whose setup hasn't ended (once set up, their first turn counts as the resumed one);
+   * see AUTO_RESUMED_KEY.
+   */
+  private autoResumed: Set<string>;
 
   constructor(
     private store: Store,
@@ -160,19 +219,30 @@ export class Backend {
   ) {
     this.usage = store.getValue<PlanUsage>(USAGE_KEY);
     this.calibration = store.getValue<Calibration>(CALIBRATION_KEY) ?? {};
-    // Sessions don't survive an app restart; anything mid-flight is now idle and resumes on the next message.
+    // Threads resumed after the last start whose resumed turn never ended: nimis didn't quit cleanly
+    // during it (a clean quit clears these), so resuming again could crash it again.
+    const resumedBefore = new Set(store.getValue<string[]>(AUTO_RESUMED_KEY) ?? []);
+    this.autoResumed = new Set();
+    store.setSetting(AUTO_RESUMED_KEY, []);
+    const resumeOnLaunch = this.getSettings().resumeOnLaunch;
+    // Sessions don't survive an app restart. A turn that was cut off waits for resumeInterrupted();
+    // when it can't be resumed, it's idle and resumes on the next message.
     for (const t of store.listThreads()) {
       if (isBusy(t.status)) {
+        // The turn ended without a result, so its usage was reported but its cost never will be,
+        // even if it's resumed: the resumed turn's result only covers what it does.
         this.turnCutOff();
-        // The turn was cut off without a result; the error marks where it ended, so the timeline
-        // doesn't treat its unfinished tool calls as live during the next turn.
-        store.appendEvent(t.id, { kind: "error", text: "nimis quit during this turn." });
-        store.updateThread(t.id, { status: "idle" });
+        // Settled as nimis quit, before its session had stopped: it's done, so it isn't resumed.
+        if (t.settledAt !== null) this.cutOff(t.id, QUIT_MID_TURN);
+        else if (resumeOnLaunch && !resumedBefore.has(t.id)) this.resumes.set(t.id, []);
+        else if (resumeOnLaunch) this.cutOff(t.id, `${QUIT_MID_TURN} It had already been resumed once after nimis quit, so it wasn't resumed again. Send a message to carry on.`);
+        else this.cutOff(t.id, QUIT_MID_TURN);
       }
+      // A setup that was cut off waits for resumeInterrupted() to set the thread up again.
       if (isSettingUp(t.status)) {
-        const error = "nimis quit while this thread was being set up.";
-        store.appendEvent(t.id, { kind: "error", text: error, during: "setup" });
-        store.updateThread(t.id, { status: "error", error });
+        if (resumeOnLaunch && !resumedBefore.has(t.id)) this.setupResumes.add(t.id);
+        else if (resumeOnLaunch) this.setupCutOff(t.id, `${QUIT_MID_SETUP} Its setup had already been restarted once after nimis quit, so it wasn't restarted again. Delete the thread and start a new one.`);
+        else this.setupCutOff(t.id, QUIT_MID_SETUP);
       }
     }
     // Catch up on cleanups that came due while nimis was closed, then keep checking.
@@ -182,6 +252,238 @@ export class Backend {
 
   private now(): number {
     return this.options.now?.() ?? Date.now();
+  }
+
+  /**
+   * Marks where a turn cut off by a quit ended and leaves the thread idle. The error keeps the
+   * timeline from treating the turn's unfinished tool calls as live during the next turn.
+   */
+  private cutOff(threadId: string, text: string, keep: string[] = []): void {
+    this.endTurnWithError(threadId, text, keep);
+    // A thread already in error (a delete that went partway, say) says so rather than looking ready.
+    if (this.store.getThread(threadId)?.status !== "error") this.update(threadId, { status: "idle" });
+  }
+
+  /**
+   * Records that the turn in progress ended without a result. The messages it gave up on (all that
+   * are unanswered, except `keep`, which are being sent again) are closed, so no later restart
+   * resumes them.
+   */
+  private endTurnWithError(threadId: string, text: string, keep: string[] = []): void {
+    const closes = (unansweredMessages(this.store.listEvents(threadId)) ?? []).map((m) => m.uuid).filter((uuid) => !keep.includes(uuid));
+    this.appendEvent(threadId, { kind: "error", text, ...(closes.length ? { closes } : {}) });
+  }
+
+  private setupRecoveryFailed(threadId: string, err: unknown): void {
+    this.setupCutOff(threadId, `${QUIT_MID_SETUP} Setting it up again failed: ${errorMessage(err)}`);
+  }
+
+  /** Leaves a worktree thread whose setup a quit cut off in error, saying why. */
+  private setupCutOff(threadId: string, text: string): void {
+    this.appendEvent(threadId, { kind: "error", text, during: "setup" });
+    this.update(threadId, { status: "error", error: text });
+  }
+
+  /**
+   * Picks up every thread that was working when nimis last quit, one at a time. The session is
+   * resumed and given what it was working on: a hidden note asking it to carry on for the messages
+   * it had received, and again whatever was still queued. Worktree threads whose setup was cut off
+   * are set up again (see recoverSetup). The hosts call this once the UI is up.
+   */
+  async resumeInterrupted(): Promise<void> {
+    const gap = this.options.resumeGapMs ?? RESUME_GAP_MS;
+    let first = true;
+    const waiting = (id: string) => this.resumes.has(id) || this.setupResumes.has(id);
+    // In sidebar order, setups and turns alike.
+    for (const threadId of this.store.listThreads().map((t) => t.id).filter(waiting)) {
+      if (!waiting(threadId)) continue;
+      if (!first) await sleep(gap, undefined, { ref: false });
+      first = false;
+      if (this.quitting) return;
+      if (this.setupResumes.has(threadId)) {
+        await this.recoverSetup(threadId).catch((err) => {
+          this.setupResumes.delete(threadId);
+          this.endAutoResume(threadId);
+          this.setupRecoveryFailed(threadId, err);
+        });
+        continue;
+      }
+      try {
+        await this.resumeThread(threadId);
+      } catch (err) {
+        // Failed partway (the session couldn't start, say): leave it idle with the reason, not working with no session.
+        this.endAutoResume(threadId);
+        void this.stopRunner(threadId);
+        if (this.store.getThread(threadId)) this.cutOff(threadId, `${QUIT_MID_TURN} Resuming it failed: ${errorMessage(err)}`);
+      } finally {
+        this.resumes.delete(threadId);
+      }
+    }
+  }
+
+  private async resumeThread(threadId: string): Promise<void> {
+    // A delete under way goes first; if git refused it, the thread is still here to resume.
+    await this.deleting.get(threadId)?.catch(() => {});
+    const thread = this.store.getThread(threadId);
+    if (!thread || !this.resumes.has(threadId)) return;
+    let reason: string | null = null;
+    let transcript: Transcript = { received: new Set(), compactedAt: null };
+    if (thread.workspace === "worktree" && !thread.worktreePath) reason = "it has no worktree to run in";
+    else if (!existsSync(thread.cwd)) reason = `its folder ${thread.cwd} no longer exists`;
+    else if (thread.sessionId) {
+      try {
+        transcript = await this.readTranscript(thread.sessionId, thread.cwd);
+      } catch (err) {
+        console.warn(`[nimis] Couldn't read the transcript of session ${thread.sessionId}: ${errorMessage(err)}`);
+      }
+      // A session that started has at least the first message in its transcript.
+      if (!transcript.received.size && transcript.compactedAt === null) reason = "nimis couldn't read its session's transcript to see where it stopped";
+    }
+    await this.deleting.get(threadId)?.catch(() => {});
+    if (!this.resumes.has(threadId) || this.quitting || !this.store.getThread(threadId)) return;
+    // Read after the transcript, so messages sent meanwhile are included.
+    const events = this.store.listEvents(threadId);
+    const unanswered = reason ? null : unansweredMessages(events);
+    if (!reason && !unanswered) reason = "it was started by an older version of nimis";
+    const plan = unanswered && planResume(unanswered, transcript, lastResultAt(events));
+    if (!plan || (!plan.covers.length && !plan.resend.length)) {
+      this.abandonResume(threadId, reason ? `${QUIT_MID_TURN} It wasn't resumed automatically because ${reason}. Send a message to carry on.` : QUIT_MID_TURN);
+      return;
+    }
+    // From here, messages go straight to the session; the ones held so far are in the plan's resend.
+    this.resumes.delete(threadId);
+    this.autoResumed.add(threadId);
+    this.store.setSetting(AUTO_RESUMED_KEY, [...this.autoResumed]);
+    const nudge = plan.covers.length ? randomUUID() : undefined;
+    const resends = plan.resend.map((m) => m.uuid);
+    this.appendEvent(threadId, { kind: "resumed", ...(nudge ? { uuid: nudge } : {}), covers: plan.covers, ...(resends.length ? { resends } : {}) });
+    if (nudge) this.startTurn(threadId, RESUME_NUDGE, nudge, plan.coveredUserMessages);
+    for (const m of plan.resend) this.startTurn(threadId, m.text, m.uuid);
+  }
+
+  /**
+   * Sets up again a worktree thread whose setup the last quit cut off, then sends its first message as
+   * setup would have. Returns once setup has started; from then on it's like a new thread's setup,
+   * which a delete or a quit cancels the same way.
+   * - Cut off during the setup script: runs the script again in the worktree, if it's still there.
+   * - Cut off while fetching or creating the worktree: nothing about the worktree was stored, but it
+   *   may well exist (git carries on after nimis quits). Removes what's left of it, unless there's
+   *   work in it, and sets the thread up from the start.
+   */
+  private async recoverSetup(threadId: string): Promise<void> {
+    // A delete under way goes first, even one asked for while this waited; if git refused it, the
+    // thread is still here to set up. From the last check on, nothing waits until setup is tracked,
+    // so a later delete cancels setup like any other.
+    while (this.deleting.has(threadId)) await this.deleting.get(threadId)!.catch(() => {});
+    const thread = this.store.getThread(threadId);
+    if (!thread || !this.setupResumes.has(threadId) || this.quitting) return;
+    this.setupResumes.delete(threadId);
+    const project = this.store.getProject(thread.projectId);
+    const first = this.store.listEvents(threadId).find((e) => e.event.kind === "user")?.event;
+    const prompt = first?.kind === "user" && first.uuid ? { text: first.text, uuid: first.uuid } : null;
+    if (!project || !prompt) {
+      const reason = !project ? "its project is gone" : "it was started by an older version of nimis";
+      this.setupCutOff(threadId, `${QUIT_MID_SETUP} It wasn't set up again because ${reason}. Delete the thread and start a new one.`);
+      return;
+    }
+    const settings = this.getSettings();
+    // Until its setup ends (and, if setup succeeds, its first turn), a crash means it isn't set up again.
+    this.autoResumed.add(threadId);
+    this.store.setSetting(AUTO_RESUMED_KEY, [...this.autoResumed]);
+    const since = Date.now();
+    this.trackSetup(threadId, async (signal, killSignal) => {
+      try {
+        let start: SetupStart;
+        if (thread.status === "setting-up" && thread.worktreePath && thread.branch) {
+          const { worktreePath, branch } = thread;
+          if (!existsSync(worktreePath) || !(await isRegisteredWorktree(project.path, worktreePath))) {
+            this.setupCutOff(threadId, `${QUIT_MID_SETUP} It wasn't set up again because its worktree ${worktreePath} is gone. Delete the thread and start a new one.`);
+            return;
+          }
+          start = { kind: "rerun", worktreePath, branch };
+        } else {
+          this.appendEvent(threadId, { kind: "setup", stream: "info", text: "nimis restarted while the worktree was being created, so setup is starting again." });
+          await this.removeLeftoverWorktree(thread, project, settings);
+          start = { kind: "new", naming: this.autoRetitle(threadId), since };
+        }
+        signal.throwIfAborted();
+        await this.setUpWorktree(thread, project, settings, prompt, start, signal, killSignal);
+      } catch (err) {
+        if (signal.aborted) this.setupAborted(threadId);
+        else this.setupRecoveryFailed(threadId, err);
+      } finally {
+        // Set up and running its first turn: that turn ending clears it, as for a resumed turn.
+        const status = this.store.getThread(threadId)?.status;
+        if (!status || !isBusy(status)) this.endAutoResume(threadId);
+      }
+    });
+  }
+
+  /**
+   * Removes the worktree and branch that a setup cut off while creating them left behind, if any.
+   * They're found by the start of the thread's id, which ends the branch and folder names setup
+   * makes (see createWorktree), and only in the project's worktrees folder and under the branch
+   * prefix. Throws rather than remove anything that holds work.
+   */
+  private async removeLeftoverWorktree(thread: Thread, project: Project, settings: Settings): Promise<void> {
+    const suffix = `-${thread.id.slice(0, 6)}`;
+    const folder = realPath(join(settings.worktreesDir, slugify(project.name)));
+    const ours = (branch: string) => branch.startsWith(settings.branchPrefix) && branch.endsWith(suffix);
+    // Never touch what another thread uses, should its id start the same way.
+    const others = new Set(
+      this.store
+        .listThreads()
+        .filter((t) => t.id !== thread.id)
+        .flatMap((t) => [t.branch, t.worktreePath && realPath(t.worktreePath)])
+        .filter((x): x is string => !!x),
+    );
+    const worktrees = await listWorktrees(project.path);
+    // The folder is named after the branch, less its prefix (see createWorktree).
+    const leftovers = worktrees.flatMap((w) =>
+      w.branch === settings.branchPrefix + basename(w.path) && basename(w.path).endsWith(suffix) && realPath(dirname(w.path)) === folder && !others.has(w.branch) && !others.has(realPath(w.path))
+        ? [{ path: w.path, branch: w.branch }]
+        : [],
+    );
+    const kept = (branch: string) => new Error(`the branch ${branch} it had started creating has commits of its own, so it was kept.`);
+    for (const w of leftovers) {
+      let branchKept: boolean;
+      if (existsSync(w.path)) {
+        const risk = await workAtRisk(w.path);
+        if (risk) throw new Error(`the worktree ${w.path} it had started creating wasn't removed because ${risk}.`);
+        ({ branchKept } = await removeWorktree(project.path, w.path, w.branch));
+      } else {
+        ({ branchKept } = await forgetMissingWorktree(project.path, w.branch));
+      }
+      // Say what was removed even when the branch was kept, so the folder going isn't a surprise.
+      this.appendEvent(thread.id, { kind: "setup", stream: "info", text: branchKept ? `Removed the unfinished worktree ${w.path}.` : `Removed the unfinished worktree ${w.path} and its branch ${w.branch}.` });
+      if (branchKept) throw kept(w.branch);
+    }
+    // A branch whose worktree was never added. Deleted only if it has nothing of its own.
+    const checkedOut = new Set(worktrees.map((w) => w.branch));
+    for (const branch of await listBranches(project.path)) {
+      if (!ours(branch) || others.has(branch) || checkedOut.has(branch)) continue;
+      if ((await deleteBranch(project.path, branch)).branchKept) throw kept(branch);
+      this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Removed the unfinished branch ${branch}.` });
+    }
+  }
+
+  /** Gives up on resuming a thread: closes the cut-off turn, then sends what was sent to it meanwhile. */
+  private abandonResume(threadId: string, text: string): void {
+    const held = this.resumes.get(threadId) ?? [];
+    this.resumes.delete(threadId);
+    this.cutOff(threadId, text, held.map((m) => m.uuid));
+    for (const m of held) this.startTurn(threadId, m.text, m.uuid);
+  }
+
+  /** The resumed turn has ended, one way or another; a later restart may resume the thread again. */
+  private endAutoResume(threadId: string): void {
+    // While quitting, the list was already cleared for the next start.
+    if (this.quitting || !this.autoResumed.delete(threadId)) return;
+    this.store.setSetting(AUTO_RESUMED_KEY, [...this.autoResumed]);
+  }
+
+  private get readTranscript(): TranscriptReader {
+    return this.options.readTranscript ?? readTranscript;
   }
 
   // Usage
@@ -242,6 +544,9 @@ export class Backend {
     const threads = this.store.listThreads(id);
     await Promise.all(threads.map((t) => this.cancelSetup(t.id)));
     for (const t of threads) {
+      this.resumes.delete(t.id);
+      this.setupResumes.delete(t.id);
+      this.endAutoResume(t.id);
       this.stopRunner(t.id);
       this.cancelTitling(t.id);
     }
@@ -297,60 +602,52 @@ export class Backend {
       updatedAt: now,
     });
     this.emit({ type: "thread-updated", thread });
-    this.appendEvent(id, { kind: "user", text: prompt });
+    const uuid = randomUUID();
+    this.appendEvent(id, { kind: "user", text: prompt, uuid });
 
     if (thread.workspace === "worktree") {
       // Name it alongside the fetch, so the branch can be named after the title (see setUpWorktree).
       const naming = this.autoRetitle(id);
       // Worktree setup can take a while (fetch, install scripts); return now and report progress as events.
-      const abort = new AbortController();
-      const kill = new AbortController();
-      const done = this.setUpWorktree(thread, project, settings, prompt, naming, abort.signal, kill.signal).finally(() => this.setups.delete(id));
-      this.setups.set(id, { abort, kill, done });
+      const start: SetupStart = { kind: "new", naming, since: thread.createdAt };
+      this.trackSetup(id, (signal, killSignal) => this.setUpWorktree(thread, project, settings, { text: prompt, uuid }, start, signal, killSignal));
     } else {
-      this.startTurn(id, prompt);
+      this.startTurn(id, prompt, uuid);
       void this.autoRetitle(id);
     }
     return thread;
   }
 
+  /**
+   * Runs a thread's setup (`run`, which mustn't reject) as the thread's entry in `setups`, so a
+   * delete or a quit can cancel it.
+   */
+  private trackSetup(threadId: string, run: (signal: AbortSignal, killSignal: AbortSignal) => Promise<void>): void {
+    const abort = new AbortController();
+    const kill = new AbortController();
+    const done = run(abort.signal, kill.signal).finally(() => this.setups.delete(threadId));
+    this.setups.set(threadId, { abort, kill, done });
+  }
+
+  /** Creates the worktree (or takes the one given), runs the setup script and sends the first message. Never rejects. */
   private async setUpWorktree(
     thread: Thread,
     project: Project,
     settings: Settings,
-    prompt: string,
-    naming: Promise<void>,
+    prompt: { text: string; uuid: string },
+    start: SetupStart,
     signal: AbortSignal,
     killSignal: AbortSignal,
   ): Promise<void> {
     try {
-      this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Fetching and resolving the base branch…` });
-      const base = await resolveBaseRef(project.path, signal);
-      signal.throwIfAborted();
-      // Give the title a moment to arrive, so the branch says what the work is. If the user asks for
-      // a new name meanwhile, wait for that one instead, within the same deadline.
-      const deadline = thread.createdAt + (this.options.branchNameWaitMs ?? BRANCH_NAME_WAIT_MS);
-      let waitingOn: Promise<unknown> | undefined;
-      let waitFor: Promise<unknown> = naming;
-      while (Date.now() < deadline) {
-        await Promise.race([waitFor, sleep(deadline - Date.now(), undefined, { signal, ref: false }).catch(() => {})]);
-        signal.throwIfAborted();
-        const current = this.titling.get(thread.id)?.done;
-        if (!current || current === waitingOn) break;
-        waitingOn = current;
-        waitFor = current.catch(() => {});
+      const created = start.kind === "new" ? await this.createWorktree(thread, project, settings, start, signal) : start;
+      // Cancelled as the worktree was created, which was then removed: nothing is left to report on.
+      if (!created) return;
+      const { worktreePath, branch } = created;
+      if (start.kind === "rerun") {
+        const again = project.setupScript.trim() ? "so the setup script is running again from the start" : "and the project no longer has a setup script";
+        this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `nimis restarted during setup, ${again}.` });
       }
-      const slug = `${slugify(this.store.getThread(thread.id)?.title ?? thread.title)}-${thread.id.slice(0, 6)}`;
-      const branch = `${settings.branchPrefix}${slug}`;
-      const worktreePath = join(settings.worktreesDir, slugify(project.name), slug);
-      this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Creating worktree ${worktreePath} on ${branch} from ${base}` });
-      await addWorktree(project.path, worktreePath, branch, base);
-      if (signal.aborted) {
-        // Deleted while the worktree was being created: it's brand new and nothing has run in it.
-        await removeWorktree(project.path, worktreePath, branch).catch(() => {});
-        return;
-      }
-      this.update(thread.id, { worktreePath, branch, cwd: worktreePath, status: "setting-up" });
 
       if (project.setupScript.trim()) {
         this.appendEvent(thread.id, { kind: "setup", stream: "info", text: "Running setup script…" });
@@ -366,22 +663,69 @@ export class Backend {
         this.appendEvent(thread.id, { kind: "setup", stream: "info", text: "Setup script finished." });
       }
       signal.throwIfAborted();
-      this.startTurn(thread.id, prompt);
+      this.startTurn(thread.id, prompt.text, prompt.uuid);
     } catch (err) {
       if (signal.aborted) {
-        // Cancelled because the thread is being deleted, or because nimis is quitting (the next start
-        // records that). If a delete then fails (the worktree has changes), the thread stays; say what
-        // happened instead of leaving it "setting up".
-        if (!this.quitting && this.store.getThread(thread.id)) {
-          this.appendEvent(thread.id, { kind: "error", text: "Setup was cancelled.", during: "setup" });
-          this.update(thread.id, { status: "error", error: "Setup was cancelled." });
-        }
+        this.setupAborted(thread.id);
         return;
       }
       const message = errorMessage(err);
       this.appendEvent(thread.id, { kind: "error", text: message, during: "setup" });
       this.update(thread.id, { status: "error", error: message });
     }
+  }
+
+  /**
+   * Setup was cancelled because the thread is being deleted, or because nimis is quitting (the next
+   * start records that). If a delete then fails (the worktree has changes), the thread stays; say
+   * what happened instead of leaving it "setting up".
+   */
+  private setupAborted(threadId: string): void {
+    if (this.quitting || !this.store.getThread(threadId)) return;
+    this.appendEvent(threadId, { kind: "error", text: "Setup was cancelled.", during: "setup" });
+    this.update(threadId, { status: "error", error: "Setup was cancelled." });
+  }
+
+  /**
+   * Fetches, then creates the thread's worktree and moves the thread on to "setting-up". Returns null
+   * if setup was cancelled as the worktree was created, having removed it again.
+   */
+  private async createWorktree(
+    thread: Thread,
+    project: Project,
+    settings: Settings,
+    start: Extract<SetupStart, { kind: "new" }>,
+    signal: AbortSignal,
+  ): Promise<{ worktreePath: string; branch: string } | null> {
+    this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Fetching and resolving the base branch…` });
+    const base = await resolveBaseRef(project.path, signal);
+    signal.throwIfAborted();
+    // Give the title a moment to arrive, so the branch says what the work is. If the user asks for
+    // a new name meanwhile, wait for that one instead, within the same deadline.
+    const deadline = start.since + (this.options.branchNameWaitMs ?? BRANCH_NAME_WAIT_MS);
+    let waitingOn: Promise<unknown> | undefined;
+    let waitFor: Promise<unknown> = start.naming;
+    while (Date.now() < deadline) {
+      await Promise.race([waitFor, sleep(deadline - Date.now(), undefined, { signal, ref: false }).catch(() => {})]);
+      signal.throwIfAborted();
+      const current = this.titling.get(thread.id)?.done;
+      if (!current || current === waitingOn) break;
+      waitingOn = current;
+      waitFor = current.catch(() => {});
+    }
+    // The id's start ends every name, so a restart can find what a cut-off setup left (see removeLeftoverWorktree).
+    const slug = `${slugify(this.store.getThread(thread.id)?.title ?? thread.title)}-${thread.id.slice(0, 6)}`;
+    const branch = `${settings.branchPrefix}${slug}`;
+    const worktreePath = join(settings.worktreesDir, slugify(project.name), slug);
+    this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Creating worktree ${worktreePath} on ${branch} from ${base}` });
+    await addWorktree(project.path, worktreePath, branch, base);
+    if (signal.aborted) {
+      // Deleted while the worktree was being created: it's brand new and nothing has run in it.
+      await removeWorktree(project.path, worktreePath, branch).catch(() => {});
+      return null;
+    }
+    this.update(thread.id, { worktreePath, branch, cwd: worktreePath, status: "setting-up" });
+    return { worktreePath, branch };
   }
 
   /** Stops a thread's worktree setup, if it's still running, and waits for it to wind down. */
@@ -405,11 +749,19 @@ export class Backend {
     if (!trimmed) return;
     // Writing to a settled thread means you're back on it.
     if (thread.settledAt !== null) this.unsettleThread(threadId);
-    this.appendEvent(threadId, { kind: "user", text: trimmed });
-    this.startTurn(threadId, trimmed);
+    const uuid = randomUUID();
+    this.appendEvent(threadId, { kind: "user", text: trimmed, uuid });
+    // Waiting to be resumed after a restart: the resume sends it along with the rest.
+    const held = this.resumes.get(threadId);
+    if (held) held.push({ text: trimmed, uuid });
+    else this.startTurn(threadId, trimmed, uuid);
   }
 
-  private startTurn(threadId: string, text: string): void {
+  /**
+   * Sends a message to the thread's session, starting the session if it isn't running.
+   * `userMessages` is how many of the user's messages it stands for (see `pending`).
+   */
+  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1): void {
     let runner = this.runners.get(threadId);
     if (!runner) {
       const thread = this.mustThread(threadId);
@@ -425,14 +777,15 @@ export class Backend {
           const current = this.store.getThread(threadId);
           if (!current || this.quitting) return;
           if (onPlan && isBusy(current.status)) this.turnCutOff();
+          this.endAutoResume(threadId);
           if (error) {
-            this.appendEvent(threadId, { kind: "error", text: error.message });
+            this.endTurnWithError(threadId, error.message);
             this.update(threadId, { status: "error", error: error.message });
             return;
           }
           // Ended mid-turn without a result (stopped for a delete that then failed, for example):
           // mark where the turn ended, so its unfinished tool calls aren't shown as live later.
-          if (isBusy(current.status)) this.appendEvent(threadId, { kind: "error", text: "The session ended before this turn finished." });
+          if (isBusy(current.status)) this.endTurnWithError(threadId, "The session ended before this turn finished.");
           // An idle session ending (a settle, say) isn't activity in the thread.
           if (current.status !== "error" && current.status !== "idle") {
             this.update(threadId, { status: "idle" });
@@ -441,8 +794,7 @@ export class Backend {
       }));
       this.runners.set(threadId, created);
     }
-    const uuid = randomUUID();
-    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), uuid]);
+    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages }]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null });
     runner.send(text, uuid);
@@ -472,10 +824,11 @@ export class Backend {
       const wasInterrupted = this.interrupted.delete(threadId);
       const failed = resultFailed(message);
       if (wasInterrupted && failed) this.appendEvent(threadId, { kind: "interrupted" });
-      const stillBusy = this.answered(threadId, message.user_message_uuids ?? (message.user_message_uuid ? [message.user_message_uuid] : undefined));
+      const stillBusy = this.answered(threadId, answeredUuids(message));
       const error = failed && !wasInterrupted ? resultFailure(message) : null;
       // A queued follow-up is still running even if this turn failed; the failure stays in the timeline.
       const status = stillBusy ? (this.hasPendingApproval(threadId) ? "awaiting-approval" : "running") : error ? "error" : "idle";
+      if (!stillBusy) this.endAutoResume(threadId);
       this.update(threadId, { status, costUsd: message.total_cost_usd, error });
     }
     // Keep the transcript to what the UI renders; skip high-frequency status chatter.
@@ -544,7 +897,7 @@ export class Backend {
    */
   private answered(threadId: string, uuids: string[] | undefined): boolean {
     const queue = this.pending.get(threadId) ?? [];
-    const rest = uuids ? queue.filter((u) => !uuids.includes(u)) : queue.slice(1);
+    const rest = uuids ? queue.filter((m) => !uuids.includes(m.uuid)) : queue.slice(1);
     if (rest.length) this.pending.set(threadId, rest);
     else this.pending.delete(threadId);
     return rest.length > 0;
@@ -567,6 +920,11 @@ export class Backend {
   }
 
   async interruptThread(threadId: string): Promise<void> {
+    if (this.resumes.has(threadId)) {
+      // Stopped before its session was resumed: there's nothing to interrupt, only the cut-off turn to close.
+      this.abandonResume(threadId, `${QUIT_MID_TURN} It was stopped before it resumed.`);
+      return;
+    }
     const runner = this.runners.get(threadId);
     const status = this.store.getThread(threadId)?.status;
     // Only a running turn can be stopped; a stray Stop must not mark the next turn as stopped.
@@ -675,9 +1033,16 @@ export class Backend {
 
   /** How many of the user's messages the session has finished answering. */
   private completedTurns(thread: Thread): number {
+    const total = this.store.countUserMessages(thread.id);
+    if (this.resumes.has(thread.id)) {
+      // Waiting to be resumed, with nothing in flight yet: what's unanswered comes from what's stored.
+      // If that can't be told, count none as answered.
+      const waiting = unansweredMessages(this.store.listEvents(thread.id));
+      return waiting ? Math.max(0, total - userMessageCount(waiting)) : 0;
+    }
     // The first message of a worktree thread waits for setup before it's sent.
-    const unanswered = (this.pending.get(thread.id)?.length ?? 0) + (isSettingUp(thread.status) ? 1 : 0);
-    return Math.max(0, this.store.countUserMessages(thread.id) - unanswered);
+    const unanswered = userMessageCount(this.pending.get(thread.id) ?? []) + (isSettingUp(thread.status) ? 1 : 0);
+    return Math.max(0, total - unanswered);
   }
 
   private cancelTitling(threadId: string): void {
@@ -709,6 +1074,11 @@ export class Backend {
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
     this.cancelTitling(threadId);
     this.cleanupTried.delete(threadId);
+    if (this.resumes.has(threadId)) {
+      // Settled before its session was resumed: it's done, so it isn't resumed, nor are messages held for it sent.
+      this.resumes.delete(threadId);
+      this.cutOff(threadId, `${QUIT_MID_TURN} It was settled before it resumed.`);
+    }
     // Settling isn't activity, so the thread keeps its age.
     this.update(threadId, { settledAt: this.now(), cleanupBlocked: null, updatedAt: thread.updatedAt });
     await this.stopRunner(threadId);
@@ -806,6 +1176,8 @@ export class Backend {
       if (risk) throw new ThreadKeptError(`The worktree wasn't removed because ${risk}.`);
     };
     // Refuse before stopping anything, so a delete that can't happen leaves the session running.
+    // A thread waiting to be resumed or set up again stays waiting until the delete is done (the
+    // resume waits for it).
     await refuseIfAtRisk();
     // Wait for the session to exit (within reason), so nothing it ran is still writing to the worktree.
     await Promise.race([this.stopRunner(threadId), new Promise((r) => setTimeout(r, STOP_TIMEOUT_MS))]);
@@ -837,6 +1209,9 @@ export class Backend {
       }
     }
     void this.stopRunner(threadId); // In case anything started a session while the worktree was being removed.
+    this.endAutoResume(threadId);
+    this.resumes.delete(threadId);
+    this.setupResumes.delete(threadId);
     this.store.deleteThread(threadId);
     this.cleanupTried.delete(threadId);
     this.emit({ type: "thread-deleted", threadId });
@@ -907,6 +1282,9 @@ export class Backend {
     if ([...this.titling.keys()].some((id) => this.reportingSessions.has(id))) this.turnCutOff();
     for (const { abort } of this.titling.values()) abort.abort();
     this.retitleAfter.clear();
+    // A clean quit: whatever was resumed automatically can be resumed again at the next start.
+    this.autoResumed.clear();
+    this.store.setSetting(AUTO_RESUMED_KEY, []);
   }
 
   /** Stops a thread's session; resolves once it has exited. */

@@ -113,14 +113,16 @@ export async function workAtRisk(path: string): Promise<string | null> {
 /** Whether git still lists `path` as one of `repo`'s worktrees. */
 export async function isRegisteredWorktree(repo: string, path: string): Promise<boolean> {
   const list = await git(repo, "worktree", "list", "--porcelain");
-  const real = (p: string) => {
-    try {
-      return realpathSync(p);
-    } catch {
-      return p;
-    }
-  };
-  return list.split("\n").some((line) => line.startsWith("worktree ") && real(line.slice("worktree ".length)) === real(path));
+  return list.split("\n").some((line) => line.startsWith("worktree ") && realPath(line.slice("worktree ".length)) === realPath(path));
+}
+
+/** `path` with symlinks resolved (git lists worktrees that way), or as given if it doesn't exist. */
+export function realPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
 }
 
 /**
@@ -143,8 +145,26 @@ export async function forgetMissingWorktree(repo: string, branch: string | null)
   return deleteBranch(repo, branch);
 }
 
+/** `repo`'s worktrees, the main checkout first, with the branch each has checked out (null when detached). */
+export async function listWorktrees(repo: string): Promise<{ path: string; branch: string | null }[]> {
+  const list = await git(repo, "worktree", "list", "--porcelain");
+  const worktrees: { path: string; branch: string | null }[] = [];
+  for (const line of list.split("\n")) {
+    if (line.startsWith("worktree ")) worktrees.push({ path: line.slice("worktree ".length), branch: null });
+    else if (line.startsWith("branch refs/heads/") && worktrees.length) worktrees[worktrees.length - 1].branch = line.slice("branch refs/heads/".length);
+  }
+  return worktrees;
+}
+
+/** `repo`'s local branches. */
+export async function listBranches(repo: string): Promise<string[]> {
+  // The full name, since :short can come out as "heads/<name>" when a tag has the same name.
+  const refs = (await git(repo, "for-each-ref", "--format=%(refname)", "refs/heads/")).split("\n");
+  return refs.filter((ref) => ref.startsWith("refs/heads/")).map((ref) => ref.slice("refs/heads/".length));
+}
+
 /** Deletes a worktree's branch unless it has commits that aren't merged anywhere. */
-async function deleteBranch(repo: string, branch: string | null): Promise<{ branchKept: boolean }> {
+export async function deleteBranch(repo: string, branch: string | null): Promise<{ branchKept: boolean }> {
   if (!branch) return { branchKept: false };
   try {
     // -d: git refuses if the branch isn't merged into HEAD (or its upstream).

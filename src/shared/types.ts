@@ -115,15 +115,27 @@ export const CLEANUP_DELAYS: { value: number; label: string }[] = [
  * the others are produced by nimis itself.
  */
 export type ThreadEvent =
-  | { kind: "user"; text: string }
+  /** `uuid` is the one sent to the session with it, which comes back in the result that answers it. */
+  | { kind: "user"; text: string; uuid?: string }
   | { kind: "sdk"; message: unknown }
   | { kind: "setup"; stream: "stdout" | "stderr" | "info"; text: string }
-  /** `during: "setup"` marks a failure to create or set up the worktree (or setup cut short by a quit). */
-  | { kind: "error"; text: string; during?: "setup" }
+  /**
+   * `during: "setup"` marks a failure to create or set up the worktree (or setup cut short by a quit).
+   * `closes` lists the messages a turn that ended here without a result gave up on, so a later
+   * restart doesn't send them again.
+   */
+  | { kind: "error"; text: string; during?: "setup"; closes?: string[] }
   /** The user denied this tool call (with or without a reason). */
   | { kind: "denied"; toolUseId: string }
   /** The user stopped the turn; the turn's result that follows is not a failure. */
   | { kind: "interrupted" }
+  /**
+   * nimis restarted during this turn and picked it up again. `uuid` is the hidden message sent to the
+   * session to carry on, if one was needed; it stands for `covers`, the messages the session had
+   * received but not answered, so they count as answered once it is. `resends` are the messages the
+   * session never received, sent again after it.
+   */
+  | { kind: "resumed"; uuid?: string; covers: string[]; resends?: string[] }
   /**
    * Plan usage as the turn whose result follows it ended. Only for claude.ai plans, not API keys.
    * `shares` estimates how much of each window's limit the turn itself used, by window id, for
@@ -163,6 +175,8 @@ export interface Settings {
   cleanUpSettled: boolean;
   /** How long a thread stays settled before it's cleaned up, in hours. */
   cleanUpSettledAfterHours: number;
+  /** Pick up threads that were working when nimis quit, without waiting for a message. */
+  resumeOnLaunch: boolean;
 }
 
 export interface CreateThreadInput {
