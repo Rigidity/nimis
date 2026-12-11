@@ -19,6 +19,7 @@ import {
   type QueuedMessagePatch,
   type QueueSend,
   type Settings,
+  type SearchResult,
   type StoredEvent,
   type Thread,
   type SetupEnv,
@@ -943,6 +944,10 @@ export class Backend {
 
   getEvents(threadId: string): StoredEvent[] {
     return this.store.listEvents(threadId);
+  }
+
+  searchThreads(query: string): SearchResult[] {
+    return this.store.search(query);
   }
 
   /** An image saved from one of a thread's tool results, as a data: URL; null if there's none. */

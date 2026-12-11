@@ -1,5 +1,5 @@
 import { AlertCircle, Bot, CircleStop, PanelRightOpen, FilePen, FileText, FolderGit2, Globe, ListTodo, RotateCcw, Search, ShieldAlert, SquareTerminal, type LucideIcon } from "lucide-react";
-import { memo, useLayoutEffect, useMemo, useState } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, type StoredEvent } from "@shared/types";
 import { Conversation, ConversationContent, ConversationScrollButton } from "@/components/ai-elements/conversation";
@@ -192,6 +192,52 @@ function ScrollMemory({ threadId }: { threadId: string }) {
   return null;
 }
 
+/** A message to show in a thread: the event it was stored in. A new object each time it's asked for. */
+export type MessageFocus = { seq: number };
+
+const FOCUS_RING = ["rounded-lg", "ring-2", "ring-info/50", "ring-offset-4", "ring-offset-background"];
+
+/**
+ * Scrolls the timeline to the message `focus` names and rings it for a moment, after ScrollMemory
+ * has put the thread back where it was. Its first block, when it has several; nothing if it's gone.
+ */
+function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
+  const context = useStickToBottomContext();
+  // Read through a ref: the context's functions change as the timeline re-renders, and re-running
+  // for them would take the ring off early.
+  const latest = useRef(context);
+  latest.current = context;
+  useLayoutEffect(() => {
+    const { scrollRef, stopScroll } = latest.current;
+    const scroller = scrollRef.current;
+    const el = focus && scroller?.querySelector<HTMLElement>(`[data-seq="${focus.seq}"]`);
+    if (!scroller || !el) return;
+    // Let go of the bottom, so following new content doesn't pull the thread away from the message.
+    stopScroll();
+    const place = () => {
+      const box = el.getBoundingClientRect();
+      const view = scroller.getBoundingClientRect();
+      // Centred, or its top a little below the top when it's taller than the view.
+      const offset = box.height > view.height - 48 ? 24 : (view.height - box.height) / 2;
+      scroller.scrollTop += box.top - view.top - offset;
+    };
+    place();
+    // Again once the markdown inside it and above it has had a frame to lay out.
+    const frame = requestAnimationFrame(place);
+    // The bubble, not the row: a user's message is narrower than the row it's in, and its text comes
+    // after any attachments.
+    const ringed = el.lastElementChild ?? el;
+    ringed.classList.add(...FOCUS_RING);
+    const timer = setTimeout(() => ringed.classList.remove(...FOCUS_RING), 2000);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+      ringed.classList.remove(...FOCUS_RING);
+    };
+  }, [focus]);
+  return null;
+}
+
 /**
  * A thread's chat. Memoized, with props its parent keeps stable, so that typing in the composer or
  * an update to another thread doesn't re-render every message and tool call in it.
@@ -204,6 +250,7 @@ export const Timeline = memo(function Timeline({
   running,
   settingUp,
   onError,
+  focus,
 }: {
   threadId: string;
   /** Whether the thread's stored events have arrived yet. */
@@ -214,6 +261,8 @@ export const Timeline = memo(function Timeline({
   approvals: ApprovalRequest[];
   running: boolean;
   settingUp: boolean;
+  /** A message to scroll to and point out (see MessageFocus). */
+  focus?: MessageFocus;
 }) {
   const liveTasks = useLiveTasks(threadId);
   const [openAgent, setOpenAgent] = useState<string | null>(null);
@@ -281,6 +330,7 @@ export const Timeline = memo(function Timeline({
             <StreamingReply threadId={threadId} working={running && approvals.length === 0} />
           </ConversationContent>
           <ScrollMemory threadId={threadId} />
+          <ScrollToMessage focus={focus} />
           <ConversationScrollButton />
         </Conversation>
       )}
@@ -357,7 +407,7 @@ const ItemList = memo(function ItemList({
     switch (item.kind) {
       case "user":
         return (
-          <Message key={item.key} from="user" className="max-w-[82%]">
+          <Message key={item.key} from="user" className="max-w-[82%]" data-seq={item.key}>
             {item.attachments && <AttachmentList threadId={ctx.threadId} attachments={item.attachments} large className="ml-auto justify-end" />}
             {item.text && (
               <MessageContent className="whitespace-pre-wrap break-words">
@@ -368,7 +418,7 @@ const ItemList = memo(function ItemList({
         );
       case "assistant-text":
         return (
-          <Message key={item.key} from="assistant" className="max-w-full">
+          <Message key={item.key} from="assistant" className="max-w-full" data-seq={Number.parseInt(item.key, 10)}>
             <MessageContent className="w-full">
               <MessageResponse components={RESPONSE_COMPONENTS}>{item.text}</MessageResponse>
             </MessageContent>

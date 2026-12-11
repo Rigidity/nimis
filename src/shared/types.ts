@@ -698,6 +698,40 @@ export interface BulkTitleResult {
   error: string | null;
 }
 
+/** A piece of a search snippet: `match` marks the words the search found. */
+export interface SnippetPart {
+  text: string;
+  match: boolean;
+}
+
+/** A message that matched a search: the user's, or Claude's own (not a sub-agent's). */
+export interface SearchHit {
+  /** The message's event, to open the thread at. */
+  seq: number;
+  at: number;
+  from: "user" | "assistant";
+  /** The text around the match, cut short with "…" at either end. */
+  snippet: SnippetPart[];
+}
+
+/** A thread that matched a search. */
+export interface SearchResult {
+  threadId: string;
+  /** Its title matched. */
+  title: boolean;
+  /** The refs of its links that matched (by ref or title). */
+  links: string[];
+  /** Its best matching messages, best first, a few at most. */
+  hits: SearchHit[];
+  /** How many of its messages matched, counting those not in `hits`, among the few hundred most recent matches across threads. */
+  hitCount: number;
+}
+
+/** Whether the thread itself matched a search (its title or a link), not only its messages. */
+export function threadMatched(result: Pick<SearchResult, "title" | "links">): boolean {
+  return result.title || result.links.length > 0;
+}
+
 /** The API the preload script exposes to the renderer as `window.nimis`. */
 export interface NimisApi {
   listProjects(): Promise<Project[]>;
@@ -761,6 +795,8 @@ export interface NimisApi {
   /** Resolves with the branch it kept, if removing the worktree left a branch with unmerged commits. */
   deleteThread(threadId: string, removeWorktree: boolean): Promise<{ keptBranch: string | null }>;
   getEvents(threadId: string): Promise<StoredEvent[]>;
+  /** Threads whose title, links or messages match `query`, best first (see SearchResult). */
+  searchThreads(query: string): Promise<SearchResult[]>;
   /**
    * An image saved for a thread, as a data: URL: one a tool call returned (a `ToolImage` of kind
    * "file") or one attached to a message. Null if it's gone.

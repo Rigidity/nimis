@@ -36,6 +36,7 @@ const api: NimisApi = {
   unsnoozeThread: call("unsnoozeThread"),
   deleteThread: call("deleteThread"),
   getEvents: call("getEvents"),
+  searchThreads: call("searchThreads"),
   toolImage: call("toolImage"),
   addLink: call("addLink"),
   removeLink: call("removeLink"),
