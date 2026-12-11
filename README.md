@@ -101,7 +101,7 @@ With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTi
 | `browse` | Drives the thread's browser with the real browser tools: opens the sandbox's demo shop, reads it, follows its About link and takes a screenshot, each needing approval in "Ask before tools" mode. |
 | `notitle` | Makes the fake title model fail when it names the thread. |
 | `quiet` | Moves no usage limit by a whole point, so Claude Code sends no usage report for the turn. Every other completed turn adds 4 points to the 5-hour limit and 1 to the weekly one. |
-| `burn` | Adds 30 points to the weekly limit instead of 1, to reach the weekly usage at which nimis stops all work (see Settings). |
+| `burn` | Adds 30 points to the weekly limit instead of 1, to reach the weekly usage at which nimis stops all work (see Settings). The weekly limit starts at 15% and starts over once a turn would take it past 100%, so a third `burn` wraps it round: set the threshold below where two land (75%), or follow them with ordinary turns. |
 | anything else | Echoes the message back, with `[image]` for each attached image and the paths of attached files. |
 
 The fake sandbox also shows Settings → Run from a branch, with a build that only pretends (`src/sandbox/fakeRelaunch.ts`): a branch name containing `fail` fails to build, one containing `old` builds code older than the database, and Relaunch only logs.

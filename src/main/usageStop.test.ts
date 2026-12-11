@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { type PlanUsage, usageStopFor } from "@shared/types";
 import { resetFakeUsage } from "../sandbox/fakeRunner";
+import { FakeTitler } from "../sandbox/fakeTitler";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { nimisMcp } from "./mcp";
 
@@ -112,22 +113,71 @@ describe("stopping all work at a weekly usage threshold", () => {
     await waitFor(() => first.backend.pendingApprovals().length === 1, "the approval request");
     first.backend.shutdown();
     await new Promise((r) => setTimeout(r, 50));
-    // Over the threshold when nimis starts again, until the weekly limit resets in a moment.
-    const resetsAt = Date.now() + 300;
+    // Over the threshold when nimis starts again, until the weekly limit resets in an hour.
+    let clock = Date.now();
+    const resetsAt = clock + 3_600_000;
     first.store.setSetting("planUsage", usage([["seven_day", 0.95, resetsAt]]));
     first.store.setSetting("usageStopPercent", 90);
 
-    const second = await makeBackend(first.dir); // same database
+    const second = await makeBackend(first.dir, { backend: { now: () => clock } }); // same database
     expect(second.statusOf(thread.id)).toBe("idle");
     await second.backend.resumeInterrupted();
     expect(second.runnersCreated()).toBe(0);
     expect(second.backend.getEvents(thread.id).at(-1)!.event).toMatchObject({ kind: "error", text: expect.stringMatching(STOPPED) });
     expect(() => second.backend.sendMessage(thread.id, "go on")).toThrow(STOPPED);
 
-    await waitFor(() => Date.now() > resetsAt, "the reset");
+    clock = resetsAt - 1;
+    expect(() => second.backend.sendMessage(thread.id, "go on")).toThrow(STOPPED);
+    clock = resetsAt;
     second.backend.sendMessage(thread.id, "go on");
     await waitFor(() => second.results(thread.id).length === 1, "the turn");
     second.backend.shutdown();
+  });
+
+  it("stops sessions that are idle but still running background sub-agents, saying why", async () => {
+    const t = await makeProject();
+    // The turn ends once the foreground sub-agent is done; the background one runs on.
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "agent slow", workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => t.results(thread.id).length === 1 && t.statusOf(thread.id) === "idle", "the turn");
+    expect(t.backend.liveTasks()[thread.id]?.taskIds.length).toBeGreaterThan(0);
+    const before = t.backend.getEvents(thread.id).length;
+
+    await t.backend.updateSettings({ usageStopPercent: 10 });
+    expect(t.backend.liveTasks()[thread.id]).toBeUndefined();
+    expect(t.backend.getEvents(thread.id).at(-1)!.event).toMatchObject({ kind: "error", text: expect.stringMatching(STOPPED) });
+    // Nothing more comes from the background sub-agent.
+    await new Promise((r) => setTimeout(r, 300));
+    expect(t.backend.getEvents(thread.id)).toHaveLength(before + 1);
+    expect(t.statusOf(thread.id)).toBe("idle");
+  });
+
+  it("cancels title calls in flight and starts none while work is stopped", async () => {
+    // Slow enough to still be naming when work stops.
+    const titler = new FakeTitler({ timeScale: 0.5, costUsd: 0 });
+    const t = await makeProject({ titler });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello there", workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => t.results(thread.id).length === 1, "the turn");
+    expect(t.backend.titlingThreads()).toEqual([thread.id]);
+    await t.backend.updateSettings({ usageStopPercent: 10 });
+    expect(t.backend.titlingThreads()).toEqual([]);
+    await new Promise((r) => setTimeout(r, 700));
+    expect(t.thread(thread.id)!.titleSource).toBe("prompt");
+    expect(titler.requests).toHaveLength(1);
+  });
+
+  it("stops renaming every open thread partway once work stops", async () => {
+    const titler = new FakeTitler({ timeScale: 0.2, costUsd: 0 });
+    const t = await makeProject({ titler });
+    await t.backend.updateSettings({ autoTitle: false });
+    const ids: string[] = [];
+    for (let i = 0; i < 5; i++) ids.push((await t.backend.createThread({ projectId: t.project.id, prompt: `thread ${i}`, workspace: "local", permissionMode: "bypassPermissions" })).id);
+    await waitFor(() => ids.every((id) => t.results(id).length === 1 && t.statusOf(id) === "idle"), "the turns");
+    const renaming = t.backend.regenerateOpenTitles();
+    await waitFor(() => titler.requests.length === 3, "the first few names");
+    await t.backend.updateSettings({ usageStopPercent: 10 });
+    expect(await renaming).toMatchObject({ renamed: 0 });
+    // The two still waiting are skipped.
+    expect(titler.requests).toHaveLength(3);
   });
 
   it("refuses a threshold that isn't a whole percentage", async () => {

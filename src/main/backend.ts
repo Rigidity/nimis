@@ -356,8 +356,6 @@ export class Backend {
    * title is generated. Kept up to date by updateUsageStop.
    */
   private usageStop: UsageStop | null = null;
-  /** Fires when the weekly limits that stopped work have reset, to let work start again. */
-  private usageLiftTimer: ReturnType<typeof setTimeout> | null = null;
   /**
    * Threads whose current session has reported plan usage. Claude Code reports it on a session's
    * first request and then only when a limit moves by a whole percentage point, so a turn with no
@@ -785,25 +783,14 @@ export class Backend {
    * weekly limit reset. Stops all work when it has just been crossed.
    */
   private updateUsageStop(): void {
-    if (this.usageLiftTimer) clearTimeout(this.usageLiftTimer);
-    this.usageLiftTimer = null;
     const was = this.usageStop;
     this.usageStop = usageStopFor(this.usage, this.getSettings().usageStopPercent, this.now());
-    if (this.usageStop) {
-      if (!was) this.stopAllWork(this.usageStop);
-      const liftsAt = this.usageStop.liftsAt;
-      if (liftsAt !== null) {
-        // Just after the reset; one further off than the longest timer waits in steps.
-        const delay = Math.min(Math.max(liftsAt - this.now(), 0) + 1000, MAX_TIMER_MS);
-        this.usageLiftTimer = setTimeout(() => this.updateUsageStop(), delay);
-        this.usageLiftTimer.unref?.();
-      }
-    }
+    if (this.usageStop && !was) this.stopAllWork(this.usageStop);
   }
 
   /**
-   * Why work is stopped, if it is. Checks whether the limits have reset first, in case the timer
-   * that lets work start again is late (it waits through the computer sleeping, say).
+   * Why work is stopped, if it is. Every check comes through here, so a stop lifts the moment
+   * the limits that caused it have reset, with no timer: nothing can start in between anyway.
    */
   private stopped(): UsageStop | null {
     const liftsAt = this.usageStop?.liftsAt;
@@ -995,7 +982,6 @@ export class Backend {
       attachments = saveAttachments(this.images, id, input.attachments);
     } catch (err) {
       this.images?.removeThread(id);
-      if (fromThread !== undefined) chain.budget.threads--;
       throw err;
     }
     const customTitle = input.title?.trim();
@@ -1816,8 +1802,11 @@ export class Backend {
    * many failed and the first failure's message. A call while a run is going joins that run.
    */
   regenerateOpenTitles(): Promise<BulkTitleResult> {
-    const stop = this.stopped();
-    if (stop) return Promise.reject(new Error(describeUsageStop(stop)));
+    try {
+      this.checkUsageStop();
+    } catch (err) {
+      return Promise.reject(err);
+    }
     this.bulkTitling ??= this.runBulkTitling().finally(() => (this.bulkTitling = null));
     return this.bulkTitling;
   }
@@ -2327,7 +2316,6 @@ export class Backend {
     if (this.sweepTimer) clearTimeout(this.sweepTimer);
     if (this.wakeTimer) clearTimeout(this.wakeTimer);
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
-    if (this.usageLiftTimer) clearTimeout(this.usageLiftTimer);
     for (const timer of this.partialTimers.values()) clearTimeout(timer);
     this.partialTimers.clear();
     this.githubAsker.stop();

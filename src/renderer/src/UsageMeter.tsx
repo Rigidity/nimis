@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Gauge, OctagonPause, TimerReset } from "lucide-react";
 import {
+  describeUsageStop,
   formatPercent,
   type PlanUsage,
   tightestWindow,
@@ -142,12 +143,8 @@ export function UsageMeter({ usage, stopPercent }: { usage: PlanUsage | null; st
   );
 }
 
-/** What the UI says about work being stopped, with how long until it can start again. */
-function stopText(stop: UsageStop, now: number): string {
-  const limit = `the ${usageWindowLabel(stop.window.id).toLowerCase()} limit`;
-  const lifts = stop.liftsAt !== null && stop.liftsAt > now ? `when ${limit} resets in ${timeUntil(stop.liftsAt)}` : `when ${limit} resets`;
-  return `nimis has stopped all work: ${limit} is at ${formatPercent(stop.window.utilization)}, and Settings say to stop at ${stop.percent}%. Work can start again ${lifts}, or if you raise or turn off that setting.`;
-}
+/** describeUsageStop, with how long until the limit resets. */
+const stopText = (stop: UsageStop, now: number) => describeUsageStop(stop, stop.liftsAt !== null && stop.liftsAt > now ? timeUntil(stop.liftsAt) : undefined);
 
 /**
  * Above a composer while work is stopped (see usageStopFor): why, and until when. Nothing

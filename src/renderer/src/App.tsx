@@ -216,10 +216,12 @@ function OptionSelect<T extends string>(props: {
   value: T;
   onChange: (value: T) => void;
   pill?: boolean;
+  id?: string;
+  disabled?: boolean;
 }) {
   return (
-    <Select value={props.value} onValueChange={(v) => props.onChange(v as T)}>
-      <SelectTrigger size="sm" className={props.pill ? pillTrigger : "w-full"} aria-label={props.label}>
+    <Select value={props.value} onValueChange={(v) => props.onChange(v as T)} disabled={props.disabled}>
+      <SelectTrigger id={props.id} size="sm" className={props.pill ? pillTrigger : "w-full"} aria-label={props.label}>
         {props.pill && props.icon}
         <SelectValue />
       </SelectTrigger>
@@ -240,6 +242,12 @@ function PermissionSelect(props: { value: PermissionMode; onChange: (mode: Permi
 
 function EffortSelect(props: { value: EffortLevel; onChange: (effort: EffortLevel) => void; pill?: boolean }) {
   return <OptionSelect label="Reasoning effort" icon={<Brain className="size-3.5" />} options={EFFORT_LEVELS} {...props} />;
+}
+
+/** The choices for Settings.usageStopPercent, keeping one set outside them (through the API). */
+function usageStopOptions(current: number | null) {
+  const percents = current === null || USAGE_STOP_PERCENTS.includes(current) ? USAGE_STOP_PERCENTS : [...USAGE_STOP_PERCENTS, current].sort((a, b) => a - b);
+  return [{ value: "off", label: "Never" }, ...percents.map((p) => ({ value: String(p), label: `At ${p}% of a weekly limit` }))];
 }
 
 function ModelSelect(props: { value: string; onChange: (model: string) => void }) {
@@ -1846,23 +1854,14 @@ function SettingsView({ settings, onPlan, onSaved }: { settings: Settings; onPla
               : "Not available with an API key, which reports no plan usage. On a claude.ai plan, it's available once a thread has reported usage."
           }
         >
-          <Select value={draft.usageStopPercent === null ? "off" : String(draft.usageStopPercent)} onValueChange={(v) => set("usageStopPercent", v === "off" ? null : Number(v))} disabled={!onPlan}>
-            <SelectTrigger id="usage-stop" className="w-full" aria-label="Stop all work at">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="off">Never</SelectItem>
-              {(draft.usageStopPercent === null || USAGE_STOP_PERCENTS.includes(draft.usageStopPercent)
-                ? USAGE_STOP_PERCENTS
-                : // A level set outside these options (through the API) is still shown.
-                  [...USAGE_STOP_PERCENTS, draft.usageStopPercent].sort((a, b) => a - b)
-              ).map((p) => (
-                <SelectItem key={p} value={String(p)}>
-                  At {p}% of a weekly limit
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <OptionSelect
+            id="usage-stop"
+            label="Stop all work at"
+            options={usageStopOptions(draft.usageStopPercent)}
+            value={draft.usageStopPercent === null ? "off" : String(draft.usageStopPercent)}
+            onChange={(v) => set("usageStopPercent", v === "off" ? null : Number(v))}
+            disabled={!onPlan}
+          />
         </SettingRow>
         <SettingRow
           id="alert-sound"
