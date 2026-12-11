@@ -104,7 +104,7 @@ describe("thread titles", () => {
     const t = await makeProject({ titler: s.titler });
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "can we get a dark mode switch in settings?", workspace: "worktree" });
     await waitFor(() => t.thread(thread.id)!.branch !== null, "the worktree");
-    expect(t.thread(thread.id)!.branch).toBe(`test/add-dark-mode-toggle-${thread.id.slice(0, 6)}`);
+    expect(t.thread(thread.id)!.branch).toBe("test/add-dark-mode-toggle");
     await settled(t, thread.id);
   });
 
@@ -115,7 +115,7 @@ describe("thread titles", () => {
     await waitFor(() => t.backend.titlingThreads().includes(thread.id), "naming to start");
     await t.backend.renameThread(thread.id, "");
     await waitFor(() => t.thread(thread.id)!.branch !== null, "the worktree");
-    expect(t.thread(thread.id)!.branch).toBe(`test/asked-for-${thread.id.slice(0, 6)}`);
+    expect(t.thread(thread.id)!.branch).toBe("test/asked-for");
     await settled(t, thread.id);
   });
 
@@ -136,7 +136,7 @@ describe("thread titles", () => {
     const t = await makeProject({ titler: s.titler, backend: { branchNameWaitMs: 100 } });
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "fix the flaky test", workspace: "worktree" });
     await waitFor(() => t.thread(thread.id)!.branch !== null, "the worktree");
-    expect(t.thread(thread.id)!.branch).toBe(`test/fix-the-flaky-test-${thread.id.slice(0, 6)}`);
+    expect(t.thread(thread.id)!.branch).toBe("test/fix-the-flaky-test");
     await t.backend.deleteThread(thread.id, true);
     expect(s.aborted()).toBe(1);
   });

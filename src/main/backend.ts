@@ -33,6 +33,7 @@ import {
   isRegisteredWorktree,
   isValidBranchPrefix,
   listBranches,
+  listRemoteBranches,
   listWorktrees,
   realPath,
   removeWorktree,
@@ -57,6 +58,13 @@ const CALIBRATION_KEY = "planUsageCalibration";
  * One still listed at the next start means nimis didn't quit cleanly during it (see resumeInterrupted).
  */
 const AUTO_RESUMED_KEY = "autoResumed";
+/**
+ * Where the branch and folder each worktree being created will have are kept, by thread id, from when
+ * the name is picked until the thread records them (or setup gives up). A restart finds what a cut-off
+ * setup left by these; they also keep two setups from picking the same name.
+ */
+const PENDING_WORKTREES_KEY = "pendingWorktrees";
+type PendingWorktrees = Record<string, { branch: string; worktreePath: string }>;
 import { buildTitleContext, parseTitleReply, SdkTitler, type TitleReply, titleDue, type Titler } from "./titler";
 
 /** How long a delete waits for a stopped session to exit before removing its worktree anyway. */
@@ -421,14 +429,21 @@ export class Backend {
 
   /**
    * Removes the worktree and branch that a setup cut off while creating them left behind, if any.
-   * They're found by the start of the thread's id, which ends the branch and folder names setup
-   * makes (see createWorktree), and only in the project's worktrees folder and under the branch
-   * prefix. Throws rather than remove anything that holds work.
+   * They're the names recorded when setup picked them (see reserveWorktreeName). A setup cut off
+   * by an older nimis recorded none, but ended both names with the start of the thread's id; those
+   * are looked for only in the project's worktrees folder and under the branch prefix. Throws
+   * rather than remove anything that holds work.
    */
   private async removeLeftoverWorktree(thread: Thread, project: Project, settings: Settings): Promise<void> {
+    const pending = this.pendingWorktrees()[thread.id];
     const suffix = `-${thread.id.slice(0, 6)}`;
     const folder = realPath(join(settings.worktreesDir, slugify(project.name)));
-    const ours = (branch: string) => branch.startsWith(settings.branchPrefix) && branch.endsWith(suffix);
+    const ours = (branch: string) => (pending ? branch === pending.branch : branch.startsWith(settings.branchPrefix) && branch.endsWith(suffix));
+    const ourWorktree = (w: { path: string; branch: string | null }) =>
+      pending
+        ? w.branch === pending.branch && realPath(w.path) === realPath(pending.worktreePath)
+        : // The folder is named after the branch, less its prefix.
+          w.branch === settings.branchPrefix + basename(w.path) && ours(w.branch) && realPath(dirname(w.path)) === folder;
     // Never touch what another thread uses, should its id start the same way.
     const others = new Set(
       this.store
@@ -438,12 +453,7 @@ export class Backend {
         .filter((x): x is string => !!x),
     );
     const worktrees = await listWorktrees(project.path);
-    // The folder is named after the branch, less its prefix (see createWorktree).
-    const leftovers = worktrees.flatMap((w) =>
-      w.branch === settings.branchPrefix + basename(w.path) && basename(w.path).endsWith(suffix) && realPath(dirname(w.path)) === folder && !others.has(w.branch) && !others.has(realPath(w.path))
-        ? [{ path: w.path, branch: w.branch }]
-        : [],
-    );
+    const leftovers = worktrees.flatMap((w) => (w.branch && ourWorktree(w) && !others.has(w.branch) && !others.has(realPath(w.path)) ? [{ path: w.path, branch: w.branch }] : []));
     const kept = (branch: string) => new Error(`the branch ${branch} it had started creating has commits of its own, so it was kept.`);
     for (const w of leftovers) {
       let branchKept: boolean;
@@ -465,6 +475,7 @@ export class Backend {
       if ((await deleteBranch(project.path, branch)).branchKept) throw kept(branch);
       this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Removed the unfinished branch ${branch}.` });
     }
+    this.releaseWorktreeName(thread.id);
   }
 
   /** Gives up on resuming a thread: closes the cut-off turn, then sends what was sent to it meanwhile. */
@@ -713,19 +724,75 @@ export class Backend {
       waitingOn = current;
       waitFor = current.catch(() => {});
     }
-    // The id's start ends every name, so a restart can find what a cut-off setup left (see removeLeftoverWorktree).
-    const slug = `${slugify(this.store.getThread(thread.id)?.title ?? thread.title)}-${thread.id.slice(0, 6)}`;
-    const branch = `${settings.branchPrefix}${slug}`;
-    const worktreePath = join(settings.worktreesDir, slugify(project.name), slug);
-    this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Creating worktree ${worktreePath} on ${branch} from ${base}` });
-    await addWorktree(project.path, worktreePath, branch, base);
-    if (signal.aborted) {
-      // Deleted while the worktree was being created: it's brand new and nothing has run in it.
-      await removeWorktree(project.path, worktreePath, branch).catch(() => {});
-      return null;
+    const { worktreePath, branch } = await this.reserveWorktreeName(thread, project, settings);
+    try {
+      this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Creating worktree ${worktreePath} on ${branch} from ${base}` });
+      await addWorktree(project.path, worktreePath, branch, base);
+      if (signal.aborted) {
+        // Deleted while the worktree was being created: it's brand new and nothing has run in it.
+        await removeWorktree(project.path, worktreePath, branch).catch(() => {});
+        return null;
+      }
+      this.update(thread.id, { worktreePath, branch, cwd: worktreePath, status: "setting-up" });
+      return { worktreePath, branch };
+    } finally {
+      // Recorded on the thread, removed, or never created. Only a crash or a kill leaves it for the next start.
+      this.releaseWorktreeName(thread.id);
     }
-    this.update(thread.id, { worktreePath, branch, cwd: worktreePath, status: "setting-up" });
-    return { worktreePath, branch };
+  }
+
+  /**
+   * Picks the thread's branch and worktree folder, named after its title, and records them (see
+   * PENDING_WORKTREES_KEY). When the name is taken by a local or remote branch, a worktree, a folder,
+   * another thread, or another setup picking its name, the first free of "-2", "-3"… is added.
+   */
+  private async reserveWorktreeName(thread: Thread, project: Project, settings: Settings): Promise<{ branch: string; worktreePath: string }> {
+    const threadId = thread.id;
+    const [local, remote, worktrees] = await Promise.all([listBranches(project.path), listRemoteBranches(project.path), listWorktrees(project.path)]);
+    // Nothing waits from here to the record being written, so two setups can't pick the same name.
+    const pending = this.pendingWorktrees();
+    const others = this.store.listThreads().filter((t) => t.id !== threadId);
+    // Compared without case: on a case-insensitive filesystem, "Foo" and "foo" are the same branch and folder.
+    const branches = [...local, ...remote, ...others.map((t) => t.branch), ...Object.values(pending).map((p) => p.branch)]
+      .filter((b): b is string => !!b)
+      .map((b) => b.toLowerCase());
+    const branchSet = new Set(branches);
+    const pathKey = (path: string) => join(realPath(dirname(path)), basename(path)).toLowerCase();
+    const paths = new Set(
+      [...worktrees.map((w) => w.path), ...others.map((t) => t.worktreePath), ...Object.values(pending).map((p) => p.worktreePath)]
+        .filter((p): p is string => !!p)
+        .map(pathKey),
+    );
+    const taken = (branch: string, path: string) => {
+      const b = branch.toLowerCase();
+      // A branch "x/y" also rules out "x": git keeps them as a folder and a file.
+      return branchSet.has(b) || branches.some((other) => other.startsWith(`${b}/`)) || paths.has(pathKey(path)) || existsSync(path);
+    };
+    const base = slugify(this.store.getThread(threadId)?.title ?? thread.title);
+    const folder = join(settings.worktreesDir, slugify(project.name));
+    for (let n = 1; ; n++) {
+      const slug = n === 1 ? base : `${base}-${n}`;
+      const name = { branch: `${settings.branchPrefix}${slug}`, worktreePath: join(folder, slug) };
+      if (taken(name.branch, name.worktreePath)) continue;
+      this.setPendingWorktrees({ ...pending, [threadId]: name });
+      return name;
+    }
+  }
+
+  /** The names picked for worktrees still being created, by thread id; see PENDING_WORKTREES_KEY. */
+  private pendingWorktrees(): PendingWorktrees {
+    return this.store.getValue<PendingWorktrees>(PENDING_WORKTREES_KEY) ?? {};
+  }
+
+  /** Records `pending`, less threads no longer being created, so nothing stale is kept. */
+  private setPendingWorktrees(pending: PendingWorktrees): void {
+    const creating = (id: string) => this.store.getThread(id)?.status === "creating";
+    this.store.setSetting(PENDING_WORKTREES_KEY, Object.fromEntries(Object.entries(pending).filter(([id]) => creating(id))));
+  }
+
+  private releaseWorktreeName(threadId: string): void {
+    const { [threadId]: _, ...rest } = this.pendingWorktrees();
+    this.setPendingWorktrees(rest);
   }
 
   /** Stops a thread's worktree setup, if it's still running, and waits for it to wind down. */

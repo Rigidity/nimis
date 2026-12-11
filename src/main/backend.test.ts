@@ -1,12 +1,12 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { StoredEvent, Thread, ThreadEvent } from "@shared/types";
 import { buildItems, currentTurnStart, toolCallState } from "../renderer/src/timelineItems";
 import { FakeRunner, type FakeRunnerOptions, resetFakeUsage } from "../sandbox/fakeRunner";
 import { FakeTitler } from "../sandbox/fakeTitler";
-import { commit, isAlive, makeBackend, makeProject, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
+import { commit, isAlive, makeBackend, makeClone, makeProject, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
 import { Backend } from "./backend";
 import { MIGRATIONS, Store } from "./db";
 import type { Calibration } from "./usage";
@@ -1214,8 +1214,8 @@ describe("setting up again after a restart", () => {
 
     expect(existsSync(leftover)).toBe(false);
     expect(sh(t.repo, "branch", "--list", "test/old-name-c0ffee")).toBe("");
-    expect(second.thread(ID)).toMatchObject({ branch: "test/hello-c0ffee", worktreePath: join(t.worktrees, "hello-c0ffee") });
-    expect(second.runnerThreads.map((r) => r.cwd)).toEqual([join(t.worktrees, "hello-c0ffee")]);
+    expect(second.thread(ID)).toMatchObject({ branch: "test/hello", worktreePath: join(t.worktrees, "hello") });
+    expect(second.runnerThreads.map((r) => r.cwd)).toEqual([join(t.worktrees, "hello")]);
     expect(second.results(ID).map((r) => r.user_message_uuids)).toEqual([["u-1"]]);
     expect(setupLines(second, ID)).toEqual(
       expect.arrayContaining([expect.stringMatching(/while the worktree was being created/), `Removed the unfinished worktree ${listed} and its branch test/old-name-c0ffee.`]),
@@ -1235,7 +1235,7 @@ describe("setting up again after a restart", () => {
     await waitFor(() => second.statusOf(ID) === "idle", "the first turn");
     expect(sh(t.repo, "branch", "--list", "test/old-name-c0ffee")).toBe("");
     expect(setupLines(second, ID)).toContain("Removed the unfinished branch test/old-name-c0ffee.");
-    expect(second.thread(ID)!.worktreePath).toBe(join(t.worktrees, "hello-c0ffee"));
+    expect(second.thread(ID)!.worktreePath).toBe(join(t.worktrees, "hello"));
     expect(second.results(ID).map((r) => r.user_message_uuids)).toEqual([["u-1"]]);
   });
 
@@ -1246,7 +1246,7 @@ describe("setting up again after a restart", () => {
     await waitFor(() => second.statusOf(ID) === "idle", "the first turn");
     expect(setupLines(second, ID).some((l) => l.startsWith("Removed"))).toBe(false);
     expect(sh(t.repo, "worktree", "list").split("\n")).toHaveLength(2);
-    expect(second.runnerThreads.map((r) => r.cwd)).toEqual([join(t.worktrees, "hello-c0ffee")]);
+    expect(second.runnerThreads.map((r) => r.cwd)).toEqual([join(t.worktrees, "hello")]);
   });
 
   it("keeps the thread guarded until the first turn after a recovered setup ends", async () => {
@@ -1271,7 +1271,7 @@ describe("setting up again after a restart", () => {
     await waitFor(() => second.statusOf(ID) === "idle", "the first turn");
     expect(sh(t.repo, "branch", "--list", "test/old-name-c0ffee")).toBe("");
     expect(sh(t.repo, "worktree", "list").split("\n")).toHaveLength(2);
-    expect(second.thread(ID)!.worktreePath).toBe(join(t.worktrees, "hello-c0ffee"));
+    expect(second.thread(ID)!.worktreePath).toBe(join(t.worktrees, "hello"));
   });
 
   it("keeps a leftover branch with commits of its own, says so, and leaves the thread in error", async () => {
@@ -1317,6 +1317,48 @@ describe("setting up again after a restart", () => {
     expect(sh(t.repo, "worktree", "list").split("\n")).toHaveLength(2);
     expect(second.runnersCreated()).toBe(0);
     expect(second.store.getValue("autoResumed")).toEqual([]);
+  });
+
+  it("removes the worktree it had named before the cut-off, and only that one", async () => {
+    const t = await cutOffCreating();
+    const leftover = join(t.worktrees, "hello");
+    sh(t.repo, "worktree", "add", "-q", "-b", "test/hello", leftover);
+    t.store.setSetting("pendingWorktrees", { [ID]: { branch: "test/hello", worktreePath: leftover } });
+    // Named like an older nimis named this thread's worktree, but the record says what it made.
+    sh(t.repo, "worktree", "add", "-q", "-b", "test/old-name-c0ffee", join(t.worktrees, "old-name-c0ffee"));
+    const second = await makeBackend(t.dir);
+    await second.backend.resumeInterrupted();
+    await waitFor(() => second.statusOf(ID) === "idle", "the first turn");
+
+    expect(setupLines(second, ID)).toContain(`Removed the unfinished worktree ${realpathSync(leftover)} and its branch test/hello.`);
+    // Set up again under the same name, now free, and the record is gone.
+    expect(second.thread(ID)).toMatchObject({ branch: "test/hello", worktreePath: leftover });
+    expect(existsSync(join(t.worktrees, "old-name-c0ffee"))).toBe(true);
+    expect(second.store.getValue("pendingWorktrees")).toEqual({});
+  });
+
+  it("deletes the branch it had named before the cut-off when it has no worktree", async () => {
+    const t = await cutOffCreating();
+    sh(t.repo, "branch", "test/hello");
+    t.store.setSetting("pendingWorktrees", { [ID]: { branch: "test/hello", worktreePath: join(t.worktrees, "hello") } });
+    const second = await makeBackend(t.dir);
+    await second.backend.resumeInterrupted();
+    await waitFor(() => second.statusOf(ID) === "idle", "the first turn");
+    expect(setupLines(second, ID)).toContain("Removed the unfinished branch test/hello.");
+    expect(second.thread(ID)!.branch).toBe("test/hello");
+  });
+
+  it("keeps the branch it had named before the cut-off if it has commits, and leaves the thread in error", async () => {
+    const t = await cutOffCreating();
+    const leftover = join(t.worktrees, "hello");
+    sh(t.repo, "worktree", "add", "-q", "-b", "test/hello", leftover);
+    commit(leftover, "work.txt", "work\n");
+    t.store.setSetting("pendingWorktrees", { [ID]: { branch: "test/hello", worktreePath: leftover } });
+    const second = await makeBackend(t.dir);
+    await second.backend.resumeInterrupted();
+    await waitFor(() => second.statusOf(ID) === "error", "setting up again to fail");
+    expect(sh(t.repo, "branch", "--list", "test/hello")).toContain("test/hello");
+    expect(second.runnersCreated()).toBe(0);
   });
 
   it("leaves a thread whose worktree is gone in error", async () => {
@@ -2027,5 +2069,91 @@ describe("settling", () => {
     old.exec("INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at) VALUES ('t', 'p', 't', 'idle', '/tmp', 'default', 0, 0)");
     old.close();
     expect(new Store(file).getThread("t")).toMatchObject({ settledAt: null, cleanupBlocked: null });
+  });
+});
+
+describe("worktree names", () => {
+  const create = (t: Awaited<ReturnType<typeof makeProject>>, title = "Hello") =>
+    t.backend.createThread({ projectId: t.project.id, prompt: "hello", title, workspace: "worktree" });
+  const named = async (t: Awaited<ReturnType<typeof makeProject>>, id: string) => {
+    await waitFor(() => t.statusOf(id) === "idle", "the first turn");
+    const { branch, worktreePath } = t.thread(id)!;
+    return { branch, folder: worktreePath && basename(worktreePath) };
+  };
+
+  it("names the branch and folder after the title alone, and forgets the name once recorded", async () => {
+    const t = await makeProject();
+    const thread = await create(t, "Fix the login page");
+    expect(await named(t, thread.id)).toEqual({ branch: "test/fix-the-login-page", folder: "fix-the-login-page" });
+    expect(t.store.getValue("pendingWorktrees")).toEqual({});
+  });
+
+  it("adds a number when a local branch has the name, in any case", async () => {
+    const t = await makeProject();
+    sh(t.repo, "branch", "test/hello");
+    sh(t.repo, "branch", "test/Hello-2");
+    const thread = await create(t);
+    expect(await named(t, thread.id)).toEqual({ branch: "test/hello-3", folder: "hello-3" });
+  });
+
+  it("adds a number when a branch is nested under the name", async () => {
+    const t = await makeProject();
+    sh(t.repo, "branch", "test/hello/more");
+    const thread = await create(t);
+    expect((await named(t, thread.id)).branch).toBe("test/hello-2");
+  });
+
+  it("adds a number when the remote has a branch by the name", async () => {
+    const dir = tempDir();
+    const repo = makeClone(dir);
+    // Pushed from elsewhere: the clone only learns of it from the fetch before the worktree is made.
+    sh(join(dir, "seed"), "push", "-q", repo.origin, "main:refs/heads/test/hello");
+    const t = await makeBackend(dir);
+    const project = await t.backend.addProject(repo.clone);
+    const thread = await t.backend.createThread({ projectId: project.id, prompt: "hello", title: "Hello", workspace: "worktree" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    expect(t.thread(thread.id)!.branch).toBe("test/hello-2");
+  });
+
+  it("adds a number when the folder already exists", async () => {
+    const t = await makeProject();
+    mkdirSync(join(t.dir, "worktrees", "repo", "hello"), { recursive: true });
+    const thread = await create(t);
+    expect(await named(t, thread.id)).toEqual({ branch: "test/hello-2", folder: "hello-2" });
+  });
+
+  it("adds a number when another thread has the branch, even if git no longer does", async () => {
+    const t = await makeProject();
+    const first = await create(t);
+    await named(t, first.id);
+    sh(t.repo, "worktree", "remove", t.thread(first.id)!.worktreePath!);
+    sh(t.repo, "branch", "-D", "test/hello");
+    const second = await create(t);
+    expect(await named(t, second.id)).toEqual({ branch: "test/hello-2", folder: "hello-2" });
+  });
+
+  it("gives threads created together with the same title different names", async () => {
+    const t = await makeProject();
+    const threads = await Promise.all([create(t), create(t), create(t)]);
+    const names = await Promise.all(threads.map((th) => named(t, th.id)));
+    expect(names.map((n) => n.branch).sort()).toEqual(["test/hello", "test/hello-2", "test/hello-3"]);
+    expect(names.map((n) => n.folder).sort()).toEqual(["hello", "hello-2", "hello-3"]);
+  });
+
+  it("keeps the branch when the thread is renamed", async () => {
+    const t = await makeProject();
+    const thread = await create(t);
+    await named(t, thread.id);
+    await t.backend.renameThread(thread.id, "Something else");
+    expect(t.thread(thread.id)!.branch).toBe("test/hello");
+  });
+
+  it("reuses a name once its thread and branch are deleted", async () => {
+    const t = await makeProject();
+    const first = await create(t);
+    await named(t, first.id);
+    await t.backend.deleteThread(first.id, true);
+    const second = await create(t);
+    expect((await named(t, second.id)).branch).toBe("test/hello");
   });
 });

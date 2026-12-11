@@ -163,6 +163,16 @@ export async function listBranches(repo: string): Promise<string[]> {
   return refs.filter((ref) => ref.startsWith("refs/heads/")).map((ref) => ref.slice("refs/heads/".length));
 }
 
+/** `repo`'s remote-tracking branches, less the remote's name: "nimis/x" for refs/remotes/origin/nimis/x. */
+export async function listRemoteBranches(repo: string): Promise<string[]> {
+  const refs = (await git(repo, "for-each-ref", "--format=%(refname)", "refs/remotes/")).split("\n");
+  return refs.flatMap((ref) => {
+    const name = ref.slice("refs/remotes/".length);
+    const slash = name.indexOf("/");
+    return ref.startsWith("refs/remotes/") && slash > 0 && name !== `${name.slice(0, slash)}/HEAD` ? [name.slice(slash + 1)] : [];
+  });
+}
+
 /** Deletes a worktree's branch unless it has commits that aren't merged anywhere. */
 export async function deleteBranch(repo: string, branch: string | null): Promise<{ branchKept: boolean }> {
   if (!branch) return { branchKept: false };
