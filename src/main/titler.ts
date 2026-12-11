@@ -84,7 +84,7 @@ const LIMITS = {
   todo: 160,
 };
 
-function truncate(text: string, max: number): string {
+export function truncate(text: string, max: number): string {
   const t = text.trim();
   return t.length <= max ? t : `${t.slice(0, max - 1).trimEnd()}…`;
 }

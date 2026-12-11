@@ -458,7 +458,9 @@ export class Store {
           json_extract(json, '$.kind') IN ('user', 'error')
           OR (json_extract(json, '$.kind') = 'sdk' AND json_extract(json, '$.message.type') = 'assistant'
             AND json_extract(json, '$.message.parent_tool_use_id') IS NULL
-            AND EXISTS (SELECT 1 FROM json_each(events.json, '$.message.message.content') WHERE json_extract(value, '$.type') = 'text'))
+            AND json_type(json, '$.message.message.content') = 'array'
+            AND EXISTS (SELECT 1 FROM json_each(events.json, '$.message.message.content') AS block
+              WHERE block.type = 'object' AND json_extract(block.value, '$.type') = 'text' AND trim(json_extract(block.value, '$.text')) <> ''))
         ) ORDER BY seq DESC LIMIT ?`,
       )
       .all(threadId, limit)

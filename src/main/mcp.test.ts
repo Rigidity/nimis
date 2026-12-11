@@ -2,10 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 // The MCP SDK comes with the Agent SDK, which serves nimis's tools through it.
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import type { StoredEvent } from "@shared/types";
 import { makeProject, sh, waitFor } from "../test/helpers";
-import { MAX_AGENT_HOPS } from "./backend";
-import { nimisMcp, type NimisToolName, recentMessages } from "./mcp";
+import { MAX_AGENT_HOPS, MAX_AGENT_THREADS } from "./backend";
+import { nimisMcp, type NimisToolName } from "./mcp";
 
 /** A project whose origin is acme/app on GitHub, with one local thread that has finished its first turn. */
 async function setUp(prompt = "hello") {
@@ -131,8 +130,8 @@ describe("reading", () => {
     expect(thread).toMatchObject({ id: second, status: "error", error: "error during execution", model: "fake-agent", permissionMode: "bypassPermissions" });
     expect(thread.you).toBeUndefined();
     expect(thread.recentMessages).toEqual([
-      { from: "user", text: `${"x".repeat(400)}…` },
-      { from: "assistant", text: `You said: ${"x".repeat(390)}…` },
+      { from: "user", text: `${"x".repeat(399)}…` },
+      { from: "assistant", text: `You said: ${"x".repeat(389)}…` },
       { from: "user", text: "agent please" },
       { from: "assistant", text: "The subagent found only a README." },
       { from: "user", text: "fail now" },
@@ -140,7 +139,7 @@ describe("reading", () => {
     // Only the last six.
     await turn("one");
     expect((await t.json("get_thread", { threadId: second })).recentMessages.map((m: { text: string }) => m.text)).toEqual([
-      `You said: ${"x".repeat(390)}…`,
+      `You said: ${"x".repeat(389)}…`,
       "agent please",
       "The subagent found only a README.",
       "fail now",
@@ -149,25 +148,26 @@ describe("reading", () => {
     ]);
   });
 
-  it("picks the last messages from the timeline, leaving out tool calls and subagents", () => {
-    const at = (event: StoredEvent["event"], seq: number): StoredEvent => ({ seq, threadId: "t", at: 0, event });
-    const assistant = (content: unknown[], parent: string | null = null) => ({ kind: "sdk" as const, message: { type: "assistant", parent_tool_use_id: parent, message: { content } } });
-    const events = [
-      { kind: "user" as const, text: "first" },
-      assistant([{ type: "text", text: "a reply" }, { type: "tool_use", id: "1", name: "Bash", input: {} }]),
-      assistant([{ type: "tool_use", id: "2", name: "Bash", input: {} }]),
-      assistant([{ type: "text", text: "from a subagent" }], "task"),
-      { kind: "sdk" as const, message: { type: "result", subtype: "success" } },
-      { kind: "error" as const, text: "The session ended." },
-      ...Array.from({ length: 5 }, (_, i) => ({ kind: "user" as const, text: `later ${i}` })),
-    ].map(at);
-    expect(recentMessages(events.slice(0, 6))).toEqual([
+  it("reads messages from every shape of stored event", async () => {
+    const t = await setUp();
+    const second = await t.other("first");
+    const sdk = (message: unknown) => t.store.appendEvent(second, { kind: "sdk", message });
+    const assistant = (content: unknown, parent: string | null = null) => sdk({ type: "assistant", parent_tool_use_id: parent, message: { content } });
+    assistant("plain string content");
+    assistant(["not a block", 3]);
+    assistant([{ type: "text", text: "  " }, { type: "tool_use", id: "1", name: "Bash", input: {} }]);
+    assistant([{ type: "text", text: "from a subagent" }], "task");
+    sdk({ type: "user", parent_tool_use_id: null, message: { content: "a tool result" } });
+    sdk({ type: "result", subtype: "success" });
+    assistant([{ type: "text", text: "kept" }]);
+    t.store.appendEvent(second, { kind: "setup", stream: "info", text: "setup output" });
+    t.store.appendEvent(second, { kind: "error", text: "it broke" });
+    expect((await t.json("get_thread", { threadId: second })).recentMessages).toEqual([
       { from: "user", text: "first" },
-      { from: "assistant", text: "a reply" },
-      { from: "nimis", text: "Error: The session ended." },
+      { from: "assistant", text: "You said: first" },
+      { from: "assistant", text: "kept" },
+      { from: "nimis", text: "Error: it broke" },
     ]);
-    // At most six, the latest.
-    expect(recentMessages(events).map((m) => m.text)).toEqual(["Error: The session ended.", "later 0", "later 1", "later 2", "later 3", "later 4"]);
   });
 
   it("shows plan usage and the thread's cost", async () => {
@@ -309,6 +309,35 @@ describe("steering threads", () => {
     expect((await tools[from].call("send_message", { threadId: from === t.self ? second : t.self, text: "one more" })).isError).toBeUndefined();
   });
 
+  it("counts threads started by threads in the same chain, and caps how many agents start", async () => {
+    const t = await setUp();
+    // Each new thread starts the next: a chain as long as the hop limit, then refused.
+    let caller = t.tools;
+    for (let hop = 1; hop <= MAX_AGENT_HOPS; hop++) {
+      const result = await caller.call("create_thread", { prompt: `step ${hop}`, workspace: "local" });
+      expect(result.isError, result.content[0].text).toBeUndefined();
+      caller = nimisMcp(t.backend, JSON.parse(result.content[0].text).id);
+    }
+    expect((await caller.call("create_thread", { prompt: "deeper", workspace: "local" })).content[0].text).toMatch(/messages in a row/);
+    // A message from the last of them counts on from there too.
+    expect((await caller.call("send_message", { threadId: t.self, text: "done" })).content[0].text).toMatch(/messages in a row/);
+
+    // Fanning out: the user's one message lets agents start MAX_AGENT_THREADS threads between them.
+    t.backend.sendMessage(t.self, "fan out");
+    const first = await t.json("create_thread", { prompt: "child", workspace: "local" });
+    const child = nimisMcp(t.backend, first.id);
+    for (let i = 1; i < MAX_AGENT_THREADS; i++) {
+      const result = await (i % 2 ? child : t.tools).call("create_thread", { prompt: `more ${i}`, workspace: "local" });
+      expect(result.isError, result.content[0].text).toBeUndefined();
+    }
+    expect((await t.tools.call("create_thread", { prompt: "one too many", workspace: "local" })).content[0].text).toMatch(/started 10 threads/);
+    expect((await child.call("create_thread", { prompt: "one too many", workspace: "local" })).content[0].text).toMatch(/started 10 threads/);
+    // Messages still go through, and the user writing again starts a new count.
+    expect((await child.call("send_message", { threadId: t.self, text: "report" })).isError).toBeUndefined();
+    t.backend.sendMessage(t.self, "go on");
+    expect((await t.tools.call("create_thread", { prompt: "again", workspace: "local" })).isError).toBeUndefined();
+  });
+
   it("renames threads, and hands naming back with an empty title", async () => {
     const t = await setUp();
     expect(await t.call("rename_thread", { title: "MCP work" })).toBe("Renamed.");
@@ -356,8 +385,16 @@ describe("linking", () => {
     await tools.call("link", { target: "a/b#3" });
     await tools.call("link", { target: "c/d#4" });
     expect((await tools.call("unlink", { link: "#4" })).content[0].text).toBe("Removed c/d#4.");
+    // A Jira key ending in the number isn't a GitHub number.
+    await tools.call("link", { target: "ABC-3" });
+    expect((await tools.call("set_link_role", { link: "#3", role: "reviewing" })).content[0].text).toBe("a/b#3 is now reviewing.");
     await tools.call("link", { target: "c/d#3" });
-    expect(await tools.call("unlink", { link: "#3" })).toMatchObject({ isError: true, content: [{ text: "Several links are #3: a/b#3, c/d#3. Use the full ref." }] });
+    expect(await tools.call("unlink", { link: "#3" })).toMatchObject({ isError: true, content: [{ text: "Several links are #3: a/b#3, ABC-3, c/d#3. Use the full ref." }] });
+    // By id, and ignoring case.
+    const id = t.thread(thread.id)!.links.find((l) => l.ref === "c/d#3")!.id;
+    expect((await tools.call("unlink", { link: id })).content[0].text).toBe("Removed c/d#3.");
+    expect((await tools.call("unlink", { link: "abc-3" })).content[0].text).toBe("Removed ABC-3.");
+    expect((await tools.call("unlink", { link: "A/B#3" })).content[0].text).toBe("Removed a/b#3.");
   });
 });
 

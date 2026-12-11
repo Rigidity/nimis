@@ -8,6 +8,7 @@ import { createSdkMcpServer, type McpSdkServerConfigWithInstance, tool } from "@
 import { z } from "zod";
 import { formatPercent, isBusy, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
 import type { Backend } from "./backend";
+import { truncate } from "./titler";
 
 /** The server's name in `mcpServers`, and so the middle of its tools' names. */
 export const NIMIS_SERVER = "nimis";
@@ -257,7 +258,7 @@ const TOOLS = {
             }))
           : "None reported yet (an API key login has none).",
         ...(usage ? { reportedAt: new Date(usage.at).toISOString() } : {}),
-        thisThreadCostUsd: Math.round(mustThread(backend, self).costUsd * 100) / 100,
+        thisThreadCostUsd: usd(mustThread(backend, self).costUsd),
       };
     },
   }),
@@ -367,33 +368,38 @@ function threadDetails(backend: Backend, t: Thread, self: string) {
     cwd: t.cwd,
     model: t.model,
     permissionMode: t.permissionMode,
-    costUsd: Math.round(t.costUsd * 100) / 100,
+    costUsd: usd(t.costUsd),
     lastActivity: new Date(t.updatedAt).toISOString(),
     links: t.links.map(linkDetails),
   };
 }
 
-/** The last few messages among `events` (the user's, the agent's text, and nimis's errors), shortened. */
+/** The messages among `events` (see Store.listMessageEvents): the user's, the agent's text, and nimis's errors, shortened. */
 export function recentMessages(events: StoredEvent[]): { from: "user" | "assistant" | "nimis"; text: string }[] {
-  const messages: { from: "user" | "assistant" | "nimis"; text: string }[] = [];
-  for (let i = events.length - 1; i >= 0 && messages.length < RECENT_MESSAGES; i--) {
-    const e = events[i].event;
-    let from: "user" | "assistant" | "nimis" | null = null;
-    let text = "";
-    if (e.kind === "user") [from, text] = ["user", e.text];
-    else if (e.kind === "error") [from, text] = ["nimis", `Error: ${e.text}`];
-    else if (e.kind === "sdk") {
-      const m = e.message as { type?: string; parent_tool_use_id?: string | null; message?: { content?: unknown } };
-      if (m.type === "assistant" && !m.parent_tool_use_id && Array.isArray(m.message?.content)) {
-        from = "assistant";
-        text = (m.message.content as { type?: string; text?: string }[])
-          .filter((b) => b.type === "text" && b.text)
-          .map((b) => b.text)
-          .join("\n");
-      }
-    }
-    text = text.trim();
-    if (from && text) messages.unshift({ from, text: text.length > RECENT_CHARS ? `${text.slice(0, RECENT_CHARS)}…` : text });
-  }
-  return messages;
+  return events.flatMap(({ event: e }) => {
+    const [from, text] =
+      e.kind === "user"
+        ? (["user", e.text] as const)
+        : e.kind === "error"
+          ? (["nimis", `Error: ${e.text}`] as const)
+          : e.kind === "sdk"
+            ? (["assistant", assistantText(e.message)] as const)
+            : [null, ""];
+    return from && text.trim() ? [{ from, text: truncate(text, RECENT_CHARS) }] : [];
+  });
+}
+
+/** The text blocks of an Agent SDK assistant message, joined. */
+function assistantText(message: unknown): string {
+  const content = (message as { message?: { content?: unknown } }).message?.content;
+  if (!Array.isArray(content)) return "";
+  return (content as { type?: string; text?: string }[])
+    .filter((b) => b.type === "text" && b.text)
+    .map((b) => b.text)
+    .join("\n");
+}
+
+/** Dollars to the cent. */
+function usd(n: number): number {
+  return Math.round(n * 100) / 100;
 }

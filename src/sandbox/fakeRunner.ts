@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
+import type { NimisToolResult } from "../main/mcp";
 import { RESUME_NUDGE, type Transcript } from "../main/resume";
 import type { AgentRunner, RunnerHooks } from "../main/runner";
 
@@ -202,7 +203,7 @@ export class FakeRunner implements AgentRunner {
       id: string,
       name: string,
       input: Record<string, unknown>,
-      output: ToolOutput | (() => Promise<{ content: ToolOutput; isError?: boolean }>),
+      output: ToolOutput | (() => Promise<NimisToolResult>),
     ): Promise<boolean> => {
       let allowed = true;
       let denial = "";

@@ -108,6 +108,12 @@ const REPO_LOOKUP_WAIT_MS = 2000;
  */
 export const MAX_AGENT_HOPS = 10;
 
+/**
+ * How many threads agents may start, between them, from one message of the user's (a thread's agent
+ * starting threads whose agents start threads...), so a fan-out can't run away either.
+ */
+export const MAX_AGENT_THREADS = 10;
+
 /** How often settled threads are checked for cleanup. */
 const SWEEP_INTERVAL_MS = 60_000;
 
@@ -171,6 +177,15 @@ type SetupStart =
   | { kind: "new"; naming: Promise<void>; since: number }
   /** The worktree was created before nimis quit during the setup script: run the script again in it. */
   | { kind: "rerun"; worktreePath: string; branch: string };
+
+/**
+ * A run of messages agents sent each other, begun by one of the user's: its root's id, and how many
+ * agent-sent messages led to a thread's latest one (0 for the user's own).
+ */
+interface AgentChain {
+  root: string;
+  hops: number;
+}
 
 /** A worktree thread that's still being created and set up. */
 interface Setup {
@@ -282,11 +297,10 @@ export class Backend {
   private linkCalls = new Map<string, Map<string, ToolCall>>();
   /** Threads whose agent settled them through nimis's tools: they're settled once their turn ends (see settleWhenTurnEnds). */
   private settleAfterTurn = new Set<string>();
-  /**
-   * How many messages in a row, each sent by a thread's agent, led to each thread's latest message:
-   * 0 when the user wrote it. See MAX_AGENT_HOPS.
-   */
-  private agentHops = new Map<string, number>();
+  /** Where each thread's latest message came from, for the limits on agents working among themselves. */
+  private agentChains = new Map<string, AgentChain>();
+  /** How many threads agents have started in each chain, by its root. See MAX_AGENT_THREADS. */
+  private chainThreads = new Map<string, number>();
 
   constructor(
     private store: Store,
@@ -680,7 +694,7 @@ export class Backend {
     const settings = this.getSettings();
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A thread needs a first message.");
-    const hops = this.hopsFrom(fromThread);
+    const chain = this.chainFrom(fromThread, true);
     // Up to date before the thread's first links are found, so they land where they were found. A
     // stuck filesystem mustn't hold up the thread, though; detection waits for it then.
     await Promise.race([this.lookUpGitHubRepo(project.path), sleep(REPO_LOOKUP_WAIT_MS, undefined, { ref: false })]);
@@ -710,7 +724,8 @@ export class Backend {
       createdAt: now,
       updatedAt: now,
     });
-    this.agentHops.set(id, hops);
+    this.agentChains.set(id, chain);
+    if (fromThread !== undefined) this.chainThreads.set(chain.root, (this.chainThreads.get(chain.root) ?? 0) + 1);
     this.emit({ type: "thread-updated", thread });
     const uuid = randomUUID();
     this.appendEvent(id, { kind: "user", text: prompt, uuid });
@@ -913,8 +928,8 @@ export class Backend {
     this.checkCanSend(thread);
     const trimmed = text.trim();
     if (!trimmed) return;
-    // Counted as it's sent, queued or not, so a message waiting in a queue still counts toward the limit.
-    this.agentHops.set(threadId, this.hopsFrom(fromThread));
+    // Counted as it's sent, queued or not, so a message waiting in a queue still counts toward the limits.
+    this.agentChains.set(threadId, this.chainFrom(fromThread, false));
     // Writing to a settled thread means you're back on it, and to one about to settle, that it isn't
     // done, even if the message waits in the queue.
     this.settleAfterTurn.delete(threadId);
@@ -1118,14 +1133,21 @@ export class Backend {
     this.forcing.delete(threadId);
   }
 
-  /** The hop count of a message sent by `fromThread`'s agent (0 for the user's); throws past MAX_AGENT_HOPS. */
-  private hopsFrom(fromThread: string | undefined): number {
-    if (fromThread === undefined) return 0;
-    const hops = (this.agentHops.get(fromThread) ?? 0) + 1;
-    if (hops > MAX_AGENT_HOPS) {
+  /**
+   * The chain a message (or a new thread's prompt) sent by `fromThread`'s agent belongs to; a new one
+   * for the user's own. Throws past MAX_AGENT_HOPS, or for a new thread, MAX_AGENT_THREADS.
+   */
+  private chainFrom(fromThread: string | undefined, newThread: boolean): AgentChain {
+    // A thread with no chain wrote nothing since nimis started, so it's as if the user had.
+    const parent = fromThread === undefined ? undefined : (this.agentChains.get(fromThread) ?? { root: fromThread, hops: 0 });
+    if (!parent) return { root: randomUUID(), hops: 0 };
+    if (parent.hops + 1 > MAX_AGENT_HOPS) {
       throw new Error(`Threads have passed ${MAX_AGENT_HOPS} messages in a row to each other without the user writing in between. Ask the user before going on.`);
     }
-    return hops;
+    if (newThread && (this.chainThreads.get(parent.root) ?? 0) >= MAX_AGENT_THREADS) {
+      throw new Error(`Agents have started ${MAX_AGENT_THREADS} threads since the user last wrote. Ask the user before starting more.`);
+    }
+    return { root: parent.root, hops: parent.hops + 1 };
   }
 
   /**
@@ -1213,17 +1235,16 @@ export class Backend {
     }
     // Subagents (reviewers, explorers) read plenty of PRs and tickets that aren't the thread's.
     if ((message.type === "assistant" || message.type === "user") && !message.parent_tool_use_id) this.detectInToolCalls(threadId, message);
-    // A message waiting for the next turn means the thread isn't done, even if its agent settled it.
-    if (message.type === "result" && this.pending.has(threadId)) this.settleAfterTurn.delete(threadId);
-    if (message.type === "result" && !this.pending.has(threadId)) {
-      // The agent settled its own thread during this turn; a failed turn leaves it for the user to see,
-      // and messages still queued for it mean it isn't done.
-      if (this.settleAfterTurn.delete(threadId) && !resultFailed(message) && !this.store.listQueue(threadId).length) {
+    if (message.type === "result") {
+      const waiting = this.pending.has(threadId) || this.store.listQueue(threadId).length > 0;
+      // The agent settled its own thread during this turn. A failed turn, or a message waiting for the
+      // next one (sent to the session or still queued), means it isn't done after all.
+      if (this.settleAfterTurn.delete(threadId) && !waiting && !resultFailed(message)) {
         this.settleThread(threadId).catch((err) => console.warn(`[nimis] Couldn't settle thread ${threadId}: ${errorMessage(err)}`));
         return;
       }
       // A finished turn may have shown what the thread is really about.
-      void this.autoRetitle(threadId);
+      if (!waiting) void this.autoRetitle(threadId);
     }
     if (message.type === "result") this.afterResult(threadId, resultFailed(message));
   }
@@ -1642,7 +1663,7 @@ export class Backend {
     this.forgetQueue(threadId);
     this.store.deleteThread(threadId);
     this.cleanupTried.delete(threadId);
-    this.agentHops.delete(threadId);
+    this.agentChains.delete(threadId);
     this.emit({ type: "thread-deleted", threadId });
     return { keptBranch };
   }
