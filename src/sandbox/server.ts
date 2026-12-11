@@ -9,12 +9,16 @@
 // All state (database, demo repo, worktrees) lives in the --dir folder, .sandbox by default.
 // Delete that folder to start over.
 //
+// Several sandboxes can run at once (agents in parallel worktrees each start one). Without --port
+// the sandbox takes the first free port from 4791 up and prints its URL; with --port it insists on
+// that one. Each data folder is locked to one sandbox, since two backends on one database and one
+// set of worktrees would trample each other: a second sandbox needs its own --dir (see instance.ts).
+//
 // With --fake, GitHub is a fake too (see fakeGitHub.ts): the demo repo's origin is a local bare
 // repository that nimis takes for octo/demo, octo/demo#12 and #21 are open PRs, the fake agent opens,
 // merges and closes PRs in it, and nimis checks linked PRs every 10 seconds rather than minutes.
 
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { connect } from "node:net";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -30,34 +34,43 @@ import { fakeRelauncher } from "./fakeRelaunch";
 import { DEMO_PAGES, FakeBrowserHost } from "./fakeBrowser";
 import { FakeRunner, readFakeTranscript, useFakeTranscriptFile } from "./fakeRunner";
 import { FakeTitler } from "./fakeTitler";
+import { listenOnFreePort, lockFolder, portFree } from "./instance";
 
 const root = resolve(import.meta.dirname, "../..");
+const DEFAULT_PORT = 4791;
 const { values: args } = parseArgs({
   options: {
     fake: { type: "boolean", default: process.env.NIMIS_FAKE_AGENT === "1" },
     "api-key": { type: "boolean", default: false },
-    port: { type: "string", default: process.env.NIMIS_SANDBOX_PORT ?? "4791" },
+    port: { type: "string", default: process.env.NIMIS_SANDBOX_PORT },
     dir: { type: "string", default: process.env.NIMIS_SANDBOX_DIR ?? join(root, ".sandbox") },
   },
 });
 const dir = resolve(args.dir);
-const port = Number(args.port);
+// A port that was asked for is used or the sandbox fails; otherwise it looks for a free one.
+const fixedPort = args.port === undefined ? null : Number(args.port);
+if (fixedPort !== null && !(Number.isInteger(fixedPort) && fixedPort > 0 && fixedPort < 65536)) {
+  console.error(`Invalid port ${args.port}.`);
+  process.exit(1);
+}
 mkdirSync(dir, { recursive: true });
 
-// "localhost" can resolve to either IPv4 or IPv6, and another server holding the port on the
-// other family would silently shadow the sandbox. Refuse to start if anything answers on either.
-function portInUse(host: string): Promise<boolean> {
-  return new Promise((resolveUse) => {
-    const socket = connect({ host, port });
-    socket.once("connect", () => (socket.destroy(), resolveUse(true)));
-    socket.once("error", () => resolveUse(false));
-  });
+// One sandbox per data folder: two backends on one database and one set of worktrees would trample each other.
+const folder = lockFolder(dir);
+if ("owner" in folder) {
+  const { owner } = folder;
+  // The URL is recorded once the other sandbox is listening, a few seconds after it takes the folder.
+  const where = owner.url ? ` at ${owner.url}` : " and is still starting; run this again in a few seconds for its URL";
+  console.error(`Another sandbox (pid ${owner.pid ?? "unknown"}) is already using ${dir}${where}.`);
+  console.error(`Use that one, or give this one its own data folder: npm run sandbox${args.fake ? ":fake" : ""} -- --dir .sandbox-<name>`);
+  process.exit(1);
 }
-for (const host of ["127.0.0.1", "::1"]) {
-  if (await portInUse(host)) {
-    console.error(`Port ${port} is already in use on ${host}. Pick another with --port.`);
-    process.exit(1);
-  }
+const { lock } = folder;
+process.on("exit", () => lock.release());
+
+if (fixedPort !== null && !(await portFree(fixedPort))) {
+  console.error(`Port ${fixedPort} is already in use. Pick another with --port, or leave it out to use a free one.`);
+  process.exit(1);
 }
 
 // Backend
@@ -72,12 +85,12 @@ const store = new Store(join(dir, "nimis.db"));
 const github = args.fake ? new FakeGitHub({ seed: true }) : undefined;
 if (args.fake) useFakeTranscriptFile(join(dir, "fake-transcripts.json"));
 // No Electron here to draw pages: the panel shows them in an iframe, and a stand-in answers the tools.
+// The fake agent browses this sandbox's own demo pages; runners are only made once it's listening, so `url` is set.
 const browser = new FakeBrowserHost((threadId, state) => emit({ type: "browser-updated", threadId, state }));
-const browseUrl = `http://127.0.0.1:${port}/browser-demo/`;
 const backend = new Backend(
   store,
   emit,
-  args.fake ? (thread, hooks) => new FakeRunner(thread, hooks, { plan: !args["api-key"], github, browseUrl }) : undefined,
+  args.fake ? (thread, hooks) => new FakeRunner(thread, hooks, { plan: !args["api-key"], github, browseUrl: `${url}/browser-demo/` }) : undefined,
   args.fake ? new FakeTitler() : undefined,
   github,
   { browser, imagesDir: join(dir, "images"), ...(args.fake ? { githubPollIntervalMs: 10_000, readTranscript: readFakeTranscript } : {}) },
@@ -184,6 +197,8 @@ vite = await createViteServer({
   configFile: false,
   root: rendererRoot,
   ...rendererConfig,
+  // Vite's dependency cache would otherwise be shared by every sandbox in this checkout.
+  cacheDir: join(dir, "vite"),
   plugins: [
     ...rendererConfig.plugins,
     // The browser panel shows pages in an iframe here (the desktop app draws them natively), so the
@@ -197,12 +212,36 @@ vite = await createViteServer({
   appType: "spa",
 });
 
-server.listen(port, "127.0.0.1", () => {
-  console.log(`nimis sandbox: http://127.0.0.1:${port}`);
-  console.log(`  agent: ${args.fake ? "fake (scripted, no tokens)" : "real Claude Code"}`);
-  console.log(`  data:  ${dir}`);
-  void backend.resumeInterrupted();
-});
+// Resolves false when the port was taken after it was checked, so the search can move on.
+function listen(port: number): Promise<boolean> {
+  return new Promise((resolveListen, reject) => {
+    const onError = (err: NodeJS.ErrnoException) => {
+      server.off("listening", onListening);
+      if (err.code === "EADDRINUSE") resolveListen(false);
+      else reject(err);
+    };
+    const onListening = () => {
+      server.off("error", onError);
+      resolveListen(true);
+    };
+    server.once("error", onError);
+    server.once("listening", onListening);
+    server.listen(port, "127.0.0.1");
+  });
+}
+
+const candidates = fixedPort !== null ? [fixedPort] : Array.from({ length: 100 }, (_, i) => DEFAULT_PORT + i);
+const port = await listenOnFreePort(candidates, listen);
+if (port === null) {
+  console.error(fixedPort !== null ? `Port ${fixedPort} is already in use.` : `No free port from ${DEFAULT_PORT} to ${DEFAULT_PORT + 99}.`);
+  process.exit(1);
+}
+const url = `http://127.0.0.1:${port}`;
+lock.recordUrl(url);
+console.log(`nimis sandbox: ${url}`);
+console.log(`  agent: ${args.fake ? "fake (scripted, no tokens)" : "real Claude Code"}`);
+console.log(`  data:  ${dir}`);
+void backend.resumeInterrupted();
 
 const shutdown = () => {
   backend.shutdown();
