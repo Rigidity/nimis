@@ -1,0 +1,38 @@
+/** Where a thread's folder can be opened from its header and its right-click menu. */
+export type OpenTarget = "editor" | "terminal" | "finder";
+
+/** An editor or terminal nimis knows how to open a folder in. */
+export interface OpenAppPreset {
+  id: string;
+  label: string;
+  /** The macOS app, opened with `open -a <app> <folder>`. */
+  macApp: string;
+  /** The command that opens a folder in it elsewhere, given the folder as its argument; null if it's macOS only. */
+  cli: string | null;
+}
+
+export const EDITORS: readonly OpenAppPreset[] = [
+  { id: "vscode", label: "VS Code", macApp: "Visual Studio Code", cli: "code" },
+  { id: "cursor", label: "Cursor", macApp: "Cursor", cli: "cursor" },
+  { id: "zed", label: "Zed", macApp: "Zed", cli: "zed" },
+];
+
+export const TERMINALS: readonly OpenAppPreset[] = [
+  { id: "terminal", label: "Terminal", macApp: "Terminal", cli: null },
+  { id: "iterm", label: "iTerm", macApp: "iTerm", cli: null },
+  { id: "ghostty", label: "Ghostty", macApp: "Ghostty", cli: null },
+];
+
+/** The choice that runs the command in the editor or terminal command setting instead of a preset. */
+export const CUSTOM_APP = "custom";
+
+export function openPresets(target: "editor" | "terminal"): readonly OpenAppPreset[] {
+  return target === "editor" ? EDITORS : TERMINALS;
+}
+
+/** What the open button and menu entry say, for the editor or terminal chosen in Settings (`choice`). */
+export function openLabel(target: OpenTarget, choice: string | undefined): string {
+  if (target === "finder") return "Show in Finder";
+  const preset = openPresets(target).find((p) => p.id === choice);
+  return preset ? `Open in ${preset.label}` : `Open in your ${target}`;
+}

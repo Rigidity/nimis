@@ -1,5 +1,7 @@
 // Types shared by the main process, the preload bridge and the renderer.
 
+import type { OpenTarget } from "./openIn";
+
 export type PermissionMode = "default" | "acceptEdits" | "auto" | "plan" | "bypassPermissions";
 
 export const PERMISSION_MODES: { value: PermissionMode; label: string }[] = [
@@ -360,6 +362,14 @@ export interface Settings {
   alertSound: boolean;
   /** Bounce the Dock icon (flash the taskbar button elsewhere) when a thread needs the user while nimis is in the background. */
   alertBounce: boolean;
+  /** The editor a thread's folder opens in: a preset id from EDITORS (src/shared/openIn.ts), or "custom" for `editorCommand`. */
+  editor: string;
+  /** The editor command when `editor` is "custom", run in the user's login shell with the folder as its last argument. */
+  editorCommand: string;
+  /** The terminal a thread's folder opens in: a preset id from TERMINALS, or "custom" for `terminalCommand`. */
+  terminal: string;
+  /** The terminal command when `terminal` is "custom", like `editorCommand`. */
+  terminalCommand: string;
 }
 
 export interface CreateThreadInput {
@@ -664,6 +674,11 @@ export interface NimisApi {
    */
   backgroundTask(threadId: string, toolUseId: string): Promise<boolean>;
   openPath(path: string): Promise<void>;
+  /**
+   * Opens the thread's folder (its worktree, or the project folder) in the editor or terminal chosen
+   * in Settings, or in Finder. Rejects if the folder is gone or the app couldn't be started.
+   */
+  openThreadIn(threadId: string, target: OpenTarget): Promise<void>;
 
   /** The plan's usage limits as last reported, or null before any session has reported them. */
   getUsage(): Promise<PlanUsage | null>;

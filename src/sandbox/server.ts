@@ -135,6 +135,8 @@ const handlers = createHandlers(backend, {
   pickDirectory: async () => null,
   // Don't open Finder windows on the host from a test browser.
   openPath: async (path) => console.log(`[sandbox] openPath(${path}) ignored`),
+  // Nor editors and terminals.
+  launch: async (command) => console.log(`[sandbox] ${command.file} ${command.args.join(" ")} ignored`),
   relaunch: relauncher ?? undefined,
 });
 const calls: Record<string, (...a: unknown[]) => unknown> = {

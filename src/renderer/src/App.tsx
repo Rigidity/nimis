@@ -1,4 +1,4 @@
-import { AlarmClock, AlarmClockOff, ArrowUp, Brain, ChevronDown, ChevronRight, CircleCheck, Cpu, FolderOpen, FolderPlus, GitBranch, Globe, HardDrive, Pencil, Plus, Settings as SettingsIcon, Shield, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowUp, Brain, ChevronDown, ChevronRight, CircleCheck, Cpu, FolderPlus, GitBranch, Globe, HardDrive, Pencil, Plus, Settings as SettingsIcon, Shield, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { type DragEvent, memo, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -68,6 +68,8 @@ import { Badge } from "@/components/ui/badge";
 import { AttentionBadge, STATUS, TONE } from "./status";
 import { INDICATOR_TEXT, indicatorLabel, ThreadStatusIcon, threadIndicator } from "./ThreadStatusIcon";
 import { type DropPlace, moveId } from "./reorder";
+import { CUSTOM_APP, openPresets } from "@shared/openIn";
+import { type OpenApps, OpenInButtons, OpenInMenuItems } from "./OpenIn";
 import { QueuePanel } from "./QueuePanel";
 import { addSnoozeLength } from "./snoozeLengths";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
@@ -455,6 +457,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   acceptsDrop,
   dropPlace,
   snoozeChoices: choices,
+  openApps,
   actions,
 }: {
   thread: Thread;
@@ -476,6 +479,8 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   dropPlace: DropPlace | null;
   /** The lengths its Snooze menu offers. */
   snoozeChoices: readonly number[];
+  /** The editor and terminal its menu opens the folder in. */
+  openApps: OpenApps | null;
   actions: RowActions;
 }) {
   const indicator = threadIndicator(t.status, attention, subagents);
@@ -502,6 +507,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
           <ContextMenuItem disabled={isSettingUp(t.status)} onSelect={() => void settleThread(t.id)}>
             <CircleCheck /> Settle
           </ContextMenuItem>
+          <OpenInMenuItems threadId={t.id} apps={openApps} />
         </>
       }
       // Not on a busy thread, where a stray click would cut its turn off; the menu and header still offer it.
@@ -529,6 +535,7 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
   wake,
   wakeLong,
   snoozeChoices: choices,
+  openApps,
   actions,
 }: {
   thread: Thread;
@@ -540,6 +547,7 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
   wake: string;
   wakeLong: string;
   snoozeChoices: readonly number[];
+  openApps: OpenApps | null;
   actions: RowActions;
 }) {
   return (
@@ -565,6 +573,7 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
           <ContextMenuItem disabled={isSettingUp(t.status)} onSelect={() => void settleThread(t.id)}>
             <CircleCheck /> Settle
           </ContextMenuItem>
+          <OpenInMenuItems threadId={t.id} apps={openApps} />
         </>
       }
       action={{ label: "Unsnooze", icon: <AlarmClockOff />, onClick: () => void unsnoozeThread(t.id) }}
@@ -582,6 +591,7 @@ const SettledThreadRow = memo(function SettledThreadRow({
   blocked,
   cleanup,
   cleanupLong,
+  openApps,
   actions,
 }: {
   thread: Thread;
@@ -594,6 +604,7 @@ const SettledThreadRow = memo(function SettledThreadRow({
   /** When it will be cleaned up, briefly and in full; null if it won't be. */
   cleanup: string | null;
   cleanupLong: string | null;
+  openApps: OpenApps | null;
   actions: RowActions;
 }) {
   return (
@@ -615,6 +626,7 @@ const SettledThreadRow = memo(function SettledThreadRow({
           <ContextMenuItem onSelect={() => actions.rename(t.id)}>
             <Pencil /> Rename
           </ContextMenuItem>
+          <OpenInMenuItems threadId={t.id} apps={openApps} />
         </>
       }
       action={{ label: "Unsettle", icon: <Undo2 />, onClick: () => void unsettleThread(t.id) }}
@@ -745,6 +757,8 @@ export function App() {
     }),
     [],
   );
+  // One object while the choices stay the same, so the memoized rows don't re-render for other settings.
+  const openApps = useMemo<OpenApps | null>(() => (settings ? { editor: settings.editor, terminal: settings.terminal } : null), [settings?.editor, settings?.terminal]);
 
   return (
     <div className="flex h-full">
@@ -849,6 +863,7 @@ export function App() {
                         acceptsDrop={acceptsDrop}
                         dropPlace={acceptsDrop && dropTarget?.id === t.id ? dropTarget.place : null}
                         snoozeChoices={snoozeChoices(settings)}
+                        openApps={openApps}
                         actions={rowActions}
                       />
                     );
@@ -868,6 +883,7 @@ export function App() {
                           wake={wakeText(t)}
                           wakeLong={wakeText(t, true)}
                           snoozeChoices={snoozeChoices(settings)}
+                          openApps={openApps}
                           actions={rowActions}
                         />
                       ))}
@@ -888,6 +904,7 @@ export function App() {
                           blocked={cleanupBlocked(t, settings)}
                           cleanup={cleanupText(t, settings)}
                           cleanupLong={cleanupText(t, settings, true)}
+                          openApps={openApps}
                           actions={rowActions}
                         />
                       ))}
@@ -1167,16 +1184,8 @@ const ThreadView = memo(function ThreadView({
                 Project folder
               </span>
             )}
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button className="flex items-center gap-1.5 hover:text-foreground" onClick={() => window.nimis.openPath(thread.cwd)}>
-                  <FolderOpen />
-                  {/* A worktree folder is named after its branch, so only the project folder needs a label. */}
-                  {!thread.branch && basename(thread.cwd)}
-                </button>
-              </TooltipTrigger>
-              <TooltipContent>Open {thread.cwd}</TooltipContent>
-            </Tooltip>
+            {/* A worktree folder is named after its branch, so only the project folder needs a label. */}
+            <OpenInButtons thread={thread} apps={settings} folderName={thread.branch ? undefined : basename(thread.cwd)} />
             {thread.model && (
               <span className="flex items-center gap-1.5" title="Model">
                 <Cpu />
@@ -1705,6 +1714,8 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
         >
           <SnoozeLengths value={draft.snoozeMinutes} onChange={(v) => set("snoozeMinutes", v)} text={snoozeText} onTextChange={setSnoozeText} />
         </SettingRow>
+        <OpenAppSetting target="editor" draft={draft} set={set} />
+        <OpenAppSetting target="terminal" draft={draft} set={set} />
         <SettingRow
           id="resume-on-launch"
           title="Resume interrupted threads"
@@ -1730,6 +1741,44 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
       <SaveBar saved={saved} onSave={save} />
       <RelaunchCard />
     </FormPage>
+  );
+}
+
+/** Choosing the editor or terminal a thread's folder opens in: one nimis knows, or a command of your own. */
+function OpenAppSetting({ target, draft, set }: { target: "editor" | "terminal"; draft: Settings; set: <K extends keyof Settings>(key: K, value: Settings[K]) => void }) {
+  const commandKey = target === "editor" ? "editorCommand" : "terminalCommand";
+  const custom = draft[target] === CUSTOM_APP;
+  const options = [...openPresets(target).map((p) => ({ value: p.id, label: p.label })), { value: CUSTOM_APP, label: "Custom command" }];
+  return (
+    <SettingRow
+      id={`${target}-command`}
+      title={target === "editor" ? "Editor" : "Terminal"}
+      description={
+        <>
+          What a thread's folder opens in from its header and its right-click menu.
+          {custom && (
+            <>
+              {" "}
+              The command runs in your login shell, in the folder, with the folder's path added as its last argument
+              {target === "editor" ? <>, like <code>subl</code>.</> : <>, like <code>wezterm start --cwd</code>.</>}
+            </>
+          )}
+        </>
+      }
+    >
+      <div className="flex flex-col gap-2">
+        <OptionSelect label={target === "editor" ? "Editor" : "Terminal"} options={options} value={draft[target]} onChange={(v) => set(target, v)} />
+        {custom && (
+          <Input
+            id={`${target}-command`}
+            className="font-mono text-xs"
+            placeholder={target === "editor" ? "subl" : "wezterm start --cwd"}
+            value={draft[commandKey]}
+            onChange={(e) => set(commandKey, e.target.value)}
+          />
+        )}
+      </div>
+    </SettingRow>
   );
 }
 

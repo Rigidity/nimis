@@ -5,6 +5,7 @@ import { createHandlers } from "./api";
 import { Backend } from "./backend";
 import { Store } from "./db";
 import { ElectronBrowserHost } from "./electronBrowser";
+import { launch } from "./openIn";
 import { defaultRunRoot, readDatabaseState, Relauncher, removePidFile, writePidFile } from "./relaunch";
 
 let mainWindow: BrowserWindow | null = null;
@@ -92,6 +93,7 @@ function registerIpc(): void {
     async openPath(path) {
       await shell.openPath(path);
     },
+    launch,
     relaunch: relauncher,
   });
   for (const [name, fn] of Object.entries(handlers)) {

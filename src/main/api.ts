@@ -1,11 +1,16 @@
+import { existsSync } from "node:fs";
+import type { OpenTarget } from "@shared/openIn";
 import type { BrowserNavigation, BrowserRect, CreateThreadInput, EffortLevel, LinkRole, NimisApi, PermissionMode, Project, QueueSend, Settings } from "@shared/types";
 import type { Backend } from "./backend";
+import { openCommand, type OpenCommand } from "./openIn";
 import type { Relauncher } from "./relaunch";
 
 /** What differs between hosts: the Electron app uses native dialogs, the browser sandbox does not. */
 export interface HostServices {
   pickDirectory(): Promise<string | null>;
   openPath(path: string): Promise<void>;
+  /** Starts the process that opens a folder in an editor or terminal (see openIn.ts). */
+  launch(command: OpenCommand): Promise<void>;
   /** Running nimis from a branch, where the host can: the Electron app, and the fake sandbox (pretending). */
   relaunch?: Pick<Relauncher, "info" | "build" | "relaunch">;
 }
@@ -63,6 +68,14 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     stopTask: (threadId: string, taskId: string) => backend.stopTask(threadId, taskId),
     backgroundTask: (threadId: string, toolUseId: string) => backend.backgroundTask(threadId, toolUseId),
     openPath: (path: string) => host.openPath(path),
+    openThreadIn: async (threadId: string, target: OpenTarget) => {
+      const thread = backend.getThread(threadId);
+      if (!thread) throw new Error("That thread no longer exists.");
+      // A worktree still being created, or removed by hand, has no folder to open.
+      if (!existsSync(thread.cwd)) throw new Error(`${thread.cwd} doesn't exist.`);
+      if (target === "finder") return host.openPath(thread.cwd);
+      return host.launch(openCommand(target, backend.getSettings(), thread.cwd));
+    },
 
     getBrowser: (threadId: string) => backend.getBrowser(threadId),
     navigateBrowser: (threadId: string, navigation: BrowserNavigation) => backend.navigateBrowser(threadId, navigation),

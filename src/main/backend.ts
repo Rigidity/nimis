@@ -73,6 +73,7 @@ import {
   type ToolCall,
 } from "./links";
 import { nimisMcp } from "./mcp";
+import { CUSTOM_APP, EDITORS, TERMINALS } from "@shared/openIn";
 import type { BrowserNavigation, BrowserRect, BrowserState, BulkTitleResult, LiveTasks } from "@shared/types";
 import { type BrowserHost, browserPartition } from "./browser";
 import { browserTools } from "./browserTools";
@@ -253,6 +254,10 @@ export const DEFAULT_SETTINGS: Settings = {
   snoozeMinutes: [...DEFAULT_SNOOZE_MINUTES],
   alertSound: true,
   alertBounce: true,
+  editor: EDITORS[0]!.id,
+  editorCommand: "",
+  terminal: TERMINALS[0]!.id,
+  terminalCommand: "",
 };
 
 /**
@@ -797,6 +802,12 @@ export class Backend {
     }
     if (patch.branchPrefix !== undefined && !(await isValidBranchPrefix(patch.branchPrefix))) {
       throw new Error(`"${patch.branchPrefix}" can't start a git branch name. Use something like "nimis/" or "yourname/".`);
+    }
+    for (const [key, presets] of [["editor", EDITORS], ["terminal", TERMINALS]] as const) {
+      const choice = patch[key];
+      if (choice !== undefined && choice !== CUSTOM_APP && !presets.some((p) => p.id === choice)) throw new Error(`"${choice}" isn't one of the ${key}s nimis offers.`);
+      const merged = { ...this.getSettings(), ...patch };
+      if (merged[key] === CUSTOM_APP && !merged[`${key}Command`].trim()) throw new Error(`Enter the ${key} command to use, or choose one of the ${key}s offered.`);
     }
     let jiraSite: string | null = null;
     if (patch.jiraSite !== undefined) {
