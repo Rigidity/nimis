@@ -1,4 +1,5 @@
-import type { GitHub, GitHubAnswer, GitHubItem, GitHubQuery, GitHubState } from "../main/github";
+import type { GitHubState } from "@shared/types";
+import type { GitHub, GitHubAnswer, GitHubItem, GitHubQuery } from "../main/github";
 
 /** An issue or PR in the fake GitHub; a PR may have a head branch. */
 export interface FakeItem extends GitHubItem {

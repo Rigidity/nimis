@@ -3,7 +3,7 @@
 // the backend feeds them user messages, tool calls with their results, and branch names.
 
 import { GITHUB_URL_SOURCE, GITHUB_URL_TARGET, JIRA_URL_SOURCE, JIRA_URL_TARGET } from "@shared/links";
-import type { LinkKind, LinkRole, LinkSource, ThreadLink } from "@shared/types";
+import type { GitHubState, LinkKind, LinkRole, LinkSource, ThreadLink } from "@shared/types";
 import type { Remote } from "./git";
 
 /** A link as found in a message, tool call or target typed by hand, before it's stored. */
@@ -96,6 +96,12 @@ export function pickGitHubRepo(remotes: Remote[]): string | null {
     if (repo) return repo;
   }
   return null;
+}
+
+/** The repository and number of a GitHub ref, "owner/repo#12", or null for anything else. */
+export function parseGitHubRef(ref: string): { repo: string; number: number } | null {
+  const m = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(ref);
+  return m ? { repo: m[1], number: Number(m[2]) } : null;
 }
 
 export function githubLink(repo: string, kind: "github-issue" | "github-pr", n: number | string): FoundLink {
@@ -196,8 +202,8 @@ export function parseLinkTarget(target: string, ctx: LinkContext): FoundLink | n
   if (url) return githubUrlLink(url);
   const jira = JIRA_URL_TARGET.exec(text);
   if (jira) return jiraUrlLink(jira);
-  const full = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(text);
-  if (full) return githubLink(full[1], "github-issue", full[2]);
+  const full = parseGitHubRef(text);
+  if (full) return githubLink(full.repo, "github-issue", full.number);
   const short = /^#(\d+)$/.exec(text);
   if (short) return ctx.repo ? githubLink(ctx.repo, "github-issue", short[1]) : null;
   if (JIRA_KEY.test(text.toUpperCase())) return jiraLink(text, ctx.jiraSite);
@@ -431,7 +437,15 @@ export function githubDetails(output: string): { title?: string; state?: string 
       if (m) fields[m[1]] = m[2] === "true" ? true : m[2] === "false" ? false : m[2];
     }
   }
-  const out: { title?: string; state?: string } = {};
+  return githubFields(fields);
+}
+
+/**
+ * A GitHub issue's or PR's title and state from its fields, as gh's JSON, GitHub's GraphQL or REST
+ * API, or the GitHub MCP name them. Empty when it has neither.
+ */
+export function githubFields(fields: Record<string, unknown>): { title?: string; state?: GitHubState } {
+  const out: { title?: string; state?: GitHubState } = {};
   if (typeof fields.title === "string" && fields.title.trim()) out.title = fields.title.trim();
   const state = typeof fields.state === "string" ? fields.state.toLowerCase() : null;
   if (fields.merged === true || state === "merged" || (state === "closed" && typeof fields.merged_at === "string")) out.state = "merged";

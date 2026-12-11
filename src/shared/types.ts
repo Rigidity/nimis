@@ -117,6 +117,9 @@ export interface Thread {
 
 export type LinkKind = "github-issue" | "github-pr" | "jira";
 
+/** A GitHub issue's or PR's state, as nimis stores it on a link. */
+export type GitHubState = "open" | "draft" | "merged" | "closed";
+
 /** What the thread is doing with the linked item. */
 export type LinkRole = "implementing" | "reviewing";
 

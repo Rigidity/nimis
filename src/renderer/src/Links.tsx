@@ -5,14 +5,14 @@ import { ChevronDown, CircleCheck, CircleCheckBig, CircleDot, Copy, ExternalLink
 import { type ComponentProps, createContext, type ReactNode, useContext, useRef, useState } from "react";
 import { toast } from "sonner";
 import { defaultComponents, type ExtraProps } from "streamdown";
-import type { LinkKind, ThreadLink } from "@shared/types";
+import type { GitHubState, LinkKind, ThreadLink } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { showError } from "./errors";
-import { doneVerb, type GitHubState, githubState, KIND_NOUN, listTail, leadLink, linkedUrl, linkTooltip, NO_JIRA_SITE, shortRef, textWithItems, threadLinkFor, type UrlItem, urlItem, writtenText } from "./linkView";
+import { doneVerb, githubState, KIND_NOUN, listTail, leadLink, linkedUrl, linkTooltip, NO_JIRA_SITE, shortRef, textWithItems, threadLinkFor, type UrlItem, urlItem, writtenText } from "./linkView";
 
 /**
  * What links in a thread's view are shown relative to: its project's GitHub repository, the thread's
@@ -198,27 +198,30 @@ export function LinkIndicator({ links }: { links: ThreadLink[] }) {
   );
 }
 
+/** An item's ref in a timeline row, opening it in the browser; plain while it has no URL (a Jira ticket with no known site). */
+function RefLink({ url, text, title }: { url: string | null; text: string; title?: string }) {
+  return url ? (
+    <a href={url} target="_blank" rel="noreferrer" title={title} className="flex shrink-0 items-center gap-0.5 font-medium text-foreground/85 hover:underline">
+      {text}
+      <ExternalLink className="size-3" />
+    </a>
+  ) : (
+    <span className="shrink-0 font-medium text-foreground/85" title={NO_JIRA_SITE}>
+      {text}
+    </span>
+  );
+}
+
 /** A timeline row where an issue, PR or ticket was linked: "Linked PR #12 · reviewing". */
 export function LinkedRow({ link }: { link: ThreadLink }) {
   const { repo, links } = useContext(LinksContext);
   // The thread's link as it is now, for its current state.
   const current = threadLinkFor(link.ref, links);
-  const url = linkedUrl(link, links);
-  const ref = shortRef(link.ref, repo);
   return (
     <div className="flex min-w-0 items-center gap-1.5 px-1 text-xs text-muted-foreground">
       <LinkIcon kind={link.kind} state={current?.state ?? link.state} />
       <span className="shrink-0">Linked {KIND_NOUN[link.kind]}</span>
-      {url ? (
-        <a href={url} target="_blank" rel="noreferrer" className="flex shrink-0 items-center gap-0.5 font-medium text-foreground/85 hover:underline">
-          {ref}
-          <ExternalLink className="size-3" />
-        </a>
-      ) : (
-        <span className="shrink-0 font-medium text-foreground/85" title={NO_JIRA_SITE}>
-          {ref}
-        </span>
-      )}
+      <RefLink url={linkedUrl(link, links)} text={shortRef(link.ref, repo)} />
       {link.title && <span className="min-w-0 truncate">{link.title}</span>}
       <span className="shrink-0">· {link.role}</span>
     </div>
@@ -235,14 +238,7 @@ export function AutoSettledRow({ links }: { links: ThreadLink[] }) {
       {links.map((link, i) => (
         <span key={link.id} className="flex shrink-0 items-center gap-1">
           <LinkIcon kind={link.kind} state={link.state} />
-          {link.url ? (
-            <a href={link.url} target="_blank" rel="noreferrer" title={link.title ?? undefined} className="flex items-center gap-0.5 font-medium text-foreground/85 hover:underline">
-              {shortRef(link.ref, repo)}
-              <ExternalLink className="size-3" />
-            </a>
-          ) : (
-            <span className="font-medium text-foreground/85">{shortRef(link.ref, repo)}</span>
-          )}
+          <RefLink url={link.url} text={shortRef(link.ref, repo)} title={link.title ?? undefined} />
           {`${doneVerb(link.state)}${listTail(i, links.length)}`}
         </span>
       ))}

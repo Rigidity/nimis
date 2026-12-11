@@ -86,7 +86,7 @@ With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTi
 | `link` | Reviews PR octo/demo#12 with `gh pr view`, has a subagent read octo/other#99 (not linked: subagents' reads aren't the thread's), opens PR octo/demo#13 with `gh pr create`, and reads Jira ticket DEMO-7 through the Atlassian MCP, which also teaches nimis the Jira site. Each call needs approval in "Ask before tools" mode. |
 | `mcp` | Calls nimis's own MCP tools through the same code a real session's `nimis` server runs: links octo/demo#21 as "reviewing" (`mcp__nimis__link`), then lists the threads (`mcp__nimis__list_threads`). Each call needs approval in "Ask before tools" mode. |
 | `openpr` | Opens a PR from the thread's branch with `gh pr create`, in a fake GitHub. With `--fake`, the demo repository's `origin` is a local bare repository that nimis takes for octo/demo, where octo/demo#12 and #21 are open PRs, and nimis checks linked PRs every 10 seconds. |
-| `mergepr` | Merges the thread's open PR with `gh pr merge`, in the fake GitHub. nimis sees it merged after the turn and settles the thread, if all its PRs are done. |
+| `mergepr` | Merges the thread's open PR with `gh pr merge`, in the fake GitHub, then reads it back with `gh pr view`. Each call needs approval in "Ask before tools" mode. Once the turn ends, nimis settles the thread if all its PRs are done. |
 | `closepr` | Closes the thread's open PR with `gh pr close`, the same way. |
 | `notitle` | Makes the fake title model fail when it names the thread. |
 | `quiet` | Moves no usage limit by a whole point, so Claude Code sends no usage report for the turn. Every other completed turn adds 4 points to the 5-hour limit and 1 to the weekly one. |

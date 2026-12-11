@@ -46,8 +46,8 @@ export interface FakeRunnerOptions {
  *              before tools" mode
  * - "openpr"   opens a PR from the thread's branch with `gh pr create`, in the fake GitHub
  * - "mergepr"  merges the thread's open PR with `gh pr merge` (no number: the branch's PR), in the
- *              fake GitHub; nimis sees it merged when it checks after the turn, and settles the
- *              thread if all its PRs are done
+ *              fake GitHub, then reads it back with `gh pr view <n>`, which shows nimis it's merged;
+ *              nimis settles the thread after the turn if all its PRs are done
  * - "closepr"  closes the thread's open PR with `gh pr close`, the same way
  * - "quiet"    moves no usage limit by a whole point, so no usage report is sent (on a plan, every
  *              other completed turn moves the 5-hour limit 4 points and the weekly one 1 point)
@@ -258,6 +258,7 @@ export class FakeRunner implements AgentRunner {
         const github = this.github;
         let output = "";
         let failed = false;
+        let changed: { number: number; title: string; state: string } | null = null;
         const ran = await callTool(bash.id, "Bash", bash.input, () => {
           // Runs once it's allowed, like the command would.
           if (!github) {
@@ -273,11 +274,19 @@ export class FakeRunner implements AgentRunner {
               output = `no open pull requests found for branch "${this.branch}"`;
             } else {
               github.setState(github.repo, pr.number, prCommand === "mergepr" ? "merged" : "closed");
+              changed = pr;
               output = prCommand === "mergepr" ? `✓ Squashed and merged pull request ${github.repo}#${pr.number} (${pr.title})` : `✓ Closed pull request ${github.repo}#${pr.number} (${pr.title})`;
             }
           }
           return Promise.resolve({ content: [{ type: "text" as const, text: output }], isError: failed });
         });
+        const done = changed as { number: number; title: string; state: string } | null;
+        if (done && github) {
+          // Then checks it took, which shows nimis the new state in the thread's own tool output.
+          const view = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: `gh pr view ${done.number} --json state,title`, description: "Check the PR" } };
+          this.assistant([{ type: "tool_use", id: view.id, name: "Bash", input: view.input }]);
+          await callTool(view.id, "Bash", view.input, JSON.stringify({ state: done.state.toUpperCase(), title: done.title }));
+        }
         await wait(300);
         this.assistant([{ type: "text", text: !ran ? "OK, I won't." : failed ? `That didn't work: ${output.trim()}` : `Done: ${output.trim()}` }]);
       } else if (lower.includes("mcp")) {

@@ -3,7 +3,7 @@
 // tested; Links.tsx renders it.
 
 import { GITHUB_URL_SOURCE, itemAtUrl, JIRA_URL_SOURCE } from "@shared/links";
-import type { LinkKind, LinkSource, ThreadLink } from "@shared/types";
+import type { GitHubState, LinkKind, LinkSource, ThreadLink } from "@shared/types";
 
 /** "#12" for an issue or PR in the project's own repository, else the ref as stored ("owner/repo#12", "CLD-1234"). */
 export function shortRef(ref: string, repo: string | null): string {
@@ -17,8 +17,6 @@ export const KIND_NOUN: Record<LinkKind, string> = { "github-pr": "PR", "github-
 const KIND_NAME: Record<LinkKind, string> = { "github-pr": "Pull request", "github-issue": "GitHub issue", jira: "Jira ticket" };
 
 const SOURCE_LABEL: Record<LinkSource, string> = { auto: "Linked by nimis", agent: "Linked by an agent", user: "Linked by you" };
-
-export type GitHubState = "open" | "draft" | "merged" | "closed";
 
 /**
  * The GitHub state the icon and colour show, or null when it's unknown or the link is a Jira ticket

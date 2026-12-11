@@ -4,9 +4,9 @@
 
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-
-/** A GitHub issue's or PR's state, as nimis stores it on a link. */
-export type GitHubState = "open" | "draft" | "merged" | "closed";
+import { homedir } from "node:os";
+import type { GitHubState } from "@shared/types";
+import { githubFields } from "./links";
 
 export interface GitHubItem {
   kind: "github-issue" | "github-pr";
@@ -39,6 +39,11 @@ export interface GitHub {
 /** gh can't be used at all, for any repository, until the user does something about it. */
 export class GitHubUnavailable extends Error {}
 
+/** Whether GitHub could have an issue or PR with this number (GraphQL numbers are 32-bit). */
+export function isIssueNumber(n: number): boolean {
+  return Number.isSafeInteger(n) && n > 0 && n <= 2_147_483_647;
+}
+
 /** How many PRs per branch to look at; a branch rarely has more than one or two. */
 const PRS_PER_HEAD = 5;
 
@@ -61,7 +66,7 @@ export function buildQuery(q: GitHubQuery): { query: string; variables: Record<s
   const params = ["$owner: String!", "$name: String!"];
   const fields: string[] = [];
   for (const n of q.numbers) {
-    if (!Number.isSafeInteger(n) || n <= 0) throw new Error(`Not an issue number: ${n}`);
+    if (!isIssueNumber(n)) throw new Error(`Not an issue number: ${n}`);
     fields.push(`n${n}: issueOrPullRequest(number: ${n}) { ${ITEM_FIELDS} }`);
   }
   q.heads.forEach((head, i) => {
@@ -75,15 +80,10 @@ export function buildQuery(q: GitHubQuery): { query: string; variables: Record<s
 type Node = Record<string, unknown>;
 
 function itemFrom(node: Node | null | undefined): GitHubItem | null {
-  if (!node || typeof node.number !== "number" || typeof node.title !== "string" || typeof node.state !== "string") return null;
-  const pr = node.__typename === "PullRequest" || "isDraft" in node;
-  const state = node.state.toLowerCase();
-  return {
-    kind: pr ? "github-pr" : "github-issue",
-    number: node.number,
-    title: node.title,
-    state: state === "merged" ? "merged" : state === "closed" ? "closed" : pr && node.isDraft === true ? "draft" : "open",
-  };
+  if (!node || typeof node.number !== "number") return null;
+  const { title, state } = githubFields(node);
+  if (title === undefined || state === undefined) return null;
+  return { kind: node.__typename === "PullRequest" ? "github-pr" : "github-issue", number: node.number, title, state };
 }
 
 /**
@@ -144,7 +144,9 @@ export class GhCli implements GitHub {
         gh,
         args,
         {
-          cwd,
+          // The query names its repository, so where gh runs only matters for its config; a project
+          // folder that's gone mustn't look like gh missing (both are ENOENT).
+          cwd: existsSync(cwd) ? cwd : homedir(),
           signal,
           timeout: GH_TIMEOUT_MS,
           maxBuffer: 8 * 1024 * 1024,

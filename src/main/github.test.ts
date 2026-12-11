@@ -102,6 +102,12 @@ describe("GhCli", () => {
     await expect(loggedOut.gh.query({ repo: "a/b", numbers: [1], heads: [] }, loggedOut.dir, signal)).rejects.toBeInstanceOf(GitHubUnavailable);
   });
 
+  it("runs gh from the home folder when the project's folder is gone, rather than taking that for gh missing", async () => {
+    const { gh, args } = fakeGh(CLI_OUTPUT, 0);
+    await expect(gh.query({ repo: "cli/cli", numbers: [1], heads: [] }, join(tempDir(), "gone"), signal)).resolves.toMatchObject({ items: { 1: { state: "merged" } } });
+    expect(args()[0]).toBe("api");
+  });
+
   it("fails with gh's reason for anything else", async () => {
     const offline = fakeGh("", 1, "error connecting to api.github.com\ncheck your internet connection");
     const err = await offline.gh.query({ repo: "a/b", numbers: [1], heads: [] }, offline.dir, signal).catch((e: unknown) => e);
