@@ -45,9 +45,9 @@ export function lockFolder(dir: string): { lock: FolderLock } | { owner: LockOwn
   let db: DatabaseSync | undefined;
   try {
     db = new DatabaseSync(file);
-    // Without a busy timeout, two sandboxes starting together can each see the other's partial
-    // lock and both give up. With one, SQLite backs off and retries, so exactly one gets it; a
-    // folder that's really held is refused after the timeout.
+    // Without a busy timeout, sandboxes starting together can each see another's partial lock
+    // and all give up. With one they keep retrying, and the last still retrying when the others
+    // give up and close gets the lock. A folder that's really held is refused after a second or two.
     db.exec("PRAGMA busy_timeout = 1000; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;");
   } catch (err) {
     db?.close();
