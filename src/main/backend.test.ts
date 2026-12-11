@@ -2691,6 +2691,18 @@ describe("links", () => {
     ]);
   });
 
+  it("links an issue the thread reads as reviewing and one it develops as implementing, not ones it files or edits", async () => {
+    const t = await linked("triage");
+    expect(t.refs()).toEqual(["octo/demo#15 reviewing auto", "octo/demo#31 implementing auto"]);
+    expect(t.links()[0]).toMatchObject({ kind: "github-issue", title: "Retry failed uploads", state: "open" });
+    expect(t.linkedEvents()).toEqual(["octo/demo#15", "octo/demo#31"]);
+  });
+
+  it("doesn't link an issue URL quoted in code in a message", async () => {
+    const t = await linked("Render URLs like `https://github.com/acme/app/issues/3` as chips, for issue #8");
+    expect(t.refs()).toEqual(["acme/app#8 implementing auto"]);
+  });
+
   it("doesn't link from a denied tool call", async () => {
     const t = await makeProject();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "link", workspace: "local", permissionMode: "default" });

@@ -55,6 +55,10 @@ export interface FakeRunnerOptions {
  *              not be linked), opens PR octo/demo#13 (`gh pr create`) and reads Jira ticket DEMO-7
  *              on acme.atlassian.net through the Atlassian MCP, each a tool call needing approval
  *              in "Ask before tools" mode
+ * - "triage"   reads issue octo/demo#15 (`gh issue view`), files two issues (`gh issue create`), edits
+ *              one of them (`gh issue edit`), comments on #15 (`gh issue comment`) and makes a branch
+ *              for octo/demo#31 (`gh issue develop`), each a Bash call needing approval in "Ask before
+ *              tools" mode. nimis links #15 as reviewing and #31 as implementing, and nothing else
  * - "mcp"      calls nimis's own MCP tools through the same handlers a real session's MCP server
  *              uses: links octo/demo#21 to the thread as "reviewing" (`mcp__nimis__link`), then
  *              lists the threads (`mcp__nimis__list_threads`), each needing approval in "Ask
@@ -586,6 +590,25 @@ export class FakeRunner implements AgentRunner {
         const allowed = await callTool(id, "Bash", input, "total 8\ndrwxr-xr-x  4 you  staff  128 .\n-rw-r--r--  1 you  staff   12 README.md");
         await wait(300);
         this.assistant([{ type: "text", text: allowed ? "There's a README.md here and nothing else." : "OK, I won't run that." }]);
+      } else if (lower.includes("triage")) {
+        steps++;
+        const commands: [string, string, string][] = [
+          ["gh issue view 15 -R octo/demo --json title,body,state", "Read issue 15", '{"title":"Retry failed uploads","body":"Uploads that fail should retry.","state":"OPEN"}'],
+          ['gh issue create -R octo/demo --title "Retry on timeouts" --body "Split from #15."', "File an issue", "https://github.com/octo/demo/issues/46\n"],
+          ['gh issue create -R octo/demo --title "Back off between retries" --body "Split from #15."', "File an issue", "https://github.com/octo/demo/issues/47\n"],
+          ['gh issue edit 47 -R octo/demo --body "Split from #15 and #46."', "Fix a cross-reference", "https://github.com/octo/demo/issues/47\n"],
+          ['gh issue comment 15 -R octo/demo --body "Split into #46 and #47."', "Note the split", "https://github.com/octo/demo/issues/15#issuecomment-1\n"],
+          ["gh issue develop 31 -R octo/demo --name fake/retries", "Make a branch for issue 31", "github.com/octo/demo/tree/fake/retries\n"],
+        ];
+        this.assistant([{ type: "text", text: "Let me read the issue and split it up." }]);
+        for (const [command, description, output] of commands) {
+          const id = `toolu_${randomUUID().slice(0, 8)}`;
+          const input = { command, description };
+          this.assistant([{ type: "tool_use", id, name: "Bash", input }]);
+          await callTool(id, "Bash", input, output);
+        }
+        await wait(300);
+        this.assistant([{ type: "text", text: "I split octo/demo#15 into #46 and #47, and made a branch for #31." }]);
       } else if (lower.includes("link")) {
         steps++;
         const view = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: "gh pr view 12 -R octo/demo --json title,state,isDraft", description: "Read PR 12" } };
