@@ -2,7 +2,7 @@
 // row, rows in its timeline, and chips for such URLs in messages. linkView.ts holds the logic.
 
 import { ChevronDown, CircleCheck, CircleDot, Copy, ExternalLink, Eye, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Hammer, Plus, Ticket, X, type LucideIcon } from "lucide-react";
-import { type ComponentProps, createContext, type ReactNode, useContext, useState } from "react";
+import { type ComponentProps, createContext, type ReactNode, useContext, useRef, useState } from "react";
 import { toast } from "sonner";
 import { defaultComponents, type ExtraProps } from "streamdown";
 import type { LinkKind, ThreadLink } from "@shared/types";
@@ -33,7 +33,7 @@ const STATE_ICON: Partial<Record<`${Exclude<LinkKind, "jira">}:${GitHubState}`, 
 const KIND_ICON: Record<LinkKind, LucideIcon> = { "github-pr": GitPullRequest, "github-issue": CircleDot, jira: Ticket };
 
 /** The icon for an issue, PR or ticket, in its state's colour once its state is known. */
-export function LinkIcon({ kind, state, className }: { kind: LinkKind; state?: string | null; className?: string }) {
+function LinkIcon({ kind, state, className }: { kind: LinkKind; state?: string | null; className?: string }) {
   const github = githubState({ kind, state: state ?? null });
   const shown = github && kind !== "jira" ? STATE_ICON[`${kind}:${github}`] : undefined;
   const Icon = shown?.icon ?? KIND_ICON[kind];
@@ -122,6 +122,7 @@ function AddLink({ threadId }: { threadId: string }) {
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState("");
   const [adding, setAdding] = useState(false);
+  const field = useRef<HTMLInputElement>(null);
   const close = () => {
     setOpen(false);
     setValue("");
@@ -135,6 +136,8 @@ function AddLink({ threadId }: { threadId: string }) {
       close();
     } catch (err) {
       showError(err);
+      // Back to the field to fix it, even if a click elsewhere took the focus while adding.
+      field.current?.focus();
     } finally {
       setAdding(false);
     }
@@ -142,6 +145,7 @@ function AddLink({ threadId }: { threadId: string }) {
   if (open) {
     return (
       <Input
+        ref={field}
         className="no-drag h-5.5 w-60 px-1.5 text-xs md:text-xs"
         aria-label="Issue, PR or ticket to link"
         placeholder="URL, owner/repo#12, #12 or ABC-123"
