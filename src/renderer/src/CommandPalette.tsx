@@ -39,6 +39,7 @@ export function CommandPalette(props: {
   /** Every template and snippet. */
   templates: readonly PromptTemplate[];
   openSettings: () => void;
+  openUsageHistory: () => void;
 }) {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState<Page | null>(null);
@@ -75,6 +76,7 @@ export function CommandPalette(props: {
     newThreadFromTemplate: props.newThreadFromTemplate,
     templates: props.templates,
     openSettings: props.openSettings,
+    openUsageHistory: props.openUsageHistory,
   };
   const groups = props.open ? paletteGroups(input) : [];
   const ids = groups.flatMap((g) => g.items.map((i) => i.id));

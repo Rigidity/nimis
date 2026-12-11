@@ -1732,6 +1732,67 @@ describe("plan usage", () => {
     await waitFor(() => t.results(waiting.id).length === 2 && t.statusOf(waiting.id) === "idle", "the waiting turn");
     expect(calibrationOf(t).five_hour.samples).toHaveLength(samples.length + 1);
   });
+
+  describe("usage history", () => {
+    it("records each turn's cost and its estimated share of each limit on a plan", async () => {
+      const t = await makeProject();
+      const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+      await waitFor(() => t.results(thread.id).length === 1 && t.statusOf(thread.id) === "idle", "the turn");
+      const [turn] = t.backend.getUsageHistory(0);
+      expect(turn).toMatchObject({ threadId: thread.id, projectId: t.project.id, threadExists: true, projectName: t.project.name, shares: {} });
+      expect(turn.costUsd).toBeCloseTo(0.01);
+      expect(t.backend.getUsageHistory(turn.at + 1)).toEqual([]);
+    });
+
+    it("records an API key session's turns with their cost and no shares", async () => {
+      const t = await makeProject({ fake: { plan: false, turnCost: false } });
+      const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+      await waitFor(() => t.results(thread.id).length === 1 && t.statusOf(thread.id) === "idle", "the first turn");
+      t.backend.sendMessage(thread.id, "again");
+      await waitFor(() => t.results(thread.id).length === 2 && t.statusOf(thread.id) === "idle", "the second turn");
+      const turns = t.backend.getUsageHistory(0);
+      // Each turn's own cost, from the rise in the session's running total.
+      expect(turns.map((u) => [u.shares, Math.round(u.costUsd * 100)])).toEqual([
+        [null, 1],
+        [null, 1],
+      ]);
+    });
+
+    it("records the share estimated for a turn once the limit is calibrated, as its summary shows it", async () => {
+      const t = await calibrated();
+      const turns = t.backend.getUsageHistory(0);
+      expect(turns).toHaveLength(4);
+      expect(turns.at(-1)?.shares?.five_hour).toBeCloseTo(0.04);
+      expect(turns.map((u) => u.shares)).toEqual(t.sharesOf(t.backend));
+    });
+
+    it("leaves out a turn whose cost isn't known", async () => {
+      const t = await makeProject({ fake: { turnCost: false } });
+      const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+      await waitFor(() => t.results(thread.id).length === 1 && t.statusOf(thread.id) === "idle", "the first turn");
+      t.backend.sendMessage(thread.id, "again");
+      await waitFor(() => t.results(thread.id).length === 2 && t.statusOf(thread.id) === "idle", "the second turn");
+      t.backend.sendMessage(thread.id, "crash");
+      await waitFor(() => t.statusOf(thread.id) === "error", "the crash");
+      // A new session's running total starts again, below what the thread had spent: its first turn's cost is unknown.
+      t.backend.sendMessage(thread.id, "hello again");
+      await waitFor(() => t.results(thread.id).length === 3 && t.statusOf(thread.id) === "idle", "the new session's turn");
+      expect(t.backend.getUsageHistory(0)).toHaveLength(2);
+    });
+
+    it("keeps a thread's history once it's deleted, under its final title", async () => {
+      const t = await makeProject();
+      const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+      await waitFor(() => t.results(thread.id).length === 1 && t.statusOf(thread.id) === "idle", "the turn");
+      await t.backend.renameThread(thread.id, "Renamed after the turn");
+      const title = t.thread(thread.id)!.title;
+      expect(title).toBe("Renamed after the turn");
+      await t.backend.deleteThread(thread.id, false);
+      expect(t.backend.getUsageHistory(0)).toMatchObject([{ threadId: thread.id, threadTitle: title, threadExists: false }]);
+      await t.backend.removeProject(t.project.id);
+      expect(t.backend.getUsageHistory(0)).toMatchObject([{ threadId: thread.id, projectName: null }]);
+    });
+  });
 });
 
 describe("settings", () => {
