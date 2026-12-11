@@ -342,6 +342,7 @@ describe("mergeLink", () => {
     source: "auto",
     title: null,
     state: null,
+    pr: null,
     createdAt: 1,
     updatedAt: 1,
     dismissed: false,
@@ -352,6 +353,21 @@ describe("mergeLink", () => {
   it("adds a new link, implementing unless a role was given", () => {
     expect(mergeLink(undefined, pr, "user", fresh)).toMatchObject({ change: "added", record: { id: "new", role: "implementing", source: "user" } });
     expect(mergeLink(undefined, { ...pr, role: "reviewing" }, "auto", fresh)).toMatchObject({ change: "added", record: { role: "reviewing" } });
+  });
+
+  it("keeps a PR's checks and reviews unless GitHub says otherwise", () => {
+    const status = { head: "a", checks: "failing" as const, failed: [{ name: "test", url: null, summary: null }], running: 0, review: null, unresolved: 1 };
+    const stored = record({ state: "open", pr: status });
+    // Found in a message or tool call: no status, so the stored one stays.
+    expect(mergeLink(stored, pr, "auto", fresh)).toMatchObject({ change: null, record: { pr: status } });
+    // GitHub's same answer again isn't a change, even as a new object.
+    expect(mergeLink(stored, { ...pr, pr: structuredClone(status) }, "auto", fresh).change).toBeNull();
+    expect(mergeLink(stored, { ...pr, pr: { ...status, unresolved: 2 } }, "auto", fresh)).toMatchObject({ change: "updated", record: { pr: { unresolved: 2 } } });
+    // Merged or closed: cleared.
+    expect(mergeLink(stored, { ...pr, state: "merged", pr: null }, "auto", fresh)).toMatchObject({ change: "updated", record: { state: "merged", pr: null } });
+    expect(mergeLink(undefined, { ...pr, pr: status }, "auto", fresh).record.pr).toEqual(status);
+    // Added back after it was removed (and not looked at meanwhile): the next look starts afresh.
+    expect(mergeLink({ ...stored, dismissed: true }, pr, "user", fresh)).toMatchObject({ change: "added", record: { pr: null } });
   });
 
   it("lets detection upgrade its own link to implementing when the thread changed the PR, never downgrade it", () => {

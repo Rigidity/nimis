@@ -5,7 +5,7 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import type { GitHubState } from "@shared/types";
+import type { ChecksState, FailedCheck, GitHubState, PrStatus, ReviewState } from "@shared/types";
 import { findOnPath } from "./commands";
 import { githubFields } from "./links";
 
@@ -14,6 +14,8 @@ export interface GitHubItem {
   number: number;
   title: string;
   state: GitHubState;
+  /** A PR's checks and reviews: set while it's open or a draft, null once it's merged or closed, left out for an issue. */
+  pr?: PrStatus | null;
 }
 
 /** What to ask about one repository ("owner/repo"). */
@@ -123,8 +125,19 @@ const GH_TIMEOUT_MS = 30_000;
 /** Where gh usually is, for an app started from the Finder or Dock, whose PATH has only the system folders. */
 const GH_PLACES = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/home/linuxbrew/.linuxbrew/bin/gh"];
 
-const ITEM_FIELDS = "__typename ... on Issue { number title state } ... on PullRequest { number title state isDraft }";
-const PR_FIELDS = "number title state isDraft headRepositoryOwner { login }";
+/** How many checks and review threads per PR to look at. */
+const PER_PR = 100;
+
+/**
+ * A PR's CI and review status: the review decision, its review threads, and the checks on its latest
+ * commit (check runs from GitHub Actions and apps, and commit statuses from older CI).
+ */
+const PR_STATUS_FIELDS =
+  `reviewDecision reviewThreads(first: ${PER_PR}) { nodes { isResolved } } ` +
+  `commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: ${PER_PR}) { nodes { __typename ` +
+  `... on CheckRun { name status conclusion title summary detailsUrl } ... on StatusContext { context state description targetUrl } } } } } } }`;
+const ITEM_FIELDS = `__typename ... on Issue { number title state } ... on PullRequest { number title state isDraft ${PR_STATUS_FIELDS} }`;
+const PR_FIELDS = `number title state isDraft headRepositoryOwner { login } ${PR_STATUS_FIELDS}`;
 
 /**
  * The GraphQL query for one repository, and its variables. Numbers are written into the query (they're
@@ -153,7 +166,58 @@ function itemFrom(node: Node | null | undefined): GitHubItem | null {
   if (!node || typeof node.number !== "number") return null;
   const { title, state } = githubFields(node);
   if (title === undefined || state === undefined) return null;
-  return { kind: node.__typename === "PullRequest" ? "github-pr" : "github-issue", number: node.number, title, state };
+  if (node.__typename !== "PullRequest") return { kind: "github-issue", number: node.number, title, state };
+  return { kind: "github-pr", number: node.number, title, state, pr: state === "open" || state === "draft" ? prStatusFrom(node) : null };
+}
+
+const ROLLUP_STATE: Record<string, ChecksState> = { SUCCESS: "passing", FAILURE: "failing", ERROR: "failing", PENDING: "pending", EXPECTED: "pending" };
+const REVIEW_STATE: Record<string, ReviewState> = { APPROVED: "approved", CHANGES_REQUESTED: "changes-requested", REVIEW_REQUIRED: "review-required" };
+/** Check run conclusions GitHub counts as a failure in the rollup. */
+const FAILED_CONCLUSIONS = new Set(["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"]);
+/** How much of what a failed check said is kept. */
+const SUMMARY_MAX = 300;
+
+const text = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+const nodesOf = (v: unknown): Node[] => {
+  const nodes = (v as { nodes?: unknown } | null | undefined)?.nodes;
+  return Array.isArray(nodes) ? nodes.filter((n): n is Node => !!n && typeof n === "object") : [];
+};
+
+/** A failed check run or commit status, or null for one that didn't fail. */
+function failedCheck(node: Node): FailedCheck | null {
+  let check: FailedCheck | null = null;
+  if (node.__typename === "CheckRun" && FAILED_CONCLUSIONS.has(String(node.conclusion))) {
+    const said = [text(node.title), text(node.summary)].filter(Boolean).join(": ");
+    check = { name: text(node.name) ?? "check", url: text(node.detailsUrl), summary: said || null };
+  } else if (node.__typename === "StatusContext" && (node.state === "FAILURE" || node.state === "ERROR")) {
+    check = { name: text(node.context) ?? "status", url: text(node.targetUrl), summary: text(node.description) };
+  }
+  if (check?.summary && check.summary.length > SUMMARY_MAX) check.summary = `${check.summary.slice(0, SUMMARY_MAX - 1).trimEnd()}…`;
+  return check;
+}
+
+/**
+ * Whether a check run or commit status is still working. One waiting on something that may never come
+ * (a deployment's approval, a required status nothing has reported) isn't, so failures around it are told.
+ */
+function isRunning(node: Node): boolean {
+  // PENDING is a job held by a concurrency group, which will run; WAITING waits on someone's approval.
+  if (node.__typename === "CheckRun") return node.status === "QUEUED" || node.status === "IN_PROGRESS" || node.status === "REQUESTED" || node.status === "PENDING";
+  return node.__typename === "StatusContext" && node.state === "PENDING";
+}
+
+/** A PR's checks and reviews from the PR_STATUS_FIELDS of a GraphQL answer. */
+function prStatusFrom(node: Node): PrStatus {
+  const commit = (nodesOf(node.commits)[0]?.commit ?? null) as Node | null;
+  const rollup = (commit?.statusCheckRollup ?? null) as Node | null;
+  return {
+    head: text(commit?.oid),
+    checks: (rollup && ROLLUP_STATE[String(rollup.state)]) ?? null,
+    failed: nodesOf(rollup?.contexts).flatMap((c) => failedCheck(c) ?? []),
+    running: nodesOf(rollup?.contexts).filter(isRunning).length,
+    review: REVIEW_STATE[String(node.reviewDecision)] ?? null,
+    unresolved: nodesOf(node.reviewThreads).filter((t) => t.isResolved === false).length,
+  };
 }
 
 /**
@@ -178,7 +242,7 @@ export function parseAnswer(q: GitHubQuery, output: string): GitHubAnswer {
     if (item) answer.items[n] = item;
   }
   q.heads.forEach((head, i) => {
-    const nodes = (repository[`h${i}`] as { nodes?: Node[] } | null)?.nodes ?? [];
+    const nodes = nodesOf(repository[`h${i}`]);
     answer.heads[head] = nodes.flatMap((node) => {
       // A branch of the same name in a stranger's fork isn't this thread's.
       const owner = (node.headRepositoryOwner as { login?: unknown } | null)?.login;

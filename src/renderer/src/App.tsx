@@ -1,5 +1,5 @@
 import { AlarmClock, AlarmClockOff, ArrowUp, CalendarClock, ChevronDown, ChevronRight, CircleCheck, Cpu, FileDiff, FolderPlus, GitBranch, GitFork, Globe, HardDrive, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
-import { type DragEvent, memo, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type DragEvent, Fragment, memo, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { FileUIPart } from "ai";
 import {
@@ -65,7 +65,7 @@ import { showError } from "./errors";
 import { LinkChips, LinksContext, RowLinks } from "./Links";
 import { jiraSites, linksLine } from "./linkView";
 import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
-import { activity, waitingOnUser } from "./activity";
+import { activity, count as countOf, waitingOnUser } from "./activity";
 import { CommandPalette, type ThreadCommands } from "./CommandPalette";
 import { shortcutFor, shortcutLabel } from "./shortcuts";
 import { ChangeCounts, ChangesPanel, useChangesPanel } from "./ChangesPanel";
@@ -79,6 +79,8 @@ import { type DropPlace, moveId } from "./reorder";
 import { CUSTOM_APP, openPresets } from "@shared/openIn";
 import { type OpenApps, OpenInButtons, OpenInMenuItems } from "./OpenIn";
 import { QueuePanel } from "./QueuePanel";
+import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
+import { ancestorIds, descendants, nestThreads, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, composerUploads, useHasAttachments, useSendGuard } from "./ComposerAttachments";
 import { addSnoozeLength } from "./snoozeLengths";
 import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
@@ -93,15 +95,18 @@ import { type MessageFocus, Timeline } from "./Timeline";
 import { SearchField, SearchResults, useSearch } from "./Search";
 import { liveResults, resultMessage } from "./searchView";
 import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
+import { UsageHistoryView } from "./UsageHistoryView";
 import { UsageMeter, UsageStopBanner } from "./UsageMeter";
 import { forkPoints } from "@shared/forks";
 import { type ForkRef, replyText, type ThreadFamily, threadFamily } from "./forkView";
 import {
   interruptThread,
+  onSettleRequest,
   regenerateTitle,
   setEffort,
   setPermissionMode,
   settleThread,
+  settleThreadNow,
   snoozeChoices,
   snoozeThread,
   unsettleThread,
@@ -123,7 +128,8 @@ type View =
   | { kind: "project-settings"; projectId: string }
   /** `section` is a part of the page to scroll to. */
   | { kind: "settings"; section?: "templates" }
-  | { kind: "schedules" };
+  | { kind: "schedules" }
+  | { kind: "usage-history" };
 
 /** A length of time, roughly: "12m", "5h", "3d". */
 function shortDuration(ms: number): string {
@@ -295,12 +301,15 @@ function SidebarThreadRow(props: {
   /** The thread is waiting on the user: it stands out, with why in place of `trailing`. */
   attention?: boolean;
   drag?: RowDrag;
+  /** How deep it's nested under the threads that started it (see threadTree.ts). */
+  depth?: number;
 }) {
   const { thread, action, drag } = props;
   const totals = useChangeTotals(thread.id);
+  const indent = nestedIndent(props.depth);
   if (props.renaming) {
     return (
-      <div className="flex h-7.5 items-center gap-2.5 pr-1 pl-6.5">
+      <div className="flex h-7.5 items-center gap-2.5 pr-1 pl-6.5" style={indent}>
         {props.icon}
         <TitleInput thread={thread} onDone={props.actions.renameDone} className="h-6.5 px-1.5 text-sm" />
       </div>
@@ -333,6 +342,7 @@ function SidebarThreadRow(props: {
             onDrop={drag?.onDrop}
             onClick={() => props.actions.open(thread.id)}
             title={props.tooltip.filter(Boolean).join("\n")}
+            style={indent}
           >
             {drag?.dropPlace && <DropLine place={drag.dropPlace} />}
             <span className="flex h-5.5 w-full min-w-0 items-center gap-2.5">
@@ -371,17 +381,76 @@ function SidebarThreadRow(props: {
   );
 }
 
-/** The fold button over a project's Snoozed or Settled threads. */
-function SidebarGroupToggle({ label, count, open, onToggle }: { label: string; count: number; open: boolean; onToggle: () => void }) {
+/** The left padding of a sidebar row nested `depth` levels under the threads that started it; none at the top level. */
+function nestedIndent(depth = 0): CSSProperties | undefined {
+  return depth > 0 ? { paddingLeft: `${1.625 + depth * 0.875}rem` } : undefined;
+}
+
+/**
+ * The fold button under a thread over the threads its agent started, with what they're up to:
+ * "2 started · 1 working, 1 needs you".
+ */
+function StartedThreadsToggle({
+  depth,
+  count,
+  summary,
+  open,
+  onToggle,
+}: {
+  depth: number;
+  count: number;
+  summary: { text: string; needsYou: number } | null;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <SidebarGroupToggle
+      label={`${count} started`}
+      open={open}
+      onToggle={onToggle}
+      depth={depth}
+      title={`${countOf(count, "thread")} its agent started${summary ? `: ${summary.text}` : ""}. Click to ${open ? "hide" : "show"} them.`}
+    >
+      {summary && (
+        <span className={cn("min-w-0 truncate", summary.needsYou > 0 ? "font-medium text-info" : "text-muted-foreground/60")}>· {summary.text}</span>
+      )}
+    </SidebarGroupToggle>
+  );
+}
+
+/** The fold button over a project's Snoozed or Settled threads, or the threads a thread's agent started (see StartedThreadsToggle). */
+function SidebarGroupToggle({
+  label,
+  count,
+  open,
+  onToggle,
+  depth,
+  title,
+  children,
+}: {
+  label: string;
+  /** Shown after the label, if given. */
+  count?: number;
+  open: boolean;
+  onToggle: () => void;
+  /** How deep it's nested under the threads that started it. */
+  depth?: number;
+  title?: string;
+  /** Anything to show after the label and count. */
+  children?: ReactNode;
+}) {
   return (
     <button
-      className="flex h-6.5 w-full items-center gap-1.5 rounded-md pl-6.5 text-left text-xs text-muted-foreground/80 hover:text-sidebar-foreground"
+      className="flex h-6.5 w-full min-w-0 items-center gap-1.5 rounded-md pl-6.5 text-left text-xs text-muted-foreground/80 hover:text-sidebar-foreground"
+      style={nestedIndent(depth)}
       onClick={onToggle}
       aria-expanded={open}
+      title={title}
     >
       <ChevronRight className={cn("size-3 shrink-0 transition-transform", open && "rotate-90")} />
-      {label}
-      <span className="tabular-nums text-muted-foreground/60">{count}</span>
+      <span className="shrink-0">{label}</span>
+      {count !== undefined && <span className="tabular-nums text-muted-foreground/60">{count}</span>}
+      {children}
     </button>
   );
 }
@@ -437,6 +506,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   snoozeChoices: choices,
   openApps,
   actions,
+  depth,
 }: {
   thread: Thread;
   /** The project's GitHub repository, which links are shown relative to. */
@@ -460,6 +530,8 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   /** The editor and terminal its menu opens the folder in. */
   openApps: OpenApps | null;
   actions: RowActions;
+  /** How deep it's nested under the threads that started it. Nested rows can't be dragged: they go where their parent goes. */
+  depth: number;
 }) {
   const indicator = threadIndicator(t.status, attention, tasks);
   return (
@@ -491,7 +563,8 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
       }
       // Not on a busy thread, where a stray click would cut its turn off; the menu and header still offer it.
       action={isSettingUp(t.status) || isBusy(t.status) ? undefined : { label: "Settle", icon: <CircleCheck />, onClick: () => void settleThread(t.id) }}
-      drag={{
+      depth={depth}
+      drag={depth > 0 ? undefined : {
         dragging,
         anyDragging,
         dropPlace,
@@ -631,6 +704,10 @@ export function App() {
   const [settledOpen, setSettledOpen] = useState<Set<string>>(new Set());
   /** Projects whose snoozed threads are shown; they're folded away by default. */
   const [snoozedOpen, setSnoozedOpen] = useState<Set<string>>(new Set());
+  /** Threads whose agent-started threads are shown under them; they're folded away by default. */
+  const [startedOpen, setStartedOpen] = useState<Set<string>>(new Set());
+  /** A settle waiting on the user's answer about the threads it started. */
+  const [settleAsk, setSettleAsk] = useState<{ thread: Thread; children: Thread[] } | null>(null);
   const [dragging, setDragging] = useState<Dragging | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -738,6 +815,35 @@ export function App() {
   const toggle = toggleIn(setCollapsed);
   const toggleSettled = toggleIn(setSettledOpen);
   const toggleSnoozed = toggleIn(setSnoozedOpen);
+  const toggleStarted = toggleIn(setStartedOpen);
+
+  // Settling a thread that started others offers to settle them too.
+  const threadsRef = useRef(threads);
+  threadsRef.current = threads;
+  useEffect(
+    () =>
+      onSettleRequest((threadId) => {
+        const thread = threadsRef.current.find((t) => t.id === threadId);
+        const children = thread ? unsettledDescendants(thread, threadsRef.current) : [];
+        if (thread && children.length > 0) setSettleAsk({ thread, children });
+        else void settleThreadNow(threadId);
+      }),
+    [],
+  );
+  const answerSettle = (withChildren: boolean) => {
+    if (!settleAsk) return;
+    setSettleAsk(null);
+    // The threads as they are now: the agent may have started another since the dialog opened.
+    for (const t of threadsToSettle(settleAsk.thread, threadsRef.current, withChildren)) void settleThreadNow(t.id);
+  };
+
+  // Opening a thread nested under the threads that started it unfolds them, so its row shows.
+  useEffect(() => {
+    if (!openThreadId) return;
+    const ancestors = ancestorIds(openThreadId, threadsRef.current);
+    if (ancestors.length) setStartedOpen((s) => (ancestors.every((id) => s.has(id)) ? s : new Set([...s, ...ancestors])));
+  }, [openThreadId]);
+  const threadNav = useMemo(() => ({ threads, open: (threadId: string) => setView({ kind: "thread", threadId }) }), [threads]);
 
   const openResult = (threadId: string, seq: number | null) => setView({ kind: "thread", threadId, ...(seq === null ? {} : { at: { seq } }) });
 
@@ -885,6 +991,45 @@ export function App() {
             // Folded away, the project shows how many of its threads are waiting on the user.
             const waiting = open ? 0 : activeThreads.filter((t) => waitingOnUser(t, isSeen, tasks[t.id])).length;
             const acceptsProject = dragging?.kind === "project";
+            /** Active threads' rows, with the threads each one's agent started under it (see threadTree.ts). */
+            const activeRows = (nodes: ThreadNode[], depth: number): ReactNode =>
+              nodes.map(({ thread: t, children }) => {
+                const acceptsDrop = depth === 0 && dragging?.kind === "thread" && dragging.projectId === t.projectId;
+                const started = descendants({ thread: t, children });
+                const showStarted = started.length > 0 && startedOpen.has(t.id);
+                return (
+                  <Fragment key={t.id}>
+                    <ActiveThreadRow
+                      thread={t}
+                      repo={p.githubRepo}
+                      titling={titling.has(t.id)}
+                      active={openThreadId === t.id}
+                      renaming={renamingId === t.id}
+                      trailing={timeAgo(t.updatedAt)}
+                      attention={waitingOnUser(t, isSeen, tasks[t.id])}
+                      tasks={tasks[t.id]}
+                      dragging={dragging?.id === t.id}
+                      anyDragging={dragging !== null}
+                      acceptsDrop={acceptsDrop}
+                      dropPlace={acceptsDrop && dropTarget?.id === t.id ? dropTarget.place : null}
+                      snoozeChoices={snoozeChoices(settings)}
+                      openApps={openApps}
+                      actions={rowActions}
+                      depth={depth}
+                    />
+                    {started.length > 0 && (
+                      <StartedThreadsToggle
+                        depth={depth + 1}
+                        count={started.length}
+                        summary={rollUp(started, (c) => waitingOnUser(c, isSeen, tasks[c.id]), tasks)}
+                        open={showStarted}
+                        onToggle={() => toggleStarted(t.id)}
+                      />
+                    )}
+                    {showStarted && activeRows(children, depth + 1)}
+                  </Fragment>
+                );
+              });
             return (
               <div
                 key={p.id}
@@ -913,30 +1058,7 @@ export function App() {
                   </div>
                 </div>
                 {open && projectThreads.length === 0 && <div className="py-1 pl-7 text-xs text-muted-foreground/70">No threads yet</div>}
-                {open &&
-                  activeThreads.map((t) => {
-                    const acceptsDrop = dragging?.kind === "thread" && dragging.projectId === t.projectId;
-                    return (
-                      <ActiveThreadRow
-                        key={t.id}
-                        thread={t}
-                        repo={p.githubRepo}
-                        titling={titling.has(t.id)}
-                        active={openThreadId === t.id}
-                        renaming={renamingId === t.id}
-                        trailing={timeAgo(t.updatedAt)}
-                        attention={waitingOnUser(t, isSeen, tasks[t.id])}
-                        tasks={tasks[t.id]}
-                        dragging={dragging?.id === t.id}
-                        anyDragging={dragging !== null}
-                        acceptsDrop={acceptsDrop}
-                        dropPlace={acceptsDrop && dropTarget?.id === t.id ? dropTarget.place : null}
-                        snoozeChoices={snoozeChoices(settings)}
-                        openApps={openApps}
-                        actions={rowActions}
-                      />
-                    );
-                  })}
+                {open && activeRows(nestThreads(activeThreads), 0)}
                 {open && snoozedThreads.length > 0 && (
                   <>
                     <SidebarGroupToggle label="Snoozed" count={snoozedThreads.length} open={showSnoozed} onToggle={() => toggleSnoozed(p.id)} />
@@ -985,6 +1107,7 @@ export function App() {
         </nav>
       </aside>
 
+      <ThreadNavContext.Provider value={threadNav}>
       <main className="relative flex min-w-0 flex-1 flex-col">
         {view.kind === "empty" && (
           <div className="m-auto flex flex-col items-center gap-1.5 p-6 text-center">
@@ -1053,9 +1176,16 @@ export function App() {
           />
         )}
         {view.kind === "settings" && settings && (
-          <SettingsView settings={settings} onPlan={usage !== null} onSaved={setSettings} templates={templates} projects={projects} section={view.section} />
+          <SettingsView settings={settings} onPlan={usage !== null} onSaved={setSettings} templates={templates} projects={projects} section={view.section} onOpenUsageHistory={() => setView({ kind: "usage-history" })} />
+        )}
+        {view.kind === "usage-history" && (
+          <FormPage title="Usage history" subtitle="Where usage went: per day, by project and by thread.">
+            <UsageHistoryView onOpenThread={(threadId) => setView({ kind: "thread", threadId })} />
+          </FormPage>
         )}
       </main>
+      </ThreadNavContext.Provider>
+      <SettleChildrenDialog request={settleAsk} onSettle={answerSettle} onCancel={() => setSettleAsk(null)} />
 
       {/*
         Drag strip across the top of the window (Electron). Last in the page on purpose: Electron
@@ -1064,7 +1194,7 @@ export function App() {
       */}
       <div className="drag fixed inset-x-0 top-0 z-10 flex h-8 items-center justify-end gap-2 pr-3">
         <ActivitySummary threads={threads} projects={projects} tasks={tasks} isSeen={isSeen} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
-        <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
+        <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={() => setView({ kind: "usage-history" })} />
       </div>
 
       <CommandPalette
@@ -1085,6 +1215,7 @@ export function App() {
         newThreadFromTemplate={newThreadFromTemplate}
         templates={templates}
         openSettings={() => setView({ kind: "settings" })}
+        openUsageHistory={() => setView({ kind: "usage-history" })}
       />
     </div>
   );
@@ -1377,6 +1508,7 @@ const ThreadView = memo(function ThreadView({
               <ThreadStatusIcon indicator={indicator} />
               {indicatorLabel(thread.status, indicator, tasks)}
             </span>
+            {thread.parentId && <StartedBy parentId={thread.parentId} />}
             {thread.branch ? (
               <span className="flex min-w-0 items-center gap-1.5 font-mono" title="Branch">
                 <GitBranch />
@@ -1973,6 +2105,7 @@ function SettingsView({
   templates,
   projects,
   section,
+  onOpenUsageHistory,
 }: {
   settings: Settings;
   onPlan: boolean;
@@ -1980,6 +2113,7 @@ function SettingsView({
   templates: PromptTemplate[];
   projects: Project[];
   section?: "templates";
+  onOpenUsageHistory: () => void;
 }) {
   const [draft, setDraft] = useState(settings);
   /** A snooze length typed but not added yet; Save adds it. */
@@ -2103,6 +2237,13 @@ function SettingsView({
           <Checkbox id="auto-settle-merged" checked={draft.autoSettleMerged} onCheckedChange={(v) => set("autoSettleMerged", v === true)} />
         </SettingRow>
         <SettingRow
+          id="notify-pr-activity"
+          title="Tell threads about failed checks and review comments"
+          description="When checks fail, a reviewer requests changes or new review comments arrive on a PR a thread is implementing (opened from its branch, or marked as implementing by you or an agent), nimis sends the thread a message about it, so it can fix them. Each message starts a turn. Checks and reviews show on linked PRs either way."
+        >
+          <Checkbox id="notify-pr-activity" checked={draft.notifyPrActivity} onCheckedChange={(v) => set("notifyPrActivity", v === true)} />
+        </SettingRow>
+        <SettingRow
           id="jira-site"
           title="Jira site"
           description="Where Jira tickets open, and what lets nimis recognize ticket keys like ABC-123 in your messages. Filled in from the first Atlassian link nimis sees."
@@ -2178,6 +2319,11 @@ function SettingsView({
             onChange={(v) => set("usageStopPercent", v === "off" ? null : Number(v))}
             disabled={!onPlan}
           />
+        </SettingRow>
+        <SettingRow title="Usage history" description="What threads have used, per day, by project and by thread, from what nimis recorded as their turns finished.">
+          <Button variant="outline" size="sm" onClick={onOpenUsageHistory}>
+            Open
+          </Button>
         </SettingRow>
         <SettingRow
           id="alert-sound"

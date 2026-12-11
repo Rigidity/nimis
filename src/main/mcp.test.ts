@@ -6,6 +6,8 @@ import { FakeRunner } from "../sandbox/fakeRunner";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import { makeProject, sh, waitFor } from "../test/helpers";
+import { parseSenderNote, toolThreadId } from "@shared/threadRefs";
+import { buildItems } from "../renderer/src/timelineItems";
 import { childPermissionMode, nimisMcp, type NimisToolName } from "./mcp";
 
 /** A project whose origin is acme/app on GitHub, with one local thread that has finished its first turn. */
@@ -225,6 +227,23 @@ describe("steering threads", () => {
     expect(t.runnerThreads.find((r) => r.id === plain.id)).toMatchObject({ model: "claude-opus-5-5", effort: "medium", cwd: t.repo });
     // Empty before the note saying who sent it, so not sent.
     expect(await t.fails("create_thread", { prompt: "  " })).toMatch(/empty/);
+  });
+
+  it("records which thread started a thread, and forgets it when that thread is deleted", async () => {
+    const t = await setUp();
+    const created = await t.json("create_thread", { prompt: "Child work", workspace: "local" });
+    await waitFor(() => t.statusOf(created.id) === "idle", "the child's first turn");
+    expect(t.thread(created.id)!.parentId).toBe(t.self);
+    // Agents see it too.
+    expect((await t.json("list_threads")).find((th: { id: string }) => th.id === created.id)).toMatchObject({ startedBy: t.self });
+    // Threads the user starts have no parent.
+    expect(t.thread(t.self)!.parentId).toBeNull();
+
+    await t.backend.deleteThread(t.self, false);
+    expect(t.thread(created.id)!.parentId).toBeNull();
+    // The renderer hears that the child has no parent now.
+    const update = t.events.findLast((e) => e.type === "thread-updated" && e.thread.id === created.id);
+    expect(update).toMatchObject({ thread: { parentId: null } });
   });
 
   it("lets an agent pick a new thread's permission mode, up to its own", async () => {
@@ -512,5 +531,36 @@ describe("the fake agent's mcp trigger", () => {
     });
     expect(results.map((r) => r.is_error)).toEqual([true, false]);
     expect(JSON.parse((results[1].content as { text: string }[])[0].text)).toEqual([expect.not.objectContaining({ links: expect.anything() })]);
+  });
+});
+
+describe("the fake agent's spawn trigger", () => {
+  it("starts two threads that know who started them, and that the coordinator's chat and theirs can link back", async () => {
+    const t = await makeProject();
+    const coordinator = await t.backend.createThread({ projectId: t.project.id, prompt: "spawn", workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => t.statusOf(coordinator.id) === "idle", "the coordinator's turn");
+    const children = t.backend.listThreads().filter((th) => th.id !== coordinator.id);
+    expect(children.map((c) => [c.title, c.parentId])).toEqual(
+      expect.arrayContaining([
+        ["Parser work", coordinator.id],
+        ["Build check", coordinator.id],
+      ]),
+    );
+
+    // Each of the coordinator's nimis tool calls names the thread it started or messaged, as the timeline shows it.
+    const named = buildItems(t.backend.getEvents(coordinator.id))
+      .flatMap((item) => (item.kind === "tools" ? item.tools : []))
+      .map((tool) => [tool.name, toolThreadId(tool.name, tool.input, tool.result?.text, tool.result?.isError)]);
+    const buildCheck = children.find((c) => c.title === "Build check")!.id;
+    const parser = children.find((c) => c.title === "Parser work")!.id;
+    expect(named).toEqual([
+      ["mcp__nimis__create_thread", parser],
+      ["mcp__nimis__create_thread", buildCheck],
+      ["mcp__nimis__send_message", buildCheck],
+    ]);
+
+    // And the started thread's first message names the coordinator as its sender.
+    const first = t.backend.getEvents(buildCheck).find((e) => e.event.kind === "user")!.event as { text: string };
+    expect(parseSenderNote(first.text)).toEqual({ text: "Run a tool to check the build", senderId: coordinator.id });
   });
 });

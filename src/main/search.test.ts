@@ -152,7 +152,7 @@ describe("Store.search", () => {
     store.appendEvent(byMessage.id, user("the login page is broken"));
     const byTitle = addThread(store, "Fix login redirect");
     const byLink = addThread(store, "Other");
-    store.saveLink({ id: "l1", threadId: byLink.id, kind: "github-issue", ref: "Rigidity/nimis#12", url: null, role: "implementing", source: "user", title: "Login fails on Safari", state: "open", createdAt: 1, updatedAt: 1, dismissed: false });
+    store.saveLink({ id: "l1", threadId: byLink.id, kind: "github-issue", ref: "Rigidity/nimis#12", url: null, role: "implementing", source: "user", title: "Login fails on Safari", state: "open", pr: null, createdAt: 1, updatedAt: 1, dismissed: false });
     const results = store.search("login");
     expect(results.map((r) => r.threadId)).toEqual([byLink.id, byTitle.id, byMessage.id]);
     expect(results[0]).toMatchObject({ title: false, links: ["Rigidity/nimis#12"], hits: [] });
@@ -163,7 +163,7 @@ describe("Store.search", () => {
   it("matches refs whole, and leaves out removed links", () => {
     const { store } = makeStore();
     const twelve = addThread(store, "Twelve");
-    const link = { kind: "github-pr" as const, url: null, role: "implementing" as const, source: "user" as const, title: null, state: "open", createdAt: 1, updatedAt: 1, dismissed: false };
+    const link = { kind: "github-pr" as const, url: null, role: "implementing" as const, source: "user" as const, title: null, state: "open", pr: null, createdAt: 1, updatedAt: 1, dismissed: false };
     store.saveLink({ ...link, id: "a", threadId: twelve.id, ref: "Rigidity/nimis#12" });
     const other = addThread(store, "Fixes #123");
     store.saveLink({ ...link, id: "b", threadId: other.id, ref: "Rigidity/nimis#123" });

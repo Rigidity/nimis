@@ -19,6 +19,7 @@ import {
   type MessageAttachment,
   type PermissionMode,
   type PlanUsage,
+  type TurnUsage,
   type Project,
   type QueuedMessagePatch,
   type QueueSend,
@@ -92,6 +93,7 @@ import {
   pickGitHubRepo,
   type ToolCall,
 } from "./links";
+import { NIMIS_NOTE, prActivity, prActivityMessage } from "./prActivity";
 import { nimisMcp } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import type { PromptTemplate, TemplateInput } from "@shared/templates";
@@ -101,7 +103,7 @@ import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
 import { messageContent, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
-import type { ChangeSection, ChangeTotals, ThreadChanges } from "@shared/types";
+import type { ChangeSection, ChangeTotals, PrStatus, ThreadChanges } from "@shared/types";
 import { type AgentRunner, readTranscript, type RunnerFactory, type SafetyCheck, ThreadRunner, type TranscriptReader } from "./runner";
 import { answeredUuids, inOwnTurn, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
@@ -277,6 +279,7 @@ export const DEFAULT_SETTINGS: Settings = {
   jiraSite: "",
   autoLink: true,
   autoSettleMerged: true,
+  notifyPrActivity: false,
   snoozeMinutes: [...DEFAULT_SNOOZE_MINUTES],
   alertSound: true,
   alertBounce: true,
@@ -466,6 +469,11 @@ export class Backend {
    * the user resumes it or the queue empties.
    */
   private queuePaused = new Map<string, string>();
+  /**
+   * PR links with news a thread couldn't be told yet (it was setting up, say), by link id: the status
+   * that news is measured from. Kept in memory, so a restart forgets it.
+   */
+  private untoldSince = new Map<string, PrStatus>();
   /**
    * Queued messages open in an editor, which are held until editing ends, with the editor holding each
    * (see QueuedMessage.editor). In memory only: a restart closes every editor.
@@ -867,6 +875,11 @@ export class Backend {
     return this.usage;
   }
 
+  /** The usage history since `since`, oldest first (see TurnUsage). */
+  getUsageHistory(since: number): TurnUsage[] {
+    return this.store.listTurnUsage(since);
+  }
+
   /**
    * Works out again whether work is stopped, after usage was reported, the threshold changed or a
    * weekly limit reset. Stops all work when it has just been crossed.
@@ -1200,6 +1213,7 @@ export class Backend {
       forkedFrom: fork?.origin ?? null,
       createdAt: now,
       updatedAt: now,
+      parentId: fromThread ?? null,
     });
     this.emit({ type: "thread-updated", thread });
     const uuid = randomUUID();
@@ -1443,6 +1457,13 @@ export class Backend {
    * `fromThread` is the thread whose agent sent it through nimis's tools; the user's own messages have none.
    */
   sendMessage(threadId: string, text: string, fromThread?: string, uploads?: AttachmentUpload[]): void {
+    // Writing to a snoozed thread yourself means you're back on it; another thread's agent doesn't.
+    this.deliverMessage(threadId, text, { fromThread, uploads, unsnooze: fromThread === undefined });
+  }
+
+  /** See sendMessage. `unsnooze` brings a snoozed thread back. */
+  private deliverMessage(threadId: string, text: string, how: { fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean }): void {
+    const { fromThread, uploads } = how;
     const thread = this.mustThread(threadId);
     this.checkCanSend(thread);
     const trimmed = text.trim();
@@ -1453,8 +1474,7 @@ export class Backend {
     // done, even if the message waits in the queue.
     this.cancelSettleAfterTurn(threadId);
     if (thread.settledAt !== null) this.unsettleThread(threadId);
-    // Writing to a snoozed thread yourself means you're back on it; another thread's agent doesn't.
-    if (thread.snoozedUntil !== null && fromThread === undefined) this.unsnoozeThread(threadId);
+    if (thread.snoozedUntil !== null && how.unsnooze) this.unsnoozeThread(threadId);
     const waiting = this.store.listQueue(threadId).length > 0 && !this.queuePaused.has(threadId);
     if (!this.resumes.has(threadId) && (isBusy(thread.status) || waiting)) {
       this.store.enqueue({ id: randomUUID(), threadId, text: trimmed, attachments, createdAt: Date.now() });
@@ -1484,7 +1504,8 @@ export class Backend {
   private sendNow(threadId: string, text: string, attachments: MessageAttachment[], steer = false): void {
     const uuid = randomUUID();
     this.appendEvent(threadId, { kind: "user", text, uuid, ...withAttachments(attachments) });
-    this.detectLinks(threadId, (ctx) => linksInUserText(text, ctx));
+    // nimis's own notes quote CI output, which can name anything.
+    if (!text.startsWith(NIMIS_NOTE)) this.detectLinks(threadId, (ctx) => linksInUserText(text, ctx));
     // Waiting to be resumed after a restart: the resume sends it along with the rest.
     const held = this.resumes.get(threadId);
     if (held) held.push({ text, uuid, ...withAttachments(attachments) });
@@ -1830,20 +1851,27 @@ export class Backend {
   }
 
   /**
-   * Records plan usage as this turn left it, for the turn's summary, with an estimate of the
-   * turn's own share of each limit. Only a session that reports usage (one on a plan) is stamped
-   * or counted toward calibration.
+   * Records what this turn spent in the usage history, and on a plan, plan usage as the turn left
+   * it, for the turn's summary, with an estimate of the turn's own share of each limit. Only a
+   * session that reports usage (one on a plan) is stamped or counted toward calibration. Runs
+   * before the thread's running cost is updated from this result.
    */
   private recordTurnUsage(threadId: string, result: Extract<SDKMessage, { type: "result" }>): void {
+    const thread = this.store.getThread(threadId);
+    const cost = turnCost(result as unknown as Record<string, unknown>, thread?.costUsd ?? 0);
     // A session that never reported usage is on an API key, so what it spends isn't plan usage.
-    if (!this.usage || !this.reportingSessions.has(threadId)) return;
-    const cost = turnCost(result as unknown as Record<string, unknown>, this.store.getThread(threadId)?.costUsd ?? 0);
-    this.calibration = calibrate(this.calibration, this.usage, cost, this.usageInFlight(threadId, "turn"));
-    this.store.setSetting(CALIBRATION_KEY, this.calibration);
-    const shares = cost === null ? {} : estimateShares(this.calibration, cost);
-    // A limit that has reset since the last report shows as empty, as the meter shows it. The
-    // readings are only for the meter's pace, so they stay out of the stored event.
-    this.appendEvent(threadId, { kind: "usage", usage: withoutReadings(usageAt(this.usage, Date.now())), shares });
+    let shares: Record<string, number> | null = null;
+    if (this.usage && this.reportingSessions.has(threadId)) {
+      this.calibration = calibrate(this.calibration, this.usage, cost, this.usageInFlight(threadId, "turn"));
+      this.store.setSetting(CALIBRATION_KEY, this.calibration);
+      shares = cost === null ? {} : estimateShares(this.calibration, cost);
+      // A limit that has reset since the last report shows as empty, as the meter shows it. The
+      // readings are only for the meter's pace, so they stay out of the stored event.
+      this.appendEvent(threadId, { kind: "usage", usage: withoutReadings(usageAt(this.usage, Date.now())), shares });
+    }
+    // A turn of unknown cost has nothing to add to the history. Late results from a deleted thread aren't kept either.
+    if (cost === null || !thread) return;
+    this.store.insertTurnUsage({ threadId, projectId: thread.projectId, threadTitle: thread.title, at: Date.now(), costUsd: cost, shares });
   }
 
   /**
@@ -2586,6 +2614,8 @@ export class Backend {
     this.resumes.delete(threadId);
     this.setupResumes.delete(threadId);
     this.forgetQueue(threadId);
+    this.forgetUntold(this.store.getThread(threadId)?.links ?? []);
+    const children = this.store.childThreadIds(threadId);
     this.store.deleteThread(threadId);
     this.cleanupTried.delete(threadId);
     this.settleWaiting.delete(threadId);
@@ -2595,6 +2625,11 @@ export class Backend {
     this.images?.removeThread(threadId);
     this.changes.forget(threadId);
     this.emit({ type: "thread-deleted", threadId });
+    // The threads it started have no parent now (the database forgot it).
+    for (const id of children) {
+      const child = this.store.getThread(id);
+      if (child) this.emit({ type: "thread-updated", thread: child });
+    }
     return { keptBranch };
   }
 
@@ -2804,6 +2839,8 @@ export class Backend {
     const link = this.mustLink(threadId, linkId);
     if (link.dismissed) return;
     this.store.saveLink({ ...link, dismissed: true, source, updatedAt: Date.now() });
+    // Added back, it starts afresh (see mergeLink).
+    this.untoldSince.delete(linkId);
     this.emitThread(threadId);
   }
 
@@ -3038,20 +3075,96 @@ export class Backend {
       for (const link of thread.links) {
         const ref = parseGitHubRef(link.ref);
         const item = ref && answers.get(ref.repo.toLowerCase())?.items[ref.number];
-        if (item) found.push({ ...githubLink(ref.repo, item.kind, item.number), title: item.title, state: item.state });
+        if (item) found.push({ ...githubLink(ref.repo, item.kind, item.number), title: item.title, state: item.state, pr: item.pr });
       }
+      /** PRs opened from the thread's own branch. */
+      const ownPrs = new Set<string>();
       for (const pr of (branchRepo && answers.get(branchRepo.toLowerCase())?.heads[thread.branch!]) || []) {
         // Opened from the thread's own branch: the thread is working on it.
-        found.push({ ...githubLink(branchRepo!, "github-pr", pr.number), role: "implementing", upgrades: true, title: pr.title, state: pr.state });
+        ownPrs.add(`${branchRepo}#${pr.number}`.toLowerCase());
+        found.push({ ...githubLink(branchRepo!, "github-pr", pr.number), role: "implementing", upgrades: true, title: pr.title, state: pr.state, pr: pr.pr });
       }
       const fresh = found.filter((f) => !changed.has(`${threadId} ${f.ref.toLowerCase()}`));
+      const notes = this.prNotes(thread, fresh, ownPrs);
       if (fresh.length) this.saveLinks(threadId, fresh, "auto");
+      if (notes.length && this.canTakeNote(thread)) {
+        for (const note of notes) {
+          this.untoldSince.delete(note.linkId);
+          this.sendNimisNote(threadId, note.text);
+        }
+      } else {
+        // Told on a later look, measured from what the thread last heard about.
+        for (const note of notes) if (!this.untoldSince.has(note.linkId)) this.untoldSince.set(note.linkId, note.before);
+      }
       // What GitHub has now answered about counts again, if it was waiting for that after an unsettle.
       const unchecked = this.uncheckedSinceSettled.get(threadId);
       for (const ref of unchecked ?? []) {
         if (answers.has(parseGitHubRef(ref)?.repo ?? "")) unchecked!.delete(ref);
       }
       if (unchecked?.size === 0) this.uncheckedSinceSettled.delete(threadId);
+    }
+  }
+
+  /**
+   * The messages to send a thread about new failed checks and review comments on the PRs it's
+   * implementing, as GitHub now reports them in `found`, with the status each is measured from; none
+   * unless Settings.notifyPrActivity is on. Only PRs the thread surely works on count: ones opened
+   * from its branch (`ownPrs`), and ones you or an agent marked as implementing; nimis's own guess
+   * from a mention could be anyone's PR. A PR not looked at since the thread was settled starts
+   * afresh, since what happened meanwhile is what the user came back to.
+   */
+  private prNotes(thread: Thread, found: FoundLink[], ownPrs: Set<string>): { linkId: string; before: PrStatus; text: string }[] {
+    if (!this.getSettings().notifyPrActivity || thread.settledAt !== null) {
+      // What happened while notes were off isn't news when they're turned on again.
+      this.forgetUntold(thread.links);
+      return [];
+    }
+    const unchecked = this.uncheckedSinceSettled.get(thread.id);
+    // The thread's own PR is found twice, by number and by branch: one message for it.
+    const seen = new Set<string>();
+    return found.flatMap((f) => {
+      const link = thread.links.find((l) => l.ref.toLowerCase() === f.ref.toLowerCase());
+      const ref = parseGitHubRef(f.ref);
+      if (!ref || !link || link.kind !== "github-pr" || link.role !== "implementing" || f.pr === undefined || seen.has(link.id)) return [];
+      seen.add(link.id);
+      if (link.source === "auto" && !ownPrs.has(link.ref.toLowerCase())) return [];
+      if (unchecked?.has(link.ref.toLowerCase())) {
+        this.untoldSince.delete(link.id);
+        return [];
+      }
+      const before = this.untoldSince.get(link.id) ?? link.pr;
+      const activity = prActivity(before, f.pr);
+      if (!activity) this.untoldSince.delete(link.id);
+      return activity && before ? [{ linkId: link.id, before, text: prActivityMessage(ref.repo, ref.number, activity) }] : [];
+    });
+  }
+
+  /** Forgets what these links' threads weren't told yet (see untoldSince). */
+  private forgetUntold(links: ThreadLink[]): void {
+    for (const link of links) this.untoldSince.delete(link.id);
+  }
+
+  /**
+   * Whether a message from nimis could be sent to the thread now (see sendMessage), without jumping
+   * ahead of messages the user left paused in its queue.
+   */
+  private canTakeNote(thread: Thread): boolean {
+    if (this.queuePaused.has(thread.id) && this.store.listQueue(thread.id).length) return false;
+    try {
+      this.checkCanSend(thread);
+      this.checkUsageStop();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Sends a thread a message from nimis itself, as the user would (it isn't unsnoozed). Logs why it couldn't, if it couldn't. */
+  private sendNimisNote(threadId: string, text: string): void {
+    try {
+      this.deliverMessage(threadId, text, { unsnooze: false });
+    } catch (err) {
+      console.warn(`[nimis] Couldn't tell thread ${threadId} about its PR: ${errorMessage(err)}`);
     }
   }
 

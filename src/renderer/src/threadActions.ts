@@ -13,7 +13,28 @@ export function snoozeChoices(settings: Settings | null): readonly number[] {
 export const snoozeThread = (threadId: string, minutes: number) => window.nimis.snoozeThread(threadId, minutes).catch(showError);
 export const unsnoozeThread = (threadId: string) => window.nimis.unsnoozeThread(threadId).catch(showError);
 
-export const settleThread = (threadId: string) => window.nimis.settleThread(threadId).catch(showError);
+/** Settles the thread now, with no questions. */
+export const settleThreadNow = (threadId: string) => window.nimis.settleThread(threadId).catch(showError);
+
+/** What the app does when the user asks to settle a thread; see onSettleRequest. */
+let settleRequest: ((threadId: string) => void) | null = null;
+
+/**
+ * Has `handler` take the user's requests to settle a thread (from the sidebar, the header or the
+ * palette), so the app can offer to settle the threads it started too. Returns how to stop.
+ */
+export function onSettleRequest(handler: (threadId: string) => void): () => void {
+  settleRequest = handler;
+  return () => {
+    if (settleRequest === handler) settleRequest = null;
+  };
+}
+
+/** The user asked to settle the thread: the app may ask about the threads it started first. */
+export const settleThread = async (threadId: string): Promise<void> => {
+  if (settleRequest) settleRequest(threadId);
+  else await settleThreadNow(threadId);
+};
 export const unsettleThread = (threadId: string) => window.nimis.unsettleThread(threadId).catch(showError);
 
 export const regenerateTitle = (threadId: string) => window.nimis.regenerateTitle(threadId).catch(showError);

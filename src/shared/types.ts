@@ -157,6 +157,11 @@ export interface Thread {
   attentionAt: number | null;
   /** The issues, PRs and tickets linked to the thread (not ones removed from it), oldest first. */
   links: ThreadLink[];
+  /**
+   * The thread whose agent started this one through nimis's tools (create_thread), or null if the
+   * user started it, or that thread has been deleted.
+   */
+  parentId: string | null;
   /** Where the thread was forked from, if it's a fork (see NimisApi.createThread's `fork`). */
   forkedFrom: ForkOrigin | null;
 }
@@ -192,6 +197,37 @@ export type LinkKind = "github-issue" | "github-pr" | "jira";
 /** A GitHub issue's or PR's state, as nimis stores it on a link. */
 export type GitHubState = "open" | "draft" | "merged" | "closed";
 
+/** How a PR's checks stand on its latest commit, as GitHub rolls them up. */
+export type ChecksState = "passing" | "failing" | "pending";
+
+/** What a PR's reviews decide, as GitHub sums them up. */
+export type ReviewState = "approved" | "changes-requested" | "review-required";
+
+/** A check that failed on a PR's latest commit. */
+export interface FailedCheck {
+  name: string;
+  /** Where its details are (a CI run's page), if GitHub gave one. */
+  url: string | null;
+  /** What the check said about itself (its output's title and summary, or a status's description), shortened; null if nothing. */
+  summary: string | null;
+}
+
+/** An open PR's CI and review status. */
+export interface PrStatus {
+  /** The commit the checks ran on, or null if GitHub didn't say. */
+  head: string | null;
+  /** Null when the commit has no checks. */
+  checks: ChecksState | null;
+  /** The checks that failed (some may have while others still run). */
+  failed: FailedCheck[];
+  /** How many checks haven't finished yet. */
+  running: number;
+  /** Null when the repository doesn't require reviews and nobody has reviewed. */
+  review: ReviewState | null;
+  /** Review threads not resolved yet (of the first 100). */
+  unresolved: number;
+}
+
 /** What the thread is doing with the linked item. */
 export type LinkRole = "implementing" | "reviewing";
 
@@ -216,6 +252,8 @@ export interface ThreadLink {
   title: string | null;
   /** GitHub: "open", "draft", "merged" or "closed"; Jira: its status name. Null until known. */
   state: string | null;
+  /** An open or draft PR's checks and reviews, as GitHub last reported them. Null for anything else, or until GitHub has been asked. */
+  pr: PrStatus | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -475,6 +513,11 @@ export interface Settings {
   autoLink: boolean;
   /** Settle a thread once every PR linked to it has been merged or closed (seen happen, not already so when linked). */
   autoSettleMerged: boolean;
+  /**
+   * Send a thread a message when checks fail, or new review comments arrive, on a PR it's
+   * implementing, so it can fix them. Off by default, since each message starts a turn.
+   */
+  notifyPrActivity: boolean;
   /** The lengths a thread can be snoozed for, in minutes, shortest first. */
   snoozeMinutes: number[];
   /** Play a sound when a thread needs the user (it finished, failed or wants an approval). */
@@ -584,6 +627,31 @@ export interface PlanUsage {
   windows: UsageWindow[];
   /** When Claude Code reported it. */
   at: number;
+}
+
+/**
+ * One finished turn in the usage history (see the turn_usage migration in src/main/db.ts). Kept
+ * after its thread and project are deleted.
+ */
+export interface TurnUsage {
+  threadId: string;
+  projectId: string;
+  /** The thread's title now, or its final title once it's deleted. */
+  threadTitle: string;
+  /** False once the thread is deleted. */
+  threadExists: boolean;
+  /** Null once the project is removed. */
+  projectName: string | null;
+  /** When the turn finished. */
+  at: number;
+  /** What the turn cost at API list prices. On a plan it's spent from the plan's limits instead. */
+  costUsd: number;
+  /**
+   * On a plan (a session that reported plan usage), the turn's estimated share of each limit it could
+   * be estimated for, by window id (empty until nimis has learned enough, see src/main/usage.ts).
+   * Null off a plan, as with an API key.
+   */
+  shares: Record<string, number> | null;
 }
 
 const WINDOW_LABELS: Record<string, string> = {
@@ -1016,6 +1084,8 @@ export interface NimisApi {
 
   /** The plan's usage limits as last reported, or null before any session has reported them. */
   getUsage(): Promise<PlanUsage | null>;
+  /** Usage history: the turns that finished at or after `since` (ms since the epoch), oldest first. */
+  getUsageHistory(since: number): Promise<TurnUsage[]>;
 
   /** The thread's browser page, or null if it has none open. */
   getBrowser(threadId: string): Promise<BrowserState | null>;

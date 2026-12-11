@@ -3,6 +3,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, type StoredEvent } from "@shared/types";
 import { toolLabel, toolSummary } from "@shared/tools";
+import { parseSenderNote, toolThreadId } from "@shared/threadRefs";
 import { Conversation, ConversationContent, ConversationScrollButton } from "@/components/ai-elements/conversation";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { Shimmer } from "@/components/ai-elements/shimmer";
@@ -13,6 +14,7 @@ import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
 import { AttachmentList } from "./Attachments";
 import { AutoSettledRow, LinkedRow, RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
+import { SenderLine, ToolThreadLine } from "./ThreadRefs";
 import { useLiveTasks, useThreadPartial } from "./state";
 import { EARLIER_ROWS, firstShownRow, rowOfMessage } from "./timelineWindow";
 import { SubagentControls, SubagentList, SubagentSheet, SubagentStats, SubagentStatusBadge, subagentName } from "./Subagents";
@@ -83,12 +85,15 @@ function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?:
   );
 }
 
-function ToolCall({ item, approval, live }: { item: ToolItem; approval?: ApprovalRequest; live: boolean }) {
+function ToolCall({ item, approval, live, threadId }: { item: ToolItem; approval?: ApprovalRequest; live: boolean; threadId?: string }) {
   const state = toolCallState(item, !!approval, live);
   const command = bashCommand(item.name, item.input);
   const label = toolLabel(item.name);
   const images = item.result?.images ?? [];
   const output = item.result && !item.result.isError ? item.result.text.slice(0, 20000) || (images.length ? undefined : "(no output)") : undefined;
+  // The thread one of nimis's own tools read, messaged, started or changed, unless it's this one.
+  const named = toolThreadId(item.name, item.input, item.result?.text, item.result?.isError);
+  const otherThread = named !== threadId ? named : null;
   return (
     // Open while waiting for approval so the full input is visible before deciding.
     <Tool defaultOpen={!!approval} className="rounded-none border-0 not-first:border-t">
@@ -101,6 +106,7 @@ function ToolCall({ item, approval, live }: { item: ToolItem; approval?: Approva
         // An auto-rejected call is denied; its badge says so, and by what.
         status={item.auto === "rejected" && <AutoAnsweredBadge auto="rejected" />}
       />
+      {otherThread && <ToolThreadLine threadId={otherThread} started={item.name === "mcp__nimis__create_thread"} />}
       <ToolContent>
         <ToolInput input={item.input} code={command} language="bash" />
         <ToolOutput output={output} errorText={item.result?.isError ? item.result.text : undefined} />
@@ -510,17 +516,22 @@ const ItemList = memo(function ItemList({
   return items.slice(from).map((item, i) => {
     const index = from + i;
     switch (item.kind) {
-      case "user":
+      case "user": {
+        // A message another thread's agent sent ends with a note naming it, shown as a link instead.
+        const sent = parseSenderNote(item.text);
+        const text = sent?.text ?? item.text;
         return (
           <Message key={item.key} from="user" className="max-w-[82%]" data-seq={item.key}>
             {item.attachments && <AttachmentList threadId={ctx.threadId} attachments={item.attachments} large className="ml-auto justify-end" />}
-            {item.text && (
+            {text && (
               <MessageContent className="whitespace-pre-wrap break-words">
-                <TextWithLinks text={item.text} />
+                <TextWithLinks text={text} />
               </MessageContent>
             )}
+            {sent && <SenderLine senderId={sent.senderId} />}
           </Message>
         );
+      }
       case "assistant-text": {
         const forkSeq = ctx.forkAnchors.get(item.key);
         return (
@@ -538,7 +549,7 @@ const ItemList = memo(function ItemList({
             {item.tools.map((t) => {
               const agent = isAgentTool(t.name) ? ctx.timeline.agents.get(t.id) : undefined;
               if (agent) return <SubagentCard key={t.key} agent={agent} ctx={ctx} />;
-              return <ToolCall key={t.key} item={t} approval={ctx.approvalFor.get(t.id)} live={liveAfter !== null && index > liveAfter} />;
+              return <ToolCall key={t.key} item={t} approval={ctx.approvalFor.get(t.id)} live={liveAfter !== null && index > liveAfter} threadId={ctx.threadId} />;
             })}
           </div>
         );
