@@ -26,6 +26,7 @@ import {
   isAgentTool,
   type Item,
   placeApprovals,
+  resumedLabel,
   type Subagent,
   type SubagentStatus,
   subagentStatus,
@@ -561,17 +562,26 @@ const ItemList = memo(function ItemList({
         return <AutoSettledRow key={item.key} links={item.links} />;
       case "error":
         return <ErrorRow key={item.key} text={item.text} />;
-      case "resumed":
+      case "resumed": {
+        const lost = item.lostTasks?.map((t) => t.description).join(" · ");
         return (
-          <div key={item.key} className="flex items-center gap-2.5 text-xs text-info">
-            <Separator className="flex-1" />
-            <span className="flex items-center gap-1.5">
-              <RotateCcw className="size-3" />
-              nimis restarted during this turn and picked it up again
-            </span>
-            <Separator className="flex-1" />
+          <div key={item.key} className="flex flex-col gap-1 text-xs">
+            <div className="flex items-center gap-2.5 text-info">
+              <Separator className="flex-1" />
+              <span className="flex items-center gap-1.5">
+                <RotateCcw className="size-3 shrink-0" />
+                {resumedLabel(item)}
+              </span>
+              <Separator className="flex-1" />
+            </div>
+            {lost && (
+              <p className="truncate text-center text-muted-foreground" title={lost}>
+                Ended: {lost}
+              </p>
+            )}
           </div>
         );
+      }
       case "result": {
         const bad = !item.ok && !item.stopped;
         const spend = turnSpend(item);
