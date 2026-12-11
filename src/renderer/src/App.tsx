@@ -1164,21 +1164,21 @@ const Composer = memo(function Composer({
   // submitting it from inside would send the message too.
   return (
     <>
-    {fillDialog}
-    <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => send(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
-      <ComposerAttachments />
-      <PromptInputBody>
-        <PromptInputTextarea ref={textareaRef} className="min-h-13" placeholder={placeholder} value={draft} disabled={!canSend} readOnly={guard.sending} onChange={(e) => setDraft(e.target.value)} />
-      </PromptInputBody>
-      <PromptInputFooter>
-        <ComposerOptions threadId={threadId} permissionMode={permissionMode} effort={effort} />
-        <div className="flex items-center gap-1">
-          <SnippetMenu snippets={snippets} onPick={insertSnippet} returnFocus={focusComposer} disabled={!canSend || guard.sending} />
-          <AttachButton disabled={!canSend || guard.sending} />
-          <ComposerSend threadId={threadId} busy={busy} canSend={canSend && !guard.sending} hasText={!!draft.trim()} />
-        </div>
-      </PromptInputFooter>
-    </PromptInput>
+      {fillDialog}
+      <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => send(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
+        <ComposerAttachments />
+        <PromptInputBody>
+          <PromptInputTextarea ref={textareaRef} className="min-h-13" placeholder={placeholder} value={draft} disabled={!canSend} readOnly={guard.sending} onChange={(e) => setDraft(e.target.value)} />
+        </PromptInputBody>
+        <PromptInputFooter>
+          <ComposerOptions threadId={threadId} permissionMode={permissionMode} effort={effort} />
+          <div className="flex items-center gap-1">
+            <SnippetMenu snippets={snippets} onPick={insertSnippet} returnFocus={focusComposer} disabled={!canSend || guard.sending} />
+            <AttachButton disabled={!canSend || guard.sending} />
+            <ComposerSend threadId={threadId} busy={busy} canSend={canSend && !guard.sending} hasText={!!draft.trim()} />
+          </div>
+        </PromptInputFooter>
+      </PromptInput>
     </>
   );
 });
@@ -1559,13 +1559,18 @@ function NewThread({
   onCreated: (t: Thread) => void;
 }) {
   const [prompt, setPrompt] = useState("");
-  const [workspace, setWorkspace] = useState<Workspace>(requested ?? "worktree");
+  // What the thread will run with: one state, so a template's presets apply to the latest choices.
+  const [choices, setChoices] = useState<{ workspace: Workspace; permissionMode: PermissionMode; model: string; effort: EffortLevel }>(() => ({
+    workspace: requested ?? "worktree",
+    permissionMode: settings.defaultPermissionMode,
+    model: settings.defaultModel,
+    effort: settings.defaultEffort,
+  }));
+  const choose = (patch: Partial<typeof choices>) => setChoices((c) => ({ ...c, ...patch }));
+  const { workspace, permissionMode: mode, model, effort } = choices;
   useEffect(() => {
-    if (requested) setWorkspace(requested);
+    if (requested) choose({ workspace: requested });
   }, [requested, request]);
-  const [mode, setMode] = useState<PermissionMode>(settings.defaultPermissionMode);
-  const [model, setModel] = useState(settings.defaultModel);
-  const [effort, setEffort] = useState<EffortLevel>(settings.defaultEffort);
   // Set from the submit on, while the files are read and the thread is made.
   const { sending: submitting, ...guard } = useSendGuard();
   const promptRef = useRef<HTMLTextAreaElement>(null);
@@ -1577,12 +1582,9 @@ function NewThread({
   // blanks are filled in; cancelling leaves the page as it was.
   const applyTemplate = (t: PromptTemplate) =>
     fill(t, (text) => {
-      const next = applyPresets({ workspace, permissionMode: mode, model, effort }, t);
       setPrompt(text);
-      setWorkspace(next.workspace);
-      setMode(next.permissionMode);
-      setModel(next.model);
-      setEffort(next.effort);
+      // From the choices as they are now: they may have changed while the template's blanks were being filled in.
+      setChoices((c) => applyPresets(c, t));
       setTimeout(() => promptRef.current && focusAtEnd(promptRef.current), 0);
     });
   // One picked in the command palette.
@@ -1622,7 +1624,7 @@ function NewThread({
               variant="outline"
               size="sm"
               value={workspace}
-              onValueChange={(v) => v && setWorkspace(v as Workspace)}
+              onValueChange={(v) => v && choose({ workspace: v as Workspace })}
               aria-label="Where the thread runs"
             >
               <ToggleGroupItem value="worktree" className="h-7 gap-1.5 px-2.5 text-xs">
@@ -1632,8 +1634,8 @@ function NewThread({
                 <HardDrive className="size-3.5" /> Local
               </ToggleGroupItem>
             </ToggleGroup>
-            <PermissionSelect pill value={mode} onChange={setMode} />
-            <ModelEffortMenu model={model} onModelChange={setModel} effort={effort} onEffortChange={setEffort} />
+            <PermissionSelect pill value={mode} onChange={(permissionMode) => choose({ permissionMode })} />
+            <ModelEffortMenu model={model} onModelChange={(model) => choose({ model })} effort={effort} onEffortChange={(effort) => choose({ effort })} />
           </PromptInputTools>
           <div className="flex items-center gap-1">
             <TemplateMenu templates={offered} onPick={applyTemplate} onManage={onManageTemplates} returnFocus={focusPrompt} disabled={submitting} />

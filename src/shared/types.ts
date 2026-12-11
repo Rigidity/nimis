@@ -13,6 +13,10 @@ export const PERMISSION_MODES: { value: PermissionMode; label: string }[] = [
   { value: "bypassPermissions", label: "Bypass permissions" },
 ];
 
+export function permissionModeLabel(mode: PermissionMode): string {
+  return PERMISSION_MODES.find((m) => m.value === mode)?.label ?? mode;
+}
+
 /**
  * How much each permission mode lets a session do without asking, least first: "Plan only" runs
  * nothing, "Ask before tools" asks for everything, "Accept edits" only for what isn't a file edit,
@@ -99,6 +103,10 @@ export const WORKSPACES: { value: Workspace; label: string }[] = [
   { value: "worktree", label: "Worktree" },
   { value: "local", label: "Local" },
 ];
+
+export function workspaceLabel(workspace: Workspace): string {
+  return WORKSPACES.find((w) => w.value === workspace)?.label ?? workspace;
+}
 
 /**
  * Who wrote a thread's title: "prompt" is the first line of the first message (a placeholder until

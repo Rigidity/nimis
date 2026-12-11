@@ -3,8 +3,8 @@
 
 import { FileText, MessageSquareQuote, Pencil, Plus, Trash2 } from "lucide-react";
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
-import { EFFORT_LEVELS, effortLabel, modelLabel, modelOptions, PERMISSION_MODES, type Project, WORKSPACES } from "@shared/types";
-import { fillTemplate, type PromptTemplate, type TemplateInput, type TemplateKind, templateFields } from "@shared/templates";
+import { EFFORT_LEVELS, modelOptions, PERMISSION_MODES, type Project, WORKSPACES } from "@shared/types";
+import { fillTemplate, presetSummary, type PromptTemplate, type TemplateInput, type TemplateKind, templateFields } from "@shared/templates";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -200,18 +200,6 @@ export function SnippetMenu(props: { snippets: PromptTemplate[]; onPick: (t: Pro
       }
     </ComposerMenu>
   );
-}
-
-/** What a template sets besides its prompt, in short, like "Local · Opus 5.5". */
-function presetSummary(t: PromptTemplate): string {
-  return [
-    t.workspace && WORKSPACES.find((w) => w.value === t.workspace)?.label,
-    t.permissionMode && PERMISSION_MODES.find((m) => m.value === t.permissionMode)?.label,
-    t.model && modelLabel(t.model),
-    t.effort && effortLabel(t.effort),
-  ]
-    .filter(Boolean)
-    .join(" · ");
 }
 
 /** The Settings card that lists, adds, edits and deletes templates and snippets. Each change is saved at once. */

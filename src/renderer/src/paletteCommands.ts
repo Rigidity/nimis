@@ -31,6 +31,7 @@ import {
   modelLabel,
   modelOptions,
   PERMISSION_MODES,
+  permissionModeLabel,
   type Project,
   type Settings,
   snoozeLabel,
@@ -67,7 +68,7 @@ export interface ThreadCommands {
 type ThreadPage = "snooze" | "mode" | "effort" | "model";
 
 /** A sub-list the palette can open in place of the main one: one for the thread on screen, or the projects to start a global template in. */
-export type Page = ThreadPage | `template:${string}`;
+export type Page = ThreadPage | TemplatePage;
 
 const PAGE_TITLES: Record<ThreadPage, string> = {
   snooze: "Snooze for…",
@@ -76,12 +77,14 @@ const PAGE_TITLES: Record<ThreadPage, string> = {
   model: "Model",
 };
 
-const templatePage = (page: Page): string | null => (page.startsWith("template:") ? page.slice("template:".length) : null);
+type TemplatePage = `template:${string}`;
+const isTemplatePage = (page: Page): page is TemplatePage => page.startsWith("template:");
+const templateOfPage = (page: TemplatePage) => page.slice("template:".length);
 
 /** What the search field says on a page. */
 export function pageTitle(page: Page, templates: readonly PromptTemplate[]): string {
-  const id = templatePage(page);
-  if (id === null) return PAGE_TITLES[page as ThreadPage];
+  if (!isTemplatePage(page)) return PAGE_TITLES[page];
+  const id = templateOfPage(page);
   return `Start “${templates.find((t) => t.id === id)?.name ?? "template"}” in…`;
 }
 
@@ -147,13 +150,12 @@ const TIER_HEADINGS: Record<ThreadTier, string> = { open: "Threads", snoozed: "S
 /** The groups the palette shows for what's typed, leaving out empty ones. A page needs a thread on screen. */
 export function paletteGroups(input: PaletteInput): PaletteGroup[] {
   const t = input.currentThread;
-  const templateId = input.page && templatePage(input.page);
-  if (templateId) {
-    const page = templateProjectsGroup(templateId, input);
+  if (input.page && isTemplatePage(input.page)) {
+    const page = templateProjectsGroup(templateOfPage(input.page), input);
     return [{ ...page, items: findCommands(page.items, input.search) }].filter((g) => g.items.length > 0);
   }
   if (input.page && t) {
-    const page = pageGroup(input.page as ThreadPage, t, input.settings);
+    const page = pageGroup(input.page, t, input.settings);
     return [{ ...page, items: findCommands(page.items, input.search) }].filter((g) => g.items.length > 0);
   }
   return rootGroups(input).filter((g) => g.items.length > 0);
@@ -212,7 +214,7 @@ function threadItems(t: Thread, { view, titling, settings }: PaletteInput): Pale
     items.push({ id: "unsettle", label: "Unsettle thread", icon: Undo2, run: () => void unsettleThread(t.id) });
   }
   items.push(
-    { id: "mode", label: "Change permission mode…", icon: Shield, hint: PERMISSION_MODES.find((m) => m.value === t.permissionMode)?.label, page: "mode" },
+    { id: "mode", label: "Change permission mode…", icon: Shield, hint: permissionModeLabel(t.permissionMode), page: "mode" },
     { id: "effort", label: "Change reasoning effort…", icon: Brain, hint: effortLabel(t.effort), page: "effort" },
     { id: "model", label: "Change model…", icon: Cpu, hint: t.model ? modelLabel(t.model) : undefined, page: "model" },
   );

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyPresets, fillTemplate, insertAt, type PromptTemplate, templateFields, templatesFor } from "./templates";
+import { applyPresets, fillTemplate, insertAt, presetSummary, type PromptTemplate, templateFields, templatesFor } from "./templates";
 
 describe("templateFields", () => {
   it("lists each placeholder once, in order, ignoring spaces around the name", () => {
@@ -66,5 +66,13 @@ describe("insertAt", () => {
 
   it("keeps a cursor past the end of the draft at its end", () => {
     expect(insertAt("abc", 10, 10, "!")).toEqual({ draft: "abc!", cursor: 4 });
+  });
+});
+
+describe("presetSummary", () => {
+  it("names what the template sets, in order, and nothing for presets left at Default", () => {
+    expect(presetSummary({ workspace: null, permissionMode: null, model: null, effort: null })).toBe("");
+    expect(presetSummary({ workspace: "local", permissionMode: "plan", model: "claude-haiku-5-5", effort: "high" })).toBe("Local · Plan only · Haiku 5.5 · High");
+    expect(presetSummary({ workspace: null, permissionMode: "acceptEdits", model: null, effort: "max" })).toBe("Accept edits · Max");
   });
 });
