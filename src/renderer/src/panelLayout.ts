@@ -88,13 +88,23 @@ export function showPanel(s: PanelState, panel: PanelId, open: boolean): PanelCh
   return change;
 }
 
+/** What the header's button for a panel does, and the command palette's toggle. */
+export type PanelAction = "show" | "hide" | "go to tab";
+
 /**
- * What the header's button for a panel (and the command palette's toggle) does: go to the panel's
- * tab when it's open in one that isn't shown, and otherwise open or close it.
+ * What the header's button for a panel (and the command palette's toggle) does: hide it when it's on
+ * screen; go to its tab when it's open in one that isn't shown; show it otherwise, which for one open
+ * beside the chat while another tab is shown means going back to the chat.
  */
-export function togglePanel(s: PanelState, panel: PanelId): { action: "go to tab" | "open" | "close"; change: PanelChange } {
-  const open = s[OPEN_KEY[panel]];
-  const { tabs, shown } = panelLayout(s);
-  if (open && tabs.includes(panel) && shown !== panel) return { action: "go to tab", change: { tab: panel } };
-  return { action: open ? "close" : "open", change: showPanel(s, panel, !open) };
+export function togglePanel(s: PanelState, panel: PanelId): { action: PanelAction; change: PanelChange } {
+  const { tabs, shown, side } = panelLayout(s);
+  if (shown === panel || side === panel) return { action: "hide", change: showPanel(s, panel, false) };
+  if (tabs.includes(panel)) return { action: "go to tab", change: { tab: panel } };
+  if (s[OPEN_KEY[panel]] && s[panel] === "side" && shown !== "chat") return { action: "show", change: { tab: "chat" } };
+  return { action: "show", change: showPanel(s, panel, true) };
+}
+
+/** The label for a panel's toggle, like "Go to the browser tab". */
+export function panelActionLabel(action: PanelAction, name: string): string {
+  return action === "go to tab" ? `Go to the ${name} tab` : action === "hide" ? `Hide ${name}` : `Show ${name}`;
 }

@@ -4,7 +4,7 @@
 
 import { type SdkMcpToolDefinition, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
-import { type BrowserNavigation, type BrowserViewport, DESKTOP_VIEWPORT_WIDTH, MAX_VIEWPORT_WIDTH, MIN_VIEWPORT_WIDTH, normalizeUrl, viewportLabel } from "@shared/types";
+import { type BrowserNavigation, type BrowserViewport, DESKTOP_VIEWPORT_WIDTH, isBrowserViewport, MAX_VIEWPORT_WIDTH, MIN_VIEWPORT_WIDTH, normalizeUrl, viewportLabel } from "@shared/types";
 import { type BrowserHost, type BrowserTarget, browserPartition } from "./browser";
 
 export const BROWSER_INSTRUCTIONS = [
@@ -195,6 +195,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
           .describe(`"desktop", "fit", or a width from ${MIN_VIEWPORT_WIDTH} to ${MAX_VIEWPORT_WIDTH}.`),
       },
       run(async ({ width }: { width: BrowserViewport }) => {
+        if (!isBrowserViewport(width)) return failure(`The width is "desktop", "fit" or a whole number from ${MIN_VIEWPORT_WIDTH} to ${MAX_VIEWPORT_WIDTH}.`);
         host.setViewport(threadId, width);
         return text(`The page's viewport is now: ${viewportLabel(width)}.`);
       }),

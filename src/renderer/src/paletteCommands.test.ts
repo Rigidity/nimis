@@ -22,7 +22,7 @@ function thread(id: string, patch: Partial<Thread> = {}): Thread {
 
 const projects = [{ id: "p1", name: "web" } as Project, { id: "p2", name: "api" } as Project];
 
-function view(threadId: string, browserAction: ThreadCommands["browserAction"] = "open"): ThreadCommands {
+function view(threadId: string, browserAction: ThreadCommands["browserAction"] = "show"): ThreadCommands {
   return { threadId, rename: vi.fn(), browserAction, toggleBrowser: vi.fn() };
 }
 
@@ -106,7 +106,7 @@ describe("the thread on screen's commands", () => {
   });
 
   it("show the current settings as hints, and the browser's state", () => {
-    const i = input({ currentThread: thread("a", { permissionMode: "acceptEdits", effort: "high" }), view: view("a", "close") });
+    const i = input({ currentThread: thread("a", { permissionMode: "acceptEdits", effort: "high" }), view: view("a", "hide") });
     expect(item(i, "mode")?.hint).toBe("Accept edits");
     expect(item(i, "effort")?.hint).toBe("High");
     expect(item(i, "model")?.hint).toBe("Opus 5.5");

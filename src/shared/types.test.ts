@@ -24,6 +24,13 @@ describe("placePage", () => {
     }
   });
 
+  it("lays out narrower where the window's zoom would take the page's below a quarter", () => {
+    // The side panel's narrowest is 320 px, a quarter of 1280; zoomed out to 0.8 the page can't follow.
+    const placed = placePage({ x: 0, y: 0, width: 320, height: 800 }, 0.8, "desktop");
+    expect(placed.zoom).toBe(0.25);
+    expect(placed.width / placed.zoom).toBe(1024);
+  });
+
   it("centres a narrower fixed width in window pixels", () => {
     expect(placePage({ x: 200, y: 40, width: 1000, height: 800 }, 2, 390)).toEqual({ x: 1010, y: 80, width: 780, height: 1600, zoom: 2 });
   });
@@ -44,8 +51,10 @@ describe("viewportLayout", () => {
     expect(viewportLayout(384, 800, 768)).toEqual({ x: 0, y: 0, width: 384, height: 800, zoom: 0.5 });
   });
 
-  it("never scales below a quarter, so a tiny panel shows part of the page instead", () => {
-    expect(viewportLayout(200, 400, "desktop").zoom).toBe(0.25);
+  it("never scales below a quarter, so a tiny panel lays the page out narrower instead", () => {
+    const tiny = viewportLayout(200, 400, "desktop");
+    expect(tiny.zoom).toBe(0.25);
+    expect(tiny.width / tiny.zoom).toBe(800);
     expect(viewportLayout(0, 0, "desktop")).toEqual({ x: 0, y: 0, width: 0, height: 0, zoom: 1 });
   });
 

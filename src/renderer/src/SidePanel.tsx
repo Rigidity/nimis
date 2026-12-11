@@ -1,5 +1,5 @@
 import { Maximize2, Minimize2, PanelRight, PanelRightClose } from "lucide-react";
-import { type PointerEvent, type ReactNode, useRef, useState } from "react";
+import { type ComponentProps, type PointerEvent, type ReactNode, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -85,10 +85,10 @@ export function SidePanel({
 }
 
 /** A button in a side panel's toolbar. */
-export function PanelButton({ label, onClick, disabled, children }: { label: string; onClick: () => void; disabled?: boolean; children: ReactNode }) {
+export function PanelButton({ label, children, ...props }: { label: string } & Omit<ComponentProps<typeof Button>, "aria-label" | "title">) {
   // A native title, not a Radix tooltip: the tooltip would open under the browser's page in the desktop app.
   return (
-    <Button variant="ghost" size="icon-sm" className="size-7 text-muted-foreground" aria-label={label} title={label} onClick={onClick} disabled={disabled}>
+    <Button variant="ghost" size="icon-sm" className="size-7 text-muted-foreground" aria-label={label} title={label} {...props}>
       {children}
     </Button>
   );

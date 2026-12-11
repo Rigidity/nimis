@@ -36,6 +36,8 @@ const NOTICE = "absolute inset-0 m-auto max-w-80 p-6";
 /** The thread's browser page as the backend reports it, and whether its panel is open. */
 export function useBrowserPanel(threadId: string) {
   const [state, setState] = useState<BrowserState | null>(null);
+  /** Whether the backend has said whether the thread has a page yet. */
+  const [known, setKnown] = useState(false);
   const [choice, setChoice] = useState(() => panelChoice.get(threadId));
   const setOpen = (value: boolean) => {
     panelChoice.set(threadId, value);
@@ -57,6 +59,7 @@ export function useBrowserPanel(threadId: string) {
       }
       hadPage = e.state !== null;
       setState(e.state);
+      setKnown(true);
     });
     void window.nimis.getBrowser(threadId).then((s) => {
       loaded = true;
@@ -64,11 +67,12 @@ export function useBrowserPanel(threadId: string) {
       if (live) return;
       hadPage = s !== null;
       setState(s);
+      setKnown(true);
     });
     return off;
   }, [threadId]);
 
-  return { state, open: choice ?? state !== null, setOpen };
+  return { state, known, open: choice ?? state !== null, setOpen };
 }
 
 /** The viewports the panel offers; the agent can set any width. */
@@ -86,10 +90,7 @@ function ViewportMenu({ viewport, onChange }: { viewport: BrowserViewport; onCha
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        {/* Like a PanelButton, with a native title for the same reason. */}
-        <Button variant="ghost" size="icon-sm" className="size-7 text-muted-foreground" aria-label={label} title={label}>
-          {known?.icon ?? <Smartphone />}
-        </Button>
+        <PanelButton label={label}>{known?.icon ?? <Smartphone />}</PanelButton>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56">
         <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Lay the page out at</DropdownMenuLabel>

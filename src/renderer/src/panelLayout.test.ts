@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type PanelState, panelLayout, showPanel, togglePanel } from "./panelLayout";
+import { type PanelAction, type PanelState, panelActionLabel, panelLayout, showPanel, togglePanel } from "./panelLayout";
 
 const closed: PanelState = { changesOpen: false, browserOpen: false, changes: "side", browser: "side", tab: "chat" };
 
@@ -63,9 +63,21 @@ describe("togglePanel", () => {
     expect(togglePanel({ ...closed, browserOpen: true, browser: "tab" }, "browser")).toEqual({ action: "go to tab", change: { tab: "browser" } });
   });
 
-  it("closes a panel that's on screen, and opens one that's closed", () => {
-    expect(togglePanel({ ...closed, browserOpen: true, browser: "tab", tab: "browser" }, "browser")).toEqual({ action: "close", change: { browserOpen: false, tab: "chat" } });
-    expect(togglePanel({ ...closed, changesOpen: true }, "changes")).toEqual({ action: "close", change: { changesOpen: false } });
-    expect(togglePanel(closed, "browser")).toEqual({ action: "open", change: { browserOpen: true, tab: "chat" } });
+  it("hides a panel that's on screen, in its tab or beside the chat, and shows one that's closed", () => {
+    expect(togglePanel({ ...closed, browserOpen: true, browser: "tab", tab: "browser" }, "browser")).toEqual({ action: "hide", change: { browserOpen: false, tab: "chat" } });
+    expect(togglePanel({ ...closed, changesOpen: true }, "changes")).toEqual({ action: "hide", change: { changesOpen: false } });
+    expect(togglePanel(closed, "browser")).toEqual({ action: "show", change: { browserOpen: true, tab: "chat" } });
+  });
+
+  it("shows a panel open beside the chat while another panel's tab hides it, rather than closing it out of sight", () => {
+    const s: PanelState = { ...closed, changesOpen: true, browserOpen: true, browser: "tab", tab: "browser" };
+    expect(togglePanel(s, "changes")).toEqual({ action: "show", change: { tab: "chat" } });
+    expect(panelLayout({ ...s, tab: "chat" }).side).toBe("changes");
+  });
+});
+
+describe("panelActionLabel", () => {
+  it("names what the toggle does", () => {
+    expect(["show", "hide", "go to tab"].map((a) => panelActionLabel(a as PanelAction, "browser"))).toEqual(["Show browser", "Hide browser", "Go to the browser tab"]);
   });
 });

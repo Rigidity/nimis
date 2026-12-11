@@ -42,6 +42,7 @@ import {
 import { openLabel, type OpenTarget } from "@shared/openIn";
 import type { PromptTemplate } from "@shared/templates";
 import { rankBy, rankThreads, type ThreadTier } from "./paletteSearch";
+import { type PanelAction, panelActionLabel } from "./panelLayout";
 import type { Shortcut } from "./shortcuts";
 import {
   interruptThread,
@@ -61,8 +62,8 @@ import {
 export interface ThreadCommands {
   threadId: string;
   rename: () => void;
-  /** What toggling the browser does: open it, close it, or go to its tab (open in one that isn't shown). */
-  browserAction: "open" | "close" | "go to tab";
+  /** What toggling the browser does (see togglePanel). */
+  browserAction: PanelAction;
   toggleBrowser: () => void;
 }
 
@@ -224,7 +225,7 @@ function threadItems(t: Thread, { view, titling, settings }: PaletteInput): Pale
   if (view) {
     items.push({
       id: "browser",
-      label: view.browserAction === "go to tab" ? "Go to the browser tab" : view.browserAction === "close" ? "Hide browser" : "Show browser",
+      label: panelActionLabel(view.browserAction, "browser"),
       keywords: ["browser panel", "toggle"],
       icon: Globe,
       run: view.toggleBrowser,

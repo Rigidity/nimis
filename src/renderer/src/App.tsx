@@ -69,7 +69,7 @@ import { activity, count as countOf, waitingOnUser } from "./activity";
 import { CommandPalette, type ThreadCommands } from "./CommandPalette";
 import { shortcutFor, shortcutLabel } from "./shortcuts";
 import { ChangeCounts, ChangesPanel, useChangesPanel } from "./ChangesPanel";
-import { type PanelChange, type PanelId, type PanelState, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelPlacement, useThreadTab } from "./panelLayout";
+import { type PanelChange, type PanelId, type PanelState, panelActionLabel, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelPlacement, useThreadTab } from "./panelLayout";
 import { useChangeTotals } from "./changeTotals";
 import { ActivitySummary } from "./ActivitySummary";
 import { useAttentionAlerts, useWindowFocused } from "./alerts";
@@ -1355,12 +1355,6 @@ function ComposerSend({ threadId, busy, canSend, hasText }: { threadId: string; 
   );
 }
 
-/** The header's buttons for the panels, in order. */
-const PANEL_BUTTONS: { id: PanelId; name: string; icon: ReactNode }[] = [
-  { id: "changes", name: "changes", icon: <FileDiff /> },
-  { id: "browser", name: "browser", icon: <Globe /> },
-];
-
 const TAB_LABELS: Record<ThreadTab, { label: string; icon: ReactNode }> = {
   chat: { label: "Chat", icon: <MessageSquare /> },
   changes: { label: "Changes", icon: <FileDiff /> },
@@ -1454,14 +1448,17 @@ const ThreadView = memo(function ThreadView({
   const panels = panelLayout(panelState);
   /** The panel on screen: beside the chat, or in place of it on its own tab. */
   const panel = panels.shown === "chat" ? panels.side : panels.shown;
-  // The browser opening by itself (a page Claude opened) beside the chat takes the place of the
-  // changes there; and closing by itself (the page closed) takes its tab with it, as closing it does.
-  const browserWasOpen = useRef(browser.open);
+  // The browser opening by itself (a page Claude opened) hides the changes beside the chat as
+  // opening it would, but leaves the chat on screen and the browser free to close with its page.
   useEffect(() => {
-    if (browser.open && browserPlacement === "side" && changesPlacement === "side") setChangesOpen(false);
-    if (browserWasOpen.current && !browser.open && tab === "browser") setTab("chat");
-    browserWasOpen.current = browser.open;
+    if (browser.open) apply({ changesOpen: showPanel(panelState, "browser", true).changesOpen });
   }, [browser.open]);
+  // A tab whose panel closed by itself (the page closed, even while the thread was off screen) is
+  // forgotten, so it doesn't come back on screen when the panel reopens. Not before the browser's
+  // state has loaded, when it only looks closed.
+  useEffect(() => {
+    if (browser.known && panels.shown !== tab) setTab(panels.shown);
+  }, [browser.known, panels.shown, tab]);
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [removeWorktree, setRemoveWorktree] = useState(true);
@@ -1611,16 +1608,11 @@ const ThreadView = memo(function ThreadView({
         >
           <GitFork />
         </IconButton>
-        {PANEL_BUTTONS.map(({ id, name, icon }) => {
+        {(["changes", "browser"] as const).map((id) => {
           const { action } = togglePanel(panelState, id);
           return (
-            <IconButton
-              key={id}
-              label={action === "go to tab" ? `Go to the ${name} tab` : action === "close" ? `Hide ${name}` : `Show ${name}`}
-              onClick={() => toggle(id)}
-              className={cn(action !== "open" && "bg-accent text-foreground")}
-            >
-              {icon}
+            <IconButton key={id} label={panelActionLabel(action, id)} onClick={() => toggle(id)} className={cn(action !== "show" && "bg-accent text-foreground")}>
+              {TAB_LABELS[id].icon}
             </IconButton>
           );
         })}

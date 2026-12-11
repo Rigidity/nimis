@@ -824,7 +824,8 @@ export function viewportLayout(width: number, height: number, viewport: BrowserV
 /**
  * Where a host that draws the page itself puts it for a panel at `rect` (in the renderer's CSS
  * pixels), in window pixels, and the page's zoom, given the window's own zoom. The page lays out at
- * the same size as viewportLayout gives at any window zoom, as an iframe in the panel would.
+ * the same size as viewportLayout gives at any window zoom, as an iframe in the panel would, except
+ * where that would take the page's zoom below Chromium's quarter: there it lays out narrower.
  */
 export function placePage(rect: BrowserRect, windowZoom: number, viewport: BrowserViewport): BrowserRect & { zoom: number } {
   const fit = viewportLayout(rect.width, rect.height, viewport);
@@ -837,7 +838,7 @@ export function placePage(rect: BrowserRect, windowZoom: number, viewport: Brows
   };
 }
 
-/** A viewport's name, for menus and the agent ("Desktop", "390 px wide"). */
+/** A viewport's name, for the agent ("Desktop (1280 px or wider)", "390 px wide"). */
 export function viewportLabel(viewport: BrowserViewport): string {
   if (viewport === "desktop") return `Desktop (${DESKTOP_VIEWPORT_WIDTH} px or wider)`;
   if (viewport === "fit") return "Fit the panel";
