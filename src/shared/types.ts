@@ -738,6 +738,8 @@ export interface NimisApi {
    * in Settings, or in Finder. Rejects if the folder is gone or the app couldn't be started.
    */
   openThreadIn(threadId: string, target: OpenTarget): Promise<void>;
+  /** Opens a file attached to one of the thread's messages (its `path`) in its app. Refuses any other path. */
+  openAttachment(threadId: string, path: string): Promise<void>;
 
   /** The plan's usage limits as last reported, or null before any session has reported them. */
   getUsage(): Promise<PlanUsage | null>;

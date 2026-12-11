@@ -903,6 +903,13 @@ export class Backend {
     return this.images?.read(threadId, name) ?? null;
   }
 
+  /** The path of a file attached to one of the thread's messages; throws for any other path. */
+  attachmentPath(threadId: string, path: string): string {
+    const file = this.images?.attachedFile(threadId, path);
+    if (!file) throw new Error("That file isn't attached to this thread, or is gone.");
+    return file;
+  }
+
   /** `fromThread` is the thread whose agent started this one through nimis's tools. */
   async createThread(input: CreateThreadInput, fromThread?: string): Promise<Thread> {
     const project = this.store.getProject(input.projectId);

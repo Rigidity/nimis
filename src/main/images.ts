@@ -3,8 +3,8 @@
 // the database holding every one. Each thread has a folder, deleted with it.
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, join, sep } from "node:path";
 import { IMAGE_EXTENSIONS, isShownImageType } from "@shared/types";
 
 const MEDIA_TYPES = new Map(Object.entries(IMAGE_EXTENSIONS).map(([type, ext]) => [ext, type]));
@@ -62,6 +62,21 @@ export class ImageFiles {
       return 4 * Math.ceil(statSync(join(this.dir, threadId, name)).size / 3);
     } catch {
       return 0;
+    }
+  }
+
+  /**
+   * `path` if it's a file saved for the thread by saveFile and still there, or null. Resolved first,
+   * so ".." or a symlink can't lead outside the thread's files.
+   */
+  attachedFile(threadId: string, path: string): string | null {
+    if (!THREAD_ID.test(threadId) || typeof path !== "string") return null;
+    try {
+      const root = realpathSync(join(this.dir, threadId, "files"));
+      const file = realpathSync(path);
+      return file.startsWith(root + sep) && statSync(file).isFile() ? file : null;
+    } catch {
+      return null;
     }
   }
 

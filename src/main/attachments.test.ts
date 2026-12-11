@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -78,6 +78,19 @@ describe("saveAttachments", () => {
     expect(dirname(dirname(c.path))).toBe(join(dir, "t1", "files"));
     expect(safeFileName("..")).toBe("file");
     expect(safeFileName("dir\\file?.txt")).toBe("file_.txt");
+  });
+
+  it("opens only files attached to the thread", () => {
+    const { dir, images: files } = images();
+    const [file] = saveAttachments(files, "t1", [text("a.txt", "one")]) as Extract<MessageAttachment, { kind: "file" }>[];
+    expect(files.attachedFile("t1", file.path)).toBe(realpathSync(file.path));
+    // Another thread's, a path out of the folder, the folder itself, and one that's gone.
+    expect(files.attachedFile("t2", file.path)).toBeNull();
+    expect(files.attachedFile("t1", join(dir, "t1", "files", "..", "..", "t1", "files", "x", "..", "..", "..", "secret"))).toBeNull();
+    expect(files.attachedFile("t1", "/etc/hosts")).toBeNull();
+    expect(files.attachedFile("t1", join(dir, "t1", "files"))).toBeNull();
+    rmSync(file.path);
+    expect(files.attachedFile("t1", file.path)).toBeNull();
   });
 
   it("keeps attachments a message already has, and refuses ones it doesn't", () => {

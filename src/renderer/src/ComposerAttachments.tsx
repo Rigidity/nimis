@@ -46,7 +46,7 @@ export function ComposerAttachments() {
               <RemoveButton name={name} onRemove={remove} />
             </Thumbnail>
           ) : (
-            <AttachedFile key={file.id} name={name} path={null} onRemove={remove} />
+            <AttachedFile key={file.id} name={name} onRemove={remove} />
           );
         })}
       </div>

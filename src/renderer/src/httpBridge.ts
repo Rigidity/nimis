@@ -72,6 +72,7 @@ export function installHttpBridge(): void {
     stopTask: fn("stopTask"),
     backgroundTask: fn("backgroundTask"),
     openThreadIn: fn("openThreadIn"),
+    openAttachment: fn("openAttachment"),
     getBrowser: fn("getBrowser"),
     navigateBrowser: fn("navigateBrowser"),
     closeBrowser: fn("closeBrowser"),

@@ -4,6 +4,7 @@ import { type AttachmentInput, base64Bytes, isShownImageType, type ToolImage } f
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { fileSize } from "./attachmentFiles";
+import { showError } from "./errors";
 import { ImageLightbox, SavedThumbnail } from "./ToolImages";
 
 /**
@@ -37,7 +38,7 @@ export function AttachmentList({
               {remove && <RemoveButton name={a.name} onRemove={remove} />}
             </SavedThumbnail>
           ) : (
-            <AttachedFile key={i} name={a.name} size={a.kind === "file" ? a.size : base64Bytes(a.kind === "upload" ? a.data : "")} path={a.kind === "file" ? a.path : null} onRemove={remove} />
+            <AttachedFile key={i} name={a.name} size={a.kind === "file" ? a.size : base64Bytes(a.kind === "upload" ? a.data : "")} onOpen={a.kind === "file" && !onRemove ? () => void window.nimis.openAttachment(threadId, a.path).catch(showError) : undefined} title={a.kind === "file" ? a.path : undefined} onRemove={remove} />
           );
         })}
       </div>
@@ -72,8 +73,8 @@ export function RemoveButton({ name, onRemove }: { name: string; onRemove: () =>
   );
 }
 
-/** A file by name (and size, when known). With a path, and nothing to remove, clicking it opens it in its app. */
-export function AttachedFile({ name, size, path, onRemove }: { name: string; size?: number; path: string | null; onRemove?: () => void }) {
+/** A file by name (and size, when known). With `onOpen`, clicking it opens it; `title` shows on hover. */
+export function AttachedFile({ name, size, title, onOpen, onRemove }: { name: string; size?: number; title?: string; onOpen?: () => void; onRemove?: () => void }) {
   const body = (
     <>
       <FileText className="size-4 shrink-0 text-muted-foreground" />
@@ -84,8 +85,8 @@ export function AttachedFile({ name, size, path, onRemove }: { name: string; siz
   const chip = "flex h-8 max-w-60 items-center gap-1.5 rounded-md border bg-background px-2 text-xs";
   return (
     <div className="relative">
-      {path && !onRemove ? (
-        <button type="button" className={cn(chip, "hover:border-ring")} title={path} onClick={() => void window.nimis.openPath(path).catch(() => {})}>
+      {onOpen ? (
+        <button type="button" className={cn(chip, "hover:border-ring")} title={title ?? name} onClick={onOpen}>
           {body}
         </button>
       ) : (

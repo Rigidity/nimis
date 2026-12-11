@@ -90,6 +90,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       if (target === "finder") return host.openPath(thread.cwd);
       return host.launch(openCommand(target, backend.getSettings(), thread.cwd));
     },
+    openAttachment: (threadId: string, path: string) => host.openPath(backend.attachmentPath(threadId, path)),
 
     getBrowser: (threadId: string) => backend.getBrowser(threadId),
     navigateBrowser: (threadId: string, navigation: BrowserNavigation) => backend.navigateBrowser(threadId, navigation),
