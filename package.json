@@ -13,6 +13,7 @@
     "postinstall": "node node_modules/electron/install.js",
     "sandbox": "tsx src/sandbox/server.ts",
     "sandbox:fake": "tsx src/sandbox/server.ts --fake",
+    "relaunch": "tsx scripts/relaunch.ts",
     "test": "vitest run"
   },
   "dependencies": {

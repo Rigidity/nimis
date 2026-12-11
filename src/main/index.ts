@@ -4,9 +4,15 @@ import type { BackendEvent } from "@shared/types";
 import { createHandlers } from "./api";
 import { Backend } from "./backend";
 import { Store } from "./db";
+import { defaultRunRoot, readDatabaseState, Relauncher, removePidFile, writePidFile } from "./relaunch";
 
 let mainWindow: BrowserWindow | null = null;
 let backend: Backend;
+let quitting = false;
+const runRoot = defaultRunRoot();
+const databaseFile = () => join(app.getPath("userData"), "nimis.db");
+/** How long a new nimis waits for the one it replaces to finish quitting and let go of the lock. */
+const LOCK_WAIT_MS = 5_000;
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
@@ -40,6 +46,13 @@ function emit(event: BackendEvent): void {
 }
 
 function registerIpc(): void {
+  const relauncher = new Relauncher({
+    root: runRoot,
+    running: app.getAppPath(),
+    database: () => readDatabaseState(databaseFile()),
+    emit: (state) => emit({ type: "relaunch-updated", state }),
+    quit: () => app.quit(),
+  });
   const handlers = createHandlers(backend, {
     async pickDirectory() {
       const result = await dialog.showOpenDialog(mainWindow!, {
@@ -52,14 +65,45 @@ function registerIpc(): void {
     async openPath(path) {
       await shell.openPath(path);
     },
+    relaunch: relauncher,
   });
   for (const [name, fn] of Object.entries(handlers)) {
     ipcMain.handle(`nimis:${name}`, (_e, ...args) => (fn as (...a: unknown[]) => unknown)(...args));
   }
 }
 
-app.whenReady().then(() => {
-  const store = new Store(join(app.getPath("userData"), "nimis.db"));
+/**
+ * One nimis at a time: two would write the same database. The nimis this one replaces (after a
+ * relaunch, or electron-vite restarting the app in development) may still be quitting, so wait a
+ * little for the lock before handing over to whichever nimis has it.
+ */
+async function takeSingleInstanceLock(): Promise<boolean> {
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  while (!app.requestSingleInstanceLock()) {
+    if (Date.now() > deadline) return false;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return true;
+}
+const locked = takeSingleInstanceLock();
+app.on("second-instance", () => {
+  // A nimis on its way out leaves the window to the one replacing it.
+  if (quitting) return;
+  if (!mainWindow) return createWindow();
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.focus();
+});
+
+// `npm run relaunch` asks nimis to quit this way; quit as from the menu, so threads resume in the next one.
+process.on("SIGTERM", () => app.quit());
+
+app.whenReady().then(async () => {
+  if (!(await locked)) {
+    app.quit();
+    return;
+  }
+  const store = new Store(databaseFile());
+  writePidFile(runRoot, { pid: process.pid, dir: app.getAppPath() });
   backend = new Backend(store, emit);
   registerIpc();
   createWindow();
@@ -69,7 +113,11 @@ app.whenReady().then(() => {
   });
 });
 
-app.on("before-quit", () => backend?.shutdown());
+app.on("before-quit", () => {
+  quitting = true;
+  backend?.shutdown();
+});
+app.on("will-quit", () => removePidFile(runRoot, process.pid));
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
 });

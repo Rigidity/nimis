@@ -58,6 +58,9 @@ export function installHttpBridge(): void {
     getUsage: fn("getUsage"),
     getSettings: fn("getSettings"),
     updateSettings: fn("updateSettings"),
+    relaunchInfo: fn("relaunchInfo"),
+    buildForRelaunch: fn("buildForRelaunch"),
+    relaunch: fn("relaunch"),
     onEvent(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

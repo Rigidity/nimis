@@ -54,6 +54,8 @@ export function useBackendState() {
         case "thread-event":
         case "thread-partial":
           break; // Per-thread; handled by useThreadEvents.
+        case "relaunch-updated":
+          break; // Handled by the settings page's relaunch section.
         default: {
           const unhandled: never = e;
           void unhandled;

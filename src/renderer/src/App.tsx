@@ -13,6 +13,7 @@ import {
   PERMISSION_MODES,
   type PermissionMode,
   type Project,
+  type RelaunchInfo,
   type Settings,
   type Thread,
   type ThreadStatus,
@@ -1195,6 +1196,100 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
         </SettingRow>
       </Card>
       <SaveBar saved={saved} onSave={save} />
+      <RelaunchCard />
     </FormPage>
+  );
+}
+
+/** Building nimis from a branch and relaunching into it. Shown only where the host can (the app, and the fake sandbox pretending). */
+function RelaunchCard() {
+  const [info, setInfo] = useState<RelaunchInfo | null>(null);
+  const [branch, setBranch] = useState("");
+
+  useEffect(() => {
+    void window.nimis.relaunchInfo().then((loaded) => {
+      setInfo(loaded);
+      setBranch((b) => b || loaded?.running.branch || "main");
+    });
+    return window.nimis.onEvent((e) => {
+      if (e.type === "relaunch-updated") setInfo((i) => i && { ...i, state: e.state });
+    });
+  }, []);
+
+  if (!info) return null;
+  const { running, state } = info;
+  const busy = state.status === "building" || state.status === "relaunching";
+
+  const build = async () => {
+    try {
+      await window.nimis.buildForRelaunch(branch);
+    } catch (err) {
+      showError(err);
+    }
+  };
+  const relaunch = async () => {
+    try {
+      await window.nimis.relaunch(state.status === "ready" ? state.warning : null);
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  return (
+    <Card className="gap-0 py-0">
+      <SettingRow
+        id="relaunch-branch"
+        title="Run from a branch"
+        description={
+          <>
+            Builds nimis from the latest commit of a branch on its remote, in a separate copy, then relaunches into it. Nothing changes if the build fails, and threads that were
+            working carry on after the relaunch. Running {running.branch ?? "a detached commit"} at <code>{running.commit.slice(0, 7)}</code>.
+          </>
+        }
+      >
+        <form
+          className="flex gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void build();
+          }}
+        >
+          <Input id="relaunch-branch" value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="main" disabled={busy} spellCheck={false} />
+          <Button type="submit" variant="outline" disabled={busy || !branch.trim()}>
+            Build
+          </Button>
+        </form>
+      </SettingRow>
+      {state.status !== "idle" && (
+        <div className="flex items-start gap-6 border-t px-4.5 py-4 text-sm">
+          {state.status === "building" && <Shimmer className="text-sm">{`Building ${state.branch}: ${state.step}…`}</Shimmer>}
+          {state.status === "relaunching" && <Shimmer className="text-sm">{`Relaunching into ${state.branch}…`}</Shimmer>}
+          {state.status === "failed" && (
+            <div className="min-w-0 flex-1">
+              <p className="font-medium text-destructive">Couldn't build {state.branch}. nimis is still running the code it was.</p>
+              <pre className="mt-1.5 max-h-48 overflow-auto rounded-md bg-muted p-2.5 font-mono text-xs whitespace-pre-wrap text-muted-foreground">{state.error}</pre>
+            </div>
+          )}
+          {state.status === "ready" && (
+            <>
+              <div className="min-w-0 flex-1">
+                <p>
+                  <span className="font-medium">{state.branch}</span> is built at <code>{state.commit.slice(0, 7)}</code>: {state.subject}
+                </p>
+                {state.warning && (
+                  <p className="mt-1 flex gap-1.5 text-xs text-warning">
+                    <TriangleAlert className="mt-px size-3.5 shrink-0" />
+                    {state.warning}
+                  </p>
+                )}
+              </div>
+              <Button onClick={() => void relaunch()} variant={state.warning ? "outline" : "default"}>
+                {state.warning ? "Relaunch anyway" : "Relaunch now"}
+              </Button>
+            </>
+          )}
+        </div>
+      )}
+    </Card>
   );
 }

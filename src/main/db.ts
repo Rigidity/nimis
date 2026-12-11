@@ -1,5 +1,17 @@
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { EffortLevel, PermissionMode, Project, Settings, StoredEvent, Thread, ThreadEvent, ThreadStatus, TitleSource, Workspace } from "@shared/types";
+
+/**
+ * Where the hash of each migration this database ran is kept (by index; null where it ran before
+ * nimis kept them), so code with a different migration under the same number can be told apart
+ * before it's run against the database (see migrationWarning in relaunch.ts).
+ */
+export const APPLIED_MIGRATIONS_KEY = "appliedMigrations";
+
+export function migrationHash(sql: string): string {
+  return createHash("sha256").update(sql).digest("hex").slice(0, 16);
+}
 
 /** Schema migrations, in order. Append new ones; never edit one that has shipped. */
 export const MIGRATIONS = [
@@ -127,14 +139,19 @@ const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace"
 export class Store {
   private db: DatabaseSync;
 
-  constructor(file: string) {
+  /** `migrations` is for tests, which play a database's history forward; nimis always runs them all. */
+  constructor(file: string, migrations: readonly string[] = MIGRATIONS) {
     this.db = new DatabaseSync(file);
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     const version = (this.db.prepare("PRAGMA user_version").get() as Row).user_version as number;
-    for (let i = version; i < MIGRATIONS.length; i++) {
+    for (let i = version; i < migrations.length; i++) {
       this.db.exec("BEGIN");
-      this.db.exec(MIGRATIONS[i]);
+      this.db.exec(migrations[i]);
       this.db.exec(`PRAGMA user_version = ${i + 1}`);
+      // Noted with the migration itself (the settings table exists from the first one on), keeping
+      // what earlier code noted, so nothing runs without its record.
+      const applied = this.getValue<(string | null)[]>(APPLIED_MIGRATIONS_KEY) ?? [];
+      this.setSetting(APPLIED_MIGRATIONS_KEY, Array.from({ length: i + 1 }, (_, j) => (j === i ? migrationHash(migrations[i]) : (applied[j] ?? null))));
       this.db.exec("COMMIT");
     }
   }

@@ -1,11 +1,16 @@
 import type { CreateThreadInput, EffortLevel, NimisApi, PermissionMode, Project, Settings } from "@shared/types";
 import type { Backend } from "./backend";
+import type { Relauncher } from "./relaunch";
 
 /** What differs between hosts: the Electron app uses native dialogs, the browser sandbox does not. */
 export interface HostServices {
   pickDirectory(): Promise<string | null>;
   openPath(path: string): Promise<void>;
+  /** Running nimis from a branch, where the host can: the Electron app, and the fake sandbox (pretending). */
+  relaunch?: Pick<Relauncher, "info" | "build" | "relaunch">;
 }
+
+const noRelaunch = () => Promise.reject(new Error("Relaunching is only possible in the nimis app."));
 
 type Handlers = { [K in Exclude<keyof NimisApi, "onEvent">]: (...args: Parameters<NimisApi[K]>) => unknown };
 
@@ -45,5 +50,9 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     getUsage: () => backend.getUsage(),
     getSettings: () => backend.getSettings(),
     updateSettings: (patch: Partial<Settings>) => backend.updateSettings(patch),
+
+    relaunchInfo: () => host.relaunch?.info() ?? Promise.resolve(null),
+    buildForRelaunch: (branch: string) => host.relaunch?.build(branch) ?? noRelaunch(),
+    relaunch: (confirmed: string | null) => host.relaunch?.relaunch(confirmed) ?? noRelaunch(),
   };
 }
