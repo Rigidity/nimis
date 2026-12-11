@@ -541,7 +541,7 @@ describe("restarts", () => {
     const dir = tempDir();
     const store = new Store(join(dir, "nimis.db"));
     store.insertProject({ id: "p", name: "p", path: dir, setupScript: "", createdAt: 0 });
-    const base: Omit<Thread, "id" | "status" | "position" | "settledAt" | "cleanupBlocked" | "links"> = {
+    const base: Omit<Thread, "id" | "status" | "position" | "settledAt" | "cleanupBlocked" | "links" | "attentionAt"> = {
       projectId: "p",
       title: "t",
       titleSource: "user",
@@ -1160,6 +1160,7 @@ function threadBase(dir: string): Omit<Thread, "id" | "status" | "position"> {
     settledAt: null,
     cleanupBlocked: null,
     links: [],
+    attentionAt: null,
   };
 }
 
@@ -3006,6 +3007,22 @@ describe("link status and auto-settle", () => {
     await t.backend.refreshLinks();
     expect(t.link(id, t.pr(id).ref)?.state).toBe("merged");
     expect(t.thread(id)!.settledAt).toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("settles a thread whose PR was merged while it worked as its turn ends, without calling the user over", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    t.backend.sendMessage(id, "slow");
+    await waitFor(() => t.statusOf(id) === "running", "the turn");
+    const before = t.events.length;
+    t.github.setState("acme/app", t.pr(id).number, "merged");
+    await t.backend.refreshLinks();
+    expect(t.thread(id)!.settledAt).toBeNull();
+    await waitFor(() => t.thread(id)!.settledAt !== null, "the thread to settle");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(t.events.slice(before).some((e) => e.type === "thread-attention")).toBe(false);
+    expect(t.thread(id)!.attentionAt).toBeNull();
     t.backend.shutdown();
   });
 

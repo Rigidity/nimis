@@ -63,6 +63,7 @@ export function installHttpBridge(): void {
     addLink: fn("addLink"),
     removeLink: fn("removeLink"),
     setLinkRole: fn("setLinkRole"),
+    markThreadSeen: fn("markThreadSeen"),
     pendingApprovals: fn("pendingApprovals"),
     resolveApproval: fn("resolveApproval"),
     liveTasks: fn("liveTasks"),

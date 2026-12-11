@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { ApprovalRequest, PlanUsage, Project, Settings, StoredEvent, Thread, ThreadQueue } from "@shared/types";
 import { bySidebarOrder } from "./reorder";
 
-/** Live projects, threads, pending approvals and plan usage, kept in sync with backend events. */
+/** Live projects, threads, pending approvals, running subagents and plan usage, kept in sync with backend events. */
 export function useBackendState() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [threads, setThreads] = useState<Thread[]>([]);
@@ -11,6 +11,8 @@ export function useBackendState() {
   const [usage, setUsage] = useState<PlanUsage | null>(null);
   /** Threads whose title is being generated right now. */
   const [titling, setTitling] = useState<ReadonlySet<string>>(new Set());
+  /** How many subagents each thread is running, by thread id; threads running none are left out. */
+  const [subagents, setSubagents] = useState<Readonly<Record<string, number>>>({});
 
   useEffect(() => {
     const api = window.nimis;
@@ -21,6 +23,16 @@ export function useBackendState() {
     // A report that arrived while this was loading is newer than what it loaded.
     void api.getUsage().then((loaded) => setUsage((live) => live ?? loaded));
     void api.titlingThreads().then((ids) => setTitling(new Set(ids)));
+    // As with usage, a thread's count that arrived while this was loading is newer than what it loaded.
+    const subagentsLive = new Set<string>();
+    void api.liveTasks().then((loaded) =>
+      setSubagents((live) => {
+        const merged: Record<string, number> = {};
+        for (const [id, tasks] of Object.entries(loaded)) if (!subagentsLive.has(id) && tasks.subagents) merged[id] = tasks.subagents;
+        for (const id of subagentsLive) if (live[id]) merged[id] = live[id];
+        return merged;
+      }),
+    );
     return api.onEvent((e) => {
       switch (e.type) {
         case "projects-changed":
@@ -32,6 +44,7 @@ export function useBackendState() {
           break;
         case "thread-deleted":
           setThreads((ts) => ts.filter((t) => t.id !== e.threadId));
+          setSubagents(({ [e.threadId]: _gone, ...rest }) => rest);
           setApprovals((as) => as.filter((a) => a.threadId !== e.threadId));
           break;
         case "approval-requested":
@@ -62,7 +75,12 @@ export function useBackendState() {
         case "browser-updated":
           break; // Per-thread; handled by useBrowserPanel (BrowserPanel.tsx).
         case "tasks-changed":
-          break; // Per-thread; handled by useThreadEvents and useLiveTasks.
+          // The tasks themselves are per-thread, handled by useThreadEvents and useLiveTasks; this keeps the counts.
+          subagentsLive.add(e.threadId);
+          setSubagents(({ [e.threadId]: _old, ...rest }) => (e.subagents ? { ...rest, [e.threadId]: e.subagents } : rest));
+          break;
+        case "thread-attention":
+          break; // An alert; handled by useAttentionAlerts.
         default: {
           const unhandled: never = e;
           void unhandled;
@@ -97,7 +115,7 @@ export function useBackendState() {
     });
   };
 
-  return { projects, threads, approvals, titling, settings, usage, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads };
+  return { projects, threads, approvals, titling, subagents, settings, usage, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads };
 }
 
 /** A thread's timeline, loaded once and then appended to from live events. */
@@ -189,7 +207,7 @@ export function useLiveTasks(threadId: string): ReadonlySet<string> {
       setTasks(new Set(e.taskIds));
     });
     void window.nimis.liveTasks().then((all) => {
-      if (!changed) setTasks(new Set(all[threadId] ?? []));
+      if (!changed) setTasks(new Set(all[threadId]?.taskIds ?? []));
     });
     return off;
   }, [threadId]);
