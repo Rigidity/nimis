@@ -3256,8 +3256,10 @@ describe("link status and auto-settle", () => {
   it("doesn't settle a thread whose session ended partway through a turn", async () => {
     const t = await ghProject();
     const id = await t.start("openpr");
-    t.backend.sendMessage(id, "slow");
-    await waitFor(() => t.statusOf(id) === "running", "the turn");
+    // An approval holds the turn open however long the setup below takes; a timed one can end first.
+    await t.backend.setPermissionMode(id, "default");
+    t.backend.sendMessage(id, "use a tool");
+    await waitFor(() => t.statusOf(id) === "awaiting-approval", "the turn to wait on an approval");
     // A locked worktree is clean, so the delete stops the session, but git refuses to remove it.
     sh(t.clone, "worktree", "lock", t.thread(id)!.worktreePath!);
     await expect(t.backend.deleteThread(id, true)).rejects.toThrow(/thread was kept/);
