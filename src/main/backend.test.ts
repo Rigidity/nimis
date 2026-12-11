@@ -10,6 +10,7 @@ import { FakeTitler } from "../sandbox/fakeTitler";
 import { commit, isAlive, makeBackend, makeClone, makeProject, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
 import { Backend, type BackendOptions } from "./backend";
 import { GitHubUnavailable } from "./github";
+import { threadLinkFor } from "@shared/links";
 import { MIGRATIONS, Store } from "./db";
 import type { Calibration } from "./usage";
 
@@ -2592,26 +2593,76 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
-  it("doesn't settle a thread taken back after its PR was merged while it was settled, but does for a merge after that", async () => {
+  it("doesn't settle a thread taken back after its PR was merged while it was settled", async () => {
     const t = await ghProject();
-    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open" });
-    t.github.put("acme/app", { kind: "github-pr", number: 2, title: "Two", state: "open" });
-    const id = await t.start("review PR #1", "local");
-    await t.backend.refreshLinks();
+    const id = await t.start("openpr");
+    const ref = t.thread(id)!.links[0].ref;
     await t.backend.settleThread(id);
     // Merged while settled, when nimis wasn't checking.
-    t.github.setState("acme/app", 1, "merged");
+    t.github.setState("acme/app", Number(ref.split("#")[1]), "merged");
     await t.backend.refreshLinks();
-    expect(t.link(id, "acme/app#1")?.state).toBe("open");
-    await t.send(id, "now review PR #2 too");
-    await t.backend.refreshLinks();
-    expect(t.link(id, "acme/app#1")?.state).toBe("merged");
+    expect(t.link(id, ref)?.state).toBe("open");
+    t.backend.unsettleThread(id);
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, ref)?.state).toBe("merged");
     expect(t.thread(id)!.settledAt).toBeNull();
-    // Seen happening from here on, it counts again.
-    t.github.setState("acme/app", 2, "closed");
-    await t.backend.refreshLinks();
-    expect(t.thread(id)!.settledAt).not.toBeNull();
-    expect(t.settledBy(id)).toEqual([["acme/app#1 merged", "acme/app#2 closed"]]);
+    expect(t.settledBy(id)).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("keeps waiting for GitHub to answer after an unsettle, however long that takes", async () => {
+    let clock = Date.now();
+    const t = await ghProject({ now: () => clock });
+    const id = await t.start("openpr");
+    const ref = t.thread(id)!.links[0].ref;
+    await t.backend.settleThread(id);
+    t.github.setState("acme/app", Number(ref.split("#")[1]), "merged");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    t.github.failWith = new Error("error connecting to api.github.com");
+    t.backend.unsettleThread(id);
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, ref)?.state).toBe("open");
+    // GitHub answers once the back-off is over: the merge it reports still happened while settled.
+    t.github.failWith = null;
+    clock += 5 * 60_000;
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, ref)?.state).toBe("merged");
+    expect(t.thread(id)!.settledAt).toBeNull();
+    warn.mockRestore();
+    t.backend.shutdown();
+  });
+
+  it("settles a thread taken back from settled for a merge seen after that, as when a reply merges it", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    await t.backend.settleThread(id);
+    // Replying takes it back; the check that starts then finds the PR still open, and the turn merges it.
+    t.backend.sendMessage(id, "mergepr");
+    await waitFor(() => t.thread(id)!.settledAt !== null, "the thread to settle again");
+    expect(t.settledBy(id)).toEqual([[`${t.thread(id)!.links[0].ref} merged`]]);
+    t.backend.shutdown();
+  });
+
+  it("doesn't let a slow answer from before a merge undo the merge the thread saw meanwhile", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    const ref = t.thread(id)!.links[0].ref;
+    const states: (string | null)[] = [];
+    let release!: () => void;
+    t.github.hold = new Promise((r) => (release = r));
+    // Asked while the PR is open; the answer is held back.
+    const slow = t.backend.refreshLinks();
+    await waitFor(() => t.github.queries.length > 1, "the slow check to start");
+    t.backend.sendMessage(id, "mergepr");
+    await waitFor(() => t.link(id, ref)?.state === "merged", "the merge to show");
+    const watch = t.events.length;
+    release();
+    t.github.hold = null;
+    await slow;
+    await waitFor(() => t.thread(id)!.settledAt !== null, "the thread to settle");
+    for (const e of t.events.slice(watch)) if (e.type === "thread-updated" && e.thread.id === id) states.push(threadLinkFor(ref, e.thread.links)?.state ?? null);
+    expect(states).not.toContain("open");
+    expect(t.settledBy(id)).toHaveLength(1);
     t.backend.shutdown();
   });
 
@@ -2653,6 +2704,28 @@ describe("link status and auto-settle", () => {
     await t.backend.refreshLinks();
     expect(t.thread(stopped)!.settledAt).toBeNull();
     expect(t.thread(failed)!.settledAt).toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("doesn't settle a thread whose session crashed, or that the user wrote to, after the merge was seen", async () => {
+    const t = await ghProject();
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open" });
+    t.github.put("acme/app", { kind: "github-pr", number: 2, title: "Two", state: "open" });
+    const crashed = await t.start("review PR #1", "local");
+    const written = await t.start("review PR #2", "local");
+    await t.backend.refreshLinks();
+    t.backend.sendMessage(crashed, "slow crash");
+    t.backend.sendMessage(written, "slow");
+    await waitFor(() => t.statusOf(crashed) === "running" && t.statusOf(written) === "running", "the turns");
+    t.github.setState("acme/app", 1, "merged");
+    t.github.setState("acme/app", 2, "merged");
+    await t.backend.refreshLinks();
+    // A follow-up while it works says it isn't done.
+    t.backend.sendMessage(written, "and one more thing");
+    await waitFor(() => t.statusOf(crashed) === "error" && t.results(written).length === 3 && t.statusOf(written) === "idle", "the turns to end");
+    await t.backend.refreshLinks();
+    expect(t.thread(crashed)!.settledAt).toBeNull();
+    expect(t.thread(written)!.settledAt).toBeNull();
     t.backend.shutdown();
   });
 

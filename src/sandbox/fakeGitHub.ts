@@ -25,6 +25,8 @@ export class FakeGitHub implements GitHub {
   readonly queries: GitHubQuery[] = [];
   /** Set to make every query fail with it, as gh does offline or logged out. */
   failWith: Error | null = null;
+  /** Set to hold answers back until it resolves, answering as things were when asked, like a slow network. */
+  hold: Promise<void> | null = null;
 
   constructor(options: FakeGitHubOptions = {}) {
     this.repo = options.repo ?? "octo/demo";
@@ -48,6 +50,7 @@ export class FakeGitHub implements GitHub {
     for (const head of q.heads) {
       answer.heads[head] = [...items.values()].filter((i) => i.head === head).reverse().map(plain);
     }
+    if (this.hold) await this.hold;
     return answer;
   }
 

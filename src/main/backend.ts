@@ -30,6 +30,7 @@ import {
   toolResultText,
   usageAt,
 } from "@shared/types";
+import { threadLinkFor } from "@shared/links";
 import { publicLink, type StoredQueuedMessage, type Store } from "./db";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubUnavailable, isIssueNumber } from "./github";
 import {
@@ -230,11 +231,6 @@ class ThreadKeptError extends Error {
   }
 }
 
-/** The state of a thread's link to `ref` (ignoring case), or null without one. */
-function threadLinkState(thread: Thread, ref: string): string | null {
-  return thread.links.find((l) => l.ref.toLowerCase() === ref.toLowerCase())?.state ?? null;
-}
-
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -345,10 +341,11 @@ export class Backend {
    */
   private settleWaiting = new Set<string>();
   /**
-   * Threads taken back from settled since GitHub was last asked about them. Their PRs went unchecked
-   * while settled, so a merge seen now happened then, and doesn't settle them again.
+   * The open (or unknown) GitHub links, by lowercase ref, of threads taken back from settled, until
+   * GitHub has been asked about them. They went unchecked while settled, so a merge seen before then
+   * may have happened then, and doesn't settle the thread again.
    */
-  private unsettledSinceCheck = new Set<string>();
+  private uncheckedSinceSettled = new Map<string, Set<string>>();
 
   constructor(
     private store: Store,
@@ -1000,6 +997,7 @@ export class Backend {
     // Writing to a settled thread means you're back on it, and to one about to settle, that it isn't
     // done, even if the message waits in the queue.
     this.settleAfterTurn.delete(threadId);
+    this.settleWaiting.delete(threadId);
     if (thread.settledAt !== null) this.unsettleThread(threadId);
     const waiting = this.store.listQueue(threadId).length > 0 && !this.queuePaused.has(threadId);
     if (!this.resumes.has(threadId) && (isBusy(thread.status) || waiting)) {
@@ -1312,10 +1310,10 @@ export class Backend {
     if ((message.type === "assistant" || message.type === "user") && !message.parent_tool_use_id) this.detectInToolCalls(threadId, message);
     if (message.type === "result") {
       const waiting = this.pending.has(threadId) || this.store.listQueue(threadId).length > 0;
+      // A failed turn needs a look, whatever happened to the thread's PRs meanwhile.
+      if (resultFailed(message)) this.settleWaiting.delete(threadId);
       // The agent settled its own thread during this turn. A failed turn, or a message waiting for the
       // next one (sent to the session or still queued), means it isn't done after all.
-      // Nor is it if the turn failed, whatever happened to its PRs meanwhile; the failure needs a look.
-      if (resultFailed(message)) this.settleWaiting.delete(threadId);
       if (this.settleAfterTurn.delete(threadId) && !waiting && !resultFailed(message)) {
         this.settleThread(threadId).catch((err) => console.warn(`[nimis] Couldn't settle thread ${threadId}: ${errorMessage(err)}`));
         return;
@@ -1625,8 +1623,11 @@ export class Backend {
     this.store.moveThreadToTop(threadId);
     this.update(threadId, { settledAt: null, cleanupBlocked: null, updatedAt: thread.updatedAt });
     // Catch up at once, so a PR merged from here on (by the turn a reply starts, say) counts again.
-    this.unsettledSinceCheck.add(threadId);
-    void this.refreshLinks(threadId);
+    const unchecked = thread.links.filter((l) => l.kind !== "jira" && !DONE_STATES.has(l.state)).map((l) => l.ref.toLowerCase());
+    if (unchecked.length) {
+      this.uncheckedSinceSettled.set(threadId, new Set(unchecked));
+      void this.refreshLinks(threadId);
+    }
   }
 
   private scheduleSweep(delay: number, interval: number): void {
@@ -1751,7 +1752,7 @@ export class Backend {
     this.cleanupTried.delete(threadId);
     this.agentChains.delete(threadId);
     this.settleWaiting.delete(threadId);
-    this.unsettledSinceCheck.delete(threadId);
+    this.uncheckedSinceSettled.delete(threadId);
     this.emit({ type: "thread-deleted", threadId });
     return { keptBranch };
   }
@@ -1912,7 +1913,7 @@ export class Backend {
       }
       if (change === "added") this.appendEvent(threadId, { kind: "linked", link: publicLink(record) });
       // Seen being merged or closed just now, not linked that way: that's what auto-settle waits for.
-      if (change === "updated" && record.kind === "github-pr" && OPEN_STATES.has(existing!.state) && DONE_STATES.has(record.state) && !this.unsettledSinceCheck.has(threadId)) {
+      if (change === "updated" && record.kind === "github-pr" && OPEN_STATES.has(existing!.state) && DONE_STATES.has(record.state) && !this.uncheckedSinceSettled.get(threadId)?.has(record.ref.toLowerCase())) {
         done = true;
       }
       return publicLink(record);
@@ -2018,17 +2019,10 @@ export class Backend {
    * never overlap; one asked for meanwhile runs after. Never rejects.
    */
   refreshLinks(threadId?: string): Promise<void> {
+    if (this.quitting) return Promise.resolve();
     if (threadId === undefined) this.refreshAll = true;
     else this.refreshWanted.add(threadId);
-    return this.startRefresh();
-  }
-
-  private startRefresh(): Promise<void> {
-    this.refreshing ??= this.refreshLoop().finally(() => {
-      this.refreshing = null;
-      // Asked for after the loop's last look, but before it ended.
-      if (!this.quitting && (this.refreshAll || this.refreshWanted.size)) void this.startRefresh();
-    });
+    this.refreshing ??= this.refreshLoop();
     return this.refreshing;
   }
 
@@ -2045,6 +2039,8 @@ export class Backend {
       // Threads that were busy when their PRs were merged may be idle by now.
       for (const id of [...this.settleWaiting]) this.autoSettle(id);
     }
+    // In the same step as the last look, so a check asked for from now on starts a new loop.
+    this.refreshing = null;
   }
 
   private async refreshNow(only: Set<string> | undefined): Promise<void> {
@@ -2058,31 +2054,26 @@ export class Backend {
       if (!asks.has(key)) asks.set(key, { repo, cwd, numbers: new Set(), heads: new Set() });
       return asks.get(key)!;
     };
-    /** The repositories asked about for each thread, and the one its branch's PRs are in. */
-    const asked = new Map<string, { repos: Set<string>; branchRepo: string | null }>();
+    /** The threads asked about, with the repository their branch's PRs are in. */
+    const asked = new Map<string, { branchRepo: string | null }>();
     for (const thread of threads) {
       const project = this.store.getProject(thread.projectId);
       if (!project) continue;
-      const repos = new Set<string>();
       for (const link of thread.links) {
         const item = parseGitHubRef(link.ref);
         // A number GitHub can't have would fail the whole repository's query.
         if (!item || !isIssueNumber(item.number) || DONE_STATES.has(link.state)) continue;
         ask(item.repo, project.path).numbers.add(item.number);
-        repos.add(item.repo.toLowerCase());
       }
       const branchRepo = autoLink && thread.branch ? (await this.linkContext(project.id)).repo : null;
-      if (branchRepo) {
-        ask(branchRepo, project.path).heads.add(thread.branch!);
-        repos.add(branchRepo.toLowerCase());
-      }
-      asked.set(thread.id, { repos, branchRepo });
+      if (branchRepo) ask(branchRepo, project.path).heads.add(thread.branch!);
+      asked.set(thread.id, { branchRepo });
     }
 
     const answers = new Map<string, GitHubAnswer>();
     for (const [key, { repo, cwd, numbers, heads }] of asks) {
       const retry = this.githubRetry.get(key);
-      if (this.quitting || this.now() < this.githubUnavailableUntil) return;
+      if (this.quitting) return;
       if (retry && this.now() < retry.until) continue;
       try {
         answers.set(key, await this.askGitHub(repo, cwd, [...numbers], [...heads]));
@@ -2102,28 +2093,28 @@ export class Backend {
       }
     }
 
-    for (const [threadId, { repos, branchRepo }] of asked) {
-      // As it is now: detection may have seen a link merged or closed while GitHub was asked, and that's newer.
+    for (const [threadId, { branchRepo }] of asked) {
       const thread = this.store.getThread(threadId);
       if (!thread) continue;
-      const stillDone = (ref: string, state: string) => DONE_STATES.has(threadLinkState(thread, ref)) && !DONE_STATES.has(state);
       const found: FoundLink[] = [];
       for (const link of thread.links) {
         const ref = parseGitHubRef(link.ref);
         const item = ref && answers.get(ref.repo.toLowerCase())?.items[ref.number];
-        if (item && !stillDone(link.ref, item.state)) found.push({ ...githubLink(ref.repo, item.kind, item.number), ref: link.ref, title: item.title, state: item.state });
+        if (item) found.push({ ...githubLink(ref.repo, item.kind, item.number), title: item.title, state: item.state });
       }
       for (const pr of (branchRepo && answers.get(branchRepo.toLowerCase())?.heads[thread.branch!]) || []) {
         // Opened from the thread's own branch: the thread is working on it.
-        const link: FoundLink = { ...githubLink(branchRepo!, "github-pr", pr.number), role: "implementing", upgrades: true, title: pr.title, state: pr.state };
-        if (stillDone(link.ref, pr.state)) continue;
-        const same = found.findIndex((f) => f.ref.toLowerCase() === link.ref.toLowerCase());
-        if (same < 0) found.push(link);
-        else found[same] = { ...link, ref: found[same].ref };
+        found.push({ ...githubLink(branchRepo!, "github-pr", pr.number), role: "implementing", upgrades: true, title: pr.title, state: pr.state });
       }
-      if (found.length) this.saveLinks(threadId, found, "auto");
-      // Once everything it has was asked about, what's seen from now on counts again.
-      if ([...repos].every((r) => answers.has(r))) this.unsettledSinceCheck.delete(threadId);
+      // Detection may have seen one merged or closed while GitHub was asked (the thread as read now), and that's newer.
+      const fresh = found.filter((f) => !(DONE_STATES.has(threadLinkFor(f.ref, thread.links)?.state ?? null) && !DONE_STATES.has(f.state ?? null)));
+      if (fresh.length) this.saveLinks(threadId, fresh, "auto");
+      // What GitHub has now answered about counts again, if it was waiting for that after an unsettle.
+      const unchecked = this.uncheckedSinceSettled.get(threadId);
+      for (const ref of unchecked ?? []) {
+        if (answers.has(parseGitHubRef(ref)?.repo ?? "")) unchecked!.delete(ref);
+      }
+      if (unchecked?.size === 0) this.uncheckedSinceSettled.delete(threadId);
     }
   }
 
@@ -2190,6 +2181,8 @@ export class Backend {
     this.pending.delete(threadId);
     this.linkCalls.delete(threadId);
     this.settleAfterTurn.delete(threadId);
+    // A session that ended (crashed, say) mid-turn needs a look, not settling.
+    this.settleWaiting.delete(threadId);
     this.interrupted.delete(threadId);
     this.reportingSessions.delete(threadId);
     this.clearPartial(threadId);

@@ -5,7 +5,7 @@ import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import type { NimisToolResult } from "../main/mcp";
 import { RESUME_NUDGE, type Transcript } from "../main/resume";
 import type { AgentRunner, RunnerHooks } from "../main/runner";
-import type { FakeGitHub } from "./fakeGitHub";
+import type { FakeGitHub, FakeItem } from "./fakeGitHub";
 
 export interface FakeRunnerOptions {
   /** Multiplies every delay; tests use a small value to run quickly. Default 1. */
@@ -248,47 +248,37 @@ export class FakeRunner implements AgentRunner {
         return;
       }
 
-      const prCommand = ["openpr", "mergepr", "closepr"].find((w) => lower.includes(w));
-      if (prCommand) {
+      const prTrigger = (Object.keys(PR_TRIGGERS) as (keyof typeof PR_TRIGGERS)[]).find((w) => lower.includes(w));
+      if (prTrigger) {
         steps++;
-        const command =
-          prCommand === "openpr" ? `git push -u origin ${this.branch} && gh pr create --fill` : prCommand === "mergepr" ? "gh pr merge --squash" : "gh pr close";
-        const bash = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command, description: prCommand === "openpr" ? "Open a PR" : prCommand === "mergepr" ? "Merge the PR" : "Close the PR" } };
+        const trigger = PR_TRIGGERS[prTrigger];
+        const bash = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: trigger.command(this.branch), description: trigger.description } };
         this.assistant([{ type: "tool_use", id: bash.id, name: "Bash", input: bash.input }]);
         const github = this.github;
-        let output = "";
-        let failed = false;
-        let changed: { number: number; title: string; state: string } | null = null;
-        const ran = await callTool(bash.id, "Bash", bash.input, () => {
-          // Runs once it's allowed, like the command would.
-          if (!github) {
-            failed = true;
-            output = "gh: the fake agent has no fake GitHub to work in.";
-          } else if (prCommand === "openpr") {
-            const pr = github.openPr(this.branch, `Work from ${this.branch}`);
-            output = `https://github.com/${github.repo}/pull/${pr.number}\n`;
-          } else {
+        // What the command did, once it's allowed to run.
+        const outcome: { text: string; failed: boolean; changed?: FakeItem } = { text: "", failed: false };
+        const ran = await callTool(bash.id, "Bash", bash.input, async () => {
+          if (!github) Object.assign(outcome, { text: "gh: the fake agent has no fake GitHub to work in.", failed: true });
+          else if (!trigger.state) outcome.text = `https://github.com/${github.repo}/pull/${github.openPr(this.branch, `Work from ${this.branch}`).number}\n`;
+          else {
             const pr = github.openPrsFrom(this.branch)[0];
-            if (!pr) {
-              failed = true;
-              output = `no open pull requests found for branch "${this.branch}"`;
-            } else {
-              github.setState(github.repo, pr.number, prCommand === "mergepr" ? "merged" : "closed");
-              changed = pr;
-              output = prCommand === "mergepr" ? `✓ Squashed and merged pull request ${github.repo}#${pr.number} (${pr.title})` : `✓ Closed pull request ${github.repo}#${pr.number} (${pr.title})`;
+            if (!pr) Object.assign(outcome, { text: `no open pull requests found for branch "${this.branch}"`, failed: true });
+            else {
+              github.setState(github.repo, pr.number, trigger.state);
+              Object.assign(outcome, { text: `✓ ${trigger.done} pull request ${github.repo}#${pr.number} (${pr.title})`, changed: pr });
             }
           }
-          return Promise.resolve({ content: [{ type: "text" as const, text: output }], isError: failed });
+          return { content: [{ type: "text", text: outcome.text }], isError: outcome.failed };
         });
-        const done = changed as { number: number; title: string; state: string } | null;
-        if (done && github) {
+        if (outcome.changed) {
           // Then checks it took, which shows nimis the new state in the thread's own tool output.
-          const view = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: `gh pr view ${done.number} --json state,title`, description: "Check the PR" } };
+          const { number, state, title } = outcome.changed;
+          const view = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: `gh pr view ${number} --json state,title`, description: "Check the PR" } };
           this.assistant([{ type: "tool_use", id: view.id, name: "Bash", input: view.input }]);
-          await callTool(view.id, "Bash", view.input, JSON.stringify({ state: done.state.toUpperCase(), title: done.title }));
+          await callTool(view.id, "Bash", view.input, JSON.stringify({ state: state.toUpperCase(), title }));
         }
         await wait(300);
-        this.assistant([{ type: "text", text: !ran ? "OK, I won't." : failed ? `That didn't work: ${output.trim()}` : `Done: ${output.trim()}` }]);
+        this.assistant([{ type: "text", text: !ran ? "OK, I won't." : outcome.failed ? `That didn't work: ${outcome.text.trim()}` : `Done: ${outcome.text.trim()}` }]);
       } else if (lower.includes("mcp")) {
         steps++;
         const link = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { target: "octo/demo#21", role: "reviewing" } };
@@ -427,6 +417,13 @@ export function useFakeTranscriptFile(file: string): void {
   if (!existsSync(file)) return;
   for (const [id, uuids] of Object.entries(JSON.parse(readFileSync(file, "utf8")) as Record<string, string[]>)) transcripts.set(id, uuids);
 }
+
+/** The fake agent's PR triggers: what each runs, and what it does to the thread's PR in the fake GitHub (opens one, without a state). */
+const PR_TRIGGERS = {
+  openpr: { command: (branch: string) => `git push -u origin ${branch} && gh pr create --fill`, description: "Open a PR", state: null, done: "" },
+  mergepr: { command: () => "gh pr merge --squash", description: "Merge the PR", state: "merged", done: "Squashed and merged" },
+  closepr: { command: () => "gh pr close", description: "Close the PR", state: "closed", done: "Closed" },
+} as const;
 
 /** A tool result's content: plain text, or content blocks as MCP tools return. */
 type ToolOutput = string | Record<string, unknown>[];
