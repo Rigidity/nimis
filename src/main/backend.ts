@@ -68,7 +68,7 @@ import {
   type ToolCall,
 } from "./links";
 import { nimisMcp } from "./mcp";
-import type { BrowserNavigation, BrowserRect, BrowserState } from "@shared/types";
+import type { BrowserNavigation, BrowserRect, BrowserState, BulkTitleResult } from "@shared/types";
 import { type BrowserHost, browserPartition } from "./browser";
 import { browserTools } from "./browserTools";
 import { type AgentRunner, readTranscript, type RunnerFactory, ThreadRunner, type TranscriptReader } from "./runner";
@@ -294,7 +294,9 @@ export class Backend {
    */
   private reportingSessions = new Set<string>();
   /** Title generations in progress, at most one per thread. */
-  private titling = new Map<string, { abort: AbortController; done: Promise<void> }>();
+  private titling = new Map<string, { abort: AbortController; done: Promise<boolean> }>();
+  /** The run renaming every open thread, while one is going (see regenerateOpenTitles). */
+  private bulkTitling: Promise<BulkTitleResult> | null = null;
   /**
    * Threads whose turn ended while a title was being generated from less of the thread. Once that
    * finishes, they're checked again, so (say) the rename after the first turn isn't skipped.
@@ -1550,41 +1552,44 @@ export class Backend {
   }
 
   /** Generates a new title now, replacing even one the user set, and lets nimis keep it current. */
-  regenerateTitle(threadId: string): Promise<void> {
+  async regenerateTitle(threadId: string): Promise<void> {
     this.mustThread(threadId);
-    if (this.deleting.has(threadId)) return Promise.reject(new Error("This thread is being deleted."));
-    return this.retitle(threadId, true);
+    if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
+    await this.retitle(threadId, true);
   }
 
   /**
    * Generates a new title for every open (unsettled) thread, a few at a time. Names the user set are kept,
-   * as are threads already being named. Resolves once they're all done, with how many got a new title and
-   * how many failed.
+   * as are threads already being named. Resolves once they're all done, with how many got a new title, how
+   * many failed and the first failure's message. A call while a run is going joins that run.
    */
-  async regenerateOpenTitles(): Promise<{ renamed: number; failed: number }> {
-    const queue = this.store
-      .listThreads()
-      .filter((t) => t.settledAt === null && t.titleSource !== "user" && !this.deleting.has(t.id) && !this.titling.has(t.id))
-      .map((t) => t.id);
-    let renamed = 0;
-    let failed = 0;
+  regenerateOpenTitles(): Promise<BulkTitleResult> {
+    this.bulkTitling ??= this.runBulkTitling().finally(() => (this.bulkTitling = null));
+    return this.bulkTitling;
+  }
+
+  private async runBulkTitling(): Promise<BulkTitleResult> {
+    const queue = this.store.listThreads().map((t) => t.id);
+    const result: BulkTitleResult = { renamed: 0, failed: 0, error: null };
+    // Checked as each thread's turn comes, so one settled, deleted or renamed by hand meanwhile is skipped.
+    const due = (id: string) => {
+      const thread = this.store.getThread(id);
+      return !!thread && thread.settledAt === null && thread.titleSource !== "user" && !this.deleting.has(id) && !this.titling.has(id);
+    };
     const worker = async () => {
-      for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
-        // Settled, deleted or renamed by hand while it waited its turn.
-        const thread = this.store.getThread(id);
-        if (this.quitting) return;
-        if (!thread || thread.settledAt !== null || thread.titleSource === "user" || this.deleting.has(id) || this.titling.has(id)) continue;
+      for (let id = queue.shift(); id !== undefined && !this.quitting; id = queue.shift()) {
+        if (!due(id)) continue;
         try {
-          await this.retitle(id, true);
-          renamed++;
+          if (await this.retitle(id, true)) result.renamed++;
         } catch (err) {
-          failed++;
+          result.failed++;
+          result.error ??= errorMessage(err);
           console.warn(`[nimis] Couldn't name thread ${id}: ${errorMessage(err)}`);
         }
       }
     };
     await Promise.all(Array.from({ length: BULK_TITLE_CONCURRENCY }, worker));
-    return { renamed, failed };
+    return result;
   }
 
   titlingThreads(): string[] {
@@ -1599,17 +1604,24 @@ export class Backend {
     const current = this.titling.get(threadId);
     if (current) {
       this.retitleAfter.add(threadId);
-      return current.done.catch(() => {});
+      return current.done.then(
+        () => {},
+        () => {},
+      );
     }
     if (!titleDue(thread, this.completedTurns(thread))) return Promise.resolve();
-    return this.retitle(threadId, false).catch((err) => console.warn(`[nimis] Couldn't name thread ${threadId}: ${errorMessage(err)}`));
+    return this.retitle(threadId, false).then(
+      () => {},
+      (err) => console.warn(`[nimis] Couldn't name thread ${threadId}: ${errorMessage(err)}`),
+    );
   }
 
   /**
    * Generates a title, replacing any generation in progress. A `force`d one (the user asked) may not
-   * keep the current title.
+   * keep the current title. Resolves with whether it stored a title, which it doesn't if it was cancelled
+   * (by a rename, settling, deleting or another generation) or the thread is gone.
    */
-  private retitle(threadId: string, force: boolean): Promise<void> {
+  private retitle(threadId: string, force: boolean): Promise<boolean> {
     const current = this.titling.get(threadId);
     current?.abort.abort();
     const abort = new AbortController();
@@ -1622,7 +1634,7 @@ export class Backend {
     return done;
   }
 
-  private async generateTitle(threadId: string, force: boolean, signal: AbortSignal): Promise<void> {
+  private async generateTitle(threadId: string, force: boolean, signal: AbortSignal): Promise<boolean> {
     const thread = this.mustThread(threadId);
     const turns = this.completedTurns(thread);
     const project = this.store.getProject(thread.projectId);
@@ -1645,7 +1657,7 @@ export class Backend {
       title = parseTitleReply(reply.text, thread.title);
       branchName = parseBranchReply(reply.text);
     } catch (err) {
-      if (signal.aborted) return;
+      if (signal.aborted) return false;
       // Don't try again until the next check is due, so a failing title model isn't run after every turn.
       const latest = this.store.getThread(threadId);
       if (latest && latest.titleSource !== "user") this.update(threadId, { titledAtTurn: turns, updatedAt: latest.updatedAt });
@@ -1653,7 +1665,7 @@ export class Backend {
     }
     // A rename or a delete while this ran wins.
     const latest = this.store.getThread(threadId);
-    if (!latest || (latest.titleSource === "user" && !force)) return;
+    if (!latest || (latest.titleSource === "user" && !force)) return false;
     // Only a worktree whose name isn't picked yet takes it; an existing branch is never renamed.
     if (latest.workspace === "worktree" && !latest.branch && !this.pendingWorktrees()[threadId]) {
       if (branchName) this.branchNames.set(threadId, branchName);
@@ -1661,6 +1673,7 @@ export class Backend {
       else if (title) this.branchNames.delete(threadId);
     }
     this.update(threadId, { ...(title ? { title } : {}), titleSource: "auto", titledAtTurn: turns, updatedAt: latest.updatedAt });
+    return true;
   }
 
   /** How many of the user's messages the session has finished answering. */

@@ -1098,25 +1098,38 @@ function SettingRow({ id, title, description, children, stacked }: { id?: string
   );
 }
 
+/**
+ * The run renaming every open thread, kept outside the component so leaving Settings and coming back
+ * still shows it going. Its result is reported once, by whoever started it.
+ */
+let renamingOpenThreads: Promise<unknown> | null = null;
+
+const plural = (n: number) => `${n} ${n === 1 ? "thread" : "threads"}`;
+
+function renameOpenThreads(): Promise<unknown> {
+  renamingOpenThreads ??= window.nimis
+    .regenerateOpenTitles()
+    .then(({ renamed, failed, error }) => {
+      if (failed > 0) toast.error(`Couldn't rename ${plural(failed)}${renamed > 0 ? ` (renamed ${renamed})` : ""}: ${error}`);
+      else if (renamed > 0) toast.success(`Renamed ${plural(renamed)}.`);
+      else toast.info("No open threads to rename.");
+    }, showError)
+    .finally(() => (renamingOpenThreads = null));
+  return renamingOpenThreads;
+}
+
 /** Regenerates every open thread's name, and says how it went once they're all done. */
 function RenameOpenThreadsButton() {
-  const [running, setRunning] = useState(false);
-  const run = async () => {
+  const [running, setRunning] = useState(renamingOpenThreads !== null);
+  const follow = (run: Promise<unknown>) => {
     setRunning(true);
-    try {
-      const { renamed, failed } = await window.nimis.regenerateOpenTitles();
-      const plural = (n: number) => (n === 1 ? "thread" : "threads");
-      if (failed > 0) toast.error(`Couldn't rename ${failed} ${plural(failed)}${renamed > 0 ? `; renamed ${renamed}` : ""}.`);
-      else if (renamed > 0) toast.success(`Renamed ${renamed} ${plural(renamed)}.`);
-      else toast.info("No open threads to rename.");
-    } catch (err) {
-      showError(err);
-    } finally {
-      setRunning(false);
-    }
+    void run.finally(() => setRunning(false));
   };
+  useEffect(() => {
+    if (renamingOpenThreads) follow(renamingOpenThreads);
+  }, []);
   return (
-    <Button variant="outline" onClick={() => void run()} disabled={running}>
+    <Button variant="outline" onClick={() => follow(renameOpenThreads())} disabled={running}>
       <Sparkles /> {running ? "Renaming…" : "Rename now"}
     </Button>
   );
