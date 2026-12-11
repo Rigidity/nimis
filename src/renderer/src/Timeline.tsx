@@ -1,4 +1,4 @@
-import { AlertCircle, Bot, CircleStop, PanelRightOpen, FilePen, FileText, FolderGit2, Globe, ListTodo, RotateCcw, Search, ShieldAlert, SquareTerminal, type LucideIcon } from "lucide-react";
+import { AlertCircle, Bot, CircleStop, PanelRightOpen, FilePen, FileText, FolderGit2, Globe, ListTodo, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, type LucideIcon } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, type StoredEvent } from "@shared/types";
@@ -111,7 +111,15 @@ function ToolCall({ item, approval, live }: { item: ToolItem; approval?: Approva
   return (
     // Open while waiting for approval so the full input is visible before deciding.
     <Tool defaultOpen={!!approval} className="rounded-none border-0 not-first:border-t">
-      <ToolHeader title={label} summary={toolSummary(item.input)} state={state} icon={toolIcon(item.name)} />
+      <ToolHeader
+        title={label}
+        summary={toolSummary(item.input)}
+        state={state}
+        icon={toolIcon(item.name)}
+        badge={item.auto === "approved" && <AutoAnsweredBadge auto="approved" />}
+        // An auto-rejected call is denied; its badge says so, and by what.
+        status={item.auto === "rejected" && <AutoAnsweredBadge auto="rejected" />}
+      />
       <ToolContent>
         <ToolInput input={item.input} code={command} language="bash" />
         <ToolOutput output={output} errorText={item.result?.isError ? item.result.text : undefined} />
@@ -120,6 +128,19 @@ function ToolCall({ item, approval, live }: { item: ToolItem; approval?: Approva
       {images.length > 0 && <ToolImages images={images} label={label} />}
       {approval && <Approval request={approval} />}
     </Tool>
+  );
+}
+
+/** Marks a call whose safety check the "Safety checks in bypass mode" setting answered, so it ran (or didn't) unseen. */
+function AutoAnsweredBadge({ auto }: { auto: "approved" | "rejected" }) {
+  const approved = auto === "approved";
+  return (
+    <span title={`Claude Code's safety check asked about this call, and the "Safety checks in bypass mode" setting ${approved ? "approved" : "rejected"} it without asking you.`}>
+      <StatusBadge
+        label={approved ? "Auto-approved" : "Auto-rejected"}
+        icon={approved ? <ShieldCheck className="size-3.5 text-warning" /> : <ShieldX className="size-3.5 text-warning" />}
+      />
+    </span>
   );
 }
 

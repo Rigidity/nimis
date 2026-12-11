@@ -30,7 +30,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
 
 // The test setup file already loaded the backend (and the real SDK) through the test helpers.
 vi.resetModules();
-const { ThreadRunner } = await import("./runner");
+const { safetyCheckOf, ThreadRunner } = await import("./runner");
 
 const thread: Thread = {
   id: "t",
@@ -83,12 +83,34 @@ describe("ThreadRunner", () => {
     const canUseTool = session.options!.canUseTool as (name: string, input: unknown, options: Record<string, unknown>) => Promise<unknown>;
     const signal = new AbortController().signal;
     await canUseTool("Bash", { command: "ls" }, { signal, toolUseID: "toolu_1", agentID: "task_1", decisionReason: "asks" });
-    expect(requestApproval).toHaveBeenCalledWith("Bash", { command: "ls" }, "toolu_1", "asks", signal, "task_1");
+    expect(requestApproval).toHaveBeenCalledWith("Bash", { command: "ls" }, "toolu_1", "asks", signal, "task_1", null);
+    await canUseTool("Bash", { command: "rm -rf x" }, { signal, toolUseID: "toolu_3", decisionReason: "dangerous rm", decisionReasonType: "safetyCheck" });
+    expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "rm -rf x" }, "toolu_3", "dangerous rm", signal, undefined, "check");
 
     await runner.stopTask("task_1");
     expect(session.stopTask).toHaveBeenCalledWith("task_1");
     expect(await runner.backgroundTask("toolu_2")).toBe(true);
     expect(session.backgroundTasks).toHaveBeenCalledWith("toolu_2");
     await runner.stop();
+  });
+});
+
+describe("safetyCheckOf", () => {
+  it("picks out Claude Code's own safety checks, and nothing the user asked for", () => {
+    expect(safetyCheckOf({ decisionReasonType: "safetyCheck" })).toBe("check");
+    expect(safetyCheckOf({ decisionReasonType: "safetyCheck", decisionReasonCode: "wide_removal" })).toBe("wide-removal");
+    // A compound command counts when its reason is a nested safety check's warning, and not without one.
+    expect(safetyCheckOf({ decisionReasonType: "subcommandResults", decisionReason: "Dangerous rm in cd x && rm -rf y" })).toBe("check");
+    expect(safetyCheckOf({ decisionReasonType: "subcommandResults" })).toBeNull();
+    expect(safetyCheckOf({ decisionReasonType: "subcommandResults", decisionReason: " " })).toBeNull();
+    // The user's own ask rules, read block and hooks, and questions for the user, still ask.
+    expect(safetyCheckOf({ decisionReasonType: "rule" })).toBeNull();
+    expect(safetyCheckOf({ decisionReasonType: "hook" })).toBeNull();
+    expect(safetyCheckOf({ decisionReasonType: "safetyCheck", decisionReasonCode: "outside_reads_blocked" })).toBeNull();
+    expect(safetyCheckOf({ decisionReasonType: "safetyCheck", matchedAskRule: { source: "userSettings", toolName: "Bash" } })).toBeNull();
+    expect(safetyCheckOf({ decisionReasonType: "subcommandResults", decisionReason: "warning", askRuleSource: "userSettings" })).toBeNull();
+    expect(safetyCheckOf({ decisionReasonType: "safetyCheck", requiresUserInteraction: true })).toBeNull();
+    // An older CLI that doesn't say why.
+    expect(safetyCheckOf({})).toBeNull();
   });
 });

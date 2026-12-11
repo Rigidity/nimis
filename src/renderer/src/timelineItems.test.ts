@@ -114,6 +114,17 @@ describe("buildItems", () => {
     expect(group?.kind === "tools" && toolCallState(group.tools[0], false, false)).toBe("output-denied");
   });
 
+  it("marks calls the bypass setting answered, recorded before or after the call", () => {
+    const tools = (items: ReturnType<typeof buildItems>) => items.flatMap((i) => (i.kind === "tools" ? i.tools : []));
+    const approved = tools(buildItems(stored(toolUse("a"), { kind: "auto-answered", toolUseId: "a", allowed: true }, toolResult("a", "ok"))));
+    expect(approved[0]).toMatchObject({ auto: "approved", denied: false });
+    expect(toolCallState(approved[0]!, false, false)).toBe("output-available");
+    const rejected = tools(buildItems(stored({ kind: "auto-answered", toolUseId: "b", allowed: false }, toolUse("b"))));
+    expect(rejected[0]).toMatchObject({ auto: "rejected", denied: true });
+    expect(toolCallState(rejected[0]!, false, false)).toBe("output-denied");
+    expect(tools(buildItems(stored(toolUse("c"))))[0]?.auto).toBeUndefined();
+  });
+
   it("keeps a running tool call live when the user sends a follow-up mid-turn", () => {
     const items = buildItems(stored({ kind: "user", text: "go" }, result({ subtype: "success" }), { kind: "user", text: "next" }, toolUse("a"), { kind: "user", text: "and also" }));
     const index = items.findIndex((i) => i.kind === "tools");

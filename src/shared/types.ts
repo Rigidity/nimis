@@ -29,6 +29,18 @@ export function leastPermissive(a: PermissionMode, b: PermissionMode): Permissio
   return permissionWithin(a, b) ? a : b;
 }
 
+/**
+ * What a thread in "Bypass permissions" does with the calls Claude Code still asks about there: its
+ * safety checks (writes to .git, .claude or shell config files, a dangerous rm and the like).
+ */
+export type BypassAsks = "ask" | "approve" | "reject";
+
+export const BYPASS_ASKS: { value: BypassAsks; label: string }[] = [
+  { value: "ask", label: "Ask me" },
+  { value: "approve", label: "Approve them" },
+  { value: "reject", label: "Reject them" },
+];
+
 export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
 /** How much Claude thinks before answering. A model without a level runs at the nearest one it has. */
@@ -250,6 +262,8 @@ export type ThreadEvent =
   | { kind: "error"; text: string; during?: "setup"; closes?: string[] }
   /** The user denied this tool call (with or without a reason). */
   | { kind: "denied"; toolUseId: string }
+  /** The bypassAsks setting answered this tool call's safety check, without asking the user. */
+  | { kind: "auto-answered"; toolUseId: string; allowed: boolean }
   /** The user stopped the turn; the turn's result that follows is not a failure. */
   | { kind: "interrupted" }
   /**
@@ -392,6 +406,12 @@ export interface Settings {
   worktreesDir: string;
   defaultModel: string;
   defaultPermissionMode: PermissionMode;
+  /**
+   * What threads in "Bypass permissions" do with Claude Code's safety checks. Anything else asked there
+   * (a question for the user, the user's own ask rules) always asks. A removal of the home folder, the
+   * filesystem root or another top-level path is rejected rather than approved.
+   */
+  bypassAsks: BypassAsks;
   defaultEffort: EffortLevel;
   /** Name threads from what they're about, and rename them as the work moves on. */
   autoTitle: boolean;
