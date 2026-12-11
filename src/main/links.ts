@@ -159,9 +159,29 @@ function unique(links: FoundLink[]): FoundLink[] {
   });
 }
 
+/** Fenced code blocks in Markdown, to their closing fence (one with nothing after it) or the end. */
+const CODE_BLOCK = /^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|(?![\s\S]))/gm;
+/** Inline code spans in Markdown, which don't run across a blank line. */
+const CODE_SPAN = /(`+)(?!`)(?:(?!\n[ \t]*\n)[\s\S])*?[^`]\1(?!`)/g;
+const URLS = /\bhttps?:\/\/\S+/g;
+
+/** The text with what the pattern matches replaced by spaces, so nothing found spans the gap. */
+function blank(text: string, pattern: RegExp): string {
+  return text.replace(pattern, (match) => " ".repeat(match.length));
+}
+
+/**
+ * The text with what's quoted as code left out: code blocks (a log, a command, an example), and URLs
+ * in inline code (an example URL). A ref that's inline code on its own ("`owner/repo#12`", "`CLD-7`")
+ * stays, since agents write refs that way in the prompts they send other threads.
+ */
+function withoutCode(text: string): string {
+  return blank(text, CODE_BLOCK).replace(CODE_SPAN, (span) => blank(span, URLS));
+}
+
 /**
  * Links in a message the user wrote: GitHub issue and PR URLs, Jira URLs, "owner/repo#12", "#12" in
- * the project's repository when a word like "issue", "PR" or "fixes" comes right before it, and Jira keys once a Jira site is known. PRs are "reviewing" if the
+ * the project's repository when a word like "issue", "PR" or "fixes" comes right before it, and Jira keys once a Jira site is known, leaving out code (see withoutCode). PRs are "reviewing" if the
  * message says "review", otherwise "implementing"; so are "#12" references, whose kind isn't known
  * yet (GitHub numbers issues and PRs together), since only a PR is reviewed. Issues and tickets are
  * "implementing". A mention never upgrades a link that's already there.
@@ -169,15 +189,17 @@ function unique(links: FoundLink[]): FoundLink[] {
 export function linksInUserText(text: string, ctx: LinkContext): Detection {
   const jiraSite = findJiraSite(text);
   const site = ctx.jiraSite || jiraSite || "";
-  const prRole: LinkRole = REVIEW_WORD.test(text) ? "reviewing" : "implementing";
+  // Code is quoted material (an example URL, a log, a command), not what the message asks for.
+  const prose = withoutCode(text);
+  const prRole: LinkRole = REVIEW_WORD.test(prose) ? "reviewing" : "implementing";
   const links: FoundLink[] = [];
-  for (const m of text.matchAll(GITHUB_URLS)) {
+  for (const m of prose.matchAll(GITHUB_URLS)) {
     const link = githubUrlLink(m);
     links.push({ ...link, role: link.kind === "github-pr" ? prRole : "implementing" });
   }
-  for (const m of text.matchAll(JIRA_URLS)) links.push({ ...jiraUrlLink(m), role: "implementing" });
+  for (const m of prose.matchAll(JIRA_URLS)) links.push({ ...jiraUrlLink(m), role: "implementing" });
   // References inside URLs (a "#L12" anchor, say) aren't references.
-  const rest = text.replace(/\bhttps?:\/\/\S+/g, (url) => " ".repeat(url.length));
+  const rest = blank(prose, URLS);
   for (const m of rest.matchAll(OWNER_REPO_REF)) {
     if (!FILE_EXTENSION.test(m[1])) links.push({ ...githubLink(m[1], "github-issue", m[2]), role: prRole });
   }
@@ -283,10 +305,18 @@ const GH_PR_ROLES: Record<string, LinkRole> = {
   ready: "implementing",
   merge: "implementing",
 };
-const GH_ISSUE_COMMANDS = new Set(["view", "comment", "edit", "close", "develop"]);
+/**
+ * Reading an issue is often only for context (its style, related work, a duplicate), so it's a
+ * "reviewing" link at most. Creating a branch for it is working on it. Filing, editing, commenting on
+ * or closing issues is triage, which says nothing about what the thread works on, so those don't link.
+ */
+const GH_ISSUE_ROLES: Record<string, LinkRole> = {
+  view: "reviewing",
+  develop: "implementing",
+};
 /** gh flags that take a value, so the value isn't read as the PR or issue. */
 const GH_VALUE_FLAGS = new Set(
-  "-R --repo -b --body -F --body-file -t --title --json -q --jq -T --template -B --base -H --head -a --assignee -l --label -m --milestone -p --project -r --reviewer -A --author --add-label --remove-label --add-assignee --remove-assignee --add-reviewer --remove-reviewer --add-project --remove-project --subject --match-head-commit --branch -n --name --issue-repo --base-branch".split(
+  "-R --repo -b --body -F --body-file -t --title --json -q --jq -T --template -B --base -H --head -a --assignee -l --label -m --milestone -p --project -r --reviewer -A --author --add-label --remove-label --add-assignee --remove-assignee --add-reviewer --remove-reviewer --add-project --remove-project --subject --match-head-commit --branch -n --name --issue-repo --base-branch --branch-repo".split(
     " ",
   ),
 );
@@ -313,7 +343,9 @@ function ghCommandLinks(command: string, result: string, ctx: LinkContext): Foun
       if (pr) links.push({ ...pr, state: hasFlag(words.slice(at + 3), "-d", "--draft") ? "draft" : "open" });
       continue;
     }
-    const role = group === "pr" ? GH_PR_ROLES[sub] : GH_ISSUE_COMMANDS.has(sub) ? "implementing" : undefined;
+    // `gh issue develop --list` only lists an issue's branches; its -l is --list, not --label.
+    const listing = group === "issue" && sub === "develop" && words.slice(at + 3).some((w) => w === "-l" || w === "--list");
+    const role = listing ? "reviewing" : (group === "pr" ? GH_PR_ROLES : GH_ISSUE_ROLES)[sub];
     if (!role) continue;
     let repo = envRepo !== undefined ? ghRepoArg(envRepo) : ctx.repo;
     let target: string | undefined;
@@ -328,7 +360,7 @@ function ghCommandLinks(command: string, result: string, ctx: LinkContext): Foun
         repo = ghRepoArg(words[++i] ?? "");
         continue;
       }
-      if (GH_VALUE_FLAGS.has(w)) {
+      if (GH_VALUE_FLAGS.has(w) && !(listing && w === "-l")) {
         i++;
         continue;
       }
@@ -339,8 +371,8 @@ function ghCommandLinks(command: string, result: string, ctx: LinkContext): Foun
     const kind = group === "pr" ? "github-pr" : "github-issue";
     const url = GITHUB_URL_TARGET.exec(target);
     const n = /^#?(\d+)$/.exec(target)?.[1];
-    // Editing, readying or merging a PR is working on it; nothing done to an issue says that about a PR.
-    const upgrades = group === "pr" && role === "implementing";
+    // Editing, readying or merging a PR, or making a branch for an issue, is working on it.
+    const upgrades = role === "implementing";
     if (url) links.push({ ...githubUrlLink(url), role, upgrades });
     else if (n && repo) links.push({ ...githubLink(repo, kind, n), role, upgrades });
     // Anything else is a branch name, which says nothing about which PR without asking GitHub.
@@ -468,6 +500,9 @@ function jiraDetails(output: string): { title?: string; state?: string } {
   };
 }
 
+/** GitHub MCP tools that read one issue: get_issue, get_issue_comments, issue_read. */
+const ISSUE_READ_TOOL = /^(?:get_issue|issue_read)/;
+
 /** GitHub MCP calls on one PR or issue (owner, repo and a number in the input), and the PR create_pull_request made. */
 function githubMcpLinks(tool: string, input: Record<string, unknown>, result: string): FoundLink[] {
   // Exact names: create_pull_request_review and update_pull_request_branch are review work.
@@ -481,10 +516,13 @@ function githubMcpLinks(tool: string, input: Record<string, unknown>, result: st
   const n = pr ?? issue;
   if (typeof owner !== "string" || typeof repo !== "string" || !/^\d+$/.test(String(n ?? ""))) return [];
   const isPr = pr !== undefined || tool.includes("pull");
-  // Reading or reviewing a PR is review; merging or editing it is working on it. An issue tool
-  // (add_issue_comment works on PRs too) says nothing about which.
+  // Reading an issue is "reviewing" at most, as with `gh issue view`; filing, editing, commenting on
+  // or assigning issues is triage, so it doesn't link (add_issue_comment works on PRs too, and says
+  // nothing about working on one either). The MCP has nothing like `gh issue develop`.
+  if (!isPr && !ISSUE_READ_TOOL.test(tool)) return [];
+  // Reading or reviewing a PR is review; merging or editing it is working on it.
   const changesPr = isPr && (tool === "merge_pull_request" || tool === "update_pull_request");
-  const role: LinkRole = isPr && !changesPr ? "reviewing" : "implementing";
+  const role: LinkRole = changesPr ? "implementing" : "reviewing";
   return [{ ...githubLink(`${owner}/${repo}`, isPr ? "github-pr" : "github-issue", String(n)), role, upgrades: changesPr, ...githubDetails(result) }];
 }
 
