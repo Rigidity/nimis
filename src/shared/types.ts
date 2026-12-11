@@ -46,7 +46,10 @@ export const BYPASS_ASKS: { value: BypassAsks; label: string }[] = [
  * downloaded from Hugging Face the first time it's used, then runs on this machine. English only:
  * transformers.js doesn't detect the language, so a multilingual model would need to be told it.
  */
-export type VoiceModel = "off" | "whisper-base.en" | "whisper-small.en";
+export type VoiceModel = "off" | SpeechModel;
+
+/** A speech model voice input can load: a VoiceModel other than "off". */
+export type SpeechModel = "whisper-base.en" | "whisper-small.en";
 
 /** The choices Settings offers for Settings.voiceModel, with their download sizes. */
 export const VOICE_MODELS: { value: VoiceModel; label: string }[] = [
@@ -60,12 +63,12 @@ export type SpeechState =
   /** Nothing loaded: never used yet, or unloaded after a while unused. */
   | { status: "idle" }
   /** Downloading the model, `loaded` of `total` bytes so far. */
-  | { status: "downloading"; model: VoiceModel; loaded: number; total: number }
+  | { status: "downloading"; model: SpeechModel; loaded: number; total: number }
   /** Loading it from disk into memory. */
-  | { status: "loading"; model: VoiceModel }
-  | { status: "ready"; model: VoiceModel }
+  | { status: "loading"; model: SpeechModel }
+  | { status: "ready"; model: SpeechModel }
   /** It couldn't be downloaded or loaded; the next recording tries again. */
-  | { status: "failed"; model: VoiceModel; error: string };
+  | { status: "failed"; model: SpeechModel; error: string };
 
 export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 

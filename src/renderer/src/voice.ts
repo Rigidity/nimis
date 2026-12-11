@@ -53,9 +53,11 @@ export function isSilent(samples: Float32Array): boolean {
 export function speechProgressText(state: SpeechState): string | null {
   if (state.status === "downloading") {
     const percent = state.total ? Math.floor((state.loaded / state.total) * 100) : 0;
-    return `Downloading speech model, ${percent}% of ${Math.round(state.total / 1_000_000)} MB`;
+    return `Downloading model, ${percent}% of ${Math.round(state.total / 1_000_000)} MB…`;
   }
-  if (state.status === "loading") return "Loading speech model";
+  if (state.status === "loading") return "Loading model…";
+  // Stopping tries again, and says why in a toast if it fails again.
+  if (state.status === "failed") return "Model didn't load";
   return null;
 }
 

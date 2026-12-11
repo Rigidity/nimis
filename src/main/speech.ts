@@ -6,11 +6,8 @@
 import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
-import type { SpeechState, VoiceModel } from "@shared/types";
+import type { SpeechModel, SpeechState } from "@shared/types";
 import type { SpeechWorkerData, SpeechWorkerMessage, SpeechWorkerRequest } from "./speechWorker";
-
-/** A speech model to load: any but "off", which api.ts refuses before it gets here. */
-export type SpeechModel = Exclude<VoiceModel, "off">;
 
 /** What transcribes voice input: Whisper (WhisperSpeech), or a stand-in in the fake sandbox. */
 export interface SpeechEngine {

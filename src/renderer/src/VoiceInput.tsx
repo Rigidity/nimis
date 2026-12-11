@@ -8,6 +8,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { PromptInputButton } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
 import { errorText, showError } from "./errors";
+import { useNow } from "./time";
 import {
   formatElapsed,
   HOLD_MS,
@@ -64,14 +65,20 @@ export function VoiceInput({ enabled, disabled, onText }: { enabled: boolean; di
     r.frame = undefined;
   };
 
+  /** Back to idle, if `r` is still the recording in progress. */
+  const reset = (r: Recording) => {
+    if (recording.current !== r) return;
+    recording.current = null;
+    if (mounted.current) setPhase("idle");
+  };
+
   const cancel = () => {
     const r = recording.current;
     if (!r) return;
     r.cancelled = true;
     if (r.recorder?.state === "recording") r.recorder.stop();
     release(r);
-    recording.current = null;
-    if (mounted.current) setPhase("idle");
+    reset(r);
   };
 
   const start = async () => {
@@ -85,10 +92,7 @@ export function VoiceInput({ enabled, disabled, onText }: { enabled: boolean; di
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
     } catch (err) {
-      if (recording.current === r) {
-        recording.current = null;
-        if (mounted.current) setPhase("idle");
-      }
+      reset(r);
       if (!r.cancelled) showError(microphoneError(err));
       return;
     }
@@ -99,14 +103,20 @@ export function VoiceInput({ enabled, disabled, onText }: { enabled: boolean; di
     recorder.ondataavailable = (e) => {
       if (e.data.size) r.chunks.push(e.data);
     };
-    r.stopped = new Promise((resolve) => recorder.addEventListener("stop", resolve, { once: true }));
-    // The browser stops it by itself when the microphone goes away (unplugged, AirPods disconnected):
-    // transcribe what it got.
-    recorder.addEventListener("stop", () => {
-      if (recording.current !== r) return;
-      toast("The microphone stopped, so the recording ended there.");
-      void actions.current.stop();
-    });
+    r.stopped = new Promise((resolve) =>
+      recorder.addEventListener(
+        "stop",
+        () => {
+          resolve(undefined);
+          // Still the recording in progress, so nothing here stopped it: the browser did, because the
+          // microphone went away (unplugged, AirPods disconnected). Transcribe what it got.
+          if (recording.current !== r) return;
+          toast("The microphone stopped, so the recording ended there.");
+          void stop();
+        },
+        { once: true },
+      ),
+    );
     recorder.start();
     r.timeout = window.setTimeout(() => void stop(), MAX_RECORDING_MS);
     watchLevel(r, stream, meterEl);
@@ -136,6 +146,7 @@ export function VoiceInput({ enabled, disabled, onText }: { enabled: boolean; di
     } catch (err) {
       showError(err);
     } finally {
+      // Already let go of above, unless stopping threw first.
       release(r);
       transcribing.current = false;
       if (mounted.current) setPhase("idle");
@@ -153,24 +164,26 @@ export function VoiceInput({ enabled, disabled, onText }: { enabled: boolean; di
   }, []);
 
   // The shortcut: a press starts or stops; holding it, letting go stops (push to talk). Escape drops it.
+  // Read through refs, so the listeners stay put (and a hold isn't forgotten) when these change.
   const actions = useRef({ start, stop, cancel });
   actions.current = { start, stop, cancel };
-  const canStart = enabled && !disabled;
+  const canStart = useRef(false);
+  canStart.current = enabled && !disabled;
+  /** When the shortcut went down to start a recording, while it's held. */
+  const heldSince = useRef<number | null>(null);
   useEffect(() => {
     if (!enabled) return;
-    /** When the shortcut went down to start a recording, while it's held. */
-    let heldSince: number | null = null;
     const letGo = () => {
-      if (heldSince === null) return;
-      const held = Date.now() - heldSince;
-      heldSince = null;
+      if (heldSince.current === null) return;
+      const held = Date.now() - heldSince.current;
+      heldSince.current = null;
       if (held >= HOLD_MS) void actions.current.stop();
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && recording.current) {
         e.preventDefault();
         e.stopPropagation();
-        heldSince = null;
+        heldSince.current = null;
         return actions.current.cancel();
       }
       if (!isVoiceShortcut(e)) return;
@@ -178,10 +191,10 @@ export function VoiceInput({ enabled, disabled, onText }: { enabled: boolean; di
       e.stopPropagation();
       if (e.repeat) return;
       if (recording.current) {
-        heldSince = null;
+        heldSince.current = null;
         void actions.current.stop();
-      } else if (canStart && !transcribing.current && !document.querySelector("[role=alertdialog]")) {
-        heldSince = Date.now();
+      } else if (canStart.current && !transcribing.current && !document.querySelector("[role=alertdialog]")) {
+        heldSince.current = Date.now();
         void actions.current.start();
       }
     };
@@ -197,7 +210,7 @@ export function VoiceInput({ enabled, disabled, onText }: { enabled: boolean; di
       window.removeEventListener("keyup", onKeyUp, true);
       window.removeEventListener("blur", letGo);
     };
-  }, [enabled, canStart]);
+  }, [enabled]);
 
   if (!enabled) return null;
   const active = phase === "starting" || phase === "recording";
@@ -206,7 +219,7 @@ export function VoiceInput({ enabled, disabled, onText }: { enabled: boolean; di
   const shortcut = voiceShortcutLabel();
   return (
     <div className="flex items-center gap-1.5">
-      {progress && <span className="text-xs whitespace-nowrap text-muted-foreground">{progress}…</span>}
+      {progress && <span className="text-xs whitespace-nowrap text-muted-foreground">{progress}</span>}
       {phase === "recording" && <Elapsed since={startedAt} />}
       <Tooltip>
         <TooltipTrigger asChild>
@@ -278,11 +291,7 @@ function useSpeechState(): SpeechState {
 
 /** How long the recording has been going, checked a few times a second so the seconds turn over on time. */
 function Elapsed({ since }: { since: number }) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 250);
-    return () => clearInterval(timer);
-  }, []);
+  const now = useNow(true, 250);
   return <span className="font-mono text-xs text-destructive tabular-nums">{formatElapsed(now - since)}</span>;
 }
 

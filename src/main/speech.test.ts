@@ -1,12 +1,12 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { SpeechState, VoiceModel } from "@shared/types";
+import type { SpeechModel, SpeechState, VoiceModel } from "@shared/types";
 import { encodePcm16 } from "@shared/pcm";
 import { FakeSpeech } from "../sandbox/fakeSpeech";
 import { makeBackend, tempDir, waitFor } from "../test/helpers";
 import { createHandlers, type HostServices } from "./api";
-import { removePartialDownloads, type SpeechModel, WhisperSpeech } from "./speech";
+import { removePartialDownloads, WhisperSpeech } from "./speech";
 
 // The worker is a stand-in that speaks the same messages (see fakeSpeechWorker.mjs); the real one
 // would download a model.
@@ -39,7 +39,7 @@ describe("WhisperSpeech", () => {
     }
   });
 
-  it("doesn't call a model read from disk a download", async () => {
+  it("goes straight from loading to ready when the worker reports no download", async () => {
     const { speech, states } = makeSpeech();
     try {
       await speech.transcribe(model("whisper-cached"), samples(10));
@@ -188,5 +188,17 @@ describe("voice input through the API", () => {
     const { backend } = await setup();
     await expect(backend.updateSettings({ voiceModel: "whisper-huge" as VoiceModel })).rejects.toThrow(/speech models/);
     expect(backend.getSettings().voiceModel).toBe("whisper-base.en");
+  });
+});
+
+describe("the fake sandbox's failing model (--speech-fail)", () => {
+  it("fails the download, reports it, and tries again on the next use", async () => {
+    const states: SpeechState[] = [];
+    const speech = new FakeSpeech((s) => states.push(s), { download: 0, transcribe: 0 }, true);
+    await expect(speech.transcribe("whisper-base.en", new Float32Array(10))).rejects.toThrow(/couldn't be loaded/);
+    expect(speech.state()).toMatchObject({ status: "failed", model: "whisper-base.en" });
+    const failures = states.filter((s) => s.status === "failed").length;
+    speech.prepare("whisper-base.en");
+    await waitFor(() => states.filter((s) => s.status === "failed").length > failures, "the second try to fail too");
   });
 });

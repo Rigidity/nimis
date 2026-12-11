@@ -14,12 +14,13 @@ import type {
   QueuedMessagePatch,
   QueueSend,
   Settings,
+  SpeechModel,
 } from "@shared/types";
 import type { Backend } from "./backend";
 import { decodePcm16 } from "@shared/pcm";
 import { openCommand, type OpenCommand } from "./openIn";
 import type { Relauncher } from "./relaunch";
-import type { SpeechEngine, SpeechModel } from "./speech";
+import type { SpeechEngine } from "./speech";
 
 /** What differs between hosts: the Electron app uses native dialogs, the browser sandbox does not. */
 export interface HostServices {

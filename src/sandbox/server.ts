@@ -4,6 +4,7 @@
 //   npm run sandbox                 real Claude Code sessions (new threads default to Haiku)
 //   npm run sandbox -- --fake       scripted fake agent (no tokens; see fakeRunner.ts)
 //   npm run sandbox -- --fake --api-key   the fake acts like an API key login: no plan usage
+//   npm run sandbox -- --fake --speech-fail   voice input's model fails to download (see fakeSpeech.ts)
 //   npm run sandbox -- --port 4800 --dir .sandbox-other
 //
 // All state (database, demo repo, worktrees) lives in the --dir folder, .sandbox by default.
@@ -44,6 +45,7 @@ const { values: args } = parseArgs({
   options: {
     fake: { type: "boolean", default: process.env.NIMIS_FAKE_AGENT === "1" },
     "api-key": { type: "boolean", default: false },
+    "speech-fail": { type: "boolean", default: false },
     port: { type: "string", default: process.env.NIMIS_SANDBOX_PORT },
     dir: { type: "string", default: process.env.NIMIS_SANDBOX_DIR ?? join(root, ".sandbox") },
   },
@@ -135,7 +137,7 @@ const relauncher = args.fake ? fakeRelauncher(join(dir, "relaunch"), root, join(
 // The fake sandbox pretends to transcribe; the real one runs Whisper, with its models in the data folder.
 const emitSpeech = (state: SpeechState) => emit({ type: "speech-updated", state });
 const speech = args.fake
-  ? new FakeSpeech(emitSpeech)
+  ? new FakeSpeech(emitSpeech, undefined, args["speech-fail"])
   : new WhisperSpeech({ workerFile: new URL("../main/speechWorker.ts", import.meta.url), modelsDir: join(dir, "models"), emit: emitSpeech });
 const handlers = createHandlers(backend, {
   // Browsers can't open a native folder picker; the HTTP bridge asks for a path and calls addProjectAtPath.
