@@ -252,8 +252,10 @@ describe("attention", () => {
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
     // Typed from the real method, so a change to its parameters breaks this test rather than fooling it.
     const backend = t.backend as unknown as { requestApproval(...args: Parameters<Backend["requestApproval"]>): ReturnType<Backend["requestApproval"]> };
-    const ask = (toolUseId: string, safetyCheck = true) => backend.requestApproval(thread.id, "Bash", { command: "rm -rf x" }, toolUseId, "safety", new AbortController().signal, undefined, safetyCheck);
+    const ask = (toolUseId: string, safetyCheck: "check" | "wide-removal" | null = "check") =>
+      backend.requestApproval(thread.id, "Bash", { command: "rm -rf x" }, toolUseId, "safety", new AbortController().signal, undefined, safetyCheck);
     const pending = () => t.backend.pendingApprovals().map((a) => a.toolUseId);
+    const answered = () => t.backend.getEvents(thread.id).flatMap((e) => (e.event.kind === "auto-answered" ? [[e.event.toolUseId, e.event.allowed]] : []));
     const denyAll = () => {
       for (const a of t.backend.pendingApprovals()) t.backend.resolveApproval(a.id, false);
     };
@@ -267,26 +269,34 @@ describe("attention", () => {
     await t.backend.setPermissionMode(thread.id, "bypassPermissions");
     expect(await ask("toolu_2")).toMatchObject({ behavior: "allow" });
     expect(t.statusOf(thread.id)).toBe("idle");
+    // Removing the home folder or the filesystem root is never approved unseen.
+    expect(await ask("toolu_3", "wide-removal")).toMatchObject({ behavior: "deny" });
     // Not a safety check (an ask rule, a hook, a question for the user): it asks.
-    void ask("toolu_3", false);
-    expect(pending()).toEqual(["toolu_3"]);
+    void ask("toolu_4", null);
+    expect(pending()).toEqual(["toolu_4"]);
     denyAll();
 
     await t.backend.updateSettings({ bypassAsks: "reject" });
     const alertsBefore = alerts(t, thread.id).length;
-    expect(await ask("toolu_4")).toMatchObject({ behavior: "deny" });
+    expect(await ask("toolu_5")).toMatchObject({ behavior: "deny" });
     expect(pending()).toEqual([]);
     expect(t.statusOf(thread.id)).toBe("idle");
     expect(alerts(t, thread.id)).toHaveLength(alertsBefore);
-    expect(t.backend.getEvents(thread.id).some((e) => e.event.kind === "denied" && e.event.toolUseId === "toolu_4")).toBe(true);
-    void ask("toolu_5", false);
-    expect(pending()).toEqual(["toolu_5"]);
+    void ask("toolu_6", null);
+    expect(pending()).toEqual(["toolu_6"]);
     denyAll();
 
     await t.backend.updateSettings({ bypassAsks: "ask" });
-    void ask("toolu_6");
-    expect(pending()).toEqual(["toolu_6"]);
+    void ask("toolu_7");
+    expect(pending()).toEqual(["toolu_7"]);
     denyAll();
+
+    // Each call the setting answered is marked in the thread; the ones the user answered aren't.
+    expect(answered()).toEqual([
+      ["toolu_2", true],
+      ["toolu_3", false],
+      ["toolu_5", false],
+    ]);
 
     await expect(t.backend.updateSettings({ bypassAsks: "always" as never })).rejects.toThrow();
   });

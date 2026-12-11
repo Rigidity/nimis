@@ -89,7 +89,7 @@ import { ImageFiles } from "./images";
 import { messageContent, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
 import type { ChangeSection, ChangeTotals, ThreadChanges } from "@shared/types";
-import { type AgentRunner, readTranscript, type RunnerFactory, ThreadRunner, type TranscriptReader } from "./runner";
+import { type AgentRunner, readTranscript, type RunnerFactory, type SafetyCheck, ThreadRunner, type TranscriptReader } from "./runner";
 import { answeredUuids, inOwnTurn, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
 
@@ -2266,13 +2266,21 @@ export class Backend {
     reason: string | undefined,
     signal: AbortSignal,
     agentId?: string,
-    safetyCheck = false,
+    safetyCheck: SafetyCheck | null = null,
   ): Promise<PermissionResult> {
     const answer = safetyCheck ? this.bypassAnswer(threadId) : null;
-    if (answer === "approve") return Promise.resolve({ behavior: "allow", updatedInput: input });
-    if (answer === "reject") {
-      this.appendEvent(threadId, { kind: "denied", toolUseId });
-      return Promise.resolve({ behavior: "deny", message: "Denied by nimis: its settings reject the calls Claude Code asks about in bypass permissions mode. Don't retry it; tell the user what you needed it for." });
+    if (answer) {
+      // Removing the home folder, the filesystem root or another top-level path is never approved unseen.
+      const allowed = answer === "approve" && safetyCheck !== "wide-removal";
+      this.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed });
+      if (allowed) return Promise.resolve({ behavior: "allow", updatedInput: input });
+      return Promise.resolve({
+        behavior: "deny",
+        message:
+          answer === "approve"
+            ? "Denied by nimis: it never approves removing the filesystem root, the home folder or another top-level path while the user is away. Don't retry it; tell the user what you needed it for."
+            : "Denied by nimis: its settings reject the calls Claude Code's safety checks ask about in bypass permissions mode. Don't retry it; tell the user what you needed it for.",
+      });
     }
     const request: ApprovalRequest = { id: randomUUID(), threadId, toolUseId, toolName, input, reason, ...(agentId ? { agentId } : {}) };
     return new Promise((resolve) => {

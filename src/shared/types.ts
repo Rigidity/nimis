@@ -262,6 +262,8 @@ export type ThreadEvent =
   | { kind: "error"; text: string; during?: "setup"; closes?: string[] }
   /** The user denied this tool call (with or without a reason). */
   | { kind: "denied"; toolUseId: string }
+  /** The bypassAsks setting answered this tool call's safety check, without asking the user. */
+  | { kind: "auto-answered"; toolUseId: string; allowed: boolean }
   /** The user stopped the turn; the turn's result that follows is not a failure. */
   | { kind: "interrupted" }
   /**
@@ -406,7 +408,8 @@ export interface Settings {
   defaultPermissionMode: PermissionMode;
   /**
    * What threads in "Bypass permissions" do with Claude Code's safety checks. Anything else asked there
-   * (a question for the user, the user's own ask rules or hooks) always asks.
+   * (a question for the user, the user's own ask rules) always asks. A removal of the home folder, the
+   * filesystem root or another top-level path is rejected rather than approved.
    */
   bypassAsks: BypassAsks;
   defaultEffort: EffortLevel;
