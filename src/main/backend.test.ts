@@ -1017,6 +1017,37 @@ describe("resuming after a restart", () => {
     expect(answered(third, thread.id).slice(-1)).toEqual([resumes(third, thread.id).at(-1)!.uuid]);
   });
 
+  it("resumes a turn Claude Code started by itself, which answers none of the user's messages", async () => {
+    const said = (text: string): ThreadEvent => ({ kind: "sdk", message: { type: "assistant", parent_tool_use_id: null, message: { role: "assistant", content: [{ type: "text", text }] } } });
+    // The user's message was answered; then a background task finished and the session took a turn of its own.
+    const { dir } = cutOffThreads([
+      {
+        id: "t",
+        events: [
+          { kind: "user", text: "hello", uuid: "u-t" },
+          said("Started a background task."),
+          { kind: "sdk", message: { type: "result", subtype: "success", is_error: false, result: "", total_cost_usd: 0, user_message_uuids: ["u-t"] } },
+          { kind: "sdk", message: { type: "system", subtype: "task_notification", task_id: "b1", status: "completed" } },
+          said("The background task finished."),
+        ],
+      },
+    ]);
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(["u-t"]), compactedAt: null }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.runnerThreads.map((r) => r.sessionId)).toEqual(["s"]);
+    const [resumed] = resumes(t, "t");
+    // The note stands for none of the user's messages.
+    expect(resumed).toEqual({ kind: "resumed", uuid: expect.any(String), covers: [] });
+    await finishTurn(t, "t");
+    expect(answered(t, "t").at(-1)).toBe(resumed.uuid);
+    expect(t.store.getValue("autoResumed")).toEqual([]);
+    // Every turn has ended, so a later restart has nothing to resume.
+    t.backend.shutdown();
+    const again = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(["u-t"]), compactedAt: null }) } });
+    await again.backend.resumeInterrupted();
+    expect(again.runnersCreated()).toBe(0);
+  });
+
   it("doesn't resume the messages of a turn whose session crashed", async () => {
     const first = await makeProject();
     const thread = await first.backend.createThread({ projectId: first.project.id, prompt: "crash", workspace: "local" });
