@@ -203,9 +203,15 @@ async function countLines(path: string): Promise<number | null> {
   }
 }
 
-/** Untracked files the repository doesn't ignore (as `git status` lists them), the first `MAX_UNTRACKED`, with their line counts. */
+/** Untracked files the repository doesn't ignore, as `git status` lists them (less nested repositories, listed as folders). */
+async function untrackedPaths(cwd: string): Promise<string[]> {
+  const paths = (await gitOutput(cwd, ["ls-files", "--others", "--exclude-standard", "--full-name", "-z"])).split("\0");
+  return paths.filter((path) => path && !path.endsWith("/"));
+}
+
+/** The first `MAX_UNTRACKED` untracked files, with their line counts. */
 async function untrackedFiles(cwd: string): Promise<{ files: FileChange[]; omitted: number }> {
-  const paths = (await gitOutput(cwd, ["ls-files", "--others", "--exclude-standard", "--full-name", "-z"])).split("\0").filter(Boolean);
+  const paths = await untrackedPaths(cwd);
   const files: FileChange[] = [];
   for (const path of paths.slice(0, MAX_UNTRACKED)) {
     const lines = await countLines(join(cwd, path)).catch(() => null);
@@ -227,8 +233,13 @@ export function sumChanges(...lists: FileChange[][]): ChangeTotals {
   return { added, removed, files: paths.size };
 }
 
+/** The top folder of the checkout `path` is in; the functions below take it, since git lists paths from there. */
+export function checkoutRoot(path: string): Promise<string> {
+  return git(path, "rev-parse", "--show-toplevel");
+}
+
 /**
- * What a checkout has changed: commits since `base` (none without one), and what isn't committed:
+ * What a checkout (its top folder) has changed: commits since `base` (none without one), and what isn't committed:
  * tracked files that differ from HEAD (staged or not) and untracked files that aren't ignored.
  * `totals` is the net change from `base` (or from HEAD) to the files as they are now.
  */
@@ -247,6 +258,16 @@ export async function listChanges(cwd: string, base: string | null) {
 export async function countChanges(cwd: string, base: string | null): Promise<ChangeTotals> {
   const [net, untracked] = await Promise.all([diffFiles(cwd, base ? [base] : ["HEAD"]), untrackedFiles(cwd)]);
   return sumChanges(net, untracked.files);
+}
+
+/**
+ * The file `listChanges` would list in `section` at `path` (an untracked one, or a change to a tracked
+ * one), or null if it has none. Reads only what that takes: no other section, and no line counts.
+ */
+export async function findChange(cwd: string, base: string | null, section: ChangeSection, path: string, untracked: boolean): Promise<FileChange | null> {
+  if (section === "committed") return base ? ((await diffFiles(cwd, [base, "HEAD"])).find((f) => f.path === path) ?? null) : null;
+  if (untracked) return (await untrackedPaths(cwd)).includes(path) ? { path, oldPath: null, status: "added", added: null, removed: null, untracked: true } : null;
+  return (await diffFiles(cwd, ["HEAD"])).find((f) => f.path === path) ?? null;
 }
 
 /**

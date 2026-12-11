@@ -2313,9 +2313,9 @@ export class Backend {
     return this.changes.getChanges(threadId);
   }
 
-  getFileDiff(threadId: string, section: ChangeSection, path: string): Promise<string> {
+  getFileDiff(threadId: string, section: ChangeSection, path: string, untracked: boolean): Promise<string> {
     this.mustThread(threadId);
-    return this.changes.getFileDiff(threadId, section, path);
+    return this.changes.getFileDiff(threadId, section, path, untracked === true);
   }
 
   changeTotals(): Record<string, ChangeTotals> {

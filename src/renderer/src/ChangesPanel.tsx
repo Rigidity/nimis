@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
 import { errorText } from "./errors";
-import { PanelResizeHandle, usePanelWidth } from "./panelResize";
+import { SidePanel } from "./SidePanel";
 
 const WIDTH_KEY = "nimis.changesPanelWidth";
 /** How often an open panel looks again, to catch changes made outside a turn (by the user, say). */
@@ -49,9 +49,12 @@ function useThreadChanges(thread: Thread) {
   const [changes, setChanges] = useState<ThreadChanges | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  /** Moves on with each load, so open diffs load again too (an edit can change a file without changing its counts). */
   const [version, setVersion] = useState(0);
   const threadId = thread.id;
   const seq = useRef(0);
+  /** The totals of the last load, so the changes-updated event that load itself caused doesn't load again. */
+  const lastTotals = useRef<ChangeTotals | null>(null);
 
   /** Loads them again; `visibly` shows the spinner (the background checks don't). */
   const refresh = useCallback((visibly = false) => {
@@ -60,10 +63,11 @@ function useThreadChanges(thread: Thread) {
     window.nimis.getChanges(threadId).then(
       (c) => {
         if (mine !== seq.current) return;
+        lastTotals.current = c?.totals ?? null;
+        setVersion((v) => v + 1);
         setChanges(c);
         setError(null);
         setLoading(false);
-        setVersion((v) => v + 1);
       },
       (err: unknown) => {
         if (mine !== seq.current) return;
@@ -75,7 +79,8 @@ function useThreadChanges(thread: Thread) {
 
   useEffect(() => {
     const off = window.nimis.onEvent((e) => {
-      if (e.type === "changes-updated" && e.threadId === threadId) refresh();
+      // Not the totals this panel's own load just counted.
+      if (e.type === "changes-updated" && e.threadId === threadId && !(e.totals && sameTotals(e.totals, lastTotals.current))) refresh();
     });
     const poll = setInterval(() => {
       if (document.visibilityState === "visible") refresh();
@@ -95,16 +100,17 @@ function useThreadChanges(thread: Thread) {
   return { changes, error, loading, version, refresh };
 }
 
+function sameTotals(a: ChangeTotals, b: ChangeTotals | null): boolean {
+  return !!b && a.added === b.added && a.removed === b.removed && a.files === b.files;
+}
+
 export function ChangesPanel({ thread, onHide }: { thread: Thread; onHide: () => void }) {
-  const { width, dragging, panel, startDrag } = usePanelWidth(WIDTH_KEY, 560);
   const { changes, error, loading, version, refresh } = useThreadChanges(thread);
   const worktree = thread.worktreePath !== null;
 
   const empty = changes && changes.committed.length === 0 && changes.uncommitted.length === 0;
   return (
-    // Capped by ThreadView (an @container) so the chat keeps 360px.
-    <div ref={panel} className="relative flex max-w-[calc(100cqw-360px)] min-w-80 shrink-0 flex-col border-l bg-background" style={{ width }}>
-      <PanelResizeHandle label="Resize the changes" dragging={dragging} onPointerDown={startDrag} />
+    <SidePanel widthKey={WIDTH_KEY} label="Resize the changes">
       <div className="flex items-center gap-2 border-b py-1.5 pr-2 pl-3 text-sm">
         <span className="font-medium">Changes</span>
         {changes && changes.totals.files > 0 && (
@@ -168,7 +174,7 @@ export function ChangesPanel({ thread, onHide }: { thread: Thread; onHide: () =>
           </>
         )}
       </div>
-    </div>
+    </SidePanel>
   );
 }
 
@@ -182,7 +188,7 @@ function Section({ threadId, section, title, files, version }: { threadId: strin
       {files.length === 0 ? (
         <p className="px-3 py-1 text-xs text-muted-foreground/70">None</p>
       ) : (
-        files.map((file) => <FileRow key={`${file.oldPath ?? ""}\0${file.path}`} threadId={threadId} section={section} file={file} version={version} />)
+        files.map((file) => <FileRow key={`${file.untracked ? "u" : "t"}\0${file.oldPath ?? ""}\0${file.path}`} threadId={threadId} section={section} file={file} version={version} />)
       )}
     </section>
   );
@@ -223,19 +229,19 @@ function FileRow({ threadId, section, file, version }: { threadId: string; secti
         </button>
       </CollapsibleTrigger>
       <CollapsibleContent className="px-3 pt-1 pb-2">
-        {open && <FileDiffView threadId={threadId} section={section} path={file.path} version={version} />}
+        {open && <FileDiffView threadId={threadId} section={section} path={file.path} untracked={!!file.untracked} version={version} />}
       </CollapsibleContent>
     </Collapsible>
   );
 }
 
-/** One file's diff, fetched when it's opened and again with each new listing (kept as is when it hasn't changed). */
-function FileDiffView({ threadId, section, path, version }: { threadId: string; section: ChangeSection; path: string; version: number }) {
+/** One file's diff, fetched when it's opened and again with each load of the listing (re-highlighted only if it changed). */
+function FileDiffView({ threadId, section, path, untracked, version }: { threadId: string; section: ChangeSection; path: string; untracked: boolean; version: number }) {
   const [diff, setDiff] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    window.nimis.getFileDiff(threadId, section, path).then(
+    window.nimis.getFileDiff(threadId, section, path, untracked).then(
       (d) => {
         if (!live) return;
         setDiff(d);
@@ -248,7 +254,7 @@ function FileDiffView({ threadId, section, path, version }: { threadId: string; 
     return () => {
       live = false;
     };
-  }, [threadId, section, path, version]);
+  }, [threadId, section, path, untracked, version]);
 
   if (error) return <p className="text-xs text-destructive">{error}</p>;
   if (diff === null) return <p className="text-xs text-muted-foreground">Loading the diff…</p>;

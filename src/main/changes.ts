@@ -1,13 +1,14 @@
 import { existsSync } from "node:fs";
 import type { BackendEvent, ChangeSection, ChangeTotals, ThreadChanges } from "@shared/types";
 import type { Store } from "./db";
-import { changesBase, countChanges, fileDiff, listChanges } from "./git";
+import { changesBase, checkoutRoot, countChanges, fileDiff, findChange, listChanges } from "./git";
 
 /** How long after a tool call finishes (or a turn ends) a thread's changes are counted again; later calls push it back. */
 export const COUNT_DELAY_MS = 1500;
 
-/** Where a thread's changes are: its worktree, or the project folder it runs in. */
+/** Where a thread's changes are: its worktree, or the checkout its project folder is in. */
 interface Checkout {
+  /** The checkout's top folder, which git lists paths from. A project can be a subfolder of its repository. */
   cwd: string;
   repo: string;
   worktree: boolean;
@@ -37,13 +38,20 @@ export class ChangeTracker {
     private delayMs = COUNT_DELAY_MS,
   ) {}
 
-  private checkout(threadId: string): Checkout | null {
+  /** The worktree folder a worktree thread has, if it's there. */
+  private worktree(threadId: string): string | null {
+    const path = this.store.getThread(threadId)?.worktreePath;
+    return path && existsSync(path) ? path : null;
+  }
+
+  private async checkout(threadId: string): Promise<Checkout | null> {
     const thread = this.store.getThread(threadId);
     const project = thread && this.store.getProject(thread.projectId);
     if (!thread || !project) return null;
-    if (thread.worktreePath) return existsSync(thread.worktreePath) ? { cwd: thread.worktreePath, repo: project.path, worktree: true } : null;
+    const worktree = this.worktree(threadId);
+    if (worktree) return { cwd: worktree, repo: project.path, worktree: true };
     // A worktree thread without its worktree (being set up, or removed) has nothing to show.
-    if (thread.workspace === "local" && existsSync(thread.cwd)) return { cwd: thread.cwd, repo: project.path, worktree: false };
+    if (thread.workspace === "local" && existsSync(thread.cwd)) return { cwd: await checkoutRoot(thread.cwd), repo: project.path, worktree: false };
     return null;
   }
 
@@ -52,23 +60,23 @@ export class ChangeTracker {
   }
 
   async getChanges(threadId: string): Promise<ThreadChanges | null> {
-    const checkout = this.checkout(threadId);
+    const checkout = await this.checkout(threadId);
     if (!checkout) return null;
     const base = await this.base(checkout);
     const listed = await listChanges(checkout.cwd, base?.commit ?? null);
-    if (checkout.worktree) this.record(threadId, listed.totals);
+    // Unless it was deleted (or its worktree removed) while this read it.
+    if (checkout.worktree && this.worktree(threadId) === checkout.cwd) this.record(threadId, listed.totals);
     return { base, ...listed };
   }
 
-  async getFileDiff(threadId: string, section: ChangeSection, path: string): Promise<string> {
-    const checkout = this.checkout(threadId);
+  async getFileDiff(threadId: string, section: ChangeSection, path: string, untracked: boolean): Promise<string> {
+    const checkout = await this.checkout(threadId);
     if (!checkout) throw new Error("This thread has no folder to look at.");
-    const base = await this.base(checkout);
+    const base = (await this.base(checkout))?.commit ?? null;
     // Only a file the listing has: the path comes from the UI, and an untracked file's diff reads it whole.
-    const listed = await listChanges(checkout.cwd, base?.commit ?? null);
-    const file = listed[section].find((f) => f.path === path);
+    const file = await findChange(checkout.cwd, base, section, path, untracked);
     if (!file) throw new Error(`${path} has no ${section} changes any more.`);
-    return fileDiff(checkout.cwd, base?.commit ?? null, section, file);
+    return fileDiff(checkout.cwd, base, section, file);
   }
 
   /** The totals counted so far, by thread id. */
@@ -99,16 +107,17 @@ export class ChangeTracker {
     try {
       do {
         this.countAgain.delete(threadId);
-        const checkout = this.checkout(threadId);
-        if (!checkout?.worktree) {
+        const worktree = this.worktree(threadId);
+        const repo = worktree && this.store.getProject(this.store.getThread(threadId)!.projectId)?.path;
+        if (!worktree || !repo) {
           this.forget(threadId);
           return;
         }
         try {
-          const base = await this.base(checkout);
-          const totals = await countChanges(checkout.cwd, base?.commit ?? null);
+          const base = await changesBase(repo, worktree);
+          const totals = await countChanges(worktree, base?.commit ?? null);
           // Deleted (or its worktree removed) while this counted.
-          if (this.checkout(threadId)?.cwd === checkout.cwd) this.record(threadId, totals);
+          if (this.worktree(threadId) === worktree) this.record(threadId, totals);
         } catch {
           // A worktree mid-rebase, or removed while this ran: keep the last totals until the next count.
         }
@@ -118,11 +127,11 @@ export class ChangeTracker {
     }
   }
 
-  /** Counts every open worktree thread's changes, one at a time; for when nimis starts. */
+  /** Counts every worktree thread's changes (settled ones too, which show them as well), one at a time; for when nimis starts. */
   async countAll(): Promise<void> {
     for (const thread of this.store.listThreads()) {
       if (this.stopped) return;
-      if (thread.worktreePath && thread.settledAt === null) await this.count(thread.id);
+      if (thread.worktreePath) await this.count(thread.id);
     }
   }
 

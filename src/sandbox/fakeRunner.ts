@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { BROWSER_TOOL_PREFIX, type EffortLevel, type PermissionMode, type Thread } from "@shared/types";
@@ -96,8 +96,8 @@ export class FakeRunner implements AgentRunner {
   /** Sub-agents running now, by task id. */
   private tasks = new Map<string, FakeTask>();
 
-  /** Where the session runs; the fake Edit really changes README.md there, so the changes panel has something to show. */
-  private cwd: string;
+  /** The thread's worktree, if it has one: the fake Edit really changes README.md there, so the changes panel has something to show. */
+  private worktree: string | null;
 
   constructor(
     thread: Thread,
@@ -105,7 +105,7 @@ export class FakeRunner implements AgentRunner {
     options: FakeRunnerOptions = {},
   ) {
     this.sessionId = thread.sessionId ?? randomUUID();
-    this.cwd = thread.cwd;
+    this.worktree = thread.worktreePath;
     this.mode = thread.permissionMode;
     this.effort = thread.effort;
     this.model = thread.model;
@@ -508,9 +508,8 @@ export class FakeRunner implements AgentRunner {
         ]);
         const ranBash = await callTool(bash.id, "Bash", bash.input, " M README.md");
         const ranEdit = await callTool(edit.id, "Edit", edit.input, async () => {
-          const file = join(this.cwd, "README.md");
-          const before = existsSync(file) ? readFileSync(file, "utf8") : "";
-          writeFileSync(file, before.includes("hi") ? before.replace("hi", "hello") : `${before}hello\n`);
+          // Only in a worktree nimis made: a project folder can be any checkout the sandbox was pointed at.
+          if (this.worktree) appendFileSync(join(this.worktree, "README.md"), "hello\n");
           return { content: "The file README.md has been updated." };
         });
         await wait(300);

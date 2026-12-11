@@ -12,7 +12,7 @@ import { type BrowserState, normalizeUrl } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { PanelResizeHandle, usePanelWidth } from "./panelResize";
+import { SidePanel } from "./SidePanel";
 
 /**
  * Whether the user opened (true) or hid (false) each thread's panel, kept while the app runs so
@@ -93,7 +93,7 @@ export function BrowserPanel({
   onHide: () => void;
   onError: (err: unknown) => void;
 }) {
-  const { width, dragging, panel, startDrag } = usePanelWidth(WIDTH_KEY, 560);
+  const [dragging, setDragging] = useState(false);
   const [covered, setCovered] = useState(false);
   const [draft, setDraft] = useState(state?.url ?? "");
   const [editing, setEditing] = useState(false);
@@ -181,9 +181,7 @@ export function BrowserPanel({
   }, [threadId, showNative]);
 
   return (
-    // Capped by ThreadView (an @container) so the chat keeps 360px.
-    <div ref={panel} className="relative flex max-w-[calc(100cqw-360px)] min-w-80 shrink-0 flex-col border-l bg-background" style={{ width }}>
-      <PanelResizeHandle label="Resize the browser" dragging={dragging} onPointerDown={startDrag} />
+    <SidePanel widthKey={WIDTH_KEY} label="Resize the browser" onDragging={setDragging}>
       <div className="flex items-center gap-0.5 border-b px-2 py-1.5">
         <ToolbarButton label="Back" onClick={() => void navigate({ kind: "back" })} disabled={!state?.canGoBack}>
           <ArrowLeft />
@@ -255,7 +253,7 @@ export function BrowserPanel({
           )
         )}
       </div>
-    </div>
+    </SidePanel>
   );
 }
 

@@ -96,7 +96,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     openAttachment: (threadId: string, path: string) => host.openPath(backend.attachmentPath(threadId, path)),
 
     getChanges: (threadId: string) => backend.getChanges(threadId),
-    getFileDiff: (threadId: string, section: ChangeSection, path: string) => backend.getFileDiff(threadId, section, path),
+    getFileDiff: (threadId: string, section: ChangeSection, path: string, untracked: boolean) => backend.getFileDiff(threadId, section, path, untracked),
     changeTotals: () => backend.changeTotals(),
 
     getBrowser: (threadId: string) => backend.getBrowser(threadId),

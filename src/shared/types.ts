@@ -881,8 +881,8 @@ export interface NimisApi {
    * checkout's uncommitted changes). Null when it has no folder to look at (still being set up, or gone).
    */
   getChanges(threadId: string): Promise<ThreadChanges | null>;
-  /** The unified diff of one file listed by getChanges, in that section. */
-  getFileDiff(threadId: string, section: ChangeSection, path: string): Promise<string>;
+  /** The unified diff of one file listed by getChanges, in that section (`untracked` as listed: a path can be both a tracked change and an untracked file). */
+  getFileDiff(threadId: string, section: ChangeSection, path: string, untracked: boolean): Promise<string>;
   /** The last counted change totals of each worktree thread, by thread id; threads not yet counted are left out. */
   changeTotals(): Promise<Record<string, ChangeTotals>>;
 

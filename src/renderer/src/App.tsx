@@ -1208,6 +1208,15 @@ const ThreadView = memo(function ThreadView({
   const browser = useBrowserPanel(thread.id);
   const [changesOpen, setChangesOpen] = useChangesPanel(thread.id);
   const changeTotals = useChangeTotals(thread.id);
+  // One side panel at a time, so the chat keeps its room: opening one hides the other, and the browser
+  // opening by itself (a page Claude opened) takes the place of the changes.
+  const showChanges = (open: boolean) => {
+    if (open) browser.setOpen(false);
+    setChangesOpen(open);
+  };
+  useEffect(() => {
+    if (browser.open) setChangesOpen(false);
+  }, [browser.open]);
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [removeWorktree, setRemoveWorktree] = useState(true);
@@ -1329,7 +1338,7 @@ const ThreadView = memo(function ThreadView({
               <button
                 className="no-drag flex items-center gap-1.5 hover:text-foreground"
                 title={`${changeTotals.files} ${changeTotals.files === 1 ? "file" : "files"} changed since the branch started. Click to see the changes.`}
-                onClick={() => setChangesOpen(true)}
+                onClick={() => showChanges(true)}
               >
                 <FileDiff />
                 <ChangeCounts totals={changeTotals} />
@@ -1348,21 +1357,14 @@ const ThreadView = memo(function ThreadView({
         </div>
         <IconButton
           label={changesOpen ? "Hide changes" : "Show changes"}
-          onClick={() => {
-            // One side panel at a time: the chat keeps its room.
-            if (!changesOpen) browser.setOpen(false);
-            setChangesOpen(!changesOpen);
-          }}
+          onClick={() => showChanges(!changesOpen)}
           className={cn(changesOpen && "bg-accent text-foreground")}
         >
           <FileDiff />
         </IconButton>
         <IconButton
           label={browser.open ? "Hide browser" : "Show browser"}
-          onClick={() => {
-            if (!browser.open) setChangesOpen(false);
-            browser.setOpen(!browser.open);
-          }}
+          onClick={() => browser.setOpen(!browser.open)}
           className={cn(browser.open && "bg-accent text-foreground")}
         >
           <Globe />
@@ -1412,7 +1414,7 @@ const ThreadView = memo(function ThreadView({
       </div>
       {(browser.open || changesOpen) && (
         <div className="col-start-2 row-span-2 row-start-2 flex min-h-0">
-          {changesOpen && <ChangesPanel key={thread.id} thread={thread} onHide={() => setChangesOpen(false)} />}
+          {changesOpen && !browser.open && <ChangesPanel thread={thread} onHide={() => setChangesOpen(false)} />}
           {browser.open && <BrowserPanel threadId={thread.id} state={browser.state} onHide={() => browser.setOpen(false)} onError={showError} />}
         </div>
       )}

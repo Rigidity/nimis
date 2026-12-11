@@ -85,7 +85,7 @@ With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTi
 
 | Word in the message | What the fake agent does |
 | --- | --- |
-| `tools` | Calls Bash and Edit in one message, each needing approval in "Ask before tools" mode. The Edit really changes `README.md` in the thread's folder (replacing its first "hi" with "hello", or adding a line), so the Changes panel has something to show. |
+| `tools` | Calls Bash and Edit in one message, each needing approval in "Ask before tools" mode. In a worktree thread the Edit really adds a line to the worktree's `README.md`, so the Changes panel has something to show. |
 | `tool` | Calls Bash. In "Ask before tools" mode this raises an approval card. |
 | `agent` | Runs two sub-agents at once: one in the foreground that starts a nested one, and one in the background whose Bash call needs approval in "Ask before tools" mode. The turn ends when the foreground one is done; the background one reports back in a turn of its own. Add `slow` to give yourself time to stop one or move it to the background, or `broken` to make the background one fail. |
 | `slow` | Takes about 8 seconds, so you can test Stop, the queue and steering (and, with `agent`, stopping a sub-agent or moving it to the background). A message steered into the turn is answered at its end with "Noted while working: …". |

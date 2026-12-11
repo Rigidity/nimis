@@ -1,9 +1,10 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { ChangeTotals } from "@shared/types";
-import { commit, makeClone, makeProject, sh, tempDir, waitFor } from "../test/helpers";
-import { addWorktree, changesBase, countChanges, fileDiff, listChanges, MAX_UNTRACKED, resolveBaseRef } from "./git";
+import { commit, makeBackend, makeClone, makeProject, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
+import { addWorktree, changesBase, countChanges, fileDiff, findChange, listChanges, MAX_UNTRACKED, resolveBaseRef } from "./git";
 
 /** A worktree made the way nimis makes one: from the freshly fetched origin/main, which the clone's local main is behind. */
 async function worktree() {
@@ -101,6 +102,19 @@ describe("listChanges", () => {
     expect(changes.totals.files).toBe(MAX_UNTRACKED);
   });
 
+  it("tells a file removed from the index but still on disk apart from its untracked copy, and leaves out nested repositories", async () => {
+    const t = await worktree();
+    sh(t.path, "rm", "-q", "--cached", "README.md");
+    execFileSync("git", ["init", "-q", join(t.path, "nested")]);
+    writeFileSync(join(t.path, "nested", "x.txt"), "x\n");
+    const { uncommitted } = await listChanges(t.path, null);
+    expect(uncommitted.map((f) => [f.path, f.status, !!f.untracked])).toEqual([
+      ["README.md", "deleted", false],
+      ["README.md", "added", true],
+    ]);
+    expect(await fileDiff(t.path, null, "uncommitted", uncommitted[1])).toMatch(/^\+hi$/m);
+  });
+
   it("isn't changed by the user's diff settings", async () => {
     const t = await worktree();
     const base = sh(t.path, "rev-parse", "HEAD");
@@ -129,6 +143,9 @@ describe("fileDiff", () => {
     expect(c).not.toContain("+two");
 
     const u = await fileDiff(t.path, base, "uncommitted", uncommitted.find((f) => f.path === "a.txt")!);
+    expect(await findChange(t.path, base, "uncommitted", "a.txt", false)).toMatchObject({ path: "a.txt", status: "modified" });
+    expect(await findChange(t.path, base, "uncommitted", "a.txt", true)).toBeNull();
+    expect(await findChange(t.path, base, "committed", "new.txt", false)).toBeNull();
     expect(u).toContain("+two");
     expect(u).not.toContain("+one");
 
@@ -154,9 +171,9 @@ describe("Backend changes", () => {
     const changes = await t.backend.getChanges(thread.id);
     expect(changes?.base?.ref).toBe("main");
     expect(changes?.uncommitted.map((f) => f.path)).toEqual(["made.txt"]);
-    expect(await t.backend.getFileDiff(thread.id, "uncommitted", "made.txt")).toContain("+b");
+    expect(await t.backend.getFileDiff(thread.id, "uncommitted", "made.txt", true)).toContain("+b");
     // Only files the listing has: an untracked file's diff reads it whole.
-    await expect(t.backend.getFileDiff(thread.id, "uncommitted", "../../etc/passwd")).rejects.toThrow(/no uncommitted changes/);
+    await expect(t.backend.getFileDiff(thread.id, "uncommitted", "../../etc/passwd", true)).rejects.toThrow(/no uncommitted changes/);
 
     await t.backend.deleteThread(thread.id, false);
     expect(t.backend.changeTotals()).toEqual({});
@@ -170,6 +187,62 @@ describe("Backend changes", () => {
     const changes = await t.backend.getChanges(thread.id);
     expect(changes).toMatchObject({ base: null, committed: [], uncommitted: [{ path: "README.md", status: "modified" }] });
     expect(t.backend.changeTotals()).toEqual({});
+  });
+
+  it("counts again after each tool call, while the turn is still going", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    // The count after the first turn, before anything changed.
+    await waitFor(() => t.backend.changeTotals()[thread.id]?.files === 0, "the first count");
+    await new Promise((r) => setTimeout(r, 100));
+    writeFileSync(join(t.thread(thread.id)!.worktreePath!, "made.txt"), "a\n");
+    // "tools" asks to run Bash, then to Edit: the turn waits on the second approval after the first call's result.
+    t.backend.sendMessage(thread.id, "tools");
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the Bash approval");
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+    await waitFor(() => t.backend.changeTotals()[thread.id]?.files === 1, "the changes to be counted");
+    expect(t.statusOf(thread.id)).toBe("awaiting-approval");
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
+  });
+
+  it("counts every worktree thread's changes when it starts, settled ones too", async () => {
+    const t = await makeProject();
+    const open = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
+    const settled = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
+    const local = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => [open, settled, local].every((th) => t.statusOf(th.id) === "idle"), "the first turns");
+    await t.backend.settleThread(settled.id);
+    writeFileSync(join(t.thread(open.id)!.worktreePath!, "a.txt"), "1\n");
+    writeFileSync(join(t.thread(settled.id)!.worktreePath!, "b.txt"), "1\n2\n");
+    t.backend.shutdown();
+
+    const again = await makeBackend(t.dir, { backend: { countChangesOnStart: true } });
+    await waitFor(() => Object.keys(again.backend.changeTotals()).length === 2, "the counts");
+    expect(again.backend.changeTotals()).toEqual({ [open.id]: { added: 1, removed: 0, files: 1 }, [settled.id]: { added: 2, removed: 0, files: 1 } });
+    again.backend.shutdown();
+  });
+
+  it("reads a project in a subfolder of its repository from the repository's top", async () => {
+    const dir = tempDir();
+    const repo = makeRepo(join(dir, "repo"));
+    mkdirSync(join(repo, "sub"));
+    commit(repo, "sub/t.txt", "one\n");
+    const t = await makeBackend(dir);
+    const project = await t.backend.addProject(join(repo, "sub"));
+    const thread = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    writeFileSync(join(repo, "sub", "t.txt"), "one\ntwo\n");
+    writeFileSync(join(repo, "sub", "new.txt"), "x\n");
+
+    const changes = await t.backend.getChanges(thread.id);
+    expect(changes?.uncommitted).toEqual([
+      { path: "sub/new.txt", oldPath: null, status: "added", added: 1, removed: 0, untracked: true },
+      { path: "sub/t.txt", oldPath: null, status: "modified", added: 1, removed: 0 },
+    ]);
+    expect(await t.backend.getFileDiff(thread.id, "uncommitted", "sub/t.txt", false)).toContain("+two");
+    expect(await t.backend.getFileDiff(thread.id, "uncommitted", "sub/new.txt", true)).toContain("+x");
   });
 
   it("has nothing to show for a worktree thread whose worktree is gone", async () => {
