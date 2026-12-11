@@ -738,7 +738,7 @@ function ThreadView({
   onPlan: boolean;
   settings: Settings | null;
 }) {
-  const { events, partial, loaded } = useThreadEvents(thread.id, showError);
+  const { events, loaded } = useThreadEvents(thread.id, showError);
   const browser = useBrowserPanel(thread.id);
   const [draft, setDraft] = useState("");
   const [renaming, setRenaming] = useState(false);
@@ -896,7 +896,7 @@ function ThreadView({
       </header>
 
       <LinksContext.Provider value={linksContext}>
-        <Timeline threadId={thread.id} loaded={loaded} onError={showError} events={events} partial={partial} approvals={approvals} running={busy} settingUp={settingUp} />
+        <Timeline threadId={thread.id} loaded={loaded} onError={showError} events={events} approvals={approvals} running={busy} settingUp={settingUp} />
       </LinksContext.Provider>
 
       <div className="col-start-1 px-6 pb-5">

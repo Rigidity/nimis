@@ -52,8 +52,9 @@ export function useBackendState() {
           });
           break;
         case "thread-event":
-        case "thread-partial":
           break; // Per-thread; handled by useThreadEvents.
+        case "thread-partial":
+          break; // Per-thread; handled by useThreadPartial.
         case "relaunch-updated":
           break; // Handled by the settings page's relaunch section.
         case "queue-updated":
@@ -99,22 +100,16 @@ export function useBackendState() {
   return { projects, threads, approvals, titling, settings, usage, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads };
 }
 
-/**
- * A thread's timeline, loaded once and then appended to from live events, plus the text
- * Claude is streaming right now (null when nothing is streaming).
- */
-export function useThreadEvents(threadId: string, onError: (err: unknown) => void): { events: StoredEvent[]; partial: string | null; loaded: boolean } {
+/** A thread's timeline, loaded once and then appended to from live events. */
+export function useThreadEvents(threadId: string, onError: (err: unknown) => void): { events: StoredEvent[]; loaded: boolean } {
   const [events, setEvents] = useState<StoredEvent[]>([]);
-  const [partial, setPartial] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   useEffect(() => {
     setEvents([]);
-    setPartial(null);
     setLoaded(false);
     let live: StoredEvent[] = [];
     let loaded = false;
     const off = window.nimis.onEvent((e) => {
-      if (e.type === "thread-partial" && e.threadId === threadId) setPartial(e.text);
       if (e.type !== "thread-event" || e.event.threadId !== threadId) return;
       if (loaded) setEvents((es) => (es.some((x) => x.seq === e.event.seq) ? es : [...es, e.event]));
       else live.push(e.event);
@@ -143,7 +138,22 @@ export function useThreadEvents(threadId: string, onError: (err: unknown) => voi
       off();
     };
   }, [threadId]);
-  return { events, partial, loaded };
+  return { events, loaded };
+}
+
+/**
+ * The text Claude is streaming in a thread right now (null when nothing is streaming). It changes
+ * many times a second, so only the component showing it should use this, not one holding the timeline.
+ */
+export function useThreadPartial(threadId: string): string | null {
+  const [partial, setPartial] = useState<string | null>(null);
+  useEffect(() => {
+    setPartial(null);
+    return window.nimis.onEvent((e) => {
+      if (e.type === "thread-partial" && e.threadId === threadId) setPartial(e.text);
+    });
+  }, [threadId]);
+  return partial;
 }
 
 /** A thread's queued messages, loaded once and then kept current from queue-updated events. */
