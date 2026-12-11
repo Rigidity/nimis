@@ -6,6 +6,9 @@ import { makeProject, tempDir, waitFor } from "../test/helpers";
 import { MIGRATIONS, Store } from "./db";
 import { parseQuery, snippet } from "./search";
 
+/** The migrations up to, not including, the one that added search. */
+const BEFORE_SEARCH = MIGRATIONS.slice(0, MIGRATIONS.findIndex((m) => m.includes("CREATE TABLE message_text")));
+
 function makeStore(migrations?: readonly string[]) {
   const file = join(tempDir(), "nimis.db");
   return { file, store: new Store(file, migrations) };
@@ -240,7 +243,7 @@ describe("Store.search", () => {
   });
 
   it("indexes the messages stored before search existed", () => {
-    const { file, store: before } = makeStore(MIGRATIONS.slice(0, -1));
+    const { file, store: before } = makeStore(BEFORE_SEARCH);
     const t = addThread(before, "Old");
     before.appendEvent(t.id, user("an old message about capybaras"));
     before.appendEvent(t.id, assistant([{ type: "text", text: "Capybaras, noted." }]));
@@ -256,7 +259,7 @@ describe("Store.search", () => {
   });
 
   it("counts the messages it indexes at upgrade as older than any stored since, and in the order they were written", () => {
-    const { file, store: before } = makeStore(MIGRATIONS.slice(0, -1));
+    const { file, store: before } = makeStore(BEFORE_SEARCH);
     // Thread ids are random; the newer thread's sorts first.
     const old = addThread(before, "Old");
     const fresh = addThread(before, "Fresh");

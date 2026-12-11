@@ -1732,6 +1732,43 @@ describe("plan usage", () => {
   });
 });
 
+describe("usage history", () => {
+  it("records each turn's cost and its estimated share of each limit on a plan", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.results(thread.id).length === 1 && t.statusOf(thread.id) === "idle", "the turn");
+    const [turn] = t.backend.getUsageHistory(0);
+    expect(turn).toMatchObject({ threadId: thread.id, projectId: t.project.id, threadExists: true, projectName: t.project.name, plan: true, shares: {} });
+    expect(turn.costUsd).toBeCloseTo(0.01);
+    expect(t.backend.getUsageHistory(turn.at + 1)).toEqual([]);
+  });
+
+  it("records an API key session's turns with their cost and no shares", async () => {
+    const t = await makeProject({ fake: { plan: false, turnCost: false } });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.results(thread.id).length === 1 && t.statusOf(thread.id) === "idle", "the first turn");
+    t.backend.sendMessage(thread.id, "again");
+    await waitFor(() => t.results(thread.id).length === 2 && t.statusOf(thread.id) === "idle", "the second turn");
+    const turns = t.backend.getUsageHistory(0);
+    // Each turn's own cost, from the rise in the session's running total.
+    expect(turns.map((u) => [u.plan, u.shares, Math.round(u.costUsd * 100)])).toEqual([
+      [false, null, 1],
+      [false, null, 1],
+    ]);
+  });
+
+  it("keeps a thread's history once it's deleted, under the title it had", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.results(thread.id).length === 1 && t.statusOf(thread.id) === "idle", "the turn");
+    const title = t.thread(thread.id)!.title;
+    await t.backend.deleteThread(thread.id, false);
+    expect(t.backend.getUsageHistory(0)).toMatchObject([{ threadId: thread.id, threadTitle: title, threadExists: false }]);
+    await t.backend.removeProject(t.project.id);
+    expect(t.backend.getUsageHistory(0)).toMatchObject([{ threadId: thread.id, projectName: null }]);
+  });
+});
+
 describe("settings", () => {
   it("rejects a branch prefix git can't use", async () => {
     const t = await makeBackend(tempDir());

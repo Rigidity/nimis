@@ -105,6 +105,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     placeBrowser: (threadId: string, rect: BrowserRect | null) => backend.placeBrowser(threadId, rect),
 
     getUsage: () => backend.getUsage(),
+    getUsageHistory: (since: number) => backend.getUsageHistory(since),
     getSettings: () => backend.getSettings(),
     updateSettings: (patch: Partial<Settings>) => backend.updateSettings(patch),
 

@@ -12,6 +12,7 @@ import type {
   SearchHit,
   SearchResult,
   Settings,
+  TurnUsage,
   StoredEvent,
   Thread,
   ThreadEvent,
@@ -156,6 +157,45 @@ export const MIGRATIONS = [
    SELECT thread_id, seq, text FROM (SELECT thread_id, seq, at, rowid AS n, ${messageText("events.json")} AS text FROM events)
    WHERE trim(text, char(32, 9, 10, 13)) <> ''
    ORDER BY at, n;`,
+  // Usage history. One row per finished turn: what it cost at API list prices and, on a plan, its
+  // estimated share of each limit. Rows outlive their thread and project (no foreign keys), so
+  // history doesn't shrink when settled threads are cleaned up; the title is the thread's as of
+  // that turn, for after it's gone. Past turns are filled in from their stored events: each result
+  // gives the cost (its own report, else the rise in the session's total), and the usage event
+  // stored just before it (plan sessions only) gives the shares.
+  `CREATE TABLE turn_usage (
+     id INTEGER PRIMARY KEY,
+     thread_id TEXT NOT NULL,
+     project_id TEXT NOT NULL,
+     thread_title TEXT NOT NULL,
+     at INTEGER NOT NULL,
+     cost_usd REAL NOT NULL,
+     plan INTEGER NOT NULL,
+     shares TEXT
+   );
+   CREATE INDEX turn_usage_at ON turn_usage (at);
+   INSERT INTO turn_usage (thread_id, project_id, thread_title, at, cost_usd, plan, shares)
+   SELECT r.thread_id, t.project_id, t.title, r.at, r.cost, u.json IS NOT NULL,
+     CASE WHEN u.json IS NULL THEN NULL WHEN json_type(u.json, '$.shares') = 'object' THEN json_extract(u.json, '$.shares') ELSE '{}' END
+   FROM (
+     SELECT ev.thread_id, ev.seq, ev.at, ev.rowid AS n, CASE
+       WHEN json_type(ev.json, '$.message.model_usage_since_last_result') = 'object'
+         AND NOT EXISTS (SELECT 1 FROM json_each(ev.json, '$.message.model_usage_since_last_result') AS m WHERE json_type(m.value, '$.costUSD') NOT IN ('real', 'integer'))
+         AND EXISTS (SELECT 1 FROM json_each(ev.json, '$.message.model_usage_since_last_result'))
+       THEN (SELECT sum(json_extract(m.value, '$.costUSD')) FROM json_each(ev.json, '$.message.model_usage_since_last_result') AS m)
+       WHEN json_type(ev.json, '$.message.total_cost_usd') IN ('real', 'integer') THEN
+         json_extract(ev.json, '$.message.total_cost_usd') - coalesce(lag(json_extract(ev.json, '$.message.total_cost_usd')) OVER (PARTITION BY ev.thread_id ORDER BY ev.seq), 0)
+     END AS cost
+     FROM events AS ev
+     WHERE json_valid(ev.json) AND json_extract(ev.json, '$.kind') = 'sdk' AND json_extract(ev.json, '$.message.type') = 'result'
+   ) AS r
+   JOIN threads AS t ON t.id = r.thread_id
+   LEFT JOIN events AS u ON u.thread_id = r.thread_id AND u.seq = (
+     SELECT max(e.seq) FROM events AS e WHERE e.thread_id = r.thread_id AND e.seq < r.seq AND e.seq >= r.seq - 2
+       AND json_valid(e.json) AND json_extract(e.json, '$.kind') = 'usage'
+   )
+   WHERE r.cost IS NOT NULL AND r.cost >= 0
+   ORDER BY r.at, r.n;`,
 ];
 
 /**
@@ -258,6 +298,18 @@ function parseAttachments(json: unknown): MessageAttachment[] {
     return Array.isArray(parsed) ? (parsed as MessageAttachment[]) : [];
   } catch {
     return [];
+  }
+}
+
+/** A turn's stored shares (JSON), or null for a turn that wasn't on a plan or whose JSON can't be read. */
+function parseShares(json: unknown): Record<string, number> | null {
+  if (typeof json !== "string") return null;
+  try {
+    const parsed: unknown = JSON.parse(json);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    return Object.fromEntries(Object.entries(parsed).filter((e): e is [string, number] => typeof e[1] === "number" && Number.isFinite(e[1])));
+  } catch {
+    return null;
   }
 }
 
@@ -668,6 +720,44 @@ export class Store {
   /** Puts these queued messages of one thread in this order. Its messages not listed keep their place after them. */
   reorderQueue(threadId: string, ids: string[]): void {
     this.reorder("queued_messages", "thread_id = ?", [threadId], ids);
+  }
+
+  // Usage history
+
+  /** Records a finished turn's usage (see the turn_usage migration). */
+  insertTurnUsage(usage: Omit<TurnUsage, "projectName" | "threadExists">): void {
+    this.db
+      .prepare("INSERT INTO turn_usage (thread_id, project_id, thread_title, at, cost_usd, plan, shares) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(usage.threadId, usage.projectId, usage.threadTitle, usage.at, usage.costUsd, usage.plan ? 1 : 0, usage.shares === null ? null : JSON.stringify(usage.shares));
+  }
+
+  /**
+   * Turns that finished at or after `since`, oldest first, with their thread's current title (the
+   * one it had at that turn, once it's deleted) and their project's name (null once it's removed).
+   */
+  listTurnUsage(since: number): TurnUsage[] {
+    return this.db
+      .prepare(
+        `SELECT u.thread_id, u.project_id, coalesce(t.title, u.thread_title) AS title, t.id IS NOT NULL AS thread_exists, p.name AS project_name,
+           u.at, u.cost_usd, u.plan, u.shares
+         FROM turn_usage AS u LEFT JOIN threads AS t ON t.id = u.thread_id LEFT JOIN projects AS p ON p.id = u.project_id
+         WHERE u.at >= ? ORDER BY u.at, u.id`,
+      )
+      .all(since)
+      .map((row) => {
+        const r = row as Row;
+        return {
+          threadId: r.thread_id as string,
+          projectId: r.project_id as string,
+          threadTitle: r.title as string,
+          threadExists: r.thread_exists === 1,
+          projectName: (r.project_name as string | null) ?? null,
+          at: r.at as number,
+          costUsd: r.cost_usd as number,
+          plan: r.plan === 1,
+          shares: parseShares(r.shares),
+        };
+      });
   }
 
   // Settings

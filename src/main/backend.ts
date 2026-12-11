@@ -15,6 +15,7 @@ import {
   type MessageAttachment,
   type PermissionMode,
   type PlanUsage,
+  type TurnUsage,
   type Project,
   type QueuedMessagePatch,
   type QueueSend,
@@ -788,6 +789,11 @@ export class Backend {
 
   getUsage(): PlanUsage | null {
     return this.usage;
+  }
+
+  /** The usage history since `since`, oldest first (see TurnUsage). */
+  getUsageHistory(since: number): TurnUsage[] {
+    return this.store.listTurnUsage(since);
   }
 
   /**
@@ -1588,20 +1594,28 @@ export class Backend {
   }
 
   /**
-   * Records plan usage as this turn left it, for the turn's summary, with an estimate of the
-   * turn's own share of each limit. Only a session that reports usage (one on a plan) is stamped
-   * or counted toward calibration.
+   * Records what this turn spent in the usage history, and on a plan, plan usage as the turn left
+   * it, for the turn's summary, with an estimate of the turn's own share of each limit. Only a
+   * session that reports usage (one on a plan) is stamped or counted toward calibration. Runs
+   * before the thread's running cost is updated from this result.
    */
   private recordTurnUsage(threadId: string, result: Extract<SDKMessage, { type: "result" }>): void {
+    const thread = this.store.getThread(threadId);
+    const cost = turnCost(result as unknown as Record<string, unknown>, thread?.costUsd ?? 0);
     // A session that never reported usage is on an API key, so what it spends isn't plan usage.
-    if (!this.usage || !this.reportingSessions.has(threadId)) return;
-    const cost = turnCost(result as unknown as Record<string, unknown>, this.store.getThread(threadId)?.costUsd ?? 0);
-    this.calibration = calibrate(this.calibration, this.usage, cost, this.usageInFlight(threadId, "turn"));
-    this.store.setSetting(CALIBRATION_KEY, this.calibration);
-    const shares = cost === null ? {} : estimateShares(this.calibration, cost);
-    // A limit that has reset since the last report shows as empty, as the meter shows it. The
-    // readings are only for the meter's pace, so they stay out of the stored event.
-    this.appendEvent(threadId, { kind: "usage", usage: withoutReadings(usageAt(this.usage, Date.now())), shares });
+    const plan = this.usage !== null && this.reportingSessions.has(threadId);
+    let shares: Record<string, number> | null = null;
+    if (this.usage && plan) {
+      this.calibration = calibrate(this.calibration, this.usage, cost, this.usageInFlight(threadId, "turn"));
+      this.store.setSetting(CALIBRATION_KEY, this.calibration);
+      shares = cost === null ? {} : estimateShares(this.calibration, cost);
+      // A limit that has reset since the last report shows as empty, as the meter shows it. The
+      // readings are only for the meter's pace, so they stay out of the stored event.
+      this.appendEvent(threadId, { kind: "usage", usage: withoutReadings(usageAt(this.usage, Date.now())), shares });
+    }
+    // A turn of unknown cost has nothing to add to the history. Late results from a deleted thread aren't kept either.
+    if (cost === null || !thread) return;
+    this.store.insertTurnUsage({ threadId, projectId: thread.projectId, threadTitle: thread.title, at: Date.now(), costUsd: cost, plan, shares });
   }
 
   /**
