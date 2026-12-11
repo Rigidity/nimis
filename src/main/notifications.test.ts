@@ -312,6 +312,13 @@ function stubNotifier(thread: Partial<Thread> = {}) {
 }
 
 describe("Notifier", () => {
+  it("a PR's new conflict says which PR", () => {
+    const pr = { kind: "github-pr", ref: "acme/app#12", pr: { conflicts: true } } as Thread["links"][number];
+    const s = stubNotifier({ links: [{ ...pr, ref: "acme/app#11", pr: { conflicts: false } } as Thread["links"][number], pr] });
+    s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "pr-conflict" });
+    expect(s.shown.map((n) => n.spec.body)).toEqual(["acme/app#12 conflicts with its base branch."]);
+  });
+
   it("answering the approval notified about notifies the next; answering that one in nimis takes it away", () => {
     const s = stubNotifier({ status: "awaiting-approval", attentionAt: null });
     s.state.pending = [s.req("a", "ls"), s.req("b", "pwd")];
