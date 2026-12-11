@@ -154,5 +154,14 @@ export async function makeBackend(dir: string, options: BackendTestOptions = {})
     /** Every status a thread was set to, in order. */
     statuses: (id: string) => events.flatMap((e) => (e.type === "thread-updated" && e.thread.id === id ? [e.thread.status] : [])),
     eventKinds: (id: string) => backend.getEvents(id).map((e) => e.event.kind),
+    /** The thread's queued messages' texts, in order. */
+    queued: (id: string) => backend.getQueue(id).items.map((m) => m.text),
+    /** Sends a message to a busy thread and steers it into the running turn, as the queue's Steer does. */
+    steer: (id: string, text: string) => {
+      backend.sendMessage(id, text);
+      const item = backend.getQueue(id).items.at(-1);
+      if (!item || item.text !== text) throw new Error("The message wasn't queued; is the thread busy?");
+      return backend.sendQueuedMessage(item.id, "steer");
+    },
   };
 }

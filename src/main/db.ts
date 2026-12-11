@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import type { EffortLevel, PermissionMode, Project, Settings, StoredEvent, Thread, ThreadEvent, ThreadStatus, TitleSource, Workspace } from "@shared/types";
+import type { EffortLevel, PermissionMode, Project, QueuedMessage, Settings, StoredEvent, Thread, ThreadEvent, ThreadStatus, TitleSource, Workspace } from "@shared/types";
 
 /**
  * Where the hash of each migration this database ran is kept (by index; null where it ran before
@@ -76,7 +76,19 @@ export const MIGRATIONS = [
   // Settling: when the user settled a thread, and why its automatic cleanup was last refused.
   `ALTER TABLE threads ADD COLUMN settled_at INTEGER;
    ALTER TABLE threads ADD COLUMN cleanup_blocked TEXT;`,
+  // Messages sent while a thread was busy, waiting their turn.
+  `CREATE TABLE queued_messages (
+     id TEXT PRIMARY KEY,
+     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+     text TEXT NOT NULL,
+     position INTEGER NOT NULL,
+     created_at INTEGER NOT NULL
+   );
+   CREATE INDEX queued_messages_thread ON queued_messages(thread_id, position);`,
 ];
+
+/** A queued message as stored, without what the backend tracks in memory. */
+export type StoredQueuedMessage = Omit<QueuedMessage, "editor" | "sending">;
 
 type Row = Record<string, unknown>;
 
@@ -114,6 +126,16 @@ function toThread(r: Row): Thread {
     updatedAt: r.updated_at as number,
     settledAt: (r.settled_at as number | null) ?? null,
     cleanupBlocked: (r.cleanup_blocked as string | null) ?? null,
+  };
+}
+
+function toQueued(r: Row): StoredQueuedMessage {
+  return {
+    id: r.id as string,
+    threadId: r.thread_id as string,
+    text: r.text as string,
+    position: r.position as number,
+    createdAt: r.created_at as number,
   };
 }
 
@@ -193,7 +215,7 @@ export class Store {
     this.reorder("threads", "project_id = ?", [projectId], ids);
   }
 
-  private reorder(table: "projects" | "threads", where: string, params: string[], ids: string[]): void {
+  private reorder(table: "projects" | "threads" | "queued_messages", where: string, params: string[], ids: string[]): void {
     const listed = new Set(ids);
     const existing = (this.db.prepare(`SELECT id FROM ${table} WHERE ${where} ORDER BY position, created_at`).all(...params) as Row[]).map(
       (r) => r.id as string,
@@ -303,6 +325,45 @@ export class Store {
         const row = r as Row;
         return { threadId, seq: row.seq as number, at: row.at as number, event: JSON.parse(row.json as string) };
       });
+  }
+
+  // Queued messages
+
+  listQueue(threadId: string): StoredQueuedMessage[] {
+    return this.db.prepare("SELECT * FROM queued_messages WHERE thread_id = ? ORDER BY position, created_at").all(threadId).map((r) => toQueued(r as Row));
+  }
+
+  getQueued(id: string): StoredQueuedMessage | undefined {
+    const r = this.db.prepare("SELECT * FROM queued_messages WHERE id = ?").get(id);
+    return r ? toQueued(r as Row) : undefined;
+  }
+
+  /** Threads with at least one queued message. */
+  threadsWithQueue(): string[] {
+    return (this.db.prepare("SELECT DISTINCT thread_id FROM queued_messages").all() as Row[]).map((r) => r.thread_id as string);
+  }
+
+  /** Adds a message at the end of its thread's queue. */
+  enqueue(m: Omit<StoredQueuedMessage, "position">): void {
+    this.db
+      .prepare(
+        `INSERT INTO queued_messages (id, thread_id, text, position, created_at)
+         VALUES (?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM queued_messages WHERE thread_id = ?), ?)`,
+      )
+      .run(m.id, m.threadId, m.text, m.threadId, m.createdAt);
+  }
+
+  updateQueuedText(id: string, text: string): void {
+    this.db.prepare("UPDATE queued_messages SET text = ? WHERE id = ?").run(text, id);
+  }
+
+  dequeue(id: string): void {
+    this.db.prepare("DELETE FROM queued_messages WHERE id = ?").run(id);
+  }
+
+  /** Puts these queued messages of one thread in this order. Its messages not listed keep their place after them. */
+  reorderQueue(threadId: string, ids: string[]): void {
+    this.reorder("queued_messages", "thread_id = ?", [threadId], ids);
   }
 
   // Settings

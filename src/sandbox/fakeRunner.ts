@@ -38,7 +38,8 @@ export interface FakeRunnerOptions {
  * - anything else gets a short echo reply
  *
  * Like the real SDK, each result lists the uuids of the messages it answered, and messages queued
- * while a turn runs are answered together by the next turn. Permission modes behave like Claude
+ * while a turn runs are answered together by the next turn, except ones sent with priority "next"
+ * (steering), which the running turn takes in before it finishes and answers too. Permission modes behave like Claude
  * Code's: "Ask before tools" asks for every tool, "Accept edits" asks for everything but file edits,
  * and the other modes don't ask.
  */
@@ -47,7 +48,7 @@ export class FakeRunner implements AgentRunner {
   private mode: PermissionMode;
   /** The level the fake was told to use; it doesn't change what the fake does. */
   effort: EffortLevel;
-  private queue: { text: string; uuid: string }[] = [];
+  private queue: { text: string; uuid: string; priority?: "next" }[] = [];
   private busy = false;
   private cancelTurn: (() => void) | null = null;
   private started = false;
@@ -70,8 +71,8 @@ export class FakeRunner implements AgentRunner {
     this.reportsTurnCost = options.turnCost ?? true;
   }
 
-  send(text: string, uuid: string): void {
-    this.queue.push({ text, uuid });
+  send(text: string, uuid: string, priority?: "next"): void {
+    this.queue.push({ text, uuid, priority });
     void this.drain();
   }
 
@@ -160,6 +161,7 @@ export class FakeRunner implements AgentRunner {
 
   private async turn(batch: { text: string; uuid: string }[]): Promise<void> {
     const text = batch.map((m) => m.text).join("\n");
+    // Grows as steering messages are folded in.
     const uuids = batch.map((m) => m.uuid);
     const startedAt = Date.now();
     const abort = new AbortController();
@@ -258,6 +260,18 @@ export class FakeRunner implements AgentRunner {
         this.assistant([{ type: "text", text: `You said: ${text}` }]);
       }
 
+      // Steering messages sent during the turn are read before it ends, as Claude Code folds them in,
+      // unless it fails first: they're then left for the next turn.
+      const failing = lower.includes("fail") || lower.includes("apierror");
+      const steered = failing ? [] : this.queue.filter((m) => m.priority === "next");
+      if (steered.length) {
+        this.queue = this.queue.filter((m) => m.priority !== "next");
+        recordTranscript(this.sessionId, steered.map((m) => m.uuid));
+        uuids.push(...steered.map((m) => m.uuid));
+        await wait(300);
+        this.assistant([{ type: "text", text: `Noted while working: ${steered.map((m) => m.text).join(" / ")}` }]);
+      }
+
       this.totalCost += 0.01;
       if (this.plan && !lower.includes("quiet")) this.reportUsage();
       if (lower.includes("apierror")) {
@@ -310,10 +324,10 @@ interface FakeWindow {
 }
 const fakeUsage = { fiveHour: {} as FakeWindow, weekly: {} as FakeWindow };
 
-/** Puts the fake account's usage back where it starts: 50% of the 5-hour limit, 15% of the weekly one. */
+/** Puts the fake account's usage back where it starts: 42% of the 5-hour limit halfway through it (in reserve, and over pace after three turns), 15% of the weekly one. */
 export function resetFakeUsage(): void {
   const now = Date.now() / 1000;
-  fakeUsage.fiveHour = { used: 0.5, perTurn: 0.04, resetsAt: now + 2.5 * 3600, periodSeconds: 5 * 3600 };
+  fakeUsage.fiveHour = { used: 0.42, perTurn: 0.04, resetsAt: now + 2.5 * 3600, periodSeconds: 5 * 3600 };
   fakeUsage.weekly = { used: 0.15, perTurn: 0.01, resetsAt: now + 3.2 * 86400, periodSeconds: 7 * 86400 };
 }
 resetFakeUsage();

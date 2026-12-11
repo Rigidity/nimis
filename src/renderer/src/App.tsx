@@ -55,6 +55,8 @@ import { Shimmer } from "@/components/ai-elements/shimmer";
 import { PromptInput, PromptInputBody, PromptInputFooter, PromptInputSubmit, PromptInputTextarea, PromptInputTools } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
 import { type DropPlace, moveId } from "./reorder";
+import { QueuePanel } from "./QueuePanel";
+import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { useBackendState, useThreadEvents } from "./state";
 import { timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
 import { Timeline } from "./Timeline";
@@ -390,6 +392,7 @@ function Logo({ className }: { className?: string }) {
 
 export function App() {
   const { projects, threads, approvals, titling, settings, usage, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
+  const sidebar = useSidebarWidth();
   const [view, setView] = useState<View>({ kind: "empty" });
   /** The sidebar thread whose name is being edited. */
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -487,12 +490,8 @@ export function App() {
 
   return (
     <div className="flex h-full">
-      {/* Drag strip across the top of the window (Electron). */}
-      <div className="drag fixed inset-x-0 top-0 z-10 flex h-8 items-center justify-end pr-3">
-        <UsageMeter usage={usage} />
-      </div>
-
-      <aside className="flex w-66 shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground select-none">
+      <aside className="relative flex shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground select-none" style={{ width: sidebar.width }}>
+        <SidebarResizeHandle sidebar={sidebar} />
         <div className="drag flex items-center gap-2 pt-11 pr-2.5 pb-1.5 pl-4">
           <Logo />
           <span className="text-sm font-semibold tracking-tight">nimis</span>
@@ -502,11 +501,20 @@ export function App() {
           </IconButton>
         </div>
 
-        <div className="flex items-center justify-between pt-3 pr-2.5 pb-1 pl-4 text-xs font-medium text-muted-foreground">
+        <div className="flex min-h-10 items-center justify-between pt-3 pr-2.5 pb-1 pl-4 text-xs font-medium text-muted-foreground">
           Projects
-          <IconButton label="Add project" onClick={addProject} className="size-6">
-            <Plus />
-          </IconButton>
+          {/* Labelled, with a folder icon, so it isn't mistaken for the project rows' New thread "+". Until there's a
+              project, the empty state below has the same button. */}
+          {projects.length > 0 && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={addProject}>
+                  <FolderPlus /> Add project
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Add a git repository to run threads in</TooltipContent>
+            </Tooltip>
+          )}
         </div>
 
         <nav
@@ -686,6 +694,15 @@ export function App() {
         {view.kind === "project-settings" && currentProject && <ProjectSettings key={view.projectId} project={currentProject} />}
         {view.kind === "settings" && settings && <SettingsView settings={settings} onSaved={setSettings} />}
       </main>
+
+      {/*
+        Drag strip across the top of the window (Electron). Last in the page on purpose: Electron
+        applies drag and no-drag areas in document order, whatever the stacking, so the headers
+        below, which reach up under the strip, would otherwise mark the usage meter a drag area again.
+      */}
+      <div className="drag fixed inset-x-0 top-0 z-10 flex h-8 items-center justify-end pr-3">
+        <UsageMeter usage={usage} />
+      </div>
     </div>
   );
 }
@@ -735,7 +752,7 @@ function ThreadView({
     if (settingUp) return "Setting up the worktree…";
     if (stranded) return "This thread has no worktree to run in. Delete it and start a new thread.";
     if (thread.settledAt !== null) return "Reply to take this thread back from settled…";
-    return busy ? "Send a follow-up (it runs after this turn)…" : "Reply to Claude…";
+    return busy ? "Queue a follow-up (sent once this turn ends)…" : "Reply to Claude…";
   };
 
   const send = async () => {
@@ -843,6 +860,7 @@ function ThreadView({
       <div className="px-6 pb-5">
         <div className="mx-auto max-w-3xl">
           {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
+          <QueuePanel key={thread.id} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
           <PromptInput className={composerClass} onSubmit={() => void send()}>
             <PromptInputBody>
               <PromptInputTextarea

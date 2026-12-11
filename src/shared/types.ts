@@ -161,6 +161,41 @@ export interface ApprovalRequest {
   reason?: string;
 }
 
+/**
+ * A message the user sent while the thread was busy, waiting its turn. The session hasn't seen it:
+ * it's sent as a turn of its own once the turns before it are done, unless the user steers it into
+ * the running turn or sends it now.
+ */
+export interface QueuedMessage {
+  id: string;
+  threadId: string;
+  text: string;
+  /** Place in the thread's queue, ascending; the first is sent next. */
+  position: number;
+  createdAt: number;
+  /**
+   * The editor (in some window) it's open in, or null. While open it's held, and holds back the
+   * messages behind it, until editing ends.
+   */
+  editor: string | null;
+  /** Being sent now: the running turn was stopped for it, and it goes as soon as that turn has ended. */
+  sending: boolean;
+}
+
+/** A thread's queued messages, in order. */
+export interface ThreadQueue {
+  threadId: string;
+  items: QueuedMessage[];
+  /**
+   * Why the queue stopped sending by itself (the user stopped a turn, a turn failed, nimis restarted),
+   * or null while it sends each message once the thread is free.
+   */
+  paused: string | null;
+}
+
+/** How to send a queued message before its turn: into the running turn, or by stopping it. */
+export type QueueSend = "steer" | "now";
+
 export interface Settings {
   /** Prefix for branches nimis creates, e.g. "nimis/" or "yourname/". */
   branchPrefix: string;
@@ -270,7 +305,8 @@ export type BackendEvent =
   | { type: "projects-changed" }
   | { type: "usage-updated"; usage: PlanUsage }
   /** Building nimis from a branch made progress (desktop app only; not persisted). */
-  | { type: "relaunch-updated"; state: RelaunchState };
+  | { type: "relaunch-updated"; state: RelaunchState }
+  | { type: "queue-updated"; queue: ThreadQueue };
 
 /** Building nimis from a branch to relaunch into it (see src/main/relaunch.ts). */
 export type RelaunchState =
@@ -307,7 +343,21 @@ export interface NimisApi {
   /** Puts one project's threads in the sidebar in this order. */
   reorderThreads(projectId: string, ids: string[]): Promise<void>;
   createThread(input: CreateThreadInput): Promise<Thread>;
+  /** Sends the message, or queues it if the thread is busy (or other messages are waiting their turn). */
   sendMessage(threadId: string, text: string): Promise<void>;
+  getQueue(threadId: string): Promise<ThreadQueue>;
+  /**
+   * Opens a queued message in the editor named `editor` (`editing: true`, taking it over from any
+   * other), closes it, or saves its text, which closes it. Only the editor holding it can close or save.
+   */
+  updateQueuedMessage(id: string, patch: { editor: string; text?: string; editing?: boolean }): Promise<void>;
+  removeQueuedMessage(id: string): Promise<void>;
+  /** Puts one thread's queued messages in this order. */
+  reorderQueue(threadId: string, ids: string[]): Promise<void>;
+  /** "steer" sends it into the running turn, which reads it after its current step; "now" stops the turn first. */
+  sendQueuedMessage(id: string, how: QueueSend): Promise<void>;
+  /** Lets a paused queue send by itself again, starting now if the thread is free. */
+  resumeQueue(threadId: string): Promise<void>;
   interruptThread(threadId: string): Promise<void>;
   setPermissionMode(threadId: string, mode: PermissionMode): Promise<void>;
   /** Takes effect from the session's next request, including mid-turn. */

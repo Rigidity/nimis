@@ -153,7 +153,12 @@
   select,
   textarea,
   a,
-  [role="combobox"] {
+  [role="combobox"],
+  /* Popovers, menus, hover cards and dialogs float over the drag areas of the title bar and headers.
+     They're portalled to the end of the page, so this applies after those areas do. */
+  [data-radix-popper-content-wrapper],
+  [role="dialog"],
+  [role="alertdialog"] {
     -webkit-app-region: no-drag;
   }
 }

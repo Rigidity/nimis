@@ -1,0 +1,283 @@
+import { ChevronDown, ChevronUp, CornerDownRight, GripVertical, ListOrdered, Pencil, Play, SendHorizontal, TriangleAlert, X, Zap } from "lucide-react";
+import { type DragEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
+import type { QueuedMessage, QueueSend, ThreadQueue } from "@shared/types";
+import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Textarea } from "@/components/ui/textarea";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Shimmer } from "@/components/ai-elements/shimmer";
+import { cn } from "@/lib/utils";
+import { queueHint } from "./queueView";
+import { type DropPlace, moveId } from "./reorder";
+import { useThreadQueue } from "./state";
+
+/**
+ * Messages sent while the thread was busy, above the composer. Each waits its turn, and can be
+ * reordered, edited, removed, steered into the running turn or sent now (stopping the turn).
+ * `busy`: the thread is working on a turn. `canSend`: the thread can take messages at all.
+ */
+export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: string; busy: boolean; canSend: boolean; onError: (err: unknown) => void }) {
+  const queue = useThreadQueue(threadId);
+  /** Names this panel's editor to the backend, so only it can let go of a message it holds. */
+  const [editor] = useState(() => crypto.randomUUID());
+  /**
+   * The message open in this panel's editor, its draft, whether the backend has shown it held by this
+   * editor yet, and the queue as it was when it opened (an older hold of this editor's may still show there).
+   */
+  const [editing, setEditing] = useState<{ id: string; text: string; claimed: boolean; openedWith: ThreadQueue | null } | null>(null);
+  const [dragging, setDragging] = useState<string | null>(null);
+  const [drop, setDrop] = useState<{ id: string; place: DropPlace } | null>(null);
+  const items = queue?.items ?? [];
+  const release = (id: string) => window.nimis.updateQueuedMessage(id, { editor, editing: false });
+
+  // The editor holds its message back; leaving the thread or closing the window lets it go as it was.
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
+  useEffect(() => {
+    const onUnload = () => editingRef.current && void release(editingRef.current.id).catch(() => {});
+    window.addEventListener("beforeunload", onUnload);
+    return () => {
+      window.removeEventListener("beforeunload", onUnload);
+      onUnload();
+    };
+  }, []);
+  // Closed here when the message is gone (removed in another window) or another window took it over.
+  // Until its own hold shows up, another window's (the one being taken over) is expected.
+  const open = editing && queue ? queue.items.find((m) => m.id === editing.id) : undefined;
+  const claimed = !!editing && (editing.claimed || (queue !== editing.openedWith && open?.editor === editor));
+  const takenOver = !!editing && !!queue && (!open || (claimed && open.editor !== editor));
+  useEffect(() => {
+    if (claimed && editing && !editing.claimed) setEditing({ ...editing, claimed: true });
+  }, [claimed, editing]);
+  useEffect(() => {
+    if (!takenOver) return;
+    if (open) toast.info("That message is being edited in another window now.");
+    setEditing(null);
+  }, [takenOver, open]);
+
+  if (!queue || !items.length) return null;
+
+  const run = (p: Promise<unknown>) => void p.catch(onError);
+  const startEditing = (m: QueuedMessage) => {
+    // One editor at a time: opening another lets the first go as it was.
+    if (editing && editing.id !== m.id) run(release(editing.id));
+    setEditing({ id: m.id, text: m.text, claimed: false, openedWith: queue });
+    window.nimis.updateQueuedMessage(m.id, { editor, editing: true }).catch((err: unknown) => {
+      setEditing((e) => (e?.id === m.id ? null : e));
+      onError(err);
+    });
+  };
+  const cancelEditing = () => {
+    if (!editing) return;
+    run(release(editing.id));
+    setEditing(null);
+  };
+  const saveEditing = () => {
+    if (!editing?.text.trim()) return;
+    run(window.nimis.updateQueuedMessage(editing.id, { editor, text: editing.text }));
+    setEditing(null);
+  };
+  const reorder = (ids: string[]) => run(window.nimis.reorderQueue(threadId, ids));
+  const ids = items.map((m) => m.id);
+  const move = (id: string, by: -1 | 1) => {
+    const i = ids.indexOf(id);
+    const target = ids[i + by];
+    if (target) reorder(moveId(ids, id, target, by < 0 ? "before" : "after"));
+  };
+
+  const onDragOver = (e: DragEvent<HTMLElement>, id: string) => {
+    if (!dragging) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    const rect = e.currentTarget.getBoundingClientRect();
+    const place: DropPlace = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+    const next = moveId(ids, dragging, id, place) !== ids ? { id, place } : null;
+    if (next?.id !== drop?.id || next?.place !== drop?.place) setDrop(next);
+  };
+  const onDrop = (e: DragEvent<HTMLElement>) => {
+    e.preventDefault();
+    if (dragging && drop) {
+      const next = moveId(ids, dragging, drop.id, drop.place);
+      if (next !== ids) reorder(next);
+    }
+    setDragging(null);
+    setDrop(null);
+  };
+
+  const anySending = items.some((m) => m.sending);
+  const hint = queueHint(queue, busy);
+  return (
+    <div className="mb-2 rounded-xl border bg-muted/40 p-1.5 shadow-sm" aria-label="Queued messages">
+      <div className="flex items-center gap-2 px-2 pt-0.5 pb-1.5 text-xs">
+        <span className="flex shrink-0 items-center gap-1.5 font-medium text-foreground">
+          <ListOrdered className="size-3.5" />
+          {items.length} queued
+        </span>
+        <span className={cn("flex min-w-0 flex-1 items-center gap-1.5", hint.tone === "warning" ? "text-warning" : "text-muted-foreground")}>
+          {hint.tone === "warning" && <TriangleAlert className="size-3.5 shrink-0" />}
+          <span className="min-w-0">{hint.text}</span>
+        </span>
+        {queue.paused && (
+          <Button size="xs" variant="outline" className="shrink-0" disabled={!canSend} onClick={() => run(window.nimis.resumeQueue(threadId))}>
+            <Play /> Resume
+          </Button>
+        )}
+      </div>
+      <ol className="flex flex-col gap-1" onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDrop(null)}>
+        {items.map((m, i) => (
+          <li
+            key={m.id}
+            className={cn("group relative flex items-start gap-1 rounded-lg border bg-card py-1.5 pr-1.5 pl-0.5 text-sm", dragging === m.id && "opacity-50")}
+            onDragOver={(e) => onDragOver(e, m.id)}
+            onDrop={onDrop}
+          >
+            {drop?.id === m.id && <span className={cn("pointer-events-none absolute inset-x-2 z-10 h-0.5 rounded-full bg-primary", drop.place === "before" ? "-top-[3px]" : "-bottom-[3px]")} />}
+            <span
+              className={cn("mt-0.5 flex h-6 w-4 shrink-0 items-center justify-center text-muted-foreground/60", editing?.id !== m.id && "cursor-grab hover:text-foreground")}
+              draggable={editing?.id !== m.id}
+              onDragStart={(e) => {
+                e.dataTransfer.effectAllowed = "move";
+                // A private type, so dropping it on the composer doesn't paste anything.
+                e.dataTransfer.setData("application/x-nimis-queue", m.id);
+                const row = e.currentTarget.parentElement;
+                if (row) e.dataTransfer.setDragImage(row, 16, 16);
+                setDragging(m.id);
+              }}
+              onDragEnd={() => {
+                setDragging(null);
+                setDrop(null);
+              }}
+              aria-hidden
+            >
+              <GripVertical className="size-3.5" />
+            </span>
+            {editing?.id === m.id ? (
+              <QueueEditor text={editing.text} onChange={(text) => setEditing({ ...editing, text })} onSave={saveEditing} onCancel={cancelEditing} />
+            ) : (
+              <>
+                <div className="min-w-0 flex-1 py-0.5">
+                  <p className="line-clamp-3 break-words whitespace-pre-wrap">{m.text}</p>
+                  {m.sending && <Shimmer className="text-xs">Stopping the turn to send this…</Shimmer>}
+                  {m.editor !== null && m.editor !== editor && !m.sending && (
+                    <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                      <Pencil className="size-3" /> Being edited in another window, so it's held.
+                      <Button size="xs" variant="link" className="h-auto p-0 text-xs" onClick={() => startEditing(m)}>
+                        Edit here
+                      </Button>
+                    </p>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-0.5">
+                  <div className="flex items-center opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                    <QueueIcon label="Move up" disabled={i === 0} onClick={() => move(m.id, -1)}>
+                      <ChevronUp />
+                    </QueueIcon>
+                    <QueueIcon label="Move down" disabled={i === items.length - 1} onClick={() => move(m.id, 1)}>
+                      <ChevronDown />
+                    </QueueIcon>
+                    <QueueIcon label="Edit" disabled={m.sending} onClick={() => startEditing(m)}>
+                      <Pencil />
+                    </QueueIcon>
+                    <QueueIcon label="Remove" onClick={() => run(window.nimis.removeQueuedMessage(m.id))}>
+                      <X />
+                    </QueueIcon>
+                  </div>
+                  <SendMenu busy={busy} disabled={!canSend || m.editor !== null || anySending} onSend={(how) => run(window.nimis.sendQueuedMessage(m.id, how))} />
+                </div>
+              </>
+            )}
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+function QueueIcon({ label, onClick, disabled, children }: { label: string; onClick: () => void; disabled?: boolean; children: ReactNode }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label={label} disabled={disabled} onClick={onClick}>
+          {children}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+/**
+ * While a turn runs: a menu of the two ways to send a message before its turn. Otherwise there's no
+ * turn to steer or stop, so one button sends it.
+ */
+function SendMenu({ busy, disabled, onSend }: { busy: boolean; disabled: boolean; onSend: (how: QueueSend) => void }) {
+  if (!busy) {
+    return (
+      // "steer" to an idle thread just sends it, and can't stop a turn that started a moment ago.
+      <Button size="xs" variant="ghost" className="text-muted-foreground" disabled={disabled} onClick={() => onSend("steer")}>
+        <SendHorizontal /> Send
+      </Button>
+    );
+  }
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button size="xs" variant="ghost" className="text-muted-foreground" disabled={disabled}>
+          <SendHorizontal /> Send <ChevronDown />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-72">
+        <DropdownMenuItem className="items-start" onSelect={() => onSend("steer")}>
+          <CornerDownRight className="mt-0.5" />
+          <div>
+            <div className="font-medium">Steer</div>
+            <div className="text-xs text-muted-foreground">Add it to the current turn. Claude reads it after the step it's on, without stopping.</div>
+          </div>
+        </DropdownMenuItem>
+        <DropdownMenuItem className="items-start" onSelect={() => onSend("now")}>
+          <Zap className="mt-0.5" />
+          <div>
+            <div className="font-medium">Send now</div>
+            <div className="text-xs text-muted-foreground">Stop the current turn, and any tool it's running, then send this right away.</div>
+          </div>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** Edits a queued message in place. Enter saves, Shift+Enter adds a line, Escape cancels. */
+function QueueEditor({ text, onChange, onSave, onCancel }: { text: string; onChange: (text: string) => void; onSave: () => void; onCancel: () => void }) {
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      onCancel();
+    } else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      onSave();
+    }
+  };
+  return (
+    <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+      <Textarea
+        autoFocus
+        className="max-h-60 min-h-14 bg-background text-sm"
+        value={text}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={onKeyDown}
+        onFocus={(e) => e.currentTarget.setSelectionRange(e.currentTarget.value.length, e.currentTarget.value.length)}
+        aria-label="Edit queued message"
+      />
+      <div className="flex items-center justify-end gap-1.5">
+        <span className="mr-auto text-xs text-muted-foreground">Held until you save or cancel.</span>
+        <Button size="xs" variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button size="xs" disabled={!text.trim()} onClick={onSave}>
+          Save
+        </Button>
+      </div>
+    </div>
+  );
+}

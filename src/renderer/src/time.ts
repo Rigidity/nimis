@@ -20,7 +20,12 @@ export function timeAgoPhrase(ms: number): string {
 
 /** How long until `ms`: "45m", "2h 30m", "3d 4h". */
 export function timeUntil(ms: number): string {
-  const minutes = Math.max(0, Math.round((ms - Date.now()) / 60_000));
+  return formatDuration(ms - Date.now());
+}
+
+/** A span of time, compactly: "45m", "2h 30m", "3d 4h". */
+export function formatDuration(ms: number): string {
+  const minutes = Math.max(0, Math.round(ms / 60_000));
   if (minutes < 60) return `${minutes}m`;
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return `${hours}h ${minutes % 60}m`;
