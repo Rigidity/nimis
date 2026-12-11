@@ -121,22 +121,27 @@ export const readTranscript: TranscriptReader = async (sessionId, cwd) => {
 
 /**
  * The fields the SDK passes to canUseTool at run time but leaves out of its CanUseTool type (sdk.mjs
- * copies them from the control request; sdk.d.ts documents them there as decision_reason_type and
- * requires_user_interaction).
+ * copies them from the control request; sdk.d.ts documents them there as decision_reason_type,
+ * requires_user_interaction and ask_rule_source).
  */
 interface AskDetails {
+  decisionReason?: string;
   decisionReasonType?: string;
   requiresUserInteraction?: boolean;
   matchedAskRule?: unknown;
+  askRuleSource?: string;
 }
 
 /**
  * Whether Claude Code asks only because of one of its safety checks. A compound Bash command reports
- * "subcommandResults" whether a safety check or an ask rule is nested inside, so it doesn't count.
- * Without the type (an older CLI), it doesn't either.
+ * "subcommandResults", whose reason is the nested safety check's warning; without one, a subcommand hit
+ * something else (an ask rule), so it doesn't count. An ask with a matched ask rule, or one the user has
+ * to answer on the card, never counts, and neither does one from an older CLI that doesn't give the type.
  */
 export function isSafetyCheck(options: AskDetails): boolean {
-  return options.decisionReasonType === "safetyCheck" && !options.requiresUserInteraction && options.matchedAskRule === undefined;
+  if (options.requiresUserInteraction || options.matchedAskRule !== undefined || options.askRuleSource !== undefined) return false;
+  if (options.decisionReasonType === "safetyCheck") return true;
+  return options.decisionReasonType === "subcommandResults" && !!options.decisionReason?.trim();
 }
 
 /**

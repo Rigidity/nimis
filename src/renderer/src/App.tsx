@@ -1834,20 +1834,23 @@ function SettingsView({ settings, onPlan, onSaved }: { settings: Settings; onPla
             <>
               Even in Bypass permissions, Claude Code still asks before some risky calls: writing to <code>.git</code>, <code>.claude</code> or shell
               config files, a dangerous <code>rm</code>, and the like. Choose whether nimis asks you, approves them or rejects them. Everything else
-              still asks: questions Claude asks you, your own <code>permissions.ask</code> rules and hooks, and compound commands (joined with{" "}
-              <code>&&</code>, <code>;</code>, <code>|</code> and the like) that trip a check.
+              still asks: questions Claude asks you, and your own <code>permissions.ask</code> rules and hooks.
               {draft.bypassAsks === "approve" && (
                 <span className="mt-1.5 flex gap-1.5 text-warning">
                   <TriangleAlert className="mt-px size-3.5 shrink-0" />
-                  Claude Code's own safety checks will no longer stop a thread in Bypass permissions: a mistaken or prompt-injected command can delete files
-                  outside the worktree, rewrite git history or change your shell and Claude Code settings without you seeing it first.
+                  <span>
+                    Claude Code's own safety checks will no longer stop a thread in Bypass permissions: a mistaken or prompt-injected command can delete
+                    files outside the worktree, rewrite git history or change your shell and Claude Code settings without you seeing it first.
+                  </span>
                 </span>
               )}
               {draft.bypassAsks === "reject" && (
                 <span className="mt-1.5 flex gap-1.5 text-warning">
                   <TriangleAlert className="mt-px size-3.5 shrink-0" />
-                  Threads that need one of these calls (editing a git hook or <code>.claude</code> settings, say) will be refused and have to work around it or
-                  stop.
+                  <span>
+                    Threads that need one of these calls (editing a git hook or <code>.claude</code> settings, say) will be refused and have to work around
+                    it or stop.
+                  </span>
                 </span>
               )}
             </>

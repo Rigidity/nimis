@@ -101,7 +101,11 @@ describe("isSafetyCheck", () => {
     // The user's own ask rules and hooks, compound commands, and questions for the user still ask.
     expect(isSafetyCheck({ decisionReasonType: "rule" })).toBe(false);
     expect(isSafetyCheck({ decisionReasonType: "hook" })).toBe(false);
+    // A compound command counts when its reason is a nested safety check's warning, and not without one.
+    expect(isSafetyCheck({ decisionReasonType: "subcommandResults", decisionReason: "Dangerous rm in cd x && rm -rf y" })).toBe(true);
     expect(isSafetyCheck({ decisionReasonType: "subcommandResults" })).toBe(false);
+    expect(isSafetyCheck({ decisionReasonType: "subcommandResults", decisionReason: " " })).toBe(false);
+    expect(isSafetyCheck({ decisionReasonType: "subcommandResults", decisionReason: "warning", askRuleSource: "userSettings" })).toBe(false);
     expect(isSafetyCheck({ decisionReasonType: "safetyCheck", matchedAskRule: { source: "userSettings", toolName: "Bash" } })).toBe(false);
     expect(isSafetyCheck({ decisionReasonType: "safetyCheck", requiresUserInteraction: true })).toBe(false);
     // An older CLI that doesn't say why.
