@@ -2341,7 +2341,8 @@ describe("links", () => {
     expect(t.backend.getSettings().jiraSite).toBe("https://mine.atlassian.net");
     expect(Object.fromEntries(t.links().filter((l) => l.kind === "jira").map((l) => [l.ref, l.url]))).toEqual({
       "XX-1": "https://other.atlassian.net/browse/XX-1",
-      "DEMO-7": "https://mine.atlassian.net/browse/DEMO-7",
+      // The call went to acme, so that's where the ticket is.
+      "DEMO-7": "https://acme.atlassian.net/browse/DEMO-7",
       "YY-2": "https://third.atlassian.net/browse/YY-2",
     });
   });
@@ -2351,11 +2352,18 @@ describe("links", () => {
     expect(t.links()).toEqual([]);
     const ticket = await t.backend.addLink(t.thread, "CLD-9");
     expect(ticket.url).toBeNull();
+    // A self-hosted Jira named in a message doesn't become the site (only Atlassian Cloud ones do).
+    await send(t, "Also see https://jira.example.com/browse/OPS-3");
+    expect(t.backend.getSettings().jiraSite).toBe("");
     await expect(t.backend.updateSettings({ jiraSite: "not a site" })).rejects.toThrow(/isn't a Jira site/);
     expect((await t.backend.updateSettings({ jiraSite: "acme.atlassian.net/" })).jiraSite).toBe("https://acme.atlassian.net");
-    expect(t.links()[0].url).toBe("https://acme.atlassian.net/browse/CLD-9");
+    // Only links that had no URL get one; a ticket on another site keeps its own.
+    expect(t.links().map((l) => [l.ref, l.url])).toEqual([
+      ["CLD-9", "https://acme.atlassian.net/browse/CLD-9"],
+      ["OPS-3", "https://jira.example.com/browse/OPS-3"],
+    ]);
     await send(t, "Now CLD-10");
-    expect(t.links().map((l) => l.ref)).toEqual(["CLD-9", "CLD-10"]);
+    expect(t.links().map((l) => l.ref)).toEqual(["CLD-9", "OPS-3", "CLD-10"]);
   });
 
   it("links a Jira key in a worktree thread's branch, in a project the user links to", async () => {

@@ -63,7 +63,9 @@ const COLOUR_WORDS = /\b(colou?rs?|background|border|fill|stroke|hex|rgb|css|the
  * Prefixes that look like Jira keys but are standards and versions ("UTF-8", "SHA-256"). Only matters
  * for keys found in text; a key typed as a link target, or read through Jira's tools, is always one.
  */
-const NOT_JIRA = new Set(["UTF", "ISO", "SHA", "RFC", "CVE", "CWE", "GPT", "HTTP", "TLS", "SSL", "AES", "RSA", "PEP", "ECMA", "IEEE", "ANSI", "WCAG", "MD", "ES"]);
+const NOT_JIRA = new Set([
+  "UTF", "ISO", "SHA", "RFC", "CVE", "CWE", "GPT", "HTTP", "HTML", "TLS", "SSL", "AES", "RSA", "PEP", "ECMA", "IEEE", "ANSI", "WCAG", "MD", "ES", "X86", "IPV", "IE",
+]);
 const REVIEW_WORD = /\breview(s|ed|ing)?\b/i;
 
 /** "owner/repo" for a github.com remote URL (https or ssh), or null for anything else. */
@@ -262,7 +264,8 @@ export function linksInToolCall(call: ToolCall, result: string, ctx: LinkContext
   const key = [call.input.issueIdOrKey, inputs.issueIdOrKey, call.input.issueKey, inputs.issueKey].find((k) => typeof k === "string");
   const links: FoundLink[] =
     typeof key === "string" && JIRA_KEY.test(key.trim().toUpperCase())
-      ? [{ ...jiraLink(key.trim(), ctx.jiraSite || jiraSite || ""), role: "implementing", ...jiraDetails(result) }]
+      ? // The ticket is on the site the call went to, which may not be the one in Settings.
+        [{ ...jiraLink(key.trim(), (cloudId && jiraSite) || ctx.jiraSite || jiraSite || ""), role: "implementing", ...jiraDetails(result) }]
       : [];
   return { links, jiraSite };
 }

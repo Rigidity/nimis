@@ -98,6 +98,9 @@ const STOP_TIMEOUT_MS = 5000;
  */
 const BRANCH_NAME_WAIT_MS = 4000;
 
+/** How long creating a thread waits to learn the project's GitHub repository before going ahead without it. */
+const REPO_LOOKUP_WAIT_MS = 2000;
+
 /** How often settled threads are checked for cleanup. */
 const SWEEP_INTERVAL_MS = 60_000;
 
@@ -658,7 +661,10 @@ export class Backend {
     const settings = this.getSettings();
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A thread needs a first message.");
-    await this.lookUpGitHubRepo(project.path);
+    // Up to date before the thread's first links are found, so they land where they were found. A
+    // stuck filesystem mustn't hold up the thread, though; detection waits for it then.
+    await Promise.race([this.lookUpGitHubRepo(project.path), sleep(REPO_LOOKUP_WAIT_MS, undefined, { ref: false })]);
+    if (!this.store.getProject(project.id)) throw new Error("Unknown project.");
 
     const now = Date.now();
     const id = randomUUID();
@@ -765,7 +771,7 @@ export class Backend {
    * what happened instead of leaving it "setting up".
    */
   private setupAborted(threadId: string): void {
-    if (this.quitting || !this.store.getThread(threadId)) return;
+    if (this.quitting || !this.store.hasThread(threadId)) return;
     this.appendEvent(threadId, { kind: "error", text: "Setup was cancelled.", during: "setup" });
     this.update(threadId, { status: "error", error: "Setup was cancelled." });
   }
@@ -1269,7 +1275,7 @@ export class Backend {
   }
 
   private clearPartial(threadId: string): void {
-    if (this.partials.delete(threadId) && this.store.getThread(threadId)) this.emit({ type: "thread-partial", threadId, text: null });
+    if (this.partials.delete(threadId) && this.store.hasThread(threadId)) this.emit({ type: "thread-partial", threadId, text: null });
   }
 
   async interruptThread(threadId: string): Promise<void> {
@@ -1515,7 +1521,7 @@ export class Backend {
       return Promise.reject(new Error("Cleanup is removing this thread and its worktree right now. Try again in a moment if it's still here."));
     }
     if (inProgress) return inProgress;
-    if (!this.store.getThread(threadId)) return Promise.reject(new Error("Unknown thread."));
+    if (!this.store.hasThread(threadId)) return Promise.reject(new Error("Unknown thread."));
     const deletion = this.deleteThreadNow(threadId, removeWorktreeToo).finally(() => this.deleting.delete(threadId));
     this.deleting.set(threadId, deletion);
     return deletion;
@@ -1657,7 +1663,7 @@ export class Backend {
     const ctx = await this.linkContext(thread.projectId);
     const found = parseLinkTarget(target, ctx);
     if (!found) {
-      if (/^\s*#\d+\s*$/.test(target)) {
+      if (!ctx.repo && /^#\d+$/.test(target.trim())) {
         throw new Error(`This project has no GitHub remote to look up ${target.trim()} in. Use owner/repo${target.trim()} or the URL.`);
       }
       throw new Error(`"${target.trim()}" isn't a GitHub issue or PR, or a Jira ticket. Use a URL, owner/repo#12, #12 or a key like ABC-123.`);
@@ -1686,7 +1692,7 @@ export class Backend {
   }
 
   private mustLink(threadId: string, linkId: string) {
-    this.mustThread(threadId);
+    if (!this.store.hasThread(threadId)) throw new Error("Unknown thread.");
     const link = this.store.getLink(linkId);
     if (!link || link.threadId !== threadId) throw new Error("Unknown link.");
     return link;

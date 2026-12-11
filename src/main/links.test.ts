@@ -104,6 +104,7 @@ describe("linksInUserText", () => {
 
   it("doesn't take standards, versions or branch names for Jira keys", () => {
     expect(refs("Use UTF-8, SHA-256 and ISO-8601; see rigidity/CLD-1-x and CLD-2.5 and cld-3", withJira)).toEqual([]);
+    expect(refs("Build for X86-64 with HTML-5 and IPV-6 on IE-11", withJira)).toEqual([]);
   });
 });
 
@@ -228,6 +229,9 @@ describe("MCP calls", () => {
       { kind: "github-pr", ref: "o/r#4", role: "reviewing" },
     ]);
     expect(mcp("mcp__github__merge_pull_request", { owner: "o", repo: "r", pullNumber: 4 }).links).toMatchObject([{ role: "implementing", upgrades: true }]);
+    expect(mcp("mcp__github__update_pull_request", { owner: "o", repo: "r", pullNumber: 4, title: "x" }).links).toMatchObject([
+      { role: "implementing", upgrades: true },
+    ]);
     // GitHub's MCP comments on PRs through the issue tools; that says nothing about working on the PR.
     expect(mcp("mcp__github__add_issue_comment", { owner: "o", repo: "r", issue_number: 4, body: "LGTM" }).links).toMatchObject([
       { kind: "github-issue", ref: "o/r#4", upgrades: false },

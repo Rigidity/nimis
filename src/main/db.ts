@@ -307,16 +307,11 @@ export class Store {
       ? this.db.prepare("SELECT * FROM threads WHERE project_id = ? ORDER BY position, created_at").all(projectId)
       : this.db.prepare("SELECT * FROM threads ORDER BY project_id, position, created_at").all();
     const links = new Map<string, ThreadLink[]>();
-    const linkRows = projectId
-      ? this.db
-          .prepare(
-            "SELECT l.* FROM thread_links l JOIN threads t ON t.id = l.thread_id WHERE t.project_id = ? AND l.dismissed = 0 ORDER BY l.created_at, l.rowid",
-          )
-          .all(projectId)
-      : this.db.prepare("SELECT * FROM thread_links WHERE dismissed = 0 ORDER BY created_at, rowid").all();
-    for (const r of linkRows) {
-      const link = publicLink(toLink(r as Row));
-      links.set(link.threadId, [...(links.get(link.threadId) ?? []), link]);
+    const all = projectId ? this.links("thread_id IN (SELECT id FROM threads WHERE project_id = ?)", projectId) : this.links("1 = 1");
+    for (const link of all) {
+      const list = links.get(link.threadId);
+      if (list) list.push(link);
+      else links.set(link.threadId, [link]);
     }
     return rows.map((r) => toThread(r as Row, links.get((r as Row).id as string) ?? []));
   }
@@ -376,9 +371,13 @@ export class Store {
 
   /** A thread's links, oldest first, without the removed ones. */
   listLinks(threadId: string): ThreadLink[] {
+    return this.links("thread_id = ?", threadId);
+  }
+
+  private links(where: string, ...params: string[]): ThreadLink[] {
     return this.db
-      .prepare("SELECT * FROM thread_links WHERE thread_id = ? AND dismissed = 0 ORDER BY created_at, rowid")
-      .all(threadId)
+      .prepare(`SELECT * FROM thread_links WHERE ${where} AND dismissed = 0 ORDER BY created_at, rowid`)
+      .all(...params)
       .map((r) => publicLink(toLink(r as Row)));
   }
 
