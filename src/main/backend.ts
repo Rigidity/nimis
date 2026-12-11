@@ -2214,6 +2214,7 @@ export class Backend {
           const error = `The worktree was only partly removed: git no longer tracks it, and some files are left in ${worktreePath}.`;
           this.appendEvent(threadId, { kind: "error", text: error });
           this.update(threadId, { worktreePath: null, status: "error", error });
+          this.changes.forget(threadId);
           throw new ThreadKeptError(error);
         }
         throw new ThreadKeptError("Couldn't remove the worktree.", errorMessage(err));

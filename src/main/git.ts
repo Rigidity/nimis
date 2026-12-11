@@ -1,6 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import { lstat, mkdir, open, readlink } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, open, readlink, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import type { ChangeSection, ChangeTotals, FileChange, FileChangeStatus } from "@shared/types";
@@ -115,16 +116,50 @@ export const MAX_UNTRACKED = 300;
 /** Untracked files larger than this aren't read to count their lines. */
 const MAX_COUNTED_BYTES = 1024 * 1024;
 /** Diffs longer than this are cut short. */
-export const MAX_DIFF_CHARS = 1024 * 1024;
+const MAX_DIFF_CHARS = 1024 * 1024;
+const TOO_LONG = "\n… (the rest of this diff is too long to show)\n";
+
+interface OutputOptions {
+  /** Nonzero exit codes that still mean success. */
+  ok?: number[];
+  /** Environment for git on top of nimis's own (see privateIndex). */
+  env?: Record<string, string>;
+  /** Most output to keep: past it, what was read so far comes back, with `cut` set. Rejects past 64MB otherwise. */
+  maxChars?: number;
+}
 
 /** Runs git and returns its output untrimmed (file names can end in spaces). Rejects on a nonzero exit unless it's in `ok`. */
-async function gitOutput(cwd: string, args: string[], ok: number[] = []): Promise<string> {
+async function gitOutput(cwd: string, args: string[], options: OutputOptions = {}): Promise<string> {
+  const env = options.env ? { ...process.env, ...options.env } : undefined;
   try {
-    return (await run("git", args, { cwd, maxBuffer: 64 * 1024 * 1024 })).stdout;
+    return (await run("git", args, { cwd, env, maxBuffer: options.maxChars ?? 64 * 1024 * 1024 })).stdout;
   } catch (err) {
     const e = err as { code?: unknown; stdout?: string };
-    if (typeof e.code === "number" && ok.includes(e.code) && typeof e.stdout === "string") return e.stdout;
+    if (typeof e.stdout === "string" && options.maxChars && e.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return e.stdout + TOO_LONG;
+    if (typeof e.code === "number" && options.ok?.includes(e.code) && typeof e.stdout === "string") return e.stdout;
     throw err;
+  }
+}
+
+/**
+ * Runs `use` with an environment pointing git at a copy of the checkout's index. Comparing the files on
+ * disk with the index (`git diff HEAD`) refreshes the index's stat cache, writing it under index.lock, even
+ * with --no-optional-locks; on the copy, the user's (and Claude's) own `git add` or `commit` can't collide.
+ */
+async function privateIndex<T>(cwd: string, use: (env: Record<string, string>) => Promise<T>): Promise<T> {
+  const index = await git(cwd, "rev-parse", "--path-format=absolute", "--git-path", "index");
+  const dir = await mkdtemp(join(tmpdir(), "nimis-index-"));
+  try {
+    const copy = join(dir, "index");
+    // git replaces the index by renaming a new one over it, so the copy is never half written. A
+    // checkout with no index yet (nothing ever staged) has nothing to copy.
+    const copied = await copyFile(index, copy).then(
+      () => true,
+      () => false,
+    );
+    return await use(copied ? { GIT_INDEX_FILE: copy } : {});
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 }
 
@@ -151,11 +186,11 @@ function changeStatus(letter: string): FileChangeStatus {
   return "modified";
 }
 
-/** The files `git diff <range>` changes, with their line counts. */
-async function diffFiles(cwd: string, range: string[]): Promise<FileChange[]> {
+/** The files `git diff <range>` changes, with their line counts. A range against the files on disk needs `env` from privateIndex. */
+async function diffFiles(cwd: string, range: string[], env?: Record<string, string>): Promise<FileChange[]> {
   const [names, counts] = await Promise.all([
-    gitOutput(cwd, [...DIFF, "--name-status", "-z", ...range, "--"]),
-    gitOutput(cwd, [...DIFF, "--numstat", "-z", ...range, "--"]),
+    gitOutput(cwd, [...DIFF, "--name-status", "-z", ...range, "--"], { env }),
+    gitOutput(cwd, [...DIFF, "--numstat", "-z", ...range, "--"], { env }),
   ]);
   const files: FileChange[] = [];
   const n = names.split("\0");
@@ -221,7 +256,7 @@ async function untrackedFiles(cwd: string): Promise<{ files: FileChange[]; omitt
 }
 
 /** Adds up line counts (binary files count as none), and how many distinct files changed. */
-export function sumChanges(...lists: FileChange[][]): ChangeTotals {
+function sumChanges(...lists: FileChange[][]): ChangeTotals {
   const paths = new Set<string>();
   let added = 0;
   let removed = 0;
@@ -244,30 +279,32 @@ export function checkoutRoot(path: string): Promise<string> {
  * `totals` is the net change from `base` (or from HEAD) to the files as they are now.
  */
 export async function listChanges(cwd: string, base: string | null) {
-  const [committed, tracked, untracked, net] = await Promise.all([
-    base ? diffFiles(cwd, [base, "HEAD"]) : Promise.resolve([]),
-    diffFiles(cwd, ["HEAD"]),
-    untrackedFiles(cwd),
-    base ? diffFiles(cwd, [base]) : null,
-  ]);
+  const [committed, tracked, untracked, net] = await privateIndex(cwd, (env) =>
+    Promise.all([
+      base ? diffFiles(cwd, [base, "HEAD"]) : Promise.resolve([]),
+      diffFiles(cwd, ["HEAD"], env),
+      untrackedFiles(cwd),
+      base ? diffFiles(cwd, [base], env) : null,
+    ]),
+  );
   const uncommitted = [...tracked, ...untracked.files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return { committed, uncommitted, untrackedOmitted: untracked.omitted, totals: sumChanges(net ?? tracked, untracked.files) };
 }
 
 /** Just the totals of `listChanges`, for counting often. */
 export async function countChanges(cwd: string, base: string | null): Promise<ChangeTotals> {
-  const [net, untracked] = await Promise.all([diffFiles(cwd, base ? [base] : ["HEAD"]), untrackedFiles(cwd)]);
+  const [net, untracked] = await privateIndex(cwd, (env) => Promise.all([diffFiles(cwd, base ? [base] : ["HEAD"], env), untrackedFiles(cwd)]));
   return sumChanges(net, untracked.files);
 }
 
 /**
  * The file `listChanges` would list in `section` at `path` (an untracked one, or a change to a tracked
- * one), or null if it has none. Reads only what that takes: no other section, and no line counts.
+ * one), or null if it has none. Reads only that section, and doesn't count an untracked file's lines.
  */
 export async function findChange(cwd: string, base: string | null, section: ChangeSection, path: string, untracked: boolean): Promise<FileChange | null> {
   if (section === "committed") return base ? ((await diffFiles(cwd, [base, "HEAD"])).find((f) => f.path === path) ?? null) : null;
   if (untracked) return (await untrackedPaths(cwd)).includes(path) ? { path, oldPath: null, status: "added", added: null, removed: null, untracked: true } : null;
-  return (await diffFiles(cwd, ["HEAD"])).find((f) => f.path === path) ?? null;
+  return (await privateIndex(cwd, (env) => diffFiles(cwd, ["HEAD"], env))).find((f) => f.path === path) ?? null;
 }
 
 /**
@@ -276,17 +313,11 @@ export async function findChange(cwd: string, base: string | null, section: Chan
  */
 export async function fileDiff(cwd: string, base: string | null, section: ChangeSection, file: FileChange): Promise<string> {
   const paths = file.oldPath ? [file.oldPath, file.path] : [file.path];
-  let diff: string;
-  if (section === "committed") {
-    if (!base) return "";
-    diff = await gitOutput(cwd, [...DIFF, base, "HEAD", "--", ...paths]);
-  } else if (file.untracked) {
-    // Exits 1 when the files differ, which they always do here.
-    diff = await gitOutput(cwd, ["diff", "--no-ext-diff", "--no-color", "--no-index", "--", "/dev/null", file.path], [1]);
-  } else {
-    diff = await gitOutput(cwd, [...DIFF, "HEAD", "--", ...paths]);
-  }
-  return diff.length > MAX_DIFF_CHARS ? `${diff.slice(0, MAX_DIFF_CHARS)}\n… (the rest of this diff is too long to show)\n` : diff;
+  const maxChars = MAX_DIFF_CHARS;
+  if (section === "committed") return base ? gitOutput(cwd, [...DIFF, base, "HEAD", "--", ...paths], { maxChars }) : "";
+  // Exits 1 when the files differ, which they always do here.
+  if (file.untracked) return gitOutput(cwd, ["diff", "--no-ext-diff", "--no-color", "--no-index", "--", "/dev/null", file.path], { ok: [1], maxChars });
+  return privateIndex(cwd, (env) => gitOutput(cwd, [...DIFF, "HEAD", "--", ...paths], { env, maxChars }));
 }
 
 export async function addWorktree(repo: string, path: string, branch: string, baseRef: string): Promise<void> {

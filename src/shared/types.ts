@@ -660,6 +660,12 @@ export interface ChangeTotals {
   files: number;
 }
 
+/** Whether two counts of a thread's changes are the same (two nulls, nothing counted, are). */
+export function sameTotals(a: ChangeTotals | null | undefined, b: ChangeTotals | null | undefined): boolean {
+  if (!a || !b) return !a && !b;
+  return a.added === b.added && a.removed === b.removed && a.files === b.files;
+}
+
 /** What a thread has changed. */
 export interface ThreadChanges {
   /**

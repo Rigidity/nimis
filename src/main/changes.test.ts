@@ -1,9 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { ChangeTotals } from "@shared/types";
 import { commit, makeBackend, makeClone, makeProject, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
+import type { BackendEvent, Thread } from "@shared/types";
+import { ChangeTracker } from "./changes";
 import { addWorktree, changesBase, countChanges, fileDiff, findChange, listChanges, MAX_UNTRACKED, resolveBaseRef } from "./git";
 
 /** A worktree made the way nimis makes one: from the freshly fetched origin/main, which the clone's local main is behind. */
@@ -115,6 +117,37 @@ describe("listChanges", () => {
     expect(await fileDiff(t.path, null, "uncommitted", uncommitted[1])).toMatch(/^\+hi$/m);
   });
 
+  it("never writes the checkout's index, even when files' timestamps are stale", async () => {
+    const t = await worktree();
+    const base = sh(t.path, "rev-parse", "HEAD");
+    commit(t.path, "a.txt", "one\n");
+    const index = sh(t.path, "rev-parse", "--path-format=absolute", "--git-path", "index");
+    const before = statSync(index).mtimeMs;
+    await new Promise((r) => setTimeout(r, 20));
+    // Same contents, newer timestamps: a plain `git diff HEAD` would refresh (rewrite) the index here.
+    const later = new Date(Date.now() + 5000);
+    for (const file of ["a.txt", "README.md"]) utimesSync(join(t.path, file), later, later);
+    const changes = await listChanges(t.path, base);
+    await countChanges(t.path, base);
+    await fileDiff(t.path, base, "uncommitted", { path: "a.txt", oldPath: null, status: "modified", added: 0, removed: 0 });
+    expect(changes.uncommitted).toEqual([]);
+    expect(statSync(index).mtimeMs).toBe(before);
+  });
+
+  it("counts a symlink as a line and a large untracked file as binary, and cuts long diffs short", async () => {
+    const t = await worktree();
+    symlinkSync("README.md", join(t.path, "link"));
+    writeFileSync(join(t.path, "big.txt"), "x\n".repeat(600_000)); // 1.2MB
+    const { uncommitted } = await listChanges(t.path, null);
+    expect(uncommitted.map((f) => [f.path, f.added])).toEqual([
+      ["big.txt", null],
+      ["link", 1],
+    ]);
+    const diff = await fileDiff(t.path, null, "uncommitted", uncommitted[0]);
+    expect(diff.length).toBeLessThan(1.1 * 1024 * 1024);
+    expect(diff).toMatch(/too long to show\)\n$/);
+  });
+
   it("isn't changed by the user's diff settings", async () => {
     const t = await worktree();
     const base = sh(t.path, "rev-parse", "HEAD");
@@ -193,10 +226,11 @@ describe("Backend changes", () => {
     const t = await makeProject();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
-    // The count after the first turn, before anything changed.
-    await waitFor(() => t.backend.changeTotals()[thread.id]?.files === 0, "the first count");
-    await new Promise((r) => setTimeout(r, 100));
+    // Let every count the first turn asked for finish, then change a file: nothing counts it until something asks.
+    await new Promise((r) => setTimeout(r, 500));
     writeFileSync(join(t.thread(thread.id)!.worktreePath!, "made.txt"), "a\n");
+    await new Promise((r) => setTimeout(r, 300));
+    expect(t.backend.changeTotals()[thread.id]?.files).toBe(0);
     // "tools" asks to run Bash, then to Edit: the turn waits on the second approval after the first call's result.
     t.backend.sendMessage(thread.id, "tools");
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the Bash approval");
@@ -251,5 +285,43 @@ describe("Backend changes", () => {
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
     rmSync(t.thread(thread.id)!.worktreePath!, { recursive: true, force: true });
     expect(await t.backend.getChanges(thread.id)).toBeNull();
+  });
+});
+
+describe("ChangeTracker", () => {
+  /** A tracker over one worktree thread, with a store whose thread a test can change. */
+  async function tracker() {
+    const t = await worktree();
+    const thread = { id: "t", projectId: "p", worktreePath: t.path, workspace: "worktree", cwd: t.path, settledAt: null } as unknown as Thread;
+    const store = { getThread: () => (thread.worktreePath === "gone" ? undefined : thread), getProject: () => ({ path: t.clone }), listThreads: () => [thread] };
+    const events: BackendEvent[] = [];
+    const onEmit: (() => void)[] = [];
+    const changes = new ChangeTracker(store as never, (e) => {
+      events.push(e);
+      onEmit.shift()?.();
+    }, 10);
+    return { t, thread, changes, events, onEmit };
+  }
+
+  it("counts again when asked during a count, so a change made meanwhile isn't missed", async () => {
+    const { t, changes, events, onEmit } = await tracker();
+    let again: Promise<void> | undefined;
+    // While the first count is still going (recording its totals), a file changes and a count is asked for.
+    onEmit.push(() => {
+      writeFileSync(join(t.path, "late.txt"), "1\n");
+      again = changes.count("t");
+    });
+    await changes.count("t");
+    await again;
+    expect(events.at(-1)).toEqual({ type: "changes-updated", threadId: "t", totals: { added: 1, removed: 0, files: 1 } });
+  });
+
+  it("doesn't record totals for a thread deleted while it counted", async () => {
+    const { thread, changes, events } = await tracker();
+    const counting = changes.count("t");
+    thread.worktreePath = "gone";
+    await counting;
+    expect(events).toEqual([]);
+    expect(changes.all()).toEqual({});
   });
 });

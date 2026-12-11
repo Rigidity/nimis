@@ -2,14 +2,13 @@
 // committed yet, file by file, with each file's diff on demand.
 
 import { ChevronRight, FileDiff, Loader2, PanelRightClose, RotateCw, TriangleAlert } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import type { ChangeSection, ChangeTotals, FileChange, FileChangeStatus, Thread, ThreadChanges } from "@shared/types";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { type ChangeSection, type ChangeTotals, type FileChange, type FileChangeStatus, sameTotals, type Thread, type ThreadChanges } from "@shared/types";
 import { CodeBlock } from "@/components/ai-elements/code-block";
-import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
 import { errorText } from "./errors";
-import { SidePanel } from "./SidePanel";
+import { PanelButton, PanelNotice, SidePanel } from "./SidePanel";
 
 const WIDTH_KEY = "nimis.changesPanelWidth";
 /** How often an open panel looks again, to catch changes made outside a turn (by the user, say). */
@@ -55,15 +54,30 @@ function useThreadChanges(thread: Thread) {
   const seq = useRef(0);
   /** The totals of the last load, so the changes-updated event that load itself caused doesn't load again. */
   const lastTotals = useRef<ChangeTotals | null>(null);
+  /**
+   * Whether a load is on its way, and the totals of the last changes-updated event that came meanwhile
+   * (`undefined` for none). A load's own event can arrive before its answer, so events wait for it.
+   */
+  const inFlight = useRef(false);
+  const heldEvent = useRef<ChangeTotals | null | undefined>(undefined);
 
   /** Loads them again; `visibly` shows the spinner (the background checks don't). */
   const refresh = useCallback((visibly = false) => {
     const mine = ++seq.current;
+    inFlight.current = true;
     if (visibly) setLoading(true);
+    const settle = (totals: ChangeTotals | null) => {
+      inFlight.current = false;
+      const held = heldEvent.current;
+      heldEvent.current = undefined;
+      // Something changed again after this load counted.
+      if (held !== undefined && !sameTotals(held, totals)) refresh();
+    };
     window.nimis.getChanges(threadId).then(
       (c) => {
         if (mine !== seq.current) return;
         lastTotals.current = c?.totals ?? null;
+        settle(lastTotals.current);
         setVersion((v) => v + 1);
         setChanges(c);
         setError(null);
@@ -71,6 +85,7 @@ function useThreadChanges(thread: Thread) {
       },
       (err: unknown) => {
         if (mine !== seq.current) return;
+        settle(lastTotals.current);
         setError(errorText(err));
         setLoading(false);
       },
@@ -79,8 +94,10 @@ function useThreadChanges(thread: Thread) {
 
   useEffect(() => {
     const off = window.nimis.onEvent((e) => {
+      if (e.type !== "changes-updated" || e.threadId !== threadId) return;
+      if (inFlight.current) heldEvent.current = e.totals;
       // Not the totals this panel's own load just counted.
-      if (e.type === "changes-updated" && e.threadId === threadId && !(e.totals && sameTotals(e.totals, lastTotals.current))) refresh();
+      else if (!sameTotals(e.totals, lastTotals.current)) refresh();
     });
     const poll = setInterval(() => {
       if (document.visibilityState === "visible") refresh();
@@ -89,6 +106,7 @@ function useThreadChanges(thread: Thread) {
       off();
       clearInterval(poll);
       seq.current++;
+      inFlight.current = false;
     };
   }, [threadId, refresh]);
 
@@ -98,10 +116,6 @@ function useThreadChanges(thread: Thread) {
   }, [thread.status, thread.worktreePath, refresh]);
 
   return { changes, error, loading, version, refresh };
-}
-
-function sameTotals(a: ChangeTotals, b: ChangeTotals | null): boolean {
-  return !!b && a.added === b.added && a.removed === b.removed && a.files === b.files;
 }
 
 export function ChangesPanel({ thread, onHide }: { thread: Thread; onHide: () => void }) {
@@ -122,12 +136,12 @@ export function ChangesPanel({ thread, onHide }: { thread: Thread; onHide: () =>
           </>
         )}
         <span className="flex-1" />
-        <Button variant="ghost" size="icon-sm" className="size-7 text-muted-foreground" aria-label="Refresh" title="Refresh" onClick={() => refresh(true)}>
+        <PanelButton label="Refresh" onClick={() => refresh(true)}>
           {loading ? <Loader2 className="animate-spin" /> : <RotateCw />}
-        </Button>
-        <Button variant="ghost" size="icon-sm" className="size-7 text-muted-foreground" aria-label="Hide changes" title="Hide changes" onClick={onHide}>
+        </PanelButton>
+        <PanelButton label="Hide changes" onClick={onHide}>
           <PanelRightClose />
-        </Button>
+        </PanelButton>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
         {changes && (
@@ -145,21 +159,21 @@ export function ChangesPanel({ thread, onHide }: { thread: Thread; onHide: () =>
           </p>
         )}
         {error ? (
-          <Notice icon={<TriangleAlert className="text-warning" />} title="Couldn't read the changes">
+          <PanelNotice className="px-6 py-16" icon={<TriangleAlert className="text-warning" />} title="Couldn't read the changes">
             <span className="break-all">{error}</span>
-          </Notice>
+          </PanelNotice>
         ) : !changes ? (
           loading ? (
-            <Notice icon={<Loader2 className="animate-spin" />} title="Reading the changes…" />
+            <PanelNotice className="px-6 py-16" icon={<Loader2 className="animate-spin" />} title="Reading the changes…" />
           ) : (
-            <Notice icon={<FileDiff />} title="Nothing to show yet">
+            <PanelNotice className="px-6 py-16" icon={<FileDiff />} title="Nothing to show yet">
               {worktree ? "The worktree folder isn't there any more." : thread.workspace === "local" ? "The project folder isn't there." : "The worktree is still being set up."}
-            </Notice>
+            </PanelNotice>
           )
         ) : empty ? (
-          <Notice icon={<FileDiff />} title="No changes yet">
+          <PanelNotice className="px-6 py-16" icon={<FileDiff />} title="No changes yet">
             {worktree ? "Nothing has changed since the branch started." : "The project folder has no uncommitted changes."}
-          </Notice>
+          </PanelNotice>
         ) : (
           <>
             {worktree && changes.base && (
@@ -270,14 +284,4 @@ export function diffBody(diff: string): string {
   // A binary file, or a rename or mode change with no hunks: git's own summary says what changed.
   if (start < 0) return diff.split("\n").filter((line) => /^(Binary files|rename |similarity |old mode|new mode|deleted file|new file)/.test(line)).join("\n");
   return diff.slice(start).replace(/\n$/, "");
-}
-
-function Notice({ icon, title, children }: { icon: ReactNode; title: string; children?: ReactNode }) {
-  return (
-    <div className="flex flex-col items-center justify-center gap-1.5 px-6 py-16 text-center text-sm text-muted-foreground [&>svg]:mb-1 [&>svg]:size-6">
-      {icon}
-      <span className="font-medium text-foreground">{title}</span>
-      {children}
-    </div>
-  );
 }

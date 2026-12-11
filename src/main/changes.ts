@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import type { BackendEvent, ChangeSection, ChangeTotals, ThreadChanges } from "@shared/types";
+import { type BackendEvent, type ChangeSection, type ChangeTotals, sameTotals, type ThreadChanges } from "@shared/types";
 import type { Store } from "./db";
 import { changesBase, checkoutRoot, countChanges, fileDiff, findChange, listChanges } from "./git";
 
@@ -12,10 +12,6 @@ interface Checkout {
   cwd: string;
   repo: string;
   worktree: boolean;
-}
-
-function sameTotals(a: ChangeTotals | undefined, b: ChangeTotals): boolean {
-  return !!a && a.added === b.added && a.removed === b.removed && a.files === b.files;
 }
 
 /**
@@ -107,17 +103,16 @@ export class ChangeTracker {
     try {
       do {
         this.countAgain.delete(threadId);
-        const worktree = this.worktree(threadId);
-        const repo = worktree && this.store.getProject(this.store.getThread(threadId)!.projectId)?.path;
-        if (!worktree || !repo) {
+        // Only worktree threads have totals (a project-folder thread's checkout isn't just its own).
+        if (!this.worktree(threadId)) {
           this.forget(threadId);
           return;
         }
         try {
-          const base = await changesBase(repo, worktree);
-          const totals = await countChanges(worktree, base?.commit ?? null);
+          const checkout = (await this.checkout(threadId))!;
+          const totals = await countChanges(checkout.cwd, (await this.base(checkout))?.commit ?? null);
           // Deleted (or its worktree removed) while this counted.
-          if (this.worktree(threadId) === worktree) this.record(threadId, totals);
+          if (this.worktree(threadId) === checkout.cwd) this.record(threadId, totals);
         } catch {
           // A worktree mid-rebase, or removed while this ran: keep the last totals until the next count.
         }
