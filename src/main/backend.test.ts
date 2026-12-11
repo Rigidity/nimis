@@ -3037,6 +3037,21 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
+  it("waits for a thread's background command to end before settling it for a merged PR", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    // "slow" keeps the command running well past the check below.
+    await t.send(id, "run a slow command in the background");
+    expect(t.backend.liveTasks()[id]?.otherTasks).toBe(1);
+    t.github.setState("acme/app", t.pr(id).number, "merged");
+    await t.backend.refreshLinks(id);
+    // Settling would stop the session, and the command with it.
+    expect(t.thread(id)!.settledAt).toBeNull();
+    await waitFor(() => t.thread(id)!.settledAt !== null, "the thread to settle once the command is reported");
+    expect(t.results(id)).toHaveLength(3);
+    t.backend.shutdown();
+  });
+
   it("settles a thread taken back from settled for a merge seen after that, as when a reply merges it", async () => {
     const t = await ghProject();
     const id = await t.start("openpr");

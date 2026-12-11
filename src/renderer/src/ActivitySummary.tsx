@@ -1,17 +1,18 @@
 import { type ReactNode, useState } from "react";
 import { BellDot } from "lucide-react";
-import type { Project, Thread } from "@shared/types";
+import type { Project, TaskCounts, Thread } from "@shared/types";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { activity, count, plural } from "./activity";
+import { activity, count, plural, tasksText } from "./activity";
 import { AttentionBadge, STATUS, TONE } from "./status";
 import { TopBarHoverCard } from "./TopBarHoverCard";
 
 /** What a running thread is doing, in a few words. */
-function runningText(thread: Thread, subagents: number): string {
-  // Idle or waiting for an approval, it's only running for its subagents.
+function runningText(thread: Thread, tasks: TaskCounts | undefined): string {
+  // Idle or waiting for an approval, it's only running for its subagents and background tasks.
   const doing = thread.status === "idle" || thread.status === "awaiting-approval" ? "In the background" : STATUS[thread.status].label;
-  return subagents ? `${doing} · ${count(subagents, "subagent")}` : doing;
+  const what = tasksText(tasks, "subagent");
+  return what ? `${doing} · ${what}` : doing;
 }
 
 /** One number in the summary, faint at zero so the ones that matter stand out. */
@@ -43,14 +44,15 @@ function ThreadRow({ thread, project, detail, onOpen }: { thread: Thread; projec
 export function ActivitySummary(props: {
   threads: Thread[];
   projects: Project[];
-  subagents: Readonly<Record<string, number>>;
+  /** What each thread's session is running, by thread id. */
+  tasks: Readonly<Record<string, TaskCounts>>;
   /** The thread in front of the user, which doesn't wait on them. */
   isSeen: (t: Thread) => boolean;
   onOpen: (threadId: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   if (props.threads.length === 0) return null;
-  const a = activity(props.threads, props.subagents, props.isSeen);
+  const a = activity(props.threads, props.tasks, props.isSeen);
   const next = a.attention[0];
   const projectsById = new Map(props.projects.map((p) => [p.id, p]));
   const openThread = (id: string) => {
@@ -117,12 +119,12 @@ export function ActivitySummary(props: {
               thread={t}
               project={projectsById.get(t.projectId)}
               onOpen={() => openThread(t.id)}
-              detail={<span className="shrink-0 text-[11px] text-muted-foreground">{runningText(t, props.subagents[t.id] ?? 0)}</span>}
+              detail={<span className="shrink-0 text-[11px] text-muted-foreground">{runningText(t, props.tasks[t.id])}</span>}
             />
           ))}
         </section>
         <div className="mx-2 mt-1.5 border-t pt-2 pb-1 text-[11px] text-muted-foreground">
-          <b className="font-medium">Threads</b> are running if they're setting up, working or have subagents going. <b className="font-medium">Agents</b> are
+          <b className="font-medium">Threads</b> are running if they're setting up, working or have subagents or background tasks going. <b className="font-medium">Agents</b> are
           their Claude Code sessions working on a turn, and <b className="font-medium">subagents</b> the agents those started. A thread waiting for your
           approval is under Needs you instead.
         </div>
