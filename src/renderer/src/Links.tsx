@@ -280,9 +280,16 @@ function ResponseLink(props: ComponentProps<"a"> & ExtraProps) {
   return <UrlChip item={item} text={plain !== null && writtenText(plain, item) === null ? null : props.children} />;
 }
 
-/** A link's text when it's plain, or one element (such as inline code) holding plain text; else null. */
+/**
+ * A link's text, when it's plain text or elements (such as inline code) that each hold only plain
+ * text, as Streamdown gives `[`#12`](url)` and `[ `#12` ](url)`; else null.
+ */
 function plainText(children: ReactNode): string | null {
   if (typeof children === "string") return children;
+  if (Array.isArray(children)) {
+    const parts = children.map(plainText);
+    return parts.every((p) => p !== null) ? parts.join("") : null;
+  }
   if (isValidElement<{ children?: ReactNode }>(children) && typeof children.props.children === "string") return children.props.children;
   return null;
 }
