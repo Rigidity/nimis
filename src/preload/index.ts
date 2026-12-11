@@ -45,7 +45,7 @@ const api: NimisApi = {
   liveTasks: call("liveTasks"),
   stopTask: call("stopTask"),
   backgroundTask: call("backgroundTask"),
-  openPath: call("openPath"),
+  openThreadIn: call("openThreadIn"),
   getBrowser: call("getBrowser"),
   navigateBrowser: call("navigateBrowser"),
   closeBrowser: call("closeBrowser"),
