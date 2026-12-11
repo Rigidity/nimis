@@ -200,7 +200,7 @@ export function RowLinks({ links, repo }: { links: ThreadLink[]; repo: string | 
 /** RowLinks once it has links: tries the pills, and keeps their width to know when they fit again. */
 function FittedLinks({ links, repo }: { links: ThreadLink[]; repo: string | null }) {
   const box = useRef<HTMLSpanElement>(null);
-  /** How wide the pills are, measured while they show; null until then. */
+  /** How wide the pills are, measured when they first overflow; null until then. */
   const [pillsWidth, setPillsWidth] = useState<number | null>(null);
   const [fits, setFits] = useState(true);
   const pills = links.length <= MAX_ROW_PILLS && fits;
@@ -208,8 +208,9 @@ function FittedLinks({ links, repo }: { links: ThreadLink[]; repo: string | null
     const el = box.current!;
     const check = () => {
       if (pills) {
+        if (el.scrollWidth <= el.clientWidth) return;
         setPillsWidth(el.scrollWidth);
-        if (el.scrollWidth > el.clientWidth) setFits(false);
+        setFits(false);
       } else if (pillsWidth !== null) {
         setFits(el.clientWidth >= pillsWidth);
       }
@@ -225,7 +226,7 @@ function FittedLinks({ links, repo }: { links: ThreadLink[]; repo: string | null
         ? links.map((link) => (
             <span
               key={link.id}
-              className="flex shrink-0 items-center gap-0.5 rounded-full border border-sidebar-border bg-sidebar-accent/50 px-1.5 text-[10.5px] leading-4 font-medium text-sidebar-foreground/75"
+              className="flex shrink-0 items-center gap-0.5 rounded-full border border-sidebar-border bg-sidebar-accent/50 px-1.5 text-[10.5px] leading-4 font-medium"
             >
               <LinkIcon kind={link.kind} state={link.state} className="size-2.75" />
               {shortRef(link.ref, repo)}

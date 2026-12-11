@@ -372,7 +372,7 @@ function SidebarThreadRow(props: {
               <ThreadTitle thread={thread} titling={props.titling} className={cn("min-w-0 flex-1", props.attention && "font-medium")} />
             </span>
             {details && (
-              <span className="flex h-4.5 w-full min-w-0 items-center gap-2 pl-5.5">
+              <span className={cn("flex h-4.5 w-full min-w-0 items-center gap-2 pl-5.5", action && !trailing && "pr-5")}>
                 {changes && <ChangeCounts totals={changes} className="gap-0.5 text-[10.5px] opacity-75 dark:opacity-100" />}
                 <RowLinks links={thread.links} repo={props.repo} />
                 {trailing}
@@ -389,7 +389,7 @@ function SidebarThreadRow(props: {
         <div
           className={cn(
             "absolute right-1 flex items-center opacity-0 transition-opacity group-hover/row:opacity-100 focus-within:opacity-100",
-            // Over `trailing` on the second line, or centred on a one-line row.
+            // On the second line, over `trailing` (or the room kept for it), or centred on a one-line row.
             details ? "bottom-0.5 h-5.5" : "inset-y-0",
             drag?.anyDragging && "pointer-events-none",
           )}
