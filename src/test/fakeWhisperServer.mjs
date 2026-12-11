@@ -4,6 +4,7 @@
 //   slow    takes half a second to start and to transcribe
 //   crash   says why on stderr and exits with code 3 before listening
 //   broken  starts, but every transcription fails with a 500
+//   invalid starts, but answers every transcription with a plain-text 400, as the real one does for audio it can't read
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
@@ -36,6 +37,11 @@ createServer(async (req, res) => {
   const form = await new Request("http://x", { method: "POST", headers: req.headers, body: Buffer.concat(chunks) }).formData();
   if (args.mode === "slow") await sleep(500);
   res.setHeader("content-type", "application/json");
+  if (args.mode === "invalid") {
+    res.setHeader("content-type", "text/plain");
+    res.statusCode = 400;
+    return res.end("Invalid request");
+  }
   if (args.mode === "broken") {
     res.statusCode = 500;
     return res.end(JSON.stringify({ error: "failed to process audio" }));

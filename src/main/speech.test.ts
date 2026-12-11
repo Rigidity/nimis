@@ -1,5 +1,6 @@
 import { createServer, type Server } from "node:http";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { SpeechState, VoiceModel } from "@shared/types";
 import { encodePcm16 } from "@shared/pcm";
 import { FakeSpeech } from "../sandbox/fakeSpeech";
-import { makeBackend, makeProject, tempDir, waitFor } from "../test/helpers";
+import { isAlive, makeBackend, makeProject, tempDir, waitFor } from "../test/helpers";
 import { createHandlers, type HostServices, speechPrompt } from "./api";
 import { download, INSTALL_HINT, removePartialDownloads, wavFile, WhisperCppSpeech } from "./speech";
 
@@ -16,7 +17,7 @@ import { download, INSTALL_HINT, removePartialDownloads, wavFile, WhisperCppSpee
 const fakeServer = fileURLToPath(new URL("../test/fakeWhisperServer.mjs", import.meta.url));
 
 /** A `whisper-server` to run, behaving as `mode` says (see fakeWhisperServer.mjs). */
-function serverScript(mode: "ok" | "slow" | "crash" | "broken"): string {
+function serverScript(mode: "ok" | "slow" | "crash" | "broken" | "invalid"): string {
   const file = join(tempDir(), "whisper-server");
   writeFileSync(file, `#!/bin/sh\nexec "${process.execPath}" "${fakeServer}" --mode ${mode} "$@"\n`);
   chmodSync(file, 0o755);
@@ -54,6 +55,9 @@ function makeSpeech(mode: Parameters<typeof serverScript>[0] = "ok", options: { 
 }
 
 const samples = (n: number) => new Float32Array(n);
+
+/** The running server's pid, from the file it's kept in. */
+const serverPid = (modelsDir: string) => Number(readFileSync(join(modelsDir, "whisper-server.pid"), "utf8"));
 
 describe("WhisperCppSpeech", () => {
   it("downloads the model, reports its progress, starts the server and transcribes with the prompt", async () => {
@@ -101,15 +105,18 @@ describe("WhisperCppSpeech", () => {
     }
   });
 
-  it("switches models, failing what was waiting on the old one", async () => {
-    const { speech } = makeSpeech("slow");
+  it("switches models, failing what was waiting on the old one and stopping its server", async () => {
+    const { speech, modelsDir } = makeSpeech("slow");
     try {
       const waiting = expect(speech.transcribe("base.en", samples(1))).rejects.toThrow(/changed in Settings/);
       await waitFor(() => speech.state().status === "ready", "the first model to load");
+      const first = serverPid(modelsDir);
       const other = await speech.transcribe("turbo", samples(5));
       await waiting;
       expect(other).toContain("ggml-large-v3-turbo-q5_0.bin (en) heard 5 samples");
       expect(speech.state()).toEqual({ status: "ready", model: "turbo" });
+      await waitFor(() => !isAlive(first), "the first model's server to stop");
+      expect(isAlive(serverPid(modelsDir))).toBe(true);
     } finally {
       speech.close();
     }
@@ -140,6 +147,15 @@ describe("WhisperCppSpeech", () => {
     }
   });
 
+  it("reports a transcription the server refuses without JSON", async () => {
+    const { speech } = makeSpeech("invalid");
+    try {
+      await expect(speech.transcribe("base.en", samples(1))).rejects.toThrow(/whisper-server answered 400/);
+    } finally {
+      speech.close();
+    }
+  });
+
   it("fails a transcription the server can't do, and keeps the server", async () => {
     const { speech } = makeSpeech("broken");
     try {
@@ -150,21 +166,44 @@ describe("WhisperCppSpeech", () => {
     }
   });
 
-  it("is unavailable, and says how to install whisper.cpp, when whisper-server isn't installed", () => {
-    const states: SpeechState[] = [];
-    const speech = new WhisperCppSpeech({ modelsDir: tempDir(), emit: (s) => states.push(s), findServer: () => null });
-    expect(speech.state()).toEqual({ status: "unavailable", error: INSTALL_HINT });
-    expect(() => speech.prepare("turbo")).toThrow(/brew install whisper-cpp/);
-    return expect(speech.transcribe("turbo", samples(1))).rejects.toThrow(/brew install whisper-cpp/);
+  it("is unavailable, and says how to install whisper.cpp, until whisper-server is installed", async () => {
+    let server: string | null = null;
+    const speech = new WhisperCppSpeech({ modelsDir: tempDir(), emit: () => {}, findServer: () => server, modelsUrl });
+    try {
+      expect(speech.state()).toEqual({ status: "unavailable", error: INSTALL_HINT });
+      expect(() => speech.prepare("turbo")).toThrow(/brew install whisper-cpp/);
+      await expect(speech.transcribe("turbo", samples(1))).rejects.toThrow(/brew install whisper-cpp/);
+      // Installed meanwhile: no longer reported missing, and it works.
+      server = serverScript("ok");
+      expect(speech.state()).toEqual({ status: "idle" });
+      expect(await speech.transcribe("base.en", samples(1))).toContain("heard 1 samples");
+    } finally {
+      speech.close();
+    }
   });
 
-  it("unloads the model after a while unused, but not while it's transcribing", async () => {
-    const { speech } = makeSpeech("slow", { idleMs: 200 });
+  it("unloads the model after a while unused, but not while it's transcribing, stopping its server", async () => {
+    const { speech, modelsDir } = makeSpeech("slow", { idleMs: 200 });
     try {
       // Starting and transcribing take longer than the idle time.
       expect(await speech.transcribe("base.en", samples(3))).toContain("heard 3 samples");
       expect(speech.state().status).toBe("ready");
+      const pid = serverPid(modelsDir);
       await waitFor(() => speech.state().status === "idle", "the model to be unloaded");
+      await waitFor(() => !isAlive(pid), "the server to stop");
+    } finally {
+      speech.close();
+    }
+  });
+
+  it("doesn't unload a model that's still loading, with nothing waiting on it", async () => {
+    const { speech, states } = makeSpeech("slow", { idleMs: 100 });
+    try {
+      // Starting takes longer than the idle time.
+      speech.prepare("base.en");
+      await waitFor(() => speech.state().status === "ready", "the model to load");
+      expect(states.map((s) => s.status)).not.toContain("idle");
+      await waitFor(() => speech.state().status === "idle", "the model to be unloaded once it's ready and unused");
     } finally {
       speech.close();
     }
@@ -188,6 +227,38 @@ describe("WhisperCppSpeech", () => {
     speech.close();
     await waiting;
     expect(speech.state()).toEqual({ status: "idle" });
+  });
+
+  it("stops its server when it's closed", async () => {
+    const { speech, modelsDir } = makeSpeech();
+    await speech.transcribe("base.en", samples(1));
+    const pid = serverPid(modelsDir);
+    speech.close();
+    await waitFor(() => !isAlive(pid), "the server to stop");
+  });
+
+  it("stops a server a crash left behind when it starts, and nothing else the pid file might name", async () => {
+    // A process whose name is whisper-server, as a crashed nimis would leave.
+    const dir = tempDir();
+    const leftover = join(dir, "whisper-server");
+    symlinkSync(process.execPath, leftover);
+    const crashed = spawn(leftover, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    const other = spawn("sleep", ["30"], { stdio: "ignore" });
+    try {
+      await waitFor(() => isAlive(crashed.pid!), "the leftover to start");
+      const modelsDir = tempDir();
+      writeFileSync(join(modelsDir, "whisper-server.pid"), String(crashed.pid));
+      new WhisperCppSpeech({ modelsDir, emit: () => {}, findServer: () => null }).close();
+      await waitFor(() => !isAlive(crashed.pid!), "the leftover to be stopped");
+      // A pid since taken by another program is left alone.
+      writeFileSync(join(modelsDir, "whisper-server.pid"), String(other.pid));
+      new WhisperCppSpeech({ modelsDir, emit: () => {}, findServer: () => null }).close();
+      expect(isAlive(other.pid!)).toBe(true);
+      expect(existsSync(join(modelsDir, "whisper-server.pid"))).toBe(false);
+    } finally {
+      crashed.kill();
+      other.kill();
+    }
   });
 });
 
@@ -260,6 +331,9 @@ describe("voice input through the API", () => {
     expect(speechPrompt(backend, { projectId: project.id })).toBe(`Tailwind, shadcn, ${project.name}`);
     expect(speechPrompt(backend)).toBe("Tailwind, shadcn");
     expect(await handlers.transcribe(encodePcm16(new Float32Array(10)), { projectId: project.id })).toContain(`prompted with "Tailwind, shadcn, ${project.name}"`);
+    // Whisper only reads so much of it.
+    await backend.updateSettings({ voiceVocabulary: "word, ".repeat(200) });
+    expect(speechPrompt(backend, { threadId: thread.id })).toHaveLength(600);
   });
 
   it("prepares the chosen model, and refuses while voice input is off", async () => {

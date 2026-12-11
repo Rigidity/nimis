@@ -2378,9 +2378,9 @@ function SettingsView({
               this computer, run by whisper.cpp (install it with <code>brew install whisper-cpp</code>): the model is downloaded from Hugging Face the first time you use it, and
               your recordings never leave the computer.
               {draft.voiceModel !== "off" && speech.status === "unavailable" && (
-                <span className="mt-1 flex items-center gap-1.5 text-warning">
-                  <TriangleAlert className="size-3.5 shrink-0" />
-                  whisper.cpp isn't installed, so voice input won't work until it is.
+                <span className="mt-1.5 flex gap-1.5 text-warning">
+                  <TriangleAlert className="mt-px size-3.5 shrink-0" />
+                  <span>whisper.cpp isn't installed, so voice input won't work until it is.</span>
                 </span>
               )}
             </>

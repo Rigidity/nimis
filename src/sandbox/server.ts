@@ -264,6 +264,8 @@ void backend.resumeInterrupted();
 
 const shutdown = () => {
   backend.shutdown();
+  // whisper-server is a process of its own, which would outlive the sandbox with its model loaded.
+  speech.close();
   for (const res of clients) res.end();
   void vite.close();
   server.close(() => process.exit(0));

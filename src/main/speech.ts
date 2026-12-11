@@ -12,7 +12,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { SPEECH_SAMPLE_RATE } from "@shared/pcm";
 import type { SpeechModel, SpeechState } from "@shared/types";
-import { findOnPath } from "./commands";
+import { findCommand } from "./commands";
 
 /** What transcribes voice input: whisper.cpp (WhisperCppSpeech), or a stand-in in the fake sandbox. */
 export interface SpeechEngine {
@@ -26,16 +26,13 @@ export interface SpeechEngine {
 }
 
 /** Each model's file in whisper.cpp's Hugging Face repository, and the language it's told to expect ("auto" to detect it). */
-export const SPEECH_MODEL_FILES: Record<SpeechModel, { file: string; language: string }> = {
+const SPEECH_MODEL_FILES: Record<SpeechModel, { file: string; language: string }> = {
   turbo: { file: "ggml-large-v3-turbo-q5_0.bin", language: "en" },
   "turbo-any": { file: "ggml-large-v3-turbo-q5_0.bin", language: "auto" },
   "base.en": { file: "ggml-base.en.bin", language: "en" },
 };
 
-export const MODELS_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
-
-/** Where whisper-server is usually installed, for when nimis's PATH doesn't have it (an app started from the Dock). */
-const SERVER_PLACES = ["/opt/homebrew/bin/whisper-server", "/usr/local/bin/whisper-server"];
+const MODELS_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
 
 export const INSTALL_HINT = "Voice input needs whisper.cpp. Install it with `brew install whisper-cpp`, then try again.";
 
@@ -75,7 +72,9 @@ export class WhisperCppSpeech implements SpeechEngine {
   private readonly findServer: () => string | null;
 
   constructor(private readonly options: WhisperCppSpeechOptions) {
-    this.findServer = options.findServer ?? (() => findOnPath("whisper-server") ?? SERVER_PLACES.find((p) => existsSync(p)) ?? null);
+    this.findServer = options.findServer ?? (() => findCommand("whisper-server"));
+    // One left behind by a crash would otherwise hold its model in memory until voice input is next used.
+    stopLeftoverServer(options.modelsDir);
   }
 
   state(): SpeechState {
@@ -105,7 +104,7 @@ export class WhisperCppSpeech implements SpeechEngine {
         res = await fetch(`http://127.0.0.1:${port}/inference`, { method: "POST", body: form, signal: loaded.abort.signal });
       } catch (err) {
         if (loaded.abort.signal.aborted) throw new Error(String(loaded.abort.signal.reason?.message ?? "Voice input was stopped."));
-        throw new Error(`Transcription failed: ${message(err)}`);
+        throw new Error(`Transcription failed: ${errorMessage(err)}`);
       }
       const body = (await res.json().catch(() => ({}))) as { text?: string; error?: string };
       if (!res.ok || typeof body.text !== "string") throw new Error(`Transcription failed: ${body.error ?? `whisper-server answered ${res.status}`}`);
@@ -126,10 +125,8 @@ export class WhisperCppSpeech implements SpeechEngine {
   private load(model: SpeechModel): Loaded {
     if (this.loaded?.model === model) return this.loaded;
     const server = this.findServer();
-    if (!server) {
-      this.setState({ status: "unavailable", error: INSTALL_HINT });
-      throw new Error(INSTALL_HINT);
-    }
+    // Reported by state(), which looks again each time, rather than kept: it ends when whisper.cpp is installed.
+    if (!server) throw new Error(INSTALL_HINT);
     this.unload(new Error("The voice input model was changed in Settings."));
     const loaded: Loaded = { model, abort: new AbortController(), pending: 0, ready: Promise.resolve(0) };
     this.loaded = loaded;
@@ -139,7 +136,7 @@ export class WhisperCppSpeech implements SpeechEngine {
       (err) => {
         if (this.loaded !== loaded) return;
         this.unload(err);
-        this.setState({ status: "failed", model, error: message(err) });
+        this.setState({ status: "failed", model, error: errorMessage(err) });
       },
     );
     return loaded;
@@ -152,7 +149,6 @@ export class WhisperCppSpeech implements SpeechEngine {
     const { file, language } = SPEECH_MODEL_FILES[model];
     this.setState({ status: "loading", model });
     mkdirSync(modelsDir, { recursive: true });
-    stopLeftoverServer(modelsDir);
     removePartialDownloads(modelsDir);
     const path = join(modelsDir, file);
     if (!existsSync(path)) {
@@ -163,6 +159,8 @@ export class WhisperCppSpeech implements SpeechEngine {
     }
     abort.signal.throwIfAborted();
     const port = await freePort();
+    // Stopped while that was found: unload() had no process to kill, so don't start one.
+    abort.signal.throwIfAborted();
     const child = spawn(server, ["--model", path, "--host", "127.0.0.1", "--port", String(port), "--language", language, "--no-timestamps"], {
       stdio: ["ignore", "ignore", "pipe"],
     });
@@ -184,7 +182,7 @@ export class WhisperCppSpeech implements SpeechEngine {
     exited.catch((err) => {
       if (this.loaded !== loaded || abort.signal.aborted) return;
       this.unload(err);
-      this.setState({ status: "failed", model, error: message(err) });
+      this.setState({ status: "failed", model, error: errorMessage(err) });
     });
     await Promise.race([exited, waitForServer(port, abort.signal)]);
     return port;
@@ -247,7 +245,7 @@ export async function download(url: string, path: string, signal: AbortSignal, p
   } catch (err) {
     rmSync(part, { force: true });
     if (signal.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("The download was stopped.");
-    throw new Error(`The speech model couldn't be downloaded: ${message(err)}`);
+    throw new Error(`The speech model couldn't be downloaded: ${errorMessage(err)}`);
   }
 }
 
@@ -336,6 +334,6 @@ export function wavFile(samples: Float32Array): Buffer {
   return Buffer.concat([header, data]);
 }
 
-function message(err: unknown): string {
+function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }

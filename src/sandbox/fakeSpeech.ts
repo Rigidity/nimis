@@ -10,7 +10,7 @@ import { SPEECH_SAMPLE_RATE } from "@shared/pcm";
 import { INSTALL_HINT, type SpeechEngine } from "../main/speech";
 
 /** The size the fake download pretends to be, in bytes. */
-const FAKE_MODEL_BYTES = 77_000_000;
+const FAKE_MODEL_BYTES = 574_000_000;
 
 export class FakeSpeech implements SpeechEngine {
   private current: SpeechState = { status: "idle" };
