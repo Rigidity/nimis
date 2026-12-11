@@ -3618,6 +3618,26 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
+  it("checks less often, and no PR more often, while little of the GraphQL rate limit is left", async () => {
+    const t = await ghProject({ githubPollIntervalMs: 40, githubBusyPollIntervalMs: 10, githubLowQuotaPollIntervalMs: 400 });
+    const status = { head: "a", checks: "pending" as const, failed: [], running: 1, review: null, unresolved: 0, conflicts: false };
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open", status });
+    t.github.rateLimit = { remaining: 500, resetAt: Date.now() + 60_000 };
+    const id = await t.start("review PR #1", "local");
+    await waitFor(() => t.link(id, "acme/app#1")?.pr?.running === 1, "a check");
+    // Its checks run, but the timer waits the long interval, not the quick or usual one.
+    await new Promise((r) => setTimeout(r, 30));
+    const count = t.github.queries.length;
+    await new Promise((r) => setTimeout(r, 250));
+    expect(t.github.queries.length).toBe(count);
+    // Plenty left again: back to quick looks once the timer next looks.
+    t.github.rateLimit = { remaining: 4500, resetAt: Date.now() + 60_000 };
+    await waitFor(() => t.github.queries.length > count, "the long interval to end", 2000);
+    const after = t.github.queries.length;
+    await waitFor(() => t.github.queries.length >= after + 3, "quick looks again", 500);
+    t.backend.shutdown();
+  });
+
   it("calls the user over to a new conflict on an idle thread whose queue is paused", async () => {
     const t = await ghProject();
     const id = await t.start("openpr");

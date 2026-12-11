@@ -31,6 +31,8 @@ export class FakeGitHub implements GitHub {
   readonly queries: GitHubQuery[] = [];
   /** Set to make every query fail with it, as gh does offline or logged out. */
   failWith: Error | null = null;
+  /** What it says is left of the rate limit, if anything. */
+  rateLimit: { remaining: number; resetAt: number } | null = null;
   /** Set to hold answers back until it resolves, answering as things were when asked, like a slow network. */
   hold: Promise<void> | null = null;
 
@@ -48,7 +50,7 @@ export class FakeGitHub implements GitHub {
     signal.throwIfAborted();
     if (this.failWith) throw this.failWith;
     const items = this.repos.get(q.repo.toLowerCase()) ?? new Map<number, FakeItem>();
-    const answer: GitHubAnswer = { items: {}, heads: {} };
+    const answer: GitHubAnswer = { items: {}, heads: {}, ...(this.rateLimit ? { rateLimit: { ...this.rateLimit } } : {}) };
     for (const n of q.numbers) {
       const item = items.get(n);
       if (item) answer.items[n] = plain(item);

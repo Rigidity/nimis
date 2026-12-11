@@ -28,6 +28,8 @@ export interface GitHubQuery {
 }
 
 export interface GitHubAnswer {
+  /** How much of the gh user's GraphQL rate limit is left, and when it resets (ms since the epoch), if GitHub said. */
+  rateLimit?: { remaining: number; resetAt: number };
   /** By number; a number GitHub doesn't know is left out. */
   items: Record<number, GitHubItem>;
   /** The PRs opened from each branch in `heads`, newest first: only ones from the repository itself or the gh user's fork. */
@@ -51,6 +53,12 @@ export function isIssueNumber(n: number): boolean {
 const RETRY_MS = 300_000;
 const RETRY_MAX_MS = 3_600_000;
 
+/**
+ * Below this many points of the hourly GraphQL rate limit, nimis asks GitHub less often (see
+ * GitHubAsker.lowOnQuota): the limit is shared with the user's own gh and their agents' gh calls.
+ */
+export const LOW_QUOTA = 1000;
+
 /** How long nothing is asked of GitHub after gh turned out to be missing or logged out. */
 const UNAVAILABLE_MS = 900_000;
 
@@ -69,11 +77,21 @@ export class GitHubAsker {
   private retry = new Map<string, { failures: number; until: number }>();
   /** Until when nothing is asked, because gh is missing or logged out; 0 when it was fine last time. */
   private unavailableUntil = 0;
+  /** What GitHub last said is left of the rate limit, if it said. */
+  private quota: { remaining: number; resetAt: number } | null = null;
 
   constructor(
     private github: GitHub,
     private now: () => number,
   ) {}
+
+  /**
+   * Whether little of the gh user's GraphQL rate limit is left (under LOW_QUOTA points) until it
+   * resets, as GitHub last said, so nimis should leave the rest to the user and their agents.
+   */
+  get lowOnQuota(): boolean {
+    return this.quota !== null && this.quota.remaining < LOW_QUOTA && this.now() < this.quota.resetAt;
+  }
 
   /** Whether gh can't be used right now, so asking would only fail. */
   get unavailable(): boolean {
@@ -92,6 +110,7 @@ export class GitHubAsker {
         const part = await this.github.query({ repo, numbers: n.splice(0, MAX_NUMBERS), heads: h.splice(0, MAX_HEADS) }, cwd, this.abort.signal);
         Object.assign(answer.items, part.items);
         Object.assign(answer.heads, part.heads);
+        if (part.rateLimit) this.noteQuota(part.rateLimit);
       }
       this.retry.delete(key);
       this.unavailableUntil = 0;
@@ -107,6 +126,14 @@ export class GitHubAsker {
       this.retry.set(key, { failures, until: this.now() + Math.min(RETRY_MS * 2 ** (failures - 1), RETRY_MAX_MS) });
       if (failures === 1) console.warn(`[nimis] Couldn't check issues and PRs in ${repo}: ${err instanceof Error ? err.message : String(err)}`);
       return null;
+    }
+  }
+
+  private noteQuota(quota: { remaining: number; resetAt: number }): void {
+    const wasLow = this.lowOnQuota;
+    this.quota = quota;
+    if (this.lowOnQuota && !wasLow) {
+      console.warn(`[nimis] Only ${quota.remaining} points of GitHub's GraphQL rate limit are left until ${new Date(quota.resetAt).toLocaleTimeString()}; checking linked PRs less often until then.`);
     }
   }
 
@@ -157,7 +184,8 @@ export function buildQuery(q: GitHubQuery): { query: string; variables: Record<s
     params.push(`$h${i}: String!`);
     fields.push(`h${i}: pullRequests(headRefName: $h${i}, first: ${PRS_PER_HEAD}, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { ${PR_FIELDS} } }`);
   });
-  return { query: `query(${params.join(", ")}) { viewer { login } repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`, variables };
+  // rateLimit costs nothing extra; it says how much of the hourly limit is left (see GitHubAsker.lowOnQuota).
+  return { query: `query(${params.join(", ")}) { rateLimit { remaining resetAt } viewer { login } repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`, variables };
 }
 
 type Node = Record<string, unknown>;
@@ -228,7 +256,7 @@ function prStatusFrom(node: Node): PrStatus {
  * repository itself couldn't be read.
  */
 export function parseAnswer(q: GitHubQuery, output: string): GitHubAnswer {
-  let body: { data?: { viewer?: { login?: unknown }; repository?: Record<string, Node | null> | null }; errors?: { message?: unknown }[] };
+  let body: { data?: { rateLimit?: { remaining?: unknown; resetAt?: unknown } | null; viewer?: { login?: unknown }; repository?: Record<string, Node | null> | null }; errors?: { message?: unknown }[] };
   try {
     body = JSON.parse(output);
   } catch {
@@ -239,6 +267,9 @@ export function parseAnswer(q: GitHubQuery, output: string): GitHubAnswer {
   const owners = new Set([q.repo.split("/")[0].toLowerCase()]);
   if (typeof body.data?.viewer?.login === "string") owners.add(body.data.viewer.login.toLowerCase());
   const answer: GitHubAnswer = { items: {}, heads: {} };
+  const limit = body.data?.rateLimit;
+  const resetAt = typeof limit?.resetAt === "string" ? Date.parse(limit.resetAt) : NaN;
+  if (typeof limit?.remaining === "number" && Number.isFinite(resetAt)) answer.rateLimit = { remaining: limit.remaining, resetAt };
   for (const n of q.numbers) {
     const item = itemFrom(repository[`n${n}`]);
     if (item) answer.items[n] = item;
