@@ -81,6 +81,10 @@ const api: NimisApi = {
   speechState: call("speechState"),
   prepareSpeech: call("prepareSpeech"),
   transcribe: call("transcribe"),
+  getRemoteAccess: call("getRemoteAccess"),
+  updateRemoteAccess: call("updateRemoteAccess"),
+  startRemotePairing: call("startRemotePairing"),
+  revokeRemoteDevice: call("revokeRemoteDevice"),
   onEvent(listener) {
     const handler = (_e: unknown, event: BackendEvent) => listener(event);
     ipcRenderer.on("nimis:event", handler);

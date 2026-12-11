@@ -1,0 +1,601 @@
+// Remote access: serves the nimis UI and `window.nimis` over HTTP to paired devices, such as a phone,
+// so threads can be followed and approvals answered away from the Mac. Off until the user turns it on.
+//
+// - It listens on 127.0.0.1 (reach it from elsewhere through `tailscale serve`, which adds HTTPS) or
+//   on the Mac's Tailscale address, never on every interface.
+// - Nothing but the pairing page answers without a paired device's cookie, not even the page's files.
+// - A device pairs with a one-time code shown on the Mac (single use, short-lived, burned after a few
+//   wrong tries) and gets a random token, of which only a hash is stored. Revoking a device, or turning
+//   remote access off, cuts it off at once, open event streams included.
+//
+// Kept free of Electron so the sandbox can run it too.
+
+import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
+import { createReadStream, statSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { networkInterfaces } from "node:os";
+import { extname, resolve, sep } from "node:path";
+import type { BackendEvent, NimisApi, RemoteAccessPatch, RemoteAccessState, RemoteBind, RemoteDevice } from "@shared/types";
+import { eventData, openEventStream, readBody, sendJson, serveCall } from "./httpApi";
+
+export const DEFAULT_REMOTE_PORT = 4780;
+/** Where the settings table keeps remote access's own values, outside the user's Settings. */
+const CONFIG_KEY = "remoteAccess";
+const DEVICES_KEY = "remoteDevices";
+/** How long a pairing code works, and how many wrong codes use it up. */
+export const PAIRING_MS = 10 * 60_000;
+export const PAIRING_TRIES = 5;
+/** No 0/O or 1/I, so a code read off the screen is typed right. 8 of these is 40 bits. */
+const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const CODE_LENGTH = 8;
+export const DEVICE_COOKIE = "nimis_device";
+const COOKIE_MAX_AGE_S = 365 * 24 * 60 * 60;
+/** Attachments are sent as base64 in sendMessage's body. */
+const MAX_CALL_BODY = 64 * 1024 * 1024;
+const MAX_FORM_BODY = 4 * 1024;
+/** A device's last use is saved at most this often. */
+const SEEN_EVERY_MS = 60_000;
+/** Proxies (tailscale serve) and phones drop connections that are silent for long. */
+const KEEPALIVE_MS = 25_000;
+const MAX_DEVICE_NAME = 60;
+
+type ApiCall = Exclude<keyof NimisApi, "onEvent">;
+export type CallTable = Record<string, (...args: unknown[]) => unknown>;
+
+/**
+ * Which calls a paired device may make. Every call is listed, so a new one is a type error until it's
+ * decided. Left out: those that act on the Mac's screen (a folder dialog, opening Finder or an editor,
+ * placing the native browser view), relaunching nimis, and managing remote access itself.
+ */
+export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
+  listProjects: true,
+  addProject: false,
+  updateProject: true,
+  removeProject: true,
+  reorderProjects: true,
+  listThreads: true,
+  reorderThreads: true,
+  createThread: true,
+  sendMessage: true,
+  getQueue: true,
+  updateQueuedMessage: true,
+  removeQueuedMessage: true,
+  reorderQueue: true,
+  sendQueuedMessage: true,
+  resumeQueue: true,
+  interruptThread: true,
+  setPermissionMode: true,
+  setEffort: true,
+  setModel: true,
+  renameThread: true,
+  regenerateTitle: true,
+  regenerateOpenTitles: true,
+  titlingThreads: true,
+  settleThread: true,
+  unsettleThread: true,
+  snoozeThread: true,
+  unsnoozeThread: true,
+  deleteThread: true,
+  getEvents: true,
+  searchThreads: true,
+  toolImage: true,
+  addLink: true,
+  removeLink: true,
+  setLinkRole: true,
+  markThreadSeen: true,
+  pendingApprovals: true,
+  resolveApproval: true,
+  liveTasks: true,
+  stopTask: true,
+  backgroundTask: true,
+  openThreadIn: false,
+  openAttachment: false,
+  getChanges: true,
+  getFileDiff: true,
+  changeTotals: true,
+  getBrowser: true,
+  navigateBrowser: true,
+  closeBrowser: true,
+  placeBrowser: false,
+  getUsage: true,
+  getSettings: true,
+  updateSettings: true,
+  listSchedules: true,
+  createSchedule: true,
+  updateSchedule: true,
+  setSchedulePaused: true,
+  deleteSchedule: true,
+  runScheduleNow: true,
+  listTemplates: true,
+  createTemplate: true,
+  updateTemplate: true,
+  deleteTemplate: true,
+  relaunchInfo: false,
+  buildForRelaunch: false,
+  relaunch: false,
+  getRemoteAccess: false,
+  updateRemoteAccess: false,
+  startRemotePairing: false,
+  revokeRemoteDevice: false,
+  listDiskWorktrees: true,
+  measureWorktree: true,
+  removeDiskWorktree: true,
+  pruneMissingWorktrees: true,
+  getUsageHistory: true,
+  // Sizes the page on the Mac's screen, like placeBrowser.
+  setBrowserViewport: false,
+  // Voice input records on the device and transcribes on the Mac, which works the same from a phone.
+  speechState: true,
+  prepareSpeech: true,
+  transcribe: true,
+};
+
+export function remoteCallAllowed(name: string): boolean {
+  return Object.hasOwn(REMOTE_CALLS, name) && REMOTE_CALLS[name as ApiCall];
+}
+
+interface RemoteConfig {
+  enabled: boolean;
+  bind: RemoteBind;
+  port: number;
+}
+
+const DEFAULT_CONFIG: RemoteConfig = { enabled: false, bind: "localhost", port: DEFAULT_REMOTE_PORT };
+
+interface StoredDevice extends RemoteDevice {
+  /** SHA-256 of the device's token, hex. The token itself is only in the device's cookie. */
+  tokenHash: string;
+}
+
+/** The part of Store remote access keeps its values in. */
+export interface RemoteStore {
+  getValue<T>(key: string): T | null;
+  setSetting(key: string, value: unknown): void;
+}
+
+export interface RemoteAccessOptions {
+  store: RemoteStore;
+  /** Serves the UI's page and files to a paired device. */
+  serveApp(req: IncomingMessage, res: ServerResponse): void;
+  /** Remote access changed; the Mac's Settings page shows the new state. */
+  onChange(state: RemoteAccessState): void;
+  /** The Mac's Tailscale addresses; read from its network interfaces unless given (tests). */
+  tailnetAddresses?: () => string[];
+  now?: () => number;
+}
+
+/** Tailscale gives each machine an IPv4 address in 100.64.0.0/10. */
+export function isTailnetAddress(address: string): boolean {
+  const m = /^100\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(address);
+  return m !== null && Number(m[1]) >= 64 && Number(m[1]) <= 127;
+}
+
+function tailnetAddresses(): string[] {
+  return Object.values(networkInterfaces())
+    .flat()
+    .filter((i) => i !== undefined && i.family === "IPv4" && !i.internal && isTailnetAddress(i.address))
+    .map((i) => i!.address);
+}
+
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+
+/** A code as typed: case, spaces and dashes don't matter. */
+export function normalizeCode(text: string): string {
+  return text.toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+function newCode(): string {
+  let code = "";
+  for (let i = 0; i < CODE_LENGTH; i++) code += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
+  return code;
+}
+
+/** Shown as XXXX-XXXX. */
+const formatCode = (code: string) => `${code.slice(0, 4)}-${code.slice(4)}`;
+
+function sameText(a: string, b: string): boolean {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+
+function cookieValue(req: IncomingMessage, name: string): string | null {
+  for (const part of (req.headers.cookie ?? "").split(";")) {
+    const eq = part.indexOf("=");
+    if (eq > 0 && part.slice(0, eq).trim() === name) return part.slice(eq + 1).trim();
+  }
+  return null;
+}
+
+const isLoopback = (address: string | undefined) => address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1";
+
+/**
+ * Whether a browser's request came from a page of this server. Browsers send Origin on POSTs; one from
+ * another site is refused even with the device's cookie (which SameSite=Strict keeps back anyway).
+ */
+function sameOrigin(req: IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  if (origin === undefined) return true;
+  try {
+    return new URL(origin).host === req.headers.host;
+  } catch {
+    return false;
+  }
+}
+
+function setSecurityHeaders(res: ServerResponse): void {
+  res.setHeader("x-content-type-options", "nosniff");
+  res.setHeader("x-frame-options", "DENY");
+  // Not no-referrer: with it, browsers send `Origin: null` on the page's own POSTs, which sameOrigin refuses.
+  res.setHeader("referrer-policy", "same-origin");
+}
+
+export class RemoteAccess {
+  private server: Server | null = null;
+  private url: string | null = null;
+  private error: string | null = null;
+  private pairing: { code: string; expiresAt: number; triesLeft: number; timer: NodeJS.Timeout } | null = null;
+  /** Open event streams, by the device they belong to. */
+  private readonly streams = new Map<ServerResponse, string>();
+  private keepalive: NodeJS.Timeout | null = null;
+  private calls: CallTable = {};
+  /** Starting, stopping and restarting the server, one at a time. */
+  private applying: Promise<void> = Promise.resolve();
+  private readonly lastSaved = new Map<string, number>();
+  private readonly now: () => number;
+
+  constructor(private readonly options: RemoteAccessOptions) {
+    this.now = options.now ?? Date.now;
+  }
+
+  /** Serves `calls` (the handlers behind window.nimis), listening now if remote access is on. */
+  start(calls: CallTable): Promise<void> {
+    this.calls = calls;
+    return this.apply();
+  }
+
+  /** Stops listening and closes every connection, for quitting. */
+  stop(): Promise<void> {
+    this.applying = this.applying.then(() => this.close());
+    return this.applying;
+  }
+
+  state(): RemoteAccessState {
+    const { enabled, bind, port } = this.config();
+    const pairing = this.pairing && this.pairing.expiresAt > this.now() ? { code: formatCode(this.pairing.code), expiresAt: this.pairing.expiresAt } : null;
+    return {
+      enabled,
+      bind,
+      port,
+      url: this.server ? this.url : null,
+      error: enabled ? this.error : null,
+      pairing,
+      devices: this.devices().map(({ tokenHash: _hash, ...device }) => device),
+    };
+  }
+
+  async update(patch: RemoteAccessPatch): Promise<RemoteAccessState> {
+    const next = { ...this.config() };
+    if (patch.enabled !== undefined) next.enabled = patch.enabled === true;
+    if (patch.bind !== undefined) {
+      if (patch.bind !== "localhost" && patch.bind !== "tailnet") throw new Error(`Unknown address ${String(patch.bind)}.`);
+      next.bind = patch.bind;
+    }
+    if (patch.port !== undefined) {
+      if (!Number.isInteger(patch.port) || patch.port < 1024 || patch.port > 65535) throw new Error("The port must be a whole number from 1024 to 65535.");
+      next.port = patch.port;
+    }
+    this.options.store.setSetting(CONFIG_KEY, next);
+    if (!next.enabled) this.endPairing(false);
+    await this.apply();
+    return this.state();
+  }
+
+  /** Offers a new pairing code, replacing any earlier one. */
+  startPairing(): RemoteAccessState {
+    if (!this.config().enabled) throw new Error("Turn on remote access first.");
+    this.endPairing(false);
+    const timer = setTimeout(() => this.endPairing(), PAIRING_MS);
+    timer.unref();
+    this.pairing = { code: newCode(), expiresAt: this.now() + PAIRING_MS, triesLeft: PAIRING_TRIES, timer };
+    return this.changed();
+  }
+
+  /** Signs out one device, or every one with null, closing its event streams now. */
+  revoke(id: string | null): RemoteAccessState {
+    const devices = this.devices();
+    const kept = id === null ? [] : devices.filter((d) => d.id !== id);
+    if (kept.length === devices.length) return this.state();
+    this.options.store.setSetting(DEVICES_KEY, kept);
+    for (const [res, deviceId] of this.streams) {
+      if (id === null || deviceId === id) res.end();
+    }
+    return this.changed();
+  }
+
+  /** Passes a backend event to paired devices' pages. Remote access's own events stay on the Mac. */
+  broadcast(event: BackendEvent): void {
+    // Remote access is managed only on the Mac, and open-thread is a notification clicked there.
+    if (event.type === "remote-access-updated" || event.type === "open-thread" || this.streams.size === 0) return;
+    const data = eventData(event);
+    for (const res of this.streams.keys()) res.write(data);
+  }
+
+  private config(): RemoteConfig {
+    return { ...DEFAULT_CONFIG, ...this.options.store.getValue<Partial<RemoteConfig>>(CONFIG_KEY) };
+  }
+
+  private devices(): StoredDevice[] {
+    return this.options.store.getValue<StoredDevice[]>(DEVICES_KEY) ?? [];
+  }
+
+  private changed(): RemoteAccessState {
+    const state = this.state();
+    this.options.onChange(state);
+    return state;
+  }
+
+  private endPairing(notify = true): void {
+    if (!this.pairing) return;
+    clearTimeout(this.pairing.timer);
+    this.pairing = null;
+    if (notify) this.changed();
+  }
+
+  /** Brings the server in line with the config: closed when off, listening where it says when on. */
+  private apply(): Promise<void> {
+    this.applying = this.applying.then(async () => {
+      await this.close();
+      const { enabled, bind, port } = this.config();
+      this.error = null;
+      if (enabled) await this.listen(bind, port);
+      this.changed();
+    });
+    return this.applying;
+  }
+
+  private async listen(bind: RemoteBind, port: number): Promise<void> {
+    let host = "127.0.0.1";
+    if (bind === "tailnet") {
+      const address = (this.options.tailnetAddresses ?? tailnetAddresses)()[0];
+      if (!address) {
+        this.error = "This Mac has no Tailscale address. Connect Tailscale, then turn remote access off and on again.";
+        return;
+      }
+      host = address;
+    }
+    const server = createServer((req, res) => {
+      setSecurityHeaders(res);
+      this.handle(req, res).catch((err: unknown) => {
+        if (!res.headersSent) sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+        else res.destroy();
+      });
+    });
+    try {
+      await new Promise<void>((resolveListen, reject) => {
+        server.once("error", reject);
+        server.listen(port, host, () => {
+          server.off("error", reject);
+          resolveListen();
+        });
+      });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      this.error = code === "EADDRINUSE" ? `Port ${port} is already in use. Pick another.` : `Couldn't listen on ${host}:${port}: ${(err as Error).message}`;
+      return;
+    }
+    this.server = server;
+    const actual = (server.address() as { port: number }).port;
+    this.url = `http://${host}:${actual}`;
+    this.keepalive = setInterval(() => {
+      for (const res of this.streams.keys()) res.write(": keepalive\n\n");
+    }, KEEPALIVE_MS);
+    this.keepalive.unref();
+  }
+
+  private async close(): Promise<void> {
+    if (this.keepalive) clearInterval(this.keepalive);
+    this.keepalive = null;
+    for (const res of this.streams.keys()) res.end();
+    this.streams.clear();
+    const server = this.server;
+    this.server = null;
+    this.url = null;
+    if (!server) return;
+    await new Promise<void>((done) => {
+      server.close(() => done());
+      server.closeAllConnections();
+    });
+  }
+
+  /** The paired device a request's cookie belongs to, if any. */
+  private authenticate(req: IncomingMessage): StoredDevice | null {
+    const value = cookieValue(req, DEVICE_COOKIE);
+    const dot = value?.indexOf(".") ?? -1;
+    if (!value || dot <= 0) return null;
+    const id = value.slice(0, dot);
+    const device = this.devices().find((d) => d.id === id);
+    if (!device || !sameText(sha256(value.slice(dot + 1)), device.tokenHash)) return null;
+    this.seen(device);
+    return device;
+  }
+
+  private seen(device: StoredDevice): void {
+    const now = this.now();
+    if (now - (this.lastSaved.get(device.id) ?? device.lastSeenAt ?? 0) < SEEN_EVERY_MS) return;
+    this.lastSaved.set(device.id, now);
+    const devices = this.devices().map((d) => (d.id === device.id ? { ...d, lastSeenAt: now } : d));
+    this.options.store.setSetting(DEVICES_KEY, devices);
+    this.changed();
+  }
+
+  private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const path = new URL(req.url ?? "/", "http://remote").pathname;
+    if (path === "/pair") return this.pairPage(req, res);
+
+    const device = this.authenticate(req);
+    if (!device) {
+      // A page load goes to pairing; anything else (the page's API calls) is told it isn't signed in.
+      if (req.method === "GET" && !path.startsWith("/api/")) {
+        res.writeHead(303, { location: "/pair", "cache-control": "no-store" });
+        res.end();
+      } else sendJson(res, 401, { error: "This device isn't paired with nimis.", unpaired: true });
+      return;
+    }
+
+    if (path === "/api/events") {
+      openEventStream(req, res, () => this.streams.delete(res));
+      this.streams.set(res, device.id);
+      return;
+    }
+
+    const call = /^\/api\/call\/(\w+)$/.exec(path);
+    if (call) {
+      if (req.method !== "POST") return sendJson(res, 405, { error: "Use POST." });
+      // A JSON body can't come from a plain form, and from another site's script it needs CORS, which isn't offered.
+      if (!sameOrigin(req) || !req.headers["content-type"]?.startsWith("application/json")) return sendJson(res, 403, { error: "Refused." });
+      const fn = this.calls[call[1]];
+      if (!fn || !remoteCallAllowed(call[1])) return sendJson(res, 403, { error: "That can only be done on the Mac running nimis." });
+      return serveCall(req, res, fn, MAX_CALL_BODY);
+    }
+    if (path.startsWith("/api/")) return sendJson(res, 404, { error: "Not found." });
+    if (req.method !== "GET" && req.method !== "HEAD") return sendJson(res, 405, { error: "Not allowed." });
+    this.options.serveApp(req, res);
+  }
+
+  private async pairPage(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.method === "GET" || req.method === "HEAD") {
+      if (this.authenticate(req)) {
+        res.writeHead(303, { location: "/", "cache-control": "no-store" });
+        res.end();
+        return;
+      }
+      return sendPairPage(res, 200, null);
+    }
+    if (req.method !== "POST") return sendJson(res, 405, { error: "Not allowed." });
+    if (!sameOrigin(req)) return sendPairPage(res, 403, "This form has to be sent from this page.");
+    let form: URLSearchParams;
+    try {
+      form = new URLSearchParams(await readBody(req, MAX_FORM_BODY));
+    } catch {
+      req.destroy();
+      return;
+    }
+
+    const pairing = this.pairing;
+    const typed = normalizeCode(form.get("code") ?? "");
+    if (!pairing || pairing.expiresAt <= this.now() || !sameText(typed, pairing.code)) {
+      if (pairing && --pairing.triesLeft <= 0) this.endPairing();
+      return sendPairPage(res, 401, "That code isn't right, or it's no longer valid. Get a new one in nimis on your Mac: Settings → Remote access → Pair a device.");
+    }
+
+    this.endPairing(false);
+    const token = randomBytes(32).toString("base64url");
+    const id = randomUUID();
+    const name = (form.get("name") ?? "").trim().slice(0, MAX_DEVICE_NAME) || `Device ${this.devices().length + 1}`;
+    const device: StoredDevice = { id, name, createdAt: this.now(), lastSeenAt: this.now(), tokenHash: sha256(token) };
+    this.options.store.setSetting(DEVICES_KEY, [...this.devices(), device]);
+    this.lastSaved.set(id, this.now());
+    this.changed();
+
+    // Secure when the browser came through HTTPS (tailscale serve, on this Mac); plain HTTP inside the tailnet otherwise.
+    const secure = req.headers["x-forwarded-proto"] === "https" && isLoopback(req.socket.remoteAddress);
+    const cookie = [`${DEVICE_COOKIE}=${id}.${token}`, "Path=/", "HttpOnly", "SameSite=Strict", `Max-Age=${COOKIE_MAX_AGE_S}`, ...(secure ? ["Secure"] : [])];
+    res.writeHead(303, { location: "/", "set-cookie": cookie.join("; "), "cache-control": "no-store" });
+    res.end();
+  }
+}
+
+/** The pairing page: a plain form, no script. `error` is one of the fixed messages above, never user input. */
+function sendPairPage(res: ServerResponse, status: number, error: string | null): void {
+  res.writeHead(status, {
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-store",
+    "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+  });
+  res.end(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pair with nimis</title>
+<style>
+  :root { color-scheme: light dark; font-family: -apple-system, system-ui, sans-serif; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: Canvas; color: CanvasText; }
+  form { width: min(22rem, calc(100vw - 3rem)); display: grid; gap: 0.9rem; }
+  h1 { font-size: 1.35rem; margin: 0; }
+  p { margin: 0; opacity: 0.75; font-size: 0.95rem; line-height: 1.4; }
+  label { display: grid; gap: 0.35rem; font-size: 0.9rem; font-weight: 600; }
+  input { font: inherit; font-size: 16px; padding: 0.65rem 0.75rem; border-radius: 0.6rem; border: 1px solid color-mix(in srgb, CanvasText 25%, transparent); background: Canvas; color: CanvasText; }
+  #code { font-family: ui-monospace, monospace; font-size: 1.25rem; letter-spacing: 0.15em; text-transform: uppercase; }
+  button { font: inherit; font-weight: 600; padding: 0.7rem; border: 0; border-radius: 0.6rem; background: CanvasText; color: Canvas; }
+  .error { color: #d33; opacity: 1; }
+</style>
+</head>
+<body>
+<form method="post" action="/pair">
+  <h1>Pair with nimis</h1>
+  <p>On the Mac running nimis, open Settings → Remote access and choose Pair a device, then enter the code it shows.</p>
+  ${error ? `<p class="error">${error}</p>` : ""}
+  <label>Pairing code <input id="code" name="code" required autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX" maxlength="12" autofocus></label>
+  <label>Name this device <input name="name" maxlength="${MAX_DEVICE_NAME}" placeholder="My phone"></label>
+  <button type="submit">Pair</button>
+</form>
+</body>
+</html>`);
+}
+
+const CONTENT_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json",
+  ".map": "application/json",
+  ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".wasm": "application/wasm",
+};
+
+/** Serves the built UI (out/renderer) from `root`; nothing outside it. */
+export function serveStatic(root: string): (req: IncomingMessage, res: ServerResponse) => void {
+  const base = resolve(root);
+  return (req, res) => {
+    let path: string;
+    try {
+      path = decodeURIComponent(new URL(req.url ?? "/", "http://remote").pathname);
+    } catch {
+      return sendJson(res, 400, { error: "Bad path." });
+    }
+    const file = resolve(base, `.${path === "/" ? "/index.html" : path}`);
+    let size: number;
+    try {
+      if (!file.startsWith(base + sep)) throw new Error("outside");
+      const stat = statSync(file);
+      if (!stat.isFile()) throw new Error("not a file");
+      size = stat.size;
+    } catch {
+      return sendJson(res, 404, { error: "Not found." });
+    }
+    res.writeHead(200, { "content-type": CONTENT_TYPES[extname(file)] ?? "application/octet-stream", "content-length": size, "cache-control": "no-cache" });
+    if (req.method === "HEAD") res.end();
+    else createReadStream(file).pipe(res);
+  };
+}
+
+/** Serves the UI from a running dev server (electron-vite's), for nimis started with `npm run dev`. */
+export function proxyTo(origin: string): (req: IncomingMessage, res: ServerResponse) => void {
+  return (req, res) => {
+    void fetch(new URL(req.url ?? "/", origin)).then(
+      async (upstream) => {
+        res.writeHead(upstream.status, { "content-type": upstream.headers.get("content-type") ?? "application/octet-stream", "cache-control": "no-cache" });
+        res.end(Buffer.from(await upstream.arrayBuffer()));
+      },
+      () => sendJson(res, 502, { error: "The dev server isn't answering." }),
+    );
+  };
+}

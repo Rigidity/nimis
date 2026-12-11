@@ -21,7 +21,7 @@
 // merges and closes PRs in it, and nimis checks linked PRs every 10 seconds rather than minutes.
 
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer as createHttpServer, type ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { createServer as createViteServer } from "vite";
@@ -31,6 +31,8 @@ import { createHandlers } from "../main/api";
 import { Backend, DEFAULT_SETTINGS } from "../main/backend";
 import { Store } from "../main/db";
 import { git } from "../main/git";
+import { eventData, openEventStream, sendJson, serveCall } from "../main/httpApi";
+import { RemoteAccess, type CallTable } from "../main/remote";
 import { FakeGitHub } from "./fakeGitHub";
 import { fakeRelauncher } from "./fakeRelaunch";
 import { DEMO_PAGES, FakeBrowserHost } from "./fakeBrowser";
@@ -83,11 +85,19 @@ if (fixedPort !== null && !(await portFree(fixedPort))) {
 
 const clients = new Set<ServerResponse>();
 function emit(event: BackendEvent): void {
-  const data = `data: ${JSON.stringify(event)}\n\n`;
+  const data = eventData(event);
   for (const res of clients) res.write(data);
+  remote.broadcast(event);
 }
 
 const store = new Store(join(dir, "nimis.db"));
+// Remote access, as in the app (off until turned on in Settings), serving this sandbox's UI through Vite.
+// It keeps its settings in the sandbox's database, so it's tried out without touching the app's.
+const remote = new RemoteAccess({
+  store,
+  serveApp: (req, res) => vite.middlewares(req, res),
+  onChange: (state) => emit({ type: "remote-access-updated", state }),
+});
 const github = args.fake ? new FakeGitHub({ seed: true }) : undefined;
 if (args.fake) useFakeTranscriptFile(join(dir, "fake-transcripts.json"));
 // No Electron here to draw pages: the panel shows them in an iframe, and a stand-in answers the tools.
@@ -155,6 +165,7 @@ const handlers = createHandlers(backend, {
   launch: async (command) => console.log(`[sandbox] ${command.file} ${command.args.join(" ")} ignored`),
   relaunch: relauncher ?? undefined,
   speech,
+  remote,
 });
 const calls: Record<string, (...a: unknown[]) => unknown> = {
   ...(handlers as Record<string, (...a: unknown[]) => unknown>),
@@ -163,18 +174,6 @@ const calls: Record<string, (...a: unknown[]) => unknown> = {
 
 // HTTP
 
-async function readJson(req: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(chunk as Buffer);
-  const text = Buffer.concat(chunks).toString();
-  return text ? JSON.parse(text) : [];
-}
-
-function send(res: ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, { "content-type": "application/json" });
-  res.end(JSON.stringify(body ?? null));
-}
-
 // Vite is created after the HTTP server so hot reload can share its port (the CSP allows only 'self').
 let vite: Awaited<ReturnType<typeof createViteServer>>;
 
@@ -182,10 +181,8 @@ const server = createHttpServer(async (req, res) => {
   const url = new URL(req.url ?? "/", "http://localhost");
 
   if (url.pathname === "/api/events") {
-    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
-    res.write(": connected\n\n");
+    openEventStream(req, res, () => clients.delete(res));
     clients.add(res);
-    req.on("close", () => clients.delete(res));
     return;
   }
 
@@ -199,14 +196,8 @@ const server = createHttpServer(async (req, res) => {
   const match = url.pathname.match(/^\/api\/call\/(\w+)$/);
   if (match) {
     const fn = calls[match[1]];
-    if (req.method !== "POST" || !fn) return send(res, 404, { error: `Unknown API call ${match[1]}` });
-    try {
-      const params = await readJson(req);
-      send(res, 200, await fn(...(Array.isArray(params) ? params : [params])));
-    } catch (err) {
-      send(res, 500, { error: err instanceof Error ? err.message : String(err) });
-    }
-    return;
+    if (req.method !== "POST" || !fn) return sendJson(res, 404, { error: `Unknown API call ${match[1]}` });
+    return serveCall(req, res, fn);
   }
 
   vite.middlewares(req, res);
@@ -261,11 +252,13 @@ console.log(`nimis sandbox: ${url}`);
 console.log(`  agent: ${args.fake ? "fake (scripted, no tokens)" : "real Claude Code"}`);
 console.log(`  data:  ${dir}`);
 void backend.resumeInterrupted();
+void remote.start(calls as CallTable);
 
 const shutdown = () => {
   backend.shutdown();
   // whisper-server is a process of its own, which would outlive the sandbox with its model loaded.
   speech.close();
+  void remote.stop();
   for (const res of clients) res.end();
   void vite.close();
   server.close(() => process.exit(0));

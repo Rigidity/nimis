@@ -110,6 +110,8 @@ export function useBackendState() {
           break; // Handled by App.
         case "schedules-changed":
           break; // Handled by useSchedules (Schedules.tsx).
+        case "remote-access-updated":
+          break; // Handled by the settings page's remote access section (RemoteAccess.tsx).
         default: {
           const unhandled: never = e;
           void unhandled;

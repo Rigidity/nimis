@@ -14,6 +14,7 @@ import type {
   PermissionMode,
   Project,
   QueuedMessagePatch,
+  RemoteAccessPatch,
   QueueSend,
   ScheduleInput,
   Settings,
@@ -25,6 +26,7 @@ import { decodePcm16 } from "@shared/pcm";
 import { openCommand, type OpenCommand } from "./openIn";
 import type { Relauncher } from "./relaunch";
 import type { SpeechEngine } from "./speech";
+import type { RemoteAccess } from "./remote";
 
 /** What differs between hosts: the Electron app uses native dialogs, the browser sandbox does not. */
 export interface HostServices {
@@ -36,6 +38,8 @@ export interface HostServices {
   relaunch?: Pick<Relauncher, "info" | "build" | "relaunch">;
   /** What transcribes voice input: whisper.cpp, or a stand-in in the fake sandbox. */
   speech: SpeechEngine;
+  /** Remote access to this nimis from paired devices (see remote.ts). */
+  remote?: Pick<RemoteAccess, "state" | "update" | "startPairing" | "revoke">;
 }
 
 /** The speech model Settings chose for voice input. Throws if voice input is off. */
@@ -59,6 +63,9 @@ export function speechPrompt(backend: Backend, context: SpeechContext = {}): str
 }
 
 const noRelaunch = () => Promise.reject(new Error("Relaunching is only possible in the nimis app."));
+const noRemote = () => {
+  throw new Error("Remote access isn't available here.");
+};
 
 export type Handlers = { [K in Exclude<keyof NimisApi, "onEvent">]: (...args: Parameters<NimisApi[K]>) => unknown };
 
@@ -164,5 +171,9 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     prepareSpeech: async () => host.speech.prepare(voiceModel(backend)),
     transcribe: async (audio: string, context?: SpeechContext) =>
       host.speech.transcribe(voiceModel(backend), decodePcm16(audio), speechPrompt(backend, context)),
+    getRemoteAccess: () => (host.remote ?? noRemote()).state(),
+    updateRemoteAccess: (patch: RemoteAccessPatch) => (host.remote ?? noRemote()).update(patch),
+    startRemotePairing: () => (host.remote ?? noRemote()).startPairing(),
+    revokeRemoteDevice: (id: string | null) => (host.remote ?? noRemote()).revoke(id),
   };
 }

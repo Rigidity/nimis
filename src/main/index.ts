@@ -9,9 +9,11 @@ import { Notifier, ThreadOpener, withNotifications } from "./notifications";
 import { launch } from "./openIn";
 import { defaultRunRoot, readDatabaseState, Relauncher, removePidFile, writePidFile } from "./relaunch";
 import { WhisperCppSpeech } from "./speech";
+import { proxyTo, RemoteAccess, serveStatic, type CallTable } from "./remote";
 
 let mainWindow: BrowserWindow | null = null;
 let backend: Backend;
+let remote: RemoteAccess | null = null;
 let quitting = false;
 // Threads' browser pages live in the main window, so they're shown and hidden by the renderer.
 const browser = new ElectronBrowserHost(
@@ -79,6 +81,7 @@ function inBackground(): boolean {
 
 function emit(event: BackendEvent): void {
   mainWindow?.webContents.send("nimis:event", event);
+  remote?.broadcast(event);
   if (event.type === "thread-attention") requestAttention();
   notifier.handle(event);
 }
@@ -130,13 +133,19 @@ function requestAttention(): void {
   else mainWindow.flashFrame(true);
 }
 
-function registerIpc(): void {
+function registerIpc(store: Store): void {
   const relauncher = new Relauncher({
     root: runRoot,
     running: app.getAppPath(),
     database: () => readDatabaseState(databaseFile()),
     emit: (state) => emit({ type: "relaunch-updated", state }),
     quit: () => app.quit(),
+  });
+  // Paired devices get the same UI: from electron-vite's dev server in development, else the built files.
+  remote = new RemoteAccess({
+    store,
+    serveApp: process.env.ELECTRON_RENDERER_URL ? proxyTo(process.env.ELECTRON_RENDERER_URL) : serveStatic(join(import.meta.dirname, "../renderer")),
+    onChange: (state) => emit({ type: "remote-access-updated", state }),
   });
   const handlers = withNotifications(createHandlers(backend, {
     async pickDirectory() {
@@ -155,10 +164,12 @@ function registerIpc(): void {
     launch,
     relaunch: relauncher,
     speech: speech!,
+    remote,
   }), notifier, opener);
   for (const [name, fn] of Object.entries(handlers)) {
     ipcMain.handle(`nimis:${name}`, (_e, ...args) => (fn as (...a: unknown[]) => unknown)(...args));
   }
+  void remote.start(handlers as CallTable);
 }
 
 /**
@@ -200,7 +211,7 @@ app.whenReady().then(async () => {
     modelsDir: join(app.getPath("userData"), "models"),
     emit: (state) => emit({ type: "speech-updated", state }),
   });
-  registerIpc();
+  registerIpc(store);
   createWindow();
   void backend.resumeInterrupted();
   app.on("activate", () => {
@@ -213,6 +224,7 @@ app.on("before-quit", () => {
   notifier.clearAll();
   backend?.shutdown();
   speech?.close();
+  void remote?.stop();
 });
 app.on("will-quit", () => removePidFile(runRoot, process.pid));
 app.on("window-all-closed", () => {
