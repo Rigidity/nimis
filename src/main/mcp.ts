@@ -7,6 +7,7 @@
 import { createSdkMcpServer, type McpSdkServerConfigWithInstance, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import { assistantText, formatPercent, isBusy, leastPermissive, PERMISSION_MODES, type PermissionMode, permissionWithin, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
+import { withSenderNote } from "@shared/threadRefs";
 import type { Backend } from "./backend";
 import { truncate } from "./titler";
 
@@ -81,7 +82,7 @@ const TOOLS = {
 
   list_threads: def({
     description:
-      "Lists nimis threads, newest activity first: id, title, project, status (idle, running, awaiting-approval, error, creating, setting-up), branch and links. Settled threads (ones the user is done with) are left out unless includeSettled is true.",
+      "Lists nimis threads, newest activity first: id, title, project, status (idle, running, awaiting-approval, error, creating, setting-up), branch, links, and the id of the thread that started it through create_thread (startedBy), if one did. Settled threads (ones the user is done with) are left out unless includeSettled is true.",
     shape: {
       project: z.string().optional().describe("Only this project's threads (its id or name)."),
       includeSettled: z.boolean().optional().describe("Include settled threads too."),
@@ -341,7 +342,7 @@ function mustProject(backend: Backend, idOrName: string) {
  */
 function withSender(text: string, senderId: string): string {
   if (!text.trim()) throw new Error("The message is empty.");
-  return `${text.trim()}\n\n(Sent by another nimis thread, id ${senderId}.)`;
+  return withSenderNote(text.trim(), senderId);
 }
 
 const KIND_LABELS = { "github-issue": "issue", "github-pr": "PR", jira: "Jira" } as const;
@@ -371,6 +372,7 @@ function threadSummary(t: Thread, self: string, names: Map<string, string>) {
     ...(t.settledAt !== null ? { settled: true } : {}),
     ...(t.snoozedUntil !== null ? { snoozedUntil: new Date(t.snoozedUntil).toISOString() } : {}),
     ...(t.branch ? { branch: t.branch } : {}),
+    ...(t.parentId ? { startedBy: t.parentId } : {}),
   };
 }
 

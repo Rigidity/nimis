@@ -157,6 +157,11 @@ export interface Thread {
   attentionAt: number | null;
   /** The issues, PRs and tickets linked to the thread (not ones removed from it), oldest first. */
   links: ThreadLink[];
+  /**
+   * The thread whose agent started this one through nimis's tools (create_thread), or null if the
+   * user started it, or that thread has been deleted.
+   */
+  parentId: string | null;
   /** Where the thread was forked from, if it's a fork (see NimisApi.createThread's `fork`). */
   forkedFrom: ForkOrigin | null;
 }

@@ -59,6 +59,10 @@ export interface FakeRunnerOptions {
  *              uses: links octo/demo#21 to the thread as "reviewing" (`mcp__nimis__link`), then
  *              lists the threads (`mcp__nimis__list_threads`), each needing approval in "Ask
  *              before tools" mode
+ * - "spawn"    starts two threads through nimis's own MCP tools, as a coordinator would: one in a
+ *              new worktree working slowly ("slow"), and one in the project folder that calls Bash
+ *              ("tool"), then sends that one a message (`mcp__nimis__create_thread`,
+ *              `mcp__nimis__send_message`), each needing approval in "Ask before tools" mode
  * - "openpr"   opens a PR from the thread's branch with `gh pr create`, in the fake GitHub
  * - "mergepr"  merges the thread's open PR with `gh pr merge` (no number: the branch's PR), in the
  *              fake GitHub, then reads it back with `gh pr view <n>`, which shows nimis it's merged;
@@ -531,6 +535,30 @@ export class FakeRunner implements AgentRunner {
         }
         await wait(300);
         this.assistant([{ type: "text", text: !ran ? "OK, I won't." : outcome.failed ? `That didn't work: ${outcome.text.trim()}` : `Done: ${outcome.text.trim()}` }]);
+      } else if (lower.includes("spawn")) {
+        steps++;
+        const calls = [
+          { input: { prompt: "Work slowly on the parser", title: "Parser work", workspace: "worktree" } },
+          { input: { prompt: "Run a tool to check the build", title: "Build check", workspace: "local" } },
+        ];
+        this.assistant([{ type: "text", text: "I'll split this up between two threads." }]);
+        const started: string[] = [];
+        for (const call of calls) {
+          const id = `toolu_${randomUUID().slice(0, 8)}`;
+          this.assistant([{ type: "tool_use", id, name: "mcp__nimis__create_thread", input: call.input }]);
+          await callTool(id, "mcp__nimis__create_thread", call.input, async () => {
+            const result = await this.hooks.nimis.call("create_thread", call.input);
+            if (!result.isError) started.push((JSON.parse(result.content[0].text) as { id: string }).id);
+            return result;
+          });
+        }
+        if (started[1]) {
+          const message = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { threadId: started[1], text: "Tell me when the build passes." } };
+          this.assistant([{ type: "tool_use", id: message.id, name: "mcp__nimis__send_message", input: message.input }]);
+          await callTool(message.id, "mcp__nimis__send_message", message.input, () => this.hooks.nimis.call("send_message", message.input));
+        }
+        await wait(300);
+        this.assistant([{ type: "text", text: started.length ? `I started ${started.length} threads.` : "I didn't start any threads." }]);
       } else if (lower.includes("mcp")) {
         steps++;
         const link = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { target: "octo/demo#21", role: "reviewing" } };

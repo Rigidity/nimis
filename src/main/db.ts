@@ -206,6 +206,9 @@ export const MIGRATIONS = [
      commit_sha TEXT NOT NULL,
      PRIMARY KEY (thread_id, result_seq)
    );`,
+  // The thread whose agent started each thread through nimis's tools, if one did. Forgotten when
+  // that thread is deleted.
+  `ALTER TABLE threads ADD COLUMN parent_id TEXT REFERENCES threads(id) ON DELETE SET NULL;`,
   // Usage history. One row per finished turn: what it cost at API list prices and, on a plan, its
   // estimated share of each limit. Rows outlive their thread and project (no foreign keys), so
   // history doesn't shrink when settled threads are cleaned up. The title is for after the thread
@@ -367,6 +370,7 @@ function toThread(r: Row, links: ThreadLink[]): Thread {
     links,
     attentionAt: (r.attention_at as number | null) ?? null,
     forkedFrom: parseForkOrigin(r.forked_from),
+    parentId: (r.parent_id as string | null) ?? null,
   };
 }
 
@@ -402,7 +406,7 @@ function toQueued(r: Row): StoredQueuedMessage {
   };
 }
 
-const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "position" | "createdAt" | "links" | "forkedFrom">, string> = {
+const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId">, string> = {
   title: "title",
   titleSource: "title_source",
   titledAtTurn: "titled_at_turn",
@@ -566,19 +570,24 @@ export class Store {
   }
 
   /** Adds the thread above its project's other threads, not settled. Returns it as stored. */
-  insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked" | "snoozedUntil" | "links" | "attentionAt" | "forkedFrom"> & { forkedFrom?: ForkOrigin | null }): Thread {
-    // Named only for a fork, so tests that play an older schema forward can still add threads.
+  insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked" | "snoozedUntil" | "links" | "attentionAt" | "forkedFrom" | "parentId"> & {
+    forkedFrom?: ForkOrigin | null;
+    parentId?: string | null;
+  }): Thread {
+    // Named only for a fork, or a thread another thread's agent started, so tests that play an older
+    // schema forward can still add threads.
     const fork = t.forkedFrom ? { column: ", forked_from", value: ", ?", params: [JSON.stringify(t.forkedFrom)] } : { column: "", value: "", params: [] };
+    const parent = t.parentId ? { column: ", parent_id", value: ", ?", params: [t.parentId] } : { column: "", value: "", params: [] };
     this.db
       .prepare(
         `INSERT INTO threads (id, project_id, title, title_source, titled_at_turn, status, workspace, cwd, worktree_path, branch, session_id, model,
-           permission_mode, effort, cost_usd, error${fork.column}, position, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${fork.value},
+           permission_mode, effort, cost_usd, error${fork.column}${parent.column}, position, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${fork.value}${parent.value},
            (SELECT COALESCE(MIN(position), 1) - 1 FROM threads WHERE project_id = ?), ?, ?)`,
       )
       .run(
         t.id, t.projectId, t.title, t.titleSource, t.titledAtTurn, t.status, t.workspace, t.cwd, t.worktreePath, t.branch, t.sessionId, t.model,
-        t.permissionMode, t.effort, t.costUsd, t.error, ...fork.params, t.projectId, t.createdAt, t.updatedAt,
+        t.permissionMode, t.effort, t.costUsd, t.error, ...fork.params, ...parent.params, t.projectId, t.createdAt, t.updatedAt,
       );
     return this.getThread(t.id)!;
   }
@@ -613,6 +622,7 @@ export class Store {
       .map((r) => ({ id: (r as Row).id as string, snoozedUntil: (r as Row).snoozed_until as number }));
   }
 
+  /** Deletes the thread. Threads it started forget it as their parent. */
   deleteThread(id: string): void {
     this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
   }
@@ -628,6 +638,11 @@ export class Store {
   turnCommit(threadId: string, resultSeq: number): string | null {
     const r = this.db.prepare("SELECT commit_sha FROM turn_commits WHERE thread_id = ? AND result_seq = ?").get(threadId, resultSeq) as Row | undefined;
     return (r?.commit_sha as string | undefined) ?? null;
+  }
+
+  /** The ids of the threads `id` started (see Thread.parentId). */
+  childThreadIds(id: string): string[] {
+    return (this.db.prepare("SELECT id FROM threads WHERE parent_id = ?").all(id) as Row[]).map((r) => r.id as string);
   }
 
   // Links
