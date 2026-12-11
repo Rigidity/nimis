@@ -41,6 +41,8 @@ export interface FakeRunnerOptions {
  * - "apierror" ends the turn with an API error (subtype "success" with is_error, like a rate limit)
  * - "crash"    ends the whole session with an error, like a CLI that dies
  * - "long"     streams a long markdown reply, to test streaming and scrolling
+ * - "essay"    streams a reply five times as long, with a code block in each part, to measure how
+ *              the window keeps up with a long stream
  * - "link"     reviews PR octo/demo#12 (`gh pr view`), has a subagent view octo/other#99 (which must
  *              not be linked), opens PR octo/demo#13 (`gh pr create`) and reads Jira ticket DEMO-7
  *              on acme.atlassian.net through the Atlassian MCP, each a tool call needing approval
@@ -568,15 +570,16 @@ export class FakeRunner implements AgentRunner {
           this.toolResult(survey.id, "The user stopped this agent.", true);
           this.assistant([{ type: "text", text: "The survey agent was stopped, so I'll leave the survey for now. The test check is still running in the background." }]);
         }
-      } else if (lower.includes("long")) {
+      } else if (lower.includes("long") || lower.includes("essay")) {
+        const reply = lower.includes("essay") ? ESSAY_REPLY : LONG_REPLY;
         // Stream it in chunks like the real SDK's partial messages, then send the finished block.
         this.emit({ type: "stream_event", parent_tool_use_id: null, event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } });
-        for (let i = 0; i < LONG_REPLY.length; i += 24) {
+        for (let i = 0; i < reply.length; i += 24) {
           await wait(30);
-          const chunk = LONG_REPLY.slice(i, i + 24);
+          const chunk = reply.slice(i, i + 24);
           this.emit({ type: "stream_event", parent_tool_use_id: null, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: chunk } } });
         }
-        this.assistant([{ type: "text", text: LONG_REPLY }]);
+        this.assistant([{ type: "text", text: reply }]);
       } else if (!lower.includes("fail") && !lower.includes("apierror")) {
         this.assistant([{ type: "text", text: `You said: ${text}` }]);
       }
@@ -809,3 +812,6 @@ const LONG_REPLY = [
   "",
   ...Array.from({ length: 6 }, (_, i) => `Paragraph ${i + 1}: filler text for checking scrolling and wrapping. `.repeat(4) + "\n"),
 ].join("\n");
+
+/** Five parts like LONG_REPLY, each with its own code block and table, for a long stream. */
+const ESSAY_REPLY = Array.from({ length: 5 }, (_, i) => LONG_REPLY.replace("## Plan", `## Part ${i + 1}`)).join("\n\n");

@@ -1,5 +1,5 @@
 import { AlarmClock, AlarmClockOff, ArrowUp, Brain, ChevronDown, ChevronRight, CircleCheck, Cpu, FolderOpen, FolderPlus, GitBranch, Globe, HardDrive, Pencil, Plus, Settings as SettingsIcon, Shield, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
-import { type DragEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type DragEvent, memo, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   type ApprovalRequest,
@@ -313,8 +313,7 @@ function SidebarThreadRow(props: {
   titling: boolean;
   active: boolean;
   renaming: boolean;
-  onRenameDone: () => void;
-  onOpen: () => void;
+  actions: RowActions;
   icon: ReactNode;
   trailing: string | null;
   /** Lines of the row's tooltip; empty ones are left out. */
@@ -332,7 +331,7 @@ function SidebarThreadRow(props: {
     return (
       <div className="flex h-7.5 items-center gap-2.5 pr-1 pl-6.5">
         {props.icon}
-        <TitleInput thread={thread} onDone={props.onRenameDone} className="h-6.5 px-1.5 text-sm" />
+        <TitleInput thread={thread} onDone={props.actions.renameDone} className="h-6.5 px-1.5 text-sm" />
       </div>
     );
   }
@@ -353,7 +352,7 @@ function SidebarThreadRow(props: {
             onDragEnd={drag?.onDragEnd}
             onDragOver={drag?.onDragOver}
             onDrop={drag?.onDrop}
-            onClick={props.onOpen}
+            onClick={() => props.actions.open(thread.id)}
             title={props.tooltip.filter(Boolean).join("\n")}
           >
             {drag?.dropPlace && <DropLine place={drag.dropPlace} />}
@@ -405,8 +404,8 @@ function SidebarGroupToggle({ label, count, open, onToggle }: { label: string; c
   );
 }
 
-/** A sidebar row's Snooze submenu: the lengths from Settings. */
-function SnoozeSubmenu({ thread, settings, label }: { thread: Thread; settings: Settings | null; label: string }) {
+/** A sidebar row's Snooze submenu: the lengths from Settings (see snoozeChoices). */
+function SnoozeSubmenu({ thread, choices, label }: { thread: Thread; choices: readonly number[]; label: string }) {
   const threadId = thread.id;
   return (
     <ContextMenuSub>
@@ -415,7 +414,7 @@ function SnoozeSubmenu({ thread, settings, label }: { thread: Thread; settings: 
         <AlarmClock /> {label}
       </ContextMenuSubTrigger>
       <ContextMenuSubContent className="w-36">
-        {snoozeChoices(settings).map((m) => (
+        {choices.map((m) => (
           <ContextMenuItem key={m} onSelect={() => void snoozeThread(threadId, m)}>
             {snoozeLabel(m)}
           </ContextMenuItem>
@@ -424,6 +423,198 @@ function SnoozeSubmenu({ thread, settings, label }: { thread: Thread; settings: 
     </ContextMenuSub>
   );
 }
+
+/** What the sidebar's thread rows do, as one object that keeps its identity so the rows can be memoized. */
+interface RowActions {
+  open: (threadId: string) => void;
+  rename: (threadId: string) => void;
+  renameDone: () => void;
+  dragStart: (e: DragEvent<HTMLElement>, thread: Thread) => void;
+  dragEnd: () => void;
+  dragOver: (e: DragEvent<HTMLElement>, targetId: string, accepts: boolean) => void;
+  drop: (e: DragEvent<HTMLElement>, targetId: string, accepts: boolean) => void;
+}
+
+/**
+ * An active thread in the sidebar. Memoized, and given only plain values and the stable `actions`,
+ * so an update to one thread re-renders its own row, not every row in the sidebar.
+ */
+const ActiveThreadRow = memo(function ActiveThreadRow({
+  thread: t,
+  repo,
+  titling,
+  active,
+  renaming,
+  trailing,
+  attention,
+  dragging,
+  anyDragging,
+  acceptsDrop,
+  dropPlace,
+  snoozeChoices: choices,
+  actions,
+}: {
+  thread: Thread;
+  /** The project's GitHub repository, which links are shown relative to. */
+  repo: string | null;
+  titling: boolean;
+  active: boolean;
+  renaming: boolean;
+  trailing: string;
+  /** The thread is waiting on the user. */
+  attention: boolean;
+  /** This row is the one being dragged. */
+  dragging: boolean;
+  anyDragging: boolean;
+  /** What's being dragged can be dropped on this row. */
+  acceptsDrop: boolean;
+  dropPlace: DropPlace | null;
+  /** The lengths its Snooze menu offers. */
+  snoozeChoices: readonly number[];
+  actions: RowActions;
+}) {
+  return (
+    <SidebarThreadRow
+      thread={t}
+      titling={titling}
+      active={active}
+      renaming={renaming}
+      actions={actions}
+      icon={<StatusDot status={t.status} />}
+      trailing={trailing}
+      attention={attention}
+      tooltip={[t.title, STATUS[t.status].label, t.status === "error" ? t.error : null, linksLine(t.links, repo)]}
+      menu={
+        <>
+          <ContextMenuItem onSelect={() => actions.rename(t.id)}>
+            <Pencil /> Rename
+          </ContextMenuItem>
+          <ContextMenuItem disabled={titling} onSelect={() => void regenerateTitle(t.id)}>
+            <Sparkles /> Regenerate name
+          </ContextMenuItem>
+          <SnoozeSubmenu thread={t} choices={choices} label="Snooze" />
+          <ContextMenuItem disabled={isSettingUp(t.status)} onSelect={() => void settleThread(t.id)}>
+            <CircleCheck /> Settle
+          </ContextMenuItem>
+        </>
+      }
+      // Not on a busy thread, where a stray click would cut its turn off; the menu and header still offer it.
+      action={isSettingUp(t.status) || isBusy(t.status) ? undefined : { label: "Settle", icon: <CircleCheck />, onClick: () => void settleThread(t.id) }}
+      drag={{
+        dragging,
+        anyDragging,
+        dropPlace,
+        onDragStart: (e) => actions.dragStart(e, t),
+        onDragEnd: actions.dragEnd,
+        onDragOver: (e) => actions.dragOver(e, t.id, acceptsDrop),
+        onDrop: (e) => actions.drop(e, t.id, acceptsDrop),
+      }}
+    />
+  );
+});
+
+/** A snoozed thread in the sidebar, memoized like ActiveThreadRow. */
+const SnoozedThreadRow = memo(function SnoozedThreadRow({
+  thread: t,
+  repo,
+  titling,
+  active,
+  renaming,
+  wake,
+  wakeLong,
+  snoozeChoices: choices,
+  actions,
+}: {
+  thread: Thread;
+  repo: string | null;
+  titling: boolean;
+  active: boolean;
+  renaming: boolean;
+  /** When it comes back, briefly and in full (see wakeText). */
+  wake: string;
+  wakeLong: string;
+  snoozeChoices: readonly number[];
+  actions: RowActions;
+}) {
+  return (
+    <SidebarThreadRow
+      thread={t}
+      titling={titling}
+      active={active}
+      renaming={renaming}
+      actions={actions}
+      dimmed
+      icon={<AlarmClock className="size-3 shrink-0 text-muted-foreground/60" />}
+      trailing={wake}
+      tooltip={[t.title, `${STATUS[t.status].label} · ${wakeLong}`, linksLine(t.links, repo)]}
+      menu={
+        <>
+          <ContextMenuItem onSelect={() => void unsnoozeThread(t.id)}>
+            <AlarmClockOff /> Unsnooze
+          </ContextMenuItem>
+          <SnoozeSubmenu thread={t} choices={choices} label="Snooze again" />
+          <ContextMenuItem onSelect={() => actions.rename(t.id)}>
+            <Pencil /> Rename
+          </ContextMenuItem>
+          <ContextMenuItem disabled={isSettingUp(t.status)} onSelect={() => void settleThread(t.id)}>
+            <CircleCheck /> Settle
+          </ContextMenuItem>
+        </>
+      }
+      action={{ label: "Unsnooze", icon: <AlarmClockOff />, onClick: () => void unsnoozeThread(t.id) }}
+    />
+  );
+});
+
+/** A settled thread in the sidebar, memoized like ActiveThreadRow. */
+const SettledThreadRow = memo(function SettledThreadRow({
+  thread: t,
+  repo,
+  titling,
+  active,
+  renaming,
+  blocked,
+  cleanup,
+  cleanupLong,
+  actions,
+}: {
+  thread: Thread;
+  repo: string | null;
+  titling: boolean;
+  active: boolean;
+  renaming: boolean;
+  /** Why cleanup kept the thread, if it did. */
+  blocked: string | null;
+  /** When it will be cleaned up, briefly and in full; null if it won't be. */
+  cleanup: string | null;
+  cleanupLong: string | null;
+  actions: RowActions;
+}) {
+  return (
+    <SidebarThreadRow
+      thread={t}
+      titling={titling}
+      active={active}
+      renaming={renaming}
+      actions={actions}
+      dimmed
+      icon={blocked ? <TriangleAlert className="size-3 shrink-0 text-warning" /> : <CircleCheck className="size-3 shrink-0 text-muted-foreground/60" />}
+      trailing={blocked ? null : cleanup}
+      tooltip={[t.title, blocked ? `Not cleaned up: ${blocked}` : cleanupLong, linksLine(t.links, repo)]}
+      menu={
+        <>
+          <ContextMenuItem onSelect={() => void unsettleThread(t.id)}>
+            <Undo2 /> Unsettle
+          </ContextMenuItem>
+          <ContextMenuItem onSelect={() => actions.rename(t.id)}>
+            <Pencil /> Rename
+          </ContextMenuItem>
+        </>
+      }
+      action={{ label: "Unsettle", icon: <Undo2 />, onClick: () => void unsettleThread(t.id) }}
+    />
+  );
+});
 
 function Logo({ className }: { className?: string }) {
   return (
@@ -474,15 +665,10 @@ export function App() {
   /** The thread in front of the user: it doesn't wait on them, whatever it last did. */
   const isSeen = (t: Thread) => focused && currentThread?.id === t.id;
 
-  /** What every sidebar thread row needs, active or settled. */
-  const rowProps = (t: Thread) => ({
-    thread: t,
-    titling: titling.has(t.id),
-    active: view.kind === "thread" && view.threadId === t.id,
-    renaming: renamingId === t.id,
-    onRenameDone: () => setRenamingId(null),
-    onOpen: () => setView({ kind: "thread", threadId: t.id }),
-  });
+  const openThreadId = view.kind === "thread" ? view.threadId : null;
+  // The open thread's approvals, as an array that only changes when they do, so ThreadView and its
+  // timeline don't re-render whenever another thread updates.
+  const threadApprovals = useMemo(() => approvals.filter((a) => a.threadId === openThreadId), [approvals, openThreadId]);
   const currentProject =
     view.kind === "new-thread" || view.kind === "project-settings" ? projects.find((p) => p.id === view.projectId) : undefined;
 
@@ -539,6 +725,23 @@ export function App() {
     }
     endDrag();
   };
+
+  // The rows' actions keep one identity for the app's lifetime, so the memoized rows skip
+  // re-rendering; the drag handlers they call are this render's, read through a ref.
+  const dragHandlers = useRef({ startDrag, endDrag, dragOver, drop });
+  dragHandlers.current = { startDrag, endDrag, dragOver, drop };
+  const rowActions = useMemo(
+    (): RowActions => ({
+      open: (threadId) => setView({ kind: "thread", threadId }),
+      rename: setRenamingId,
+      renameDone: () => setRenamingId(null),
+      dragStart: (e, t) => dragHandlers.current.startDrag(e, { kind: "thread", id: t.id, projectId: t.projectId }),
+      dragEnd: () => dragHandlers.current.endDrag(),
+      dragOver: (e, targetId, accepts) => dragHandlers.current.dragOver(e, targetId, accepts),
+      drop: (e, targetId, accepts) => dragHandlers.current.drop(e, targetId, accepts),
+    }),
+    [],
+  );
 
   return (
     <div className="flex h-full">
@@ -626,40 +829,23 @@ export function App() {
                 {open && projectThreads.length === 0 && <div className="py-1 pl-7 text-xs text-muted-foreground/70">No threads yet</div>}
                 {open &&
                   activeThreads.map((t) => {
-                    const acceptsThread = dragging?.kind === "thread" && dragging.projectId === t.projectId;
+                    const acceptsDrop = dragging?.kind === "thread" && dragging.projectId === t.projectId;
                     return (
-                      <SidebarThreadRow
+                      <ActiveThreadRow
                         key={t.id}
-                        {...rowProps(t)}
-                        icon={<StatusDot status={t.status} />}
+                        thread={t}
+                        repo={p.githubRepo}
+                        titling={titling.has(t.id)}
+                        active={openThreadId === t.id}
+                        renaming={renamingId === t.id}
                         trailing={timeAgo(t.updatedAt)}
                         attention={waitingOnUser(t, isSeen)}
-                        tooltip={[t.title, STATUS[t.status].label, t.status === "error" ? t.error : null, linksLine(t.links, p.githubRepo)]}
-                        menu={
-                          <>
-                            <ContextMenuItem onSelect={() => setRenamingId(t.id)}>
-                              <Pencil /> Rename
-                            </ContextMenuItem>
-                            <ContextMenuItem disabled={titling.has(t.id)} onSelect={() => void regenerateTitle(t.id)}>
-                              <Sparkles /> Regenerate name
-                            </ContextMenuItem>
-                            <SnoozeSubmenu thread={t} settings={settings} label="Snooze" />
-                            <ContextMenuItem disabled={isSettingUp(t.status)} onSelect={() => void settleThread(t.id)}>
-                              <CircleCheck /> Settle
-                            </ContextMenuItem>
-                          </>
-                        }
-                        // Not on a busy thread, where a stray click would cut its turn off; the menu and header still offer it.
-                        action={isSettingUp(t.status) || isBusy(t.status) ? undefined : { label: "Settle", icon: <CircleCheck />, onClick: () => void settleThread(t.id) }}
-                        drag={{
-                          dragging: dragging?.id === t.id,
-                          anyDragging: dragging !== null,
-                          dropPlace: acceptsThread && dropTarget?.id === t.id ? dropTarget.place : null,
-                          onDragStart: (e) => startDrag(e, { kind: "thread", id: t.id, projectId: t.projectId }),
-                          onDragEnd: endDrag,
-                          onDragOver: (e) => dragOver(e, t.id, acceptsThread),
-                          onDrop: (e) => drop(e, t.id, acceptsThread),
-                        }}
+                        dragging={dragging?.id === t.id}
+                        anyDragging={dragging !== null}
+                        acceptsDrop={acceptsDrop}
+                        dropPlace={acceptsDrop && dropTarget?.id === t.id ? dropTarget.place : null}
+                        snoozeChoices={snoozeChoices(settings)}
+                        actions={rowActions}
                       />
                     );
                   })}
@@ -668,28 +854,17 @@ export function App() {
                     <SidebarGroupToggle label="Snoozed" count={snoozedThreads.length} open={showSnoozed} onToggle={() => toggleSnoozed(p.id)} />
                     {showSnoozed &&
                       snoozedThreads.map((t) => (
-                        <SidebarThreadRow
+                        <SnoozedThreadRow
                           key={t.id}
-                          {...rowProps(t)}
-                          dimmed
-                          icon={<AlarmClock className="size-3 shrink-0 text-muted-foreground/60" />}
-                          trailing={wakeText(t)}
-                          tooltip={[t.title, `${STATUS[t.status].label} · ${wakeText(t, true)}`, linksLine(t.links, p.githubRepo)]}
-                          menu={
-                            <>
-                              <ContextMenuItem onSelect={() => void unsnoozeThread(t.id)}>
-                                <AlarmClockOff /> Unsnooze
-                              </ContextMenuItem>
-                              <SnoozeSubmenu thread={t} settings={settings} label="Snooze again" />
-                              <ContextMenuItem onSelect={() => setRenamingId(t.id)}>
-                                <Pencil /> Rename
-                              </ContextMenuItem>
-                              <ContextMenuItem disabled={isSettingUp(t.status)} onSelect={() => void settleThread(t.id)}>
-                                <CircleCheck /> Settle
-                              </ContextMenuItem>
-                            </>
-                          }
-                          action={{ label: "Unsnooze", icon: <AlarmClockOff />, onClick: () => void unsnoozeThread(t.id) }}
+                          thread={t}
+                          repo={p.githubRepo}
+                          titling={titling.has(t.id)}
+                          active={openThreadId === t.id}
+                          renaming={renamingId === t.id}
+                          wake={wakeText(t)}
+                          wakeLong={wakeText(t, true)}
+                          snoozeChoices={snoozeChoices(settings)}
+                          actions={rowActions}
                         />
                       ))}
                   </>
@@ -698,36 +873,20 @@ export function App() {
                   <>
                     <SidebarGroupToggle label="Settled" count={settledThreads.length} open={showSettled} onToggle={() => toggleSettled(p.id)} />
                     {showSettled &&
-                      settledThreads.map((t) => {
-                        const blocked = cleanupBlocked(t, settings);
-                        return (
-                          <SidebarThreadRow
-                            key={t.id}
-                            {...rowProps(t)}
-                            dimmed
-                            icon={
-                              blocked ? (
-                                <TriangleAlert className="size-3 shrink-0 text-warning" />
-                              ) : (
-                                <CircleCheck className="size-3 shrink-0 text-muted-foreground/60" />
-                              )
-                            }
-                            trailing={blocked ? null : cleanupText(t, settings)}
-                            tooltip={[t.title, blocked ? `Not cleaned up: ${blocked}` : cleanupText(t, settings, true), linksLine(t.links, p.githubRepo)]}
-                            menu={
-                              <>
-                                <ContextMenuItem onSelect={() => void unsettleThread(t.id)}>
-                                  <Undo2 /> Unsettle
-                                </ContextMenuItem>
-                                <ContextMenuItem onSelect={() => setRenamingId(t.id)}>
-                                  <Pencil /> Rename
-                                </ContextMenuItem>
-                              </>
-                            }
-                            action={{ label: "Unsettle", icon: <Undo2 />, onClick: () => void unsettleThread(t.id) }}
-                          />
-                        );
-                      })}
+                      settledThreads.map((t) => (
+                        <SettledThreadRow
+                          key={t.id}
+                          thread={t}
+                          repo={p.githubRepo}
+                          titling={titling.has(t.id)}
+                          active={openThreadId === t.id}
+                          renaming={renamingId === t.id}
+                          blocked={cleanupBlocked(t, settings)}
+                          cleanup={cleanupText(t, settings)}
+                          cleanupLong={cleanupText(t, settings, true)}
+                          actions={rowActions}
+                        />
+                      ))}
                   </>
                 )}
               </div>
@@ -763,7 +922,7 @@ export function App() {
             thread={currentThread}
             repo={projects.find((p) => p.id === currentThread.projectId)?.githubRepo ?? null}
             titling={titling.has(view.threadId)}
-            approvals={approvals.filter((a) => a.threadId === view.threadId)}
+            approvals={threadApprovals}
             onPlan={usage !== null}
             settings={settings}
           />
@@ -810,8 +969,75 @@ function StopButton({ onClick }: { onClick: () => void }) {
   );
 }
 
-/** `onPlan`: the account is on a claude.ai plan, where usage is measured against limits rather than in dollars. */
-function ThreadView({
+/** The thread's permission mode and effort, under the composer. Memoized, so typing doesn't re-render their menus. */
+const ComposerOptions = memo(function ComposerOptions({ threadId, permissionMode, effort }: { threadId: string; permissionMode: PermissionMode; effort: EffortLevel }) {
+  return (
+    <PromptInputTools>
+      <PermissionSelect pill value={permissionMode} onChange={(mode) => window.nimis.setPermissionMode(threadId, mode).catch(showError)} />
+      <EffortSelect pill value={effort} onChange={(effort) => window.nimis.setEffort(threadId, effort).catch(showError)} />
+    </PromptInputTools>
+  );
+});
+
+/**
+ * The reply box under a thread. It holds the draft itself, so a keystroke re-renders only the
+ * composer, not the thread view and its timeline.
+ */
+const Composer = memo(function Composer({
+  threadId,
+  permissionMode,
+  effort,
+  busy,
+  canSend,
+  placeholder,
+  textareaRef,
+}: {
+  threadId: string;
+  permissionMode: PermissionMode;
+  effort: EffortLevel;
+  busy: boolean;
+  canSend: boolean;
+  placeholder: string;
+  textareaRef: RefObject<HTMLTextAreaElement | null>;
+}) {
+  const [draft, setDraft] = useState("");
+
+  const send = async () => {
+    const text = draft.trim();
+    if (!text) return;
+    setDraft("");
+    try {
+      await window.nimis.sendMessage(threadId, text);
+    } catch (err) {
+      setDraft(text);
+      showError(err);
+    }
+  };
+
+  return (
+    <PromptInput className={composerClass} onSubmit={() => void send()}>
+      <PromptInputBody>
+        <PromptInputTextarea ref={textareaRef} className="min-h-13" placeholder={placeholder} value={draft} disabled={!canSend} onChange={(e) => setDraft(e.target.value)} />
+      </PromptInputBody>
+      <PromptInputFooter>
+        <ComposerOptions threadId={threadId} permissionMode={permissionMode} effort={effort} />
+        {busy && !draft.trim() ? (
+          <StopButton onClick={() => window.nimis.interruptThread(threadId).catch(showError)} />
+        ) : (
+          <PromptInputSubmit className="rounded-full" disabled={!canSend || !draft.trim()} aria-label="Send">
+            <ArrowUp />
+          </PromptInputSubmit>
+        )}
+      </PromptInputFooter>
+    </PromptInput>
+  );
+});
+
+/**
+ * `onPlan`: the account is on a claude.ai plan, where usage is measured against limits rather than in dollars.
+ * Memoized: the app re-renders on every thread's updates, and this only needs to for its own.
+ */
+const ThreadView = memo(function ThreadView({
   thread,
   repo,
   titling,
@@ -829,7 +1055,6 @@ function ThreadView({
 }) {
   const { events, loaded } = useThreadEvents(thread.id, showError);
   const browser = useBrowserPanel(thread.id);
-  const [draft, setDraft] = useState("");
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [removeWorktree, setRemoveWorktree] = useState(true);
@@ -874,18 +1099,6 @@ function ThreadView({
     if (thread.settledAt !== null) return "Reply to take this thread back from settled…";
     if (thread.snoozedUntil !== null && !busy) return "Reply to bring this thread back from snoozed…";
     return busy ? "Queue a follow-up (sent once this turn ends)…" : "Reply to Claude…";
-  };
-
-  const send = async () => {
-    const text = draft.trim();
-    if (!text) return;
-    setDraft("");
-    try {
-      await window.nimis.sendMessage(thread.id, text);
-    } catch (err) {
-      setDraft(text);
-      showError(err);
-    }
   };
 
   const remove = async () => {
@@ -1002,31 +1215,15 @@ function ThreadView({
           {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
           {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
           <QueuePanel key={thread.id} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
-          <PromptInput className={composerClass} onSubmit={() => void send()}>
-            <PromptInputBody>
-              <PromptInputTextarea
-                ref={composer}
-                className="min-h-13"
-                placeholder={composerPlaceholder()}
-                value={draft}
-                disabled={!canSend}
-                onChange={(e) => setDraft(e.target.value)}
-              />
-            </PromptInputBody>
-            <PromptInputFooter>
-              <PromptInputTools>
-                <PermissionSelect pill value={thread.permissionMode} onChange={(mode) => window.nimis.setPermissionMode(thread.id, mode).catch(showError)} />
-                <EffortSelect pill value={thread.effort} onChange={(effort) => window.nimis.setEffort(thread.id, effort).catch(showError)} />
-              </PromptInputTools>
-              {busy && !draft.trim() ? (
-                <StopButton onClick={() => window.nimis.interruptThread(thread.id).catch(showError)} />
-              ) : (
-                <PromptInputSubmit className="rounded-full" disabled={!canSend || !draft.trim()} aria-label="Send">
-                  <ArrowUp />
-                </PromptInputSubmit>
-              )}
-            </PromptInputFooter>
-          </PromptInput>
+          <Composer
+            threadId={thread.id}
+            permissionMode={thread.permissionMode}
+            effort={thread.effort}
+            busy={busy}
+            canSend={canSend}
+            placeholder={composerPlaceholder()}
+            textareaRef={composer}
+          />
         </div>
       </div>
       {browser.open && (
@@ -1062,7 +1259,7 @@ function ThreadView({
       </AlertDialog>
     </div>
   );
-}
+});
 
 /** The header's Snooze button: a menu of the lengths from Settings. */
 function SnoozeMenu({ thread, settings, disabled }: { thread: Thread; settings: Settings | null; disabled: boolean }) {
@@ -1105,6 +1302,8 @@ function SnoozedBanner({ thread }: { thread: Thread }) {
 
 /** Above a settled thread's composer: when it was settled and what cleanup will do. */
 function SettledBanner({ thread, settings }: { thread: Thread; settings: Settings | null }) {
+  // Its own tick: ThreadView is memoized, so the app's minute tick doesn't reach it.
+  useMinuteTick();
   const blocked = cleanupBlocked(thread, settings);
   const cleanup = cleanupText(thread, settings, true);
   return (
