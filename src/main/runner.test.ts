@@ -83,7 +83,7 @@ describe("ThreadRunner", () => {
     const canUseTool = session.options!.canUseTool as (name: string, input: unknown, options: Record<string, unknown>) => Promise<unknown>;
     const signal = new AbortController().signal;
     await canUseTool("Bash", { command: "ls" }, { signal, toolUseID: "toolu_1", agentID: "task_1", decisionReason: "asks" });
-    expect(requestApproval).toHaveBeenCalledWith("Bash", { command: "ls" }, "toolu_1", "asks", signal, "task_1");
+    expect(requestApproval).toHaveBeenCalledWith("Bash", { command: "ls" }, "toolu_1", "asks", signal, "task_1", false);
 
     await runner.stopTask("task_1");
     expect(session.stopTask).toHaveBeenCalledWith("task_1");

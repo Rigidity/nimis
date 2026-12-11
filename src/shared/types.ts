@@ -29,6 +29,18 @@ export function leastPermissive(a: PermissionMode, b: PermissionMode): Permissio
   return permissionWithin(a, b) ? a : b;
 }
 
+/**
+ * What a thread in "Bypass permissions" does with the calls Claude Code still asks about there: its
+ * safety checks (writes to .git, .claude or shell config files, a dangerous rm and the like).
+ */
+export type BypassAsks = "ask" | "approve" | "reject";
+
+export const BYPASS_ASKS: { value: BypassAsks; label: string }[] = [
+  { value: "ask", label: "Ask me" },
+  { value: "approve", label: "Approve them" },
+  { value: "reject", label: "Reject them" },
+];
+
 export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
 /** How much Claude thinks before answering. A model without a level runs at the nearest one it has. */
@@ -392,6 +404,11 @@ export interface Settings {
   worktreesDir: string;
   defaultModel: string;
   defaultPermissionMode: PermissionMode;
+  /**
+   * What threads in "Bypass permissions" do with the calls Claude Code still asks about there. Questions
+   * for the user (AskUserQuestion) and the user's own `permissions.ask` rules always ask.
+   */
+  bypassAsks: BypassAsks;
   defaultEffort: EffortLevel;
   /** Name threads from what they're about, and rename them as the work moves on. */
   autoTitle: boolean;

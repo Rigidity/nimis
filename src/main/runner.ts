@@ -60,6 +60,8 @@ export interface RunnerHooks {
     signal: AbortSignal,
     /** Set when a sub-agent made the call: its task id. */
     agentId?: string,
+    /** Whether one of the user's own `permissions.ask` rules made Claude Code ask. */
+    askRule?: boolean,
   ): Promise<PermissionResult>;
   /** The session ended, either because it was stopped or because it failed. */
   onExit(error: Error | null): void;
@@ -149,8 +151,8 @@ export class ThreadRunner implements AgentRunner {
         },
         // Sub-agents' text and thinking too, not only their tool calls, so their whole chat can be shown.
         forwardSubagentText: true,
-        canUseTool: (toolName, input, { signal, decisionReason, toolUseID, agentID }) =>
-          hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID),
+        canUseTool: (toolName, input, { signal, decisionReason, toolUseID, agentID, matchedAskRule }) =>
+          hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID, matchedAskRule !== undefined),
       },
     });
     this.q = q;

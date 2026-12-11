@@ -15,6 +15,7 @@ import {
   modelLabel,
   modelOptions,
   PERMISSION_MODES,
+  BYPASS_ASKS,
   type PermissionMode,
   type PlanUsage,
   type Project,
@@ -1826,6 +1827,32 @@ function SettingsView({ settings, onPlan, onSaved }: { settings: Settings; onPla
         </SettingRow>
         <SettingRow title="Default permissions" description="How new threads handle tool calls. You can change it per thread.">
           <PermissionSelect value={draft.defaultPermissionMode} onChange={(v) => set("defaultPermissionMode", v)} />
+        </SettingRow>
+        <SettingRow
+          title="Safety checks in bypass mode"
+          description={
+            <>
+              Even in Bypass permissions, Claude Code still asks before some risky calls: writing to <code>.git</code>, <code>.claude</code> or shell
+              config files, a dangerous <code>rm</code>, and the like. Choose whether nimis asks you, approves them or rejects them. Questions Claude asks
+              you, and your own <code>permissions.ask</code> rules, always ask.
+              {draft.bypassAsks === "approve" && (
+                <span className="mt-1.5 flex gap-1.5 text-warning">
+                  <TriangleAlert className="mt-px size-3.5 shrink-0" />
+                  Nothing will stop a thread in Bypass permissions any more: a mistaken or prompt-injected command can delete files outside the worktree,
+                  rewrite git history or change your shell and Claude Code settings without you seeing it first.
+                </span>
+              )}
+              {draft.bypassAsks === "reject" && (
+                <span className="mt-1.5 flex gap-1.5 text-warning">
+                  <TriangleAlert className="mt-px size-3.5 shrink-0" />
+                  Threads that need one of these calls (editing a git hook or <code>.claude</code> settings, say) will be refused and have to work around it or
+                  stop.
+                </span>
+              )}
+            </>
+          }
+        >
+          <OptionSelect label="Safety checks in bypass mode" options={BYPASS_ASKS} value={draft.bypassAsks} onChange={(v) => set("bypassAsks", v)} />
         </SettingRow>
         <SettingRow title="Default reasoning effort" description="How much new threads think before answering. You can change it per thread at any time.">
           <EffortSelect value={draft.defaultEffort} onChange={(v) => set("defaultEffort", v)} />

@@ -27,6 +27,7 @@ import {
   type ThreadLink,
   type ThreadQueue,
   cleanupDueAt,
+  BYPASS_ASKS,
   DEFAULT_SNOOZE_MINUTES,
   MAX_SNOOZE_MINUTES,
   MAX_SNOOZE_OPTIONS,
@@ -240,11 +241,15 @@ function checkSnoozeMinutes(value: unknown): number[] {
   return minutes;
 }
 
+/** Tools whose approval is really a question for the user, which nimis can't answer for them. */
+const USER_INPUT_TOOLS = new Set(["AskUserQuestion", "ExitPlanMode"]);
+
 export const DEFAULT_SETTINGS: Settings = {
   branchPrefix: "nimis/",
   worktreesDir: join(homedir(), ".nimis", "worktrees"),
   defaultModel: "claude-opus-5-5",
   defaultPermissionMode: "default",
+  bypassAsks: "ask",
   defaultEffort: "medium",
   autoTitle: true,
   titleMaxWords: 4,
@@ -867,6 +872,9 @@ export class Backend {
     if (patch.branchPrefix !== undefined && !(await isValidBranchPrefix(patch.branchPrefix))) {
       throw new Error(`"${patch.branchPrefix}" can't start a git branch name. Use something like "nimis/" or "yourname/".`);
     }
+    if (patch.bypassAsks !== undefined && !BYPASS_ASKS.some((o) => o.value === patch.bypassAsks)) {
+      throw new Error(`"${patch.bypassAsks}" isn't one of the choices for calls asked about in bypass mode.`);
+    }
     const merged = { ...this.getSettings(), ...patch };
     for (const key of ["editor", "terminal"] as const) {
       const choice = patch[key];
@@ -1457,8 +1465,8 @@ export class Backend {
       const created: AgentRunner = (runner = this.createRunner(thread, {
         onMessage: (m) => this.onSdkMessage(threadId, m),
         nimis: nimisMcp(this, threadId),
-        requestApproval: (toolName, input, toolUseId, reason, signal, agentId) =>
-          this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId),
+        requestApproval: (toolName, input, toolUseId, reason, signal, agentId, askRule) =>
+          this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, askRule),
         browserTools: this.options.browser && browserTools(threadId, thread.projectId, this.options.browser),
         onExit: (error) => {
           // A session stopped earlier can finish exiting after a new one has started; leave that one be.
@@ -2260,7 +2268,14 @@ export class Backend {
     reason: string | undefined,
     signal: AbortSignal,
     agentId?: string,
+    askRule = false,
   ): Promise<PermissionResult> {
+    const answer = this.bypassAnswer(threadId, toolName, askRule);
+    if (answer === "approve") return Promise.resolve({ behavior: "allow", updatedInput: input });
+    if (answer === "reject") {
+      this.appendEvent(threadId, { kind: "denied", toolUseId });
+      return Promise.resolve({ behavior: "deny", message: "Denied by nimis: its settings reject the calls Claude Code asks about in bypass permissions mode. Don't retry it; tell the user what you needed it for." });
+    }
     const request: ApprovalRequest = { id: randomUUID(), threadId, toolUseId, toolName, input, reason, ...(agentId ? { agentId } : {}) };
     return new Promise((resolve) => {
       // Only the first of several approvals at once starts the thread needing the user.
@@ -2273,6 +2288,18 @@ export class Backend {
       this.emit({ type: "approval-requested", request });
       if (!alreadyWaiting) this.emit({ type: "thread-attention", threadId, reason: "approval" });
     });
+  }
+
+  /**
+   * How nimis answers a call Claude Code asks about without the user, or null to ask them: only in
+   * "Bypass permissions", where the bypassAsks setting decides. Questions for the user need their
+   * answers, and their own ask rules are their stated wish to be asked, so those always ask.
+   */
+  private bypassAnswer(threadId: string, toolName: string, askRule: boolean): "approve" | "reject" | null {
+    if (askRule || USER_INPUT_TOOLS.has(toolName)) return null;
+    if (this.store.getThread(threadId)?.permissionMode !== "bypassPermissions") return null;
+    const setting = this.getSettings().bypassAsks;
+    return setting === "approve" || setting === "reject" ? setting : null;
   }
 
   resolveApproval(id: string, allow: boolean, message?: string): void {
