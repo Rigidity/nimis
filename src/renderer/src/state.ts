@@ -98,6 +98,8 @@ export function useBackendState() {
           break; // An alert; handled by useAttentionAlerts.
         case "speech-updated":
           break; // Handled by useSpeechState (VoiceInput.tsx).
+        case "open-thread":
+          break; // Handled by App.
         case "schedules-changed":
           break; // Handled by useSchedules (Schedules.tsx).
         default: {

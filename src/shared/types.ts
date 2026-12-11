@@ -186,6 +186,11 @@ export interface Thread {
   attentionAt: number | null;
   /** The issues, PRs and tickets linked to the thread (not ones removed from it), oldest first. */
   links: ThreadLink[];
+  /**
+   * The thread whose agent started this one through nimis's tools (create_thread), or null if the
+   * user started it, or that thread has been deleted.
+   */
+  parentId: string | null;
   /** Where the thread was forked from, if it's a fork (see NimisApi.createThread's `fork`). */
   forkedFrom: ForkOrigin | null;
 }
@@ -221,6 +226,37 @@ export type LinkKind = "github-issue" | "github-pr" | "jira";
 /** A GitHub issue's or PR's state, as nimis stores it on a link. */
 export type GitHubState = "open" | "draft" | "merged" | "closed";
 
+/** How a PR's checks stand on its latest commit, as GitHub rolls them up. */
+export type ChecksState = "passing" | "failing" | "pending";
+
+/** What a PR's reviews decide, as GitHub sums them up. */
+export type ReviewState = "approved" | "changes-requested" | "review-required";
+
+/** A check that failed on a PR's latest commit. */
+export interface FailedCheck {
+  name: string;
+  /** Where its details are (a CI run's page), if GitHub gave one. */
+  url: string | null;
+  /** What the check said about itself (its output's title and summary, or a status's description), shortened; null if nothing. */
+  summary: string | null;
+}
+
+/** An open PR's CI and review status. */
+export interface PrStatus {
+  /** The commit the checks ran on, or null if GitHub didn't say. */
+  head: string | null;
+  /** Null when the commit has no checks. */
+  checks: ChecksState | null;
+  /** The checks that failed (some may have while others still run). */
+  failed: FailedCheck[];
+  /** How many checks haven't finished yet. */
+  running: number;
+  /** Null when the repository doesn't require reviews and nobody has reviewed. */
+  review: ReviewState | null;
+  /** Review threads not resolved yet (of the first 100). */
+  unresolved: number;
+}
+
 /** What the thread is doing with the linked item. */
 export type LinkRole = "implementing" | "reviewing";
 
@@ -245,6 +281,8 @@ export interface ThreadLink {
   title: string | null;
   /** GitHub: "open", "draft", "merged" or "closed"; Jira: its status name. Null until known. */
   state: string | null;
+  /** An open or draft PR's checks and reviews, as GitHub last reported them. Null for anything else, or until GitHub has been asked. */
+  pr: PrStatus | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -315,6 +353,20 @@ export function parseSnoozeLength(text: string): number | null {
 }
 
 /**
+ * A background task (a command run with `run_in_background`, a background sub-agent, a workflow…) that
+ * a thread's session was running when nimis quit, which ended it.
+ */
+export interface LostTask {
+  /** Claude Code's task id. */
+  id: string;
+  /** Claude Code's task type, such as "local_bash" or "local_agent", if it gave one. */
+  type?: string;
+  description: string;
+  /** The command, for a background Bash command whose call nimis stored. */
+  command?: string;
+}
+
+/**
  * One entry in a thread's timeline. `sdk` entries hold a raw Agent SDK message;
  * the others are produced by nimis itself.
  */
@@ -343,8 +395,10 @@ export type ThreadEvent =
    * session to carry on, if one was needed; it stands for `covers`, the messages the session had
    * received but not answered, so they count as answered once it is (none, for a turn Claude Code
    * started by itself). `resends` are the messages the session never received, sent again after it.
+   * `lostTasks` are the background tasks the restart ended, which the hidden message named.
+   * `turnEnded` means no turn was cut off: the thread was resumed only because it lost those tasks.
    */
-  | { kind: "resumed"; uuid?: string; covers: string[]; resends?: string[] }
+  | { kind: "resumed"; uuid?: string; covers: string[]; resends?: string[]; lostTasks?: LostTask[]; turnEnded?: true }
   /**
    * Plan usage as the turn whose result follows it ended. Only for claude.ai plans, not API keys.
    * `shares` estimates how much of each window's limit the turn itself used, by window id, for
@@ -358,7 +412,12 @@ export type ThreadEvent =
    * nimis settled the thread on its own because every PR linked to it was merged or closed (see
    * Settings.autoSettleMerged). `links` are the thread's PR links as they were then.
    */
-  | { kind: "auto-settled"; links: ThreadLink[] };
+  | { kind: "auto-settled"; links: ThreadLink[] }
+  /**
+   * Settings' disk cleanup removed the thread's worktree, keeping the thread. `branch` is the worktree's
+   * branch, which was kept if `branchKept` (it had unmerged commits) and deleted otherwise.
+   */
+  | { kind: "worktree-removed"; path: string; branch: string | null; branchKept: boolean };
 
 export interface StoredEvent {
   seq: number;
@@ -504,12 +563,22 @@ export interface Settings {
   autoLink: boolean;
   /** Settle a thread once every PR linked to it has been merged or closed (seen happen, not already so when linked). */
   autoSettleMerged: boolean;
+  /**
+   * Send a thread a message when checks fail, or new review comments arrive, on a PR it's
+   * implementing, so it can fix them. Off by default, since each message starts a turn.
+   */
+  notifyPrActivity: boolean;
   /** The lengths a thread can be snoozed for, in minutes, shortest first. */
   snoozeMinutes: number[];
   /** Play a sound when a thread needs the user (it finished, failed or wants an approval). */
   alertSound: boolean;
   /** Bounce the Dock icon (flash the taskbar button elsewhere) when a thread needs the user while nimis is in the background. */
   alertBounce: boolean;
+  /**
+   * Show a system notification when a thread needs the user while nimis is in the background (desktop
+   * app only): Allow and Deny on an approval's, Open on the others'.
+   */
+  alertNotify: boolean;
   /** The editor a thread's folder opens in: a preset id from EDITORS (src/shared/openIn.ts), or "custom" for `editorCommand`. */
   editor: string;
   /** The editor command when `editor` is "custom", run in the user's login shell with the folder as its last argument. */
@@ -610,6 +679,31 @@ export interface PlanUsage {
   windows: UsageWindow[];
   /** When Claude Code reported it. */
   at: number;
+}
+
+/**
+ * One finished turn in the usage history (see the turn_usage migration in src/main/db.ts). Kept
+ * after its thread and project are deleted.
+ */
+export interface TurnUsage {
+  threadId: string;
+  projectId: string;
+  /** The thread's title now, or its final title once it's deleted. */
+  threadTitle: string;
+  /** False once the thread is deleted. */
+  threadExists: boolean;
+  /** Null once the project is removed. */
+  projectName: string | null;
+  /** When the turn finished. */
+  at: number;
+  /** What the turn cost at API list prices. On a plan it's spent from the plan's limits instead. */
+  costUsd: number;
+  /**
+   * On a plan (a session that reported plan usage), the turn's estimated share of each limit it could
+   * be estimated for, by window id (empty until nimis has learned enough, see src/main/usage.ts).
+   * Null off a plan, as with an API key.
+   */
+  shares: Record<string, number> | null;
 }
 
 const WINDOW_LABELS: Record<string, string> = {
@@ -786,6 +880,41 @@ export interface FileChange {
 /** The two parts of a thread's diff: commits since its base, and what isn't committed yet. */
 export type ChangeSection = "committed" | "uncommitted";
 
+/** How much disk a worktree takes. */
+export interface WorktreeSize {
+  bytes: number;
+  /** How much of it is build output and installed dependencies (node_modules, target and the like). */
+  buildBytes: number;
+}
+
+/**
+ * A worktree nimis made or looks after, as Settings' disk cleanup lists it: one a thread owns, or any
+ * other in the worktrees folder. The user's own worktrees elsewhere aren't listed.
+ */
+export interface DiskWorktree {
+  projectId: string;
+  path: string;
+  /** The branch it has checked out, or null when detached. */
+  branch: string | null;
+  /** The thread it belongs to (or is being created for), or null when no thread has it. */
+  thread: { id: string; title: string; status: ThreadStatus; settled: boolean } | null;
+  /** Its folder is gone and git still lists it, until it's pruned. */
+  missing: boolean;
+  /** Locked with `git worktree lock`, so git won't remove or prune it. */
+  locked: boolean;
+  /** Why removing it would lose work (uncommitted changes, say), or null. */
+  atRisk: string | null;
+  /** Commits on it that no remote branch has (removing it keeps their branch), or null without a remote or folder. */
+  unpushed: number | null;
+  /** Why Remove isn't offered for it (it has a thread that isn't settled, say), or null when it is. */
+  notRemovable: string | null;
+}
+
+/** What pruning found: how many missing worktrees git was told to forget. */
+export interface PruneResult {
+  pruned: number;
+}
+
 /** Lines added and removed across a thread's changes, and how many files changed. */
 export interface ChangeTotals {
   added: number;
@@ -847,7 +976,9 @@ export type BackendEvent =
    */
   | { type: "thread-attention"; threadId: string; reason: AttentionReason }
   /** The voice input model started or finished downloading or loading, or failed. Not persisted. */
-  | { type: "speech-updated"; state: SpeechState };
+  | { type: "speech-updated"; state: SpeechState }
+  /** Show this thread: the user clicked its notification (desktop app only; not persisted). */
+  | { type: "open-thread"; threadId: string };
 
 /**
  * The tasks a thread's session is running now: their ids, and how many of them count as activity,
@@ -1040,8 +1171,23 @@ export interface NimisApi {
   /** The last counted change totals of each worktree thread, by thread id; threads not yet counted are left out. */
   changeTotals(): Promise<Record<string, ChangeTotals>>;
 
+  /** The worktrees nimis made or looks after, by project (see DiskWorktree), without their sizes. */
+  listDiskWorktrees(): Promise<DiskWorktree[]>;
+  /** How much disk one of the worktrees listDiskWorktrees lists takes. Refuses any other path. */
+  measureWorktree(path: string): Promise<WorktreeSize>;
+  /**
+   * Removes a worktree no thread has, or a settled thread's (which keeps the thread, settled, with its
+   * history). Refuses if that would lose work; a branch with commits that aren't merged is kept, and
+   * named in the result.
+   */
+  removeDiskWorktree(path: string): Promise<{ keptBranch: string | null }>;
+  /** Tells git to forget the listed worktrees whose folders are gone. Branches are kept. */
+  pruneMissingWorktrees(): Promise<PruneResult>;
+
   /** The plan's usage limits as last reported, or null before any session has reported them. */
   getUsage(): Promise<PlanUsage | null>;
+  /** Usage history: the turns that finished at or after `since` (ms since the epoch), oldest first. */
+  getUsageHistory(since: number): Promise<TurnUsage[]>;
 
   /** The thread's browser page, or null if it has none open. */
   getBrowser(threadId: string): Promise<BrowserState | null>;

@@ -45,7 +45,7 @@ function voiceModel(backend: Backend): SpeechModel {
 
 const noRelaunch = () => Promise.reject(new Error("Relaunching is only possible in the nimis app."));
 
-type Handlers = { [K in Exclude<keyof NimisApi, "onEvent">]: (...args: Parameters<NimisApi[K]>) => unknown };
+export type Handlers = { [K in Exclude<keyof NimisApi, "onEvent">]: (...args: Parameters<NimisApi[K]>) => unknown };
 
 /**
  * The request handlers behind `window.nimis`, independent of transport. Electron serves them
@@ -113,12 +113,18 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     getFileDiff: (threadId: string, section: ChangeSection, path: string, untracked: boolean) => backend.getFileDiff(threadId, section, path, untracked),
     changeTotals: () => backend.changeTotals(),
 
+    listDiskWorktrees: () => backend.listDiskWorktrees(),
+    measureWorktree: (path: string) => backend.measureWorktree(path),
+    removeDiskWorktree: (path: string) => backend.removeDiskWorktree(path),
+    pruneMissingWorktrees: () => backend.pruneMissingWorktrees(),
+
     getBrowser: (threadId: string) => backend.getBrowser(threadId),
     navigateBrowser: (threadId: string, navigation: BrowserNavigation) => backend.navigateBrowser(threadId, navigation),
     closeBrowser: (threadId: string) => backend.closeBrowser(threadId),
     placeBrowser: (threadId: string, rect: BrowserRect | null) => backend.placeBrowser(threadId, rect),
 
     getUsage: () => backend.getUsage(),
+    getUsageHistory: (since: number) => backend.getUsageHistory(since),
     listSchedules: () => backend.listSchedules(),
     createSchedule: (input: ScheduleInput) => backend.createSchedule(input),
     updateSchedule: (id: string, input: ScheduleInput) => backend.updateSchedule(id, input),

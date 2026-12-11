@@ -5,6 +5,7 @@ import {
   type ApprovalRequest,
   formatPercent,
   formatShare,
+  type LostTask,
   type MessageAttachment,
   type PlanUsage,
   resultFailed,
@@ -44,10 +45,14 @@ export type Item =
   | { kind: "linked"; key: string; link: ThreadLink }
   /** nimis settled the thread because its PRs were merged or closed; `links` are its PR links then. */
   | { kind: "auto-settled"; key: string; links: ThreadLink[] }
+  | { kind: "worktree-removed"; key: string; path: string; branch: string | null; branchKept: boolean }
   /** `setup` is true for a failure to create or set up the worktree. */
   | { kind: "error"; key: string; text: string; setup: boolean }
-  /** nimis restarted during the turn and picked it up again. */
-  | { kind: "resumed"; key: string }
+  /**
+   * nimis restarted during the turn and picked it up again. `lostTasks` are the background tasks the
+   * restart ended; with `turnEnded`, no turn was cut off and the thread was resumed only for them.
+   */
+  | { kind: "resumed"; key: string; lostTasks?: LostTask[]; turnEnded?: boolean }
   /**
    * `usage` is the plan's usage as the turn ended; null for API key sessions, which report cost
    * instead. `shares` is the turn's own estimated share of each limit, by window id.
@@ -202,13 +207,16 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
         stopped = true;
         break;
       case "resumed":
-        items.push({ kind: "resumed", key });
+        items.push({ kind: "resumed", key, ...(event.lostTasks?.length ? { lostTasks: event.lostTasks } : {}), ...(event.turnEnded ? { turnEnded: true } : {}) });
         break;
       case "linked":
         items.push({ kind: "linked", key, link: event.link });
         break;
       case "auto-settled":
         items.push({ kind: "auto-settled", key, links: event.links });
+        break;
+      case "worktree-removed":
+        items.push({ kind: "worktree-removed", key, path: event.path, branch: event.branch, branchKept: event.branchKept });
         break;
       case "usage":
         usage = event.usage;
@@ -453,4 +461,11 @@ export function toolCallState(tool: ToolItem, awaitingApproval: boolean, live: b
   if (tool.denied) return "output-denied";
   if (!tool.result) return live ? "input-available" : "interrupted";
   return tool.result.isError ? "output-error" : "output-available";
+}
+
+/** What a resumed row says about why nimis picked the thread up again. */
+export function resumedLabel(item: { lostTasks?: LostTask[]; turnEnded?: boolean }): string {
+  if (item.turnEnded) return "nimis restarted, which ended this thread's background tasks, and picked it up again";
+  if (item.lostTasks?.length) return "nimis restarted during this turn, which also ended its background tasks, and picked it up again";
+  return "nimis restarted during this turn and picked it up again";
 }

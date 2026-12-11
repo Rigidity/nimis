@@ -1,10 +1,11 @@
 import { join } from "node:path";
-import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from "electron";
 import type { BackendEvent } from "@shared/types";
 import { createHandlers } from "./api";
-import { Backend } from "./backend";
+import { Backend, DEFAULT_SETTINGS } from "./backend";
 import { Store } from "./db";
 import { ElectronBrowserHost } from "./electronBrowser";
+import { Notifier, ThreadOpener, withNotifications } from "./notifications";
 import { launch } from "./openIn";
 import { defaultRunRoot, readDatabaseState, Relauncher, removePidFile, writePidFile } from "./relaunch";
 import { WhisperSpeech } from "./speech";
@@ -27,6 +28,8 @@ const LOCK_WAIT_MS = 5_000;
 const iconFile = () => join(app.getAppPath(), "assets/icon-512.png");
 
 function createWindow(): void {
+  // A new window doesn't know the threads yet, and its page loading starts later (see ThreadOpener).
+  opener.loading();
   mainWindow = new BrowserWindow({
     width: 1400,
     height: 900,
@@ -42,6 +45,8 @@ function createWindow(): void {
       sandbox: true,
     },
   });
+  // Until the page has loaded its threads, a thread a notification opens waits (see ThreadOpener).
+  mainWindow.webContents.on("did-start-loading", () => opener.loading());
   mainWindow.on("closed", () => {
     mainWindow = null;
     // The pages were in the window; a new window starts without them.
@@ -60,10 +65,59 @@ function createWindow(): void {
   else void mainWindow.loadFile(join(import.meta.dirname, "../renderer/index.html"));
 }
 
+/** Brings the window forward, or opens a new one if it was closed. */
+function showWindow(): void {
+  if (!mainWindow) return createWindow();
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+/** Whether nimis is out of the user's sight: it has no window, or its window doesn't have the focus. */
+function inBackground(): boolean {
+  return !mainWindow || !mainWindow.isFocused();
+}
+
 function emit(event: BackendEvent): void {
   mainWindow?.webContents.send("nimis:event", event);
   if (event.type === "thread-attention") requestAttention();
+  notifier.handle(event);
 }
+
+/** System notifications for threads that need the user (the alertNotify setting); see notifications.ts. */
+const notifier = new Notifier({
+  show(spec, handlers) {
+    const notification = new Notification({
+      title: spec.title,
+      // Only macOS shows a subtitle; elsewhere it leads the text.
+      ...(process.platform === "darwin" ? { subtitle: spec.subtitle, body: spec.body } : { body: [spec.subtitle, spec.body].filter(Boolean).join("\n") }),
+      groupId: spec.threadId,
+      // The window plays the chime, if the alertSound setting is on.
+      silent: true,
+      actions: spec.actions.map((text) => ({ type: "button", text })),
+    });
+    notification.on("click", () => handlers.click());
+    notification.on("action", (e) => handlers.action(e.actionIndex));
+    notification.show();
+    // The notifier holds on to it until it's closed, which keeps its click and action handlers alive.
+    return notification;
+  },
+  inBackground,
+  // The backend can raise alerts while it starts, before it's assigned (DEFAULT_SETTINGS has notifications off).
+  settings: () => backend?.getSettings() ?? DEFAULT_SETTINGS,
+  thread: (threadId) => backend?.getThread(threadId),
+  projectName: (projectId) => backend?.listProjects().find((p) => p.id === projectId)?.name,
+  pendingApprovals: () => backend?.pendingApprovals() ?? [],
+  resolveApproval: (id, allow) => backend?.resolveApproval(id, allow),
+  openThread(threadId) {
+    showWindow();
+    // From a notification, nimis is in another app's way: bring it forward.
+    if (process.platform === "darwin") app.focus({ steal: true });
+    opener.open(threadId);
+  },
+});
+/** Shows the thread a clicked notification is about, once the window has loaded. */
+const opener = new ThreadOpener((threadId) => emit({ type: "open-thread", threadId }));
 
 /**
  * Bounces the Dock icon once (flashes the taskbar button elsewhere) when a thread needs the user while
@@ -71,7 +125,8 @@ function emit(event: BackendEvent): void {
  */
 function requestAttention(): void {
   // The backend can raise alerts while it starts, before it's assigned.
-  if (!mainWindow || mainWindow.isFocused() || !backend?.getSettings().alertBounce) return;
+  // Without a window there's nothing to flash, and on macOS (as before notifications) no bounce either.
+  if (!mainWindow || !inBackground() || !backend?.getSettings().alertBounce) return;
   if (process.platform === "darwin") app.dock?.bounce("informational");
   else mainWindow.flashFrame(true);
 }
@@ -84,7 +139,7 @@ function registerIpc(): void {
     emit: (state) => emit({ type: "relaunch-updated", state }),
     quit: () => app.quit(),
   });
-  const handlers = createHandlers(backend, {
+  const handlers = withNotifications(createHandlers(backend, {
     async pickDirectory() {
       const result = await dialog.showOpenDialog(mainWindow!, {
         title: "Add a project",
@@ -101,7 +156,7 @@ function registerIpc(): void {
     launch,
     relaunch: relauncher,
     speech: speech!,
-  });
+  }), notifier, opener);
   for (const [name, fn] of Object.entries(handlers)) {
     ipcMain.handle(`nimis:${name}`, (_e, ...args) => (fn as (...a: unknown[]) => unknown)(...args));
   }
@@ -124,9 +179,7 @@ const locked = takeSingleInstanceLock();
 app.on("second-instance", () => {
   // A nimis on its way out leaves the window to the one replacing it.
   if (quitting) return;
-  if (!mainWindow) return createWindow();
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.focus();
+  showWindow();
 });
 
 // `npm run relaunch` asks nimis to quit this way; quit as from the menu, so threads resume in the next one.
@@ -137,6 +190,8 @@ app.whenReady().then(async () => {
     app.quit();
     return;
   }
+  // A notification left from the last run (one that quit before clearing it, or crashed) does nothing now.
+  if (process.platform === "darwin") Notification.removeAll();
   const store = new Store(databaseFile());
   writePidFile(runRoot, { pid: process.pid, dir: app.getAppPath() });
   if (process.platform === "darwin") app.dock?.setIcon(iconFile());
@@ -157,6 +212,7 @@ app.whenReady().then(async () => {
 
 app.on("before-quit", () => {
   quitting = true;
+  notifier.clearAll();
   backend?.shutdown();
   speech?.close();
 });

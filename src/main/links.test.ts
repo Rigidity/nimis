@@ -99,6 +99,36 @@ describe("linksInUserText", () => {
     expect(refs("Fix #333 please")).toEqual(["github-issue acme/app#333 implementing"]);
   });
 
+  it("ignores code blocks and URLs in inline code: an example URL, a log, a command", () => {
+    const withJira = { repo: "acme/app", jiraSite: "https://acme.atlassian.net" };
+    expect(refs("Make chips for URLs like `https://github.com/acme/app/issues/3`, and fix https://github.com/acme/app/issues/9")).toEqual([
+      "github-issue acme/app#9 implementing",
+    ]);
+    expect(refs("The log says:\n```\nfetching https://github.com/acme/app/pull/4\nCLD-12 failed\n```\nWork on CLD-5", withJira)).toEqual([
+      "jira CLD-5 implementing",
+    ]);
+    expect(refs("~~~ts\nconst url = 'https://github.com/acme/app/issues/3';\n~~~\nand issue #4")).toEqual(["github-issue acme/app#4 implementing"]);
+    // An unclosed fence runs to the end; a fence line with an info string doesn't close one.
+    expect(refs("Fix issue #4:\n```\nhttps://github.com/acme/app/issues/3")).toEqual(["github-issue acme/app#4 implementing"]);
+    expect(refs("```\nhttps://github.com/acme/app/issues/3\n```js\nx\n```\nFix https://github.com/acme/app/issues/5")).toEqual([
+      "github-issue acme/app#5 implementing",
+    ]);
+    // "review" in a log doesn't make the message a review.
+    expect(refs("Fix https://github.com/acme/app/pull/4. Log:\n```\nreview failed\n```")).toEqual(["github-pr acme/app#4 implementing"]);
+  });
+
+  it("keeps refs written as inline code, and doesn't take stray backticks for code", () => {
+    const withJira = { repo: "acme/app", jiraSite: "https://acme.atlassian.net" };
+    // Agents write refs this way in the prompts they send other threads.
+    expect(refs("Implement `acme/app#61`, see `CLD-12`", withJira)).toEqual(["github-issue acme/app#61 implementing", "jira CLD-12 implementing"]);
+    expect(refs("Type a ` then fix https://github.com/acme/app/issues/3")).toEqual(["github-issue acme/app#3 implementing"]);
+    expect(refs("Use ``a ` b`` for https://github.com/acme/app/issues/3")).toEqual(["github-issue acme/app#3 implementing"]);
+    // A code span doesn't run across a blank line.
+    expect(refs("Don't add a ` to names.\n\nFix https://github.com/acme/app/issues/3 and then run `npm test`")).toEqual([
+      "github-issue acme/app#3 implementing",
+    ]);
+  });
+
   it("counts each item once", () => {
     expect(refs("issue #12 https://github.com/acme/app/issues/12 fixes #12")).toEqual(["github-issue acme/app#12 implementing"]);
   });
@@ -199,7 +229,36 @@ describe("gh commands", () => {
     expect(bash("gh pr edit 12 --body 'x'")).toMatchObject([{ role: "implementing", upgrades: true }]);
     expect(bash("gh pr merge 12 --squash")).toMatchObject([{ role: "implementing", upgrades: true }]);
     expect(bash("gh pr view 12")[0].upgrades).toBeFalsy();
-    expect(bash("gh issue view 5 --comments")).toMatchObject([{ kind: "github-issue", ref: "acme/app#5", role: "implementing", upgrades: false }]);
+  });
+
+  it("links an issue it reads as reviewing and one it makes a branch for as implementing, but not triage", () => {
+    expect(bash("gh issue view 5 --comments")).toMatchObject([{ kind: "github-issue", ref: "acme/app#5", role: "reviewing", upgrades: false }]);
+    expect(bash("gh issue view 15 --json body -q .body")).toMatchObject([{ ref: "acme/app#15", role: "reviewing" }]);
+    expect(bash("gh issue develop 7 --checkout")).toMatchObject([{ kind: "github-issue", ref: "acme/app#7", role: "implementing", upgrades: true }]);
+    expect(bash("gh issue develop --name rigidity/x -R other/lib 7")).toMatchObject([{ ref: "other/lib#7", role: "implementing" }]);
+    expect(bash("gh issue develop --branch-repo me/fork 7")).toMatchObject([{ ref: "acme/app#7", role: "implementing" }]);
+    // Listing an issue's branches only reads it; there -l is --list, not --label.
+    expect(bash("gh issue develop -l 7")).toMatchObject([{ ref: "acme/app#7", role: "reviewing", upgrades: false }]);
+    expect(bash("gh issue develop 7 --list")).toMatchObject([{ ref: "acme/app#7", role: "reviewing" }]);
+    expect(bash("gh issue edit 59 --body-file /tmp/body.md")).toEqual([]);
+    expect(bash("gh issue comment 5 --body 'Done'")).toEqual([]);
+    expect(bash("gh issue close 5")).toEqual([]);
+    expect(bash("gh issue reopen 5")).toEqual([]);
+    expect(bash('gh issue create --title "x" --body "y"', "https://github.com/acme/app/issues/46\n")).toEqual([]);
+  });
+
+  it("links only the issues a thread reads or develops when it also files and edits them", () => {
+    const command = [
+      "gh issue view 15 --json body -q .body",
+      'gh issue create --title "A" --body-file a.md',
+      'gh issue create --title "B" --body-file b.md',
+      "gh issue edit 47 --body-file b.md",
+      "gh issue develop 21 --checkout",
+    ].join(" && ");
+    expect(bash(command, "https://github.com/acme/app/issues/46\nhttps://github.com/acme/app/issues/47\n").map((l) => `${l.ref} ${l.role}`)).toEqual([
+      "acme/app#15 reviewing",
+      "acme/app#21 implementing",
+    ]);
   });
 
   it("honours -R/--repo, URLs and flags that take values", () => {
@@ -258,12 +317,18 @@ describe("MCP calls", () => {
       { role: "implementing", upgrades: true },
     ]);
     // GitHub's MCP comments on PRs through the issue tools; that says nothing about working on the PR.
-    expect(mcp("mcp__github__add_issue_comment", { owner: "o", repo: "r", issue_number: 4, body: "LGTM" }).links).toMatchObject([
-      { kind: "github-issue", ref: "o/r#4", upgrades: false },
+    // Filing, editing, commenting on or assigning issues is triage, as with gh (add_issue_comment
+    // comments on PRs too, which says nothing about working on one either).
+    expect(mcp("mcp__github__add_issue_comment", { owner: "o", repo: "r", issue_number: 4, body: "LGTM" }).links).toEqual([]);
+    expect(mcp("mcp__github__update_issue", { owner: "o", repo: "r", issue_number: 4, state: "closed" }).links).toEqual([]);
+    expect(mcp("mcp__github__issue_write", { owner: "o", repo: "r", issue_number: 4, method: "update", body: "x" }).links).toEqual([]);
+    expect(mcp("mcp__github__assign_copilot_to_issue", { owner: "o", repo: "r", issueNumber: 4 }).links).toEqual([]);
+    expect(mcp("mcp__github__create_issue", { owner: "o", repo: "r", title: "x" }, '{"number":46,"html_url":"https://github.com/o/r/issues/46"}').links).toEqual([]);
+    expect(mcp("mcp__plugin_github_github__issue_read", { owner: "o", repo: "r", issue_number: 9, method: "get" }).links).toMatchObject([
+      { kind: "github-issue", ref: "o/r#9", role: "reviewing", upgrades: false },
     ]);
-    expect(mcp("mcp__plugin_github_github__issue_read", { owner: "o", repo: "r", issue_number: 9 }).links).toMatchObject([
-      { kind: "github-issue", ref: "o/r#9", role: "implementing" },
-    ]);
+    expect(mcp("mcp__github__get_issue", { owner: "o", repo: "r", issue_number: 9 }).links).toMatchObject([{ ref: "o/r#9", role: "reviewing" }]);
+    expect(mcp("mcp__github__get_issue_comments", { owner: "o", repo: "r", issue_number: 9 }).links).toMatchObject([{ ref: "o/r#9", role: "reviewing" }]);
     expect(mcp("mcp__github__list_pull_requests", { owner: "o", repo: "r" }).links).toEqual([]);
     // Reviewing a PR, or bringing its branch up to date, isn't making or editing it.
     const review = JSON.stringify({ html_url: "https://github.com/o/r/pull/4#pullrequestreview-9" });
@@ -342,6 +407,7 @@ describe("mergeLink", () => {
     source: "auto",
     title: null,
     state: null,
+    pr: null,
     createdAt: 1,
     updatedAt: 1,
     dismissed: false,
@@ -352,6 +418,21 @@ describe("mergeLink", () => {
   it("adds a new link, implementing unless a role was given", () => {
     expect(mergeLink(undefined, pr, "user", fresh)).toMatchObject({ change: "added", record: { id: "new", role: "implementing", source: "user" } });
     expect(mergeLink(undefined, { ...pr, role: "reviewing" }, "auto", fresh)).toMatchObject({ change: "added", record: { role: "reviewing" } });
+  });
+
+  it("keeps a PR's checks and reviews unless GitHub says otherwise", () => {
+    const status = { head: "a", checks: "failing" as const, failed: [{ name: "test", url: null, summary: null }], running: 0, review: null, unresolved: 1 };
+    const stored = record({ state: "open", pr: status });
+    // Found in a message or tool call: no status, so the stored one stays.
+    expect(mergeLink(stored, pr, "auto", fresh)).toMatchObject({ change: null, record: { pr: status } });
+    // GitHub's same answer again isn't a change, even as a new object.
+    expect(mergeLink(stored, { ...pr, pr: structuredClone(status) }, "auto", fresh).change).toBeNull();
+    expect(mergeLink(stored, { ...pr, pr: { ...status, unresolved: 2 } }, "auto", fresh)).toMatchObject({ change: "updated", record: { pr: { unresolved: 2 } } });
+    // Merged or closed: cleared.
+    expect(mergeLink(stored, { ...pr, state: "merged", pr: null }, "auto", fresh)).toMatchObject({ change: "updated", record: { state: "merged", pr: null } });
+    expect(mergeLink(undefined, { ...pr, pr: status }, "auto", fresh).record.pr).toEqual(status);
+    // Added back after it was removed (and not looked at meanwhile): the next look starts afresh.
+    expect(mergeLink({ ...stored, dismissed: true }, pr, "user", fresh)).toMatchObject({ change: "added", record: { pr: null } });
   });
 
   it("lets detection upgrade its own link to implementing when the thread changed the PR, never downgrade it", () => {

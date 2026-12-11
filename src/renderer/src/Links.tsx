@@ -1,11 +1,11 @@
 // The issues, PRs and tickets linked to a thread: chips in its header, pills on its sidebar
 // row, rows in its timeline, and chips for such URLs in messages. linkView.ts holds the logic.
 
-import { ChevronDown, CircleCheck, CircleCheckBig, CircleDot, Copy, ExternalLink, Eye, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Hammer, Plus, Ticket, X, type LucideIcon } from "lucide-react";
+import { Check, ChevronDown, CircleCheck, CircleCheckBig, CircleDashed, CircleDot, Copy, ExternalLink, Eye, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Hammer, MessageSquare, Plus, Ticket, UserRoundCheck, UserRoundX, X, type LucideIcon } from "lucide-react";
 import { type ComponentProps, createContext, isValidElement, type ReactNode, useContext, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { defaultComponents, type ExtraProps } from "streamdown";
-import type { GitHubState, LinkKind, ThreadLink } from "@shared/types";
+import type { ChecksState, GitHubState, LinkKind, PrStatus, ReviewState, ThreadLink } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
@@ -13,7 +13,27 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn } from "@/lib/utils";
 import { count } from "./activity";
 import { showError } from "./errors";
-import { doneVerb, githubState, KIND_NOUN, listTail, linkedUrl, linkGroups, MAX_ROW_PILLS, linkTooltip, NO_JIRA_SITE, shortRef, textWithItems, threadLinkFor, type UrlItem, urlItem, writtenText } from "./linkView";
+import {
+  CHECKS_LABEL,
+  doneVerb,
+  githubState,
+  KIND_NOUN,
+  listTail,
+  linkedUrl,
+  linkGroups,
+  MAX_ROW_PILLS,
+  linkTooltip,
+  NO_JIRA_SITE,
+  prStatus,
+  REVIEW_LABEL,
+  shortRef,
+  textWithItems,
+  threadLinkFor,
+  unresolvedLabel,
+  type UrlItem,
+  urlItem,
+  writtenText,
+} from "./linkView";
 
 /**
  * What links in a thread's view are shown relative to: its project's GitHub repository, the thread's
@@ -41,6 +61,34 @@ function LinkIcon({ kind, state, className }: { kind: LinkKind; state?: string |
   return <Icon className={cn("size-3.25 shrink-0", shown?.className, className)} />;
 }
 
+const CHECKS_ICON: Record<ChecksState, { icon: LucideIcon; className: string }> = {
+  passing: { icon: Check, className: "text-success" },
+  failing: { icon: X, className: "text-destructive" },
+  pending: { icon: CircleDashed, className: "text-warning" },
+};
+
+/** Reviews worth an icon; "review required" is the usual state of an open PR, so it has none. */
+const REVIEW_ICON: Partial<Record<ReviewState, { icon: LucideIcon; className: string }>> = {
+  approved: { icon: UserRoundCheck, className: "text-success" },
+  "changes-requested": { icon: UserRoundX, className: "text-destructive" },
+};
+
+/**
+ * An open PR's checks (✓, ✗ or running) and, when it's approved or changes were requested, its review,
+ * as icons; with `words`, the review in words too ("approved").
+ */
+function PrStatusIcons({ pr, words, className }: { pr: PrStatus; words?: boolean; className?: string }) {
+  const checks = pr.checks && CHECKS_ICON[pr.checks];
+  const review = pr.review && REVIEW_ICON[pr.review];
+  return (
+    <>
+      {checks && <checks.icon className={cn("size-3.25 shrink-0", checks.className, className)} role="img" aria-label={CHECKS_LABEL[pr.checks!]} />}
+      {review && <review.icon className={cn("size-3.25 shrink-0", review.className, className)} role="img" aria-label={REVIEW_LABEL[pr.review!]} />}
+      {review && words && <span className={review.className}>{REVIEW_LABEL[pr.review!].toLowerCase()}</span>}
+    </>
+  );
+}
+
 const copyLink = (url: string) =>
   navigator.clipboard.writeText(url).then(
     () => toast.success("Copied the link"),
@@ -50,11 +98,19 @@ const copyLink = (url: string) =>
 /** A link in the thread header: opens in the browser on click, with a menu for the rest. */
 function LinkChip({ link, repo }: { link: ThreadLink; repo: string | null }) {
   const ref = shortRef(link.ref, repo);
+  const pr = prStatus(link);
   const body = (
     <>
       <LinkIcon kind={link.kind} state={link.state} />
       <span className="font-medium">{ref}</span>
       {link.role === "reviewing" && <Eye className="size-3! text-muted-foreground/70" role="img" aria-label="reviewing" />}
+      {pr && <PrStatusIcons pr={pr} words />}
+      {pr?.unresolved ? (
+        <span className="flex items-center gap-0.5 text-muted-foreground tabular-nums" role="img" aria-label={unresolvedLabel(pr.unresolved)!}>
+          <MessageSquare className="size-3!" />
+          {pr.unresolved}
+        </span>
+      ) : null}
     </>
   );
   const chip = "flex h-full items-center gap-1 rounded-l-[5px] pr-1 pl-1.5 text-foreground/85";
@@ -187,9 +243,16 @@ export function LinkChips({ threadId, links, repo }: { threadId: string; links: 
   );
 }
 
+/** An open PR's checks and review in a sidebar row, small; nothing for anything else. */
+function RowPrStatus({ link }: { link: ThreadLink }) {
+  const pr = prStatus(link);
+  return pr ? <PrStatusIcons pr={pr} className="size-2.75" /> : null;
+}
+
 /**
- * A sidebar row's links: a pill for each (icon and short ref) when there are few and they fit, else a
- * count of each kind, so issues and tickets aren't counted as PRs. Takes the row's spare width.
+ * A sidebar row's links: a pill for each (icon, short ref, and an open PR's checks and review) when
+ * there are few and they fit, else a count of each kind, so issues and tickets aren't counted as PRs,
+ * with the checks and review of a kind's only PR. Takes the row's spare width.
  */
 export function RowLinks({ links, repo }: { links: ThreadLink[]; repo: string | null }) {
   if (!links.length) return null;
@@ -230,12 +293,14 @@ function FittedLinks({ links, repo }: { links: ThreadLink[]; repo: string | null
             >
               <LinkIcon kind={link.kind} state={link.state} className="size-2.75" />
               {shortRef(link.ref, repo)}
+              <RowPrStatus link={link} />
             </span>
           ))
         : linkGroups(links).map((group) => (
             <span key={group.kind} className="flex shrink-0 items-center gap-0.5 pr-1 text-[11px] tabular-nums text-muted-foreground" aria-label={count(group.count, KIND_NOUN[group.kind])}>
               <LinkIcon kind={group.kind} state={group.lead.state} className="size-3" />
               {group.count}
+              {group.count === 1 && <RowPrStatus link={group.lead} />}
             </span>
           ))}
     </span>

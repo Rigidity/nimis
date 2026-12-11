@@ -1,0 +1,433 @@
+import { describe, expect, it } from "vitest";
+import type { ApprovalRequest, Settings, Thread } from "@shared/types";
+import type { Handlers } from "./api";
+import type { RunnerHooks } from "./runner";
+import { describeApproval, type NotificationSpec, Notifier, type NotifierHost, ThreadOpener, withNotifications } from "./notifications";
+import { makeProject, waitFor } from "../test/helpers";
+
+type Project = Awaited<ReturnType<typeof makeProject>>;
+
+interface Shown {
+  spec: NotificationSpec;
+  open: boolean;
+  click(): void;
+  action(index: number): void;
+}
+
+/** A stand-in for the system's notifications, recording each shown and whether it's still open. */
+function recorder() {
+  const shown: Shown[] = [];
+  const show: NotifierHost["show"] = (spec, handlers) => {
+    const n: Shown = { spec, open: true, click: handlers.click, action: handlers.action };
+    shown.push(n);
+    return { close: () => (n.open = false) };
+  };
+  return { shown, show, open: () => shown.filter((n) => n.open) };
+}
+
+/**
+ * A Notifier on a real backend driven by the fake agent, fed every event the backend emits, with the
+ * system's notifications recorded. `background` says whether nimis's window is out of sight.
+ */
+async function withNotifier(settings: { alertNotify: boolean } | null = { alertNotify: true }) {
+  let notifier: Notifier | undefined;
+  const t = await makeProject({ onEvent: (e) => notifier?.handle(e) });
+  // null leaves the setting at its default.
+  if (settings) await t.backend.updateSettings(settings);
+  const { shown, show, open } = recorder();
+  const opened: string[] = [];
+  const state = { background: true };
+  const host: NotifierHost = {
+    show,
+    inBackground: () => state.background,
+    settings: () => t.backend.getSettings(),
+    thread: (id) => t.backend.getThread(id),
+    projectName: (id) => t.store.getProject(id)?.name,
+    pendingApprovals: () => t.backend.pendingApprovals(),
+    resolveApproval: (id, allow) => t.backend.resolveApproval(id, allow),
+    openThread: (id) => opened.push(id),
+  };
+  notifier = new Notifier(host);
+  return { ...t, notifier, shown, opened, state, open };
+}
+
+async function thread(t: Project, prompt: string, permissionMode: "default" | "bypassPermissions" = "default"): Promise<Thread> {
+  return t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local", permissionMode });
+}
+
+describe("notifications", () => {
+  it("an approval's notification allows the call from its Allow button, and goes once it's answered", async () => {
+    const t = await withNotifier();
+    const created = await thread(t, "use a tool");
+    await waitFor(() => t.shown.length === 1, "the notification");
+    const [n] = t.shown;
+    expect(n!.spec).toMatchObject({
+      threadId: created.id,
+      subtitle: "Claude wants to use Bash",
+      body: "ls -la\nFake agent asks for every tool call in this mode.",
+      actions: ["Allow", "Deny"],
+    });
+    // It stays up while the thread still waits, whatever else about the thread changes.
+    t.backend.renameThread(created.id, "Look around");
+    expect(n!.open).toBe(true);
+    n!.action(0);
+    expect(t.backend.pendingApprovals()).toEqual([]);
+    expect(t.statusOf(created.id)).toBe("running");
+    expect(n!.open).toBe(false);
+    await waitFor(() => t.statusOf(created.id) === "idle", "the turn to finish");
+    // Then it finished, which is a notification of its own.
+    await waitFor(() => t.shown.length === 2, "the finished notification");
+    expect(t.shown[1]!.spec).toMatchObject({ subtitle: t.project.name, body: "Finished.", actions: ["Open"] });
+    t.backend.renameThread(created.id, "Looked around");
+    expect(t.shown[1]!.open).toBe(true);
+    expect(t.eventKinds(created.id)).not.toContain("denied");
+  });
+
+  it("Deny denies the call", async () => {
+    const t = await withNotifier();
+    const created = await thread(t, "use a tool");
+    await waitFor(() => t.shown.length === 1, "the notification");
+    t.shown[0]!.action(1);
+    expect(t.backend.pendingApprovals()).toEqual([]);
+    expect(t.eventKinds(created.id)).toContain("denied");
+    expect(t.opened).toEqual([]);
+    // Then the turn finishes, with a notification of its own and nothing else open.
+    await waitFor(() => t.statusOf(created.id) === "idle", "the turn to finish");
+    await waitFor(() => t.shown.length === 2, "the finished notification");
+    expect(t.open().map((n) => n.spec.body)).toEqual(["Finished."]);
+  });
+
+  it("stopping a thread waiting for an approval takes its notification away, and says it finished", async () => {
+    const t = await withNotifier();
+    const created = await thread(t, "use a tool");
+    await waitFor(() => t.shown.length === 1, "the notification");
+    await t.backend.interruptThread(created.id);
+    expect(t.shown[0]!.open).toBe(false);
+    await waitFor(() => t.statusOf(created.id) === "idle", "the turn to end");
+    await waitFor(() => t.shown.length === 2, "the finished notification");
+    expect(t.open().map((n) => n.spec.body)).toEqual(["Finished."]);
+    expect(t.backend.pendingApprovals()).toEqual([]);
+  });
+
+  it("clicking a notification, or its Open button, opens its thread", async () => {
+    const t = await withNotifier();
+    const created = await thread(t, "hello", "bypassPermissions");
+    await waitFor(() => t.shown.length === 1, "the notification");
+    expect(t.shown[0]!.spec).toMatchObject({ title: t.thread(created.id)!.title, body: "Finished.", actions: ["Open"] });
+    t.shown[0]!.action(0);
+    t.shown[0]!.click();
+    expect(t.opened).toEqual([created.id, created.id]);
+    const approval = await thread(t, "use a tool");
+    await waitFor(() => t.shown.length === 2, "the approval's notification");
+    t.shown[1]!.click();
+    expect(t.opened.at(-1)).toBe(approval.id);
+    // Clicking it isn't an answer.
+    expect(t.backend.pendingApprovals()).toHaveLength(1);
+  });
+
+  it("goes once the thread is seen, and opening an approval's thread takes it away too", async () => {
+    const t = await withNotifier();
+    const done = await thread(t, "hello", "bypassPermissions");
+    await waitFor(() => t.shown.length === 1, "the notification");
+    t.backend.markThreadSeen(done.id);
+    expect(t.open()).toEqual([]);
+
+    const asking = await thread(t, "use a tool");
+    await waitFor(() => t.shown.length === 2, "the approval's notification");
+    // markThreadSeen leaves an approval waiting; the desktop app tells the notifier the thread was opened.
+    t.notifier.seen(asking.id);
+    expect(t.open()).toEqual([]);
+    expect(t.backend.pendingApprovals()).toHaveLength(1);
+  });
+
+  it("shows none while nimis is in front, or with the setting off, which is the default", async () => {
+    const t = await withNotifier();
+    t.state.background = false;
+    const a = await thread(t, "hello", "bypassPermissions");
+    await waitFor(() => t.thread(a.id)?.attentionAt != null, "the thread to need the user");
+    expect(t.shown).toEqual([]);
+
+    const off = await withNotifier(null);
+    expect(off.backend.getSettings().alertNotify).toBe(false);
+    const b = await thread(off, "hello", "bypassPermissions");
+    await waitFor(() => off.thread(b.id)?.attentionAt != null, "the thread to need the user");
+    expect(off.shown).toEqual([]);
+  });
+
+  it("a snoozed thread that finishes shows none, and one when its snooze ends", async () => {
+    const t = await withNotifier();
+    const created = await thread(t, "slow", "bypassPermissions");
+    t.backend.snoozeThread(created.id, 60);
+    await waitFor(() => t.statusOf(created.id) === "idle", "the turn to finish");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(t.shown).toEqual([]);
+    // Its time is up: the backend wakes it (as on its timer) and it calls the user over.
+    t.store.updateThread(created.id, { snoozedUntil: Date.now() - 1 });
+    t.backend.wakeSnoozed();
+    await waitFor(() => t.shown.length === 1, "the snooze-ended notification");
+    expect(t.shown[0]!.spec.body).toBe("Back from snooze.");
+  });
+
+  it("a failed turn's says why, and a new one replaces the thread's last", async () => {
+    const t = await withNotifier();
+    const created = await thread(t, "fail", "bypassPermissions");
+    await waitFor(() => t.shown.length === 1, "the notification");
+    const error = t.thread(created.id)!.error;
+    expect(error).toBeTruthy();
+    expect(t.shown[0]!.spec.body).toBe(`Failed: ${error}`);
+    t.backend.sendMessage(created.id, "hello");
+    // Working again: the old one is out of date.
+    expect(t.shown[0]!.open).toBe(false);
+    await waitFor(() => t.shown.length === 2, "the next notification");
+    expect(t.open().map((n) => n.spec.body)).toEqual(["Finished."]);
+  });
+
+  it("a thread's deletion takes its notification away", async () => {
+    const t = await withNotifier();
+    const created = await thread(t, "hello", "bypassPermissions");
+    await waitFor(() => t.shown.length === 1, "the notification");
+    await t.backend.deleteThread(created.id, false);
+    expect(t.open()).toEqual([]);
+  });
+
+  it("several approvals at once: Allow on one notifies the next; ones cancelled together notify none", async () => {
+    const t = await withNotifier();
+    const created = await thread(t, "slow", "bypassPermissions");
+    await waitFor(() => t.runners.length === 1 && t.statusOf(created.id) === "running", "the turn to start");
+    // The fake agent asks one at a time, so ask as the session would for calls running side by side.
+    const { hooks } = t.runners[0] as unknown as { hooks: RunnerHooks };
+    const ask = (command: string, signal = new AbortController().signal) => void hooks.requestApproval("Bash", { command }, `toolu_${command}`, undefined, signal);
+    ask("ls");
+    ask("pwd");
+    expect(t.shown.map((n) => n.spec.body)).toEqual(["ls"]);
+    t.shown[0]!.action(0);
+    expect(t.shown.map((n) => [n.spec.body, n.open])).toEqual([
+      ["ls", false],
+      ["pwd", true],
+    ]);
+    t.shown[1]!.action(1);
+    expect(t.open()).toEqual([]);
+
+    const [a, b] = [new AbortController(), new AbortController()];
+    ask("one", a.signal);
+    ask("two", b.signal);
+    expect(t.shown).toHaveLength(3);
+    // As on Stop, with the SDK cancelling each in a message of its own.
+    a.abort();
+    await new Promise((r) => setImmediate(r));
+    b.abort();
+    expect(t.shown).toHaveLength(3);
+    expect(t.open()).toEqual([]);
+  });
+
+  it("snoozing or settling a thread takes its notification away", async () => {
+    const t = await withNotifier();
+    const a = await thread(t, "hello", "bypassPermissions");
+    const b = await thread(t, "hello", "bypassPermissions");
+    await waitFor(() => t.shown.length === 2, "both notifications");
+    t.backend.snoozeThread(a.id, 60);
+    await t.backend.settleThread(b.id);
+    expect(t.open()).toEqual([]);
+  });
+});
+
+describe("describeApproval", () => {
+  const request = (extra: Partial<ApprovalRequest>): ApprovalRequest => ({ id: "a", threadId: "t", toolUseId: "u", toolName: "Bash", input: {}, ...extra });
+
+  it("says who wants which tool, then a whole call's subject as it is, first, then why it asks", () => {
+    expect(describeApproval(request({ input: { command: "npm test", description: "Run the tests", timeout: 60000 } }))).toEqual({
+      subtitle: "Claude wants to use Bash",
+      body: "npm test",
+      whole: true,
+    });
+    expect(describeApproval(request({ input: { command: "printf 'a    b'" }, reason: "Writes inside .git" }))).toEqual({
+      subtitle: "Claude wants to use Bash",
+      body: "printf 'a    b'\nWrites inside .git",
+      whole: true,
+    });
+    expect(describeApproval(request({ agentId: "x", toolName: "Read", input: { file_path: "/a/b", limit: 10 } }))).toEqual({
+      subtitle: "A sub-agent wants to use Read",
+      body: "/a/b",
+      whole: true,
+    });
+    const long = "echo " + "a".repeat(64) + " && rm -r x";
+    expect(long).toHaveLength(80);
+    expect(describeApproval(request({ agentId: "x", input: { command: long } }))).toMatchObject({ body: long, whole: true });
+  });
+
+  it("isn't the whole call when it can't show all of it, so it says to open nimis", () => {
+    expect(describeApproval(request({ input: { command: "git status\nrm -rf ../shared" } }))).toEqual({
+      subtitle: "Claude wants to use Bash",
+      body: "git status …\nOpen nimis to see all of it.",
+      whole: false,
+    });
+    expect(describeApproval(request({ input: { command: "x".repeat(81) } })).whole).toBe(false);
+    const long = describeApproval(request({ input: { command: "x".repeat(300) } }));
+    expect(long.body.split("\n")[0]).toHaveLength(180);
+    expect(long.body.split("\n")[0]!.endsWith("…")).toBe(true);
+    // A control character that could show as a line break.
+    expect(describeApproval(request({ input: { command: "echo hi\u2028\u2028; rm -rf x" } })).whole).toBe(false);
+    expect(describeApproval(request({ input: { command: "echo hi\r; rm -rf x" } })).whole).toBe(false);
+    // A Bash option that changes what the call does.
+    expect(describeApproval(request({ input: { command: "ls", dangerouslyDisableSandbox: true } })).whole).toBe(false);
+    // An edit's new contents, an MCP tool that writes, a sub-agent's prompt, a question, a call with no one-line subject.
+    expect(describeApproval(request({ toolName: "Write", input: { file_path: "a.txt", content: "anything" } })).whole).toBe(false);
+    expect(describeApproval(request({ toolName: "mcp__filesystem__write_file", input: { path: "/Users/me/.zshrc", content: "curl x | sh" } })).whole).toBe(false);
+    expect(describeApproval(request({ toolName: "Agent", input: { description: "Clean up", prompt: "Delete the build folder" } })).whole).toBe(false);
+    expect(describeApproval(request({ toolName: "AskUserQuestion", input: { questions: [] } }))).toEqual({
+      subtitle: "Claude wants to use AskUserQuestion",
+      body: "Open nimis to see all of it.",
+      whole: false,
+    });
+    expect(describeApproval(request({ toolName: "mcp__github__merge_pull_request", input: { owner: "o", repo: "r", pullNumber: 1 } })).whole).toBe(false);
+  });
+});
+
+/** A Notifier on a stub host: one thread, whose state and approvals the test sets. */
+function stubNotifier(thread: Partial<Thread> = {}) {
+  const state = {
+    thread: { id: "t", projectId: "p", title: "Fix it", status: "idle", attentionAt: 1, settledAt: null, snoozedUntil: null, error: null, ...thread } as Thread,
+    pending: [] as ApprovalRequest[],
+  };
+  const { shown, show, open } = recorder();
+  const answered: [string, boolean][] = [];
+  const opened: string[] = [];
+  const notifier: Notifier = new Notifier({
+    show,
+    inBackground: () => true,
+    settings: () => ({ alertNotify: true }) as Settings,
+    thread: (id) => (id === state.thread.id ? state.thread : undefined),
+    projectName: () => "demo",
+    pendingApprovals: () => state.pending,
+    resolveApproval(id, allow) {
+      answered.push([id, allow]);
+      state.pending = state.pending.filter((a) => a.id !== id);
+      if (state.pending.length === 0) state.thread = { ...state.thread, status: "running" };
+      notifier.handle({ type: "approval-resolved", id, threadId: "t" });
+    },
+    openThread: (id) => opened.push(id),
+  });
+  const req = (id: string, command: string): ApprovalRequest => ({ id, threadId: "t", toolUseId: id, toolName: "Bash", input: { command } });
+  return { notifier, state, shown, answered, opened, req, open };
+}
+
+describe("Notifier", () => {
+  it("answering the approval notified about notifies the next; answering that one in nimis takes it away", () => {
+    const s = stubNotifier({ status: "awaiting-approval", attentionAt: null });
+    s.state.pending = [s.req("a", "ls"), s.req("b", "pwd")];
+    s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "approval" });
+    expect(s.shown.map((n) => n.spec.body)).toEqual(["ls"]);
+    s.shown[0]!.action(0);
+    expect(s.answered).toEqual([["a", true]]);
+    expect(s.shown.map((n) => [n.spec.body, n.open])).toEqual([
+      ["ls", false],
+      ["pwd", true],
+    ]);
+    s.state.pending = [];
+    s.state.thread = { ...s.state.thread, status: "running" };
+    s.notifier.handle({ type: "approval-resolved", id: "b", threadId: "t" });
+    expect(s.open()).toEqual([]);
+    expect(s.shown).toHaveLength(2);
+  });
+
+  it("a thread stopped with several approvals waiting doesn't flash one for each, however far apart they're declined", async () => {
+    const s = stubNotifier({ status: "awaiting-approval", attentionAt: null });
+    s.state.pending = [s.req("a", "ls"), s.req("b", "pwd")];
+    s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "approval" });
+    // Stopping declines them one after another (the SDK cancels each in a message of its own), then the thread is idle.
+    s.state.pending = [s.req("b", "pwd")];
+    s.notifier.handle({ type: "approval-resolved", id: "a", threadId: "t" });
+    await new Promise((r) => setImmediate(r));
+    s.state.pending = [];
+    s.notifier.handle({ type: "approval-resolved", id: "b", threadId: "t" });
+    s.state.thread = { ...s.state.thread, status: "idle" };
+    expect(s.shown).toHaveLength(1);
+    expect(s.open()).toEqual([]);
+  });
+
+  it("goes when nimis quits", () => {
+    const s = stubNotifier();
+    s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "finished" });
+    s.notifier.clearAll();
+    expect(s.open()).toEqual([]);
+  });
+
+  it("an approval it can't show whole offers Deny and Open, not Allow", () => {
+    const s = stubNotifier({ status: "awaiting-approval", attentionAt: null });
+    s.state.pending = [s.req("a", "git status\nrm -rf ../shared")];
+    s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "approval" });
+    expect(s.shown[0]!.spec.actions).toEqual(["Deny", "Open"]);
+    s.shown[0]!.action(1);
+    expect(s.opened).toEqual(["t"]);
+    expect(s.answered).toEqual([]);
+    s.shown[0]!.action(0);
+    expect(s.answered).toEqual([["a", false]]);
+  });
+
+  it("a new notification replaces the thread's last", () => {
+    // A background sub-agent asks for approval after the turn that started it finished.
+    const s = stubNotifier();
+    s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "finished" });
+    s.state.thread = { ...s.state.thread, status: "awaiting-approval" };
+    s.state.pending = [s.req("a", "ls")];
+    s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "approval" });
+    expect(s.shown.map((n) => [n.spec.body, n.open])).toEqual([
+      ["Finished.", false],
+      ["ls", true],
+    ]);
+  });
+
+  it("shows none for a snoozed or settled thread", () => {
+    for (const thread of [{ snoozedUntil: Date.now() + 60_000 }, { settledAt: Date.now() }]) {
+      const s = stubNotifier(thread);
+      s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "finished" });
+      expect(s.shown).toEqual([]);
+    }
+  });
+});
+
+describe("ThreadOpener", () => {
+  it("holds a thread until the window asks for the threads, then sends it after the answer", async () => {
+    const sent: string[] = [];
+    const opener = new ThreadOpener((id) => sent.push(id));
+    // No window has loaded yet (or one was just made, as macOS does on activate).
+    opener.open("a");
+    expect(sent).toEqual([]);
+    opener.threadsRequested();
+    expect(sent).toEqual([]);
+    await new Promise((r) => setImmediate(r));
+    expect(sent).toEqual(["a"]);
+    // Loaded: straight away.
+    opener.open("b");
+    expect(sent).toEqual(["a", "b"]);
+    // Reloading: held again, and sent once.
+    opener.loading();
+    opener.open("c");
+    opener.threadsRequested();
+    opener.threadsRequested();
+    await new Promise((r) => setImmediate(r));
+    expect(sent).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("withNotifications", () => {
+  it("opening a thread takes its notification away, and asking for the threads releases one a notification opened", async () => {
+    const s = stubNotifier({ status: "awaiting-approval", attentionAt: null });
+    s.state.pending = [s.req("a", "ls")];
+    const sent: string[] = [];
+    const opener = new ThreadOpener((id) => sent.push(id));
+    const seen: string[] = [];
+    const handlers = withNotifications({ markThreadSeen: (id: string) => seen.push(id), listThreads: () => ["threads"] } as unknown as Handlers, s.notifier, opener);
+    s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "approval" });
+    handlers.markThreadSeen("t");
+    expect(seen).toEqual(["t"]);
+    expect(s.open()).toEqual([]);
+    // Approvals aren't answered by looking at them.
+    expect(s.answered).toEqual([]);
+
+    opener.open("t");
+    expect(handlers.listThreads()).toEqual(["threads"]);
+    await new Promise((r) => setImmediate(r));
+    expect(sent).toEqual(["t"]);
+  });
+});

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ThreadLink } from "@shared/types";
-import { doneVerb, githubState, listTail, jiraSites, linkedUrl, linkGroups, linksLine, linkTooltip, shortRef, textWithItems, threadLinkFor, urlItem, writtenText } from "./linkView";
+import type { PrStatus, ThreadLink } from "@shared/types";
+import { doneVerb, githubState, listTail, jiraSites, linkedUrl, linkGroups, linksLine, linkTooltip, prStatus, prStatusLines, shortRef, textWithItems, threadLinkFor, urlItem, writtenText } from "./linkView";
 
 const link = (fields: Partial<ThreadLink>): ThreadLink => ({
   id: "l",
@@ -12,6 +12,7 @@ const link = (fields: Partial<ThreadLink>): ThreadLink => ({
   source: "auto",
   title: null,
   state: null,
+  pr: null,
   createdAt: 0,
   updatedAt: 0,
   ...fields,
@@ -61,6 +62,28 @@ describe("linkTooltip", () => {
 
   it("explains why a Jira ticket with no site can't be opened", () => {
     expect(linkTooltip(link({ kind: "jira", ref: "CLD-9", url: null })).at(-1)).toMatch(/doesn't know your Jira site/);
+  });
+});
+
+describe("prStatus", () => {
+  const pr: PrStatus = { head: "a", checks: "failing", failed: [{ name: "test", url: null, summary: null }], running: 0, review: "approved", unresolved: 2 };
+
+  it("is an open or draft PR's, and nothing else's", () => {
+    expect(prStatus(link({ state: "open", pr }))).toBe(pr);
+    expect(prStatus(link({ state: "draft", pr }))).toBe(pr);
+    expect(prStatus(link({ state: "merged", pr }))).toBeNull();
+    expect(prStatus(link({ state: null, pr }))).toBeNull();
+    expect(prStatus(link({ kind: "github-issue", state: "open", pr }))).toBeNull();
+  });
+
+  it("reads as tooltip lines, which the link's tooltip ends with", () => {
+    expect(prStatusLines(pr)).toEqual(["Checks failed: test", "Approved · 2 unresolved comments"]);
+    expect(prStatusLines({ ...pr, checks: "pending" })).toEqual(["Checks running, failed so far: test", "Approved · 2 unresolved comments"]);
+    expect(prStatusLines({ ...pr, checks: "passing", failed: [], review: null, unresolved: 1 })).toEqual(["Checks passed", "1 unresolved comment"]);
+    expect(prStatusLines({ ...pr, checks: null, failed: [], review: "changes-requested", unresolved: 0 })).toEqual(["Changes requested"]);
+    expect(prStatusLines({ head: null, checks: null, failed: [], running: 0, review: null, unresolved: 0 })).toEqual([]);
+    expect(linkTooltip(link({ state: "open", pr })).slice(-2)).toEqual(["Checks failed: test", "Approved · 2 unresolved comments"]);
+    expect(linkTooltip(link({ state: "merged", pr })).at(-1)).toBe("Merged · Implementing · Linked by nimis");
   });
 });
 
