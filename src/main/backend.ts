@@ -816,7 +816,8 @@ export class Backend {
     const why = describeUsageStop(stop);
     for (const thread of this.store.listThreads()) {
       const id = thread.id;
-      this.cancelTitling(id);
+      // A branch name already suggested still names a worktree being set up.
+      this.cancelTitling(id, true);
       if (this.resumes.has(id)) {
         this.resumes.delete(id);
         this.cutOff(id, why);
@@ -1801,12 +1802,8 @@ export class Backend {
    * as are threads already being named. Resolves once they're all done, with how many got a new title, how
    * many failed and the first failure's message. A call while a run is going joins that run.
    */
-  regenerateOpenTitles(): Promise<BulkTitleResult> {
-    try {
-      this.checkUsageStop();
-    } catch (err) {
-      return Promise.reject(err);
-    }
+  async regenerateOpenTitles(): Promise<BulkTitleResult> {
+    this.checkUsageStop();
     this.bulkTitling ??= this.runBulkTitling().finally(() => (this.bulkTitling = null));
     return this.bulkTitling;
   }
@@ -1832,6 +1829,9 @@ export class Backend {
       }
     };
     await Promise.all(Array.from({ length: BULK_TITLE_CONCURRENCY }, worker));
+    // Cut short: the calls in flight were cancelled and the rest skipped.
+    const stop = this.stopped();
+    if (stop) throw new Error(`Renamed ${result.renamed} ${result.renamed === 1 ? "thread" : "threads"} before ${describeUsageStop(stop)}`);
     return result;
   }
 
@@ -1933,10 +1933,10 @@ export class Backend {
     return Math.max(0, total - unanswered);
   }
 
-  private cancelTitling(threadId: string): void {
+  private cancelTitling(threadId: string, keepBranchName = false): void {
     this.retitleAfter.delete(threadId);
     // The branch follows a name the user sets, and a deleted or settled thread needs none.
-    this.branchNames.delete(threadId);
+    if (!keepBranchName) this.branchNames.delete(threadId);
     const current = this.titling.get(threadId);
     if (!current) return;
     current.abort.abort();

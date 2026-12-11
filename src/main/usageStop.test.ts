@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { type PlanUsage, usageStopFor } from "@shared/types";
+import { describeUsageStop, type PlanUsage, usageStopFor } from "@shared/types";
 import { resetFakeUsage } from "../sandbox/fakeRunner";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
@@ -31,8 +31,12 @@ describe("usageStopFor", () => {
     expect(usageStopFor(u, 50, now + 6000)).toMatchObject({ window: { id: "seven_day_opus" } });
   });
 
-  it("doesn't know when it lifts if a window past the threshold has no reset time", () => {
-    expect(usageStopFor(usage([["seven_day", 0.95, null]]), 90, 0)).toMatchObject({ liftsAt: null });
+  it("doesn't know when it lifts if a window past the threshold has no reset time, and says only the setting lifts it", () => {
+    const stop = usageStopFor(usage([["seven_day", 0.95, null]]), 90, 0)!;
+    expect(stop).toMatchObject({ liftsAt: null });
+    expect(describeUsageStop(stop)).toMatch(/Work can start again when you raise or turn off that setting \(Claude Code didn't say when the limit resets\)\.$/);
+    const known = usageStopFor(usage([["seven_day", 0.95, 5000]]), 90, 0)!;
+    expect(describeUsageStop(known, "3d 4h")).toMatch(/Work can start again when the weekly limit resets in 3d 4h, or when you raise or turn off that setting\.$/);
   });
 });
 
@@ -82,7 +86,10 @@ describe("stopping all work at a weekly usage threshold", () => {
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
     t.backend.sendMessage(thread.id, "queued");
     expect(t.queued(thread.id)).toEqual(["queued"]);
+    const idleEvents = t.backend.getEvents(first.id).length;
     await t.backend.updateSettings({ usageStopPercent: 10 });
+    // Its session stops too, but it wasn't working, so it says nothing.
+    expect(t.backend.getEvents(first.id)).toHaveLength(idleEvents);
     expect(t.statusOf(thread.id)).toBe("idle");
     expect(t.backend.getQueue(thread.id).paused).toMatch(/stopped all work/);
     expect(() => t.backend.resumeQueue(thread.id)).toThrow(STOPPED);
@@ -175,7 +182,7 @@ describe("stopping all work at a weekly usage threshold", () => {
     const renaming = t.backend.regenerateOpenTitles();
     await waitFor(() => titler.requests.length === 3, "the first few names");
     await t.backend.updateSettings({ usageStopPercent: 10 });
-    expect(await renaming).toMatchObject({ renamed: 0 });
+    await expect(renaming).rejects.toThrow(/^Renamed 0 threads before nimis stopped all work/);
     // The two still waiting are skipped.
     expect(titler.requests).toHaveLength(3);
   });

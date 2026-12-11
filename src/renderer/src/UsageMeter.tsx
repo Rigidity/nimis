@@ -133,7 +133,7 @@ export function UsageMeter({ usage, stopPercent }: { usage: PlanUsage | null; st
       {stopPercent !== null && (
         <div className={cn("mt-3 flex items-start gap-1.5 border-t pt-2.5 text-[11px]", stop ? "text-destructive" : "text-muted-foreground")}>
           <OctagonPause className="mt-px size-3 shrink-0" />
-          <span>{stop ? stopText(stop, now) : `nimis stops all work if a weekly limit reaches ${stopPercent}% (see Settings).`}</span>
+          <span>{stop ? stopText(stop) : `nimis stops all work if a weekly limit reaches ${stopPercent}% (see Settings).`}</span>
         </div>
       )}
       <div className="mt-3 border-t pt-2.5 text-[11px] text-muted-foreground">
@@ -144,7 +144,7 @@ export function UsageMeter({ usage, stopPercent }: { usage: PlanUsage | null; st
 }
 
 /** describeUsageStop, with how long until the limit resets. */
-const stopText = (stop: UsageStop, now: number) => describeUsageStop(stop, stop.liftsAt !== null && stop.liftsAt > now ? timeUntil(stop.liftsAt) : undefined);
+const stopText = (stop: UsageStop) => describeUsageStop(stop, stop.liftsAt !== null ? timeUntil(stop.liftsAt) : undefined);
 
 /**
  * Above a composer while work is stopped (see usageStopFor): why, and until when. Nothing
@@ -158,7 +158,7 @@ export function UsageStopBanner({ usage, stopPercent }: { usage: PlanUsage | nul
   return (
     <div role="status" className="mb-2 flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs">
       <OctagonPause className="mt-px size-3.5 shrink-0 text-destructive" />
-      <span className="min-w-0 flex-1">{stopText(stop, now)}</span>
+      <span className="min-w-0 flex-1">{stopText(stop)}</span>
     </div>
   );
 }
