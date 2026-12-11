@@ -90,9 +90,9 @@ describe("GhCli", () => {
     const answer = await gh.query({ repo: "cli/cli", numbers: [1, 99999999], heads: ["trunk"] }, dir, signal);
     expect(Object.keys(answer.items)).toEqual(["1"]);
     const a = args();
-    expect(a.slice(0, 3)).toEqual(["api", "graphql", "-f"]);
-    expect(a[3]).toMatch(/^query=query\(/);
-    expect(a.slice(4)).toEqual(["-f", "owner=cli", "-f", "name=cli", "-f", "h0=trunk"]);
+    expect(a.slice(0, 5)).toEqual(["api", "--hostname", "github.com", "graphql", "-f"]);
+    expect(a[5]).toMatch(/^query=query\(/);
+    expect(a.slice(6)).toEqual(["-f", "owner=cli", "-f", "name=cli", "-f", "h0=trunk"]);
   });
 
   it("says gh can't be used when it isn't installed or isn't logged in", async () => {

@@ -10,7 +10,7 @@ import { FakeTitler } from "../sandbox/fakeTitler";
 import { commit, isAlive, makeBackend, makeClone, makeProject, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
 import { Backend, type BackendOptions } from "./backend";
 import { GitHubUnavailable } from "./github";
-import { threadLinkFor } from "@shared/links";
+import { threadLinkFor } from "../renderer/src/linkView";
 import { MIGRATIONS, Store } from "./db";
 import type { Calibration } from "./usage";
 
@@ -2726,6 +2726,84 @@ describe("link status and auto-settle", () => {
     await t.backend.refreshLinks();
     expect(t.thread(crashed)!.settledAt).toBeNull();
     expect(t.thread(written)!.settledAt).toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("doesn't settle when the check after a stopped or failed turn is what sees the merge", async () => {
+    const t = await ghProject();
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open" });
+    t.github.put("acme/app", { kind: "github-pr", number: 2, title: "Two", state: "open" });
+    const stopped = await t.start("review PR #1", "local");
+    const failed = await t.start("review PR #2", "local");
+    await t.backend.refreshLinks();
+    t.backend.sendMessage(stopped, "slow");
+    t.backend.sendMessage(failed, "fail");
+    await waitFor(() => t.statusOf(stopped) === "running", "the turn");
+    // Merged on GitHub mid-turn, unseen until the check after the turn.
+    t.github.setState("acme/app", 1, "merged");
+    t.github.setState("acme/app", 2, "merged");
+    await t.backend.interruptThread(stopped);
+    await waitFor(() => t.statusOf(stopped) === "idle" && t.statusOf(failed) === "error", "the turns to end");
+    await t.backend.refreshLinks();
+    expect(t.link(stopped, "acme/app#1")?.state).toBe("merged");
+    expect(t.link(failed, "acme/app#2")?.state).toBe("merged");
+    expect(t.thread(stopped)!.settledAt).toBeNull();
+    expect(t.thread(failed)!.settledAt).toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("follows a branch PR that's reopened after being closed, and settles when it's merged", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    const ref = t.thread(id)!.links[0].ref;
+    const number = Number(ref.split("#")[1]);
+    t.github.setState("acme/app", number, "closed");
+    await t.backend.refreshLinks();
+    expect(t.settledBy(id)).toEqual([[`${ref} closed`]]);
+    t.backend.unsettleThread(id);
+    t.github.setState("acme/app", number, "open");
+    await t.backend.refreshLinks();
+    expect(t.link(id, ref)?.state).toBe("open");
+    t.github.setState("acme/app", number, "merged");
+    await t.backend.refreshLinks();
+    expect(t.settledBy(id)).toEqual([[`${ref} closed`], [`${ref} merged`]]);
+    t.backend.shutdown();
+  });
+
+  it("counts a PR opened after an unsettle, while GitHub hasn't answered about the older links", async () => {
+    const t = await ghProject();
+    t.github.put("acme/app", { kind: "github-issue", number: 1, title: "Bug", state: "open" });
+    const id = await t.start("fix issue #1");
+    await t.backend.refreshLinks();
+    await t.backend.settleThread(id);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    t.github.failWith = new Error("error connecting to api.github.com");
+    t.backend.unsettleThread(id);
+    await t.send(id, "openpr");
+    await t.send(id, "mergepr");
+    await waitFor(() => t.thread(id)!.settledAt !== null, "the thread to settle");
+    warn.mockRestore();
+    t.backend.shutdown();
+  });
+
+  it("runs a check asked for while another is in flight", async () => {
+    const t = await ghProject();
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open" });
+    t.github.put("other/lib", { kind: "github-pr", number: 5, title: "Five", state: "open" });
+    const one = await t.start("review PR #1", "local");
+    const other = await t.start("review other/lib#5", "local");
+    await t.backend.refreshLinks();
+    t.github.put("other/lib", { kind: "github-pr", number: 5, title: "Five, renamed", state: "open" });
+    let release!: () => void;
+    t.github.hold = new Promise((r) => (release = r));
+    const queries = t.github.queries.length;
+    const first = t.backend.refreshLinks(one);
+    await waitFor(() => t.github.queries.length > queries, "the first check");
+    const second = t.backend.refreshLinks(other);
+    release();
+    t.github.hold = null;
+    await Promise.all([first, second]);
+    expect(t.link(other, "other/lib#5")?.title).toBe("Five, renamed");
     t.backend.shutdown();
   });
 

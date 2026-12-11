@@ -1,7 +1,7 @@
 // Recognizing GitHub issue and PR URLs and Jira ticket URLs. Shared by link detection in the backend
 // (src/main/links.ts) and the renderer, which shows such URLs as compact chips.
 
-import type { LinkKind, ThreadLink } from "./types";
+import type { LinkKind } from "./types";
 
 /** A GitHub issue or PR URL: owner, repo, "pull" or "issues", number. */
 export const GITHUB_URL_SOURCE = String.raw`https?://(?:www\.)?github\.com/([\w.-]+)/([\w.-]+)/(pull|issues)/(\d+)`;
@@ -12,11 +12,6 @@ export const JIRA_URL_SOURCE = String.raw`(https?://[^\s/?#]+(?:/[^\s?#]*?)?)/br
 export const GITHUB_URL_TARGET = new RegExp(String.raw`^${GITHUB_URL_SOURCE}(?:[/?#]\S*)?$`, "i");
 /** A whole string that is a Jira ticket URL. */
 export const JIRA_URL_TARGET = new RegExp(String.raw`^${JIRA_URL_SOURCE}(?:[/?#]\S*)?$`);
-
-/** A thread's link to this item, if it has one. Refs match ignoring case, as links are stored. */
-export function threadLinkFor(ref: string, links: ThreadLink[]): ThreadLink | undefined {
-  return links.find((l) => l.ref.toLowerCase() === ref.toLowerCase());
-}
 
 /**
  * What a URL points at, if it's a GitHub issue or PR (or a page of one, like its files) or a Jira

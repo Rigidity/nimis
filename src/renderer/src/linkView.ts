@@ -2,7 +2,7 @@
 // and the GitHub and Jira URLs in messages that show as chips. Kept free of React so it can be unit
 // tested; Links.tsx renders it.
 
-import { GITHUB_URL_SOURCE, itemAtUrl, JIRA_URL_SOURCE, threadLinkFor } from "@shared/links";
+import { GITHUB_URL_SOURCE, itemAtUrl, JIRA_URL_SOURCE } from "@shared/links";
 import type { GitHubState, LinkKind, LinkSource, ThreadLink } from "@shared/types";
 
 /** "#12" for an issue or PR in the project's own repository, else the ref as stored ("owner/repo#12", "CLD-1234"). */
@@ -48,7 +48,10 @@ export function linkedUrl(snapshot: ThreadLink, links: ThreadLink[]): string | n
   return snapshot.url ?? threadLinkFor(snapshot.ref, links)?.url ?? null;
 }
 
-export { threadLinkFor };
+/** The thread's link to this item, if it has one. Refs match ignoring case, as links are stored. */
+export function threadLinkFor(ref: string, links: ThreadLink[]): ThreadLink | undefined {
+  return links.find((l) => l.ref.toLowerCase() === ref.toLowerCase());
+}
 
 /** The link a sidebar row shows: the first PR, else the first link. Null when the thread has none. */
 export function leadLink(links: ThreadLink[]): ThreadLink | null {

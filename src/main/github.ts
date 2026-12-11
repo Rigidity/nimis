@@ -44,6 +44,75 @@ export function isIssueNumber(n: number): boolean {
   return Number.isSafeInteger(n) && n > 0 && n <= 2_147_483_647;
 }
 
+/** How long a repository GitHub couldn't be asked about is left alone, the first time; it doubles each time after. */
+const RETRY_MS = 300_000;
+const RETRY_MAX_MS = 3_600_000;
+
+/** How long nothing is asked of GitHub after gh turned out to be missing or logged out. */
+const UNAVAILABLE_MS = 900_000;
+
+/** The most issue numbers and branches asked about in one gh call. */
+const MAX_NUMBERS = 50;
+const MAX_HEADS = 20;
+
+/**
+ * Asks a GitHub about repositories, a few dozen issues and branches per call, quietly: a repository
+ * it couldn't ask about is left alone for a while (5 minutes, doubling to an hour), everything is for
+ * 15 minutes when gh can't be used at all, and each of those is logged once when it starts.
+ */
+export class GitHubAsker {
+  private abort = new AbortController();
+  /** Repositories it couldn't ask about lately, by lowercase "owner/repo", and until when they're left alone. */
+  private retry = new Map<string, { failures: number; until: number }>();
+  /** Until when nothing is asked, because gh is missing or logged out; 0 when it was fine last time. */
+  private unavailableUntil = 0;
+
+  constructor(
+    private github: GitHub,
+    private now: () => number,
+  ) {}
+
+  /** Whether gh can't be used right now, so asking would only fail. */
+  get unavailable(): boolean {
+    return this.now() < this.unavailableUntil;
+  }
+
+  /** What GitHub says about a repository, or null if it couldn't be asked (or was left alone). Never rejects. */
+  async ask(repo: string, cwd: string, numbers: number[], heads: string[]): Promise<GitHubAnswer | null> {
+    const key = repo.toLowerCase();
+    const retry = this.retry.get(key);
+    if (this.unavailable || this.abort.signal.aborted || (retry && this.now() < retry.until)) return null;
+    try {
+      const answer: GitHubAnswer = { items: {}, heads: {} };
+      const [n, h] = [[...numbers], [...heads]];
+      while (n.length || h.length) {
+        const part = await this.github.query({ repo, numbers: n.splice(0, MAX_NUMBERS), heads: h.splice(0, MAX_HEADS) }, cwd, this.abort.signal);
+        Object.assign(answer.items, part.items);
+        Object.assign(answer.heads, part.heads);
+      }
+      this.retry.delete(key);
+      this.unavailableUntil = 0;
+      return answer;
+    } catch (err) {
+      if (this.abort.signal.aborted) return null;
+      if (err instanceof GitHubUnavailable) {
+        if (this.unavailableUntil === 0) console.warn(`[nimis] ${err.message}`);
+        this.unavailableUntil = this.now() + UNAVAILABLE_MS;
+        return null;
+      }
+      const failures = (retry?.failures ?? 0) + 1;
+      this.retry.set(key, { failures, until: this.now() + Math.min(RETRY_MS * 2 ** (failures - 1), RETRY_MAX_MS) });
+      if (failures === 1) console.warn(`[nimis] Couldn't check issues and PRs in ${repo}: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    }
+  }
+
+  /** Cancels calls in progress and asks nothing more; for when nimis quits. */
+  stop(): void {
+    this.abort.abort();
+  }
+}
+
 /** How many PRs per branch to look at; a branch rarely has more than one or two. */
 const PRS_PER_HEAD = 5;
 
@@ -131,7 +200,8 @@ export class GhCli implements GitHub {
   async query(q: GitHubQuery, cwd: string, signal: AbortSignal): Promise<GitHubAnswer> {
     const { query, variables } = buildQuery(q);
     // -f passes each value as a plain string (-F would read "@file" values from disk).
-    const args = ["api", "graphql", "-f", `query=${query}`, ...Object.entries(variables).flatMap(([k, v]) => ["-f", `${k}=${v}`])];
+    // Links are only ever github.com's, whatever host GH_HOST or gh's own config would pick.
+    const args = ["api", "--hostname", "github.com", "graphql", "-f", `query=${query}`, ...Object.entries(variables).flatMap(([k, v]) => ["-f", `${k}=${v}`])];
     const { stdout, error } = await this.run(args, cwd, signal);
     if (error && !stdout.trim()) throw error;
     return parseAnswer(q, stdout);
@@ -144,8 +214,8 @@ export class GhCli implements GitHub {
         gh,
         args,
         {
-          // The query names its repository, so where gh runs only matters for its config; a project
-          // folder that's gone mustn't look like gh missing (both are ENOENT).
+          // The query names its host and repository, so where gh runs doesn't change the answer; a
+          // project folder that's gone mustn't look like gh missing (both are ENOENT).
           cwd: existsSync(cwd) ? cwd : homedir(),
           signal,
           timeout: GH_TIMEOUT_MS,

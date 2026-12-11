@@ -172,6 +172,18 @@ export class FakeRunner implements AgentRunner {
     });
   }
 
+  /** What a PR trigger's command does in the fake GitHub, once it's allowed to run. */
+  private runPrTrigger(trigger: keyof typeof PR_TRIGGERS): PrOutcome {
+    const github = this.github;
+    if (!github) return { text: "gh: the fake agent has no fake GitHub to work in.", failed: true };
+    const { state, done } = PR_TRIGGERS[trigger];
+    if (!state) return { text: `https://github.com/${github.repo}/pull/${github.openPr(this.branch, `Work from ${this.branch}`).number}\n`, failed: false };
+    const pr = github.openPrsFrom(this.branch)[0];
+    if (!pr) return { text: `no open pull requests found for branch "${this.branch}"`, failed: true };
+    github.setState(github.repo, pr.number, state);
+    return { text: `✓ ${done} pull request ${github.repo}#${pr.number} (${pr.title})`, failed: false, changed: pr };
+  }
+
   private toolResult(toolUseId: string, content: ToolOutput, isError: boolean, parentToolUseId: string | null = null): void {
     this.emit({
       type: "user",
@@ -254,20 +266,9 @@ export class FakeRunner implements AgentRunner {
         const trigger = PR_TRIGGERS[prTrigger];
         const bash = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: trigger.command(this.branch), description: trigger.description } };
         this.assistant([{ type: "tool_use", id: bash.id, name: "Bash", input: bash.input }]);
-        const github = this.github;
-        // What the command did, once it's allowed to run.
-        const outcome: { text: string; failed: boolean; changed?: FakeItem } = { text: "", failed: false };
+        let outcome: PrOutcome = { text: "", failed: false };
         const ran = await callTool(bash.id, "Bash", bash.input, async () => {
-          if (!github) Object.assign(outcome, { text: "gh: the fake agent has no fake GitHub to work in.", failed: true });
-          else if (!trigger.state) outcome.text = `https://github.com/${github.repo}/pull/${github.openPr(this.branch, `Work from ${this.branch}`).number}\n`;
-          else {
-            const pr = github.openPrsFrom(this.branch)[0];
-            if (!pr) Object.assign(outcome, { text: `no open pull requests found for branch "${this.branch}"`, failed: true });
-            else {
-              github.setState(github.repo, pr.number, trigger.state);
-              Object.assign(outcome, { text: `✓ ${trigger.done} pull request ${github.repo}#${pr.number} (${pr.title})`, changed: pr });
-            }
-          }
+          outcome = this.runPrTrigger(prTrigger);
           return { content: [{ type: "text", text: outcome.text }], isError: outcome.failed };
         });
         if (outcome.changed) {
@@ -424,6 +425,9 @@ const PR_TRIGGERS = {
   mergepr: { command: () => "gh pr merge --squash", description: "Merge the PR", state: "merged", done: "Squashed and merged" },
   closepr: { command: () => "gh pr close", description: "Close the PR", state: "closed", done: "Closed" },
 } as const;
+
+/** What a PR trigger's command printed, and the PR it merged or closed. */
+type PrOutcome = { text: string; failed: boolean; changed?: FakeItem };
 
 /** A tool result's content: plain text, or content blocks as MCP tools return. */
 type ToolOutput = string | Record<string, unknown>[];
