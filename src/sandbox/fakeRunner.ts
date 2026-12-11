@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import { BROWSER_TOOL_PREFIX, type EffortLevel, type PermissionMode, type Thread } from "@shared/types";
+import { BROWSER_TOOL_PREFIX, type EffortLevel, type ForkOrigin, type PermissionMode, type Thread } from "@shared/types";
 import type { MessageContent } from "../main/attachments";
 import { RESUME_NUDGE, type Transcript } from "../main/resume";
 import type { AgentRunner, RunnerHooks, SafetyCheck } from "../main/runner";
@@ -41,6 +41,9 @@ export interface FakeRunnerOptions {
  *              "Ask before tools" mode. The turn ends once the foreground one is done; the background
  *              one reports in a turn of its own when it finishes, as Claude Code does. With "slow",
  *              each of their steps takes five times as long; with "broken", the background one fails.
+ * - "background" starts a Bash command in the background (`run_in_background`), as a task of its
+ *              own, and ends the turn while it runs. About 6 seconds later (30 with "slow") the
+ *              command finishes and the session reports it in a turn of its own, as Claude Code does
  * - "slow"     takes about 8 seconds, so Stop can be tested
  * - "fail"     ends the turn with an error result
  * - "apierror" ends the turn with an API error (subtype "success" with is_error, like a rate limit)
@@ -56,6 +59,10 @@ export interface FakeRunnerOptions {
  *              uses: links octo/demo#21 to the thread as "reviewing" (`mcp__nimis__link`), then
  *              lists the threads (`mcp__nimis__list_threads`), each needing approval in "Ask
  *              before tools" mode
+ * - "spawn"    starts two threads through nimis's own MCP tools, as a coordinator would: one in a
+ *              new worktree working slowly ("slow"), and one in the project folder that calls Bash
+ *              ("tool"), then sends that one a message (`mcp__nimis__create_thread`,
+ *              `mcp__nimis__send_message`), each needing approval in "Ask before tools" mode
  * - "openpr"   opens a PR from the thread's branch with `gh pr create`, in the fake GitHub
  * - "mergepr"  merges the thread's open PR with `gh pr merge` (no number: the branch's PR), in the
  *              fake GitHub, then reads it back with `gh pr view <n>`, which shows nimis it's merged;
@@ -96,8 +103,10 @@ export class FakeRunner implements AgentRunner {
   private github: FakeGitHub | undefined;
   private branch: string;
   private browseUrl: string;
-  /** Sub-agents running now, by task id. */
+  /** Sub-agents and background commands running now, by task id. */
   private tasks = new Map<string, FakeTask>();
+  /** Where this session was forked from, for a fork's first session; the echo says so. */
+  private forkedFrom: ForkOrigin | null;
 
   /** The thread's worktree, if it has one: the fake Edit really changes README.md there, so the changes panel has something to show. */
   private worktree: string | null;
@@ -108,6 +117,7 @@ export class FakeRunner implements AgentRunner {
     options: FakeRunnerOptions = {},
   ) {
     this.sessionId = thread.sessionId ?? randomUUID();
+    this.forkedFrom = thread.sessionId ? null : thread.forkedFrom;
     this.worktree = thread.worktreePath;
     this.mode = thread.permissionMode;
     this.effort = thread.effort;
@@ -364,18 +374,53 @@ export class FakeRunner implements AgentRunner {
   }
 
   /**
-   * A background agent ended: like Claude Code, the session takes a turn of its own to tell Claude,
-   * once any turn in progress is over. Its result carries no user_message_uuids, as with the real CLI.
+   * A background agent ended: unless it was stopped, the session reports it in a turn of its own.
    */
   private async backgroundAgentEnded(spec: AgentScript, outcome: AgentOutcome): Promise<void> {
-    if (outcome.status === "stopped" || this.stopped) return;
+    if (outcome.status === "stopped") return;
+    const ended = outcome.status === "failed" ? "failed" : "finished";
+    await this.reportInOwnTurn(`The background agent "${spec.description}" ${ended}: ${outcome.text}`);
+  }
+
+  /**
+   * Starts a Bash command in the background, like Claude Code's `run_in_background`: a local_bash
+   * task that ends `ms` later (or when it's stopped) with a task_notification, and, unless it was
+   * stopped, a turn of the session's own to report it. Returns the call's immediate output.
+   */
+  private backgroundCommand(toolUseId: string, description: string, ms: number): string {
+    const taskId = `b${randomUUID().slice(0, 8)}`;
+    const abort = new AbortController();
+    this.tasks.set(taskId, { taskId, toolUseId, abort, background: true });
+    this.emit({ type: "system", subtype: "task_started", task_id: taskId, tool_use_id: toolUseId, description, task_type: "local_bash", is_backgrounded: true });
+    const startedAt = Date.now();
+    void delay(ms * this.timeScale, abort.signal)
+      .then(
+        () => "completed" as const,
+        () => "stopped" as const,
+      )
+      .then(async (status) => {
+        this.tasks.delete(taskId);
+        // Like Claude Code: the task's own update first, then the notification.
+        this.emit({ type: "system", subtype: "task_updated", task_id: taskId, patch: { status: status === "completed" ? "completed" : "killed", end_time: Date.now() } });
+        const summary = status === "completed" ? `Background command "${description}" completed (exit code 0)` : `Background command "${description}" was stopped`;
+        this.emit({ type: "system", subtype: "task_notification", task_id: taskId, tool_use_id: toolUseId, status, output_file: `/tmp/fake/${taskId}.output`, summary, duration_ms: Date.now() - startedAt });
+        if (status === "completed") await this.reportInOwnTurn(`The background command "${description}" finished: every benchmark ran within 2% of the last run.`);
+      });
+    return `Command running in background with ID: ${taskId}. Output is being written to: /tmp/fake/${taskId}.output`;
+  }
+
+  /**
+   * Like Claude Code reporting a background task's end to Claude: once any turn in progress is over,
+   * the session takes a turn of its own. Its result carries no user_message_uuids, as with the real CLI.
+   */
+  private async reportInOwnTurn(text: string): Promise<void> {
+    if (this.stopped) return;
     while (this.busy) await delay(100 * this.timeScale);
     if (this.stopped) return;
     this.busy = true;
     const startedAt = Date.now();
     await delay(300 * this.timeScale);
-    const ended = outcome.status === "failed" ? "failed" : "finished";
-    this.assistant([{ type: "text", text: `The background agent "${spec.description}" ${ended}: ${outcome.text}` }]);
+    this.assistant([{ type: "text", text }]);
     this.totalCost += 0.005;
     this.emit({ type: "result", subtype: "success", is_error: false, result: "", duration_ms: Date.now() - startedAt, num_turns: 1, total_cost_usd: this.totalCost });
     this.busy = false;
@@ -490,6 +535,30 @@ export class FakeRunner implements AgentRunner {
         }
         await wait(300);
         this.assistant([{ type: "text", text: !ran ? "OK, I won't." : outcome.failed ? `That didn't work: ${outcome.text.trim()}` : `Done: ${outcome.text.trim()}` }]);
+      } else if (lower.includes("spawn")) {
+        steps++;
+        const calls = [
+          { input: { prompt: "Work slowly on the parser", title: "Parser work", workspace: "worktree" } },
+          { input: { prompt: "Run a tool to check the build", title: "Build check", workspace: "local" } },
+        ];
+        this.assistant([{ type: "text", text: "I'll split this up between two threads." }]);
+        const started: string[] = [];
+        for (const call of calls) {
+          const id = `toolu_${randomUUID().slice(0, 8)}`;
+          this.assistant([{ type: "tool_use", id, name: "mcp__nimis__create_thread", input: call.input }]);
+          await callTool(id, "mcp__nimis__create_thread", call.input, async () => {
+            const result = await this.hooks.nimis.call("create_thread", call.input);
+            if (!result.isError) started.push((JSON.parse(result.content[0].text) as { id: string }).id);
+            return result;
+          });
+        }
+        if (started[1]) {
+          const message = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { threadId: started[1], text: "Tell me when the build passes." } };
+          this.assistant([{ type: "tool_use", id: message.id, name: "mcp__nimis__send_message", input: message.input }]);
+          await callTool(message.id, "mcp__nimis__send_message", message.input, () => this.hooks.nimis.call("send_message", message.input));
+        }
+        await wait(300);
+        this.assistant([{ type: "text", text: started.length ? `I started ${started.length} threads.` : "I didn't start any threads." }]);
       } else if (lower.includes("mcp")) {
         steps++;
         const link = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { target: "octo/demo#21", role: "reviewing" } };
@@ -613,6 +682,15 @@ export class FakeRunner implements AgentRunner {
           this.toolResult(survey.id, "The user stopped this agent.", true);
           this.assistant([{ type: "text", text: "The survey agent was stopped, so I'll leave the survey for now. The test check is still running in the background." }]);
         }
+      } else if (lower.includes("background")) {
+        steps++;
+        const id = toolId();
+        const input = { command: "sleep 5 && npm run bench", description: "Run the benchmarks", run_in_background: true };
+        this.assistant([{ type: "text", text: "I'll run the benchmarks in the background." }, { type: "tool_use", id, name: "Bash", input }]);
+        const ms = lower.includes("slow") ? 30_000 : 6000;
+        const allowed = await callTool(id, "Bash", input, async () => ({ content: this.backgroundCommand(id, input.description, ms) }));
+        await wait(300);
+        this.assistant([{ type: "text", text: allowed ? "The benchmarks are running in the background. I'll report back when they finish." : "OK, I won't run them." }]);
       } else if (lower.includes("long") || lower.includes("essay")) {
         const reply = lower.includes("essay") ? ESSAY_REPLY : LONG_REPLY;
         // Stream it in chunks like the real SDK's partial messages, then send the finished block.
@@ -624,7 +702,9 @@ export class FakeRunner implements AgentRunner {
         }
         this.assistant([{ type: "text", text: reply }]);
       } else if (!lower.includes("fail") && !lower.includes("apierror")) {
-        this.assistant([{ type: "text", text: `You said: ${text}` }]);
+        // A fork's first reply says what it carries on from, as a real session would know it.
+        const fork = this.forkedFrom ? ` (carrying on from session ${this.forkedFrom.sessionId}, after message ${this.forkedFrom.messageUuid})` : "";
+        this.assistant([{ type: "text", text: `You said: ${text}${fork}` }]);
       }
 
       // Steering messages sent during the turn are read before it ends, as Claude Code folds them in,

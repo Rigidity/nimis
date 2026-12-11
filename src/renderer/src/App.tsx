@@ -1,5 +1,5 @@
-import { AlarmClock, AlarmClockOff, ArrowUp, CalendarClock, ChevronDown, ChevronRight, CircleCheck, Cpu, FileDiff, FolderPlus, GitBranch, Globe, HardDrive, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
-import { type DragEvent, memo, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { AlarmClock, AlarmClockOff, ArrowUp, CalendarClock, ChevronDown, ChevronRight, CircleCheck, Cpu, FileDiff, FolderPlus, GitBranch, GitFork, Globe, HardDrive, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { type CSSProperties, type DragEvent, Fragment, memo, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { FileUIPart } from "ai";
 import {
@@ -20,6 +20,7 @@ import {
   type Project,
   type RelaunchInfo,
   type Settings,
+  type TaskCounts,
   type Thread,
   type Workspace,
   isBusy,
@@ -61,10 +62,10 @@ import { Shimmer } from "@/components/ai-elements/shimmer";
 import { PromptInput, PromptInputBody, PromptInputFooter, PromptInputSubmit, PromptInputTextarea, PromptInputTools } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
 import { showError } from "./errors";
-import { LinkChips, LinkIndicator, LinksContext } from "./Links";
+import { LinkChips, LinksContext, RowLinks } from "./Links";
 import { jiraSites, linksLine } from "./linkView";
 import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
-import { activity, waitingOnUser } from "./activity";
+import { activity, count as countOf, waitingOnUser } from "./activity";
 import { CommandPalette, type ThreadCommands } from "./CommandPalette";
 import { shortcutFor, shortcutLabel } from "./shortcuts";
 import { ChangeCounts, ChangesPanel, useChangesPanel } from "./ChangesPanel";
@@ -78,6 +79,8 @@ import { type DropPlace, moveId } from "./reorder";
 import { CUSTOM_APP, openPresets } from "@shared/openIn";
 import { type OpenApps, OpenInButtons, OpenInMenuItems } from "./OpenIn";
 import { QueuePanel } from "./QueuePanel";
+import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
+import { ancestorIds, descendants, nestThreads, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, composerUploads, useHasAttachments, useSendGuard } from "./ComposerAttachments";
 import { addSnoozeLength } from "./snoozeLengths";
 import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
@@ -94,12 +97,16 @@ import { SearchField, SearchResults, useSearch } from "./Search";
 import { liveResults, resultMessage } from "./searchView";
 import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
 import { UsageMeter, UsageStopBanner } from "./UsageMeter";
+import { forkPoints } from "@shared/forks";
+import { type ForkRef, replyText, type ThreadFamily, threadFamily } from "./forkView";
 import {
   interruptThread,
+  onSettleRequest,
   regenerateTitle,
   setEffort,
   setPermissionMode,
   settleThread,
+  settleThreadNow,
   snoozeChoices,
   snoozeThread,
   unsettleThread,
@@ -111,12 +118,13 @@ type View =
   | { kind: "empty" }
   /** `at` is a message to show, from a search result; a new object each time, so choosing it again shows it again. */
   | { kind: "thread"; threadId: string; at?: MessageFocus }
-  /** `request` tells one ask for a new thread from the next, so asking again applies `workspace` again. */
   /**
+   * `request` tells one ask for a new thread from the next, so asking again applies `workspace` again.
    * `workspace` is applied to the page; without it (a template picked in the command palette, which
-   * `templateId` names) the page keeps the one it has.
+   * `templateId` names) the page keeps the one it has. With `fork`, the new thread is a fork of that
+   * thread after the reply at `seq`.
    */
-  | { kind: "new-thread"; projectId: string; workspace?: Workspace; request: number; templateId?: string }
+  | { kind: "new-thread"; projectId: string; workspace?: Workspace; request: number; templateId?: string; fork?: { threadId: string; seq: number } }
   | { kind: "project-settings"; projectId: string }
   /** `section` is a part of the page to scroll to. */
   | { kind: "settings"; section?: "templates" }
@@ -268,9 +276,15 @@ interface RowDrag {
   onDrop: (e: DragEvent<HTMLElement>) => void;
 }
 
-/** A thread in the sidebar: opens it on click, with a right-click menu and an action shown on hover in place of `trailing`. */
+/**
+ * A thread in the sidebar: opens it on click, with a right-click menu and an action shown on hover in
+ * place of `trailing`. Its name has the first line to itself; its changes, links and `trailing` go on a
+ * second line under it, left out when there are none.
+ */
 function SidebarThreadRow(props: {
   thread: Thread;
+  /** The project's GitHub repository, which links are shown relative to. */
+  repo: string | null;
   titling: boolean;
   active: boolean;
   renaming: boolean;
@@ -286,25 +300,37 @@ function SidebarThreadRow(props: {
   /** The thread is waiting on the user: it stands out, with why in place of `trailing`. */
   attention?: boolean;
   drag?: RowDrag;
+  /** How deep it's nested under the threads that started it (see threadTree.ts). */
+  depth?: number;
 }) {
   const { thread, action, drag } = props;
+  const totals = useChangeTotals(thread.id);
+  const indent = nestedIndent(props.depth);
   if (props.renaming) {
     return (
-      <div className="flex h-7.5 items-center gap-2.5 pr-1 pl-6.5">
+      <div className="flex h-7.5 items-center gap-2.5 pr-1 pl-6.5" style={indent}>
         {props.icon}
         <TitleInput thread={thread} onDone={props.actions.renameDone} className="h-6.5 px-1.5 text-sm" />
       </div>
     );
   }
+  const hideOnHover = action && "group-hover/row:invisible";
+  const trailing = props.attention ? (
+    <AttentionBadge thread={thread} className={cn("ml-auto shrink-0", hideOnHover)} />
+  ) : (
+    props.trailing && <span className={cn("ml-auto shrink-0 text-[11px] tabular-nums text-muted-foreground/70", hideOnHover)}>{props.trailing}</span>
+  );
+  const changes = totals?.files ? totals : null;
+  const details = Boolean(changes) || thread.links.length > 0 || Boolean(trailing);
   return (
     <div className="group/row relative">
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <button
             className={cn(
-              "relative flex h-7.5 w-full items-center gap-2.5 rounded-md pr-2 pl-6.5 text-left hover:bg-sidebar-accent hover:text-sidebar-foreground group-hover/row:bg-sidebar-accent",
+              "relative flex w-full flex-col gap-px rounded-md py-1 pr-2 pl-6.5 text-left hover:bg-sidebar-accent hover:text-sidebar-foreground group-hover/row:bg-sidebar-accent",
               props.dimmed ? "text-sidebar-foreground/55" : "text-sidebar-foreground/75",
-              props.attention && "font-medium text-sidebar-foreground",
+              props.attention && "text-sidebar-foreground",
               props.active && "bg-sidebar-accent text-sidebar-foreground",
               drag?.dragging && "opacity-50",
             )}
@@ -315,18 +341,19 @@ function SidebarThreadRow(props: {
             onDrop={drag?.onDrop}
             onClick={() => props.actions.open(thread.id)}
             title={props.tooltip.filter(Boolean).join("\n")}
+            style={indent}
           >
             {drag?.dropPlace && <DropLine place={drag.dropPlace} />}
-            {props.icon}
-            <ThreadTitle thread={thread} titling={props.titling} className="min-w-0 flex-1" />
-            <RowChangeCounts threadId={thread.id} />
-            <LinkIndicator links={thread.links} />
-            {props.attention ? (
-              <AttentionBadge thread={thread} className={cn(action && "group-hover/row:invisible")} />
-            ) : (
-              props.trailing && (
-                <span className={cn("shrink-0 text-[11px] tabular-nums text-muted-foreground/60", action && "group-hover/row:invisible")}>{props.trailing}</span>
-              )
+            <span className="flex h-5.5 w-full min-w-0 items-center gap-2.5">
+              {props.icon}
+              <ThreadTitle thread={thread} titling={props.titling} className={cn("min-w-0 flex-1", props.attention && "font-medium")} />
+            </span>
+            {details && (
+              <span className={cn("flex h-4.5 w-full min-w-0 items-center gap-2 pl-5.5", action && !trailing && "pr-5")}>
+                {changes && <ChangeCounts totals={changes} className="gap-0.5 text-[10.5px] opacity-75 dark:opacity-100" />}
+                <RowLinks links={thread.links} repo={props.repo} />
+                {trailing}
+              </span>
             )}
           </button>
         </ContextMenuTrigger>
@@ -338,7 +365,9 @@ function SidebarThreadRow(props: {
       {action && (
         <div
           className={cn(
-            "absolute inset-y-0 right-1 flex items-center opacity-0 transition-opacity group-hover/row:opacity-100 focus-within:opacity-100",
+            "absolute right-1 flex items-center opacity-0 transition-opacity group-hover/row:opacity-100 focus-within:opacity-100",
+            // On the second line, over `trailing` (or the room kept for it), or centred on a one-line row.
+            details ? "bottom-0.5 h-5.5" : "inset-y-0",
             drag?.anyDragging && "pointer-events-none",
           )}
         >
@@ -351,24 +380,76 @@ function SidebarThreadRow(props: {
   );
 }
 
-/** A sidebar row's change totals, when its worktree has any. */
-function RowChangeCounts({ threadId }: { threadId: string }) {
-  const totals = useChangeTotals(threadId);
-  if (!totals?.files) return null;
-  return <ChangeCounts totals={totals} className="gap-0.5 text-[10.5px] opacity-70" />;
+/** The left padding of a sidebar row nested `depth` levels under the threads that started it; none at the top level. */
+function nestedIndent(depth = 0): CSSProperties | undefined {
+  return depth > 0 ? { paddingLeft: `${1.625 + depth * 0.875}rem` } : undefined;
 }
 
-/** The fold button over a project's Snoozed or Settled threads. */
-function SidebarGroupToggle({ label, count, open, onToggle }: { label: string; count: number; open: boolean; onToggle: () => void }) {
+/**
+ * The fold button under a thread over the threads its agent started, with what they're up to:
+ * "2 started · 1 working, 1 needs you".
+ */
+function StartedThreadsToggle({
+  depth,
+  count,
+  summary,
+  open,
+  onToggle,
+}: {
+  depth: number;
+  count: number;
+  summary: { text: string; needsYou: number } | null;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <SidebarGroupToggle
+      label={`${count} started`}
+      open={open}
+      onToggle={onToggle}
+      depth={depth}
+      title={`${countOf(count, "thread")} its agent started${summary ? `: ${summary.text}` : ""}. Click to ${open ? "hide" : "show"} them.`}
+    >
+      {summary && (
+        <span className={cn("min-w-0 truncate", summary.needsYou > 0 ? "font-medium text-info" : "text-muted-foreground/60")}>· {summary.text}</span>
+      )}
+    </SidebarGroupToggle>
+  );
+}
+
+/** The fold button over a project's Snoozed or Settled threads, or the threads a thread's agent started (see StartedThreadsToggle). */
+function SidebarGroupToggle({
+  label,
+  count,
+  open,
+  onToggle,
+  depth,
+  title,
+  children,
+}: {
+  label: string;
+  /** Shown after the label, if given. */
+  count?: number;
+  open: boolean;
+  onToggle: () => void;
+  /** How deep it's nested under the threads that started it. */
+  depth?: number;
+  title?: string;
+  /** Anything to show after the label and count. */
+  children?: ReactNode;
+}) {
   return (
     <button
-      className="flex h-6.5 w-full items-center gap-1.5 rounded-md pl-6.5 text-left text-xs text-muted-foreground/80 hover:text-sidebar-foreground"
+      className="flex h-6.5 w-full min-w-0 items-center gap-1.5 rounded-md pl-6.5 text-left text-xs text-muted-foreground/80 hover:text-sidebar-foreground"
+      style={nestedIndent(depth)}
       onClick={onToggle}
       aria-expanded={open}
+      title={title}
     >
       <ChevronRight className={cn("size-3 shrink-0 transition-transform", open && "rotate-90")} />
-      {label}
-      <span className="tabular-nums text-muted-foreground/60">{count}</span>
+      <span className="shrink-0">{label}</span>
+      {count !== undefined && <span className="tabular-nums text-muted-foreground/60">{count}</span>}
+      {children}
     </button>
   );
 }
@@ -416,7 +497,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   renaming,
   trailing,
   attention,
-  subagents,
+  tasks,
   dragging,
   anyDragging,
   acceptsDrop,
@@ -424,6 +505,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   snoozeChoices: choices,
   openApps,
   actions,
+  depth,
 }: {
   thread: Thread;
   /** The project's GitHub repository, which links are shown relative to. */
@@ -434,8 +516,8 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   trailing: string;
   /** The thread is waiting on the user. */
   attention: boolean;
-  /** How many sub-agents the thread's session is running. */
-  subagents: number;
+  /** What the thread's session is running: sub-agents, background commands… */
+  tasks: TaskCounts | undefined;
   /** This row is the one being dragged. */
   dragging: boolean;
   anyDragging: boolean;
@@ -447,11 +529,14 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   /** The editor and terminal its menu opens the folder in. */
   openApps: OpenApps | null;
   actions: RowActions;
+  /** How deep it's nested under the threads that started it. Nested rows can't be dragged: they go where their parent goes. */
+  depth: number;
 }) {
-  const indicator = threadIndicator(t.status, attention, subagents);
+  const indicator = threadIndicator(t.status, attention, tasks);
   return (
     <SidebarThreadRow
       thread={t}
+      repo={repo}
       titling={titling}
       active={active}
       renaming={renaming}
@@ -459,7 +544,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
       icon={<ThreadStatusIcon indicator={indicator} />}
       trailing={trailing}
       attention={attention}
-      tooltip={[t.title, indicatorLabel(t.status, indicator, subagents), t.status === "error" ? t.error : null, linksLine(t.links, repo)]}
+      tooltip={[t.title, indicatorLabel(t.status, indicator, tasks), t.status === "error" ? t.error : null, linksLine(t.links, repo)]}
       menu={
         <>
           <ContextMenuItem onSelect={() => actions.rename(t.id)}>
@@ -477,7 +562,8 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
       }
       // Not on a busy thread, where a stray click would cut its turn off; the menu and header still offer it.
       action={isSettingUp(t.status) || isBusy(t.status) ? undefined : { label: "Settle", icon: <CircleCheck />, onClick: () => void settleThread(t.id) }}
-      drag={{
+      depth={depth}
+      drag={depth > 0 ? undefined : {
         dragging,
         anyDragging,
         dropPlace,
@@ -518,6 +604,7 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
   return (
     <SidebarThreadRow
       thread={t}
+      repo={repo}
       titling={titling}
       active={active}
       renaming={renaming}
@@ -575,6 +662,7 @@ const SettledThreadRow = memo(function SettledThreadRow({
   return (
     <SidebarThreadRow
       thread={t}
+      repo={repo}
       titling={titling}
       active={active}
       renaming={renaming}
@@ -605,7 +693,7 @@ function Logo({ className }: { className?: string }) {
 }
 
 export function App() {
-  const { projects, threads, approvals, titling, subagents, settings, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
+  const { projects, threads, approvals, titling, tasks, settings, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
   const sidebar = useSidebarWidth();
   const [view, setView] = useState<View>({ kind: "empty" });
   /** The sidebar thread whose name is being edited. */
@@ -615,6 +703,10 @@ export function App() {
   const [settledOpen, setSettledOpen] = useState<Set<string>>(new Set());
   /** Projects whose snoozed threads are shown; they're folded away by default. */
   const [snoozedOpen, setSnoozedOpen] = useState<Set<string>>(new Set());
+  /** Threads whose agent-started threads are shown under them; they're folded away by default. */
+  const [startedOpen, setStartedOpen] = useState<Set<string>>(new Set());
+  /** A settle waiting on the user's answer about the threads it started. */
+  const [settleAsk, setSettleAsk] = useState<{ thread: Thread; children: Thread[] } | null>(null);
   const [dragging, setDragging] = useState<Dragging | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -666,6 +758,18 @@ export function App() {
   const defaultProjectId = currentThread?.projectId ?? currentProject?.id ?? projects[0]?.id ?? null;
   const newThread = (projectId: string, workspace: Workspace = "worktree") =>
     setView({ kind: "new-thread", projectId, workspace, request: ++newThreadRequests.current });
+  // Kept for the app's lifetime, so the memoized thread view and timeline don't re-render for them.
+  const forkThread = useCallback(
+    (projectId: string, threadId: string, seq: number) =>
+      setView({ kind: "new-thread", projectId, workspace: "worktree", request: ++newThreadRequests.current, fork: { threadId, seq } }),
+    [],
+  );
+  const openThreadAt = useCallback((threadId: string, seq?: number) => setView({ kind: "thread", threadId, ...(seq === undefined ? {} : { at: { seq } }) }), []);
+  // The open thread's parent and forks. Keyed by their JSON, so it stays the same object while other
+  // threads update, and the memoized thread view and timeline don't re-render for them.
+  const familyKey = currentThread ? JSON.stringify(threadFamily(threads, currentThread)) : "";
+  const family = useMemo((): ThreadFamily | null => (familyKey ? JSON.parse(familyKey) : null), [familyKey]);
+  const forkParent = view.kind === "new-thread" && view.fork ? threads.find((t) => t.id === view.fork!.threadId) : undefined;
   const newThreadFromTemplate = (projectId: string, templateId: string) =>
     setView({ kind: "new-thread", projectId, request: ++newThreadRequests.current, templateId });
   const openTemplateSettings = () => setView({ kind: "settings", section: "templates" });
@@ -701,6 +805,35 @@ export function App() {
   const toggle = toggleIn(setCollapsed);
   const toggleSettled = toggleIn(setSettledOpen);
   const toggleSnoozed = toggleIn(setSnoozedOpen);
+  const toggleStarted = toggleIn(setStartedOpen);
+
+  // Settling a thread that started others offers to settle them too.
+  const threadsRef = useRef(threads);
+  threadsRef.current = threads;
+  useEffect(
+    () =>
+      onSettleRequest((threadId) => {
+        const thread = threadsRef.current.find((t) => t.id === threadId);
+        const children = thread ? unsettledDescendants(thread, threadsRef.current) : [];
+        if (thread && children.length > 0) setSettleAsk({ thread, children });
+        else void settleThreadNow(threadId);
+      }),
+    [],
+  );
+  const answerSettle = (withChildren: boolean) => {
+    if (!settleAsk) return;
+    setSettleAsk(null);
+    // The threads as they are now: the agent may have started another since the dialog opened.
+    for (const t of threadsToSettle(settleAsk.thread, threadsRef.current, withChildren)) void settleThreadNow(t.id);
+  };
+
+  // Opening a thread nested under the threads that started it unfolds them, so its row shows.
+  useEffect(() => {
+    if (!openThreadId) return;
+    const ancestors = ancestorIds(openThreadId, threadsRef.current);
+    if (ancestors.length) setStartedOpen((s) => (ancestors.every((id) => s.has(id)) ? s : new Set([...s, ...ancestors])));
+  }, [openThreadId]);
+  const threadNav = useMemo(() => ({ threads, open: (threadId: string) => setView({ kind: "thread", threadId }) }), [threads]);
 
   const openResult = (threadId: string, seq: number | null) => setView({ kind: "thread", threadId, ...(seq === null ? {} : { at: { seq } }) });
 
@@ -846,8 +979,47 @@ export function App() {
             const open = !collapsed.has(p.id);
             const showSettled = settledOpen.has(p.id);
             // Folded away, the project shows how many of its threads are waiting on the user.
-            const waiting = open ? 0 : activeThreads.filter((t) => waitingOnUser(t, isSeen, subagents[t.id])).length;
+            const waiting = open ? 0 : activeThreads.filter((t) => waitingOnUser(t, isSeen, tasks[t.id])).length;
             const acceptsProject = dragging?.kind === "project";
+            /** Active threads' rows, with the threads each one's agent started under it (see threadTree.ts). */
+            const activeRows = (nodes: ThreadNode[], depth: number): ReactNode =>
+              nodes.map(({ thread: t, children }) => {
+                const acceptsDrop = depth === 0 && dragging?.kind === "thread" && dragging.projectId === t.projectId;
+                const started = descendants({ thread: t, children });
+                const showStarted = started.length > 0 && startedOpen.has(t.id);
+                return (
+                  <Fragment key={t.id}>
+                    <ActiveThreadRow
+                      thread={t}
+                      repo={p.githubRepo}
+                      titling={titling.has(t.id)}
+                      active={openThreadId === t.id}
+                      renaming={renamingId === t.id}
+                      trailing={timeAgo(t.updatedAt)}
+                      attention={waitingOnUser(t, isSeen, tasks[t.id])}
+                      tasks={tasks[t.id]}
+                      dragging={dragging?.id === t.id}
+                      anyDragging={dragging !== null}
+                      acceptsDrop={acceptsDrop}
+                      dropPlace={acceptsDrop && dropTarget?.id === t.id ? dropTarget.place : null}
+                      snoozeChoices={snoozeChoices(settings)}
+                      openApps={openApps}
+                      actions={rowActions}
+                      depth={depth}
+                    />
+                    {started.length > 0 && (
+                      <StartedThreadsToggle
+                        depth={depth + 1}
+                        count={started.length}
+                        summary={rollUp(started, (c) => waitingOnUser(c, isSeen, tasks[c.id]), tasks)}
+                        open={showStarted}
+                        onToggle={() => toggleStarted(t.id)}
+                      />
+                    )}
+                    {showStarted && activeRows(children, depth + 1)}
+                  </Fragment>
+                );
+              });
             return (
               <div
                 key={p.id}
@@ -876,30 +1048,7 @@ export function App() {
                   </div>
                 </div>
                 {open && projectThreads.length === 0 && <div className="py-1 pl-7 text-xs text-muted-foreground/70">No threads yet</div>}
-                {open &&
-                  activeThreads.map((t) => {
-                    const acceptsDrop = dragging?.kind === "thread" && dragging.projectId === t.projectId;
-                    return (
-                      <ActiveThreadRow
-                        key={t.id}
-                        thread={t}
-                        repo={p.githubRepo}
-                        titling={titling.has(t.id)}
-                        active={openThreadId === t.id}
-                        renaming={renamingId === t.id}
-                        trailing={timeAgo(t.updatedAt)}
-                        attention={waitingOnUser(t, isSeen, subagents[t.id])}
-                        subagents={subagents[t.id] ?? 0}
-                        dragging={dragging?.id === t.id}
-                        anyDragging={dragging !== null}
-                        acceptsDrop={acceptsDrop}
-                        dropPlace={acceptsDrop && dropTarget?.id === t.id ? dropTarget.place : null}
-                        snoozeChoices={snoozeChoices(settings)}
-                        openApps={openApps}
-                        actions={rowActions}
-                      />
-                    );
-                  })}
+                {open && activeRows(nestThreads(activeThreads), 0)}
                 {open && snoozedThreads.length > 0 && (
                   <>
                     <SidebarGroupToggle label="Snoozed" count={snoozedThreads.length} open={showSnoozed} onToggle={() => toggleSnoozed(p.id)} />
@@ -948,6 +1097,7 @@ export function App() {
         </nav>
       </aside>
 
+      <ThreadNavContext.Provider value={threadNav}>
       <main className="relative flex min-w-0 flex-1 flex-col">
         {view.kind === "empty" && (
           <div className="m-auto flex flex-col items-center gap-1.5 p-6 text-center">
@@ -976,20 +1126,24 @@ export function App() {
             repo={projects.find((p) => p.id === currentThread.projectId)?.githubRepo ?? null}
             titling={titling.has(view.threadId)}
             approvals={threadApprovals}
-            subagents={subagents[view.threadId] ?? 0}
+            tasks={tasks[view.threadId]}
             usage={usage}
             settings={settings}
             commands={threadCommands}
             focus={view.at}
+            family={family}
+            onFork={forkThread}
+            onOpenThread={openThreadAt}
             snippets={threadSnippets}
           />
         )}
         {view.kind === "new-thread" && settings && currentProject && (
           <NewThread
-            key={view.projectId}
+            key={view.fork ? `fork:${view.fork.threadId}:${view.fork.seq}` : view.projectId}
             project={currentProject}
             workspace={view.workspace}
             request={view.request}
+            fork={view.fork && { thread: forkParent, seq: view.fork.seq }}
             template={view.templateId ? templates.find((t) => t.id === view.templateId) : undefined}
             templates={templates}
             onManageTemplates={openTemplateSettings}
@@ -1023,6 +1177,8 @@ export function App() {
           />
         )}
       </main>
+      </ThreadNavContext.Provider>
+      <SettleChildrenDialog request={settleAsk} onSettle={answerSettle} onCancel={() => setSettleAsk(null)} />
 
       {/*
         Drag strip across the top of the window (Electron). Last in the page on purpose: Electron
@@ -1030,7 +1186,7 @@ export function App() {
         below, which reach up under the strip, would otherwise mark the usage meter a drag area again.
       */}
       <div className="drag fixed inset-x-0 top-0 z-10 flex h-8 items-center justify-end gap-2 pr-3">
-        <ActivitySummary threads={threads} projects={projects} subagents={subagents} isSeen={isSeen} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
+        <ActivitySummary threads={threads} projects={projects} tasks={tasks} isSeen={isSeen} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
         <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
       </div>
 
@@ -1042,8 +1198,8 @@ export function App() {
         currentThread={currentThread}
         threadCommands={threadCommands}
         titling={titling}
-        subagents={subagents}
-        attention={paletteOpen ? activity(threads, subagents, isSeen).attention : []}
+        tasks={tasks}
+        attention={paletteOpen ? activity(threads, tasks, isSeen).attention : []}
         isSeen={isSeen}
         settings={settings}
         defaultProjectId={defaultProjectId}
@@ -1188,11 +1344,14 @@ const ThreadView = memo(function ThreadView({
   repo,
   titling,
   approvals,
-  subagents,
+  tasks,
   usage,
   settings,
   commands,
   focus,
+  family,
+  onFork,
+  onOpenThread,
   snippets,
 }: {
   thread: Thread;
@@ -1200,8 +1359,8 @@ const ThreadView = memo(function ThreadView({
   repo: string | null;
   titling: boolean;
   approvals: ApprovalRequest[];
-  /** How many sub-agents the thread's session is running. */
-  subagents: number;
+  /** What the thread's session is running: sub-agents, background commands… */
+  tasks: TaskCounts | undefined;
   /** The plan's usage, or null if none was reported (an API key login). */
   usage: PlanUsage | null;
   settings: Settings | null;
@@ -1209,10 +1368,22 @@ const ThreadView = memo(function ThreadView({
   commands: RefObject<ThreadCommands | null>;
   /** A message to scroll to, from a search result. */
   focus?: MessageFocus;
+  /** The thread it was forked from, and its forks. */
+  family: ThreadFamily | null;
+  /** Starts a fork of the thread after the reply at `seq`. */
+  onFork: (projectId: string, threadId: string, seq: number) => void;
+  /** Opens a thread, at a message if `seq` is given. */
+  onOpenThread: (threadId: string, seq?: number) => void;
   /** The snippets offered in the thread's project. */
   snippets: PromptTemplate[];
 }) {
   const { events, loaded } = useThreadEvents(thread.id, showError);
+  // The replies it can be forked after; the latest is what the header's Fork forks from.
+  const { forkSeqs, latestForkPoint } = useMemo(() => {
+    const seqs = forkPoints(events).map((p) => p.seq);
+    return { forkSeqs: new Set(seqs), latestForkPoint: seqs.at(-1) ?? null };
+  }, [events]);
+  const forkAt = useCallback((seq: number) => onFork(thread.projectId, thread.id, seq), [onFork, thread.projectId, thread.id]);
   const browser = useBrowserPanel(thread.id);
   const [changesOpen, setChangesOpen] = useChangesPanel(thread.id);
   const changeTotals = useChangeTotals(thread.id);
@@ -1234,7 +1405,7 @@ const ThreadView = memo(function ThreadView({
 
   const busy = isBusy(thread.status);
   // The thread on screen never waits on the user: they're looking at it.
-  const indicator = threadIndicator(thread.status, false, subagents);
+  const indicator = threadIndicator(thread.status, false, tasks);
   const settingUp = isSettingUp(thread.status);
   // A worktree thread without its worktree (never created, or removed) has nowhere safe to run.
   const stranded = thread.workspace === "worktree" && !thread.worktreePath && !settingUp;
@@ -1327,8 +1498,9 @@ const ThreadView = memo(function ThreadView({
               title={thread.status === "error" ? (thread.error ?? undefined) : undefined}
             >
               <ThreadStatusIcon indicator={indicator} />
-              {indicatorLabel(thread.status, indicator, subagents)}
+              {indicatorLabel(thread.status, indicator, tasks)}
             </span>
+            {thread.parentId && <StartedBy parentId={thread.parentId} />}
             {thread.branch ? (
               <span className="flex min-w-0 items-center gap-1.5 font-mono" title="Branch">
                 <GitBranch />
@@ -1360,9 +1532,17 @@ const ThreadView = memo(function ThreadView({
             )}
             {/* On a claude.ai plan, usage is measured against limits rather than in dollars. */}
             {usage === null && thread.costUsd > 0 && <span className="tabular-nums">${thread.costUsd.toFixed(2)}</span>}
+            {family && <ForkLinks family={family} onOpenThread={onOpenThread} />}
             <LinkChips threadId={thread.id} links={thread.links} repo={repo} />
           </div>
         </div>
+        <IconButton
+          label={latestForkPoint === null ? "Fork (once a turn has finished)" : "Fork from the latest reply"}
+          onClick={() => latestForkPoint !== null && forkAt(latestForkPoint)}
+          disabled={latestForkPoint === null || removing}
+        >
+          <GitFork />
+        </IconButton>
         <IconButton
           label={changesOpen ? "Hide changes" : "Show changes"}
           onClick={() => showChanges(!changesOpen)}
@@ -1400,7 +1580,20 @@ const ThreadView = memo(function ThreadView({
       </header>
 
       <LinksContext.Provider value={linksContext}>
-        <Timeline threadId={thread.id} loaded={loaded} onError={showError} events={events} approvals={approvals} running={busy} settingUp={settingUp} focus={focus} />
+        <Timeline
+          threadId={thread.id}
+          loaded={loaded}
+          onError={showError}
+          events={events}
+          approvals={approvals}
+          running={busy}
+          settingUp={settingUp}
+          focus={focus}
+          forkSeqs={forkSeqs}
+          forks={family?.forks ?? NO_FORKS}
+          onFork={forkAt}
+          onOpenThread={onOpenThread}
+        />
       </LinksContext.Provider>
 
       <div className="col-start-1 px-6 pb-5">
@@ -1456,6 +1649,49 @@ const ThreadView = memo(function ThreadView({
     </div>
   );
 });
+
+const NO_FORKS: ForkRef[] = [];
+
+/** In a thread's header: the thread it was forked from, and its forks. */
+function ForkLinks({ family, onOpenThread }: { family: ThreadFamily; onOpenThread: (threadId: string, seq?: number) => void }) {
+  const { parent, forks } = family;
+  return (
+    <>
+      {parent === "deleted" && (
+        <span className="flex items-center gap-1.5" title="The thread this one was forked from has been deleted">
+          <GitFork />
+          Forked from a deleted thread
+        </span>
+      )}
+      {parent && parent !== "deleted" && (
+        <button className="no-drag flex min-w-0 items-center gap-1.5 hover:text-foreground" title="Open the reply this thread was forked from" onClick={() => onOpenThread(parent.id, parent.seq)}>
+          <GitFork />
+          <span className="truncate">Forked from {parent.title}</span>
+        </button>
+      )}
+      {forks.length > 0 && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button className="no-drag flex items-center gap-1.5 hover:text-foreground" title="Threads forked from this one">
+              <GitFork />
+              {forks.length} {forks.length === 1 ? "fork" : "forks"}
+              <ChevronDown className="size-3!" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="max-w-80">
+            <DropdownMenuLabel className="text-xs text-muted-foreground">Forked from this thread</DropdownMenuLabel>
+            {forks.map((f) => (
+              <DropdownMenuItem key={f.id} onSelect={() => onOpenThread(f.id)}>
+                <GitFork />
+                <span className="truncate">{f.title}</span>
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </>
+  );
+}
 
 /** The header's Snooze button: a menu of the lengths from Settings. */
 function SnoozeMenu({ thread, settings, disabled }: { thread: Thread; settings: Settings | null; disabled: boolean }) {
@@ -1524,6 +1760,7 @@ function NewThread({
   project,
   workspace: requested,
   request,
+  fork,
   template,
   templates,
   onManageTemplates,
@@ -1535,6 +1772,8 @@ function NewThread({
   /** Where the thread was asked to run; asking again (a new `request`) applies it again, keeping the prompt. Without one, the page keeps its own. */
   workspace: Workspace | undefined;
   request: number;
+  /** Makes the thread a fork of `thread` (undefined once it's deleted) after the reply at `seq`. */
+  fork?: { thread: Thread | undefined; seq: number };
   /** A template to fill the composer with, applied again with each new `request`. */
   template: PromptTemplate | undefined;
   templates: PromptTemplate[];
@@ -1543,19 +1782,22 @@ function NewThread({
   usage: PlanUsage | null;
   onCreated: (t: Thread) => void;
 }) {
+  // A fork starts out like the thread it's forked from.
+  const parent = fork?.thread;
   const [prompt, setPrompt] = useState("");
   // What the thread will run with: one state, so a template's presets apply to the latest choices.
   const [choices, setChoices] = useState<{ workspace: Workspace; permissionMode: PermissionMode; model: string; effort: EffortLevel }>(() => ({
     workspace: requested ?? "worktree",
-    permissionMode: settings.defaultPermissionMode,
-    model: settings.defaultModel,
-    effort: settings.defaultEffort,
+    permissionMode: parent?.permissionMode ?? settings.defaultPermissionMode,
+    model: parent?.model ?? settings.defaultModel,
+    effort: parent?.effort ?? settings.defaultEffort,
   }));
   const choose = (patch: Partial<typeof choices>) => setChoices((c) => ({ ...c, ...patch }));
   const { workspace, permissionMode: mode, model, effort } = choices;
   useEffect(() => {
     if (requested) choose({ workspace: requested });
   }, [requested, request]);
+  const reply = useForkReply(parent?.id, fork?.seq);
   // Set from the submit on, while the files are read and the thread is made.
   const { sending: submitting, ...guard } = useSendGuard();
   const promptRef = useRef<HTMLTextAreaElement>(null);
@@ -1582,7 +1824,19 @@ function NewThread({
   const submit = async (files: FileUIPart[]) => {
     try {
       if (!prompt.trim()) return;
-      onCreated(await window.nimis.createThread({ projectId: project.id, prompt, attachments: composerUploads(files), workspace, permissionMode: mode, model, effort }));
+      if (fork && !parent) throw new Error("The thread to fork has been deleted.");
+      onCreated(
+        await window.nimis.createThread({
+          projectId: project.id,
+          prompt,
+          attachments: composerUploads(files),
+          workspace,
+          permissionMode: mode,
+          model,
+          effort,
+          ...(fork && parent && { fork: { threadId: parent.id, seq: fork.seq } }),
+        }),
+      );
     } catch (err) {
       showError(err);
       throw err;
@@ -1593,39 +1847,67 @@ function NewThread({
 
   return (
     <div className="m-auto flex w-full max-w-180 flex-col gap-4.5 px-6 py-10">
-      <h1 className="text-center text-[22px] font-semibold tracking-tight">
-        What should Claude work on in <span className="text-muted-foreground">{project.name}</span>?
-      </h1>
+      {fork ? (
+        <div className="flex flex-col items-center gap-2 text-center">
+          <h1 className="text-[22px] font-semibold tracking-tight">
+            {parent ? (
+              <>
+                What should the fork of <span className="text-muted-foreground">{parent.title}</span> try?
+              </>
+            ) : (
+              "The thread to fork has been deleted"
+            )}
+          </h1>
+          {parent && (
+            <p className="flex max-w-full items-start gap-1.5 text-xs text-muted-foreground">
+              <GitFork className="mt-px size-3.5 shrink-0" />
+              <span className="line-clamp-2 text-left">Carries on from Claude's reply{reply ? <>: “{reply}”</> : "."}</span>
+            </p>
+          )}
+        </div>
+      ) : (
+        <h1 className="text-center text-[22px] font-semibold tracking-tight">
+          What should Claude work on in <span className="text-muted-foreground">{project.name}</span>?
+        </h1>
+      )}
       <UsageStopBanner usage={usage} stopPercent={settings.usageStopPercent} />
       <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
         <ComposerAttachments />
         <PromptInputBody>
-          <PromptInputTextarea ref={promptRef} autoFocus className="min-h-30" placeholder="Describe the task…" value={prompt} readOnly={submitting} onChange={(e) => setPrompt(e.target.value)} />
+          <PromptInputTextarea ref={promptRef} autoFocus className="min-h-30" placeholder={fork ? "What to do differently from here…" : "Describe the task…"} value={prompt} readOnly={submitting} onChange={(e) => setPrompt(e.target.value)} />
         </PromptInputBody>
         <PromptInputFooter>
           <PromptInputTools className="min-w-0 flex-wrap gap-2">
-            <ToggleGroup
-              type="single"
-              variant="outline"
-              size="sm"
-              value={workspace}
-              onValueChange={(v) => v && choose({ workspace: v as Workspace })}
-              aria-label="Where the thread runs"
-            >
-              <ToggleGroupItem value="worktree" className="h-7 gap-1.5 px-2.5 text-xs">
-                <GitBranch className="size-3.5" /> Worktree
-              </ToggleGroupItem>
-              <ToggleGroupItem value="local" className="h-7 gap-1.5 px-2.5 text-xs">
-                <HardDrive className="size-3.5" /> Local
-              </ToggleGroupItem>
-            </ToggleGroup>
+            {/* A fork always gets a worktree of its own, so it can't change the original's files. */}
+            {!fork && (
+              <ToggleGroup
+                type="single"
+                variant="outline"
+                size="sm"
+                value={workspace}
+                onValueChange={(v) => v && choose({ workspace: v as Workspace })}
+                aria-label="Where the thread runs"
+              >
+                <ToggleGroupItem value="worktree" className="h-7 gap-1.5 px-2.5 text-xs">
+                  <GitBranch className="size-3.5" /> Worktree
+                </ToggleGroupItem>
+                <ToggleGroupItem value="local" className="h-7 gap-1.5 px-2.5 text-xs">
+                  <HardDrive className="size-3.5" /> Local
+                </ToggleGroupItem>
+              </ToggleGroup>
+            )}
             <PermissionSelect pill value={mode} onChange={(permissionMode) => choose({ permissionMode })} />
             <ModelEffortMenu model={model} onModelChange={(model) => choose({ model })} effort={effort} onEffortChange={(effort) => choose({ effort })} />
           </PromptInputTools>
           <div className="flex items-center gap-1">
             <TemplateMenu templates={offered} onPick={applyTemplate} onManage={onManageTemplates} returnFocus={focusPrompt} disabled={submitting} />
             <AttachButton disabled={submitting} />
-            <PromptInputSubmit className="rounded-full" disabled={!prompt.trim() || submitting} status={submitting ? "submitted" : undefined} aria-label="Start thread">
+            <PromptInputSubmit
+              className="rounded-full"
+              disabled={!prompt.trim() || submitting || (fork && !parent)}
+              status={submitting ? "submitted" : undefined}
+              aria-label={fork ? "Start fork" : "Start thread"}
+            >
               {submitting ? undefined : <ArrowUp />}
             </PromptInputSubmit>
           </div>
@@ -1634,7 +1916,11 @@ function NewThread({
       {/* Outside the form: see Composer. */}
       {fillDialog}
       <p className="text-center text-xs text-muted-foreground/80">
-        {workspace === "worktree" ? (
+        {fork ? (
+          <>
+            Creates a <code className="font-mono">{settings.branchPrefix}…</code> branch from the commit the original was on at that reply. The original thread is left as it is.{" "}
+          </>
+        ) : workspace === "worktree" ? (
           <>
             Creates a <code className="font-mono">{settings.branchPrefix}…</code> branch from the latest default branch.{" "}
           </>
@@ -1645,6 +1931,20 @@ function NewThread({
       </p>
     </div>
   );
+}
+
+/** The text of the reply a fork carries on from, once the thread's events have loaded. */
+function useForkReply(threadId: string | undefined, seq: number | undefined): string | null {
+  const [reply, setReply] = useState<string | null>(null);
+  useEffect(() => {
+    if (!threadId || seq === undefined) return;
+    let live = true;
+    window.nimis.getEvents(threadId).then((events) => live && setReply(replyText(events, seq)), showError);
+    return () => {
+      live = false;
+    };
+  }, [threadId, seq]);
+  return reply;
 }
 
 function Kbd({ children }: { children: ReactNode }) {

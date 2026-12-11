@@ -1,9 +1,15 @@
 import { useEffect, useState } from "react";
-import type { ApprovalRequest, PlanUsage, Project, Settings, StoredEvent, Thread, ThreadQueue } from "@shared/types";
+import type { ApprovalRequest, PlanUsage, Project, Settings, StoredEvent, TaskCounts, Thread, ThreadQueue } from "@shared/types";
 import type { PromptTemplate } from "@shared/templates";
+import { taskCount } from "./activity";
 import { bySidebarOrder } from "./reorder";
 
-/** Live projects, threads, pending approvals, running subagents and plan usage, kept in sync with backend events. */
+/** A thread's task counts from what the backend sent, keeping `old` when they're unchanged so rows showing them don't re-render. */
+function taskCounts({ subagents, otherTasks }: TaskCounts, old?: TaskCounts): TaskCounts {
+  return old && old.subagents === subagents && old.otherTasks === otherTasks ? old : { subagents, otherTasks };
+}
+
+/** Live projects, threads, pending approvals, the tasks (sub-agents, background commands…) threads are running, and plan usage, kept in sync with backend events. */
 export function useBackendState() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [threads, setThreads] = useState<Thread[]>([]);
@@ -14,8 +20,8 @@ export function useBackendState() {
   const [usage, setUsage] = useState<PlanUsage | null>(null);
   /** Threads whose title is being generated right now. */
   const [titling, setTitling] = useState<ReadonlySet<string>>(new Set());
-  /** How many subagents each thread is running, by thread id; threads running none are left out. */
-  const [subagents, setSubagents] = useState<Readonly<Record<string, number>>>({});
+  /** How many tasks that count as activity each thread is running, by thread id; threads running none are left out. */
+  const [tasks, setTasks] = useState<Readonly<Record<string, TaskCounts>>>({});
 
   useEffect(() => {
     const api = window.nimis;
@@ -28,12 +34,12 @@ export function useBackendState() {
     void api.getUsage().then((loaded) => setUsage((live) => live ?? loaded));
     void api.titlingThreads().then((ids) => setTitling(new Set(ids)));
     // As with usage, a thread's count that arrived while this was loading is newer than what it loaded.
-    const subagentsLive = new Set<string>();
+    const tasksLive = new Set<string>();
     void api.liveTasks().then((loaded) =>
-      setSubagents((live) => {
-        const merged: Record<string, number> = {};
-        for (const [id, tasks] of Object.entries(loaded)) if (!subagentsLive.has(id) && tasks.subagents) merged[id] = tasks.subagents;
-        for (const id of subagentsLive) if (live[id]) merged[id] = live[id];
+      setTasks((live) => {
+        const merged: Record<string, TaskCounts> = {};
+        for (const [id, t] of Object.entries(loaded)) if (!tasksLive.has(id) && taskCount(t)) merged[id] = taskCounts(t);
+        for (const id of tasksLive) if (live[id]) merged[id] = live[id];
         return merged;
       }),
     );
@@ -51,7 +57,7 @@ export function useBackendState() {
           break;
         case "thread-deleted":
           setThreads((ts) => ts.filter((t) => t.id !== e.threadId));
-          setSubagents(({ [e.threadId]: _gone, ...rest }) => rest);
+          setTasks(({ [e.threadId]: _gone, ...rest }) => rest);
           setApprovals((as) => as.filter((a) => a.threadId !== e.threadId));
           break;
         case "approval-requested":
@@ -85,8 +91,8 @@ export function useBackendState() {
           break; // Handled by useChangeTotals (changeTotals.ts).
         case "tasks-changed":
           // The tasks themselves are per-thread, handled by useThreadEvents and useLiveTasks; this keeps the counts.
-          subagentsLive.add(e.threadId);
-          setSubagents(({ [e.threadId]: _old, ...rest }) => (e.subagents ? { ...rest, [e.threadId]: e.subagents } : rest));
+          tasksLive.add(e.threadId);
+          setTasks(({ [e.threadId]: old, ...rest }) => (taskCount(e) ? { ...rest, [e.threadId]: taskCounts(e, old) } : rest));
           break;
         case "thread-attention":
           break; // An alert; handled by useAttentionAlerts.
@@ -126,7 +132,7 @@ export function useBackendState() {
     });
   };
 
-  return { projects, threads, approvals, titling, subagents, settings, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads };
+  return { projects, threads, approvals, titling, tasks, settings, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads };
 }
 
 /** A thread's timeline, loaded once and then appended to from live events. */

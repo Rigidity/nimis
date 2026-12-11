@@ -1,0 +1,131 @@
+// Threads referring to each other: chips that open the thread a message came from or a nimis tool
+// call acted on, the "Started by" link in a thread's header, and the dialog that offers to settle
+// the threads a thread started along with it. threadTree.ts and @shared/threadRefs hold the logic.
+
+import { CornerLeftUp, MessagesSquare } from "lucide-react";
+import { createContext, useContext, useRef } from "react";
+import { isBusy, type Thread } from "@shared/types";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import { ThreadStatusIcon, threadIndicator } from "./ThreadStatusIcon";
+
+/** Every thread, and how to open one, for the chips in a thread's view. */
+export const ThreadNavContext = createContext<{ threads: readonly Thread[]; open: (threadId: string) => void }>({ threads: [], open: () => {} });
+
+/** A thread by id, as a chip that opens it; "a deleted thread" once it's gone. */
+export function ThreadChip({ threadId, className }: { threadId: string; className?: string }) {
+  const { threads, open } = useContext(ThreadNavContext);
+  const thread = threads.find((t) => t.id === threadId);
+  if (!thread) {
+    return (
+      <span className={cn("inline-flex items-center gap-1 text-muted-foreground italic", className)} title={`Thread ${threadId}`}>
+        a deleted thread
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className={cn(
+        "no-drag inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border bg-muted/40 px-1.5 leading-snug font-medium text-foreground hover:bg-accent",
+        className,
+      )}
+      title={`Open "${thread.title}"`}
+      onClick={() => open(thread.id)}
+    >
+      <ThreadStatusIcon indicator={threadIndicator(thread.status, false)} />
+      <span className="truncate">{thread.title}</span>
+    </button>
+  );
+}
+
+/** Under a message another thread's agent sent: which thread sent it. */
+export function SenderLine({ senderId }: { senderId: string }) {
+  return (
+    <div className="ml-auto flex max-w-full min-w-0 items-center justify-end gap-1.5 text-xs text-muted-foreground">
+      <MessagesSquare className="size-3.25 shrink-0" />
+      <span className="shrink-0">Sent by</span>
+      <ThreadChip threadId={senderId} className="text-xs" />
+    </div>
+  );
+}
+
+/** Under one of nimis's own tool calls that acted on another thread: that thread. */
+export function ToolThreadLine({ threadId, started }: { threadId: string; started: boolean }) {
+  return (
+    <div className="flex min-w-0 items-center gap-1.5 px-3 pb-2 text-xs text-muted-foreground">
+      <span className="shrink-0">{started ? "Started" : "Thread"}</span>
+      <ThreadChip threadId={threadId} className="text-xs" />
+    </div>
+  );
+}
+
+/** In a thread's header: the thread whose agent started it. */
+export function StartedBy({ parentId }: { parentId: string }) {
+  return (
+    <span className="flex min-w-0 items-center gap-1.5" title="This thread was started by another thread's agent">
+      <CornerLeftUp />
+      <span className="shrink-0">Started by</span>
+      <ThreadChip threadId={parentId} />
+    </span>
+  );
+}
+
+/**
+ * Asks whether to settle the threads `thread` started along with it. `onSettle` gets whether to
+ * settle them too; the dialog closes either way.
+ */
+export function SettleChildrenDialog({
+  request,
+  onSettle,
+  onCancel,
+}: {
+  request: { thread: Thread; children: Thread[] } | null;
+  onSettle: (withChildren: boolean) => void;
+  onCancel: () => void;
+}) {
+  // The last request, kept while the dialog animates closed so its text doesn't empty out.
+  const last = useRef(request);
+  if (request) last.current = request;
+  const shown = request ?? last.current;
+  const n = shown?.children.length ?? 0;
+  const busy = shown?.children.filter((t) => isBusy(t.status)).length ?? 0;
+  return (
+    <AlertDialog open={request !== null} onOpenChange={(open) => !open && onCancel()}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Settle the threads it started too?</AlertDialogTitle>
+          <AlertDialogDescription>
+            "{shown?.thread.title}" started {n === 1 ? "a thread that isn't" : `${n} threads that aren't`} settled yet.
+            {busy > 0 && ` Settling cuts off ${busy === 1 ? "the one that's" : `the ${busy} that are`} in the middle of a turn.`}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <ul className="max-h-48 space-y-1 overflow-y-auto text-sm">
+          {shown?.children.map((t) => (
+            <li key={t.id} className="flex min-w-0 items-center gap-2">
+              <ThreadStatusIcon indicator={threadIndicator(t.status, false)} />
+              <span className="truncate">{t.title}</span>
+            </li>
+          ))}
+        </ul>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <Button variant="outline" onClick={() => onSettle(false)}>
+            Only this thread
+          </Button>
+          <AlertDialogAction onClick={() => onSettle(true)}>Settle all {n + 1}</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}

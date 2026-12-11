@@ -1,7 +1,8 @@
-import { AlertCircle, Bot, CircleStop, PanelRightOpen, FilePen, FileText, FolderGit2, Globe, HardDrive, ListTodo, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, type LucideIcon } from "lucide-react";
+import { AlertCircle, Bot, CircleStop, PanelRightOpen, FilePen, FileText, FolderGit2, GitFork, Globe, HardDrive, ListTodo, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, type LucideIcon } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, type StoredEvent } from "@shared/types";
+import { parseSenderNote, toolThreadId } from "@shared/threadRefs";
 import { Conversation, ConversationContent, ConversationScrollButton } from "@/components/ai-elements/conversation";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { Shimmer } from "@/components/ai-elements/shimmer";
@@ -12,6 +13,7 @@ import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
 import { AttachmentList } from "./Attachments";
 import { AutoSettledRow, LinkedRow, RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
+import { SenderLine, ToolThreadLine } from "./ThreadRefs";
 import { useLiveTasks, useThreadPartial } from "./state";
 import { EARLIER_ROWS, firstShownRow, rowOfMessage } from "./timelineWindow";
 import { SubagentControls, SubagentList, SubagentSheet, SubagentStats, SubagentStatusBadge, subagentName } from "./Subagents";
@@ -32,6 +34,7 @@ import {
   turnSpend,
 } from "./timelineItems";
 import { ToolImages } from "./ToolImages";
+import { forkAnchors as anchorsFor, type ForkRef, forksByReply } from "./forkView";
 
 const TOOL_ICONS: Record<string, LucideIcon> = {
   Bash: SquareTerminal,
@@ -102,12 +105,15 @@ function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?:
   );
 }
 
-function ToolCall({ item, approval, live }: { item: ToolItem; approval?: ApprovalRequest; live: boolean }) {
+function ToolCall({ item, approval, live, threadId }: { item: ToolItem; approval?: ApprovalRequest; live: boolean; threadId?: string }) {
   const state = toolCallState(item, !!approval, live);
   const command = bashCommand(item.name, item.input);
   const label = toolLabel(item.name);
   const images = item.result?.images ?? [];
   const output = item.result && !item.result.isError ? item.result.text.slice(0, 20000) || (images.length ? undefined : "(no output)") : undefined;
+  // The thread one of nimis's own tools read, messaged, started or changed, unless it's this one.
+  const named = toolThreadId(item.name, item.input, item.result?.text, item.result?.isError);
+  const otherThread = named !== threadId ? named : null;
   return (
     // Open while waiting for approval so the full input is visible before deciding.
     <Tool defaultOpen={!!approval} className="rounded-none border-0 not-first:border-t">
@@ -120,6 +126,7 @@ function ToolCall({ item, approval, live }: { item: ToolItem; approval?: Approva
         // An auto-rejected call is denied; its badge says so, and by what.
         status={item.auto === "rejected" && <AutoAnsweredBadge auto="rejected" />}
       />
+      {otherThread && <ToolThreadLine threadId={otherThread} started={item.name === "mcp__nimis__create_thread"} />}
       <ToolContent>
         <ToolInput input={item.input} code={command} language="bash" />
         <ToolOutput output={output} errorText={item.result?.isError ? item.result.text : undefined} />
@@ -250,8 +257,8 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
     // Again once the markdown inside it and above it has had a frame to lay out.
     const frame = requestAnimationFrame(place);
     // The bubble, not the row: a user's message is narrower than the row it's in, and its text comes
-    // after any attachments.
-    const ringed = el.lastElementChild ?? el;
+    // after any attachments. Not a reply's forks, which come after its text.
+    const ringed = [...el.children].findLast((child) => !child.hasAttribute("data-unringed")) ?? el;
     ringed.classList.add(...FOCUS_RING);
     const timer = setTimeout(() => ringed.classList.remove(...FOCUS_RING), 2000);
     return () => {
@@ -308,6 +315,10 @@ export const Timeline = memo(function Timeline({
   settingUp,
   onError,
   focus,
+  forkSeqs,
+  forks,
+  onFork,
+  onOpenThread,
 }: {
   threadId: string;
   /** Whether the thread's stored events have arrived yet. */
@@ -320,6 +331,13 @@ export const Timeline = memo(function Timeline({
   settingUp: boolean;
   /** A message to scroll to and point out (see MessageFocus). */
   focus?: MessageFocus;
+  /** The replies a fork can start after (see forkPoints), by seq. */
+  forkSeqs: ReadonlySet<number>;
+  /** The thread's forks, shown under the replies they were forked after. */
+  forks: ForkRef[];
+  /** Starts a fork after the reply at `seq`. */
+  onFork: (seq: number) => void;
+  onOpenThread: (threadId: string) => void;
 }) {
   const liveTasks = useLiveTasks(threadId);
   const [openAgent, setOpenAgent] = useState<string | null>(null);
@@ -334,6 +352,8 @@ export const Timeline = memo(function Timeline({
       turnStartSeq: turnStart < 0 ? -1 : Number.parseInt(timeline.items[turnStart].key, 10),
     };
   }, [events]);
+  // Each reply a fork can start from shows Fork under its last block.
+  const forkAnchors = useMemo(() => anchorsFor(timeline.items, forkSeqs), [timeline, forkSeqs]);
 
   const ctx = useMemo((): Ctx => {
     const placed = placeApprovals(timeline, approvals);
@@ -353,8 +373,12 @@ export const Timeline = memo(function Timeline({
       statusOf: (agent) => statuses.get(agent) ?? "interrupted",
       open: setOpenAgent,
       orphanApprovals: placed.orphans,
+      forkAnchors,
+      forksAt: forksByReply(forks),
+      onFork,
+      onOpenThread,
     };
-  }, [threadId, onError, timeline, approvals, liveTasks, running, turnStartSeq]);
+  }, [threadId, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, forks, onFork, onOpenThread]);
 
   // The first row mounted. Opening a long thread used to build every message and tool call in it at
   // once, freezing the window for a second or more; only the latest rows go in at first, and the
@@ -420,6 +444,34 @@ export const Timeline = memo(function Timeline({
 });
 
 /**
+ * Under a turn's last reply: Fork from here (shown on hover), and the forks already started from it,
+ * which open them.
+ */
+function ReplyForks({ seq, ctx }: { seq: number; ctx: Ctx }) {
+  const forks = ctx.forksAt.get(seq) ?? [];
+  const { onFork, onOpenThread } = ctx;
+  return (
+    <div data-unringed className="-mt-1 -ml-2 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+      {forks.map((f) => (
+        <Button key={f.id} variant="ghost" size="xs" className="max-w-60 text-muted-foreground" title="Open this fork" onClick={() => onOpenThread(f.id)}>
+          <GitFork />
+          <span className="truncate">{f.title}</span>
+        </Button>
+      ))}
+      <Button
+        variant="ghost"
+        size="xs"
+        className="text-muted-foreground opacity-0 transition-opacity group-hover/reply:opacity-100 focus-visible:opacity-100"
+        title="Start a new thread that carries on from this reply, in a worktree of its own"
+        onClick={() => onFork(seq)}
+      >
+        <GitFork /> Fork from here
+      </Button>
+    </div>
+  );
+}
+
+/**
  * The reply Claude is streaming, or "Working…" while a turn runs with nothing to stream. It follows
  * the stream itself, so each streamed update re-renders only this, not the whole timeline.
  */
@@ -453,6 +505,12 @@ type Ctx = {
   open: (toolUseId: string) => void;
   /** Approvals with nowhere else to show: their tool call isn't in the timeline (yet), and no sub-agent made it. */
   orphanApprovals: ApprovalRequest[];
+  /** The rows a fork can start after (the last block of a turn's last reply), with the reply's seq. */
+  forkAnchors: Map<string, number>;
+  /** The forks started after each reply, by its seq. */
+  forksAt: Map<number, ForkRef[]>;
+  onFork: (seq: number) => void;
+  onOpenThread: (threadId: string) => void;
 };
 
 /**
@@ -478,32 +536,40 @@ const ItemList = memo(function ItemList({
   return items.slice(from).map((item, i) => {
     const index = from + i;
     switch (item.kind) {
-      case "user":
+      case "user": {
+        // A message another thread's agent sent ends with a note naming it, shown as a link instead.
+        const sent = parseSenderNote(item.text);
+        const text = sent?.text ?? item.text;
         return (
           <Message key={item.key} from="user" className="max-w-[82%]" data-seq={item.key}>
             {item.attachments && <AttachmentList threadId={ctx.threadId} attachments={item.attachments} large className="ml-auto justify-end" />}
-            {item.text && (
+            {text && (
               <MessageContent className="whitespace-pre-wrap break-words">
-                <TextWithLinks text={item.text} />
+                <TextWithLinks text={text} />
               </MessageContent>
             )}
+            {sent && <SenderLine senderId={sent.senderId} />}
           </Message>
         );
-      case "assistant-text":
+      }
+      case "assistant-text": {
+        const forkSeq = ctx.forkAnchors.get(item.key);
         return (
-          <Message key={item.key} from="assistant" className="max-w-full" data-seq={Number.parseInt(item.key, 10)}>
+          <Message key={item.key} from="assistant" className="group/reply max-w-full" data-seq={Number.parseInt(item.key, 10)}>
             <MessageContent className="w-full">
               <MessageResponse components={RESPONSE_COMPONENTS}>{item.text}</MessageResponse>
             </MessageContent>
+            {forkSeq !== undefined && <ReplyForks seq={forkSeq} ctx={ctx} />}
           </Message>
         );
+      }
       case "tools":
         return (
           <div key={item.key} className="overflow-hidden rounded-lg border bg-card">
             {item.tools.map((t) => {
               const agent = isAgentTool(t.name) ? ctx.timeline.agents.get(t.id) : undefined;
               if (agent) return <SubagentCard key={t.key} agent={agent} ctx={ctx} />;
-              return <ToolCall key={t.key} item={t} approval={ctx.approvalFor.get(t.id)} live={liveAfter !== null && index > liveAfter} />;
+              return <ToolCall key={t.key} item={t} approval={ctx.approvalFor.get(t.id)} live={liveAfter !== null && index > liveAfter} threadId={ctx.threadId} />;
             })}
           </div>
         );
