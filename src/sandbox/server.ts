@@ -12,10 +12,9 @@
 // Several sandboxes can run at once (agents in parallel worktrees each start one). Without --port
 // the sandbox takes the first free port from 4791 up and prints its URL; with --port it insists on
 // that one. Each data folder is locked to one sandbox, since two backends on one database and one
-// set of worktrees would trample each other: a second sandbox needs its own --dir.
+// set of worktrees would trample each other: a second sandbox needs its own --dir (see instance.ts).
 
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { connect } from "node:net";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -29,6 +28,7 @@ import { git } from "../main/git";
 import { fakeRelauncher } from "./fakeRelaunch";
 import { FakeRunner, readFakeTranscript, useFakeTranscriptFile } from "./fakeRunner";
 import { FakeTitler } from "./fakeTitler";
+import { listenOnFreePort, lockFolder, portFree } from "./instance";
 
 const root = resolve(import.meta.dirname, "../..");
 const DEFAULT_PORT = 4791;
@@ -49,68 +49,18 @@ if (fixedPort !== null && !(Number.isInteger(fixedPort) && fixedPort > 0 && fixe
 }
 mkdirSync(dir, { recursive: true });
 
-// One sandbox per data folder. The lock holds the owner's pid and URL; a lock whose process is gone
-// is stale (a crash or kill -9) and gets taken over. Creating it with "wx" makes two sandboxes
-// starting together race on the file system rather than both winning.
-const lockFile = join(dir, "sandbox.lock");
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    // EPERM: the process exists but belongs to someone else.
-    return (err as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-function lockDir(): void {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      writeFileSync(lockFile, JSON.stringify({ pid: process.pid }), { flag: "wx" });
-      return;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-    }
-    let owner: { pid?: number; url?: string } = {};
-    try {
-      owner = JSON.parse(readFileSync(lockFile, "utf8"));
-    } catch {
-      // Unreadable or half written: the owner may still be writing it, so treat it as held.
-    }
-    if (typeof owner.pid === "number" && !alive(owner.pid)) {
-      unlinkSync(lockFile);
-      continue;
-    }
-    const where = owner.url ? ` at ${owner.url}` : "";
-    console.error(`Another sandbox (pid ${owner.pid ?? "unknown"}) is already using ${dir}${where}.`);
-    console.error("Use that one, or start this one with its own data folder: --dir .sandbox-<name>");
-    if (owner.pid === undefined) console.error(`If no sandbox is running there, delete ${lockFile}.`);
-    process.exit(1);
-  }
-  console.error(`Could not lock ${dir}; delete ${lockFile} if no sandbox is using it.`);
+// One sandbox per data folder: two backends on one database and one set of worktrees would trample each other.
+const folder = lockFolder(dir);
+if ("owner" in folder) {
+  const { owner } = folder;
+  const where = owner.url ? ` at ${owner.url}` : "";
+  console.error(`Another sandbox (pid ${owner.pid ?? "unknown"}) is already using ${dir}${where}.`);
+  console.error(`Use that one, or give this one its own data folder: npm run sandbox${args.fake ? ":fake" : ""} -- --dir .sandbox-<name>`);
   process.exit(1);
 }
-lockDir();
-process.on("exit", () => {
-  try {
-    if (JSON.parse(readFileSync(lockFile, "utf8")).pid === process.pid) unlinkSync(lockFile);
-  } catch {
-    // Already gone.
-  }
-});
+const { lock } = folder;
+process.on("exit", () => lock.release());
 
-// "localhost" can resolve to either IPv4 or IPv6, and another server holding the port on the
-// other family would silently shadow the sandbox. Treat a port as taken if anything answers on either.
-function portInUse(host: string, port: number): Promise<boolean> {
-  return new Promise((resolveUse) => {
-    const socket = connect({ host, port });
-    socket.once("connect", () => (socket.destroy(), resolveUse(true)));
-    socket.once("error", () => resolveUse(false));
-  });
-}
-async function portFree(port: number): Promise<boolean> {
-  for (const host of ["127.0.0.1", "::1"]) if (await portInUse(host, port)) return false;
-  return true;
-}
 if (fixedPort !== null && !(await portFree(fixedPort))) {
   console.error(`Port ${fixedPort} is already in use. Pick another with --port, or leave it out to use a free one.`);
   process.exit(1);
@@ -227,8 +177,7 @@ vite = await createViteServer({
   appType: "spa",
 });
 
-// Resolves false when the port was taken between checking it and listening (another sandbox starting
-// at the same moment), so the search can move on.
+// Resolves false when the port was taken after it was checked, so the search can move on.
 function listen(port: number): Promise<boolean> {
   return new Promise((resolveListen, reject) => {
     const onError = (err: NodeJS.ErrnoException) => {
@@ -246,19 +195,14 @@ function listen(port: number): Promise<boolean> {
   });
 }
 
-let port: number | null = null;
-for (const candidate of fixedPort !== null ? [fixedPort] : Array.from({ length: 100 }, (_, i) => DEFAULT_PORT + i)) {
-  if ((fixedPort !== null || (await portFree(candidate))) && (await listen(candidate))) {
-    port = candidate;
-    break;
-  }
-}
+const candidates = fixedPort !== null ? [fixedPort] : Array.from({ length: 100 }, (_, i) => DEFAULT_PORT + i);
+const port = await listenOnFreePort(candidates, listen);
 if (port === null) {
   console.error(fixedPort !== null ? `Port ${fixedPort} is already in use.` : `No free port from ${DEFAULT_PORT} to ${DEFAULT_PORT + 99}.`);
   process.exit(1);
 }
 const url = `http://127.0.0.1:${port}`;
-writeFileSync(lockFile, JSON.stringify({ pid: process.pid, url }));
+lock.recordUrl(url);
 console.log(`nimis sandbox: ${url}`);
 console.log(`  agent: ${args.fake ? "fake (scripted, no tokens)" : "real Claude Code"}`);
 console.log(`  data:  ${dir}`);

@@ -59,7 +59,7 @@ npm run sandbox        # real Claude Code sessions; new threads default to Haiku
 
 - All sandbox state lives in `.sandbox/`, which is gitignored: the database, a seeded `demo` repository and the worktrees. Delete the folder to start over.
 - Several sandboxes can run at once, such as one per worktree. Without `--port` each takes the first port from 4791 up that nothing is listening on, on IPv4 or IPv6, and prints its URL. With `--port` it refuses to start if that port is taken.
-- Each data folder is locked to one running sandbox (`.sandbox/sandbox.lock`). A second sandbox in the same checkout refuses to start and names the first one's URL; give it its own folder with `--dir .sandbox-<name>`. A lock left by a sandbox that was killed is taken over.
+- Each data folder is locked to one running sandbox (`.sandbox/sandbox.lock`). A second sandbox in the same checkout refuses to start and names the first one's URL; give it its own folder with `npm run sandbox:fake -- --dir .sandbox-<name>`. The lock is an OS file lock, so it's released when the sandbox exits, even if it's killed.
 - "Add project" asks for a path with a prompt dialog instead of a folder picker. Opening paths in Finder is a no-op.
 - Vite hot reload works for UI changes. Restart the sandbox after changing backend code (`src/main`, `src/sandbox`).
 

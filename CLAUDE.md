@@ -7,7 +7,7 @@ An Electron + React desktop orchestrator for Claude Code. README.md covers the f
 Don't launch the Electron app (`npm run dev`, `npm start` or `electron` directly) to check your work: it opens windows on the user's desktop. Use the browser sandbox instead:
 
 1. Start `npm run sandbox:fake` in the background. Use `npm run sandbox` only when the change depends on real Claude Code behavior, because it spends tokens.
-2. Drive the URL it prints (`http://127.0.0.1:4791`, or the next free port when another sandbox holds that one) with an agent browser. If it says the data folder is in use, another sandbox from this checkout is running: use its URL, or pass `--dir .sandbox-<name>`. The fake agent's trigger words (`tool`, `tools`, `agent`, `slow`, `fail`, `apierror`, `crash`, `long`) are listed in the README.
+2. Drive the URL it prints (`http://127.0.0.1:4791`, or the next free port when another sandbox holds that one) with an agent browser. If it says the data folder is in use, another sandbox from this checkout is running: use its URL, or start one with its own folder: `npm run sandbox:fake -- --dir .sandbox-<name>`. The fake agent's trigger words (`tool`, `tools`, `agent`, `slow`, `fail`, `apierror`, `crash`, `long`) are listed in the README.
 3. Restart the sandbox after changing anything under `src/main` or `src/sandbox`. Renderer changes hot-reload.
 4. Stop the sandbox and close your browser tab when you're done.
 
