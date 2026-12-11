@@ -283,6 +283,7 @@ export const DEFAULT_SETTINGS: Settings = {
   snoozeMinutes: [...DEFAULT_SNOOZE_MINUTES],
   alertSound: true,
   alertBounce: true,
+  alertNotify: false,
   editor: EDITORS[0]!.id,
   editorCommand: "",
   terminal: TERMINALS[0]!.id,

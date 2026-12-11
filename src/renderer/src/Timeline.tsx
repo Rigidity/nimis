@@ -2,6 +2,7 @@ import { AlertCircle, Bot, CircleStop, PanelRightOpen, FilePen, FileText, Folder
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, type StoredEvent } from "@shared/types";
+import { toolLabel, toolSummary } from "@shared/tools";
 import { parseSenderNote, toolThreadId } from "@shared/threadRefs";
 import { Conversation, ConversationContent, ConversationScrollButton } from "@/components/ai-elements/conversation";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
@@ -52,29 +53,8 @@ const TOOL_ICONS: Record<string, LucideIcon> = {
   Agent: Bot,
 };
 
-function toolLabel(name: string): string {
-  // nimis's own browser tools: "Browser · click".
-  if (name.startsWith(BROWSER_TOOL_PREFIX)) return `Browser · ${name.slice(BROWSER_TOOL_PREFIX.length).replaceAll("_", " ")}`;
-  if (name.startsWith("mcp__")) return name.split("__").slice(1).join(" · ");
-  return name;
-}
-
 function toolIcon(name: string): LucideIcon | undefined {
   return name.startsWith(BROWSER_TOOL_PREFIX) ? Globe : TOOL_ICONS[name];
-}
-
-/** One-line summary of a tool call's input, e.g. the command for Bash or the path for Edit. */
-function toolSummary(input: unknown): string {
-  const i = (input ?? {}) as Record<string, unknown>;
-  const pick = i.command ?? i.file_path ?? i.path ?? i.pattern ?? i.url ?? i.query ?? i.description ?? i.prompt ?? browserSummary(i);
-  return typeof pick === "string" ? pick.split("\n")[0] : "";
-}
-
-/** What a browser tool call acts on: the element, the text typed, the key or the script. */
-function browserSummary(i: Record<string, unknown>): string | undefined {
-  const target = i.ref ?? i.selector ?? (typeof i.x === "number" ? `(${i.x}, ${i.y})` : undefined);
-  const parts = [i.action, i.text !== undefined ? JSON.stringify(i.text) : undefined, i.key, i.expression, target].filter((p) => typeof p === "string");
-  return parts.length ? parts.join(" → ") : undefined;
 }
 
 function bashCommand(name: string, input: unknown): string | undefined {
