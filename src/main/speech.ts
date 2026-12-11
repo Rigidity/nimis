@@ -38,6 +38,8 @@ export const INSTALL_HINT = "Voice input needs whisper.cpp. Install it with `bre
 
 /** How long the model stays in memory after it was last used. */
 const IDLE_MS = 10 * 60_000;
+/** How long a server asked to stop may take before it's killed. */
+const STOP_GRACE_MS = 3_000;
 /** How long the server may take to load the model and start answering. */
 const START_TIMEOUT_MS = 2 * 60_000;
 /** The file the running server's pid is kept in, under the models folder, so one left behind by a crash is stopped next time. */
@@ -69,6 +71,8 @@ export class WhisperCppSpeech implements SpeechEngine {
   private current: SpeechState = { status: "idle" };
   private loaded: Loaded | null = null;
   private idleTimer: NodeJS.Timeout | null = null;
+  /** Set by close(): nothing starts a server after it, such as a call already on its way when nimis quits. */
+  private closed = false;
   private readonly findServer: () => string | null;
 
   constructor(private readonly options: WhisperCppSpeechOptions) {
@@ -116,6 +120,7 @@ export class WhisperCppSpeech implements SpeechEngine {
   }
 
   close(): void {
+    this.closed = true;
     this.unload(new Error("Voice input was stopped."));
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = null;
@@ -124,6 +129,7 @@ export class WhisperCppSpeech implements SpeechEngine {
   /** The server for `model`, started if it isn't running (replacing one for another model). Throws if whisper.cpp isn't installed. */
   private load(model: SpeechModel): Loaded {
     if (this.loaded?.model === model) return this.loaded;
+    if (this.closed) throw new Error("Voice input was stopped.");
     const server = this.findServer();
     // Reported by state(), which looks again each time, rather than kept: it ends when whisper.cpp is installed.
     if (!server) throw new Error(INSTALL_HINT);
@@ -165,7 +171,15 @@ export class WhisperCppSpeech implements SpeechEngine {
       stdio: ["ignore", "ignore", "pipe"],
     });
     loaded.process = child;
-    if (child.pid) writeFileSync(join(modelsDir, PID_FILE), String(child.pid));
+    const pidFile = join(modelsDir, PID_FILE);
+    if (child.pid) {
+      const pid = String(child.pid);
+      writeFileSync(pidFile, pid);
+      // Kept until it has really exited, so one that outlives nimis is still found next time.
+      child.once("exit", () => {
+        if (readText(pidFile) === pid) rmSync(pidFile, { force: true });
+      });
+    }
     // Kept for the error, if it fails to start: whisper.cpp says why on stderr.
     let stderr = "";
     child.stderr?.on("data", (chunk: Buffer) => {
@@ -194,8 +208,12 @@ export class WhisperCppSpeech implements SpeechEngine {
     if (!loaded) return;
     this.loaded = null;
     loaded.abort.abort(reason);
-    if (loaded.process && loaded.process.exitCode === null) loaded.process.kill();
-    rmSync(join(this.options.modelsDir, PID_FILE), { force: true });
+    const child = loaded.process;
+    if (child && child.exitCode === null && child.signalCode === null) {
+      child.kill();
+      // One that ignores being asked (whisper-server can, just as it starts listening) is made to.
+      setTimeout(() => child.exitCode === null && child.signalCode === null && child.kill("SIGKILL"), STOP_GRACE_MS).unref();
+    }
     this.setState({ status: "idle" });
   }
 
@@ -267,12 +285,9 @@ export function removePartialDownloads(dir: string): void {
  */
 function stopLeftoverServer(modelsDir: string): void {
   const file = join(modelsDir, PID_FILE);
-  let pid: number;
-  try {
-    pid = Number(readFileSync(file, "utf8"));
-  } catch {
-    return;
-  }
+  const text = readText(file);
+  if (text === null) return;
+  const pid = Number(text);
   rmSync(file, { force: true });
   if (!Number.isInteger(pid) || pid <= 0) return;
   try {
@@ -332,6 +347,15 @@ export function wavFile(samples: Float32Array): Buffer {
   header.write("data", 36);
   header.writeUInt32LE(data.length, 40);
   return Buffer.concat([header, data]);
+}
+
+/** A file's text, or null if it can't be read. */
+function readText(file: string): string | null {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
 }
 
 function errorMessage(err: unknown): string {

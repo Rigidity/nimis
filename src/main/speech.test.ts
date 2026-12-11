@@ -81,7 +81,7 @@ describe("WhisperCppSpeech", () => {
     } finally {
       speech.close();
     }
-    expect(existsSync(join(modelsDir, "whisper-server.pid"))).toBe(false);
+    await waitFor(() => !existsSync(join(modelsDir, "whisper-server.pid")), "the pid file to go once the server has stopped");
   });
 
   it("uses a model already downloaded, and runs turbo-any with the language detected", async () => {
@@ -237,12 +237,16 @@ describe("WhisperCppSpeech", () => {
     expect(speech.state()).toEqual({ status: "idle" });
   });
 
-  it("stops its server when it's closed", async () => {
+  it("stops its server when it's closed, and starts none after", async () => {
     const { speech, modelsDir } = makeSpeech();
     await speech.transcribe("base.en", samples(1));
     const pid = serverPid(modelsDir);
     speech.close();
     await waitFor(() => !isAlive(pid), "the server to stop");
+    // A call already on its way as nimis quits.
+    await expect(speech.transcribe("turbo", samples(1))).rejects.toThrow(/stopped/);
+    expect(() => speech.prepare("base.en")).toThrow(/stopped/);
+    expect(existsSync(join(modelsDir, "whisper-server.pid"))).toBe(false);
   });
 
   it("stops a server a crash left behind when it starts, and nothing else the pid file might name", async () => {
