@@ -6,7 +6,7 @@
 
 import { createSdkMcpServer, type McpSdkServerConfigWithInstance, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
-import { formatPercent, isBusy, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
+import { formatPercent, isBusy, leastPermissive, PERMISSION_MODES, type PermissionMode, permissionWithin, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
 import type { Backend } from "./backend";
 import { truncate } from "./titler";
 
@@ -111,7 +111,7 @@ const TOOLS = {
 
   create_thread: def({
     description:
-      "Starts a new thread: a separate Claude Code session that works on `prompt` on its own, by default in a new git worktree and branch. It uses the user's default permission mode. Returns its id; follow it with get_thread. It spends the user's usage like any session, so start one only when the work calls for it.",
+      "Starts a new thread: a separate Claude Code session that works on `prompt` on its own, by default in a new git worktree and branch. Its permission mode can't allow more than this thread's own; without one it gets the user's default, lowered to this thread's if that's higher. Returns its id; follow it with get_thread. It spends the user's usage like any session, so start one only when the work calls for it.",
     shape: {
       prompt: z.string().describe("The first message: what the new thread should do. Make it self-contained; the new thread can't see this one."),
       project: z.string().optional().describe("The project (id or name) to start it in. Defaults to this thread's project."),
@@ -122,9 +122,17 @@ const TOOLS = {
         .describe('"worktree" (default) gives it its own branch and worktree; "local" runs it in the project\'s main checkout, next to the user\'s own work.'),
       model: z.string().optional().describe("A Claude model id, like claude-sonnet-5-5. Defaults to the user's default model."),
       effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional().describe("Reasoning effort. Defaults to the user's default."),
+      permissionMode: z
+        .enum(["plan", "default", "acceptEdits", "auto", "bypassPermissions"])
+        .optional()
+        .describe(
+          'From least to most allowed: "plan" (plans, runs nothing), "default" (asks the user before tools), "acceptEdits" (asks for anything but file edits), "auto" (a classifier decides), "bypassPermissions" (never asks). At most this thread\'s own mode.',
+        ),
     },
     run: async ({ backend, self }, args) => {
-      const project = mustProject(backend, args.project ?? mustThread(backend, self).projectId);
+      const parent = mustThread(backend, self);
+      const project = mustProject(backend, args.project ?? parent.projectId);
+      const permissionMode = childPermissionMode(args.permissionMode, parent.permissionMode, backend.getSettings().defaultPermissionMode);
       const thread = await backend.createThread(
         {
           projectId: project.id,
@@ -133,10 +141,11 @@ const TOOLS = {
           workspace: args.workspace ?? "worktree",
           model: args.model,
           effort: args.effort,
+          permissionMode,
         },
         self,
       );
-      return { id: thread.id, title: thread.title, project: project.name, status: thread.status };
+      return { id: thread.id, title: thread.title, project: project.name, status: thread.status, permissionMode: thread.permissionMode };
     },
   }),
 
@@ -402,4 +411,21 @@ function assistantText(message: unknown): string {
 /** Dollars to the cent. */
 function usd(n: number): number {
   return Math.round(n * 100) / 100;
+}
+
+/**
+ * The permission mode for a thread an agent starts: what it asked for, if that allows no more than
+ * its own thread's mode, or else the user's default lowered to its own. An agent can't hand a new
+ * thread more freedom than the user gave it.
+ */
+export function childPermissionMode(requested: PermissionMode | undefined, parent: PermissionMode, userDefault: PermissionMode): PermissionMode {
+  if (requested === undefined) return leastPermissive(userDefault, parent);
+  if (!permissionWithin(requested, parent)) {
+    throw new Error(`This thread runs in "${modeLabel(parent)}" mode, so it can't start a thread in "${modeLabel(requested)}" mode, which allows more.`);
+  }
+  return requested;
+}
+
+function modeLabel(mode: PermissionMode): string {
+  return PERMISSION_MODES.find((m) => m.value === mode)?.label ?? mode;
 }

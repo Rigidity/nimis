@@ -10,6 +10,23 @@ export const PERMISSION_MODES: { value: PermissionMode; label: string }[] = [
   { value: "bypassPermissions", label: "Bypass permissions" },
 ];
 
+/**
+ * How much each permission mode lets a session do without asking, least first: "Plan only" runs
+ * nothing, "Ask before tools" asks for everything, "Accept edits" only for what isn't a file edit,
+ * "Auto" lets a classifier decide, and "Bypass permissions" never asks.
+ */
+const PERMISSION_RANK: Record<PermissionMode, number> = { plan: 0, default: 1, acceptEdits: 2, auto: 3, bypassPermissions: 4 };
+
+/** Whether `mode` allows no more than `limit` does. */
+export function permissionWithin(mode: PermissionMode, limit: PermissionMode): boolean {
+  return PERMISSION_RANK[mode] <= PERMISSION_RANK[limit];
+}
+
+/** The less permissive of two modes. */
+export function leastPermissive(a: PermissionMode, b: PermissionMode): PermissionMode {
+  return permissionWithin(a, b) ? a : b;
+}
+
 export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
 /** How much Claude thinks before answering. A model without a level runs at the nearest one it has. */

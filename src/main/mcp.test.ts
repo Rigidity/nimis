@@ -6,7 +6,7 @@ import { FakeRunner } from "../sandbox/fakeRunner";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import { makeProject, sh, waitFor } from "../test/helpers";
 import { Backend, MAX_AGENT_HOPS, MAX_AGENT_THREADS } from "./backend";
-import { nimisMcp, type NimisToolName } from "./mcp";
+import { childPermissionMode, nimisMcp, type NimisToolName } from "./mcp";
 
 /** A project whose origin is acme/app on GitHub, with one local thread that has finished its first turn. */
 async function setUp(prompt = "hello") {
@@ -186,7 +186,7 @@ describe("reading", () => {
 });
 
 describe("steering threads", () => {
-  it("starts a thread in this thread's project, in a worktree, at the user's default permission mode", async () => {
+  it("starts a thread in this thread's project, in a worktree, at the user's default permission mode when that's within its own", async () => {
     const t = await setUp();
     // Creating the worktree fetches from origin, which here is a made-up GitHub repository.
     sh(t.repo, "remote", "remove", "origin");
@@ -207,6 +207,43 @@ describe("steering threads", () => {
     expect(t.runnerThreads.find((r) => r.id === plain.id)).toMatchObject({ model: "claude-opus-5-5", effort: "medium", cwd: t.repo });
     // Empty before the note saying who sent it, so not sent.
     expect(await t.fails("create_thread", { prompt: "  " })).toMatch(/empty/);
+  });
+
+  it("lets an agent pick a new thread's permission mode, up to its own", async () => {
+    const t = await setUp();
+    await t.backend.setPermissionMode(t.self, "acceptEdits");
+    // Its own mode and anything below it are allowed.
+    for (const mode of ["acceptEdits", "default", "plan"] as const) {
+      const created = await t.json("create_thread", { prompt: `in ${mode}`, workspace: "local", permissionMode: mode });
+      expect(created.permissionMode).toBe(mode);
+      expect(t.thread(created.id)!.permissionMode).toBe(mode);
+    }
+    // Anything above it is refused, and nothing is started.
+    const before = t.backend.listThreads().length;
+    for (const mode of ["auto", "bypassPermissions"]) {
+      expect(await t.fails("create_thread", { prompt: "more", workspace: "local", permissionMode: mode })).toMatch(/"Accept edits" mode.*allows more/);
+    }
+    expect(t.backend.listThreads()).toHaveLength(before);
+    // Without one, the user's default, lowered to the agent's own when the default allows more.
+    await t.backend.updateSettings({ defaultPermissionMode: "bypassPermissions" });
+    expect((await t.json("create_thread", { prompt: "lowered", workspace: "local" })).permissionMode).toBe("acceptEdits");
+    await t.backend.updateSettings({ defaultPermissionMode: "plan" });
+    expect((await t.json("create_thread", { prompt: "kept", workspace: "local" })).permissionMode).toBe("plan");
+    // The thread's mode now, not the one it started with, is the limit.
+    await t.backend.setPermissionMode(t.self, "plan");
+    expect(await t.fails("create_thread", { prompt: "edits", workspace: "local", permissionMode: "default" })).toMatch(/"Plan only" mode/);
+  });
+
+  it("orders permission modes from plan to bypass", () => {
+    const order = ["plan", "default", "acceptEdits", "auto", "bypassPermissions"] as const;
+    order.forEach((parent, p) =>
+      order.forEach((child, c) => {
+        if (c <= p) expect(childPermissionMode(child, parent, "default")).toBe(child);
+        else expect(() => childPermissionMode(child, parent, "default")).toThrow(/allows more/);
+      }),
+    );
+    expect(childPermissionMode(undefined, "auto", "bypassPermissions")).toBe("auto");
+    expect(childPermissionMode(undefined, "auto", "acceptEdits")).toBe("acceptEdits");
   });
 
   it("sends messages to other threads, not itself, queueing behind a running turn and taking a settled one back", async () => {
