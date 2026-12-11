@@ -521,6 +521,11 @@ export interface NimisApi {
   renameThread(threadId: string, title: string): Promise<void>;
   /** Generates a new title now, even for a thread you named, and lets nimis keep it current. */
   regenerateTitle(threadId: string): Promise<void>;
+  /**
+   * Generates a new title for every open (unsettled) thread nimis names, skipping names you set yourself.
+   * Resolves once they're all done.
+   */
+  regenerateOpenTitles(): Promise<{ renamed: number; failed: number }>;
   /** Threads whose title is being generated right now. */
   titlingThreads(): Promise<string[]>;
   /** Marks the thread as done for now: stops its session and moves it to its project's settled threads. */

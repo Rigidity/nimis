@@ -373,6 +373,43 @@ describe("thread titles", () => {
     expect(prompt).toContain("<files_changed>\n- README.md\n</files_changed>");
     expect(prompt).toContain('currently named "Named"');
   });
+
+  it("renames every open thread a few at a time, leaving settled ones and names set by hand alone", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    let calls = 0;
+    const titler: Titler = {
+      async generate(ctx) {
+        calls++;
+        peak = Math.max(peak, ++inFlight);
+        await new Promise((r) => setTimeout(r, 20));
+        inFlight--;
+        if (ctx.firstMessage === "broken") throw new Error("down");
+        return { text: `Renamed ${ctx.firstMessage}`, costUsd: 0 };
+      },
+    };
+    const t = await makeProject({ titler });
+    await t.backend.updateSettings({ autoTitle: false });
+    const open = [];
+    for (const prompt of ["one", "two", "three", "four", "five", "broken"]) {
+      open.push(await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local" }));
+    }
+    const mine = await t.backend.createThread({ projectId: t.project.id, prompt: "mine", workspace: "local" });
+    const done = await t.backend.createThread({ projectId: t.project.id, prompt: "done", workspace: "local" });
+    for (const thread of [...open, mine, done]) await settled(t, thread.id);
+    await t.backend.renameThread(mine.id, "My name");
+    await t.backend.settleThread(done.id);
+    calls = 0;
+    peak = 0;
+
+    expect(await t.backend.regenerateOpenTitles()).toEqual({ renamed: 5, failed: 1 });
+    expect(calls).toBe(6);
+    expect(peak).toBe(3);
+    for (const thread of open.slice(0, 5)) expect(t.thread(thread.id)).toMatchObject({ title: `Renamed ${thread.title}`, titleSource: "auto" });
+    expect(t.thread(mine.id)!.title).toBe("My name");
+    expect(t.thread(done.id)!.title).toBe("done");
+    expect(t.backend.titlingThreads()).toEqual([]);
+  });
 });
 
 describe("title migration", () => {

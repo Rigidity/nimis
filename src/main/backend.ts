@@ -123,6 +123,9 @@ const BRANCH_NAME_WAIT_MS = 4000;
 /** How long creating a thread waits to learn the project's GitHub repository before going ahead without it. */
 const REPO_LOOKUP_WAIT_MS = 2000;
 
+/** How many titles regenerateOpenTitles generates at once, so renaming every thread doesn't start dozens of calls. */
+const BULK_TITLE_CONCURRENCY = 3;
+
 /**
  * How many messages in a row threads may pass to each other (through nimis's tools) before a user
  * writes in between, so two agents can't keep each other running, and spending, on their own.
@@ -1551,6 +1554,37 @@ export class Backend {
     this.mustThread(threadId);
     if (this.deleting.has(threadId)) return Promise.reject(new Error("This thread is being deleted."));
     return this.retitle(threadId, true);
+  }
+
+  /**
+   * Generates a new title for every open (unsettled) thread, a few at a time. Names the user set are kept,
+   * as are threads already being named. Resolves once they're all done, with how many got a new title and
+   * how many failed.
+   */
+  async regenerateOpenTitles(): Promise<{ renamed: number; failed: number }> {
+    const queue = this.store
+      .listThreads()
+      .filter((t) => t.settledAt === null && t.titleSource !== "user" && !this.deleting.has(t.id) && !this.titling.has(t.id))
+      .map((t) => t.id);
+    let renamed = 0;
+    let failed = 0;
+    const worker = async () => {
+      for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
+        // Settled, deleted or renamed by hand while it waited its turn.
+        const thread = this.store.getThread(id);
+        if (this.quitting) return;
+        if (!thread || thread.settledAt !== null || thread.titleSource === "user" || this.deleting.has(id) || this.titling.has(id)) continue;
+        try {
+          await this.retitle(id, true);
+          renamed++;
+        } catch (err) {
+          failed++;
+          console.warn(`[nimis] Couldn't name thread ${id}: ${errorMessage(err)}`);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: BULK_TITLE_CONCURRENCY }, worker));
+    return { renamed, failed };
   }
 
   titlingThreads(): string[] {

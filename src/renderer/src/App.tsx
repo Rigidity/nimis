@@ -1098,6 +1098,30 @@ function SettingRow({ id, title, description, children, stacked }: { id?: string
   );
 }
 
+/** Regenerates every open thread's name, and says how it went once they're all done. */
+function RenameOpenThreadsButton() {
+  const [running, setRunning] = useState(false);
+  const run = async () => {
+    setRunning(true);
+    try {
+      const { renamed, failed } = await window.nimis.regenerateOpenTitles();
+      const plural = (n: number) => (n === 1 ? "thread" : "threads");
+      if (failed > 0) toast.error(`Couldn't rename ${failed} ${plural(failed)}${renamed > 0 ? `; renamed ${renamed}` : ""}.`);
+      else if (renamed > 0) toast.success(`Renamed ${renamed} ${plural(renamed)}.`);
+      else toast.info("No open threads to rename.");
+    } catch (err) {
+      showError(err);
+    } finally {
+      setRunning(false);
+    }
+  };
+  return (
+    <Button variant="outline" onClick={() => void run()} disabled={running}>
+      <Sparkles /> {running ? "Renaming…" : "Rename now"}
+    </Button>
+  );
+}
+
 function SaveBar({ saved, onSave }: { saved: boolean; onSave: () => void }) {
   return (
     <div className="flex items-center justify-end gap-2.5">
@@ -1237,6 +1261,9 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
           description="Haiku names each thread from what it's about and renames it as the work moves on. Names you set yourself are never changed. Regenerating a name works either way."
         >
           <Checkbox id="auto-title" checked={draft.autoTitle} onCheckedChange={(v) => set("autoTitle", v === true)} />
+        </SettingRow>
+        <SettingRow title="Rename open threads" description="Generates a new name now for every thread that isn't settled. Names you set yourself are kept.">
+          <RenameOpenThreadsButton />
         </SettingRow>
         <SettingRow
           title="Name length"

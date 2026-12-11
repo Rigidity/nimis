@@ -44,6 +44,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     setEffort: (threadId: string, effort: EffortLevel) => backend.setEffort(threadId, effort),
     renameThread: (threadId: string, title: string) => backend.renameThread(threadId, title),
     regenerateTitle: (threadId: string) => backend.regenerateTitle(threadId),
+    regenerateOpenTitles: () => backend.regenerateOpenTitles(),
     titlingThreads: () => backend.titlingThreads(),
     settleThread: (threadId: string) => backend.settleThread(threadId),
     unsettleThread: (threadId: string) => backend.unsettleThread(threadId),
