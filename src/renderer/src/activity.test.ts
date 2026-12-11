@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { Thread, ThreadStatus } from "@shared/types";
 import { activity, count } from "./activity";
 
+const agents = (n: number) => ({ subagents: n, otherTasks: 0 });
+const commands = (n: number) => ({ subagents: 0, otherTasks: n });
+
 function thread(id: string, status: ThreadStatus, extra: Partial<Thread> = {}): Thread {
   // Only the fields activity() reads.
   return { id, status, settledAt: null, snoozedUntil: null, attentionAt: null, updatedAt: 0, ...extra } as Thread;
@@ -16,11 +19,13 @@ describe("activity", () => {
       thread("background", "idle"),
       thread("quiet", "idle"),
       thread("approval-with-subagents", "awaiting-approval"),
+      thread("background-command", "idle"),
     ];
-    const a = activity(threads, { working: 2, background: 1, "approval-with-subagents": 1 });
+    const a = activity(threads, { working: agents(2), background: agents(1), "approval-with-subagents": agents(1), "background-command": commands(1) });
     // A thread waiting on an approval is waiting on the user, not running, unless its subagents are.
-    expect(a.running.map((t) => t.id)).toEqual(["working", "setup", "background", "approval-with-subagents"]);
+    expect(a.running.map((t) => t.id)).toEqual(["working", "setup", "background", "approval-with-subagents", "background-command"]);
     expect(a.agents).toBe(1);
+    // A background command is no subagent.
     expect(a.subagents).toBe(4);
   });
 
@@ -38,14 +43,16 @@ describe("activity", () => {
     expect(activity(threads, {}, (t) => t.id === "approval").attention.map((t) => t.id)).toEqual(["failed-early", "finished-late"]);
   });
 
-  it("doesn't count a finished turn as waiting on the user while its subagents still run", () => {
+  it("doesn't count a finished turn as waiting on the user while its subagents or background commands still run", () => {
     const threads = [
       thread("finished", "idle", { attentionAt: 10 }),
+      thread("finished-command", "idle", { attentionAt: 15 }),
       thread("failed", "error", { attentionAt: 20 }),
       thread("approval", "awaiting-approval", { updatedAt: 30 }),
     ];
     // Subagents running don't hide a failure or an approval, which need the user whatever else goes on.
-    expect(activity(threads, { finished: 1, failed: 1, approval: 1 }).attention.map((t) => t.id)).toEqual(["failed", "approval"]);
+    const tasks = { finished: agents(1), "finished-command": commands(1), failed: agents(1), approval: commands(1) };
+    expect(activity(threads, tasks).attention.map((t) => t.id)).toEqual(["failed", "approval"]);
   });
 });
 

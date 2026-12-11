@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import type { OpenTarget } from "@shared/openIn";
+import type { TemplateInput } from "@shared/templates";
 import type {
   AttachmentUpload,
   BrowserNavigation,
@@ -13,6 +14,7 @@ import type {
   Project,
   QueuedMessagePatch,
   QueueSend,
+  ScheduleInput,
   Settings,
 } from "@shared/types";
 import type { Backend } from "./backend";
@@ -106,8 +108,20 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
 
     getUsage: () => backend.getUsage(),
     getUsageHistory: (since: number) => backend.getUsageHistory(since),
+    listSchedules: () => backend.listSchedules(),
+    createSchedule: (input: ScheduleInput) => backend.createSchedule(input),
+    updateSchedule: (id: string, input: ScheduleInput) => backend.updateSchedule(id, input),
+    setSchedulePaused: (id: string, paused: boolean) => backend.setSchedulePaused(id, paused),
+    deleteSchedule: (id: string) => backend.deleteSchedule(id),
+    runScheduleNow: (id: string) => backend.runScheduleNow(id),
+
     getSettings: () => backend.getSettings(),
     updateSettings: (patch: Partial<Settings>) => backend.updateSettings(patch),
+
+    listTemplates: () => backend.listTemplates(),
+    createTemplate: (input: TemplateInput) => backend.createTemplate(input),
+    updateTemplate: (id: string, input: TemplateInput) => backend.updateTemplate(id, input),
+    deleteTemplate: (id: string) => backend.deleteTemplate(id),
 
     relaunchInfo: () => host.relaunch?.info() ?? Promise.resolve(null),
     buildForRelaunch: (branch: string) => host.relaunch?.build(branch) ?? noRelaunch(),

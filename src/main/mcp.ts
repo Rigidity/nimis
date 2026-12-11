@@ -6,7 +6,7 @@
 
 import { createSdkMcpServer, type McpSdkServerConfigWithInstance, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
-import { formatPercent, isBusy, leastPermissive, PERMISSION_MODES, type PermissionMode, permissionWithin, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
+import { assistantText, formatPercent, isBusy, leastPermissive, PERMISSION_MODES, type PermissionMode, permissionWithin, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
 import type { Backend } from "./backend";
 import { truncate } from "./titler";
 
@@ -401,16 +401,6 @@ export function recentMessages(events: StoredEvent[]): { from: "user" | "assista
             : [null, ""];
     return from && text.trim() ? [{ from, text: truncate(text, RECENT_CHARS) }] : [];
   });
-}
-
-/** The text blocks of an Agent SDK assistant message, joined. */
-function assistantText(message: unknown): string {
-  const content = (message as { message?: { content?: unknown } }).message?.content;
-  if (!Array.isArray(content)) return "";
-  return (content as { type?: string; text?: string }[])
-    .filter((b) => b.type === "text" && b.text)
-    .map((b) => b.text)
-    .join("\n");
 }
 
 /** Dollars to the cent. */

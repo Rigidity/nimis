@@ -8,7 +8,7 @@ import {
   type SDKMessage,
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import { BROWSER_SERVER, type EffortLevel, type PermissionMode, type Thread } from "@shared/types";
+import { BROWSER_SERVER, shortCommit, type EffortLevel, type ForkOrigin, type PermissionMode, type Thread } from "@shared/types";
 import type { MessageContent } from "./attachments";
 import { BROWSER_INSTRUCTIONS } from "./browserTools";
 import type { Transcript } from "./resume";
@@ -158,6 +158,21 @@ export function safetyCheckOf(options: AskDetails): SafetyCheck | null {
 }
 
 /**
+ * Tells a fork's session that the conversation so far happened in another thread's folder, so it
+ * works in its own worktree rather than following the earlier messages' paths into the original's.
+ */
+export function forkPrompt(thread: Pick<Thread, "cwd" | "branch">, origin: ForkOrigin): string {
+  const others = origin.cwds.filter((cwd) => cwd !== thread.cwd);
+  const folders = others.length === 1 ? `the folder ${others[0]}` : `the folders ${others.join(", ")}`;
+  return [
+    `This conversation was forked from another thread. The earlier messages happened in ${folders}, which belong${others.length === 1 ? "s" : ""} to other threads.`,
+    `From the fork on, you work in a separate worktree of your own, ${thread.cwd}${thread.branch ? ` on branch ${thread.branch}` : ""}, which started from commit ${shortCommit(origin.commit)}.`,
+    `Don't read, run anything in, or change ${others.length === 1 ? "that folder" : "those folders"}: use the same paths under ${thread.cwd} instead.`,
+    `Your worktree holds only what was committed at ${shortCommit(origin.commit)}, so changes the earlier messages made without committing them aren't there: check git status and the files before relying on them.`,
+  ].join(" ");
+}
+
+/**
  * Owns one live Claude Code session for a thread. The session stays open between turns,
  * so follow-up messages go to the same process; after an app restart the thread resumes
  * from its stored session id.
@@ -169,17 +184,22 @@ export class ThreadRunner implements AgentRunner {
   private exited: Promise<void>;
 
   constructor(thread: Thread, hooks: RunnerHooks) {
+    // A fork's first session continues its parent's, cut off after the reply it was forked from, as a
+    // session of its own (whose transcript is kept under the fork's folder); later ones resume that.
+    const fork = !thread.sessionId ? thread.forkedFrom : null;
     const q = query({
       prompt: this.queue,
       options: {
         cwd: thread.cwd,
-        resume: thread.sessionId ?? undefined,
+        resume: thread.sessionId ?? fork?.sessionId ?? undefined,
+        ...(fork && { forkSession: true, resumeSessionAt: fork.messageUuid }),
         model: thread.model ?? undefined,
         permissionMode: thread.permissionMode,
         effort: thread.effort,
         // Lets the user switch a live session into bypass mode later; it does not enable it.
         allowDangerouslySkipPermissions: true,
-        systemPrompt: { type: "preset", preset: "claude_code" },
+        // A fork's conversation is full of its parent's paths; every session of it is told where it works now.
+        systemPrompt: { type: "preset", preset: "claude_code", ...(thread.forkedFrom && { append: forkPrompt(thread, thread.forkedFrom) }) },
         tools: { type: "preset", preset: "claude_code" },
         // Stream text as it is written; the backend relays it without storing it.
         includePartialMessages: true,

@@ -1,0 +1,156 @@
+// The schedule editor's form, and turning it into a schedule and back. Kept free of React so it's testable.
+
+import { cronPreset, nextRunOrError, presetCron, type RepeatPreset, type ScheduleWhen } from "@shared/schedule";
+import type { EffortLevel, PermissionMode, Schedule, ScheduleInput, Settings, Workspace } from "@shared/types";
+
+export type Repeat = "once" | RepeatPreset["kind"];
+
+export const REPEATS: { value: Repeat; label: string }[] = [
+  { value: "once", label: "Once" },
+  { value: "hourly", label: "Every hour" },
+  { value: "daily", label: "Every day" },
+  { value: "weekdays", label: "Weekdays" },
+  { value: "weekly", label: "Every week" },
+  { value: "custom", label: "Custom (cron)" },
+];
+
+/** Where the prompt goes: "new" for a new thread each time, or a thread's id. */
+export const NEW_THREAD = "new";
+
+export interface ScheduleDraft {
+  name: string;
+  projectId: string;
+  prompt: string;
+  target: string;
+  workspace: Workspace;
+  model: string;
+  permissionMode: PermissionMode;
+  effort: EffortLevel;
+  repeat: Repeat;
+  /** For "once": a datetime-local value, "2026-12-11T09:00". */
+  onceAt: string;
+  /** For daily, weekdays and weekly: a time input's value, "09:00". */
+  time: string;
+  /** For hourly: the minute past the hour. */
+  minute: number;
+  /** For weekly: 0 for Sunday to 6 for Saturday. */
+  weekday: number;
+  /** For custom. */
+  cron: string;
+}
+
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/** A moment as a datetime-local input's value, in local time. */
+export function toLocalInput(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** A datetime-local input's value as a moment, or null if it's empty or not one. */
+export function fromLocalInput(value: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value);
+  if (!m) return null;
+  const [, y, mo, d, h, mi] = m.map(Number);
+  return new Date(y, mo - 1, d, h, mi).getTime();
+}
+
+function parseTime(time: string): { hour: number; minute: number } {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(time);
+  return m ? { hour: Math.min(23, Number(m[1])), minute: Math.min(59, Number(m[2])) } : { hour: 9, minute: 0 };
+}
+
+/** A new schedule's form: weekdays at 9 AM, a new worktree thread with the defaults from Settings. */
+export function newDraft(projectId: string, settings: Settings, now = Date.now()): ScheduleDraft {
+  // A one-off defaults to the next whole hour.
+  const nextHour = new Date(now);
+  nextHour.setHours(nextHour.getHours() + 1, 0, 0, 0);
+  return {
+    name: "",
+    projectId,
+    prompt: "",
+    target: NEW_THREAD,
+    workspace: "worktree",
+    model: settings.defaultModel,
+    permissionMode: settings.defaultPermissionMode,
+    effort: settings.defaultEffort,
+    repeat: "weekdays",
+    onceAt: toLocalInput(nextHour.getTime()),
+    time: "09:00",
+    minute: 0,
+    weekday: 1,
+    cron: "0 9 * * 1-5",
+  };
+}
+
+/** The form for editing a schedule. */
+export function draftFrom(s: Schedule, now = Date.now()): ScheduleDraft {
+  const base = {
+    name: s.name,
+    projectId: s.projectId,
+    prompt: s.prompt,
+    target: s.threadId ?? NEW_THREAD,
+    workspace: s.workspace,
+    model: s.model,
+    permissionMode: s.permissionMode,
+    effort: s.effort,
+    onceAt: toLocalInput(s.when.kind === "once" ? s.when.at : now + 3_600_000),
+    time: "09:00",
+    minute: 0,
+    weekday: 1,
+    cron: s.when.kind === "cron" ? s.when.cron : "0 9 * * 1-5",
+  };
+  if (s.when.kind === "once") return { ...base, repeat: "once" };
+  const p = cronPreset(s.when.cron);
+  const time = "hour" in p ? `${pad(p.hour)}:${pad(p.minute)}` : base.time;
+  return {
+    ...base,
+    repeat: p.kind,
+    time,
+    minute: p.kind === "hourly" ? p.minute : base.minute,
+    weekday: p.kind === "weekly" ? p.weekday : base.weekday,
+  };
+}
+
+/** When the form says to run, or null while it doesn't say (an empty date). */
+export function draftWhen(d: ScheduleDraft): ScheduleWhen | null {
+  if (d.repeat === "once") {
+    const at = fromLocalInput(d.onceAt);
+    return at === null ? null : { kind: "once", at };
+  }
+  const { hour, minute } = parseTime(d.time);
+  const preset: RepeatPreset =
+    d.repeat === "hourly"
+      ? { kind: "hourly", minute: Math.max(0, Math.min(59, Math.round(d.minute) || 0)) }
+      : d.repeat === "daily"
+        ? { kind: "daily", hour, minute }
+        : d.repeat === "weekdays"
+          ? { kind: "weekdays", hour, minute }
+          : d.repeat === "weekly"
+            ? { kind: "weekly", weekday: d.weekday, hour, minute }
+            : { kind: "custom", cron: d.cron };
+  return { kind: "cron", cron: presetCron(preset) };
+}
+
+/** When the form's schedule would next run, or why it can't: a time that's passed, or a cron expression that won't do. */
+export function draftNextRun(d: ScheduleDraft, now = Date.now()): { at: number } | { error: string } {
+  const when = draftWhen(d);
+  return when ? nextRunOrError(when, now) : { error: "Pick a date and time." };
+}
+
+/** What to save, or null if the form isn't complete. */
+export function draftInput(d: ScheduleDraft): ScheduleInput | null {
+  const when = draftWhen(d);
+  if (!when || !d.prompt.trim()) return null;
+  return {
+    projectId: d.projectId,
+    name: d.name,
+    prompt: d.prompt,
+    when,
+    threadId: d.target === NEW_THREAD ? null : d.target,
+    workspace: d.workspace,
+    model: d.model,
+    permissionMode: d.permissionMode,
+    effort: d.effort,
+  };
+}

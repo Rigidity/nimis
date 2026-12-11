@@ -9,6 +9,7 @@ import {
   Brain,
   CircleCheck,
   Cpu,
+  FileText,
   FolderOpen,
   SquareCode,
   SquareTerminal,
@@ -31,6 +32,7 @@ import {
   modelLabel,
   modelOptions,
   PERMISSION_MODES,
+  permissionModeLabel,
   type Project,
   type Settings,
   snoozeLabel,
@@ -38,6 +40,7 @@ import {
   type Workspace,
 } from "@shared/types";
 import { openLabel, type OpenTarget } from "@shared/openIn";
+import type { PromptTemplate } from "@shared/templates";
 import { rankBy, rankThreads, type ThreadTier } from "./paletteSearch";
 import type { Shortcut } from "./shortcuts";
 import {
@@ -62,15 +65,29 @@ export interface ThreadCommands {
   setBrowserOpen: (open: boolean) => void;
 }
 
-/** A sub-list the palette can open in place of the main one. */
-export type Page = "snooze" | "mode" | "effort" | "model";
+/** A sub-list for the thread on screen. */
+type ThreadPage = "snooze" | "mode" | "effort" | "model";
 
-export const PAGE_TITLES: Record<Page, string> = {
+/** A sub-list the palette can open in place of the main one: one for the thread on screen, or the projects to start a global template in. */
+export type Page = ThreadPage | TemplatePage;
+
+const PAGE_TITLES: Record<ThreadPage, string> = {
   snooze: "Snooze for…",
   mode: "Permission mode",
   effort: "Reasoning effort",
   model: "Model",
 };
+
+type TemplatePage = `template:${string}`;
+const isTemplatePage = (page: Page): page is TemplatePage => page.startsWith("template:");
+const templateOfPage = (page: TemplatePage) => page.slice("template:".length);
+
+/** What the search field says on a page. */
+export function pageTitle(page: Page, templates: readonly PromptTemplate[]): string {
+  if (!isTemplatePage(page)) return PAGE_TITLES[page];
+  const id = templateOfPage(page);
+  return `Start “${templates.find((t) => t.id === id)?.name ?? "template"}” in…`;
+}
 
 export interface PaletteItem {
   id: string;
@@ -119,6 +136,10 @@ export interface PaletteInput {
   defaultProjectId: string | null;
   openThread: (threadId: string) => void;
   newThread: (projectId: string, workspace: Workspace) => void;
+  /** Opens the new thread page filled in from a template, keeping the page's own workspace unless the template sets one. */
+  newThreadFromTemplate: (projectId: string, templateId: string) => void;
+  /** Every template and snippet. */
+  templates: readonly PromptTemplate[];
   openSettings: () => void;
   openUsageHistory: () => void;
 }
@@ -131,6 +152,10 @@ const TIER_HEADINGS: Record<ThreadTier, string> = { open: "Threads", snoozed: "S
 /** The groups the palette shows for what's typed, leaving out empty ones. A page needs a thread on screen. */
 export function paletteGroups(input: PaletteInput): PaletteGroup[] {
   const t = input.currentThread;
+  if (input.page && isTemplatePage(input.page)) {
+    const page = templateProjectsGroup(templateOfPage(input.page), input);
+    return [{ ...page, items: findCommands(page.items, input.search) }].filter((g) => g.items.length > 0);
+  }
   if (input.page && t) {
     const page = pageGroup(input.page, t, input.settings);
     return [{ ...page, items: findCommands(page.items, input.search) }].filter((g) => g.items.length > 0);
@@ -153,6 +178,7 @@ function rootGroups(input: PaletteInput): PaletteGroup[] {
   if (t) groups.push({ heading: "This thread", items: findCommands(threadItems(t, input), input.search) });
   groups.push({ heading: "Go to", items: findCommands(goToItems(input), input.search) });
   groups.push({ heading: "New thread", items: findCommands(newThreadItems(input), input.search) });
+  groups.push({ heading: "Templates", items: findCommands(templateItems(input), input.search) });
 
   const projectName = (id: string) => input.projects.find((p) => p.id === id)?.name ?? "";
   const ranked = rankThreads(input.threads, input.search, projectName);
@@ -190,7 +216,7 @@ function threadItems(t: Thread, { view, titling, settings }: PaletteInput): Pale
     items.push({ id: "unsettle", label: "Unsettle thread", icon: Undo2, run: () => void unsettleThread(t.id) });
   }
   items.push(
-    { id: "mode", label: "Change permission mode…", icon: Shield, hint: PERMISSION_MODES.find((m) => m.value === t.permissionMode)?.label, page: "mode" },
+    { id: "mode", label: "Change permission mode…", icon: Shield, hint: permissionModeLabel(t.permissionMode), page: "mode" },
     { id: "effort", label: "Change reasoning effort…", icon: Brain, hint: effortLabel(t.effort), page: "effort" },
     { id: "model", label: "Change model…", icon: Cpu, hint: t.model ? modelLabel(t.model) : undefined, page: "model" },
   );
@@ -253,8 +279,43 @@ function newThreadItems(input: PaletteInput): PaletteItem[] {
   ]);
 }
 
+/**
+ * A thread to start from each template. A project's own starts in that project; a global one asks
+ * which project, unless there's only one.
+ */
+function templateItems(input: PaletteInput): PaletteItem[] {
+  const projectName = (id: string) => input.projects.find((p) => p.id === id)?.name;
+  // Already by name, as the store lists them.
+  return input.templates
+    .filter((t) => t.kind === "template")
+    .flatMap((t): PaletteItem[] => {
+      const base = { id: `template:${t.id}`, label: t.name, keywords: ["template", "new thread", "start"], icon: FileText };
+      const only = input.projects.length === 1 ? input.projects[0].id : null;
+      const projectId = t.projectId ?? only;
+      if (projectId) {
+        const name = projectName(projectId);
+        if (!name) return [];
+        return [{ ...base, hint: name, focuses: true, run: () => input.newThreadFromTemplate(projectId, t.id) }];
+      }
+      if (!input.projects.length) return [];
+      return [{ ...base, hint: "Choose a project", page: `template:${t.id}` }];
+    });
+}
+
+/** The projects to start a global template in, the one ⌘N would use first. */
+function templateProjectsGroup(templateId: string, input: PaletteInput): PaletteGroup {
+  const t = input.templates.find((x) => x.id === templateId);
+  const projects = [...input.projects].sort((a, b) => Number(b.id === input.defaultProjectId) - Number(a.id === input.defaultProjectId));
+  return {
+    heading: "Projects",
+    items: t
+      ? projects.map((p) => ({ id: `template-in:${p.id}`, label: p.name, icon: GitBranch, focuses: true, run: () => input.newThreadFromTemplate(p.id, t.id) }))
+      : [],
+  };
+}
+
 /** The choices on one of the palette's pages, for the thread on screen. */
-function pageGroup(page: Page, t: Thread, settings: Settings | null): PaletteGroup {
+function pageGroup(page: ThreadPage, t: Thread, settings: Settings | null): PaletteGroup {
   const choices = (): PaletteItem[] => {
     switch (page) {
       case "snooze":

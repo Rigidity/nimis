@@ -1,0 +1,65 @@
+import { describe, expect, it } from "vitest";
+import type { Schedule, Settings } from "@shared/types";
+import { draftFrom, draftInput, draftNextRun, fromLocalInput, NEW_THREAD, newDraft, toLocalInput } from "./scheduleDraft";
+
+const settings = { defaultModel: "claude-opus-5-5", defaultPermissionMode: "default", defaultEffort: "medium" } as Settings;
+const now = new Date(2026, 11, 10, 8, 30).getTime();
+
+const schedule = (when: Schedule["when"], threadId: string | null = null): Schedule => ({
+  id: "s",
+  projectId: "p",
+  name: "n",
+  prompt: "check PRs",
+  when,
+  threadId,
+  workspace: "local",
+  model: "claude-haiku-5-5",
+  permissionMode: "acceptEdits",
+  effort: "high",
+  paused: false,
+  nextRunAt: null,
+  lastRunAt: null,
+  lastThreadId: null,
+  lastError: null,
+  createdAt: 0,
+  updatedAt: 0,
+});
+
+describe("schedule drafts", () => {
+  it("starts a new schedule on weekdays at 9, as a new worktree thread with the defaults", () => {
+    const d = newDraft("p", settings, now);
+    expect(d).toMatchObject({ target: NEW_THREAD, workspace: "worktree", model: "claude-opus-5-5", repeat: "weekdays", time: "09:00" });
+    expect(draftInput(d)).toBeNull(); // no prompt yet
+    expect(draftInput({ ...d, prompt: "go" })).toMatchObject({ threadId: null, when: { kind: "cron", cron: "0 9 * * 1-5" } });
+    expect(draftNextRun(d, now)).toEqual({ at: new Date(2026, 11, 10, 9).getTime() });
+  });
+
+  it("reads datetime-local values in local time, both ways", () => {
+    const ms = new Date(2026, 11, 24, 15, 5).getTime();
+    expect(toLocalInput(ms)).toBe("2026-12-24T15:05");
+    expect(fromLocalInput("2026-12-24T15:05")).toBe(ms);
+    expect(fromLocalInput("")).toBeNull();
+  });
+
+  it("opens each kind of schedule in the preset it is, and saves it back the same", () => {
+    for (const when of [
+      { kind: "once", at: new Date(2026, 11, 24, 15, 5).getTime() },
+      { kind: "cron", cron: "20 * * * *" },
+      { kind: "cron", cron: "0 7 * * *" },
+      { kind: "cron", cron: "30 17 * * 1-5" },
+      { kind: "cron", cron: "0 9 * * 5" },
+      { kind: "cron", cron: "0 9 1 * *" },
+    ] as const) {
+      const d = draftFrom(schedule(when, "t1"), now);
+      expect(draftInput(d)).toMatchObject({ when, threadId: "t1", model: "claude-haiku-5-5", permissionMode: "acceptEdits", effort: "high" });
+    }
+    expect(draftFrom(schedule({ kind: "cron", cron: "0 9 * * 5" }), now)).toMatchObject({ repeat: "weekly", weekday: 5, time: "09:00" });
+  });
+
+  it("says why it can't run: a time that's passed, a missing date or a broken cron expression", () => {
+    const d = { ...newDraft("p", settings, now), prompt: "go" };
+    expect(draftNextRun({ ...d, repeat: "once", onceAt: "2026-12-10T08:00" }, now)).toEqual({ error: expect.stringMatching(/has passed/) });
+    expect(draftNextRun({ ...d, repeat: "once", onceAt: "" }, now)).toEqual({ error: "Pick a date and time." });
+    expect(draftNextRun({ ...d, repeat: "custom", cron: "0 9 * *" }, now)).toMatchObject({ error: expect.stringMatching(/five fields/) });
+  });
+});

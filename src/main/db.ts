@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type {
   EffortLevel,
+  ForkOrigin,
   LinkKind,
   LinkRole,
   LinkSource,
@@ -9,6 +10,7 @@ import type {
   PermissionMode,
   Project,
   QueuedMessage,
+  Schedule,
   SearchHit,
   SearchResult,
   Settings,
@@ -21,6 +23,7 @@ import type {
   TitleSource,
   Workspace,
 } from "@shared/types";
+import { byName, type PromptTemplate, type TemplateKind } from "@shared/templates";
 import { threadMatched } from "@shared/types";
 import type { LinkRecord } from "./links";
 import { parseQuery, snippet } from "./search";
@@ -157,6 +160,52 @@ export const MIGRATIONS = [
    SELECT thread_id, seq, text FROM (SELECT thread_id, seq, at, rowid AS n, ${messageText("events.json")} AS text FROM events)
    WHERE trim(text, char(32, 9, 10, 13)) <> ''
    ORDER BY at, n;`,
+  // Templates to start a thread from, and snippets to insert into a composer: global (no project) or
+  // a project's own, which go with it. A null preset leaves the composer's choice.
+  `CREATE TABLE templates (
+     id TEXT PRIMARY KEY,
+     kind TEXT NOT NULL,
+     project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+     name TEXT NOT NULL,
+     text TEXT NOT NULL,
+     workspace TEXT,
+     permission_mode TEXT,
+     model TEXT,
+     effort TEXT,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL
+   );`,
+  // Scheduled threads (see Schedule). A one-off has run_at; a repeating one has cron. thread_id is the
+  // thread it writes to (null to start a new one each time), left dangling if that thread is deleted.
+  `CREATE TABLE schedules (
+     id TEXT PRIMARY KEY,
+     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+     name TEXT NOT NULL,
+     prompt TEXT NOT NULL,
+     run_at INTEGER,
+     cron TEXT,
+     thread_id TEXT,
+     workspace TEXT NOT NULL,
+     model TEXT NOT NULL,
+     permission_mode TEXT NOT NULL,
+     effort TEXT NOT NULL,
+     paused INTEGER NOT NULL DEFAULT 0,
+     next_run_at INTEGER,
+     last_run_at INTEGER,
+     last_thread_id TEXT,
+     last_error TEXT,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL
+   );`,
+  // Forking. Where a fork came from, as JSON (ForkOrigin); and the commit each thread's folder was on
+  // as each of its turns ended, by the seq of the turn's result, which a fork's branch starts from.
+  `ALTER TABLE threads ADD COLUMN forked_from TEXT;
+   CREATE TABLE turn_commits (
+     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+     result_seq INTEGER NOT NULL,
+     commit_sha TEXT NOT NULL,
+     PRIMARY KEY (thread_id, result_seq)
+   );`,
   // Usage history. One row per finished turn: what it cost at API list prices and, on a plan, its
   // estimated share of each limit. Rows outlive their thread and project (no foreign keys), so
   // history doesn't shrink when settled threads are cleaned up. The title is for after the thread
@@ -244,6 +293,22 @@ function toProject(r: Row): Project {
   };
 }
 
+function toTemplate(r: Row): PromptTemplate {
+  return {
+    id: r.id as string,
+    kind: r.kind as TemplateKind,
+    projectId: (r.project_id as string | null) ?? null,
+    name: r.name as string,
+    text: r.text as string,
+    workspace: (r.workspace as Workspace | null) ?? null,
+    permissionMode: (r.permission_mode as PermissionMode | null) ?? null,
+    model: (r.model as string | null) ?? null,
+    effort: (r.effort as EffortLevel | null) ?? null,
+    createdAt: r.created_at as number,
+    updatedAt: r.updated_at as number,
+  };
+}
+
 function toLink(r: Row): LinkRecord {
   return {
     id: r.id as string,
@@ -264,6 +329,15 @@ function toLink(r: Row): LinkRecord {
 /** A stored link as the API shows it. */
 export function publicLink({ dismissed: _, ...link }: LinkRecord): ThreadLink {
   return link;
+}
+
+function parseForkOrigin(json: unknown): ForkOrigin | null {
+  if (typeof json !== "string") return null;
+  try {
+    return JSON.parse(json) as ForkOrigin;
+  } catch {
+    return null;
+  }
 }
 
 function toThread(r: Row, links: ThreadLink[]): Thread {
@@ -292,6 +366,7 @@ function toThread(r: Row, links: ThreadLink[]): Thread {
     snoozedUntil: (r.snoozed_until as number | null) ?? null,
     links,
     attentionAt: (r.attention_at as number | null) ?? null,
+    forkedFrom: parseForkOrigin(r.forked_from),
   };
 }
 
@@ -327,7 +402,7 @@ function toQueued(r: Row): StoredQueuedMessage {
   };
 }
 
-const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "position" | "createdAt" | "links">, string> = {
+const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "position" | "createdAt" | "links" | "forkedFrom">, string> = {
   title: "title",
   titleSource: "title_source",
   titledAtTurn: "titled_at_turn",
@@ -347,6 +422,28 @@ const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace"
   snoozedUntil: "snoozed_until",
   attentionAt: "attention_at",
 };
+
+function toSchedule(r: Row): Schedule {
+  return {
+    id: r.id as string,
+    projectId: r.project_id as string,
+    name: r.name as string,
+    prompt: r.prompt as string,
+    when: r.cron !== null ? { kind: "cron", cron: r.cron as string } : { kind: "once", at: r.run_at as number },
+    threadId: (r.thread_id as string | null) ?? null,
+    workspace: r.workspace as Workspace,
+    model: r.model as string,
+    permissionMode: r.permission_mode as PermissionMode,
+    effort: r.effort as EffortLevel,
+    paused: r.paused === 1,
+    nextRunAt: (r.next_run_at as number | null) ?? null,
+    lastRunAt: (r.last_run_at as number | null) ?? null,
+    lastThreadId: (r.last_thread_id as string | null) ?? null,
+    lastError: (r.last_error as string | null) ?? null,
+    createdAt: r.created_at as number,
+    updatedAt: r.updated_at as number,
+  };
+}
 
 function storedEvent(threadId: string, row: Row): StoredEvent {
   return { threadId, seq: row.seq as number, at: row.at as number, event: JSON.parse(row.json as string) };
@@ -469,17 +566,19 @@ export class Store {
   }
 
   /** Adds the thread above its project's other threads, not settled. Returns it as stored. */
-  insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked" | "snoozedUntil" | "links" | "attentionAt">): Thread {
+  insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked" | "snoozedUntil" | "links" | "attentionAt" | "forkedFrom"> & { forkedFrom?: ForkOrigin | null }): Thread {
+    // Named only for a fork, so tests that play an older schema forward can still add threads.
+    const fork = t.forkedFrom ? { column: ", forked_from", value: ", ?", params: [JSON.stringify(t.forkedFrom)] } : { column: "", value: "", params: [] };
     this.db
       .prepare(
         `INSERT INTO threads (id, project_id, title, title_source, titled_at_turn, status, workspace, cwd, worktree_path, branch, session_id, model,
-           permission_mode, effort, cost_usd, error, position, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+           permission_mode, effort, cost_usd, error${fork.column}, position, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${fork.value},
            (SELECT COALESCE(MIN(position), 1) - 1 FROM threads WHERE project_id = ?), ?, ?)`,
       )
       .run(
         t.id, t.projectId, t.title, t.titleSource, t.titledAtTurn, t.status, t.workspace, t.cwd, t.worktreePath, t.branch, t.sessionId, t.model,
-        t.permissionMode, t.effort, t.costUsd, t.error, t.projectId, t.createdAt, t.updatedAt,
+        t.permissionMode, t.effort, t.costUsd, t.error, ...fork.params, t.projectId, t.createdAt, t.updatedAt,
       );
     return this.getThread(t.id)!;
   }
@@ -516,6 +615,19 @@ export class Store {
 
   deleteThread(id: string): void {
     this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
+  }
+
+  // Turn commits
+
+  /** Records the commit a thread's folder was on as the turn whose result is `resultSeq` ended. */
+  saveTurnCommit(threadId: string, resultSeq: number, commit: string): void {
+    this.db.prepare("INSERT OR REPLACE INTO turn_commits (thread_id, result_seq, commit_sha) VALUES (?, ?, ?)").run(threadId, resultSeq, commit);
+  }
+
+  /** The commit recorded for the turn whose result is `resultSeq`, if one was. */
+  turnCommit(threadId: string, resultSeq: number): string | null {
+    const r = this.db.prepare("SELECT commit_sha FROM turn_commits WHERE thread_id = ? AND result_seq = ?").get(threadId, resultSeq) as Row | undefined;
+    return (r?.commit_sha as string | undefined) ?? null;
   }
 
   // Links
@@ -723,6 +835,83 @@ export class Store {
   /** Puts these queued messages of one thread in this order. Its messages not listed keep their place after them. */
   reorderQueue(threadId: string, ids: string[]): void {
     this.reorder("queued_messages", "thread_id = ?", [threadId], ids);
+  }
+
+  // Templates and snippets
+
+  listTemplates(): PromptTemplate[] {
+    return this.db.prepare("SELECT * FROM templates").all().map((r) => toTemplate(r as Row)).sort(byName);
+  }
+
+  getTemplate(id: string): PromptTemplate | undefined {
+    const r = this.db.prepare("SELECT * FROM templates WHERE id = ?").get(id);
+    return r ? toTemplate(r as Row) : undefined;
+  }
+
+  /** Adds the template, or replaces the one with its id (keeping when it was made). */
+  saveTemplate(t: PromptTemplate): void {
+    this.db
+      .prepare(
+        `INSERT INTO templates (id, kind, project_id, name, text, workspace, permission_mode, model, effort, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, project_id = excluded.project_id, name = excluded.name, text = excluded.text,
+           workspace = excluded.workspace, permission_mode = excluded.permission_mode, model = excluded.model, effort = excluded.effort,
+           updated_at = excluded.updated_at`,
+      )
+      .run(t.id, t.kind, t.projectId, t.name, t.text, t.workspace, t.permissionMode, t.model, t.effort, t.createdAt, t.updatedAt);
+  }
+
+  deleteTemplate(id: string): void {
+    this.db.prepare("DELETE FROM templates WHERE id = ?").run(id);
+  }
+
+  // Schedules
+
+  /** Soonest next run first; paused and finished ones (no next run) last, newest first. */
+  listSchedules(): Schedule[] {
+    return this.db
+      .prepare("SELECT * FROM schedules ORDER BY next_run_at IS NULL, next_run_at, created_at DESC")
+      .all()
+      .map((r) => toSchedule(r as Row));
+  }
+
+  getSchedule(id: string): Schedule | undefined {
+    const r = this.db.prepare("SELECT * FROM schedules WHERE id = ?").get(id);
+    return r ? toSchedule(r as Row) : undefined;
+  }
+
+  /** Inserts or replaces a schedule. */
+  saveSchedule(s: Schedule): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO schedules (id, project_id, name, prompt, run_at, cron, thread_id, workspace, model, permission_mode, effort,
+           paused, next_run_at, last_run_at, last_thread_id, last_error, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        s.id,
+        s.projectId,
+        s.name,
+        s.prompt,
+        s.when.kind === "once" ? s.when.at : null,
+        s.when.kind === "cron" ? s.when.cron : null,
+        s.threadId,
+        s.workspace,
+        s.model,
+        s.permissionMode,
+        s.effort,
+        s.paused ? 1 : 0,
+        s.nextRunAt,
+        s.lastRunAt,
+        s.lastThreadId,
+        s.lastError,
+        s.createdAt,
+        s.updatedAt,
+      );
+  }
+
+  deleteSchedule(id: string): void {
+    this.db.prepare("DELETE FROM schedules WHERE id = ?").run(id);
   }
 
   // Usage history
