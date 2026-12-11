@@ -36,6 +36,20 @@ export function lostTasksNote(tasks: LostTask[], turnEnded: boolean): string {
         "Check what each was doing or waiting on, and start again any that are still needed.";
 }
 
+/**
+ * Whether nothing has happened in the thread since nimis last resumed it only for background tasks a
+ * quit ended: no message of the user's, and no turn after the resumed one (such as one reporting a
+ * task it started again). Resuming it again would start a turn every time nimis restarts, for work
+ * (a dev server, say) nobody is waiting on.
+ */
+export function idleSinceLostTasks(events: StoredEvent[]): boolean {
+  const resumed = events.findLastIndex(({ event }) => event.kind === "resumed" && event.turnEnded === true);
+  if (resumed < 0) return false;
+  const after = events.slice(resumed + 1);
+  if (after.some(({ event }) => event.kind === "user")) return false;
+  return after.filter(({ event }) => event.kind === "sdk" && (event.message as ResultMessage).type === "result").length <= 1;
+}
+
 /** The command of the Bash call `toolUseId` among the thread's stored events, if it's there. */
 export function commandOf(events: StoredEvent[], toolUseId: string): string | undefined {
   for (const { event } of events) {

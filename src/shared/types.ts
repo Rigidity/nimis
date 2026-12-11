@@ -291,10 +291,6 @@ export function parseSnoozeLength(text: string): number | null {
 }
 
 /**
- * One entry in a thread's timeline. `sdk` entries hold a raw Agent SDK message;
- * the others are produced by nimis itself.
- */
-/**
  * A background task (a command run with `run_in_background`, a background sub-agent, a workflow…) that
  * a thread's session was running when nimis quit, which ended it.
  */
@@ -308,6 +304,10 @@ export interface LostTask {
   command?: string;
 }
 
+/**
+ * One entry in a thread's timeline. `sdk` entries hold a raw Agent SDK message;
+ * the others are produced by nimis itself.
+ */
 export type ThreadEvent =
   /**
    * `uuid` is the one sent to the session with it, which comes back in the result that answers it.

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { commandOf, inOwnTurn, lostTasksNote, planResume, RESUME_NUDGE, type Unanswered, unansweredMessages } from "./resume";
+import { commandOf, idleSinceLostTasks, inOwnTurn, lostTasksNote, planResume, RESUME_NUDGE, type Unanswered, unansweredMessages } from "./resume";
 
 /** Events stored one millisecond apart, starting at 1. */
 function stored(...events: ThreadEvent[]): StoredEvent[] {
@@ -180,5 +180,22 @@ describe("commandOf", () => {
     const events = stored({ kind: "sdk", message: { type: "assistant", message: { content: [{ type: "text", text: "hi" }, { type: "tool_use", id: "t1", name: "Bash", input: { command: "npm run dev" } }] } } });
     expect(commandOf(events, "t1")).toBe("npm run dev");
     expect(commandOf(events, "t2")).toBeUndefined();
+  });
+});
+
+describe("idleSinceLostTasks", () => {
+  const lostResume: ThreadEvent = { kind: "resumed", uuid: "n", covers: [], lostTasks: [{ id: "b1", description: "Run the dev server" }], turnEnded: true };
+
+  it("is true when only the resumed turn has ended since", () => {
+    expect(idleSinceLostTasks(stored(user("u"), result("u"), lostResume))).toBe(true);
+    expect(idleSinceLostTasks(stored(user("u"), result("u"), lostResume, result("n")))).toBe(true);
+  });
+
+  it("is false after a message of the user's or another turn, or with no such resume", () => {
+    expect(idleSinceLostTasks(stored(lostResume, result("n"), user("v")))).toBe(false);
+    expect(idleSinceLostTasks(stored(lostResume, result("n"), result()))).toBe(false);
+    expect(idleSinceLostTasks(stored(user("u"), result("u")))).toBe(false);
+    // A resume of a cut-off turn doesn't count.
+    expect(idleSinceLostTasks(stored({ kind: "resumed", uuid: "n", covers: ["u"], lostTasks: [] }, result("n")))).toBe(false);
   });
 });
