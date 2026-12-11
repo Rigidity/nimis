@@ -34,7 +34,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     createThread: (input: CreateThreadInput) => backend.createThread(input),
     sendMessage: (threadId: string, text: string) => backend.sendMessage(threadId, text),
     getQueue: (threadId: string) => backend.getQueue(threadId),
-    updateQueuedMessage: (id: string, patch: { text?: string; editing?: boolean }) => backend.updateQueuedMessage(id, patch),
+    updateQueuedMessage: (id: string, patch: { editor: string; text?: string; editing?: boolean }) => backend.updateQueuedMessage(id, patch),
     removeQueuedMessage: (id: string) => backend.removeQueuedMessage(id),
     reorderQueue: (threadId: string, ids: string[]) => backend.reorderQueue(threadId, ids),
     sendQueuedMessage: (id: string, how: QueueSend) => backend.sendQueuedMessage(id, how),

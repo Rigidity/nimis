@@ -260,8 +260,10 @@ export class FakeRunner implements AgentRunner {
         this.assistant([{ type: "text", text: `You said: ${text}` }]);
       }
 
-      // Steering messages sent during the turn are read before it ends, as Claude Code folds them in.
-      const steered = this.queue.filter((m) => m.priority === "next");
+      // Steering messages sent during the turn are read before it ends, as Claude Code folds them in,
+      // unless it fails first: they're then left for the next turn.
+      const failing = lower.includes("fail") || lower.includes("apierror");
+      const steered = failing ? [] : this.queue.filter((m) => m.priority === "next");
       if (steered.length) {
         this.queue = this.queue.filter((m) => m.priority !== "next");
         recordTranscript(this.sessionId, steered.map((m) => m.uuid));

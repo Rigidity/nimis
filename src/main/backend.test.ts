@@ -417,6 +417,19 @@ describe("turns", () => {
     expect(afterStart.filter((s) => s === "idle")).toHaveLength(1);
   });
 
+  it("a failed turn with a steered follow-up left over stays running, and the follow-up can be stopped", async () => {
+    const t = await localThread("slow apierror");
+    await waitFor(() => t.statusOf(t.created.id) === "running", "the turn to start");
+    await t.steer(t.created.id, "slow");
+    const resultCount = () => t.results(t.created.id).length;
+    await waitFor(() => resultCount() === 1, "the failed turn");
+    expect(t.statusOf(t.created.id)).toBe("running");
+    await t.backend.interruptThread(t.created.id);
+    await waitFor(() => resultCount() === 2, "the stopped turn");
+    expect(t.statusOf(t.created.id)).toBe("idle");
+    expect(t.eventKinds(t.created.id).includes("interrupted")).toBe(true);
+  });
+
   it("a follow-up steered while an approval is open keeps the thread waiting for the user", async () => {
     const t = await localThread("use a tool");
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");

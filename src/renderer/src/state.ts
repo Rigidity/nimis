@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { ApprovalRequest, PlanUsage, Project, Settings, StoredEvent, Thread } from "@shared/types";
+import type { ApprovalRequest, PlanUsage, Project, Settings, StoredEvent, Thread, ThreadQueue } from "@shared/types";
 import { bySidebarOrder } from "./reorder";
 
 /** Live projects, threads, pending approvals and plan usage, kept in sync with backend events. */
@@ -122,4 +122,24 @@ export function useThreadEvents(threadId: string): { events: StoredEvent[]; part
     return off;
   }, [threadId]);
   return { events, partial };
+}
+
+/** A thread's queued messages, loaded once and then kept current from queue-updated events. */
+export function useThreadQueue(threadId: string): ThreadQueue | null {
+  const [queue, setQueue] = useState<ThreadQueue | null>(null);
+  useEffect(() => {
+    setQueue(null);
+    let live = false;
+    const off = window.nimis.onEvent((e) => {
+      if (e.type !== "queue-updated" || e.queue.threadId !== threadId) return;
+      live = true;
+      setQueue(e.queue);
+    });
+    // An update that arrived while this loaded is newer than what it loaded.
+    void window.nimis.getQueue(threadId).then((loaded) => {
+      if (!live) setQueue(loaded);
+    });
+    return off;
+  }, [threadId]);
+  return queue;
 }

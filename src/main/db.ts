@@ -88,7 +88,7 @@ export const MIGRATIONS = [
 ];
 
 /** A queued message as stored, without what the backend tracks in memory. */
-export type StoredQueuedMessage = Omit<QueuedMessage, "editing" | "sending">;
+export type StoredQueuedMessage = Omit<QueuedMessage, "editor" | "sending">;
 
 type Row = Record<string, unknown>;
 

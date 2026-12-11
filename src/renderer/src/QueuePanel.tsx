@@ -1,6 +1,7 @@
 import { ChevronDown, ChevronUp, CornerDownRight, GripVertical, ListOrdered, Pencil, Play, SendHorizontal, TriangleAlert, X, Zap } from "lucide-react";
 import { type DragEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
-import type { QueuedMessage, QueueSend, ThreadQueue } from "@shared/types";
+import { toast } from "sonner";
+import type { QueuedMessage, QueueSend } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
@@ -9,26 +10,7 @@ import { Shimmer } from "@/components/ai-elements/shimmer";
 import { cn } from "@/lib/utils";
 import { queueHint } from "./queueView";
 import { type DropPlace, moveId } from "./reorder";
-
-/** A thread's queued messages, loaded once and then kept current from queue-updated events. */
-export function useThreadQueue(threadId: string): ThreadQueue | null {
-  const [queue, setQueue] = useState<ThreadQueue | null>(null);
-  useEffect(() => {
-    setQueue(null);
-    let live = false;
-    const off = window.nimis.onEvent((e) => {
-      if (e.type !== "queue-updated" || e.queue.threadId !== threadId) return;
-      live = true;
-      setQueue(e.queue);
-    });
-    // An update that arrived while this loaded is newer than what it loaded.
-    void window.nimis.getQueue(threadId).then((loaded) => {
-      if (!live) setQueue(loaded);
-    });
-    return off;
-  }, [threadId]);
-  return queue;
-}
+import { useThreadQueue } from "./state";
 
 /**
  * Messages sent while the thread was busy, above the composer. Each waits its turn, and can be
@@ -37,50 +19,52 @@ export function useThreadQueue(threadId: string): ThreadQueue | null {
  */
 export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: string; busy: boolean; canSend: boolean; onError: (err: unknown) => void }) {
   const queue = useThreadQueue(threadId);
-  /** The message open in this window's editor, and its draft. */
+  /** Names this panel's editor to the backend, so only it can let go of a message it holds. */
+  const [editor] = useState(() => crypto.randomUUID());
+  /** The message open in this panel's editor, and its draft. */
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
   const [drop, setDrop] = useState<{ id: string; place: DropPlace } | null>(null);
   const items = queue?.items ?? [];
+  const release = (id: string) => window.nimis.updateQueuedMessage(id, { editor, editing: false });
 
-  // The editor holds its message back; leaving the thread (or closing the window) lets it go as it was.
-  const editingId = editing?.id;
-  useEffect(() => {
-    if (!editingId) return;
-    const release = () => void window.nimis.updateQueuedMessage(editingId, { editing: false }).catch(() => {});
-    window.addEventListener("beforeunload", release);
-    return () => {
-      window.removeEventListener("beforeunload", release);
-    };
-  }, [editingId]);
+  // The editor holds its message back; leaving the thread or closing the window lets it go as it was.
   const editingRef = useRef(editing);
   editingRef.current = editing;
-  useEffect(() => () => {
-    const open = editingRef.current;
-    if (open) void window.nimis.updateQueuedMessage(open.id, { editing: false }).catch(() => {});
-  }, []);
-  // Removed from another window while open here.
   useEffect(() => {
-    if (editing && queue && !queue.items.some((m) => m.id === editing.id)) setEditing(null);
-  }, [queue, editing]);
+    const onUnload = () => editingRef.current && void release(editingRef.current.id).catch(() => {});
+    window.addEventListener("beforeunload", onUnload);
+    return () => {
+      window.removeEventListener("beforeunload", onUnload);
+      onUnload();
+    };
+  }, []);
+  // Closed here when the message is gone (removed in another window) or another window took it over.
+  const lost = editing && queue ? queue.items.find((m) => m.id === editing.id) : undefined;
+  const takenOver = !!editing && !!queue && (!lost || (lost.editor !== null && lost.editor !== editor));
+  useEffect(() => {
+    if (!takenOver) return;
+    if (lost) toast.info("That message is being edited in another window now.");
+    setEditing(null);
+  }, [takenOver, lost]);
 
   if (!queue || !items.length) return null;
 
   const run = (p: Promise<unknown>) => void p.catch(onError);
   const startEditing = (m: QueuedMessage) => {
     // One editor at a time: opening another lets the first go as it was.
-    if (editing && editing.id !== m.id) run(window.nimis.updateQueuedMessage(editing.id, { editing: false }));
+    if (editing && editing.id !== m.id) run(release(editing.id));
     setEditing({ id: m.id, text: m.text });
-    run(window.nimis.updateQueuedMessage(m.id, { editing: true }));
+    run(window.nimis.updateQueuedMessage(m.id, { editor, editing: true }));
   };
   const cancelEditing = () => {
     if (!editing) return;
-    run(window.nimis.updateQueuedMessage(editing.id, { editing: false }));
+    run(release(editing.id));
     setEditing(null);
   };
   const saveEditing = () => {
     if (!editing?.text.trim()) return;
-    run(window.nimis.updateQueuedMessage(editing.id, { text: editing.text }));
+    run(window.nimis.updateQueuedMessage(editing.id, { editor, text: editing.text }));
     setEditing(null);
   };
   const reorder = (ids: string[]) => run(window.nimis.reorderQueue(threadId, ids));
@@ -94,6 +78,7 @@ export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: str
   const onDragOver = (e: DragEvent<HTMLElement>, id: string) => {
     if (!dragging) return;
     e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
     const rect = e.currentTarget.getBoundingClientRect();
     const place: DropPlace = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
     const next = moveId(ids, dragging, id, place) !== ids ? { id, place } : null;
@@ -109,6 +94,7 @@ export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: str
     setDrop(null);
   };
 
+  const anySending = items.some((m) => m.sending);
   const hint = queueHint(queue, busy);
   return (
     <div className="mb-2 rounded-xl border bg-muted/40 p-1.5 shadow-sm" aria-label="Queued messages">
@@ -127,7 +113,7 @@ export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: str
           </Button>
         )}
       </div>
-      <ol className="flex flex-col gap-1">
+      <ol className="flex flex-col gap-1" onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDrop(null)}>
         {items.map((m, i) => (
           <li
             key={m.id}
@@ -141,6 +127,8 @@ export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: str
               draggable={editing?.id !== m.id}
               onDragStart={(e) => {
                 e.dataTransfer.effectAllowed = "move";
+                // A private type, so dropping it on the composer doesn't paste anything.
+                e.dataTransfer.setData("application/x-nimis-queue", m.id);
                 const row = e.currentTarget.parentElement;
                 if (row) e.dataTransfer.setDragImage(row, 16, 16);
                 setDragging(m.id);
@@ -160,7 +148,7 @@ export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: str
                 <div className="min-w-0 flex-1 py-0.5">
                   <p className="line-clamp-3 break-words whitespace-pre-wrap">{m.text}</p>
                   {m.sending && <Shimmer className="text-xs">Stopping the turn to send this…</Shimmer>}
-                  {m.editing && !m.sending && (
+                  {m.editor !== null && m.editor !== editor && !m.sending && (
                     <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
                       <Pencil className="size-3" /> Being edited in another window, so it's held.
                       <Button size="xs" variant="link" className="h-auto p-0 text-xs" onClick={() => startEditing(m)}>
@@ -184,7 +172,7 @@ export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: str
                       <X />
                     </QueueIcon>
                   </div>
-                  <SendMenu busy={busy} disabled={!canSend || m.editing || m.sending || items.some((x) => x.sending)} onSend={(how) => run(window.nimis.sendQueuedMessage(m.id, how))} />
+                  <SendMenu busy={busy} disabled={!canSend || m.editor !== null || anySending} onSend={(how) => run(window.nimis.sendQueuedMessage(m.id, how))} />
                 </div>
               </>
             )}
@@ -215,7 +203,8 @@ function QueueIcon({ label, onClick, disabled, children }: { label: string; onCl
 function SendMenu({ busy, disabled, onSend }: { busy: boolean; disabled: boolean; onSend: (how: QueueSend) => void }) {
   if (!busy) {
     return (
-      <Button size="xs" variant="ghost" className="text-muted-foreground" disabled={disabled} onClick={() => onSend("now")}>
+      // "steer" to an idle thread just sends it, and can't stop a turn that started a moment ago.
+      <Button size="xs" variant="ghost" className="text-muted-foreground" disabled={disabled} onClick={() => onSend("steer")}>
         <SendHorizontal /> Send
       </Button>
     );

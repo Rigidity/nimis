@@ -173,8 +173,11 @@ export interface QueuedMessage {
   /** Place in the thread's queue, ascending; the first is sent next. */
   position: number;
   createdAt: number;
-  /** Open in an editor (in some window). It's held, and holds back the messages behind it, until editing ends. */
-  editing: boolean;
+  /**
+   * The editor (in some window) it's open in, or null. While open it's held, and holds back the
+   * messages behind it, until editing ends.
+   */
+  editor: string | null;
   /** Being sent now: the running turn was stopped for it, and it goes as soon as that turn has ended. */
   sending: boolean;
 }
@@ -343,8 +346,11 @@ export interface NimisApi {
   /** Sends the message, or queues it if the thread is busy (or other messages are waiting their turn). */
   sendMessage(threadId: string, text: string): Promise<void>;
   getQueue(threadId: string): Promise<ThreadQueue>;
-  /** Changes a queued message's text, or opens (`editing: true`) or closes its editor; saving text closes it. */
-  updateQueuedMessage(id: string, patch: { text?: string; editing?: boolean }): Promise<void>;
+  /**
+   * Opens a queued message in the editor named `editor` (`editing: true`, taking it over from any
+   * other), closes it, or saves its text, which closes it. Only the editor holding it can close or save.
+   */
+  updateQueuedMessage(id: string, patch: { editor: string; text?: string; editing?: boolean }): Promise<void>;
   removeQueuedMessage(id: string): Promise<void>;
   /** Puts one thread's queued messages in this order. */
   reorderQueue(threadId: string, ids: string[]): Promise<void>;

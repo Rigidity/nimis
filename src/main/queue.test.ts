@@ -44,9 +44,9 @@ describe("message queue", () => {
     const [a, b, c] = t.items();
     t.backend.reorderQueue(t.id, [c.id, a.id, b.id]);
     expect(t.queued(t.id)).toEqual(["c", "a", "b"]);
-    t.backend.updateQueuedMessage(a.id, { text: "  a, edited  " });
+    t.backend.updateQueuedMessage(a.id, { editor: "w", text: "  a, edited  " });
     expect(t.queued(t.id)).toEqual(["c", "a, edited", "b"]);
-    expect(() => t.backend.updateQueuedMessage(a.id, { text: " " })).toThrow(/empty/);
+    expect(() => t.backend.updateQueuedMessage(a.id, { editor: "w", text: " " })).toThrow(/empty/);
     t.backend.removeQueuedMessage(c.id);
     t.backend.removeQueuedMessage(c.id); // Twice is harmless.
     expect(t.queued(t.id)).toEqual(["a, edited", "b"]);
@@ -59,8 +59,8 @@ describe("message queue", () => {
     t.backend.sendMessage(t.id, "first");
     t.backend.sendMessage(t.id, "second");
     const [first] = t.items();
-    t.backend.updateQueuedMessage(first.id, { editing: true });
-    expect(t.items()[0].editing).toBe(true);
+    t.backend.updateQueuedMessage(first.id, { editor: "w", editing: true });
+    expect(t.items()[0].editor).toBe("w");
     // Neither steering nor sending now takes a message out of its editor.
     await expect(t.backend.sendQueuedMessage(first.id, "steer")).rejects.toThrow(/editing/);
     await expect(t.backend.sendQueuedMessage(first.id, "now")).rejects.toThrow(/editing/);
@@ -75,7 +75,7 @@ describe("message queue", () => {
     expect(t.userTexts()).toEqual(["slow one"]);
 
     // Saving the edit closes the editor, and the queue carries on in order.
-    t.backend.updateQueuedMessage(first.id, { text: "first, edited" });
+    t.backend.updateQueuedMessage(first.id, { editor: "w", text: "first, edited" });
     await waitFor(() => t.results(t.id).length === 4, "the queued turns");
     expect(t.userTexts()).toEqual(["slow one", "first, edited", "second", "third"]);
   });
@@ -84,10 +84,10 @@ describe("message queue", () => {
     const t = await busyThread();
     t.backend.sendMessage(t.id, "first");
     const [first] = t.items();
-    t.backend.updateQueuedMessage(first.id, { editing: true });
+    t.backend.updateQueuedMessage(first.id, { editor: "w", editing: true });
     await waitFor(() => t.results(t.id).length === 1, "the first turn");
     expect(t.queued(t.id)).toEqual(["first"]);
-    t.backend.updateQueuedMessage(first.id, { editing: false });
+    t.backend.updateQueuedMessage(first.id, { editor: "w", editing: false });
     await waitFor(() => t.results(t.id).length === 2, "the queued turn");
     expect(t.userTexts()).toEqual(["slow one", "first"]);
   });
@@ -232,13 +232,13 @@ describe("message queue", () => {
     await waitFor(() => first.backend.pendingApprovals().length === 1, "the approval request");
     first.backend.sendMessage(first.id, "queued before quitting");
     const [item] = first.items();
-    first.backend.updateQueuedMessage(item.id, { editing: true });
+    first.backend.updateQueuedMessage(item.id, { editor: "w", editing: true });
     first.backend.shutdown();
     await new Promise((r) => setTimeout(r, 20));
 
     const second = await makeBackend(first.dir);
     const queue = second.backend.getQueue(first.id);
-    expect(queue.items.map((m) => [m.text, m.editing])).toEqual([["queued before quitting", false]]);
+    expect(queue.items.map((m) => [m.text, m.editor])).toEqual([["queued before quitting", null]]);
     expect(queue.paused).toMatch(/restarted/);
     // The cut-off turn is resumed and finishes; the queue stays put.
     await second.backend.resumeInterrupted();
@@ -252,5 +252,143 @@ describe("message queue", () => {
     await waitFor(() => second.queued(first.id).length === 0 && second.statusOf(first.id) === "idle", "the queued turn");
     const texts = second.backend.getEvents(first.id).flatMap((e) => (e.event.kind === "user" ? [e.event.text] : []));
     expect(texts).toEqual(["use a tool", "queued before quitting"]);
+  });
+
+  it("Stop while a message is being sent now keeps it queued and sends nothing", async () => {
+    const t = await busyThread();
+    t.backend.sendMessage(t.id, "urgent");
+    const sending = t.backend.sendQueuedMessage(t.items()[0].id, "now");
+    await t.backend.interruptThread(t.id);
+    await sending;
+    await t.idle();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(t.userTexts()).toEqual(["slow one"]);
+    expect(t.items().map((m) => [m.text, m.sending])).toEqual([["urgent", false]]);
+    expect(t.paused()).toMatch(/stopped/);
+  });
+
+  it("a session that crashes while a message is being sent now leaves it queued, not stuck sending", async () => {
+    const t = await busyThread("slow crash");
+    t.backend.sendMessage(t.id, "urgent");
+    const [urgent] = t.items();
+    // The fake crashes rather than answer the interrupt, like a CLI that dies mid-turn.
+    t.runners[0].interrupt = async () => {};
+    await t.backend.sendQueuedMessage(urgent.id, "now");
+    expect(t.items()[0].sending).toBe(true);
+    await waitFor(() => t.statusOf(t.id) === "error", "the crash");
+    expect(t.items().map((m) => [m.text, m.sending])).toEqual([["urgent", false]]);
+    expect(t.paused()).toMatch(/error/);
+    // It can still be sent.
+    await t.backend.sendQueuedMessage(urgent.id, "now");
+    await waitFor(() => t.userTexts().includes("urgent"), "the message to go");
+  });
+
+  it("removing or moving a held first message on an idle thread lets the next one go", async () => {
+    const t = await busyThread();
+    for (const text of ["held", "second", "third"]) t.backend.sendMessage(t.id, text);
+    const [held, second] = t.items();
+    t.backend.updateQueuedMessage(held.id, { editor: "w", editing: true });
+    await waitFor(() => t.results(t.id).length === 1, "the first turn");
+    await new Promise((r) => setTimeout(r, 100));
+    expect(t.userTexts()).toEqual(["slow one"]);
+    // Moving an unheld message to the front sends it.
+    t.backend.reorderQueue(t.id, [second.id, held.id]);
+    await waitFor(() => t.results(t.id).length === 2, "the moved message's turn");
+    await new Promise((r) => setTimeout(r, 100));
+    expect(t.userTexts()).toEqual(["slow one", "second"]);
+    // Removing the held one sends the one behind it.
+    t.backend.removeQueuedMessage(held.id);
+    await waitFor(() => t.results(t.id).length === 3, "the next turn");
+    expect(t.userTexts()).toEqual(["slow one", "second", "third"]);
+  });
+
+  it("steering on an idle thread sends the message as a turn of its own", async () => {
+    const t = await busyThread();
+    t.backend.sendMessage(t.id, "one");
+    t.backend.sendMessage(t.id, "two");
+    await t.backend.interruptThread(t.id);
+    await t.idle();
+    await t.backend.sendQueuedMessage(t.items()[0].id, "steer");
+    await waitFor(() => t.results(t.id).length === 2, "its turn");
+    await t.idle();
+    expect(t.userTexts()).toEqual(["slow one", "one"]);
+    expect(t.results(t.id)[1].user_message_uuids).toHaveLength(1);
+    expect(t.queued(t.id)).toEqual(["two"]);
+  });
+
+  it("only the editor holding a message can let it go or save it; another can take it over", async () => {
+    const t = await busyThread();
+    t.backend.sendMessage(t.id, "first");
+    const [first] = t.items();
+    t.backend.updateQueuedMessage(first.id, { editor: "a", editing: true });
+    t.backend.updateQueuedMessage(first.id, { editor: "b", editing: true });
+    expect(t.items()[0].editor).toBe("b");
+    // The editor that was taken over closing (or its window going) doesn't release it.
+    t.backend.updateQueuedMessage(first.id, { editor: "a", editing: false });
+    expect(() => t.backend.updateQueuedMessage(first.id, { editor: "a", text: "stale" })).toThrow(/another window/);
+    await waitFor(() => t.results(t.id).length === 1, "the first turn");
+    await new Promise((r) => setTimeout(r, 100));
+    expect(t.queued(t.id)).toEqual(["first"]);
+    t.backend.updateQueuedMessage(first.id, { editor: "b", text: "first, from b" });
+    await waitFor(() => t.results(t.id).length === 2, "the queued turn");
+    expect(t.userTexts()).toEqual(["slow one", "first, from b"]);
+  });
+
+  it("resuming the queue of a settled thread takes the thread back and sends", async () => {
+    const t = await busyThread();
+    t.backend.sendMessage(t.id, "queued");
+    await t.backend.settleThread(t.id);
+    t.backend.resumeQueue(t.id);
+    expect(t.thread(t.id)!.settledAt).toBeNull();
+    await waitFor(() => t.userTexts().includes("queued"), "the queued message to go");
+  });
+});
+
+describe("message queue around a resume after a restart", () => {
+  /** A thread cut off by a quit while it waited on an approval, with one message queued; and the backend after it. */
+  async function quitWithQueue(options: Parameters<typeof makeBackend>[1] = {}) {
+    const first = await busyThread("use a tool");
+    await waitFor(() => first.backend.pendingApprovals().length === 1, "the approval request");
+    first.backend.sendMessage(first.id, "queued");
+    first.backend.shutdown();
+    await new Promise((r) => setTimeout(r, 20));
+    const second = await makeBackend(first.dir, options);
+    const id = first.id;
+    const events = () => second.backend.getEvents(id).map((e) => e.event);
+    return { second, id, item: second.backend.getQueue(id).items[0], events };
+  }
+
+  const finish = async (t: Awaited<ReturnType<typeof makeBackend>>, id: string) =>
+    waitFor(() => {
+      for (const a of t.backend.pendingApprovals()) t.backend.resolveApproval(a.id, true);
+      return t.statusOf(id) === "idle" && t.backend.getQueue(id).items.length === 0;
+    }, "the thread to finish");
+
+  it("sending now before the resume gives up on it and sends the message instead", async () => {
+    const { second, id, item, events } = await quitWithQueue();
+    await second.backend.sendQueuedMessage(item.id, "now");
+    await second.backend.resumeInterrupted();
+    await finish(second, id);
+    expect(events().some((e) => e.kind === "resumed")).toBe(false);
+    expect(events().some((e) => e.kind === "error" && /stopped before it resumed/.test(e.text))).toBe(true);
+    expect(events().flatMap((e) => (e.kind === "user" ? [e.text] : []))).toEqual(["use a tool", "queued"]);
+  });
+
+  it("steering before the resume sends the message along with it", async () => {
+    const { second, id, item, events } = await quitWithQueue();
+    await second.backend.sendQueuedMessage(item.id, "steer");
+    await second.backend.resumeInterrupted();
+    await finish(second, id);
+    const resumed = events().find((e) => e.kind === "resumed");
+    const queued = events().find((e) => e.kind === "user" && e.text === "queued");
+    expect(resumed && resumed.kind === "resumed" && resumed.resends).toEqual([queued && queued.kind === "user" && queued.uuid]);
+  });
+
+  it("a queue resumed before a resume that then falls back still sends", async () => {
+    const { second, id, events } = await quitWithQueue({ backend: { readTranscript: async () => ({ received: new Set(), compactedAt: null }) } });
+    second.backend.resumeQueue(id);
+    await second.backend.resumeInterrupted();
+    await finish(second, id);
+    expect(events().flatMap((e) => (e.kind === "user" ? [e.text] : []))).toEqual(["use a tool", "queued"]);
   });
 });

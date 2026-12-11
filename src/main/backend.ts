@@ -235,10 +235,10 @@ export class Backend {
    */
   private queuePaused = new Map<string, string>();
   /**
-   * Queued messages open in an editor, which are held until editing ends. In memory only: a restart
-   * closes every editor.
+   * Queued messages open in an editor, which are held until editing ends, with the editor holding each
+   * (see QueuedMessage.editor). In memory only: a restart closes every editor.
    */
-  private queueEditing = new Set<string>();
+  private queueEditing = new Map<string, string>();
   /**
    * The queued message each thread is sending now: its running turn was interrupted for it, and it's
    * sent once that turn's result arrives, so it comes after the stopped turn in the timeline.
@@ -260,6 +260,8 @@ export class Backend {
     this.autoResumed = new Set();
     store.setSetting(AUTO_RESUMED_KEY, []);
     const resumeOnLaunch = this.getSettings().resumeOnLaunch;
+    // Messages left queued when nimis quit wait for the user to look at them before they're sent.
+    for (const threadId of store.threadsWithQueue()) this.queuePaused.set(threadId, QUEUE_PAUSED.restarted);
     // Sessions don't survive an app restart. A turn that was cut off waits for resumeInterrupted();
     // when it can't be resumed, it's idle and resumes on the next message.
     for (const t of store.listThreads()) {
@@ -280,8 +282,6 @@ export class Backend {
         else this.setupCutOff(t.id, QUIT_MID_SETUP);
       }
     }
-    // Messages left queued when nimis quit wait for the user to look at them before they're sent.
-    for (const threadId of store.threadsWithQueue()) this.queuePaused.set(threadId, QUEUE_PAUSED.restarted);
     // Catch up on cleanups that came due while nimis was closed, then keep checking.
     const interval = options.sweepIntervalMs ?? SWEEP_INTERVAL_MS;
     if (interval > 0) this.scheduleSweep(0, interval);
@@ -351,7 +351,10 @@ export class Backend {
         // Failed partway (the session couldn't start, say): leave it idle with the reason, not working with no session.
         this.endAutoResume(threadId);
         void this.stopRunner(threadId);
-        if (this.store.getThread(threadId)) this.cutOff(threadId, `${QUIT_MID_TURN} Resuming it failed: ${errorMessage(err)}`);
+        if (this.store.getThread(threadId)) {
+          this.cutOff(threadId, `${QUIT_MID_TURN} Resuming it failed: ${errorMessage(err)}`);
+          this.drainQueue(threadId);
+        }
       } finally {
         this.resumes.delete(threadId);
       }
@@ -514,6 +517,8 @@ export class Backend {
     this.resumes.delete(threadId);
     this.cutOff(threadId, text, held.map((m) => m.uuid));
     for (const m of held) this.startTurn(threadId, m.text, m.uuid);
+    // Free again (if nothing was held) with no result to move the queue on.
+    this.drainQueue(threadId);
   }
 
   /** The resumed turn has ended, one way or another; a later restart may resume the thread again. */
@@ -848,6 +853,8 @@ export class Backend {
     if (!this.resumes.has(threadId) && (isBusy(thread.status) || waiting)) {
       this.store.enqueue({ id: randomUUID(), threadId, text: trimmed, createdAt: Date.now() });
       this.emitQueue(threadId);
+      // An idle thread whose queue is waiting on nothing (it was cut off, say) starts on it now.
+      this.drainQueue(threadId);
       return;
     }
     this.sendNow(threadId, trimmed);
@@ -883,7 +890,7 @@ export class Backend {
     const forcing = this.forcing.get(threadId);
     return {
       threadId,
-      items: this.store.listQueue(threadId).map((m) => ({ ...m, editing: this.queueEditing.has(m.id), sending: m.id === forcing })),
+      items: this.store.listQueue(threadId).map((m) => ({ ...m, editor: this.queueEditing.get(m.id) ?? null, sending: m.id === forcing })),
       paused: this.queuePaused.get(threadId) ?? null,
     };
   }
@@ -898,18 +905,28 @@ export class Backend {
     return item;
   }
 
-  /** Changes a queued message's text, or opens or closes its editor. Saving text closes the editor. */
-  updateQueuedMessage(id: string, patch: { text?: string; editing?: boolean }): void {
+  /**
+   * Opens a queued message's editor (`editing: true`, taking it over from another editor if need be),
+   * closes it, or saves new text, which closes it. `editor` names the editor; only the one holding the
+   * message can close it or save, so an editor that was taken over can't let the message go.
+   */
+  updateQueuedMessage(id: string, patch: { editor: string; text?: string; editing?: boolean }): void {
     const item = this.mustQueued(id);
-    if (patch.text !== undefined) {
-      const text = patch.text.trim();
-      if (!text) throw new Error("A queued message can't be empty. Remove it instead.");
-      this.store.updateQueuedText(id, text);
+    const holder = this.queueEditing.get(id);
+    if (patch.editing === true) {
+      if (this.forcing.get(item.threadId) === id) throw new Error("This message is being sent now.");
+      this.queueEditing.set(id, patch.editor);
+    } else if (holder !== undefined && holder !== patch.editor) {
+      if (patch.text !== undefined) throw new Error("This message is being edited in another window.");
+      return;
+    } else {
+      if (patch.text !== undefined) {
+        const text = patch.text.trim();
+        if (!text) throw new Error("A queued message can't be empty. Remove it instead.");
+        this.store.updateQueuedText(id, text);
+      }
+      if (patch.editing === false || patch.text !== undefined) this.queueEditing.delete(id);
     }
-    const editing = patch.editing ?? (patch.text !== undefined ? false : undefined);
-    if (editing && this.forcing.get(item.threadId) === id) throw new Error("This message is being sent now.");
-    if (editing === true) this.queueEditing.add(id);
-    else if (editing === false) this.queueEditing.delete(id);
     this.emitQueue(item.threadId);
     this.drainQueue(item.threadId);
   }
@@ -917,16 +934,21 @@ export class Backend {
   removeQueuedMessage(id: string): void {
     const item = this.store.getQueued(id);
     if (!item) return;
-    this.store.dequeue(id);
-    this.queueEditing.delete(id);
+    this.takeOffQueue(item);
     if (this.forcing.get(item.threadId) === id) {
       // Its turn was stopped for it, which the user then took back: the rest waits, as after a Stop.
       this.forcing.delete(item.threadId);
       this.pauseQueue(item.threadId, QUEUE_PAUSED.stopped);
     }
-    if (!this.store.listQueue(item.threadId).length) this.queuePaused.delete(item.threadId);
     this.emitQueue(item.threadId);
     this.drainQueue(item.threadId);
+  }
+
+  /** Removes a message from the queue and forgets its editor; an emptied queue isn't paused any more. */
+  private takeOffQueue(item: StoredQueuedMessage): void {
+    this.store.dequeue(item.id);
+    this.queueEditing.delete(item.id);
+    if (!this.store.listQueue(item.threadId).length) this.queuePaused.delete(item.threadId);
   }
 
   reorderQueue(threadId: string, ids: string[]): void {
@@ -935,10 +957,13 @@ export class Backend {
     this.drainQueue(threadId);
   }
 
-  /** Lets a paused queue send by itself again, starting now if the thread is free. */
+  /** Lets a paused queue send by itself again, starting now if the thread is free. Takes back a settled thread. */
   resumeQueue(threadId: string): void {
-    this.mustThread(threadId);
-    if (!this.queuePaused.delete(threadId)) return;
+    const thread = this.mustThread(threadId);
+    if (!this.queuePaused.has(threadId)) return;
+    this.checkCanSend(thread);
+    if (thread.settledAt !== null) this.unsettleThread(threadId);
+    this.queuePaused.delete(threadId);
     this.emitQueue(threadId);
     this.drainQueue(threadId);
   }
@@ -959,8 +984,14 @@ export class Backend {
     if (forcing) throw new Error("Another message is already being sent now.");
     if (thread.settledAt !== null) this.unsettleThread(threadId);
     if (how === "now" && this.resumes.has(threadId)) {
-      // Waiting to be resumed: there's no turn to stop, only the cut-off one to close.
+      // Waiting to be resumed: there's no turn to stop, only the cut-off one to close. Messages held
+      // for the resume go then, and this one right after them rather than cutting them off.
+      const held = this.resumes.get(threadId)!.length > 0;
       this.abandonResume(threadId, `${QUIT_MID_TURN} It was stopped before it resumed.`);
+      if (held) {
+        this.dispatchQueued(item);
+        return;
+      }
     }
     const runner = this.runners.get(threadId);
     const status = this.store.getThread(threadId)!.status;
@@ -983,9 +1014,7 @@ export class Backend {
 
   /** Takes a message off the queue and sends it (see sendNow). */
   private dispatchQueued(item: StoredQueuedMessage, steer = false): void {
-    this.store.dequeue(item.id);
-    this.queueEditing.delete(item.id);
-    if (!this.store.listQueue(item.threadId).length) this.queuePaused.delete(item.threadId);
+    this.takeOffQueue(item);
     this.emitQueue(item.threadId);
     this.sendNow(item.threadId, item.text, steer);
   }
