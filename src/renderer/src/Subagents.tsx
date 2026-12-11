@@ -13,7 +13,15 @@ import { cn } from "@/lib/utils";
 import type { Subagent, SubagentStatus } from "./timelineItems";
 
 const SUBAGENT_STATUS: Record<SubagentStatus, { label: string; icon: ReactNode }> = {
-  running: { label: "Running", icon: <Clock className="size-3.5 animate-pulse text-info" /> },
+  // Pulsed through a span, not the <svg>, so the compositor runs it (see TOOL_STATUS in tool.tsx).
+  running: {
+    label: "Running",
+    icon: (
+      <span className="inline-flex animate-pulse text-info">
+        <Clock className="size-3.5" />
+      </span>
+    ),
+  },
   completed: { label: "Done", icon: <CheckCircle className="size-3.5 text-success" /> },
   failed: { label: "Failed", icon: <XCircle className="size-3.5 text-destructive" /> },
   stopped: { label: "Stopped", icon: <CircleStop className="size-3.5" /> },
@@ -148,7 +156,9 @@ export function SubagentList({
           </Badge>
           {running > 0 && (
             <span className="flex items-center gap-1 text-info">
-              <Clock className="size-3 animate-pulse" />
+              <span className="inline-flex animate-pulse">
+                <Clock className="size-3" />
+              </span>
               {running} running
             </span>
           )}

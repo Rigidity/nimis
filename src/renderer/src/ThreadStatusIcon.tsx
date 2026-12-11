@@ -51,17 +51,21 @@ export function ThreadStatusIcon({ indicator, className }: { indicator: Indicato
   const base = cn("size-3 shrink-0", INDICATOR_TEXT[indicator], className);
   switch (indicator) {
     case "working":
+      // The whole glyph turns (the faint ring looks the same at any angle), and it turns on a wrapping
+      // span: Chromium can't run an animation on an <svg> or anything inside one on the compositor,
+      // so spinning the arc itself restyled, laid out and repainted the window on every frame for as
+      // long as any thread worked, a steady 15-20% of a core. The span takes the svg's size, which the
+      // thread header overrides with its own [&_svg] size, so the glyph turns about its center.
       return (
-        <svg viewBox="0 0 12 12" fill="none" className={base} aria-hidden>
-          <circle cx="6" cy="6" r="4.25" stroke="currentColor" strokeWidth="1.5" opacity="0.25" />
-          <path
-            d="M6 1.75 A4.25 4.25 0 1 1 1.75 6"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            className="origin-center animate-[spin_1.2s_linear_infinite] motion-reduce:animate-none"
-          />
-        </svg>
+        <span
+          className={cn("inline-flex shrink-0 animate-[spin_1.2s_linear_infinite] motion-reduce:animate-none", INDICATOR_TEXT[indicator], className)}
+          aria-hidden
+        >
+          <svg viewBox="0 0 12 12" fill="none" className="size-3 shrink-0">
+            <circle cx="6" cy="6" r="4.25" stroke="currentColor" strokeWidth="1.5" opacity="0.25" />
+            <path d="M6 1.75 A4.25 4.25 0 1 1 1.75 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
+        </span>
       );
     case "pending":
       return (
