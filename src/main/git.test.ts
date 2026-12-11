@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync,
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { commit, isAlive, makeClone, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
-import { addWorktree, deleteBranch, isRegisteredWorktree, isValidBranchPrefix, listBranches, listWorktrees, removeWorktree, resolveBaseRef, runSetupScript, slugify, wordSlug, workAtRisk } from "./git";
+import { addWorktree, deleteBranch, git, isRegisteredWorktree, isValidBranchPrefix, listBranches, listWorktrees, removeWorktree, resolveBaseRef, runSetupScript, slugify, wordSlug, workAtRisk } from "./git";
 
 /** A worktree on `branch`, created from the freshly fetched remote default branch like nimis does. */
 async function worktreeFromOrigin(dir: string, branch: string) {
@@ -13,6 +13,21 @@ async function worktreeFromOrigin(dir: string, branch: string) {
   await addWorktree(repo.clone, path, branch, base);
   return { ...repo, base, path };
 }
+
+describe("git", () => {
+  it("runs git by its absolute path, without searching the PATH on every run", async () => {
+    const dir = tempDir();
+    const path = process.env.PATH;
+    try {
+      await git(dir, "--version");
+      // A bare "git" would now fail with ENOENT.
+      process.env.PATH = "/nonexistent";
+      expect(await git(dir, "--version")).toMatch(/^git version/);
+    } finally {
+      process.env.PATH = path;
+    }
+  });
+});
 
 describe("resolveBaseRef", () => {
   it("uses the freshly fetched remote default branch", async () => {

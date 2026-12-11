@@ -5,13 +5,22 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import type { ChangeSection, ChangeTotals, FileChange, FileChangeStatus } from "@shared/types";
+import { command, forgetCommand } from "./commands";
 
-const run = promisify(execFile);
+const execFileAsync = promisify(execFile);
+
+/** Runs git by its absolute path (see `command`): spawning it by name blocks the main thread for far longer. */
+function run(args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; maxBuffer?: number; signal?: AbortSignal } = {}) {
+  return execFileAsync(command("git"), args, options).catch((err: unknown) => {
+    forgetCommand("git", err);
+    throw err;
+  });
+}
 
 /** Runs git in `cwd`. Pass `{ signal }` as the first argument to make it cancellable. */
 export async function git(cwd: string, ...args: [{ signal?: AbortSignal }, ...string[]] | string[]): Promise<string> {
   const [options, rest] = typeof args[0] === "object" ? [args[0], args.slice(1) as string[]] : [{}, args as string[]];
-  const { stdout } = await run("git", rest, { cwd, maxBuffer: 16 * 1024 * 1024, signal: options.signal });
+  const { stdout } = await run(rest, { cwd, maxBuffer: 16 * 1024 * 1024, signal: options.signal });
   return stdout.trim();
 }
 
@@ -55,7 +64,7 @@ export async function isGitRepo(path: string): Promise<boolean> {
 /** Whether `prefix` followed by a slug makes a valid branch name. */
 export async function isValidBranchPrefix(prefix: string): Promise<boolean> {
   try {
-    await run("git", ["check-ref-format", "--branch", `${prefix}thread`]);
+    await run(["check-ref-format", "--branch", `${prefix}thread`]);
     return true;
   } catch {
     return false;
@@ -132,7 +141,7 @@ interface OutputOptions {
 async function gitOutput(cwd: string, args: string[], options: OutputOptions = {}): Promise<string> {
   const env = options.env ? { ...process.env, ...options.env } : undefined;
   try {
-    return (await run("git", args, { cwd, env, maxBuffer: options.maxChars ?? 64 * 1024 * 1024 })).stdout;
+    return (await run(args, { cwd, env, maxBuffer: options.maxChars ?? 64 * 1024 * 1024 })).stdout;
   } catch (err) {
     const e = err as { code?: unknown; stdout?: string };
     if (typeof e.stdout === "string" && options.maxChars && e.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return e.stdout + TOO_LONG;
