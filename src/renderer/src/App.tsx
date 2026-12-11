@@ -1098,6 +1098,43 @@ function SettingRow({ id, title, description, children, stacked }: { id?: string
   );
 }
 
+/**
+ * The run renaming every open thread, kept outside the component so leaving Settings and coming back
+ * still shows it going. Its result is reported once, by whoever started it.
+ */
+let renamingOpenThreads: Promise<unknown> | null = null;
+
+const plural = (n: number) => `${n} ${n === 1 ? "thread" : "threads"}`;
+
+function renameOpenThreads(): Promise<unknown> {
+  renamingOpenThreads ??= window.nimis
+    .regenerateOpenTitles()
+    .then(({ renamed, failed, error }) => {
+      if (failed > 0) toast.error(`Couldn't rename ${plural(failed)}${renamed > 0 ? ` (renamed ${renamed})` : ""}: ${error}`);
+      else if (renamed > 0) toast.success(`Renamed ${plural(renamed)}.`);
+      else toast.info("No thread needed a new name. Names you set yourself are kept.");
+    }, showError)
+    .finally(() => (renamingOpenThreads = null));
+  return renamingOpenThreads;
+}
+
+/** Regenerates every open thread's name, and says how it went once they're all done. */
+function RenameOpenThreadsButton() {
+  const [running, setRunning] = useState(renamingOpenThreads !== null);
+  const follow = (run: Promise<unknown>) => {
+    setRunning(true);
+    void run.finally(() => setRunning(false));
+  };
+  useEffect(() => {
+    if (renamingOpenThreads) follow(renamingOpenThreads);
+  }, []);
+  return (
+    <Button variant="outline" onClick={() => follow(renameOpenThreads())} disabled={running}>
+      <Sparkles /> {running ? "Renaming…" : "Rename now"}
+    </Button>
+  );
+}
+
 function SaveBar({ saved, onSave }: { saved: boolean; onSave: () => void }) {
   return (
     <div className="flex items-center justify-end gap-2.5">
@@ -1237,6 +1274,9 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
           description="Haiku names each thread from what it's about and renames it as the work moves on. Names you set yourself are never changed. Regenerating a name works either way."
         >
           <Checkbox id="auto-title" checked={draft.autoTitle} onCheckedChange={(v) => set("autoTitle", v === true)} />
+        </SettingRow>
+        <SettingRow title="Rename open threads" description="Generates a new name now for every thread that isn't settled. Names you set yourself are kept.">
+          <RenameOpenThreadsButton />
         </SettingRow>
         <SettingRow
           title="Name length"

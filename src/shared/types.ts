@@ -499,6 +499,14 @@ export interface RelaunchInfo {
   state: RelaunchState;
 }
 
+/** How renaming every open thread went (see NimisApi.regenerateOpenTitles). */
+export interface BulkTitleResult {
+  renamed: number;
+  failed: number;
+  /** The first failure's message, or null if none failed. */
+  error: string | null;
+}
+
 /** The API the preload script exposes to the renderer as `window.nimis`. */
 export interface NimisApi {
   listProjects(): Promise<Project[]>;
@@ -535,6 +543,11 @@ export interface NimisApi {
   renameThread(threadId: string, title: string): Promise<void>;
   /** Generates a new title now, even for a thread you named, and lets nimis keep it current. */
   regenerateTitle(threadId: string): Promise<void>;
+  /**
+   * Generates a new title for every open (unsettled) thread, skipping names you set yourself. Resolves once
+   * they're all done; calling it again meanwhile joins the run already going.
+   */
+  regenerateOpenTitles(): Promise<BulkTitleResult>;
   /** Threads whose title is being generated right now. */
   titlingThreads(): Promise<string[]>;
   /** Marks the thread as done for now: stops its session and moves it to its project's settled threads. */
