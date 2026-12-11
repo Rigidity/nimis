@@ -11,6 +11,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { count } from "./activity";
 import { showError } from "./errors";
 import { doneVerb, githubState, KIND_NOUN, listTail, linkedUrl, linkGroups, MAX_ROW_PILLS, linkTooltip, NO_JIRA_SITE, shortRef, textWithItems, threadLinkFor, type UrlItem, urlItem, writtenText } from "./linkView";
 
@@ -191,25 +192,24 @@ export function LinkChips({ threadId, links, repo }: { threadId: string; links: 
  * count of each kind, so issues and tickets aren't counted as PRs. Takes the row's spare width.
  */
 export function RowLinks({ links, repo }: { links: ThreadLink[]; repo: string | null }) {
+  if (!links.length) return null;
+  // A new set of links starts afresh, so its pills are measured once they're on screen.
+  return <FittedLinks key={links.map((l) => `${l.id}:${l.ref}`).join() + repo} links={links} repo={repo} />;
+}
+
+/** RowLinks once it has links: tries the pills, and keeps their width to know when they fit again. */
+function FittedLinks({ links, repo }: { links: ThreadLink[]; repo: string | null }) {
   const box = useRef<HTMLSpanElement>(null);
   /** How wide the pills are, measured while they show; null until then. */
   const [pillsWidth, setPillsWidth] = useState<number | null>(null);
   const [fits, setFits] = useState(true);
-  const key = links.map((l) => `${l.id}:${l.ref}`).join() + repo;
   const pills = links.length <= MAX_ROW_PILLS && fits;
-  // Measure the pills again when the links change.
   useLayoutEffect(() => {
-    setPillsWidth(null);
-    setFits(true);
-  }, [key]);
-  useLayoutEffect(() => {
-    const el = box.current;
-    if (!el) return;
+    const el = box.current!;
     const check = () => {
       if (pills) {
-        const needed = el.scrollWidth;
-        setPillsWidth(needed);
-        if (needed > el.clientWidth) setFits(false);
+        setPillsWidth(el.scrollWidth);
+        if (el.scrollWidth > el.clientWidth) setFits(false);
       } else if (pillsWidth !== null) {
         setFits(el.clientWidth >= pillsWidth);
       }
@@ -219,7 +219,6 @@ export function RowLinks({ links, repo }: { links: ThreadLink[]; repo: string | 
     observer.observe(el);
     return () => observer.disconnect();
   }, [pills, pillsWidth]);
-  if (!links.length) return <span className="flex-1" />;
   return (
     <span ref={box} data-slot="row-links" className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
       {pills
@@ -233,11 +232,7 @@ export function RowLinks({ links, repo }: { links: ThreadLink[]; repo: string | 
             </span>
           ))
         : linkGroups(links).map((group) => (
-            <span
-              key={group.kind}
-              className="flex shrink-0 items-center gap-0.5 pr-1 text-[11px] tabular-nums text-muted-foreground"
-              aria-label={`${group.count} ${KIND_NOUN[group.kind]}${group.count === 1 ? "" : "s"}`}
-            >
+            <span key={group.kind} className="flex shrink-0 items-center gap-0.5 pr-1 text-[11px] tabular-nums text-muted-foreground" aria-label={count(group.count, KIND_NOUN[group.kind])}>
               <LinkIcon kind={group.kind} state={group.lead.state} className="size-3" />
               {group.count}
             </span>

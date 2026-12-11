@@ -63,11 +63,13 @@ export interface LinkGroup {
   count: number;
 }
 
-const GROUP_ORDER: LinkKind[] = ["github-pr", "github-issue", "jira"];
+/** Where each kind comes in a row's counts; a Record, so a new kind can't be left out. */
+const GROUP_RANK: Record<LinkKind, number> = { "github-pr": 0, "github-issue": 1, jira: 2 };
 
 /** A thread's links counted by kind, PRs first, so issues and tickets aren't counted as PRs. */
 export function linkGroups(links: ThreadLink[]): LinkGroup[] {
-  return GROUP_ORDER.flatMap((kind) => {
+  const kinds = (Object.keys(GROUP_RANK) as LinkKind[]).sort((a, b) => GROUP_RANK[a] - GROUP_RANK[b]);
+  return kinds.flatMap((kind) => {
     const of = links.filter((l) => l.kind === kind);
     return of.length ? [{ kind, lead: of[0], count: of.length }] : [];
   });

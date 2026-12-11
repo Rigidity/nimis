@@ -340,12 +340,12 @@ function SidebarThreadRow(props: {
   }
   const hideOnHover = action && "group-hover/row:invisible";
   const trailing = props.attention ? (
-    <AttentionBadge thread={thread} className={cn("shrink-0", hideOnHover)} />
+    <AttentionBadge thread={thread} className={cn("ml-auto shrink-0", hideOnHover)} />
   ) : (
-    props.trailing && <span className={cn("shrink-0 text-[11px] tabular-nums text-muted-foreground/70", hideOnHover)}>{props.trailing}</span>
+    props.trailing && <span className={cn("ml-auto shrink-0 text-[11px] tabular-nums text-muted-foreground/70", hideOnHover)}>{props.trailing}</span>
   );
-  const hasChanges = Boolean(totals?.files);
-  const details = hasChanges || thread.links.length > 0 || Boolean(trailing);
+  const changes = totals?.files ? totals : null;
+  const details = Boolean(changes) || thread.links.length > 0 || Boolean(trailing);
   return (
     <div className="group/row relative">
       <ContextMenu>
@@ -373,7 +373,7 @@ function SidebarThreadRow(props: {
             </span>
             {details && (
               <span className="flex h-4.5 w-full min-w-0 items-center gap-2 pl-5.5">
-                {hasChanges && <ChangeCounts totals={totals!} className="gap-0.5 text-[10.5px] opacity-75 dark:opacity-100" />}
+                {changes && <ChangeCounts totals={changes} className="gap-0.5 text-[10.5px] opacity-75 dark:opacity-100" />}
                 <RowLinks links={thread.links} repo={props.repo} />
                 {trailing}
               </span>
