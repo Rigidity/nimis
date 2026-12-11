@@ -1,0 +1,145 @@
+import { describe, expect, it } from "vitest";
+import type { BrowserState } from "@shared/types";
+import { DEMO_PAGES, FakeBrowserHost } from "../sandbox/fakeBrowser";
+import { browserPartition } from "./browser";
+import { browserTools } from "./browserTools";
+
+const BASE = "http://127.0.0.1:9/";
+
+/** Serves the sandbox's demo pages at BASE; anything else is refused like a closed port. */
+async function demoFetch(url: string) {
+  const html = DEMO_PAGES[new URL(url).pathname];
+  if (!url.startsWith(BASE) || !html) throw new Error("fetch failed", { cause: new Error("connect ECONNREFUSED") });
+  return { ok: true, status: 200, text: async () => html };
+}
+
+function setup() {
+  const updates: { threadId: string; state: BrowserState | null }[] = [];
+  const host = new FakeBrowserHost((threadId, state) => updates.push({ threadId, state }), { fetch: demoFetch });
+  const tools = browserTools("t1", "p1", host);
+  const call = async (name: string, input: Record<string, unknown> = {}) => {
+    const t = tools.find((x) => x.name === name);
+    if (!t) throw new Error(`no tool ${name}`);
+    const result = await t.handler(input, undefined);
+    const text = result.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("\n");
+    return { result, text, isError: result.isError === true };
+  };
+  return { host, updates, call };
+}
+
+describe("browser tools", () => {
+  it("offers the tools the agent needs", () => {
+    expect(browserTools("t1", "p1", new FakeBrowserHost(() => {})).map((x) => x.name)).toEqual([
+      "navigate",
+      "snapshot",
+      "screenshot",
+      "click",
+      "type",
+      "press_key",
+      "scroll",
+      "evaluate",
+      "wait_for",
+      "console_messages",
+    ]);
+  });
+
+  it("opens the thread's page on first use, which tells the UI so it can show it", async () => {
+    const { host, updates, call } = setup();
+    expect(host.state("t1")).toBeNull();
+    const { text, isError } = await call("navigate", { url: `${BASE}browser-demo/` });
+    expect(isError).toBe(false);
+    expect(text).toContain(`"Demo shop" at ${BASE}browser-demo/`);
+    expect(updates[0]).toMatchObject({ threadId: "t1", state: { url: "about:blank" } });
+    expect(updates.at(-1)?.state).toMatchObject({ url: `${BASE}browser-demo/`, title: "Demo shop", loading: false, canGoBack: true });
+    // Other threads' pages are untouched.
+    expect(host.state("t2")).toBeNull();
+  });
+
+  it("opens the page in the project's partition", async () => {
+    const host = new FakeBrowserHost(() => {}, { fetch: demoFetch });
+    await browserTools("t1", "p1", host)[1].handler({}, undefined);
+    expect(host.partitions.get("t1")).toBe(browserPartition("p1"));
+  });
+
+  it("normalizes URLs and refuses what isn't one, or schemes the browser won't open", async () => {
+    const { host, call } = setup();
+    await call("navigate", { url: "127.0.0.1:9/browser-demo/" });
+    expect(host.state("t1")?.url).toBe(`${BASE}browser-demo/`);
+    expect(await call("navigate", { url: "not a url" })).toMatchObject({ isError: true, text: '"not a url" isn\'t a URL.' });
+    expect(await call("navigate", { url: "chrome://settings" })).toMatchObject({ isError: true });
+    expect((await call("navigate", {})).isError).toBe(true);
+    expect((await call("navigate", { url: BASE, action: "back" })).isError).toBe(true);
+  });
+
+  it("reports a page that didn't load as a tool error", async () => {
+    const { host, call } = setup();
+    const { isError, text } = await call("navigate", { url: "http://localhost:1/" });
+    expect(isError).toBe(true);
+    expect(text).toMatch(/didn't load: connect ECONNREFUSED/);
+    expect(host.state("t1")?.error).toMatch(/ECONNREFUSED/);
+    expect((await call("console_messages")).text).toMatch(/\[load failed\]/);
+  });
+
+  it("goes back and forward", async () => {
+    const { host, call } = setup();
+    await call("navigate", { url: `${BASE}browser-demo/` });
+    await call("navigate", { url: `${BASE}browser-demo/about` });
+    await call("navigate", { action: "back" });
+    expect(host.state("t1")).toMatchObject({ url: `${BASE}browser-demo/`, canGoForward: true });
+    await call("navigate", { action: "forward" });
+    expect(host.state("t1")?.url).toBe(`${BASE}browser-demo/about`);
+    expect(await call("navigate", { action: "forward" })).toMatchObject({ isError: true, text: "There's no page to go forward to." });
+  });
+
+  it("snapshots the page with refs that click and type take", async () => {
+    const { host, call } = setup();
+    await call("navigate", { url: `${BASE}browser-demo/` });
+    const { text } = await call("snapshot");
+    expect(text).toContain('heading(1) "Welcome to the demo shop"');
+    const about = /\[(e\d+)\] link "About"/.exec(text)?.[1];
+    const email = /\[(e\d+)\] textbox "Email"/.exec(text)?.[1];
+    expect(about && email).toBeTruthy();
+
+    expect((await call("type", { ref: email, text: "me@example.com", submit: true })).text).toBe('Typed into textbox "Email" and pressed Enter.');
+    expect(host.inputs.map((i) => i.action)).toEqual(["type", "press"]);
+
+    const clicked = await call("click", { ref: about });
+    expect(clicked.text).toContain('Clicked link "About"');
+    expect(host.state("t1")?.url).toBe(`${BASE}browser-demo/about`);
+    // Refs belong to the snapshot they came from.
+    expect((await call("click", { ref: "e99" })).isError).toBe(true);
+  });
+
+  it("takes exactly one target", async () => {
+    const { call } = setup();
+    expect(await call("click", {})).toMatchObject({ isError: true, text: "Say what to click: a ref, a selector, or x and y." });
+    expect(await call("click", { ref: "e1", selector: "a" })).toMatchObject({ isError: true, text: "Give only one of ref, selector, or x and y." });
+    expect(await call("click", { x: 10 })).toMatchObject({ isError: true, text: "Give both x and y." });
+    expect((await call("click", { x: 10, y: 20 })).isError).toBe(false);
+  });
+
+  it("returns screenshots as images", async () => {
+    const { call } = setup();
+    const { result } = await call("screenshot");
+    expect(result.content[0]).toMatchObject({ type: "image", mimeType: "image/png" });
+    expect((result.content[0] as { data: string }).data.length).toBeGreaterThan(0);
+  });
+
+  it("presses keys, scrolls and waits", async () => {
+    const { host, call } = setup();
+    await call("navigate", { url: `${BASE}browser-demo/` });
+    expect((await call("press_key", { key: "Shift+Tab" })).text).toBe("Pressed Shift+Tab.");
+    expect((await call("press_key", { key: "Banana" })).isError).toBe(true);
+    await call("scroll", {});
+    expect(host.inputs.at(-1)).toMatchObject({ action: "scroll", detail: "0,600" });
+    expect((await call("wait_for", { text: "Teapot", timeout_ms: 10 })).isError).toBe(false);
+    expect(await call("wait_for", { text: "Spaceship", timeout_ms: 10 })).toMatchObject({ isError: true, text: 'The page didn\'t show the text "Spaceship" within 10 ms.' });
+    expect((await call("wait_for", { timeout_ms: 1 })).text).toBe("Waited 1 ms.");
+  });
+
+  it("turns a host's errors into tool errors rather than throwing", async () => {
+    const { call } = setup();
+    expect(await call("evaluate", { expression: "1 + 1" })).toMatchObject({ isError: true, text: expect.stringMatching(/can't run JavaScript/) });
+    expect(await call("evaluate", { expression: "document.title" })).toMatchObject({ isError: false, text: '""' });
+  });
+});

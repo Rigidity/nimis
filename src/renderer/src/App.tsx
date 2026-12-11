@@ -1,9 +1,10 @@
-import { ArrowUp, Brain, ChevronDown, ChevronRight, CircleCheck, Cpu, FolderOpen, FolderPlus, GitBranch, HardDrive, Pencil, Plus, Settings as SettingsIcon, Shield, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2 } from "lucide-react";
+import { ArrowUp, Brain, ChevronDown, ChevronRight, CircleCheck, Cpu, FolderOpen, FolderPlus, GitBranch, Globe, HardDrive, Pencil, Plus, Settings as SettingsIcon, Shield, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2 } from "lucide-react";
 import { type DragEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   type ApprovalRequest,
   CLEANUP_DELAYS,
+  TITLE_LENGTHS,
   cleanupDueAt,
   EFFORT_LEVELS,
   type EffortLevel,
@@ -56,6 +57,7 @@ import { cn } from "@/lib/utils";
 import { showError } from "./errors";
 import { LinkChips, LinkIndicator, LinksContext } from "./Links";
 import { jiraSites, linksLine } from "./linkView";
+import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
 import { waitingOnUser } from "./activity";
 import { ActivitySummary } from "./ActivitySummary";
 import { useAttentionAlerts, useWindowFocused } from "./alerts";
@@ -738,7 +740,8 @@ function ThreadView({
   onPlan: boolean;
   settings: Settings | null;
 }) {
-  const { events, partial } = useThreadEvents(thread.id);
+  const { events, loaded } = useThreadEvents(thread.id, showError);
+  const browser = useBrowserPanel(thread.id);
   const [draft, setDraft] = useState("");
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -809,8 +812,9 @@ function ThreadView({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <header className="drag flex items-center gap-4 border-b pt-9 pr-4 pb-3 pl-6">
+    // The browser panel, when open, takes a column beside the timeline and composer.
+    <div className="@container grid h-full min-h-0 grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_minmax(0,1fr)_auto]">
+      <header className="drag col-span-2 flex items-center gap-4 border-b pt-9 pr-4 pb-3 pl-6">
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           {renaming ? (
             <TitleInput thread={thread} onDone={() => setRenaming(false)} className="h-7 max-w-140 text-[15px] font-semibold" />
@@ -872,6 +876,13 @@ function ThreadView({
             <LinkChips threadId={thread.id} links={thread.links} repo={repo} />
           </div>
         </div>
+        <IconButton
+          label={browser.open ? "Hide browser" : "Show browser"}
+          onClick={() => browser.setOpen(!browser.open)}
+          className={cn(browser.open && "bg-accent text-foreground")}
+        >
+          <Globe />
+        </IconButton>
         {thread.settledAt === null ? (
           <IconButton label="Settle thread" onClick={() => void settleThread(thread.id)} disabled={settingUp || removing}>
             <CircleCheck />
@@ -887,10 +898,10 @@ function ThreadView({
       </header>
 
       <LinksContext.Provider value={linksContext}>
-        <Timeline events={events} partial={partial} approvals={approvals} running={busy} settingUp={settingUp} />
+        <Timeline threadId={thread.id} loaded={loaded} onError={showError} events={events} approvals={approvals} running={busy} settingUp={settingUp} />
       </LinksContext.Provider>
 
-      <div className="px-6 pb-5">
+      <div className="col-start-1 px-6 pb-5">
         <div className="mx-auto max-w-3xl">
           {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
           <QueuePanel key={thread.id} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
@@ -921,6 +932,11 @@ function ThreadView({
           </PromptInput>
         </div>
       </div>
+      {browser.open && (
+        <div className="col-start-2 row-span-2 row-start-2 flex min-h-0">
+          <BrowserPanel threadId={thread.id} state={browser.state} onHide={() => browser.setOpen(false)} onError={showError} />
+        </div>
+      )}
 
       <AlertDialog open={deleting} onOpenChange={setDeleting}>
         <AlertDialogContent>
@@ -1084,6 +1100,43 @@ function SettingRow({ id, title, description, children, stacked }: { id?: string
   );
 }
 
+/**
+ * The run renaming every open thread, kept outside the component so leaving Settings and coming back
+ * still shows it going. Its result is reported once, by whoever started it.
+ */
+let renamingOpenThreads: Promise<unknown> | null = null;
+
+const plural = (n: number) => `${n} ${n === 1 ? "thread" : "threads"}`;
+
+function renameOpenThreads(): Promise<unknown> {
+  renamingOpenThreads ??= window.nimis
+    .regenerateOpenTitles()
+    .then(({ renamed, failed, error }) => {
+      if (failed > 0) toast.error(`Couldn't rename ${plural(failed)}${renamed > 0 ? ` (renamed ${renamed})` : ""}: ${error}`);
+      else if (renamed > 0) toast.success(`Renamed ${plural(renamed)}.`);
+      else toast.info("No thread needed a new name. Names you set yourself are kept.");
+    }, showError)
+    .finally(() => (renamingOpenThreads = null));
+  return renamingOpenThreads;
+}
+
+/** Regenerates every open thread's name, and says how it went once they're all done. */
+function RenameOpenThreadsButton() {
+  const [running, setRunning] = useState(renamingOpenThreads !== null);
+  const follow = (run: Promise<unknown>) => {
+    setRunning(true);
+    void run.finally(() => setRunning(false));
+  };
+  useEffect(() => {
+    if (renamingOpenThreads) follow(renamingOpenThreads);
+  }, []);
+  return (
+    <Button variant="outline" onClick={() => follow(renameOpenThreads())} disabled={running}>
+      <Sparkles /> {running ? "Renaming…" : "Rename now"}
+    </Button>
+  );
+}
+
 function SaveBar({ saved, onSave }: { saved: boolean; onSave: () => void }) {
   return (
     <div className="flex items-center justify-end gap-2.5">
@@ -1223,6 +1276,15 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
           description="Haiku names each thread from what it's about and renames it as the work moves on. Names you set yourself are never changed. Regenerating a name works either way."
         >
           <Checkbox id="auto-title" checked={draft.autoTitle} onCheckedChange={(v) => set("autoTitle", v === true)} />
+        </SettingRow>
+        <SettingRow title="Rename open threads" description="Generates a new name now for every thread that isn't settled. Names you set yourself are kept.">
+          <RenameOpenThreadsButton />
+        </SettingRow>
+        <SettingRow
+          title="Name length"
+          description="The most words a generated name may have. Branch names for new worktrees are shorter still. Applies the next time a thread is named."
+        >
+          <OptionSelect label="Name length" options={TITLE_LENGTHS} value={String(draft.titleMaxWords)} onChange={(v) => set("titleMaxWords", Number(v))} />
         </SettingRow>
         <SettingRow
           id="auto-link"

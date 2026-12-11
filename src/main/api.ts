@@ -1,4 +1,4 @@
-import type { CreateThreadInput, EffortLevel, LinkRole, NimisApi, PermissionMode, Project, QueueSend, Settings } from "@shared/types";
+import type { BrowserNavigation, BrowserRect, CreateThreadInput, EffortLevel, LinkRole, NimisApi, PermissionMode, Project, QueueSend, Settings } from "@shared/types";
 import type { Backend } from "./backend";
 import type { Relauncher } from "./relaunch";
 
@@ -44,11 +44,13 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     setEffort: (threadId: string, effort: EffortLevel) => backend.setEffort(threadId, effort),
     renameThread: (threadId: string, title: string) => backend.renameThread(threadId, title),
     regenerateTitle: (threadId: string) => backend.regenerateTitle(threadId),
+    regenerateOpenTitles: () => backend.regenerateOpenTitles(),
     titlingThreads: () => backend.titlingThreads(),
     settleThread: (threadId: string) => backend.settleThread(threadId),
     unsettleThread: (threadId: string) => backend.unsettleThread(threadId),
     deleteThread: (threadId: string, removeWorktree: boolean) => backend.deleteThread(threadId, removeWorktree),
     getEvents: (threadId: string) => backend.getEvents(threadId),
+    toolImage: (threadId: string, name: string) => backend.toolImage(threadId, name),
     addLink: (threadId: string, target: string, role?: LinkRole) => backend.addLink(threadId, target, role, "user"),
     removeLink: (threadId: string, linkId: string) => backend.removeLink(threadId, linkId, "user"),
     setLinkRole: (threadId: string, linkId: string, role: LinkRole) => backend.setLinkRole(threadId, linkId, role, "user"),
@@ -56,7 +58,15 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     runningSubagents: () => backend.runningSubagents(),
     pendingApprovals: () => backend.pendingApprovals(),
     resolveApproval: (id: string, allow: boolean, message?: string) => backend.resolveApproval(id, allow, message),
+    liveTasks: () => backend.liveTasks(),
+    stopTask: (threadId: string, taskId: string) => backend.stopTask(threadId, taskId),
+    backgroundTask: (threadId: string, toolUseId: string) => backend.backgroundTask(threadId, toolUseId),
     openPath: (path: string) => host.openPath(path),
+
+    getBrowser: (threadId: string) => backend.getBrowser(threadId),
+    navigateBrowser: (threadId: string, navigation: BrowserNavigation) => backend.navigateBrowser(threadId, navigation),
+    closeBrowser: (threadId: string) => backend.closeBrowser(threadId),
+    placeBrowser: (threadId: string, rect: BrowserRect | null) => backend.placeBrowser(threadId, rect),
 
     getUsage: () => backend.getUsage(),
     getSettings: () => backend.getSettings(),

@@ -1,16 +1,35 @@
-import { AlertCircle, Bot, CircleStop, FilePen, FileText, FolderGit2, Globe, ListTodo, RotateCcw, Search, ShieldAlert, SquareTerminal, type LucideIcon } from "lucide-react";
-import { useMemo, useState } from "react";
-import type { ApprovalRequest, StoredEvent } from "@shared/types";
+import { AlertCircle, Bot, CircleStop, PanelRightOpen, FilePen, FileText, FolderGit2, Globe, ListTodo, RotateCcw, Search, ShieldAlert, SquareTerminal, type LucideIcon } from "lucide-react";
+import { useLayoutEffect, useMemo, useState } from "react";
+import { useStickToBottomContext } from "use-stick-to-bottom";
+import { type ApprovalRequest, BROWSER_TOOL_PREFIX, type StoredEvent } from "@shared/types";
 import { Conversation, ConversationContent, ConversationScrollButton } from "@/components/ai-elements/conversation";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { Shimmer } from "@/components/ai-elements/shimmer";
-import { Tool, ToolContent, ToolHeader, ToolInput, ToolOutput, type ToolState } from "@/components/ai-elements/tool";
+import { StatusBadge, Tool, TOOL_STATUS, ToolContent, ToolHeader, ToolInput, ToolOutput, type ToolState } from "@/components/ai-elements/tool";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
 import { AutoSettledRow, LinkedRow, RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
-import { buildItems, currentTurnStart, type ToolItem, toolCallState, turnSpend } from "./timelineItems";
+import { useLiveTasks, useThreadPartial } from "./state";
+import { SubagentControls, SubagentList, SubagentSheet, SubagentStats, SubagentStatusBadge, subagentName } from "./Subagents";
+import {
+  type AgentApproval,
+  agentChain,
+  buildTimeline,
+  currentTurnStart,
+  isAgentTool,
+  type Item,
+  placeApprovals,
+  type Subagent,
+  type SubagentStatus,
+  subagentStatus,
+  type Timeline as TimelineData,
+  type ToolItem,
+  toolCallState,
+  turnSpend,
+} from "./timelineItems";
+import { ToolImages } from "./ToolImages";
 
 const TOOL_ICONS: Record<string, LucideIcon> = {
   Bash: SquareTerminal,
@@ -29,15 +48,28 @@ const TOOL_ICONS: Record<string, LucideIcon> = {
 };
 
 function toolLabel(name: string): string {
+  // nimis's own browser tools: "Browser · click".
+  if (name.startsWith(BROWSER_TOOL_PREFIX)) return `Browser · ${name.slice(BROWSER_TOOL_PREFIX.length).replaceAll("_", " ")}`;
   if (name.startsWith("mcp__")) return name.split("__").slice(1).join(" · ");
   return name;
+}
+
+function toolIcon(name: string): LucideIcon | undefined {
+  return name.startsWith(BROWSER_TOOL_PREFIX) ? Globe : TOOL_ICONS[name];
 }
 
 /** One-line summary of a tool call's input, e.g. the command for Bash or the path for Edit. */
 function toolSummary(input: unknown): string {
   const i = (input ?? {}) as Record<string, unknown>;
-  const pick = i.command ?? i.file_path ?? i.path ?? i.pattern ?? i.url ?? i.query ?? i.description ?? i.prompt;
+  const pick = i.command ?? i.file_path ?? i.path ?? i.pattern ?? i.url ?? i.query ?? i.description ?? i.prompt ?? browserSummary(i);
   return typeof pick === "string" ? pick.split("\n")[0] : "";
+}
+
+/** What a browser tool call acts on: the element, the text typed, the key or the script. */
+function browserSummary(i: Record<string, unknown>): string | undefined {
+  const target = i.ref ?? i.selector ?? (typeof i.x === "number" ? `(${i.x}, ${i.y})` : undefined);
+  const parts = [i.action, i.text !== undefined ? JSON.stringify(i.text) : undefined, i.key, i.expression, target].filter((p) => typeof p === "string");
+  return parts.length ? parts.join(" → ") : undefined;
 }
 
 function bashCommand(name: string, input: unknown): string | undefined {
@@ -45,14 +77,14 @@ function bashCommand(name: string, input: unknown): string | undefined {
   return name === "Bash" && typeof command === "string" ? command : undefined;
 }
 
-/** Allow/Deny controls for a pending tool call. */
-function Approval({ request }: { request: ApprovalRequest }) {
+/** Allow/Deny controls for a pending tool call. `who` makes the call: Claude, or one of its sub-agents. */
+function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?: string }) {
   const [reason, setReason] = useState("");
   return (
     <div className="flex flex-col gap-2 border-t border-warning/30 bg-warning/10 px-3 py-2.5">
       <div className="flex items-center gap-2 text-sm font-medium">
         <ShieldAlert className="size-4 text-warning" />
-        Claude wants to use {toolLabel(request.toolName)}
+        {who} wants to use {toolLabel(request.toolName)}
       </div>
       {request.reason && <div className="-mt-1 text-xs text-muted-foreground">{request.reason}</div>}
       <div className="flex items-center gap-2">
@@ -71,15 +103,19 @@ function Approval({ request }: { request: ApprovalRequest }) {
 function ToolCall({ item, approval, live }: { item: ToolItem; approval?: ApprovalRequest; live: boolean }) {
   const state = toolCallState(item, !!approval, live);
   const command = bashCommand(item.name, item.input);
+  const label = toolLabel(item.name);
+  const images = item.result?.images ?? [];
+  const output = item.result && !item.result.isError ? item.result.text.slice(0, 20000) || (images.length ? undefined : "(no output)") : undefined;
   return (
     // Open while waiting for approval so the full input is visible before deciding.
     <Tool defaultOpen={!!approval} className="rounded-none border-0 not-first:border-t">
-      <ToolHeader title={toolLabel(item.name)} summary={toolSummary(item.input)} state={state} icon={TOOL_ICONS[item.name]} />
+      <ToolHeader title={label} summary={toolSummary(item.input)} state={state} icon={toolIcon(item.name)} />
       <ToolContent>
         <ToolInput input={item.input} code={command} language="bash" />
-        <ToolOutput output={item.result && !item.result.isError ? item.result.text.slice(0, 20000) || "(no output)" : undefined} errorText={item.result?.isError ? item.result.text : undefined} />
-        {!item.result && <div className="h-3" />}
+        <ToolOutput output={output} errorText={item.result?.isError ? item.result.text : undefined} />
+        {(!item.result || (!output && !item.result.isError)) && <div className="h-3" />}
       </ToolContent>
+      {images.length > 0 && <ToolImages images={images} label={label} />}
       {approval && <Approval request={approval} />}
     </Tool>
   );
@@ -115,129 +151,365 @@ function formatDuration(ms: number): string {
   return `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`;
 }
 
+/**
+ * Where each thread was left, for this session: "bottom" when it was following the end,
+ * else its scrollTop. Threads with no entry open at the bottom.
+ */
+const savedScroll = new Map<string, number | "bottom">();
+
+/**
+ * Puts a thread back where it was when it was last open, or at the bottom, before the first
+ * paint, and records where it's left when it closes. Without this the timeline would animate
+ * down from the top every time a thread is opened.
+ */
+function ScrollMemory({ threadId }: { threadId: string }) {
+  const { scrollRef, stopScroll, state } = useStickToBottomContext();
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const saved = savedScroll.get(threadId) ?? "bottom";
+    if (saved === "bottom") {
+      el.scrollTop = el.scrollHeight;
+    } else {
+      // Let go of the bottom first, so the library doesn't pull the thread back down to it.
+      stopScroll();
+      el.scrollTop = saved;
+    }
+    // Tracked as it scrolls rather than read on the way out, when it can already read 0.
+    let top = el.scrollTop;
+    const onScroll = () => {
+      top = el.scrollTop;
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      // The library's lock, not the distance from the end: while content streams in, its scroll
+      // animation trails the end by hundreds of pixels even though the thread is following it.
+      savedScroll.set(threadId, state.isAtBottom ? "bottom" : top);
+    };
+  }, [threadId, scrollRef, stopScroll, state]);
+  return null;
+}
+
 export function Timeline({
+  threadId,
+  loaded,
   events,
-  partial,
   approvals,
   running,
   settingUp,
+  onError,
 }: {
+  threadId: string;
+  /** Whether the thread's stored events have arrived yet. */
+  loaded: boolean;
+  /** Shows an error from a sub-agent control. */
+  onError: (err: unknown) => void;
   events: StoredEvent[];
-  /** Text Claude is streaming right now. */
-  partial: string | null;
   approvals: ApprovalRequest[];
   running: boolean;
   settingUp: boolean;
 }) {
+  const liveTasks = useLiveTasks(threadId);
+  const [openAgent, setOpenAgent] = useState<string | null>(null);
   // Derived once per change of events or approvals, not on every streamed chunk.
-  const { items, lastSetupKey, shownToolIds, turnStart } = useMemo(() => {
-    const items = buildItems(events);
+  const { timeline, lastSetupKey, turnStart, turnStartSeq } = useMemo(() => {
+    const timeline = buildTimeline(events);
+    const turnStart = currentTurnStart(timeline.items);
     return {
-      items,
-      lastSetupKey: items.findLast((i) => i.kind === "setup")?.key,
-      shownToolIds: new Set(items.flatMap((i) => (i.kind === "tools" ? i.tools.map((t) => t.id) : []))),
-      turnStart: currentTurnStart(items),
+      timeline,
+      lastSetupKey: timeline.items.findLast((i) => i.kind === "setup")?.key,
+      turnStart,
+      turnStartSeq: turnStart < 0 ? -1 : Number.parseInt(timeline.items[turnStart].key, 10),
     };
   }, [events]);
-  const { approvalFor, orphanApprovals } = useMemo(
-    () => ({
+
+  const ctx = useMemo((): Ctx => {
+    const placed = placeApprovals(timeline, approvals);
+    // Once per change, not per row: the list and every card ask for these.
+    const statuses = new Map(
+      [...timeline.agents.values()].map((agent) => {
+        const root = agentChain(timeline, agent.toolUseId)[0] ?? agent;
+        return [agent, subagentStatus(agent, liveTasks, running && root.seq > turnStartSeq)];
+      }),
+    );
+    return {
+      threadId,
+      onError,
+      timeline,
       approvalFor: new Map(approvals.map((a) => [a.toolUseId, a])),
-      // Approvals whose tool call isn't in the timeline (yet) still need somewhere to be answered.
-      orphanApprovals: approvals.filter((a) => !shownToolIds.has(a.toolUseId)),
-    }),
-    [approvals, shownToolIds],
-  );
+      approvalsOn: (agent) => placed.byAgent.get(agent.toolUseId) ?? [],
+      statusOf: (agent) => statuses.get(agent) ?? "interrupted",
+      open: setOpenAgent,
+      orphanApprovals: placed.orphans,
+    };
+  }, [threadId, onError, timeline, approvals, liveTasks, running, turnStartSeq]);
+
+  const agents = [...timeline.agents.values()];
+  const shown = openAgent ? timeline.agents.get(openAgent) : undefined;
 
   return (
-    <Conversation className="min-h-0">
-      <ConversationContent className="mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8">
-        {items.map((item, index) => {
-          switch (item.kind) {
-            case "user":
-              return (
-                <Message key={item.key} from="user" className="max-w-[82%]">
-                  <MessageContent className="whitespace-pre-wrap break-words">
-                    <TextWithLinks text={item.text} />
-                  </MessageContent>
-                </Message>
-              );
-            case "assistant-text":
-              return (
-                <Message key={item.key} from="assistant" className="max-w-full">
-                  <MessageContent className="w-full">
-                    <MessageResponse components={RESPONSE_COMPONENTS}>{item.text}</MessageResponse>
-                  </MessageContent>
-                </Message>
-              );
-            case "tools":
-              return (
-                <div key={item.key} className="overflow-hidden rounded-lg border bg-card">
-                  {item.tools.map((t) => (
-                    <ToolCall key={t.key} item={t} approval={approvalFor.get(t.id)} live={running && index > turnStart} />
-                  ))}
-                </div>
-              );
-            case "setup":
-              return <SetupCard key={item.key} lines={item.lines} failed={item.failed} active={settingUp && item.key === lastSetupKey} />;
-            case "linked":
-              return <LinkedRow key={item.key} link={item.link} />;
-            case "auto-settled":
-              return <AutoSettledRow key={item.key} links={item.links} />;
-            case "error":
-              return (
-                <div key={item.key} className="flex items-start gap-2.5 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-sm whitespace-pre-wrap break-words">
-                  <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" />
-                  <span>{item.text}</span>
-                </div>
-              );
-            case "resumed":
-              return (
-                <div key={item.key} className="flex items-center gap-2.5 text-xs text-info">
-                  <Separator className="flex-1" />
-                  <span className="flex items-center gap-1.5">
-                    <RotateCcw className="size-3" />
-                    nimis restarted during this turn and picked it up again
-                  </span>
-                  <Separator className="flex-1" />
-                </div>
-              );
-            case "result": {
-              const bad = !item.ok && !item.stopped;
-              const spend = turnSpend(item);
-              return (
-                <div key={item.key} className={cn("flex items-center gap-2.5 text-xs tabular-nums text-muted-foreground/70", bad && "text-destructive")}>
-                  <Separator className="flex-1" />
-                  <span className="flex items-center gap-1.5" title={spend?.estimated ? SHARE_EXPLAINED : undefined}>
-                    {item.stopped && <CircleStop className="size-3" />}
-                    {item.label} · {formatDuration(item.durationMs)} · {item.turns} {item.turns === 1 ? "step" : "steps"}
-                    {spend && ` · ${spend.text}`}
-                  </span>
-                  <Separator className="flex-1" />
-                </div>
-              );
-            }
-            default: {
-              const unhandled: never = item;
-              return unhandled;
-            }
-          }
-        })}
-        {orphanApprovals.map((a) => (
-          <div key={a.id} className="overflow-hidden rounded-lg border bg-card">
-            <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false }} approval={a} live />
+    <div className="flex min-h-0 flex-1 flex-col">
+      {agents.length > 0 && (
+        <div className="mx-auto flex w-full max-w-3xl justify-end px-6 pt-3">
+          <SubagentList agents={agents} statusOf={ctx.statusOf} parentOf={(a) => (a.parentToolUseId ? timeline.agents.get(a.parentToolUseId) : undefined)} onOpen={setOpenAgent} />
+        </div>
+      )}
+      {/* Mounted only once the history is in, so it opens already full and ScrollMemory can place
+          it, instead of growing from empty and animating down to catch up. */}
+      {!loaded ? (
+        <div className="min-h-0 flex-1" />
+      ) : (
+        <Conversation className="min-h-0" initial="instant">
+          {/* Scrollable from the first render: the library only sets overflow in its own layout effect,
+              which runs after ScrollMemory's, so ScrollMemory couldn't set scrollTop yet. */}
+          <ConversationContent scrollClassName="overflow-y-auto" className="mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8">
+            <ItemList items={timeline.items} ctx={ctx} live={(index) => running && index > turnStart} settingUp={settingUp} lastSetupKey={lastSetupKey} />
+            {ctx.orphanApprovals.map((a) => (
+              <div key={a.id} className="overflow-hidden rounded-lg border bg-card">
+                <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false }} approval={a} live />
+              </div>
+            ))}
+            <StreamingReply threadId={threadId} working={running && approvals.length === 0} />
+          </ConversationContent>
+          <ScrollMemory threadId={threadId} />
+          <ConversationScrollButton />
+        </Conversation>
+      )}
+      <SubagentSheet
+        threadId={threadId}
+        agent={shown}
+        status={shown ? ctx.statusOf(shown) : "running"}
+        chain={shown ? agentChain(timeline, shown.toolUseId) : []}
+        onOpen={setOpenAgent}
+        onClose={() => setOpenAgent(null)}
+        onError={onError}
+      >
+        {shown && <SubagentChat agent={shown} ctx={ctx} />}
+      </SubagentSheet>
+    </div>
+  );
+}
+
+/**
+ * The reply Claude is streaming, or "Working…" while a turn runs with nothing to stream. It follows
+ * the stream itself, so each streamed update re-renders only this, not the whole timeline.
+ */
+function StreamingReply({ threadId, working }: { threadId: string; working: boolean }) {
+  const partial = useThreadPartial(threadId);
+  if (partial)
+    return (
+      <Message from="assistant" className="max-w-full">
+        <MessageContent className="w-full">
+          <MessageResponse components={RESPONSE_COMPONENTS}>{partial}</MessageResponse>
+        </MessageContent>
+      </Message>
+    );
+  if (!working) return null;
+  return (
+    <Shimmer className="text-sm" duration={1.6}>
+      Working…
+    </Shimmer>
+  );
+}
+
+/** What rendering a list of items needs beyond the items: approvals, sub-agents' status, and opening one. */
+type Ctx = {
+  threadId: string;
+  onError: (err: unknown) => void;
+  timeline: TimelineData;
+  approvalFor: Map<string, ApprovalRequest>;
+  /** Approvals to show on this sub-agent's card (see placeApprovals). */
+  approvalsOn: (agent: Subagent) => AgentApproval[];
+  statusOf: (agent: Subagent) => SubagentStatus;
+  open: (toolUseId: string) => void;
+  /** Approvals with nowhere else to show: their tool call isn't in the timeline (yet), and no sub-agent made it. */
+  orphanApprovals: ApprovalRequest[];
+};
+
+/**
+ * The rows of a chat: the thread's own, or a sub-agent's. `live(index)` says whether the turn the
+ * row at `index` belongs to is still being worked on.
+ */
+function ItemList({
+  items,
+  ctx,
+  live,
+  settingUp = false,
+  lastSetupKey,
+}: {
+  items: Item[];
+  ctx: Ctx;
+  live: (index: number) => boolean;
+  settingUp?: boolean;
+  lastSetupKey?: string;
+}) {
+  return items.map((item, index) => {
+    switch (item.kind) {
+      case "user":
+        return (
+          <Message key={item.key} from="user" className="max-w-[82%]">
+            <MessageContent className="whitespace-pre-wrap break-words">
+              <TextWithLinks text={item.text} />
+            </MessageContent>
+          </Message>
+        );
+      case "assistant-text":
+        return (
+          <Message key={item.key} from="assistant" className="max-w-full">
+            <MessageContent className="w-full">
+              <MessageResponse components={RESPONSE_COMPONENTS}>{item.text}</MessageResponse>
+            </MessageContent>
+          </Message>
+        );
+      case "tools":
+        return (
+          <div key={item.key} className="overflow-hidden rounded-lg border bg-card">
+            {item.tools.map((t) => {
+              const agent = isAgentTool(t.name) ? ctx.timeline.agents.get(t.id) : undefined;
+              if (agent) return <SubagentCard key={t.key} agent={agent} ctx={ctx} />;
+              return <ToolCall key={t.key} item={t} approval={ctx.approvalFor.get(t.id)} live={live(index)} />;
+            })}
           </div>
-        ))}
-        {partial && (
+        );
+      case "setup":
+        return <SetupCard key={item.key} lines={item.lines} failed={item.failed} active={settingUp && item.key === lastSetupKey} />;
+      case "linked":
+        return <LinkedRow key={item.key} link={item.link} />;
+      case "auto-settled":
+        return <AutoSettledRow key={item.key} links={item.links} />;
+      case "error":
+        return <ErrorRow key={item.key} text={item.text} />;
+      case "resumed":
+        return (
+          <div key={item.key} className="flex items-center gap-2.5 text-xs text-info">
+            <Separator className="flex-1" />
+            <span className="flex items-center gap-1.5">
+              <RotateCcw className="size-3" />
+              nimis restarted during this turn and picked it up again
+            </span>
+            <Separator className="flex-1" />
+          </div>
+        );
+      case "result": {
+        const bad = !item.ok && !item.stopped;
+        const spend = turnSpend(item);
+        return (
+          <div key={item.key} className={cn("flex items-center gap-2.5 text-xs tabular-nums text-muted-foreground/70", bad && "text-destructive")}>
+            <Separator className="flex-1" />
+            <span className="flex items-center gap-1.5" title={spend?.estimated ? SHARE_EXPLAINED : undefined}>
+              {item.stopped && <CircleStop className="size-3" />}
+              {item.label} · {formatDuration(item.durationMs)} · {item.turns} {item.turns === 1 ? "step" : "steps"}
+              {spend && ` · ${spend.text}`}
+            </span>
+            <Separator className="flex-1" />
+          </div>
+        );
+      }
+      default: {
+        const unhandled: never = item;
+        return unhandled;
+      }
+    }
+  });
+}
+
+function ErrorRow({ text }: { text: string }) {
+  return (
+    <div className="flex items-start gap-2.5 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-sm whitespace-pre-wrap break-words">
+      <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" />
+      <span>{text}</span>
+    </div>
+  );
+}
+
+const ENDED: Record<Exclude<SubagentStatus, "running">, string> = {
+  completed: "Done",
+  failed: "Failed",
+  stopped: "Stopped before it finished",
+  interrupted: "Interrupted: the session ended before it finished",
+};
+
+/** What a sub-agent is doing now, or what it came back with. */
+function subagentActivity(agent: Subagent, status: SubagentStatus): string {
+  if (status === "running") {
+    const tool = agent.lastTool;
+    if (!tool) return "Starting…";
+    const summary = toolSummary(tool.input);
+    return `${tool.result ? "Thinking after" : isAgentTool(tool.name) ? "Waiting for" : "Running"} ${toolLabel(tool.name)}${summary ? `: ${summary}` : ""}`;
+  }
+  if (agent.error) return agent.error;
+  if (status === "stopped" || status === "interrupted") return ENDED[status];
+  return agent.report?.split("\n").find((l) => l.trim())?.replaceAll("`", "") ?? "";
+}
+
+/** A sub-agent's tool call in a chat: what it is, how it's doing, its controls, and approvals it's waiting on. */
+function SubagentCard({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
+  const status = ctx.statusOf(agent);
+  const pending = ctx.approvalsOn(agent);
+  const activity = subagentActivity(agent, status);
+  return (
+    <div className="not-first:border-t">
+      <div className="flex min-h-9 items-center gap-2.5 px-3 pt-1.5 text-sm">
+        <Bot className="size-4 shrink-0 text-muted-foreground" />
+        <button type="button" className="flex min-w-0 flex-1 items-center gap-2.5 text-left" onClick={() => ctx.open(agent.toolUseId)}>
+          <span className="shrink-0 font-medium">{agent.type}</span>
+          <span className="min-w-0 flex-1 truncate text-muted-foreground">{agent.description}</span>
+        </button>
+        {pending.length > 0 && !agent.ended ? <StatusBadge {...TOOL_STATUS["approval-requested"]} /> : <SubagentStatusBadge status={status} />}
+        <Button size="xs" variant="ghost" onClick={() => ctx.open(agent.toolUseId)}>
+          <PanelRightOpen />
+          Open
+        </Button>
+      </div>
+      <div className="flex min-h-7 items-center gap-2 pr-3 pb-1.5 pl-9.5 text-xs text-muted-foreground">
+        <span className={cn("min-w-0 flex-1 truncate", status === "running" ? "font-mono" : "", status === "failed" && "text-destructive")}>{activity}</span>
+        <SubagentStats agent={agent} status={status} className="shrink-0" />
+        <SubagentControls threadId={ctx.threadId} agent={agent} status={status} onError={ctx.onError} />
+      </div>
+      {pending.map(({ request, who }) => (
+        <Approval key={request.id} request={request} who={who ? subagentName(who) : undefined} />
+      ))}
+    </div>
+  );
+}
+
+/** A sub-agent's whole chat: its prompt, its messages and tool calls, and how it ended. */
+function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
+  const status = ctx.statusOf(agent);
+  const running = status === "running";
+  const said = agent.items.some((i) => i.kind === "assistant-text");
+  return (
+    <Conversation className="min-h-0">
+      <ConversationContent className="gap-3.5 px-5 pt-5 pb-8">
+        {agent.prompt && (
+          <div className="flex flex-col gap-1">
+            <span className="text-[11px] font-medium tracking-wide text-muted-foreground/80 uppercase">Prompt from Claude</span>
+            <Message from="user" className="max-w-[92%] justify-start">
+              <MessageContent className="whitespace-pre-wrap break-words">{agent.prompt}</MessageContent>
+            </Message>
+          </div>
+        )}
+        <ItemList items={agent.items} ctx={ctx} live={() => running} />
+        {!said && agent.report && (
+          // Sessions from before nimis asked for sub-agents' text only have their report.
           <Message from="assistant" className="max-w-full">
             <MessageContent className="w-full">
-              <MessageResponse components={RESPONSE_COMPONENTS}>{partial}</MessageResponse>
+              <MessageResponse components={RESPONSE_COMPONENTS}>{agent.report}</MessageResponse>
             </MessageContent>
           </Message>
         )}
-        {running && !partial && approvals.length === 0 && (
+        {agent.error && !running && <ErrorRow text={agent.error} />}
+        {running ? (
           <Shimmer className="text-sm" duration={1.6}>
             Working…
           </Shimmer>
+        ) : (
+          <div className={cn("flex items-center gap-2.5 text-xs text-muted-foreground/70", status === "failed" && "text-destructive")}>
+            <Separator className="flex-1" />
+            <span>{ENDED[status]}</span>
+            <Separator className="flex-1" />
+          </div>
         )}
       </ConversationContent>
       <ConversationScrollButton />

@@ -4,7 +4,12 @@ import type { NimisMcp } from "./mcp";
 
 // ThreadRunner is the only code that hands a thread's settings to Claude Code, so pin what it
 // passes to the SDK. A stand-in session records the options and the calls it gets.
-const session = vi.hoisted(() => ({ options: undefined as Record<string, unknown> | undefined, applyFlagSettings: vi.fn(async () => {}) }));
+const session = vi.hoisted(() => ({
+  options: undefined as Record<string, unknown> | undefined,
+  applyFlagSettings: vi.fn(async () => {}),
+  stopTask: vi.fn(async () => {}),
+  backgroundTasks: vi.fn(async () => true),
+}));
 
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   query: ({ options }: { options: Record<string, unknown> }) => {
@@ -16,6 +21,8 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
         await closed;
       },
       applyFlagSettings: session.applyFlagSettings,
+      stopTask: session.stopTask,
+      backgroundTasks: session.backgroundTasks,
       close,
     };
   },
@@ -63,6 +70,24 @@ describe("ThreadRunner", () => {
 
     await runner.setEffort("low");
     expect(session.applyFlagSettings).toHaveBeenCalledWith({ effortLevel: "low" });
+    await runner.stop();
+  });
+
+  it("forwards sub-agents' whole chat, their controls, and which sub-agent asks for approval", async () => {
+    const requestApproval = vi.fn(async () => ({ behavior: "allow" as const, updatedInput: {} }));
+    const nimis: NimisMcp = { server: vi.fn(() => ({}) as unknown as ReturnType<NimisMcp["server"]>), call: async () => ({ content: [] }) };
+    const runner = new ThreadRunner(thread, { onMessage: () => {}, requestApproval, onExit: () => {}, nimis });
+    expect(session.options).toMatchObject({ forwardSubagentText: true });
+
+    const canUseTool = session.options!.canUseTool as (name: string, input: unknown, options: Record<string, unknown>) => Promise<unknown>;
+    const signal = new AbortController().signal;
+    await canUseTool("Bash", { command: "ls" }, { signal, toolUseID: "toolu_1", agentID: "task_1", decisionReason: "asks" });
+    expect(requestApproval).toHaveBeenCalledWith("Bash", { command: "ls" }, "toolu_1", "asks", signal, "task_1");
+
+    await runner.stopTask("task_1");
+    expect(session.stopTask).toHaveBeenCalledWith("task_1");
+    expect(await runner.backgroundTask("toolu_2")).toBe(true);
+    expect(session.backgroundTasks).toHaveBeenCalledWith("toolu_2");
     await runner.stop();
   });
 });

@@ -23,10 +23,12 @@ import {
   type ThreadLink,
   type ThreadQueue,
   cleanupDueAt,
+  TITLE_WORDS_RANGE,
   isBusy,
   isSettingUp,
   resultFailed,
   resultFailure,
+  imageBlockData,
   toolResultText,
   usageAt,
 } from "@shared/types";
@@ -67,9 +69,19 @@ import {
   type ToolCall,
 } from "./links";
 import { nimisMcp } from "./mcp";
+import type { BrowserNavigation, BrowserRect, BrowserState, BulkTitleResult } from "@shared/types";
+import { type BrowserHost, browserPartition } from "./browser";
+import { browserTools } from "./browserTools";
+import { ImageFiles } from "./images";
 import { type AgentRunner, readTranscript, type RunnerFactory, ThreadRunner, type TranscriptReader } from "./runner";
 import { answeredUuids, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
-import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost } from "./usage";
+import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
+
+/**
+ * The system messages kept in a thread's timeline: the session's start, and its tasks' (sub-agents')
+ * lifecycle, which the timeline needs to show their status and totals after a restart.
+ */
+const STORED_SYSTEM = new Set(["init", "task_started", "task_progress", "task_updated", "task_notification"]);
 
 /** Where the last reported plan usage is kept, in the settings table. */
 const USAGE_KEY = "planUsage";
@@ -90,7 +102,15 @@ const AUTO_RESUMED_KEY = "autoResumed";
  */
 const PENDING_WORKTREES_KEY = "pendingWorktrees";
 type PendingWorktrees = Record<string, { branch: string; worktreePath: string }>;
-import { buildTitleContext, parseTitleReply, SdkTitler, type TitleReply, titleDue, type Titler } from "./titler";
+import {
+  buildTitleContext,
+  parseBranchReply,
+  parseTitleReply,
+  SdkTitler,
+  type TitleReply,
+  titleDue,
+  type Titler,
+} from "./titler";
 
 /** How long a delete waits for a stopped session to exit before removing its worktree anyway. */
 const STOP_TIMEOUT_MS = 5000;
@@ -104,6 +124,9 @@ const BRANCH_NAME_WAIT_MS = 4000;
 
 /** How long creating a thread waits to learn the project's GitHub repository before going ahead without it. */
 const REPO_LOOKUP_WAIT_MS = 2000;
+
+/** How many titles regenerateOpenTitles generates at once, so renaming every thread doesn't start dozens of calls. */
+const BULK_TITLE_CONCURRENCY = 3;
 
 /**
  * How many messages in a row threads may pass to each other (through nimis's tools) before a user
@@ -125,6 +148,12 @@ const CLEANUP_RETRY_MS = 3_600_000;
 
 /** How long after resuming one thread at launch the next one waits, so sessions don't all start at once. */
 const RESUME_GAP_MS = 750;
+
+/**
+ * How often, at most, a thread's streaming text is sent to the UI. Tokens that arrive in between are
+ * sent together, so a fast stream (or several at once) doesn't make the window re-render for every one.
+ */
+const PARTIAL_INTERVAL_MS = 50;
 
 const QUIT_MID_TURN = "nimis quit during this turn.";
 const QUIT_MID_SETUP = "nimis quit while this thread was being set up.";
@@ -156,8 +185,14 @@ export interface BackendOptions {
   now?: () => number;
   /** Overrides RESUME_GAP_MS; tests use a short gap. */
   resumeGapMs?: number;
+  /** Overrides PARTIAL_INTERVAL_MS. */
+  partialIntervalMs?: number;
   /** Reads a session's transcript; the sandbox and tests read the fake agent's. */
   readTranscript?: TranscriptReader;
+  /** The host's embedded browser. Without one, sessions get no browser tools and the browser calls fail. */
+  browser?: BrowserHost;
+  /** Where images from tool results are saved, a folder per thread. Without it they're dropped. */
+  imagesDir?: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -167,6 +202,7 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultPermissionMode: "default",
   defaultEffort: "medium",
   autoTitle: true,
+  titleMaxWords: 4,
   cleanUpSettled: true,
   cleanUpSettledAfterHours: 72,
   resumeOnLaunch: true,
@@ -177,10 +213,18 @@ export const DEFAULT_SETTINGS: Settings = {
   alertBounce: true,
 };
 
-/** A subagent a session is running: whether it's in the background, and the subagent that started it, if one did. */
-interface Subagent {
+/**
+ * A task (sub-agent, background command…) a session is running: whether it's a sub-agent that counts
+ * as activity, whether it's in the background, and the sub-agent that started it, if one did.
+ */
+interface Task {
+  subagent: boolean;
   backgrounded: boolean;
   parent: string | null;
+}
+
+function subagentCount(tasks: Map<string, Task> | null | undefined): number {
+  return [...(tasks?.values() ?? [])].filter((t) => t.subagent).length;
 }
 
 interface PendingApproval {
@@ -244,8 +288,12 @@ export class Backend {
   private runners = new Map<string, AgentRunner>();
   private approvals = new Map<string, PendingApproval>();
   private setups = new Map<string, Setup>();
-  /** Text of the content block each thread is currently streaming. */
-  private partials = new Map<string, string>();
+  /** Text of the content block each thread is currently streaming, and how much of it the UI was sent. */
+  private partials = new Map<string, { text: string; sent: string }>();
+  /** Threads that sent streaming text recently, until PARTIAL_INTERVAL_MS is up and they may send again. */
+  private partialTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** The tasks (sub-agents, background commands) running in each thread's session, by task id. */
+  private tasks = new Map<string, Map<string, Task>>();
   /**
    * Messages sent to each thread's session that no result has answered yet, with how many of the
    * user's messages each stands for (more than one for a resume nudge). The thread is busy until this
@@ -276,12 +324,20 @@ export class Backend {
    */
   private reportingSessions = new Set<string>();
   /** Title generations in progress, at most one per thread. */
-  private titling = new Map<string, { abort: AbortController; done: Promise<void> }>();
+  private titling = new Map<string, { abort: AbortController; done: Promise<boolean> }>();
+  /** The run renaming every open thread, while one is going (see regenerateOpenTitles). */
+  private bulkTitling: Promise<BulkTitleResult> | null = null;
   /**
    * Threads whose turn ended while a title was being generated from less of the thread. Once that
    * finishes, they're checked again, so (say) the rename after the first turn isn't skipped.
    */
   private retitleAfter = new Set<string>();
+  /**
+   * The branch name the title model suggested with a thread's latest generated title, for a worktree
+   * not created yet. Kept in memory only: after a restart, or once the user names the thread, the
+   * branch is named after the title instead.
+   */
+  private branchNames = new Map<string, string>();
   /** Threads the cleanup sweep is deleting right now. */
   private cleaningUp = new Set<string>();
   /** When cleanup last tried each settled thread, so one it couldn't delete isn't tried every sweep. */
@@ -359,11 +415,6 @@ export class Backend {
    */
   private uncheckedSinceSettled = new Map<string, Set<string>>();
   /**
-   * The subagents each thread's session is running, by task id, each with whether it runs in the
-   * background (and so can outlive the turn that started it). In memory only, like the sessions.
-   */
-  private subagents = new Map<string, Map<string, Subagent>>();
-  /**
    * Threads whose session stamps the user's message uuids on what it sends (any recent Claude Code
    * does). For them, a result without uuids answered none of the user's messages: it ends a turn the
    * session started by itself, such as one reporting a background task. Older CLIs never stamp them.
@@ -371,6 +422,8 @@ export class Backend {
   private stampsUuids = new Set<string>();
   /** Threads that just stopped working, to check once whatever stopped them has finished (see update). */
   private attentionChecks = new Set<string>();
+
+  private images: ImageFiles | null;
 
   constructor(
     private store: Store,
@@ -381,6 +434,7 @@ export class Backend {
     private options: BackendOptions = {},
   ) {
     this.githubAsker = new GitHubAsker(github, () => this.now());
+    this.images = options.imagesDir ? new ImageFiles(options.imagesDir) : null;
     this.usage = store.getValue<PlanUsage>(USAGE_KEY);
     this.calibration = store.getValue<Calibration>(CALIBRATION_KEY) ?? {};
     // Threads resumed after the last start whose resumed turn never ended: nimis didn't quit cleanly
@@ -687,6 +741,10 @@ export class Backend {
     if (hours !== undefined && !(typeof hours === "number" && Number.isFinite(hours) && hours > 0)) {
       throw new Error("The cleanup delay must be a positive number of hours.");
     }
+    const words = patch.titleMaxWords;
+    if (words !== undefined && !(Number.isInteger(words) && words >= TITLE_WORDS_RANGE.min && words <= TITLE_WORDS_RANGE.max)) {
+      throw new Error(`The name length must be a whole number of words from ${TITLE_WORDS_RANGE.min} to ${TITLE_WORDS_RANGE.max}.`);
+    }
     if (patch.branchPrefix !== undefined && !(await isValidBranchPrefix(patch.branchPrefix))) {
       throw new Error(`"${patch.branchPrefix}" can't start a git branch name. Use something like "nimis/" or "yourname/".`);
     }
@@ -744,8 +802,10 @@ export class Backend {
       this.stopRunner(t.id);
       this.cancelTitling(t.id);
       this.forgetQueue(t.id);
+      this.options.browser?.close(t.id);
     }
     this.store.deleteProject(id);
+    for (const t of threads) this.images?.removeThread(t.id);
     this.emit({ type: "projects-changed" });
   }
 
@@ -767,6 +827,11 @@ export class Backend {
 
   getEvents(threadId: string): StoredEvent[] {
     return this.store.listEvents(threadId);
+  }
+
+  /** An image saved from one of a thread's tool results, as a data: URL; null if there's none. */
+  toolImage(threadId: string, name: string): string | null {
+    return this.images?.read(threadId, name) ?? null;
   }
 
   /** `fromThread` is the thread whose agent started this one through nimis's tools. */
@@ -976,7 +1041,8 @@ export class Backend {
       // A branch "x/y" also rules out "x": git keeps them as a folder and a file.
       return branchSet.has(b) || branches.some((other) => other.startsWith(`${b}/`)) || paths.has(pathKey(path)) || existsSync(path);
     };
-    const base = slugify(this.store.getThread(threadId)?.title ?? thread.title);
+    const base = this.branchNames.get(threadId) ?? slugify(this.store.getThread(threadId)?.title ?? thread.title);
+    this.branchNames.delete(threadId);
     const folder = join(settings.worktreesDir, slugify(project.name));
     for (let n = 1; ; n++) {
       const slug = n === 1 ? base : `${base}-${n}`;
@@ -1262,8 +1328,9 @@ export class Backend {
       const created: AgentRunner = (runner = this.createRunner(thread, {
         onMessage: (m) => this.onSdkMessage(threadId, m),
         nimis: nimisMcp(this, threadId),
-        requestApproval: (toolName, input, toolUseId, reason, signal) =>
-          this.requestApproval(threadId, toolName, input, toolUseId, reason, signal),
+        requestApproval: (toolName, input, toolUseId, reason, signal, agentId) =>
+          this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId),
+        browserTools: this.options.browser && browserTools(threadId, thread.projectId, this.options.browser),
         onExit: (error) => {
           // A session stopped earlier can finish exiting after a new one has started; leave that one be.
           if (this.runners.has(threadId) && this.runners.get(threadId) !== created) return;
@@ -1314,7 +1381,6 @@ export class Backend {
     if (message.type === "system" && message.subtype === "init") {
       this.update(threadId, { sessionId: message.session_id, model: message.model });
     }
-    if (message.type === "system") this.trackSubagents(threadId, message);
     if (message.type === "rate_limit_event") {
       const usage = applyRateLimitInfo(this.usage, message.rate_limit_info, Date.now());
       if (usage) {
@@ -1325,7 +1391,7 @@ export class Backend {
       }
     }
     if (message.type === "result") {
-      this.endForegroundSubagents(threadId);
+      this.endForegroundTasks(threadId);
       this.recordTurnUsage(threadId, message);
       const wasInterrupted = this.interrupted.delete(threadId);
       const failed = resultFailed(message);
@@ -1335,13 +1401,17 @@ export class Backend {
       const stillBusy = this.answered(threadId, answeredUuids(message));
       const error = failed && !wasInterrupted ? resultFailure(message) : null;
       // A queued follow-up is still running even if this turn failed; the failure stays in the timeline.
-      const status = stillBusy ? (this.hasPendingApproval(threadId) ? "awaiting-approval" : "running") : error ? "error" : "idle";
+      // A background sub-agent can still be waiting for an approval once the turn is over.
+      const status = this.hasPendingApproval(threadId) ? "awaiting-approval" : stillBusy ? "running" : error ? "error" : "idle";
       if (!stillBusy) this.endAutoResume(threadId);
       this.update(threadId, { status, costUsd: message.total_cost_usd, error });
     }
+    if (message.type === "system") this.trackTask(threadId, message);
     // Keep the transcript to what the UI renders; skip high-frequency status chatter.
-    if (message.type === "assistant" || message.type === "user" || message.type === "result" || (message.type === "system" && message.subtype === "init")) {
-      this.appendEvent(threadId, { kind: "sdk", message });
+    if (message.type === "assistant" || message.type === "user" || message.type === "result" || (message.type === "system" && STORED_SYSTEM.has(message.subtype))) {
+      // Late output from a session winding down can arrive after its thread is deleted, images and all.
+      const images = this.store.hasThread(threadId) ? this.images : null;
+      this.appendEvent(threadId, { kind: "sdk", message: withoutImageData(message, images ? (type, data) => images.save(threadId, type, data) : undefined) });
     }
     // Subagents (reviewers, explorers) read plenty of PRs and tickets that aren't the thread's.
     if ((message.type === "assistant" || message.type === "user") && !message.parent_tool_use_id) this.detectInToolCalls(threadId, message);
@@ -1391,8 +1461,9 @@ export class Backend {
     this.calibration = calibrate(this.calibration, this.usage, cost, this.usageInFlight(threadId, "turn"));
     this.store.setSetting(CALIBRATION_KEY, this.calibration);
     const shares = cost === null ? {} : estimateShares(this.calibration, cost);
-    // A limit that has reset since the last report shows as empty, as the meter shows it.
-    this.appendEvent(threadId, { kind: "usage", usage: usageAt(this.usage, Date.now()), shares });
+    // A limit that has reset since the last report shows as empty, as the meter shows it. The
+    // readings are only for the meter's pace, so they stay out of the stored event.
+    this.appendEvent(threadId, { kind: "usage", usage: withoutReadings(usageAt(this.usage, Date.now())), shares });
   }
 
   /**
@@ -1444,19 +1515,108 @@ export class Backend {
     return rest.length > 0;
   }
 
+  /**
+   * Keeps track of which of the session's tasks are running, from their start and end messages. A
+   * paused task isn't running; resuming it starts it again with a new task_started.
+   */
+  private trackTask(threadId: string, message: Extract<SDKMessage, { type: "system" }>): void {
+    if (message.subtype !== "task_started" && message.subtype !== "task_updated" && message.subtype !== "task_notification") return;
+    const tasks = new Map(this.tasks.get(threadId));
+    if (message.subtype === "task_started") {
+      // Sub-agents count as activity, but not housekeeping ("ambient") ones.
+      const subagent = message.task_type === "local_agent" && !message.ambient;
+      tasks.set(message.task_id, { subagent, backgrounded: message.is_backgrounded ?? false, parent: message.parent_task_id ?? null });
+    } else if (message.subtype === "task_updated") {
+      const task = tasks.get(message.task_id);
+      if (!task) return;
+      const { status, is_backgrounded } = message.patch;
+      if (status === "completed" || status === "failed" || status === "killed" || status === "paused") tasks.delete(message.task_id);
+      else if (is_backgrounded !== undefined) tasks.set(message.task_id, { ...task, backgrounded: is_backgrounded });
+      else return;
+    } else if (!tasks.delete(message.task_id)) {
+      return;
+    }
+    this.setTasks(threadId, tasks);
+  }
+
+  /**
+   * A turn has ended, so the tasks it was waiting on have too, even if their end went unreported.
+   * Not those in the background, nor ones those started: they wait on their parent, not the turn.
+   */
+  private endForegroundTasks(threadId: string): void {
+    const tasks = this.tasks.get(threadId);
+    if (!tasks) return;
+    // In the background itself, or started (however deep) by one that is.
+    const inBackground = (t: Task, seen = new Set<Task>()): boolean => {
+      if (t.backgrounded) return true;
+      const parent = t.parent === null ? undefined : tasks.get(t.parent);
+      return parent !== undefined && !seen.has(parent) && inBackground(parent, seen.add(t));
+    };
+    const kept = new Map([...tasks].filter(([, t]) => inBackground(t)));
+    if (kept.size !== tasks.size) this.setTasks(threadId, kept);
+  }
+
+  /** Replaces a thread's running tasks (null: none), announcing what changed: the tasks, and how many sub-agents. */
+  private setTasks(threadId: string, tasks: Map<string, Task> | null): void {
+    const before = this.tasks.get(threadId);
+    if (tasks?.size) this.tasks.set(threadId, tasks);
+    else this.tasks.delete(threadId);
+    if (!this.store.getThread(threadId)) return;
+    const ids = [...(tasks?.keys() ?? [])];
+    if (ids.length !== (before?.size ?? 0) || ids.some((id) => !before?.has(id))) this.emit({ type: "tasks-changed", threadId, taskIds: ids });
+    const count = subagentCount(tasks);
+    if (count !== subagentCount(before)) this.emit({ type: "subagents-updated", threadId, count });
+  }
+
+  /** The tasks running in each thread's session, by thread id. */
+  liveTasks(): Record<string, string[]> {
+    return Object.fromEntries([...this.tasks].map(([id, live]) => [id, [...live.keys()]]));
+  }
+
+  async stopTask(threadId: string, taskId: string): Promise<void> {
+    const runner = this.runners.get(threadId);
+    if (!runner || !this.tasks.get(threadId)?.has(taskId)) throw new Error("That sub-agent isn't running.");
+    await runner.stopTask(taskId);
+  }
+
+  async backgroundTask(threadId: string, toolUseId: string): Promise<boolean> {
+    const runner = this.runners.get(threadId);
+    if (!runner) throw new Error("The thread's session isn't running.");
+    return runner.backgroundTask(toolUseId);
+  }
+
   private onStreamEvent(threadId: string, event: Extract<SDKMessage, { type: "stream_event" }>["event"]): void {
     if (event.type === "content_block_start") {
       // Each text block streams separately; tool calls and thinking aren't streamed to the UI.
-      if (event.content_block.type === "text") this.partials.set(threadId, "");
+      if (event.content_block.type === "text") this.partials.set(threadId, { text: "", sent: "" });
       else this.clearPartial(threadId);
-    } else if (event.type === "content_block_delta" && event.delta.type === "text_delta" && this.partials.has(threadId)) {
-      const text = this.partials.get(threadId)! + event.delta.text;
-      this.partials.set(threadId, text);
-      this.emit({ type: "thread-partial", threadId, text });
+    } else if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
+      const partial = this.partials.get(threadId);
+      if (!partial) return;
+      partial.text += event.delta.text;
+      // The first text goes out right away; what follows within the interval waits for its end.
+      if (!this.partialTimers.has(threadId)) this.sendPartial(threadId);
     }
   }
 
+  /** Sends a thread's streaming text if there's more than it last sent, then holds off for PARTIAL_INTERVAL_MS. */
+  private sendPartial(threadId: string): void {
+    const partial = this.partials.get(threadId);
+    // A thread deleted while its session winds down shows nothing more.
+    if (!partial || partial.text === partial.sent || !this.store.hasThread(threadId)) return;
+    partial.sent = partial.text;
+    this.emit({ type: "thread-partial", threadId, text: partial.text });
+    const timer = setTimeout(() => {
+      this.partialTimers.delete(threadId);
+      this.sendPartial(threadId);
+    }, this.options.partialIntervalMs ?? PARTIAL_INTERVAL_MS);
+    timer.unref?.();
+    this.partialTimers.set(threadId, timer);
+  }
+
   private clearPartial(threadId: string): void {
+    clearTimeout(this.partialTimers.get(threadId));
+    this.partialTimers.delete(threadId);
     if (this.partials.delete(threadId) && this.store.hasThread(threadId)) this.emit({ type: "thread-partial", threadId, text: null });
   }
 
@@ -1474,7 +1634,9 @@ export class Backend {
     // Stop means stop: nothing queued goes by itself afterwards, including a message being sent now.
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
     this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
-    this.interrupted.add(threadId);
+    // Busy with no turn of the user's: a background sub-agent waits for an approval. Stopping ends it,
+    // and there's no result to come that the mark would label.
+    if (this.pending.has(threadId)) this.interrupted.add(threadId);
     // Stopped by hand, the thread isn't done; it shouldn't settle when the turn ends.
     this.cancelSettleAfterTurn(threadId);
     await runner.interrupt();
@@ -1504,10 +1666,44 @@ export class Backend {
   }
 
   /** Generates a new title now, replacing even one the user set, and lets nimis keep it current. */
-  regenerateTitle(threadId: string): Promise<void> {
+  async regenerateTitle(threadId: string): Promise<void> {
     this.mustThread(threadId);
-    if (this.deleting.has(threadId)) return Promise.reject(new Error("This thread is being deleted."));
-    return this.retitle(threadId, true);
+    if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
+    await this.retitle(threadId, true);
+  }
+
+  /**
+   * Generates a new title for every open (unsettled) thread, a few at a time. Names the user set are kept,
+   * as are threads already being named. Resolves once they're all done, with how many got a new title, how
+   * many failed and the first failure's message. A call while a run is going joins that run.
+   */
+  regenerateOpenTitles(): Promise<BulkTitleResult> {
+    this.bulkTitling ??= this.runBulkTitling().finally(() => (this.bulkTitling = null));
+    return this.bulkTitling;
+  }
+
+  private async runBulkTitling(): Promise<BulkTitleResult> {
+    const queue = this.store.listThreads().map((t) => t.id);
+    const result: BulkTitleResult = { renamed: 0, failed: 0, error: null };
+    // Checked as each thread's turn comes, so one settled, deleted or renamed by hand meanwhile is skipped.
+    const due = (id: string) => {
+      const thread = this.store.getThread(id);
+      return !!thread && thread.settledAt === null && thread.titleSource !== "user" && !this.deleting.has(id) && !this.titling.has(id);
+    };
+    const worker = async () => {
+      for (let id = queue.shift(); id !== undefined && !this.quitting; id = queue.shift()) {
+        if (!due(id)) continue;
+        try {
+          if (await this.retitle(id, true)) result.renamed++;
+        } catch (err) {
+          result.failed++;
+          result.error ??= errorMessage(err);
+          console.warn(`[nimis] Couldn't name thread ${id}: ${errorMessage(err)}`);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: BULK_TITLE_CONCURRENCY }, worker));
+    return result;
   }
 
   titlingThreads(): string[] {
@@ -1522,17 +1718,24 @@ export class Backend {
     const current = this.titling.get(threadId);
     if (current) {
       this.retitleAfter.add(threadId);
-      return current.done.catch(() => {});
+      return current.done.then(
+        () => {},
+        () => {},
+      );
     }
     if (!titleDue(thread, this.completedTurns(thread))) return Promise.resolve();
-    return this.retitle(threadId, false).catch((err) => console.warn(`[nimis] Couldn't name thread ${threadId}: ${errorMessage(err)}`));
+    return this.retitle(threadId, false).then(
+      () => {},
+      (err) => console.warn(`[nimis] Couldn't name thread ${threadId}: ${errorMessage(err)}`),
+    );
   }
 
   /**
    * Generates a title, replacing any generation in progress. A `force`d one (the user asked) may not
-   * keep the current title.
+   * keep the current title. Resolves with whether it stored a new title, which it doesn't if the model kept
+   * the old one, it was cancelled (by a rename, settling, deleting or another generation) or the thread is gone.
    */
-  private retitle(threadId: string, force: boolean): Promise<void> {
+  private retitle(threadId: string, force: boolean): Promise<boolean> {
     const current = this.titling.get(threadId);
     current?.abort.abort();
     const abort = new AbortController();
@@ -1545,14 +1748,15 @@ export class Backend {
     return done;
   }
 
-  private async generateTitle(threadId: string, force: boolean, signal: AbortSignal): Promise<void> {
+  private async generateTitle(threadId: string, force: boolean, signal: AbortSignal): Promise<boolean> {
     const thread = this.mustThread(threadId);
     const turns = this.completedTurns(thread);
     const project = this.store.getProject(thread.projectId);
     // A placeholder or a name the user is replacing must change; a generated one may stand.
     const allowKeep = !force && thread.titleSource === "auto";
-    const context = buildTitleContext(thread, project?.name ?? "", this.store.listEvents(threadId), allowKeep);
+    const context = buildTitleContext(thread, project?.name ?? "", this.store.listEvents(threadId), allowKeep, this.getSettings().titleMaxWords);
     let title: string | null;
+    let branchName: string | null;
     try {
       let reply: TitleReply;
       try {
@@ -1565,8 +1769,9 @@ export class Backend {
       this.countTitleCost(threadId, reply.costUsd);
       signal.throwIfAborted();
       title = parseTitleReply(reply.text, thread.title);
+      branchName = parseBranchReply(reply.text);
     } catch (err) {
-      if (signal.aborted) return;
+      if (signal.aborted) return false;
       // Don't try again until the next check is due, so a failing title model isn't run after every turn.
       const latest = this.store.getThread(threadId);
       if (latest && latest.titleSource !== "user") this.update(threadId, { titledAtTurn: turns, updatedAt: latest.updatedAt });
@@ -1574,8 +1779,15 @@ export class Backend {
     }
     // A rename or a delete while this ran wins.
     const latest = this.store.getThread(threadId);
-    if (!latest || (latest.titleSource === "user" && !force)) return;
+    if (!latest || (latest.titleSource === "user" && !force)) return false;
+    // Only a worktree whose name isn't picked yet takes it; an existing branch is never renamed.
+    if (latest.workspace === "worktree" && !latest.branch && !this.pendingWorktrees()[threadId]) {
+      if (branchName) this.branchNames.set(threadId, branchName);
+      // A new title without a branch name of its own: name the branch after the title.
+      else if (title) this.branchNames.delete(threadId);
+    }
     this.update(threadId, { ...(title ? { title } : {}), titleSource: "auto", titledAtTurn: turns, updatedAt: latest.updatedAt });
+    return title !== null;
   }
 
   /** How many of the user's messages the session has finished answering. */
@@ -1594,6 +1806,8 @@ export class Backend {
 
   private cancelTitling(threadId: string): void {
     this.retitleAfter.delete(threadId);
+    // The branch follows a name the user sets, and a deleted or settled thread needs none.
+    this.branchNames.delete(threadId);
     const current = this.titling.get(threadId);
     if (!current) return;
     current.abort.abort();
@@ -1636,6 +1850,7 @@ export class Backend {
     this.update(threadId, { settledAt: this.now(), cleanupBlocked: null, attentionAt: null, updatedAt: thread.updatedAt });
     this.pauseQueue(threadId, QUEUE_PAUSED.settled);
     await this.stopRunner(threadId);
+    this.options.browser?.close(threadId);
   }
 
   /**
@@ -1799,6 +2014,8 @@ export class Backend {
     this.settleWaiting.delete(threadId);
     this.uncheckedSinceSettled.delete(threadId);
     this.lastTurnStopped.delete(threadId);
+    this.options.browser?.close(threadId);
+    this.images?.removeThread(threadId);
     this.emit({ type: "thread-deleted", threadId });
     return { keptBranch };
   }
@@ -1816,8 +2033,9 @@ export class Backend {
     toolUseId: string,
     reason: string | undefined,
     signal: AbortSignal,
+    agentId?: string,
   ): Promise<PermissionResult> {
-    const request: ApprovalRequest = { id: randomUUID(), threadId, toolUseId, toolName, input, reason };
+    const request: ApprovalRequest = { id: randomUUID(), threadId, toolUseId, toolName, input, reason, ...(agentId ? { agentId } : {}) };
     return new Promise((resolve) => {
       // Only the first of several approvals at once starts the thread needing the user.
       const alreadyWaiting = this.hasPendingApproval(threadId);
@@ -1842,7 +2060,11 @@ export class Backend {
     if (!allow && byUser) this.appendEvent(threadId, { kind: "denied", toolUseId });
     pending.resolve(allow ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: message || "The user denied this tool call." });
     this.emit({ type: "approval-resolved", id, threadId });
-    if (!this.hasPendingApproval(threadId) && this.store.getThread(threadId)?.status === "awaiting-approval") this.update(threadId, { status: "running" });
+    // A background sub-agent can ask after the turn that started it has ended; then nothing is running.
+    if (!this.hasPendingApproval(threadId) && this.store.getThread(threadId)?.status === "awaiting-approval") {
+      const thread = this.store.getThread(threadId);
+      this.update(threadId, { status: this.pending.has(threadId) ? "running" : thread?.error ? "error" : "idle" });
+    }
   }
 
   private hasPendingApproval(threadId: string): boolean {
@@ -1855,12 +2077,42 @@ export class Backend {
     }
   }
 
+  // Browser
+
+  getBrowser(threadId: string): BrowserState | null {
+    return this.options.browser?.state(threadId) ?? null;
+  }
+
+  /** Navigates the thread's page, opening one first if it has none. */
+  async navigateBrowser(threadId: string, navigation: BrowserNavigation): Promise<void> {
+    const thread = this.mustThread(threadId);
+    const browser = this.mustBrowser();
+    browser.open(threadId, browserPartition(thread.projectId));
+    // The user watches it load in the panel, so don't wait for it.
+    await browser.navigate(threadId, navigation, 0);
+  }
+
+  closeBrowser(threadId: string): void {
+    this.options.browser?.close(threadId);
+  }
+
+  placeBrowser(threadId: string, rect: BrowserRect | null): void {
+    this.options.browser?.place(threadId, rect);
+  }
+
+  private mustBrowser(): BrowserHost {
+    if (!this.options.browser) throw new Error("This version of nimis has no browser.");
+    return this.options.browser;
+  }
+
   // Lifecycle
 
   shutdown(): void {
     this.quitting = true;
     if (this.sweepTimer) clearTimeout(this.sweepTimer);
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    for (const timer of this.partialTimers.values()) clearTimeout(timer);
+    this.partialTimers.clear();
     this.githubAsker.stop();
     // Nothing will wait for setup scripts, so kill them outright, including ones already being cancelled.
     for (const setup of this.setups.values()) {
@@ -2206,6 +2458,8 @@ export class Backend {
 
   /** Forgets everything about a thread's session: its runner, queued messages, stream and approvals. */
   private endSession(threadId: string): void {
+    // First, while the turn's messages are still pending: a turn cut off waiting for an approval is still busy.
+    this.clearApprovals(threadId);
     // A message being sent now stays queued; whatever ended the session says what the queue does next.
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
     this.runners.delete(threadId);
@@ -2217,9 +2471,8 @@ export class Backend {
     this.reportingSessions.delete(threadId);
     this.stampsUuids.delete(threadId);
     this.clearPartial(threadId);
-    this.clearApprovals(threadId);
-    // A session's subagents run inside its process, so they end with it.
-    this.setSubagents(threadId, null);
+    // The session's tasks, subagents among them, end with it.
+    this.setTasks(threadId, null);
   }
 
   private mustThread(id: string): Thread {
@@ -2262,51 +2515,9 @@ export class Backend {
     if (thread?.attentionAt != null) this.update(threadId, { attentionAt: null, updatedAt: thread.updatedAt });
   }
 
-  // Subagents
-
+  /** How many sub-agents each thread's session is running, by thread id; threads running none are left out. */
   runningSubagents(): Record<string, number> {
-    return Object.fromEntries([...this.subagents].map(([id, tasks]) => [id, tasks.size]));
-  }
-
-  /**
-   * Follows the subagents a session starts and ends, from Claude Code's task messages. Only subagents
-   * (local_agent tasks) count, not shell commands or monitors, and not housekeeping ("ambient") tasks.
-   */
-  private trackSubagents(threadId: string, message: Extract<SDKMessage, { type: "system" }>): void {
-    if (message.subtype !== "task_started" && message.subtype !== "task_updated" && message.subtype !== "task_notification") return;
-    const tasks = new Map(this.subagents.get(threadId));
-    if (message.subtype === "task_started") {
-      if (message.task_type !== "local_agent" || message.ambient) return;
-      tasks.set(message.task_id, { backgrounded: message.is_backgrounded ?? false, parent: message.parent_task_id ?? null });
-    } else if (message.subtype === "task_updated") {
-      const task = tasks.get(message.task_id);
-      if (!task) return;
-      const { status, is_backgrounded } = message.patch;
-      // A paused subagent isn't running; resuming it starts it again with a new task_started.
-      if (status === "completed" || status === "failed" || status === "killed" || status === "paused") tasks.delete(message.task_id);
-      else if (is_backgrounded !== undefined) tasks.set(message.task_id, { ...task, backgrounded: is_backgrounded });
-      else return;
-    } else if (!tasks.delete(message.task_id)) {
-      return;
-    }
-    this.setSubagents(threadId, tasks);
-  }
-
-  /**
-   * A turn has ended, so the subagents it was waiting on have too, even if their end went unreported.
-   * Not those in the background, nor ones those started: they wait on their parent, not the turn.
-   */
-  private endForegroundSubagents(threadId: string): void {
-    const tasks = this.subagents.get(threadId);
-    if (!tasks) return;
-    // In the background itself, or started (however deep) by one that is.
-    const inBackground = (t: Subagent, seen = new Set<Subagent>()): boolean => {
-      if (t.backgrounded) return true;
-      const parent = t.parent === null ? undefined : tasks.get(t.parent);
-      return parent !== undefined && !seen.has(parent) && inBackground(parent, seen.add(t));
-    };
-    const kept = new Map([...tasks].filter(([, t]) => inBackground(t)));
-    if (kept.size !== tasks.size) this.setSubagents(threadId, kept);
+    return Object.fromEntries([...this.tasks].map(([id, tasks]) => [id, subagentCount(tasks)]).filter(([, n]) => n));
   }
 
   /**
@@ -2322,17 +2533,46 @@ export class Backend {
     }
   }
 
-  private setSubagents(threadId: string, tasks: Map<string, Subagent> | null): void {
-    const before = this.subagents.get(threadId)?.size ?? 0;
-    if (tasks?.size) this.subagents.set(threadId, tasks);
-    else this.subagents.delete(threadId);
-    const count = tasks?.size ?? 0;
-    if (count !== before && this.store.getThread(threadId)) this.emit({ type: "subagents-updated", threadId, count });
-  }
-
   private appendEvent(threadId: string, event: ThreadEvent): void {
     // Late output (a runner or setup script winding down) can arrive after the thread is deleted.
     if (!this.store.hasThread(threadId)) return;
     this.emit({ type: "thread-event", event: this.store.appendEvent(threadId, event) });
   }
+}
+
+/**
+ * An SDK message as stored: image data in tool results (a browser screenshot, a Read of a picture) is
+ * dropped, keeping the blocks and their type, so the timeline still shows there was an image without
+ * the database holding every screenshot. With `save`, each image is handed to it first, and the
+ * file name it returns is kept on the block as `nimisImage`, for the timeline to show. The whole
+ * message is walked, since the tool's own output (`tool_use_result`) repeats the image too.
+ */
+export function withoutImageData(message: SDKMessage, save?: (mediaType: string, data: string) => string | null): SDKMessage {
+  if (message.type !== "user") return message;
+  let changed = false;
+  const saved = (mediaType: unknown, data: string) => {
+    const name = save && typeof mediaType === "string" ? save(mediaType, data) : null;
+    return name ? { nimisImage: name } : {};
+  };
+  const strip = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(strip);
+    if (!value || typeof value !== "object") return value;
+    const v = value as Record<string, unknown> & { source?: Record<string, unknown>; file?: Record<string, unknown> };
+    if (v.type === "image") {
+      // Messages API blocks carry the data in `source`, MCP results directly, Read's output in `file`.
+      const image = imageBlockData(v);
+      if (image?.data) {
+        changed = true;
+        const blanked = image.shape === "source" ? { ...v, source: { ...v.source, data: "" } } : { ...v, data: "" };
+        return { ...blanked, ...saved(image.mediaType, image.data) };
+      }
+      if (typeof v.file?.base64 === "string" && v.file.base64) {
+        changed = true;
+        return { ...v, file: { ...v.file, base64: "" } };
+      }
+    }
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, strip(x)]));
+  };
+  const stripped = strip(message);
+  return changed ? (stripped as SDKMessage) : message;
 }

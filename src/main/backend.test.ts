@@ -13,7 +13,7 @@ import { GitHubUnavailable } from "./github";
 import { parseGitHubRef } from "./links";
 import { threadLinkFor } from "../renderer/src/linkView";
 import { MIGRATIONS, Store } from "./db";
-import type { Calibration } from "./usage";
+import { type Calibration, withoutReadings } from "./usage";
 
 describe("worktree threads", () => {
   it("won't run a worktree thread whose worktree was never created", async () => {
@@ -448,18 +448,49 @@ describe("turns", () => {
     expect(t.events.some((e) => e.type === "approval-requested")).toBe(false);
   });
 
-  it("streams text, then replaces it with the finished message", async () => {
-    const t = await localThread("long");
-    await waitFor(() => t.statusOf(t.created.id) === "idle", "the turn");
+  it("streams text in batches, then replaces it with the finished message", async () => {
+    // The fake agent sends a chunk of the reply every 3ms here, so many land in each 60ms interval,
+    // with room to spare for timers running late on a busy machine.
+    const t = await makeProject({ fake: { timeScale: 0.1 }, backend: { partialIntervalMs: 60 } });
+    const created = await t.backend.createThread({ projectId: t.project.id, prompt: "long", workspace: "local" });
+    await waitFor(() => t.statusOf(created.id) === "idle", "the turn");
     const partials = t.events.flatMap((e, i) => (e.type === "thread-partial" ? [{ i, text: e.text }] : []));
     const texts = partials.map((p) => p.text).filter((x): x is string => x !== null);
-    expect(texts.length).toBeGreaterThan(5);
-    expect(texts.every((x, i) => i === 0 || x.startsWith(texts[i - 1]))).toBe(true);
-    const cleared = partials.find((p) => p.text === null)!;
-    const finished = t.events.findIndex(
+    const finishedAt = t.events.findIndex(
       (e) => e.type === "thread-event" && e.event.event.kind === "sdk" && (e.event.event.message as { type: string }).type === "assistant",
     );
-    expect(cleared.i).toBeLessThan(finished);
+    const finished = t.events[finishedAt];
+    if (finished.type !== "thread-event" || finished.event.event.kind !== "sdk") throw new Error("Not the finished message.");
+    const reply = (finished.event.event.message as { message: { content: { text: string }[] } }).message.content[0].text;
+    const chunks = Math.ceil(reply.length / 24);
+
+    // It streams as it goes, but far less often than once per chunk, and each update adds to the last.
+    expect(texts.length).toBeGreaterThan(3);
+    expect(texts.length).toBeLessThan(chunks / 2);
+    expect(texts.every((x, i) => reply.startsWith(x) && (i === 0 || x.length > texts[i - 1].length))).toBe(true);
+    // Cleared before the finished message, with nothing streamed after.
+    const cleared = partials.findIndex((p) => p.text === null);
+    expect(partials[cleared].i).toBeLessThan(finishedAt);
+    expect(partials.slice(cleared + 1)).toEqual([]);
+  });
+
+  it("text batched for later isn't sent once the turn is stopped", async () => {
+    // A chunk every 15ms: the reply takes most of a second, so the stop lands partway through it.
+    const t = await makeProject({ fake: { timeScale: 0.5 }, backend: { partialIntervalMs: 200 } });
+    const created = await t.backend.createThread({ projectId: t.project.id, prompt: "long", workspace: "local" });
+    // The first text goes out at once; what follows waits for the interval, which the stop cuts short.
+    await waitFor(() => t.events.some((e) => e.type === "thread-partial" && e.text), "the first streamed text");
+    await t.backend.interruptThread(created.id);
+    await waitFor(() => t.statusOf(created.id) === "idle", "the stopped turn");
+    await new Promise((r) => setTimeout(r, 300));
+    // The stop cut the reply off: it was never finished and stored.
+    const replied = t.backend
+      .getEvents(created.id)
+      .some((e) => e.event.kind === "sdk" && JSON.stringify(e.event.message).includes("## Plan") && (e.event.message as { type: string }).type === "assistant");
+    expect(replied).toBe(false);
+    const partials = t.events.flatMap((e) => (e.type === "thread-partial" ? [e.text] : []));
+    expect(partials).toHaveLength(2);
+    expect(partials[1]).toBeNull();
   });
 
   it("a turn that ends on an API error marks the thread as failed", async () => {
@@ -1462,7 +1493,9 @@ describe("plan usage", () => {
     // The usage event comes just before the result it belongs to.
     expect(t.eventKinds(thread.id).slice(-2)).toEqual(["usage", "sdk"]);
     const result = buildItems(t.backend.getEvents(thread.id)).find((i) => i.kind === "result");
-    expect(result).toMatchObject({ usage });
+    // The turn keeps usage as it stood, without the readings the meter tells the pace from.
+    expect(usage?.windows[0].readings).toHaveLength(1);
+    expect(result).toMatchObject({ usage: withoutReadings(usage!) });
 
     expect(new Backend(t.store, () => {}).getUsage()).toEqual(usage);
   });
@@ -1557,7 +1590,8 @@ describe("plan usage", () => {
     const t = await onPlan();
     t.backend.sendMessage(t.first.id, "quiet please");
     await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the quiet turn");
-    expect(t.usageOf(t.first.id)).toEqual([t.backend.getUsage(), t.backend.getUsage()]);
+    const shown = withoutReadings(t.backend.getUsage()!);
+    expect(t.usageOf(t.first.id)).toEqual([shown, shown]);
   });
 
   it("stamps a limit that has reset since the last report as empty", async () => {
@@ -1628,7 +1662,7 @@ describe("plan usage", () => {
     await waitFor(() => t.statusOf(t.first.id) === "error", "the crash");
     t.backend.sendMessage(t.first.id, "quiet");
     await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the new session's turn");
-    expect(t.usageOf(t.first.id)).toEqual([t.backend.getUsage(), null]);
+    expect(t.usageOf(t.first.id)).toEqual([withoutReadings(t.backend.getUsage()!), null]);
   });
 
   it("doesn't let a session that never reported usage hold up a sample", async () => {

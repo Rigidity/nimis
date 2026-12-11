@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { buildItems, currentTurnStart, toolCallState, turnSpend } from "./timelineItems";
+import { agentChain, buildItems, buildTimeline, currentTurnStart, placeApprovals, subagentStatus, toolCallState, turnSpend } from "./timelineItems";
 
 function stored(...events: ThreadEvent[]): StoredEvent[] {
   return events.map((event, i) => ({ seq: i + 1, threadId: "t", at: 0, event }));
@@ -9,11 +9,35 @@ function stored(...events: ThreadEvent[]): StoredEvent[] {
 const sdk = (message: Record<string, unknown>): ThreadEvent => ({ kind: "sdk", message: { parent_tool_use_id: null, ...message } });
 const toolUse = (id: string, name = "Bash", parent: string | null = null) =>
   sdk({ type: "assistant", parent_tool_use_id: parent, message: { content: [{ type: "tool_use", id, name, input: { command: "ls" } }] } });
-const toolResult = (id: string, content: string, isError = false) =>
+const toolResult = (id: string, content: unknown, isError = false) =>
   sdk({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content, is_error: isError }] } });
 const result = (fields: Record<string, unknown>) => sdk({ type: "result", duration_ms: 1000, num_turns: 1, total_cost_usd: 0.01, ...fields });
 
 describe("buildItems", () => {
+  it("shows the images a tool returned, such as a screenshot, apart from its text", () => {
+    const content = [
+      { type: "text", text: "Took a screenshot" },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0K" } },
+    ];
+    const items = buildItems(stored(toolUse("a", "mcp__playwright__browser_take_screenshot"), toolResult("a", content)));
+    expect(items[0]).toMatchObject({ kind: "tools", tools: [{ result: { text: "Took a screenshot", images: [{ kind: "inline", url: "data:image/png;base64,iVBORw0K" }], isError: false } }] });
+  });
+
+  it("points a stored image at the file of the thread it was saved for", () => {
+    const content = [{ type: "image", source: { type: "base64", media_type: "image/png", data: "" }, nimisImage: "abc.png" }];
+    const items = buildItems(stored(toolUse("a", "mcp__nimis-browser__screenshot"), toolResult("a", content)));
+    expect(items[0]).toMatchObject({ kind: "tools", tools: [{ result: { text: "", images: [{ kind: "file", threadId: "t", name: "abc.png" }] } }] });
+  });
+
+  it("keeps the images of a failed tool call too", () => {
+    const content = [
+      { type: "text", text: "Timed out waiting for the page" },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0K" } },
+    ];
+    const items = buildItems(stored(toolUse("a", "mcp__playwright__browser_click"), toolResult("a", content, true)));
+    expect(items[0]).toMatchObject({ kind: "tools", tools: [{ result: { text: "Timed out waiting for the page", images: [{ kind: "inline", url: "data:image/png;base64,iVBORw0K" }], isError: true } }] });
+  });
+
   it("shows a row where something was linked, as it was then", () => {
     const link = {
       id: "l",
@@ -180,5 +204,127 @@ describe("turnSpend", () => {
     expect(turnSpend({ ...base, usage, shares: { five_hour: 0.006 } })).toEqual({ text: "~0.6% of 5-hour limit", estimated: true });
     expect(turnSpend({ ...base, usage, shares: { five_hour: 0.1234 } })?.text).toBe("~12% of 5-hour limit");
     expect(turnSpend({ ...base, usage, shares: { five_hour: 0.0004 } })?.text).toBe("<0.1% of 5-hour limit");
+  });
+});
+
+describe("sub-agents", () => {
+  const agentCall = (id: string, parent: string | null = null, input: Record<string, unknown> = {}) =>
+    sdk({ type: "assistant", parent_tool_use_id: parent, message: { content: [{ type: "tool_use", id, name: "Agent", input: { description: `do ${id}`, prompt: `please ${id}`, subagent_type: "Explore", ...input } }] } });
+  const said = (text: string, parent: string) => sdk({ type: "assistant", parent_tool_use_id: parent, message: { content: [{ type: "text", text }] } });
+  const answer = (id: string, content: string, output?: Record<string, unknown>, isError = false) =>
+    sdk({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content, is_error: isError }] }, ...(output ? { tool_use_result: output } : {}) });
+  const task = (subtype: string, fields: Record<string, unknown>) => sdk({ type: "system", subtype, ...fields });
+  const none = new Set<string>();
+
+  it("gives each sub-agent its own chat, with nesting, and keeps it out of the thread's", () => {
+    const { items, agents, toolOwner } = buildTimeline(
+      stored(
+        agentCall("a"),
+        sdk({ type: "user", parent_tool_use_id: "a", message: { content: "please a" } }),
+        said("looking", "a"),
+        toolUse("g", "Glob", "a"),
+        agentCall("n", "a"),
+        toolUse("r", "Read", "n"),
+        sdk({ type: "user", parent_tool_use_id: "n", message: { content: [{ type: "tool_result", tool_use_id: "r", content: "file" }] } }),
+        said("found it", "n"),
+        said("all done", "a"),
+      ),
+    );
+    expect(items.flatMap((i) => (i.kind === "tools" ? i.tools.map((t) => t.id) : [i.kind]))).toEqual(["a"]);
+    const a = agents.get("a")!;
+    // The prompt is shown from the call's input, not again as a message.
+    expect(a.items.map((i) => i.kind)).toEqual(["assistant-text", "tools", "assistant-text"]);
+    expect(a).toMatchObject({ type: "Explore", description: "do a", prompt: "please a", toolCalls: 2, parentToolUseId: null });
+    expect(agents.get("n")).toMatchObject({ parentToolUseId: "a", toolCalls: 1 });
+    expect(agents.get("n")!.items.flatMap((i) => (i.kind === "tools" ? i.tools : []))[0].result?.text).toBe("file");
+    expect(agentChain({ agents, toolOwner }, "r").map((x) => x.toolUseId)).toEqual(["a", "n"]);
+    expect(agentChain({ agents, toolOwner }, "a")).toEqual([]);
+  });
+
+  it("keeps a background agent running after its call returns, until its task ends", () => {
+    const launched = [
+      agentCall("a", null, { run_in_background: true }),
+      task("task_started", { task_id: "t1", tool_use_id: "a", description: "do a", task_type: "local_agent", is_backgrounded: true }),
+      answer("a", "Async agent launched successfully.", { status: "async_launched", agentId: "t1" }),
+      result({ subtype: "success" }),
+      said("working", "a"),
+      task("task_progress", { task_id: "t1", tool_use_id: "a", usage: { total_tokens: 1234, tool_uses: 1, duration_ms: 5 } }),
+    ];
+    const running = buildTimeline(stored(...launched)).agents.get("a")!;
+    expect(running).toMatchObject({ taskId: "t1", background: true, ended: null, tokens: 1234 });
+    expect(subagentStatus(running, new Set(["t1"]), false)).toBe("running");
+    // Not live any more with no end on record: the session ended under it (a restart, say).
+    expect(subagentStatus(running, none, false)).toBe("interrupted");
+
+    const done = buildTimeline(stored(...launched, said("the answer", "a"), task("task_notification", { task_id: "t1", status: "completed", summary: "do a", usage: { total_tokens: 2000 } }))).agents.get("a")!;
+    expect(subagentStatus(done, new Set(["t1"]), true)).toBe("completed");
+    expect(done).toMatchObject({ report: "the answer", tokens: 2000 });
+  });
+
+  it("ends a sub-agent as its task says: stopped, killed or failed", () => {
+    const start = [agentCall("a"), task("task_started", { task_id: "t1", tool_use_id: "a" })];
+    const ended = (...events: ReturnType<typeof task>[]) => buildTimeline(stored(...start, ...events)).agents.get("a")!;
+    expect(subagentStatus(ended(task("task_notification", { task_id: "t1", status: "stopped", summary: "do a" })), new Set(["t1"]), true)).toBe("stopped");
+    expect(ended(task("task_updated", { task_id: "t1", patch: { status: "killed" } })).ended).toBe("stopped");
+    expect(ended(task("task_notification", { task_id: "t1", status: "failed", summary: "it broke" }))).toMatchObject({ ended: "failed", error: "it broke" });
+    expect(ended(task("task_updated", { task_id: "t1", patch: { is_backgrounded: true } }))).toMatchObject({ ended: null, background: true });
+    // The tool call's result after a stop doesn't turn it into a failure.
+    expect(ended(task("task_notification", { task_id: "t1", status: "stopped" }), answer("a", "stopped", undefined, true)).ended).toBe("stopped");
+  });
+
+  it("ends a sub-agent without task events by its call's result, as older Claude Code reports it", () => {
+    const agents = buildTimeline(stored(agentCall("a"), toolUse("g", "Glob", "a"), answer("a", "the report", { status: "completed", totalTokens: 99 }), agentCall("b"), answer("b", "boom", undefined, true), agentCall("c"))).agents;
+    // Only its tool calls were forwarded, so its report is the call's result.
+    expect(agents.get("a")).toMatchObject({ ended: "completed", report: "the report", tokens: 99 });
+    expect(agents.get("b")!.ended).toBe("failed");
+    expect(subagentStatus(agents.get("c")!, none, true)).toBe("running");
+    expect(subagentStatus(agents.get("c")!, none, false)).toBe("interrupted");
+  });
+
+  it("treats a remote launch like a background one: not done until its task says so", () => {
+    const agent = buildTimeline(
+      stored(agentCall("a"), task("task_started", { task_id: "t1", tool_use_id: "a", task_type: "remote_agent" }), answer("a", "Remote agent launched.", { status: "remote_launched", taskId: "t1" }), result({ subtype: "success" })),
+    ).agents.get("a")!;
+    expect(agent).toMatchObject({ ended: null, background: true, taskId: "t1" });
+    // Still running after the turn that launched it ended, while its task is live.
+    expect(subagentStatus(agent, new Set(["t1"]), false)).toBe("running");
+  });
+
+  it("shows each approval on the cards of the sub-agents it's inside, and its own Agent call's", () => {
+    const timeline = buildTimeline(
+      stored(
+        agentCall("a"),
+        task("task_started", { task_id: "ta", tool_use_id: "a" }),
+        agentCall("n", "a"),
+        toolUse("deep", "Bash", "n"),
+        toolUse("mine", "Bash"),
+        agentCall("b"),
+        // Traffic under a call that isn't an agent's has no card to show on.
+        toolUse("wf", "Workflow"),
+        toolUse("inside", "Bash", "wf"),
+      ),
+    );
+    const approval = (id: string, toolUseId: string, agentId?: string) => ({ id, threadId: "t", toolUseId, toolName: "Bash", input: {}, ...(agentId ? { agentId } : {}) });
+    const { byAgent, orphans } = placeApprovals(timeline, [
+      approval("1", "deep"),
+      approval("2", "b"),
+      approval("3", "not-yet", "ta"),
+      approval("4", "unknown"),
+      approval("5", "mine"),
+      approval("6", "inside"),
+    ]);
+    const on = (id: string) => (byAgent.get(id) ?? []).map((p) => [p.request.id, p.who?.toolUseId ?? "Claude"]);
+    // A nested sub-agent's call shows on both cards, as that sub-agent's.
+    expect(on("a")).toEqual([["1", "n"], ["3", "a"]]);
+    expect(on("n")).toEqual([["1", "n"]]);
+    // Claude's own Agent call waiting for approval shows on the card it would start.
+    expect(on("b")).toEqual([["2", "Claude"]]);
+    // A call nowhere in the timeline and from no sub-agent; Claude's own Bash call shows on itself.
+    expect(orphans.map((a) => a.id)).toEqual(["4", "6"]);
+  });
+
+  it("ignores background shell tasks, and traffic under a call that isn't an agent's", () => {
+    const { agents } = buildTimeline(stored(toolUse("b"), task("task_started", { task_id: "s1", tool_use_id: "b", task_type: "local_bash" }), toolUse("e", "Edit"), toolUse("x", "Glob", "e")));
+    expect(agents.size).toBe(0);
   });
 });

@@ -131,7 +131,7 @@ describe("attention", () => {
 
   it("follows a turn Claude Code starts by itself, and alerts when it ends", async () => {
     const t = await makeProject();
-    const thread = await local(t, "agent background");
+    const thread = await local(t, "agent");
     await waitFor(() => alerts(t, thread.id).length === 1, "the first turn");
     const before = t.events.length;
     // The background subagent finishes, and the session reports it in a turn of its own.
@@ -215,22 +215,15 @@ describe("attention", () => {
 });
 
 describe("subagents", () => {
-  it("counts the subagents a turn runs until they finish", async () => {
+  it("counts the subagents a turn runs, and a background one past the turn's end until it ends", async () => {
     const t = await makeProject();
+    // The fake's "agent": a foreground subagent that starts a nested one, and one in the background.
     const thread = await local(t, "agent");
-    await waitFor(() => t.backend.runningSubagents()[thread.id] === 2, "the subagents to start");
-    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn to finish");
-    expect(t.backend.runningSubagents()).toEqual({});
-    expect(subagentCounts(t, thread.id)).toEqual([1, 2, 1, 0]);
-  });
-
-  it("keeps counting a subagent moved to the background after its turn, until it ends", async () => {
-    const t = await makeProject();
-    const thread = await local(t, "agent background");
+    await waitFor(() => t.backend.runningSubagents()[thread.id] === 3, "the subagents to start");
     await waitFor(() => alerts(t, thread.id).length === 1, "the turn to finish");
     expect(t.backend.runningSubagents()).toEqual({ [thread.id]: 1 });
     await waitFor(() => t.backend.runningSubagents()[thread.id] === undefined, "the background subagent to end");
-    expect(subagentCounts(t, thread.id)).toEqual([1, 2, 1, 0]);
+    expect(subagentCounts(t, thread.id)).toEqual([1, 2, 3, 2, 1, 0]);
   });
 
   it("drops the turn's subagents when the user stops it, though their ends go unreported", async () => {
@@ -281,8 +274,9 @@ describe("subagents", () => {
 
   it("forgets a session's subagents when it ends", async () => {
     const t = await makeProject();
-    const thread = await local(t, "agent background");
-    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn to finish");
+    const thread = await local(t, "agent");
+    await waitFor(() => alerts(t, thread.id).length === 1, "the turn to finish");
+    expect(t.backend.runningSubagents()).toEqual({ [thread.id]: 1 });
     await t.backend.settleThread(thread.id);
     expect(t.backend.runningSubagents()).toEqual({});
     expect(subagentCounts(t, thread.id).at(-1)).toBe(0);

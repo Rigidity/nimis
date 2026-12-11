@@ -237,6 +237,8 @@ export interface ApprovalRequest {
   toolName: string;
   input: Record<string, unknown>;
   reason?: string;
+  /** Set when a sub-agent made the call: its task id (the `task_id` of its task events). */
+  agentId?: string;
 }
 
 /**
@@ -274,6 +276,15 @@ export interface ThreadQueue {
 /** How to send a queued message before its turn: into the running turn, or by stopping it. */
 export type QueueSend = "steer" | "now";
 
+/** The fewest and most words the Name length setting allows. */
+export const TITLE_WORDS_RANGE = { min: 2, max: 10 } as const;
+
+/** The choices Settings offers for the Name length setting. */
+export const TITLE_LENGTHS: { value: string; label: string }[] = Array.from({ length: TITLE_WORDS_RANGE.max - TITLE_WORDS_RANGE.min + 1 }, (_, i) => {
+  const n = TITLE_WORDS_RANGE.min + i;
+  return { value: String(n), label: `Up to ${n} words` };
+});
+
 export interface Settings {
   /** Prefix for branches nimis creates, e.g. "nimis/" or "yourname/". */
   branchPrefix: string;
@@ -284,6 +295,8 @@ export interface Settings {
   defaultEffort: EffortLevel;
   /** Name threads from what they're about, and rename them as the work moves on. */
   autoTitle: boolean;
+  /** The most words a generated thread name may have. */
+  titleMaxWords: number;
   /** Delete settled threads (with their worktrees and branches, if no work would be lost) after a while. */
   cleanUpSettled: boolean;
   /** How long a thread stays settled before it's cleaned up, in hours. */
@@ -326,7 +339,21 @@ export interface UsageWindow {
   resetsAt: number | null;
   /** "rejected" once the limit is reached. */
   status: string;
+  /**
+   * Recent utilization readings in this period, oldest first, from which the pace is told (see
+   * `recentRate` in the renderer's usagePace.ts). Kept by nimis, not reported by Claude Code.
+   */
+  readings?: UsageReading[];
 }
+
+/** A window's utilization as reported at a moment. */
+export interface UsageReading {
+  at: number;
+  utilization: number;
+}
+
+/** How far back a window's readings go. */
+export const USAGE_READINGS_MS = 2 * 3_600_000;
 
 /** The plan's usage limits as last reported by any session. Account-wide, not per thread. */
 export interface PlanUsage {
@@ -382,6 +409,71 @@ export function tightestWindow(usage: PlanUsage | null | undefined): UsageWindow
   return usage.windows.reduce((a, b) => (b.utilization > a.utilization ? b : a));
 }
 
+/**
+ * A thread's embedded browser page, as the panel shows it. Pages live in memory only: they're gone
+ * after a restart, and when the thread is settled or deleted.
+ */
+export interface BrowserState {
+  threadId: string;
+  url: string;
+  title: string;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  /** Why the page's last load failed (a refused connection, a crash), until the next load starts. */
+  error: string | null;
+  /**
+   * How the panel shows the page: "native" means the host draws it over the panel's placeholder
+   * (Electron's WebContentsView, placed with `placeBrowser`); "frame" means the panel shows `url`
+   * in an iframe itself (the browser sandbox).
+   */
+  display: "native" | "frame";
+}
+
+/**
+ * The name of the MCP server that gives a session its browser tools, so they're named
+ * `mcp__nimis-browser__navigate` and so on. Prefixed so it can't clash with a "browser" server in
+ * the user's own Claude Code settings.
+ */
+export const BROWSER_SERVER = "nimis-browser";
+export const BROWSER_TOOL_PREFIX = `mcp__${BROWSER_SERVER}__`;
+
+/** Where the thread's page sits in the window, in CSS pixels from the top left of the page. */
+export interface BrowserRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type BrowserNavigation = { kind: "url"; url: string } | { kind: "back" } | { kind: "forward" } | { kind: "reload" };
+
+/**
+ * What the user typed in the URL bar as a URL to load: a scheme is kept, something that looks like
+ * a host (localhost:3000, example.com/path, 127.0.0.1) gets http:// for local hosts and https://
+ * otherwise. Returns null for anything else, which the panel shows as an error.
+ */
+export function normalizeUrl(input: string): string | null {
+  const text = input.trim();
+  if (!text) return null;
+  if (text === "about:blank") return text;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
+    try {
+      return new URL(text).href;
+    } catch {
+      return null;
+    }
+  }
+  if (/\s/.test(text)) return null;
+  const local = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(text);
+  if (!local && !/^[^/:]+\.[^/:]+(:\d+)?(\/|$)/.test(text)) return null;
+  try {
+    return new URL(`${local ? "http" : "https"}://${text}`).href;
+  } catch {
+    return null;
+  }
+}
+
 /** Pushed from main to renderer. */
 export type BackendEvent =
   | { type: "thread-updated"; thread: Thread }
@@ -393,11 +485,15 @@ export type BackendEvent =
   | { type: "thread-titling"; threadId: string; titling: boolean }
   | { type: "approval-requested"; request: ApprovalRequest }
   | { type: "approval-resolved"; id: string; threadId: string }
+  /** The thread's session's sub-agent tasks that are running now, by task id (not persisted). */
+  | { type: "tasks-changed"; threadId: string; taskIds: string[] }
   | { type: "projects-changed" }
   | { type: "usage-updated"; usage: PlanUsage }
   /** Building nimis from a branch made progress (desktop app only; not persisted). */
   | { type: "relaunch-updated"; state: RelaunchState }
   | { type: "queue-updated"; queue: ThreadQueue }
+  /** A thread's browser page changed, opened (it had none) or closed (null). Not persisted. */
+  | { type: "browser-updated"; threadId: string; state: BrowserState | null }
   /**
    * The thread just started needing the user (see needsAttention): its turn finished or failed, or a
    * tool call wants approval. For alerts (a sound, a bounce); the thread's state arrives as thread-updated.
@@ -428,6 +524,14 @@ export interface RelaunchInfo {
   /** The code the app is running: the branch (null when detached) and commit. */
   running: { branch: string | null; commit: string };
   state: RelaunchState;
+}
+
+/** How renaming every open thread went (see NimisApi.regenerateOpenTitles). */
+export interface BulkTitleResult {
+  renamed: number;
+  failed: number;
+  /** The first failure's message, or null if none failed. */
+  error: string | null;
 }
 
 /** The API the preload script exposes to the renderer as `window.nimis`. */
@@ -466,6 +570,11 @@ export interface NimisApi {
   renameThread(threadId: string, title: string): Promise<void>;
   /** Generates a new title now, even for a thread you named, and lets nimis keep it current. */
   regenerateTitle(threadId: string): Promise<void>;
+  /**
+   * Generates a new title for every open (unsettled) thread, skipping names you set yourself. Resolves once
+   * they're all done; calling it again meanwhile joins the run already going.
+   */
+  regenerateOpenTitles(): Promise<BulkTitleResult>;
   /** Threads whose title is being generated right now. */
   titlingThreads(): Promise<string[]>;
   /** Marks the thread as done for now: stops its session and moves it to its project's settled threads. */
@@ -475,6 +584,8 @@ export interface NimisApi {
   /** Resolves with the branch it kept, if removing the worktree left a branch with unmerged commits. */
   deleteThread(threadId: string, removeWorktree: boolean): Promise<{ keptBranch: string | null }>;
   getEvents(threadId: string): Promise<StoredEvent[]>;
+  /** An image a thread's tool call returned (a `ToolImage` of kind "file") as a data: URL; null if it's gone. */
+  toolImage(threadId: string, name: string): Promise<string | null>;
   /**
    * Links an issue, PR or ticket to a thread: a GitHub URL, "owner/repo#12", "#12" (in the project's
    * GitHub repository), a Jira URL or a Jira key. Linking one that was removed brings it back.
@@ -490,10 +601,31 @@ export interface NimisApi {
   runningSubagents(): Promise<Record<string, number>>;
   pendingApprovals(): Promise<ApprovalRequest[]>;
   resolveApproval(id: string, allow: boolean, message?: string): Promise<void>;
+  /** The sub-agent tasks running right now in each thread's session, by thread id. */
+  liveTasks(): Promise<Record<string, string[]>>;
+  /** Stops one sub-agent (or other task) of the thread's session; the rest of the turn goes on. */
+  stopTask(threadId: string, taskId: string): Promise<void>;
+  /**
+   * Moves the sub-agent the tool call started to the background, so the turn goes on without
+   * waiting for it. Resolves false if it wasn't running in the foreground.
+   */
+  backgroundTask(threadId: string, toolUseId: string): Promise<boolean>;
   openPath(path: string): Promise<void>;
 
   /** The plan's usage limits as last reported, or null before any session has reported them. */
   getUsage(): Promise<PlanUsage | null>;
+
+  /** The thread's browser page, or null if it has none open. */
+  getBrowser(threadId: string): Promise<BrowserState | null>;
+  /** Navigates the thread's page (opening one if needed); resolves once loading has started. */
+  navigateBrowser(threadId: string, navigation: BrowserNavigation): Promise<void>;
+  /** Closes the thread's page. */
+  closeBrowser(threadId: string): Promise<void>;
+  /**
+   * Shows the thread's page at this spot in the window, or hides it (null). Only hosts that draw the
+   * page themselves ("native") use it; elsewhere it does nothing.
+   */
+  placeBrowser(threadId: string, rect: BrowserRect | null): Promise<void>;
 
   getSettings(): Promise<Settings>;
   updateSettings(patch: Partial<Settings>): Promise<Settings>;
@@ -531,6 +663,58 @@ export function toolResultText(content: unknown): string {
       .join("\n");
   }
   return content == null ? "" : JSON.stringify(content, null, 2);
+}
+
+/** The image formats the timeline shows (raster only: no SVG), and the extension nimis saves each as. */
+export const IMAGE_EXTENSIONS: Readonly<Record<string, string>> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
+
+export function isShownImageType(mediaType: unknown): mediaType is string {
+  return typeof mediaType === "string" && Object.hasOwn(IMAGE_EXTENSIONS, mediaType);
+}
+
+/**
+ * An image block's media type and base64 data: in the Messages API's shape (`source: { type:
+ * "base64", media_type, data }`) or MCP's (`data`, `mimeType`). Null for anything else, including
+ * images given by URL. Stored blocks have empty data (see `withoutImageData`).
+ */
+export function imageBlockData(block: unknown): { shape: "source" | "mcp"; mediaType: unknown; data: string } | null {
+  const b = block as { type?: unknown; source?: { type?: unknown; media_type?: unknown; data?: unknown }; data?: unknown; mimeType?: unknown } | null;
+  if (b?.type !== "image") return null;
+  if (b.source?.type === "base64" && typeof b.source.data === "string") return { shape: "source", mediaType: b.source.media_type, data: b.source.data };
+  if (typeof b.data === "string") return { shape: "mcp", mediaType: b.mimeType, data: b.data };
+  return null;
+}
+
+/**
+ * An image a tool returned, as the timeline shows it: inline, for events stored with their image
+ * data (before nimis kept images out of the database), or a file nimis saved for the thread, which
+ * `NimisApi.toolImage` reads.
+ */
+export type ToolImage = { kind: "inline"; url: string } | { kind: "file"; threadId: string; name: string };
+
+/**
+ * A tool_result block's content split for display: the images it can show, and the text, with
+ * "[image]" only for images it can't. Images come as Anthropic content blocks (`source: { type:
+ * "base64", media_type, data }`) or in MCP's shape (`data`, `mimeType`); a stored one has its data
+ * dropped and the name of the file nimis saved it to in `nimisImage` (see `withoutImageData`).
+ */
+export function toolResultParts(content: unknown, threadId: string): { text: string; images: ToolImage[] } {
+  if (!Array.isArray(content)) return { text: toolResultText(content), images: [] };
+  const images: ToolImage[] = [];
+  const rest: unknown[] = [];
+  for (const block of content as { type?: unknown; nimisImage?: unknown }[]) {
+    if (block?.type !== "image") {
+      rest.push(block);
+      continue;
+    }
+    const image = imageBlockData(block);
+    const shown = isShownImageType(image?.mediaType);
+    if (shown && typeof block.nimisImage === "string" && block.nimisImage) images.push({ kind: "file", threadId, name: block.nimisImage });
+    else if (shown && image!.data) images.push({ kind: "inline", url: `data:${image!.mediaType};base64,${image!.data}` });
+    // One that can't be shown still says there was an image.
+    else rest.push(block);
+  }
+  return { text: toolResultText(rest), images };
 }
 
 /** A thread whose session is working on a turn (including waiting for an approval). */
