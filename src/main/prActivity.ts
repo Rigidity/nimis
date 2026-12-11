@@ -1,0 +1,56 @@
+// What's new on a PR a thread is implementing, between two looks at GitHub (failed checks, review
+// comments, a request for changes), and the message nimis sends the thread about it, when
+// Settings.notifyPrActivity is on. Pure functions, so they're tested on their own.
+
+import type { FailedCheck, PrStatus } from "@shared/types";
+
+/** What happened on a PR since nimis last looked. */
+export interface PrActivity {
+  /** Checks that failed since: newly failed ones, or every failed one on a new commit. */
+  failed: FailedCheck[];
+  /** How many more review threads are unresolved than before. */
+  newThreads: number;
+  /** A reviewer asked for changes, and hadn't before. */
+  changesRequested: boolean;
+}
+
+/**
+ * What's new between two statuses of the same PR, or null if nothing worth telling the thread. The
+ * first status nimis sees (`before` null) is only a starting point: nimis can't tell what the thread
+ * already knows about, so it says nothing.
+ */
+export function prActivity(before: PrStatus | null, after: PrStatus | null): PrActivity | null {
+  if (!before || !after) return null;
+  const known = after.head === before.head ? new Set(before.failed.map((c) => c.name)) : new Set<string>();
+  const failed = after.failed.filter((c) => !known.has(c.name));
+  const newThreads = Math.max(0, after.unresolved - before.unresolved);
+  const changesRequested = after.review === "changes-requested" && before.review !== "changes-requested";
+  return failed.length || newThreads || changesRequested ? { failed, newThreads, changesRequested } : null;
+}
+
+/** How nimis's own messages to a thread start, so it's clear the user didn't write them. */
+export const NIMIS_NOTE = "From nimis:";
+
+/** The message telling a thread what happened on its PR `repo#number`. */
+export function prActivityMessage(repo: string, number: number, activity: PrActivity): string {
+  const pr = `PR ${repo}#${number}`;
+  const parts: string[] = [];
+  if (activity.failed.length) {
+    const checks = activity.failed.map((c) => `- \`${c.name}\`${c.summary ? `: ${c.summary}` : ""}${c.url ? ` (${c.url})` : ""}`);
+    parts.push(
+      `Checks failed on ${pr}:\n${checks.join("\n")}\n\n` +
+        `Find out why (\`gh pr checks ${number} -R ${repo}\` lists them; for GitHub Actions, \`gh run view <run id> -R ${repo} --log-failed\` shows the failed steps' logs), fix it and push.`,
+    );
+  }
+  if (activity.newThreads || activity.changesRequested) {
+    const what = [
+      activity.changesRequested && "a reviewer requested changes",
+      activity.newThreads && `${activity.newThreads} new unresolved review ${activity.newThreads === 1 ? "thread" : "threads"}`,
+    ].filter(Boolean);
+    parts.push(
+      `New review comments on ${pr}: ${what.join("; ")}. ` +
+        `Read them (\`gh pr view ${number} -R ${repo} --comments\` for reviews, \`gh api repos/${repo}/pulls/${number}/comments\` for comments on the code), address them and push.`,
+    );
+  }
+  return `${NIMIS_NOTE} ${parts.join("\n\n")}\n\nIf you can't sort this out yourself, say why and stop, so the user can step in.`;
+}

@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import { BROWSER_TOOL_PREFIX, type EffortLevel, type ForkOrigin, type PermissionMode, type Thread } from "@shared/types";
+import { BROWSER_TOOL_PREFIX, type EffortLevel, type ForkOrigin, type PermissionMode, type PrStatus, type Thread } from "@shared/types";
 import type { MessageContent } from "../main/attachments";
+import { NIMIS_NOTE } from "../main/prActivity";
 import { RESUME_NUDGE, type Transcript } from "../main/resume";
 import type { AgentRunner, RunnerHooks, SafetyCheck } from "../main/runner";
 import type { FakeGitHub, FakeItem } from "./fakeGitHub";
@@ -68,6 +69,11 @@ export interface FakeRunnerOptions {
  *              fake GitHub, then reads it back with `gh pr view <n>`, which shows nimis it's merged;
  *              nimis settles the thread after the turn if all its PRs are done
  * - "closepr"  closes the thread's open PR with `gh pr close`, the same way
+ * - "redci", "greenci", "changesreq", "approvepr"
+ *              play CI or a reviewer on the thread's open PR in the fake GitHub (no tool call): a new
+ *              push fails checks `test` and `lint`, or passes them all; a reviewer requests changes
+ *              with two comments, or approves. nimis shows it on the PR's link after its next look
+ *              at GitHub, and with Settings.notifyPrActivity on, tells the thread about failures and comments
  * - "browse"   drives the thread's browser with nimis's real browser tools: navigate to the demo
  *              page, snapshot it, click its About link and take a screenshot (each needs approval
  *              in "Ask before tools" mode)
@@ -230,6 +236,16 @@ export class FakeRunner implements AgentRunner {
       type: "rate_limit_event",
       rate_limit_info: { status: "allowed", unifiedWindows: { five_hour: window(fakeUsage.fiveHour), seven_day: window(fakeUsage.weekly, burn ? 0.3 : undefined) } },
     });
+  }
+
+  /** Plays CI or a reviewer on the thread's open PR in the fake GitHub; says what changed. */
+  private runCiTrigger(trigger: keyof typeof CI_TRIGGERS): string {
+    const github = this.github;
+    const pr = github?.openPrsFrom(this.branch)[0];
+    if (!github || !pr) return `(The fake ${trigger} needs an open PR from ${this.branch}: send "openpr" first.)`;
+    const { say, change } = CI_TRIGGERS[trigger];
+    github.setStatus(github.repo, pr.number, change(pr.status ?? { head: null, checks: null, failed: [], review: null, unresolved: 0 }));
+    return `(In the fake GitHub, ${say} on ${github.repo}#${pr.number}.)`;
   }
 
   /** What a PR trigger's command does in the fake GitHub, once it's allowed to run. */
@@ -439,7 +455,8 @@ export class FakeRunner implements AgentRunner {
         const t = setTimeout(resolve, ms * this.timeScale);
         abort.signal.addEventListener("abort", () => (clearTimeout(t), reject(new Error("interrupted"))), { once: true });
       });
-    const lower = text.toLowerCase();
+    // nimis's own notes (a PR's checks failed, say) get a plain echo, whatever trigger words they happen to contain.
+    const lower = text.startsWith(NIMIS_NOTE) ? "" : text.toLowerCase();
     let steps = 1;
     const costBefore = this.totalCost;
     const result = (fields: Record<string, unknown>) => {
@@ -515,8 +532,11 @@ export class FakeRunner implements AgentRunner {
         return;
       }
 
+      const ciTrigger = (Object.keys(CI_TRIGGERS) as (keyof typeof CI_TRIGGERS)[]).find((w) => lower.includes(w));
       const prTrigger = (Object.keys(PR_TRIGGERS) as (keyof typeof PR_TRIGGERS)[]).find((w) => lower.includes(w));
-      if (prTrigger) {
+      if (ciTrigger) {
+        this.assistant([{ type: "text", text: this.runCiTrigger(ciTrigger) }]);
+      } else if (prTrigger) {
         steps++;
         const trigger = PR_TRIGGERS[prTrigger];
         const bash = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: trigger.command(this.branch), description: trigger.description } };
@@ -876,6 +896,27 @@ const PR_TRIGGERS = {
   mergepr: { command: () => "gh pr merge --squash", description: "Merge the PR", state: "merged", done: "Squashed and merged" },
   closepr: { command: () => "gh pr close", description: "Close the PR", state: "closed", done: "Closed" },
 } as const;
+
+/** A commit after `head`, for checks that ran again on a new push. */
+const nextCommit = (head: string | null) => `c${Number(head?.slice(1) || 0) + 1}`;
+
+/** The fake agent's CI and review triggers: what each does to the thread's open PR in the fake GitHub. */
+const CI_TRIGGERS: Record<"redci" | "greenci" | "changesreq" | "approvepr", { say: string; change: (s: PrStatus) => Partial<PrStatus> }> = {
+  redci: {
+    say: "a new push failed the `test` and `lint` checks",
+    change: (s) => ({
+      head: nextCommit(s.head),
+      checks: "failing",
+      failed: [
+        { name: "test", url: "https://github.com/octo/demo/actions/runs/1/job/2", summary: "2 tests failed" },
+        { name: "lint", url: null, summary: null },
+      ],
+    }),
+  },
+  greenci: { say: "a new push passed every check", change: (s) => ({ head: nextCommit(s.head), checks: "passing", failed: [] }) },
+  changesreq: { say: "a reviewer requested changes, with two comments", change: (s) => ({ review: "changes-requested", unresolved: s.unresolved + 2 }) },
+  approvepr: { say: "a reviewer approved, resolving every comment", change: () => ({ review: "approved", unresolved: 0 }) },
+};
 
 /** What a PR trigger's command printed, and the PR it merged or closed. */
 type PrOutcome = { text: string; failed: boolean; changed?: FakeItem };

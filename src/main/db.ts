@@ -8,6 +8,7 @@ import type {
   LinkSource,
   MessageAttachment,
   PermissionMode,
+  PrStatus,
   Project,
   QueuedMessage,
   Schedule,
@@ -251,6 +252,8 @@ export const MIGRATIONS = [
    )
    WHERE r.cost IS NOT NULL AND r.cost >= 0
    ORDER BY r.at, r.n;`,
+  // An open PR's checks and reviews (PrStatus as JSON), as GitHub last reported them.
+  `ALTER TABLE thread_links ADD COLUMN pr_status TEXT;`,
 ];
 
 /**
@@ -323,6 +326,7 @@ function toLink(r: Row): LinkRecord {
     source: r.source as LinkSource,
     title: (r.title as string | null) ?? null,
     state: (r.state as string | null) ?? null,
+    pr: r.pr_status ? (JSON.parse(r.pr_status as string) as PrStatus) : null,
     createdAt: r.created_at as number,
     updatedAt: r.updated_at as number,
     dismissed: r.dismissed === 1,
@@ -674,12 +678,12 @@ export class Store {
   saveLink(l: LinkRecord): void {
     this.db
       .prepare(
-        `INSERT INTO thread_links (id, thread_id, kind, ref, url, role, source, title, state, dismissed, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO thread_links (id, thread_id, kind, ref, url, role, source, title, state, pr_status, dismissed, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, url = excluded.url, role = excluded.role, source = excluded.source,
-           title = excluded.title, state = excluded.state, dismissed = excluded.dismissed, updated_at = excluded.updated_at`,
+           title = excluded.title, state = excluded.state, pr_status = excluded.pr_status, dismissed = excluded.dismissed, updated_at = excluded.updated_at`,
       )
-      .run(l.id, l.threadId, l.kind, l.ref, l.url, l.role, l.source, l.title, l.state, l.dismissed ? 1 : 0, l.createdAt, l.updatedAt);
+      .run(l.id, l.threadId, l.kind, l.ref, l.url, l.role, l.source, l.title, l.state, l.pr ? JSON.stringify(l.pr) : null, l.dismissed ? 1 : 0, l.createdAt, l.updatedAt);
   }
 
   /** Gives Jira links stored without a URL (no site was known) one on `site`. Returns the threads it changed. */

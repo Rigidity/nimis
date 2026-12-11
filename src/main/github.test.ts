@@ -24,6 +24,9 @@ const CLI_OUTPUT = JSON.stringify({
   errors: [{ type: "NOT_FOUND", path: ["repository", "n99999999"], message: "Could not resolve to an issue or pull request with the number of 99999999." }],
 });
 
+/** What an open PR with no checks and no reviews reads as. */
+const NO_STATUS = { head: null, checks: null, failed: [], review: null, unresolved: 0 };
+
 describe("buildQuery", () => {
   it("asks for each number and branch, passing names only as variables", () => {
     const { query, variables } = buildQuery({ repo: "acme/app", numbers: [12, 3], heads: ['x") { evil }', "main"] });
@@ -46,14 +49,67 @@ describe("parseAnswer", () => {
 
   it("reads states and kinds, leaves out numbers GitHub doesn't know, and keeps only the repository's or the user's branch PRs", () => {
     expect(parseAnswer(q, CLI_OUTPUT)).toEqual({
-      items: { 1: { kind: "github-pr", number: 1, title: "interactive pr list", state: "merged" } },
+      items: { 1: { kind: "github-pr", number: 1, title: "interactive pr list", state: "merged", pr: null } },
       heads: {
         trunk: [
-          { kind: "github-pr", number: 14000, title: "Mine, from my fork", state: "draft" },
-          { kind: "github-pr", number: 13000, title: "From the repository itself", state: "open" },
+          { kind: "github-pr", number: 14000, title: "Mine, from my fork", state: "draft", pr: NO_STATUS },
+          { kind: "github-pr", number: 13000, title: "From the repository itself", state: "open", pr: NO_STATUS },
         ],
       },
     });
+  });
+
+  it("reads an open PR's checks and reviews", () => {
+    const pr = {
+      __typename: "PullRequest",
+      number: 7,
+      title: "Retry",
+      state: "OPEN",
+      isDraft: false,
+      reviewDecision: "CHANGES_REQUESTED",
+      reviewThreads: { nodes: [{ isResolved: false }, { isResolved: true }, { isResolved: false }] },
+      commits: {
+        nodes: [
+          {
+            commit: {
+              oid: "abc",
+              statusCheckRollup: {
+                state: "FAILURE",
+                contexts: {
+                  nodes: [
+                    { __typename: "CheckRun", name: "test", conclusion: "FAILURE", title: "2 failed", summary: "x".repeat(400), detailsUrl: "https://ci/1" },
+                    { __typename: "CheckRun", name: "build", conclusion: "SUCCESS", title: null, summary: null, detailsUrl: "https://ci/2" },
+                    { __typename: "CheckRun", name: "slow", conclusion: null, title: null, summary: null, detailsUrl: null },
+                    { __typename: "CheckRun", name: "e2e", conclusion: "TIMED_OUT", title: "", summary: null, detailsUrl: null },
+                    { __typename: "StatusContext", context: "ci/legacy", state: "ERROR", description: "Broke", targetUrl: "https://legacy/3" },
+                    { __typename: "StatusContext", context: "ci/ok", state: "SUCCESS", description: null, targetUrl: null },
+                  ],
+                },
+              },
+            },
+          },
+        ],
+      },
+    };
+    const item = parseAnswer({ repo: "a/b", numbers: [7], heads: [] }, JSON.stringify({ data: { repository: { n7: pr } } })).items[7];
+    expect(item.pr).toMatchObject({ head: "abc", checks: "failing", review: "changes-requested", unresolved: 2 });
+    expect(item.pr!.failed.map((c) => [c.name, c.url])).toEqual([["test", "https://ci/1"], ["e2e", null], ["ci/legacy", "https://legacy/3"]]);
+    expect(item.pr!.failed[0].summary).toMatch(/^2 failed: x+…$/);
+    expect(item.pr!.failed[0].summary).toHaveLength(300);
+    expect(item.pr!.failed[1].summary).toBeNull();
+    expect(item.pr!.failed[2].summary).toBe("Broke");
+    // Pending, approved, and a commit with no checks at all.
+    const answer = (over: object) => parseAnswer({ repo: "a/b", numbers: [7], heads: [] }, JSON.stringify({ data: { repository: { n7: { ...pr, ...over } } } })).items[7].pr;
+    expect(answer({ reviewDecision: "APPROVED", commits: { nodes: [{ commit: { oid: "d", statusCheckRollup: { state: "PENDING", contexts: { nodes: [] } } } }] } })).toEqual({
+      head: "d",
+      checks: "pending",
+      failed: [],
+      review: "approved",
+      unresolved: 2,
+    });
+    expect(answer({ reviewDecision: null, reviewThreads: null, commits: { nodes: [{ commit: { oid: "e", statusCheckRollup: null } }] } })).toEqual({ ...NO_STATUS, head: "e" });
+    // A closed PR has none.
+    expect(answer({ state: "CLOSED" })).toBeNull();
   });
 
   it("reads issues", () => {

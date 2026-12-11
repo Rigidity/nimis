@@ -93,6 +93,7 @@ import {
   pickGitHubRepo,
   type ToolCall,
 } from "./links";
+import { prActivity, prActivityMessage } from "./prActivity";
 import { nimisMcp } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import type { PromptTemplate, TemplateInput } from "@shared/templates";
@@ -278,6 +279,7 @@ export const DEFAULT_SETTINGS: Settings = {
   jiraSite: "",
   autoLink: true,
   autoSettleMerged: true,
+  notifyPrActivity: false,
   snoozeMinutes: [...DEFAULT_SNOOZE_MINUTES],
   alertSound: true,
   alertBounce: true,
@@ -1449,6 +1451,13 @@ export class Backend {
    * `fromThread` is the thread whose agent sent it through nimis's tools; the user's own messages have none.
    */
   sendMessage(threadId: string, text: string, fromThread?: string, uploads?: AttachmentUpload[]): void {
+    // Writing to a snoozed thread yourself means you're back on it; another thread's agent doesn't.
+    this.deliverMessage(threadId, text, { fromThread, uploads, unsnooze: fromThread === undefined });
+  }
+
+  /** See sendMessage. `unsnooze` brings a snoozed thread back. */
+  private deliverMessage(threadId: string, text: string, how: { fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean }): void {
+    const { fromThread, uploads } = how;
     const thread = this.mustThread(threadId);
     this.checkCanSend(thread);
     const trimmed = text.trim();
@@ -1459,8 +1468,7 @@ export class Backend {
     // done, even if the message waits in the queue.
     this.cancelSettleAfterTurn(threadId);
     if (thread.settledAt !== null) this.unsettleThread(threadId);
-    // Writing to a snoozed thread yourself means you're back on it; another thread's agent doesn't.
-    if (thread.snoozedUntil !== null && fromThread === undefined) this.unsnoozeThread(threadId);
+    if (thread.snoozedUntil !== null && how.unsnooze) this.unsnoozeThread(threadId);
     const waiting = this.store.listQueue(threadId).length > 0 && !this.queuePaused.has(threadId);
     if (!this.resumes.has(threadId) && (isBusy(thread.status) || waiting)) {
       this.store.enqueue({ id: randomUUID(), threadId, text: trimmed, attachments, createdAt: Date.now() });
@@ -3057,20 +3065,49 @@ export class Backend {
       for (const link of thread.links) {
         const ref = parseGitHubRef(link.ref);
         const item = ref && answers.get(ref.repo.toLowerCase())?.items[ref.number];
-        if (item) found.push({ ...githubLink(ref.repo, item.kind, item.number), title: item.title, state: item.state });
+        if (item) found.push({ ...githubLink(ref.repo, item.kind, item.number), title: item.title, state: item.state, pr: item.pr });
       }
       for (const pr of (branchRepo && answers.get(branchRepo.toLowerCase())?.heads[thread.branch!]) || []) {
         // Opened from the thread's own branch: the thread is working on it.
-        found.push({ ...githubLink(branchRepo!, "github-pr", pr.number), role: "implementing", upgrades: true, title: pr.title, state: pr.state });
+        found.push({ ...githubLink(branchRepo!, "github-pr", pr.number), role: "implementing", upgrades: true, title: pr.title, state: pr.state, pr: pr.pr });
       }
       const fresh = found.filter((f) => !changed.has(`${threadId} ${f.ref.toLowerCase()}`));
+      const notices = this.prNotices(thread, fresh);
       if (fresh.length) this.saveLinks(threadId, fresh, "auto");
+      for (const notice of notices) this.sendNimisNote(threadId, notice);
       // What GitHub has now answered about counts again, if it was waiting for that after an unsettle.
       const unchecked = this.uncheckedSinceSettled.get(threadId);
       for (const ref of unchecked ?? []) {
         if (answers.has(parseGitHubRef(ref)?.repo ?? "")) unchecked!.delete(ref);
       }
       if (unchecked?.size === 0) this.uncheckedSinceSettled.delete(threadId);
+    }
+  }
+
+  /**
+   * The messages to send a thread about new failed checks and review comments on the PRs it's
+   * implementing, as GitHub now reports them in `found`; none unless Settings.notifyPrActivity is on.
+   */
+  private prNotices(thread: Thread, found: FoundLink[]): string[] {
+    if (!this.getSettings().notifyPrActivity || thread.settledAt !== null) return [];
+    // The thread's own PR is found twice, by number and by branch: one message for it.
+    const seen = new Set<string>();
+    return found.flatMap((f) => {
+      const link = thread.links.find((l) => l.ref.toLowerCase() === f.ref.toLowerCase());
+      const ref = parseGitHubRef(f.ref);
+      if (!ref || !link || link.kind !== "github-pr" || link.role !== "implementing" || f.pr === undefined || seen.has(link.id)) return [];
+      seen.add(link.id);
+      const activity = prActivity(link.pr, f.pr);
+      return activity ? [prActivityMessage(ref.repo, ref.number, activity)] : [];
+    });
+  }
+
+  /** Sends a thread a message from nimis itself, as the user would (it isn't unsnoozed). Logs why it couldn't, if it couldn't. */
+  private sendNimisNote(threadId: string, text: string): void {
+    try {
+      this.deliverMessage(threadId, text, { unsnooze: false });
+    } catch (err) {
+      console.warn(`[nimis] Couldn't tell thread ${threadId} about its PR: ${errorMessage(err)}`);
     }
   }
 

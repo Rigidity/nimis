@@ -197,6 +197,35 @@ export type LinkKind = "github-issue" | "github-pr" | "jira";
 /** A GitHub issue's or PR's state, as nimis stores it on a link. */
 export type GitHubState = "open" | "draft" | "merged" | "closed";
 
+/** How a PR's checks stand on its latest commit, as GitHub rolls them up. */
+export type ChecksState = "passing" | "failing" | "pending";
+
+/** What a PR's reviews decide, as GitHub sums them up. */
+export type ReviewState = "approved" | "changes-requested" | "review-required";
+
+/** A check that failed on a PR's latest commit. */
+export interface FailedCheck {
+  name: string;
+  /** Where its details are (a CI run's page), if GitHub gave one. */
+  url: string | null;
+  /** What the check said about itself (its output's title and summary, or a status's description), shortened; null if nothing. */
+  summary: string | null;
+}
+
+/** An open PR's CI and review status. */
+export interface PrStatus {
+  /** The commit the checks ran on, or null if GitHub didn't say. */
+  head: string | null;
+  /** Null when the commit has no checks. */
+  checks: ChecksState | null;
+  /** The checks that failed, when `checks` is "failing" (it can be "pending" with some failed already). */
+  failed: FailedCheck[];
+  /** Null when the repository doesn't require reviews and nobody has reviewed. */
+  review: ReviewState | null;
+  /** Review threads not resolved yet (of the first 100). */
+  unresolved: number;
+}
+
 /** What the thread is doing with the linked item. */
 export type LinkRole = "implementing" | "reviewing";
 
@@ -221,6 +250,8 @@ export interface ThreadLink {
   title: string | null;
   /** GitHub: "open", "draft", "merged" or "closed"; Jira: its status name. Null until known. */
   state: string | null;
+  /** An open or draft PR's checks and reviews, as GitHub last reported them. Null for anything else, or until GitHub has been asked. */
+  pr: PrStatus | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -480,6 +511,11 @@ export interface Settings {
   autoLink: boolean;
   /** Settle a thread once every PR linked to it has been merged or closed (seen happen, not already so when linked). */
   autoSettleMerged: boolean;
+  /**
+   * Send a thread a message when checks fail, or new review comments arrive, on a PR it's
+   * implementing, so it can fix them. Off by default, since each message starts a turn.
+   */
+  notifyPrActivity: boolean;
   /** The lengths a thread can be snoozed for, in minutes, shortest first. */
   snoozeMinutes: number[];
   /** Play a sound when a thread needs the user (it finished, failed or wants an approval). */

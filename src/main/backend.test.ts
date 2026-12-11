@@ -11,6 +11,7 @@ import { commit, isAlive, makeBackend, makeClone, makeProject, makeRepo, sh, stu
 import { Backend, type BackendOptions } from "./backend";
 import { GitHubUnavailable } from "./github";
 import { parseGitHubRef } from "./links";
+import { NIMIS_NOTE } from "./prActivity";
 import { threadLinkFor } from "../renderer/src/linkView";
 import { MIGRATIONS, Store } from "./db";
 import { type Calibration, withoutReadings } from "./usage";
@@ -3571,5 +3572,98 @@ describe("link status and auto-settle", () => {
     const count = t.github.queries.length;
     await new Promise((r) => setTimeout(r, 150));
     expect(t.github.queries.length).toBe(count);
+  });
+
+  it("keeps an open PR's checks and reviews on its link, and drops them once it's merged", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    const { ref, number } = t.pr(id);
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, ref)?.pr).toEqual({ head: "c1", checks: "pending", failed: [], review: "review-required", unresolved: 0 });
+    const failed = [{ name: "test", url: "https://ci.example/1", summary: "2 tests failed" }];
+    t.github.setStatus("acme/app", number, { checks: "failing", failed, review: "changes-requested", unresolved: 3 });
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, ref)?.pr).toEqual({ head: "c1", checks: "failing", failed, review: "changes-requested", unresolved: 3 });
+    const last = t.events.findLast((e) => e.type === "thread-updated" && e.thread.id === id);
+    expect(last?.type === "thread-updated" && last.thread.links[0].pr?.checks).toBe("failing");
+    // The same answer again changes nothing.
+    const updates = t.events.length;
+    await t.backend.refreshLinks(id);
+    expect(t.events.slice(updates).filter((e) => e.type === "thread-updated")).toEqual([]);
+    // Off by default: nothing was sent to the thread.
+    expect(t.backend.getSettings().notifyPrActivity).toBe(false);
+    expect(t.backend.getEvents(id).filter((e) => e.event.kind === "user")).toHaveLength(1);
+    t.github.setState("acme/app", number, "merged");
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, ref)).toMatchObject({ state: "merged", pr: null });
+    t.backend.shutdown();
+  });
+
+  it("tells a thread about failed checks and new review comments on the PR it implements, once each, when that's on", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ notifyPrActivity: true, autoSettleMerged: false });
+    const id = await t.start("openpr");
+    const { ref, number } = t.pr(id);
+    const notes = () => t.backend.getEvents(id).flatMap((e) => (e.event.kind === "user" && e.event.text.startsWith(NIMIS_NOTE) ? [e.event.text] : []));
+    /** Looks at GitHub, then waits for any turn that started to end. */
+    const refresh = async () => {
+      await t.backend.refreshLinks(id);
+      await waitFor(() => t.statusOf(id) === "idle", "the turn");
+    };
+    // The first status nimis sees (checks running, after the turn that opened it) is where it starts from.
+    await refresh();
+    expect(t.link(id, ref)?.pr?.checks).toBe("pending");
+    expect(notes()).toEqual([]);
+    t.github.setStatus("acme/app", number, { checks: "failing", failed: [{ name: "lint", url: null, summary: null }] });
+    await refresh();
+    expect(notes()).toHaveLength(1);
+    // Another failure on the same commit: only that one is news.
+    t.github.setStatus("acme/app", number, { failed: [{ name: "lint", url: null, summary: null }, { name: "test", url: "https://ci.example/1", summary: "2 tests failed" }] });
+    await refresh();
+    expect(notes()).toHaveLength(2);
+    expect(notes()[1]).toContain(`Checks failed on PR ${ref}:\n- \`test\`: 2 tests failed (https://ci.example/1)`);
+    expect(notes()[1]).not.toContain("`lint`");
+    // Unchanged: nothing more, even after the turn the note started looked at GitHub again.
+    await refresh();
+    expect(notes()).toHaveLength(2);
+    // The same checks failing on a new push is news.
+    t.github.setStatus("acme/app", number, { head: "c2" });
+    await refresh();
+    expect(notes()).toHaveLength(3);
+    expect(notes()[2]).toContain("`lint`");
+    // Review comments and a request for changes.
+    t.github.setStatus("acme/app", number, { review: "changes-requested", unresolved: 2 });
+    await refresh();
+    expect(notes()).toHaveLength(4);
+    expect(notes()[3]).toContain(`New review comments on PR ${ref}: a reviewer requested changes; 2 new unresolved review threads.`);
+    // Fewer unresolved comments isn't news.
+    t.github.setStatus("acme/app", number, { unresolved: 1 });
+    await refresh();
+    expect(notes()).toHaveLength(4);
+    t.backend.shutdown();
+  });
+
+  it("doesn't tell a thread about PRs it's reviewing, and doesn't wake a snoozed one", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ notifyPrActivity: true });
+    const id = await t.start("openpr");
+    const { ref, number } = t.pr(id);
+    await t.backend.refreshLinks(id);
+    const users = () => t.backend.getEvents(id).filter((e) => e.event.kind === "user").length;
+    const before = users();
+    t.backend.setLinkRole(id, t.link(id, ref)!.id, "reviewing");
+    t.github.setStatus("acme/app", number, { checks: "failing", failed: [{ name: "test", url: null, summary: null }] });
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, ref)?.pr?.checks).toBe("failing");
+    expect(users()).toBe(before);
+    // Implementing again, and snoozed: told, and still snoozed.
+    t.backend.setLinkRole(id, t.link(id, ref)!.id, "implementing");
+    t.backend.snoozeThread(id, 60);
+    t.github.setStatus("acme/app", number, { review: "changes-requested" });
+    await t.backend.refreshLinks(id);
+    await waitFor(() => t.statusOf(id) === "idle", "the turn");
+    expect(users()).toBe(before + 1);
+    expect(t.thread(id)!.snoozedUntil).not.toBeNull();
+    t.backend.shutdown();
   });
 });

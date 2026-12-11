@@ -3,7 +3,7 @@
 // tested; Links.tsx renders it.
 
 import { GITHUB_URL_SOURCE, itemAtUrl, JIRA_URL_SOURCE } from "@shared/links";
-import type { GitHubState, LinkKind, LinkSource, ThreadLink } from "@shared/types";
+import type { ChecksState, GitHubState, LinkKind, LinkSource, PrStatus, ReviewState, ThreadLink } from "@shared/types";
 
 /** "#12" for an issue or PR in the project's own repository, else the ref as stored ("owner/repo#12", "CLD-1234"). */
 export function shortRef(ref: string, repo: string | null): string {
@@ -28,6 +28,33 @@ export function githubState(link: Pick<ThreadLink, "kind" | "state">): GitHubSta
   return state === "open" || state === "draft" || state === "merged" || state === "closed" ? state : null;
 }
 
+/** An open or draft PR's checks and reviews, to show next to it; null for anything else, or while GitHub hasn't been asked. */
+export function prStatus(link: Pick<ThreadLink, "kind" | "state" | "pr">): PrStatus | null {
+  const state = githubState(link);
+  return link.kind === "github-pr" && (state === "open" || state === "draft") ? link.pr : null;
+}
+
+export const CHECKS_LABEL: Record<ChecksState, string> = { passing: "Checks passed", failing: "Checks failed", pending: "Checks running" };
+
+export const REVIEW_LABEL: Record<ReviewState, string> = { approved: "Approved", "changes-requested": "Changes requested", "review-required": "Review required" };
+
+/** "2 unresolved comments", or null for none. */
+export function unresolvedLabel(n: number): string | null {
+  return n ? `${n} unresolved ${n === 1 ? "comment" : "comments"}` : null;
+}
+
+/** A PR's checks and reviews as tooltip lines: "Checks failed: test, lint", "Changes requested · 2 unresolved comments". */
+export function prStatusLines(pr: PrStatus): string[] {
+  const lines: string[] = [];
+  const failed = pr.failed.map((c) => c.name).join(", ");
+  if (pr.checks === "failing" && failed) lines.push(`${CHECKS_LABEL.failing}: ${failed}`);
+  else if (pr.checks === "pending" && failed) lines.push(`${CHECKS_LABEL.pending}, failed so far: ${failed}`);
+  else if (pr.checks) lines.push(CHECKS_LABEL[pr.checks]);
+  const review = [pr.review && REVIEW_LABEL[pr.review], unresolvedLabel(pr.unresolved)].filter(Boolean).join(" · ");
+  if (review) lines.push(review);
+  return lines;
+}
+
 /** Why a Jira link can't be opened: no Jira site is known yet. */
 export const NO_JIRA_SITE = "nimis doesn't know your Jira site yet, so this ticket can't be opened. Set it in Settings.";
 
@@ -36,6 +63,8 @@ export function linkTooltip(link: ThreadLink): string[] {
   const lines = [`${KIND_NAME[link.kind]} ${link.ref}`];
   if (link.title) lines.push(link.title);
   lines.push([link.state, link.role, SOURCE_LABEL[link.source]].filter(Boolean).map((w) => `${w!.charAt(0).toUpperCase()}${w!.slice(1)}`).join(" · "));
+  const pr = prStatus(link);
+  if (pr) lines.push(...prStatusLines(pr));
   if (!link.url) lines.push(NO_JIRA_SITE);
   return lines;
 }

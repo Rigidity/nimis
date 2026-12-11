@@ -342,6 +342,7 @@ describe("mergeLink", () => {
     source: "auto",
     title: null,
     state: null,
+    pr: null,
     createdAt: 1,
     updatedAt: 1,
     dismissed: false,

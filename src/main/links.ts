@@ -3,7 +3,7 @@
 // the backend feeds them user messages, tool calls with their results, and branch names.
 
 import { GITHUB_URL_SOURCE, GITHUB_URL_TARGET, JIRA_URL_SOURCE, JIRA_URL_TARGET } from "@shared/links";
-import type { GitHubState, LinkKind, LinkRole, LinkSource, ThreadLink } from "@shared/types";
+import type { GitHubState, LinkKind, LinkRole, LinkSource, PrStatus, ThreadLink } from "@shared/types";
 import type { Remote } from "./git";
 
 /** A link as found in a message, tool call or target typed by hand, before it's stored. */
@@ -20,6 +20,8 @@ export interface FoundLink {
   upgrades?: boolean;
   title?: string;
   state?: string;
+  /** A PR's checks and reviews, from GitHub: null clears them (it was merged or closed); left out, they're kept. */
+  pr?: PrStatus | null;
 }
 
 /** What links are resolved against. */
@@ -515,6 +517,7 @@ export function mergeLink(
         source,
         title: found.title ?? null,
         state: found.state ?? null,
+        pr: found.pr ?? null,
         createdAt: fresh.now,
         updatedAt: fresh.now,
         dismissed: false,
@@ -531,6 +534,8 @@ export function mergeLink(
   if (!next.url && found.url) next.url = found.url;
   if (found.title) next.title = found.title;
   if (found.state) next.state = found.state;
+  // Kept as it was when GitHub says the same, so an unchanged status isn't a change.
+  if (found.pr !== undefined && JSON.stringify(found.pr) !== JSON.stringify(existing.pr)) next.pr = found.pr;
   if (source === "auto") {
     if (found.upgrades && existing.source === "auto" && existing.role === "reviewing" && found.role === "implementing") next.role = "implementing";
   } else {
