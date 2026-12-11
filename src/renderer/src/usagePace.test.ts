@@ -51,14 +51,18 @@ describe("windowPace", () => {
     expect(describePace(windowPace(fiveHour(0.49, 0.5), now)!)).toBe("On pace — at this pace you'll use ~98% by reset.");
   });
 
-  it("doesn't tell the pace in the first tenth of a window", () => {
+  it("compares usage with the elapsed share in the first tenth of a window, without projecting", () => {
     const pace = windowPace(fiveHour(0.05, 0.09), now)!;
-    expect(pace).toMatchObject({ state: "early", projected: null, untilLimitMs: null });
-    expect(describePace(pace)).toBe("Too early in the window to tell the pace.");
-    // One session early in the week isn't read as far over pace.
-    const week = windowPace({ id: "seven_day", utilization: 0.03, resetsAt: now + 7 * day - 20 * minute, status: "allowed" }, now)!;
-    expect(week.state).toBe("early");
-    expect(windowPace(fiveHour(0.15, 0.11), now)!.state).toBe("deficit");
+    expect(pace).toMatchObject({ state: "reserve", early: true, projected: null, untilLimitMs: null, backOnPaceMs: null });
+    expect(describePace(pace)).toBe("4% in reserve — you can use 4% more before you're over pace.");
+    // One session early in the week reads as how long until it's back on pace, not as heading past the limit.
+    const week = windowPace({ id: "seven_day", utilization: 0.15, resetsAt: now + 7 * day - 12 * hour, status: "allowed" }, now)!;
+    expect(week).toMatchObject({ state: "deficit", early: true, projected: null, untilLimitMs: null });
+    // 15% of a week is about 25.2 hours, 12 of which have gone by.
+    expect(week.backOnPaceMs).toBeCloseTo(0.15 * 7 * day - 12 * hour, -3);
+    expect(describePace(week)).toBe("8% over pace — back on pace in ~13h 12m if you stop now.");
+    expect(describePace(windowPace(fiveHour(0.05, 0.06), now)!)).toBe("On pace.");
+    expect(windowPace(fiveHour(0.15, 0.11), now)!).toMatchObject({ state: "deficit", early: false });
   });
 
   it("says when the limit is reached, used up or refused", () => {
@@ -81,7 +85,7 @@ describe("windowPace", () => {
 
   it("keeps a reset time further off than the window's length at the window's start", () => {
     const pace = windowPace(fiveHour(0.1, 0, { resetsAt: now + 6 * hour }), now)!;
-    expect(pace).toMatchObject({ elapsed: 0, state: "early", projected: null });
+    expect(pace).toMatchObject({ elapsed: 0, state: "deficit", early: true, projected: null });
   });
 
   it("works for weekly windows", () => {
@@ -171,6 +175,6 @@ describe("the recent pace", () => {
 
   it("isn't used too early in the window", () => {
     const pace = windowPace(week(0.08, 7 * day - 5 * hour, [[60, 0.02]]), now)!;
-    expect(pace).toMatchObject({ state: "early", projected: null, recent: false });
+    expect(pace).toMatchObject({ early: true, projected: null, recent: false });
   });
 });
