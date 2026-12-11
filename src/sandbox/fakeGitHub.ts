@@ -22,7 +22,7 @@ export interface FakeGitHubOptions {
  * A stand-in for GitHub, so link states, CI and review status, PR discovery and auto-settle can be
  * exercised without gh or a network. The fake agent opens, merges and closes PRs in it ("openpr",
  * "mergepr", "closepr") and plays CI, reviewers and the base branch on them ("redci", "greenci",
- * "changesreq", "approvepr", "conflictpr", "unconflictpr"), and tests change it directly.
+ * "changesreq", "approvepr", "conflictpr", "resolvepr"), and tests change it directly.
  */
 export class FakeGitHub implements GitHub {
   readonly repo: string;

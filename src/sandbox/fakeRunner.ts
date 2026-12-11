@@ -73,7 +73,7 @@ export interface FakeRunnerOptions {
  *              fake GitHub, then reads it back with `gh pr view <n>`, which shows nimis it's merged;
  *              nimis settles the thread after the turn if all its PRs are done
  * - "closepr"  closes the thread's open PR with `gh pr close`, the same way
- * - "redci", "greenci", "changesreq", "approvepr", "conflictpr", "unconflictpr"
+ * - "redci", "greenci", "changesreq", "approvepr", "conflictpr", "resolvepr"
  *              play CI, a reviewer or the base branch on the thread's open PR in the fake GitHub (no
  *              tool call): a new push fails checks `test` and `lint`, or passes them all; a reviewer
  *              requests changes with two comments, or approves; the base moves on and conflicts with
@@ -926,7 +926,7 @@ const PR_TRIGGERS = {
 const nextCommit = (head: string | null) => `c${Number(head?.slice(1) || 0) + 1}`;
 
 /** The fake agent's CI and review triggers: what each does to the thread's open PR in the fake GitHub. */
-const CI_TRIGGERS: Record<"redci" | "greenci" | "changesreq" | "approvepr" | "conflictpr" | "unconflictpr", { say: string; change: (s: PrStatus) => Partial<PrStatus> }> = {
+const CI_TRIGGERS: Record<"redci" | "greenci" | "changesreq" | "approvepr" | "conflictpr" | "resolvepr", { say: string; change: (s: PrStatus) => Partial<PrStatus> }> = {
   redci: {
     say: "a new push failed the `test` and `lint` checks",
     change: (s) => ({
@@ -943,7 +943,7 @@ const CI_TRIGGERS: Record<"redci" | "greenci" | "changesreq" | "approvepr" | "co
   changesreq: { say: "a reviewer requested changes, with two comments", change: (s) => ({ review: "changes-requested", unresolved: s.unresolved + 2 }) },
   approvepr: { say: "a reviewer approved, resolving every comment", change: () => ({ review: "approved", unresolved: 0 }) },
   conflictpr: { say: "the base branch moved on and now conflicts with it", change: () => ({ conflicts: true }) },
-  unconflictpr: { say: "a new push resolved its conflicts with the base branch", change: (s) => ({ head: nextCommit(s.head), conflicts: false }) },
+  resolvepr: { say: "a new push resolved its conflicts with the base branch", change: (s) => ({ head: nextCommit(s.head), conflicts: false }) },
 };
 
 /** What a PR trigger's command printed, and the PR it merged or closed. */
