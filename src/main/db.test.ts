@@ -50,6 +50,10 @@ describe("Store", () => {
       before.appendEvent("plan", usage());
       before.appendEvent("plan", { kind: "interrupted" });
       before.appendEvent("plan", result({ total_cost_usd: 0.8, model_usage_since_last_result: { a: { costUSD: 0.3 } } }));
+      // A new session that hasn't reported usage yet: no shares of its own, nor the turn's before it.
+      // Its turn-cost report is missing a model's cost, so the cost is the rise in the running total.
+      before.appendEvent("plan", { kind: "user", text: "next" });
+      before.appendEvent("plan", result({ total_cost_usd: 1.2, model_usage_since_last_result: { a: { costUSD: 0.1 }, b: {} } }));
       // On an API key with an older CLI: only the session's running total, which a crash starts again.
       addThread(before, "key", "On a key");
       before.appendEvent("key", result({ total_cost_usd: 1 }));
@@ -62,11 +66,12 @@ describe("Store", () => {
       expect(turns.map(({ threadId, shares, threadTitle, projectName }) => ({ threadId, shares, threadTitle, projectName }))).toEqual([
         { threadId: "plan", shares: { five_hour: 0.02 }, threadTitle: "On a plan", projectName: "Project" },
         { threadId: "plan", shares: {}, threadTitle: "On a plan", projectName: "Project" },
+        { threadId: "plan", shares: null, threadTitle: "On a plan", projectName: "Project" },
         { threadId: "key", shares: null, threadTitle: "On a key", projectName: "Project" },
         { threadId: "key", shares: null, threadTitle: "On a key", projectName: "Project" },
         { threadId: "key", shares: null, threadTitle: "On a key", projectName: "Project" },
       ]);
-      expect(turns.map((u) => u.costUsd)).toEqual([0.5, 0.3, 1, 0.5, expect.closeTo(0.3)]);
+      expect(turns.map((u) => u.costUsd)).toEqual([0.5, 0.3, expect.closeTo(0.4), 1, 0.5, expect.closeTo(0.3)]);
     });
 
     it("keeps a turn after its thread and project are gone, under the thread's final title", () => {

@@ -183,7 +183,7 @@ export const MIGRATIONS = [
    FROM (
      SELECT ev.thread_id, ev.seq, ev.at, ev.rowid AS n, CASE
        WHEN json_type(ev.json, '$.message.model_usage_since_last_result') = 'object'
-         AND NOT EXISTS (SELECT 1 FROM json_each(ev.json, '$.message.model_usage_since_last_result') AS m WHERE json_type(m.value, '$.costUSD') NOT IN ('real', 'integer'))
+         AND NOT EXISTS (SELECT 1 FROM json_each(ev.json, '$.message.model_usage_since_last_result') AS m WHERE coalesce(CASE WHEN m.type = 'object' THEN json_type(m.value, '$.costUSD') END, '') NOT IN ('real', 'integer'))
          AND EXISTS (SELECT 1 FROM json_each(ev.json, '$.message.model_usage_since_last_result'))
        THEN (SELECT sum(json_extract(m.value, '$.costUSD')) FROM json_each(ev.json, '$.message.model_usage_since_last_result') AS m)
        WHEN json_type(ev.json, '$.message.total_cost_usd') IN ('real', 'integer') THEN

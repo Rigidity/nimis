@@ -48,9 +48,9 @@ describe("summarizeUsage", () => {
     expect(s.unestimated).toBe(2);
   });
 
-  it("ranks projects and threads by what they used, with each thread's latest title", () => {
+  it("ranks projects and threads by what they used", () => {
     const turns = [
-      turn({ threadId: "a", threadTitle: "A (old title)", costUsd: 0.5 }),
+      turn({ threadId: "a", threadTitle: "A", costUsd: 0.5 }),
       turn({ threadId: "b", threadTitle: "B", projectId: "p2", projectName: null, threadExists: false, costUsd: 2 }),
       turn({ threadId: "a", threadTitle: "A", costUsd: 1 }),
     ];

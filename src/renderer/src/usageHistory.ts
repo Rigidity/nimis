@@ -128,8 +128,6 @@ export function summarizeUsage(turns: readonly TurnUsage[], measure: UsageMeasur
     project.turns++;
     projects.set(turn.projectId, project);
     const thread = threads.get(turn.threadId) ?? { threadId: turn.threadId, title: turn.threadTitle, exists: turn.threadExists, projectName: turn.projectName, value: 0, turns: 0 };
-    // Turns come oldest first, so the latest one's title and project win.
-    Object.assign(thread, { title: turn.threadTitle, exists: turn.threadExists, projectName: turn.projectName });
     thread.value += value;
     thread.turns++;
     threads.set(turn.threadId, thread);

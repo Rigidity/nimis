@@ -29,7 +29,7 @@ const dayName = (start: number, today: number, style: "short" | "long" = "long")
     : new Date(start).toLocaleDateString(undefined, style === "short" ? { month: "short", day: "numeric" } : { weekday: "short", month: "short", day: "numeric" });
 
 /**
- * The turns of the longest range, refetched as turns finish and as threads change (a rename) or are
+ * The turns of the longest range, refetched as threads change (a turn finishes, a rename) or are
  * deleted. Days roll over without a refetch: the view works them out again each minute.
  */
 function useTurnHistory(): TurnUsage[] | null {
@@ -43,8 +43,8 @@ function useTurnHistory(): TurnUsage[] | null {
       timer = setTimeout(() => setRefresh((n) => n + 1), 500);
     };
     const off = window.nimis.onEvent((e) => {
+      // A finished turn's row is written before its result updates the thread.
       if (e.type === "thread-deleted" || e.type === "thread-updated") later();
-      if (e.type === "thread-event" && e.event.event.kind === "sdk" && (e.event.event.message as { type?: string }).type === "result") later();
     });
     return () => {
       off();
