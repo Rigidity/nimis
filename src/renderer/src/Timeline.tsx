@@ -1,5 +1,5 @@
 import { AlertCircle, Bot, CircleStop, PanelRightOpen, FilePen, FileText, FolderGit2, Globe, ListTodo, RotateCcw, Search, ShieldAlert, SquareTerminal, type LucideIcon } from "lucide-react";
-import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, type StoredEvent } from "@shared/types";
 import { Conversation, ConversationContent, ConversationScrollButton } from "@/components/ai-elements/conversation";
@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils";
 import { AttachmentList } from "./Attachments";
 import { AutoSettledRow, LinkedRow, RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
 import { useLiveTasks, useThreadPartial } from "./state";
+import { EARLIER_ROWS, firstShownRow, rowOfMessage } from "./timelineWindow";
 import { SubagentControls, SubagentList, SubagentSheet, SubagentStats, SubagentStatusBadge, subagentName } from "./Subagents";
 import {
   type AgentApproval,
@@ -153,18 +154,21 @@ function formatDuration(ms: number): string {
 }
 
 /**
- * Where each thread was left, for this session: "bottom" when it was following the end,
- * else its scrollTop. Threads with no entry open at the bottom.
+ * Where each thread was left, for this session: "bottom" when it was following the end, else its
+ * scrollTop and the first row it had mounted, so the same rows are there to scroll back to.
+ * Threads with no entry open at the bottom.
  */
-const savedScroll = new Map<string, number | "bottom">();
+const savedScroll = new Map<string, "bottom" | { top: number; from: number }>();
 
 /**
  * Puts a thread back where it was when it was last open, or at the bottom, before the first
  * paint, and records where it's left when it closes. Without this the timeline would animate
  * down from the top every time a thread is opened.
  */
-function ScrollMemory({ threadId }: { threadId: string }) {
+function ScrollMemory({ threadId, from }: { threadId: string; from: number }) {
   const { scrollRef, stopScroll, state } = useStickToBottomContext();
+  const fromRef = useRef(from);
+  fromRef.current = from;
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -174,7 +178,7 @@ function ScrollMemory({ threadId }: { threadId: string }) {
     } else {
       // Let go of the bottom first, so the library doesn't pull the thread back down to it.
       stopScroll();
-      el.scrollTop = saved;
+      el.scrollTop = saved.top;
     }
     // Tracked as it scrolls rather than read on the way out, when it can already read 0.
     let top = el.scrollTop;
@@ -186,7 +190,7 @@ function ScrollMemory({ threadId }: { threadId: string }) {
       el.removeEventListener("scroll", onScroll);
       // The library's lock, not the distance from the end: while content streams in, its scroll
       // animation trails the end by hundreds of pixels even though the thread is following it.
-      savedScroll.set(threadId, state.isAtBottom ? "bottom" : top);
+      savedScroll.set(threadId, state.isAtBottom ? "bottom" : { top, from: fromRef.current });
     };
   }, [threadId, scrollRef, stopScroll, state]);
   return null;
@@ -236,6 +240,38 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
     };
   }, [focus]);
   return null;
+}
+
+/**
+ * Mounts the rows above the ones shown once the reader scrolls within a screen or so of them, and
+ * keeps what's on screen where it was while they push the content down.
+ */
+function EarlierRows({ from, onMore }: { from: number; onMore: () => void }) {
+  const { scrollRef } = useStickToBottomContext();
+  const sentinel = useRef<HTMLDivElement>(null);
+  // The distance from the end before the rows were added, to put back once they're in.
+  const fromEnd = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (el && fromEnd.current !== null) el.scrollTop = el.scrollHeight - fromEnd.current;
+    fromEnd.current = null;
+  }, [from, scrollRef]);
+  useEffect(() => {
+    const el = scrollRef.current;
+    const target = sentinel.current;
+    if (!el || !target) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((e) => e.isIntersecting) || fromEnd.current !== null) return;
+        fromEnd.current = el.scrollHeight - el.scrollTop;
+        onMore();
+      },
+      { root: el, rootMargin: "1200px 0px 0px 0px" },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [from, scrollRef, onMore]);
+  return <div ref={sentinel} aria-hidden className="h-px shrink-0" />;
 }
 
 /**
@@ -299,6 +335,18 @@ export const Timeline = memo(function Timeline({
     };
   }, [threadId, onError, timeline, approvals, liveTasks, running, turnStartSeq]);
 
+  // The first row mounted. Opening a long thread used to build every message and tool call in it at
+  // once, freezing the window for a second or more; only the latest rows go in at first, and the
+  // earlier ones as the reader scrolls up to them. Pinned once the history is in, so rows that
+  // arrive later add to the end instead of pushing the first ones out. A message to scroll to
+  // (from search) reaches back to its row, so ScrollToMessage can find it.
+  const [pinnedFrom, setPinnedFrom] = useState<number | null>(null);
+  const focusRow = useMemo(() => (focus ? rowOfMessage(timeline.items, focus.seq) : -1), [focus, timeline.items]);
+  const windowFrom = pinnedFrom ?? firstShownRow(timeline.items.length, savedScroll.get(threadId));
+  const from = focusRow >= 0 ? Math.min(windowFrom, focusRow) : windowFrom;
+  if (loaded && pinnedFrom !== from) setPinnedFrom(from);
+  const showEarlier = useCallback(() => setPinnedFrom((f) => Math.max(0, (f ?? 0) - EARLIER_ROWS)), []);
+
   const agents = [...timeline.agents.values()];
   const shown = openAgent ? timeline.agents.get(openAgent) : undefined;
 
@@ -321,7 +369,8 @@ export const Timeline = memo(function Timeline({
           {/* Scrollable from the first render: the library only sets overflow in its own layout effect,
               which runs after ScrollMemory's, so ScrollMemory couldn't set scrollTop yet. */}
           <ConversationContent scrollClassName="overflow-y-auto" className="mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8">
-            <ItemList items={timeline.items} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} />
+            {from > 0 && <EarlierRows from={from} onMore={showEarlier} />}
+            <ItemList items={timeline.items} from={from} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} />
             {ctx.orphanApprovals.map((a) => (
               <div key={a.id} className="overflow-hidden rounded-lg border bg-card">
                 <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false }} approval={a} live />
@@ -329,7 +378,7 @@ export const Timeline = memo(function Timeline({
             ))}
             <StreamingReply threadId={threadId} working={running && approvals.length === 0} />
           </ConversationContent>
-          <ScrollMemory threadId={threadId} />
+          <ScrollMemory threadId={threadId} from={from} />
           <ScrollToMessage focus={focus} />
           <ConversationScrollButton />
         </Conversation>
@@ -388,22 +437,25 @@ type Ctx = {
 /**
  * The rows of a chat: the thread's own, or a sub-agent's. Rows after index `liveAfter` belong to a
  * turn that is still being worked on; null when none is. A number rather than a callback, so the
- * memo can tell when it changes.
+ * memo can tell when it changes. Rows before `from` aren't mounted.
  */
 const ItemList = memo(function ItemList({
   items,
+  from = 0,
   ctx,
   liveAfter,
   settingUp = false,
   lastSetupKey,
 }: {
   items: Item[];
+  from?: number;
   ctx: Ctx;
   liveAfter: number | null;
   settingUp?: boolean;
   lastSetupKey?: string;
 }) {
-  return items.map((item, index) => {
+  return items.slice(from).map((item, i) => {
+    const index = from + i;
     switch (item.kind) {
       case "user":
         return (
