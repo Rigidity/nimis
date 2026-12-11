@@ -14,15 +14,20 @@ export interface PrActivity {
   changesRequested: boolean;
 }
 
+/** Whether a status's failed checks are ready to tell: they failed, and nothing is still running. */
+const settledFailures = (s: PrStatus) => s.running === 0 && s.failed.length > 0;
+
 /**
  * What's new between two statuses of the same PR, or null if nothing worth telling the thread. The
  * first status nimis sees (`before` null) is only a starting point: nimis can't tell what the thread
- * already knows about, so it says nothing.
+ * already knows about, so it says nothing. Failed checks are told once every check on the commit has
+ * finished, all together, rather than in a turn for each as it fails; ones told about already (the
+ * same commit had finished failing them before) aren't told again.
  */
 export function prActivity(before: PrStatus | null, after: PrStatus | null): PrActivity | null {
   if (!before || !after) return null;
-  const known = after.head === before.head ? new Set(before.failed.map((c) => c.name)) : new Set<string>();
-  const failed = after.failed.filter((c) => !known.has(c.name));
+  const told = settledFailures(before) && after.head === before.head ? new Set(before.failed.map((c) => c.name)) : new Set<string>();
+  const failed = settledFailures(after) ? after.failed.filter((c) => !told.has(c.name)) : [];
   const newThreads = Math.max(0, after.unresolved - before.unresolved);
   const changesRequested = after.review === "changes-requested" && before.review !== "changes-requested";
   return failed.length || newThreads || changesRequested ? { failed, newThreads, changesRequested } : null;

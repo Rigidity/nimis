@@ -73,14 +73,18 @@ const REVIEW_ICON: Partial<Record<ReviewState, { icon: LucideIcon; className: st
   "changes-requested": { icon: UserRoundX, className: "text-destructive" },
 };
 
-/** An open PR's checks (✓, ✗ or running) and, when it's approved or changes were requested, its review, as icons. */
-function PrStatusIcons({ pr, className }: { pr: PrStatus; className?: string }) {
+/**
+ * An open PR's checks (✓, ✗ or running) and, when it's approved or changes were requested, its review,
+ * as icons; with `words`, the review in words too ("approved").
+ */
+function PrStatusIcons({ pr, words, className }: { pr: PrStatus; words?: boolean; className?: string }) {
   const checks = pr.checks && CHECKS_ICON[pr.checks];
   const review = pr.review && REVIEW_ICON[pr.review];
   return (
     <>
       {checks && <checks.icon className={cn("size-3.25 shrink-0", checks.className, className)} role="img" aria-label={CHECKS_LABEL[pr.checks!]} />}
       {review && <review.icon className={cn("size-3.25 shrink-0", review.className, className)} role="img" aria-label={REVIEW_LABEL[pr.review!]} />}
+      {review && words && <span className={review.className}>{REVIEW_LABEL[pr.review!].toLowerCase()}</span>}
     </>
   );
 }
@@ -100,9 +104,7 @@ function LinkChip({ link, repo }: { link: ThreadLink; repo: string | null }) {
       <LinkIcon kind={link.kind} state={link.state} />
       <span className="font-medium">{ref}</span>
       {link.role === "reviewing" && <Eye className="size-3! text-muted-foreground/70" role="img" aria-label="reviewing" />}
-      {pr && <PrStatusIcons pr={pr} />}
-      {pr?.review === "approved" && <span className="text-success">approved</span>}
-      {pr?.review === "changes-requested" && <span className="text-destructive">changes requested</span>}
+      {pr && <PrStatusIcons pr={pr} words />}
       {pr?.unresolved ? (
         <span className="flex items-center gap-0.5 text-muted-foreground tabular-nums" role="img" aria-label={unresolvedLabel(pr.unresolved)!}>
           <MessageSquare className="size-3!" />

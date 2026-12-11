@@ -25,7 +25,7 @@ const CLI_OUTPUT = JSON.stringify({
 });
 
 /** What an open PR with no checks and no reviews reads as. */
-const NO_STATUS = { head: null, checks: null, failed: [], review: null, unresolved: 0 };
+const NO_STATUS = { head: null, checks: null, failed: [], running: 0, review: null, unresolved: 0 };
 
 describe("buildQuery", () => {
   it("asks for each number and branch, passing names only as variables", () => {
@@ -77,12 +77,13 @@ describe("parseAnswer", () => {
                 state: "FAILURE",
                 contexts: {
                   nodes: [
-                    { __typename: "CheckRun", name: "test", conclusion: "FAILURE", title: "2 failed", summary: "x".repeat(400), detailsUrl: "https://ci/1" },
-                    { __typename: "CheckRun", name: "build", conclusion: "SUCCESS", title: null, summary: null, detailsUrl: "https://ci/2" },
-                    { __typename: "CheckRun", name: "slow", conclusion: null, title: null, summary: null, detailsUrl: null },
-                    { __typename: "CheckRun", name: "e2e", conclusion: "TIMED_OUT", title: "", summary: null, detailsUrl: null },
+                    { __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "FAILURE", title: "2 failed", summary: "x".repeat(400), detailsUrl: "https://ci/1" },
+                    { __typename: "CheckRun", name: "build", status: "COMPLETED", conclusion: "SUCCESS", title: null, summary: null, detailsUrl: "https://ci/2" },
+                    { __typename: "CheckRun", name: "slow", status: "IN_PROGRESS", conclusion: null, title: null, summary: null, detailsUrl: null },
+                    { __typename: "CheckRun", name: "e2e", status: "COMPLETED", conclusion: "TIMED_OUT", title: "", summary: null, detailsUrl: null },
                     { __typename: "StatusContext", context: "ci/legacy", state: "ERROR", description: "Broke", targetUrl: "https://legacy/3" },
                     { __typename: "StatusContext", context: "ci/ok", state: "SUCCESS", description: null, targetUrl: null },
+                    { __typename: "StatusContext", context: "ci/queued", state: "PENDING", description: null, targetUrl: null },
                   ],
                 },
               },
@@ -92,7 +93,7 @@ describe("parseAnswer", () => {
       },
     };
     const item = parseAnswer({ repo: "a/b", numbers: [7], heads: [] }, JSON.stringify({ data: { repository: { n7: pr } } })).items[7];
-    expect(item.pr).toMatchObject({ head: "abc", checks: "failing", review: "changes-requested", unresolved: 2 });
+    expect(item.pr).toMatchObject({ head: "abc", checks: "failing", running: 2, review: "changes-requested", unresolved: 2 });
     expect(item.pr!.failed.map((c) => [c.name, c.url])).toEqual([["test", "https://ci/1"], ["e2e", null], ["ci/legacy", "https://legacy/3"]]);
     expect(item.pr!.failed[0].summary).toMatch(/^2 failed: x+…$/);
     expect(item.pr!.failed[0].summary).toHaveLength(300);
@@ -104,6 +105,7 @@ describe("parseAnswer", () => {
       head: "d",
       checks: "pending",
       failed: [],
+      running: 0,
       review: "approved",
       unresolved: 2,
     });

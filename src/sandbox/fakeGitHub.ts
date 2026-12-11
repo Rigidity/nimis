@@ -9,7 +9,7 @@ export interface FakeItem extends Omit<GitHubItem, "pr"> {
 }
 
 /** A PR with no checks and no reviews. */
-const NO_STATUS: PrStatus = { head: null, checks: null, failed: [], review: null, unresolved: 0 };
+const NO_STATUS: PrStatus = { head: null, checks: null, failed: [], running: 0, review: null, unresolved: 0 };
 
 export interface FakeGitHubOptions {
   /** The repository the fake agent opens its PRs in. Default "octo/demo". */
@@ -77,15 +77,16 @@ export class FakeGitHub implements GitHub {
   openPr(head: string, title: string): FakeItem {
     const items = this.repos.get(this.repo.toLowerCase());
     const number = Math.max(0, ...(items ? items.keys() : [])) + 1;
-    const status: PrStatus = { head: "c1", checks: "pending", failed: [], review: "review-required", unresolved: 0 };
+    const status: PrStatus = { head: "c1", checks: "pending", failed: [], running: 2, review: "review-required", unresolved: 0 };
     return this.put(this.repo, { kind: "github-pr", number, title, state: "open", head, status });
   }
 
-  /** Changes a PR's checks and reviews. */
-  setStatus(repo: string, number: number, change: Partial<PrStatus>): void {
+  /** Changes a PR's checks and reviews: by the fields given, or by what a function of its status now returns. */
+  setStatus(repo: string, number: number, change: Partial<PrStatus> | ((status: PrStatus) => Partial<PrStatus>)): void {
     const item = this.get(repo, number);
     if (item?.kind !== "github-pr") throw new Error(`The fake GitHub has no PR ${repo}#${number}.`);
-    item.status = { ...(item.status ?? NO_STATUS), ...change };
+    const status = item.status ?? NO_STATUS;
+    item.status = { ...status, ...(typeof change === "function" ? change(status) : change) };
   }
 
   /** Sets the state of an issue or PR. */

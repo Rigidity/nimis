@@ -218,8 +218,10 @@ export interface PrStatus {
   head: string | null;
   /** Null when the commit has no checks. */
   checks: ChecksState | null;
-  /** The checks that failed, when `checks` is "failing" (it can be "pending" with some failed already). */
+  /** The checks that failed (some may have while others still run). */
   failed: FailedCheck[];
+  /** How many checks haven't finished yet. */
+  running: number;
   /** Null when the repository doesn't require reviews and nobody has reviewed. */
   review: ReviewState | null;
   /** Review threads not resolved yet (of the first 100). */

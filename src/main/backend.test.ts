@@ -3579,11 +3579,11 @@ describe("link status and auto-settle", () => {
     const id = await t.start("openpr");
     const { ref, number } = t.pr(id);
     await t.backend.refreshLinks(id);
-    expect(t.link(id, ref)?.pr).toEqual({ head: "c1", checks: "pending", failed: [], review: "review-required", unresolved: 0 });
+    expect(t.link(id, ref)?.pr).toEqual({ head: "c1", checks: "pending", failed: [], running: 2, review: "review-required", unresolved: 0 });
     const failed = [{ name: "test", url: "https://ci.example/1", summary: "2 tests failed" }];
-    t.github.setStatus("acme/app", number, { checks: "failing", failed, review: "changes-requested", unresolved: 3 });
+    t.github.setStatus("acme/app", number, { checks: "failing", failed, running: 0, review: "changes-requested", unresolved: 3 });
     await t.backend.refreshLinks(id);
-    expect(t.link(id, ref)?.pr).toEqual({ head: "c1", checks: "failing", failed, review: "changes-requested", unresolved: 3 });
+    expect(t.link(id, ref)?.pr).toEqual({ head: "c1", checks: "failing", failed, running: 0, review: "changes-requested", unresolved: 3 });
     const last = t.events.findLast((e) => e.type === "thread-updated" && e.thread.id === id);
     expect(last?.type === "thread-updated" && last.thread.links[0].pr?.checks).toBe("failing");
     // The same answer again changes nothing.
@@ -3614,32 +3614,57 @@ describe("link status and auto-settle", () => {
     await refresh();
     expect(t.link(id, ref)?.pr?.checks).toBe("pending");
     expect(notes()).toEqual([]);
-    t.github.setStatus("acme/app", number, { checks: "failing", failed: [{ name: "lint", url: null, summary: null }] });
+    // One check failed, but another still runs: nothing yet.
+    t.github.setStatus("acme/app", number, { checks: "failing", failed: [{ name: "lint", url: null, summary: null }], running: 1 });
+    await refresh();
+    expect(notes()).toEqual([]);
+    // Once it's done, both failures in one note.
+    t.github.setStatus("acme/app", number, { failed: [{ name: "lint", url: null, summary: null }, { name: "test", url: "https://ci.example/1", summary: "2 tests failed" }], running: 0 });
     await refresh();
     expect(notes()).toHaveLength(1);
-    // Another failure on the same commit: only that one is news.
-    t.github.setStatus("acme/app", number, { failed: [{ name: "lint", url: null, summary: null }, { name: "test", url: "https://ci.example/1", summary: "2 tests failed" }] });
-    await refresh();
-    expect(notes()).toHaveLength(2);
-    expect(notes()[1]).toContain(`Checks failed on PR ${ref}:\n- \`test\`: 2 tests failed (https://ci.example/1)`);
-    expect(notes()[1]).not.toContain("`lint`");
+    expect(notes()[0]).toContain(`Checks failed on PR ${ref}:\n- \`lint\`\n- \`test\`: 2 tests failed (https://ci.example/1)`);
     // Unchanged: nothing more, even after the turn the note started looked at GitHub again.
     await refresh();
-    expect(notes()).toHaveLength(2);
+    expect(notes()).toHaveLength(1);
     // The same checks failing on a new push is news.
     t.github.setStatus("acme/app", number, { head: "c2" });
     await refresh();
-    expect(notes()).toHaveLength(3);
-    expect(notes()[2]).toContain("`lint`");
+    expect(notes()).toHaveLength(2);
+    expect(notes()[1]).toContain("`lint`");
     // Review comments and a request for changes.
     t.github.setStatus("acme/app", number, { review: "changes-requested", unresolved: 2 });
     await refresh();
-    expect(notes()).toHaveLength(4);
-    expect(notes()[3]).toContain(`New review comments on PR ${ref}: a reviewer requested changes; 2 new unresolved review threads.`);
+    expect(notes()).toHaveLength(3);
+    expect(notes()[2]).toContain(`New review comments on PR ${ref}: a reviewer requested changes; 2 new unresolved review threads.`);
     // Fewer unresolved comments isn't news.
     t.github.setStatus("acme/app", number, { unresolved: 1 });
     await refresh();
-    expect(notes()).toHaveLength(4);
+    expect(notes()).toHaveLength(3);
+    t.backend.shutdown();
+  });
+
+  it("doesn't tell a thread about a PR's failures and comments from before nimis first saw them", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ notifyPrActivity: true });
+    const id = await t.start("hello");
+    t.github.put("acme/app", {
+      kind: "github-pr",
+      number: 5,
+      title: "Already failing",
+      state: "open",
+      status: { head: "a", checks: "failing", failed: [{ name: "test", url: null, summary: null }], running: 0, review: "changes-requested", unresolved: 3 },
+    });
+    await t.backend.addLink(id, "acme/app#5", "implementing");
+    const users = () => t.backend.getEvents(id).filter((e) => e.event.kind === "user").length;
+    const before = users();
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, "acme/app#5")?.pr).toMatchObject({ checks: "failing", review: "changes-requested", unresolved: 3 });
+    expect(users()).toBe(before);
+    // What changes from there is news.
+    t.github.setStatus("acme/app", 5, { unresolved: 4 });
+    await t.backend.refreshLinks(id);
+    await waitFor(() => t.statusOf(id) === "idle", "the turn");
+    expect(users()).toBe(before + 1);
     t.backend.shutdown();
   });
 
@@ -3652,7 +3677,7 @@ describe("link status and auto-settle", () => {
     const users = () => t.backend.getEvents(id).filter((e) => e.event.kind === "user").length;
     const before = users();
     t.backend.setLinkRole(id, t.link(id, ref)!.id, "reviewing");
-    t.github.setStatus("acme/app", number, { checks: "failing", failed: [{ name: "test", url: null, summary: null }] });
+    t.github.setStatus("acme/app", number, { checks: "failing", failed: [{ name: "test", url: null, summary: null }], running: 0 });
     await t.backend.refreshLinks(id);
     expect(t.link(id, ref)?.pr?.checks).toBe("failing");
     expect(users()).toBe(before);
@@ -3664,6 +3689,51 @@ describe("link status and auto-settle", () => {
     await waitFor(() => t.statusOf(id) === "idle", "the turn");
     expect(users()).toBe(before + 1);
     expect(t.thread(id)!.snoozedUntil).not.toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("doesn't tell a thread taken back from settled about what happened while it was settled", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ notifyPrActivity: true, autoSettleMerged: false });
+    const id = await t.start("openpr");
+    const { ref, number } = t.pr(id);
+    await t.backend.refreshLinks(id);
+    const users = () => t.backend.getEvents(id).filter((e) => e.event.kind === "user").length;
+    const before = users();
+    await t.backend.settleThread(id);
+    t.github.setStatus("acme/app", number, { review: "changes-requested", unresolved: 3, checks: "failing", failed: [{ name: "test", url: null, summary: null }], running: 0 });
+    t.backend.unsettleThread(id);
+    await t.backend.refreshLinks(id);
+    // Seen now, as where things start from.
+    expect(t.link(id, ref)?.pr).toMatchObject({ review: "changes-requested", unresolved: 3 });
+    expect(users()).toBe(before);
+    // What happens from here on is news again.
+    t.github.setStatus("acme/app", number, { unresolved: 4 });
+    await t.backend.refreshLinks(id);
+    await waitFor(() => t.statusOf(id) === "idle", "the turn");
+    expect(users()).toBe(before + 1);
+    t.backend.shutdown();
+  });
+
+  it("keeps a PR's old status while its thread can't take a note, and tells it later", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ notifyPrActivity: true });
+    const id = await t.start("openpr");
+    const { ref, number } = t.pr(id);
+    await t.backend.refreshLinks(id);
+    const users = () => t.backend.getEvents(id).filter((e) => e.event.kind === "user").length;
+    const before = users();
+    const cwd = t.thread(id)!.cwd;
+    rmSync(cwd, { recursive: true, force: true });
+    t.github.setStatus("acme/app", number, { review: "changes-requested" });
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, ref)?.pr?.review).toBe("review-required");
+    expect(users()).toBe(before);
+    mkdirSync(cwd);
+    await t.backend.refreshLinks(id);
+    await waitFor(() => t.statusOf(id) === "idle", "the turn");
+    expect(t.link(id, ref)?.pr?.review).toBe("changes-requested");
+    expect(users()).toBe(before + 1);
     t.backend.shutdown();
   });
 });

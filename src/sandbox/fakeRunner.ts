@@ -244,7 +244,7 @@ export class FakeRunner implements AgentRunner {
     const pr = github?.openPrsFrom(this.branch)[0];
     if (!github || !pr) return `(The fake ${trigger} needs an open PR from ${this.branch}: send "openpr" first.)`;
     const { say, change } = CI_TRIGGERS[trigger];
-    github.setStatus(github.repo, pr.number, change(pr.status ?? { head: null, checks: null, failed: [], review: null, unresolved: 0 }));
+    github.setStatus(github.repo, pr.number, change);
     return `(In the fake GitHub, ${say} on ${github.repo}#${pr.number}.)`;
   }
 
@@ -907,13 +907,14 @@ const CI_TRIGGERS: Record<"redci" | "greenci" | "changesreq" | "approvepr", { sa
     change: (s) => ({
       head: nextCommit(s.head),
       checks: "failing",
+      running: 0,
       failed: [
         { name: "test", url: "https://github.com/octo/demo/actions/runs/1/job/2", summary: "2 tests failed" },
         { name: "lint", url: null, summary: null },
       ],
     }),
   },
-  greenci: { say: "a new push passed every check", change: (s) => ({ head: nextCommit(s.head), checks: "passing", failed: [] }) },
+  greenci: { say: "a new push passed every check", change: (s) => ({ head: nextCommit(s.head), checks: "passing", failed: [], running: 0 }) },
   changesreq: { say: "a reviewer requested changes, with two comments", change: (s) => ({ review: "changes-requested", unresolved: s.unresolved + 2 }) },
   approvepr: { say: "a reviewer approved, resolving every comment", change: () => ({ review: "approved", unresolved: 0 }) },
 };

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { PrStatus } from "@shared/types";
 import { NIMIS_NOTE, prActivity, prActivityMessage } from "./prActivity";
 
-const status = (over: Partial<PrStatus> = {}): PrStatus => ({ head: "a", checks: "pending", failed: [], review: "review-required", unresolved: 0, ...over });
+const status = (over: Partial<PrStatus> = {}): PrStatus => ({ head: "a", checks: "pending", failed: [], running: 0, review: "review-required", unresolved: 0, ...over });
 const check = (name: string, summary: string | null = null, url: string | null = null) => ({ name, summary, url });
 
 describe("prActivity", () => {
@@ -16,8 +16,12 @@ describe("prActivity", () => {
     expect(prActivity(before, before)).toBeNull();
     expect(prActivity(before, status({ checks: "failing", failed: [check("lint"), check("test")] }))?.failed).toEqual([check("test")]);
     expect(prActivity(before, status({ head: "b", checks: "failing", failed: [check("lint")] }))?.failed).toEqual([check("lint")]);
-    // Failed while others still run.
-    expect(prActivity(status(), status({ failed: [check("test")] }))?.failed).toEqual([check("test")]);
+    // Not while other checks still run: then all together, once they've finished.
+    const running = status({ checks: "failing", failed: [check("lint")], running: 2 });
+    expect(prActivity(status({ running: 3 }), running)).toBeNull();
+    expect(prActivity(running, status({ checks: "failing", failed: [check("lint"), check("test")] }))?.failed).toEqual([check("lint"), check("test")]);
+    // A re-run on the same commit that fails again is news once it finishes.
+    expect(prActivity(status({ checks: "pending", failed: [], running: 1 }), before)?.failed).toEqual([check("lint")]);
     expect(prActivity(before, status({ head: "b", checks: "passing" }))).toBeNull();
   });
 

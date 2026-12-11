@@ -3072,9 +3072,12 @@ export class Backend {
         found.push({ ...githubLink(branchRepo!, "github-pr", pr.number), role: "implementing", upgrades: true, title: pr.title, state: pr.state, pr: pr.pr });
       }
       const fresh = found.filter((f) => !changed.has(`${threadId} ${f.ref.toLowerCase()}`));
-      const notices = this.prNotices(thread, fresh);
-      if (fresh.length) this.saveLinks(threadId, fresh, "auto");
-      for (const notice of notices) this.sendNimisNote(threadId, notice);
+      const notes = this.prNotes(thread, fresh);
+      // A thread that can't take a message now keeps the PR's old status, so it's told on a later look.
+      const held = notes.length && !this.canTakeNote(thread) ? new Set(notes.map((n) => n.ref.toLowerCase())) : null;
+      const saving = held ? fresh.map((f) => (held.has(f.ref.toLowerCase()) ? { ...f, pr: undefined } : f)) : fresh;
+      if (saving.length) this.saveLinks(threadId, saving, "auto");
+      if (!held) for (const note of notes) this.sendNimisNote(threadId, note.text);
       // What GitHub has now answered about counts again, if it was waiting for that after an unsettle.
       const unchecked = this.uncheckedSinceSettled.get(threadId);
       for (const ref of unchecked ?? []) {
@@ -3086,10 +3089,13 @@ export class Backend {
 
   /**
    * The messages to send a thread about new failed checks and review comments on the PRs it's
-   * implementing, as GitHub now reports them in `found`; none unless Settings.notifyPrActivity is on.
+   * implementing, as GitHub now reports them in `found`, by link ref; none unless
+   * Settings.notifyPrActivity is on. A PR not looked at since the thread was settled starts afresh,
+   * since what happened meanwhile is what the user came back to.
    */
-  private prNotices(thread: Thread, found: FoundLink[]): string[] {
+  private prNotes(thread: Thread, found: FoundLink[]): { ref: string; text: string }[] {
     if (!this.getSettings().notifyPrActivity || thread.settledAt !== null) return [];
+    const unchecked = this.uncheckedSinceSettled.get(thread.id);
     // The thread's own PR is found twice, by number and by branch: one message for it.
     const seen = new Set<string>();
     return found.flatMap((f) => {
@@ -3097,9 +3103,21 @@ export class Backend {
       const ref = parseGitHubRef(f.ref);
       if (!ref || !link || link.kind !== "github-pr" || link.role !== "implementing" || f.pr === undefined || seen.has(link.id)) return [];
       seen.add(link.id);
+      if (unchecked?.has(link.ref.toLowerCase())) return [];
       const activity = prActivity(link.pr, f.pr);
-      return activity ? [prActivityMessage(ref.repo, ref.number, activity)] : [];
+      return activity ? [{ ref: link.ref, text: prActivityMessage(ref.repo, ref.number, activity) }] : [];
     });
+  }
+
+  /** Whether a message from nimis could be sent to the thread now (see sendMessage). */
+  private canTakeNote(thread: Thread): boolean {
+    try {
+      this.checkCanSend(thread);
+      this.checkUsageStop();
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** Sends a thread a message from nimis itself, as the user would (it isn't unsnoozed). Logs why it couldn't, if it couldn't. */

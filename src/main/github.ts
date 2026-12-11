@@ -135,7 +135,7 @@ const PER_PR = 100;
 const PR_STATUS_FIELDS =
   `reviewDecision reviewThreads(first: ${PER_PR}) { nodes { isResolved } } ` +
   `commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: ${PER_PR}) { nodes { __typename ` +
-  `... on CheckRun { name conclusion title summary detailsUrl } ... on StatusContext { context state description targetUrl } } } } } } }`;
+  `... on CheckRun { name status conclusion title summary detailsUrl } ... on StatusContext { context state description targetUrl } } } } } } }`;
 const ITEM_FIELDS = `__typename ... on Issue { number title state } ... on PullRequest { number title state isDraft ${PR_STATUS_FIELDS} }`;
 const PR_FIELDS = `number title state isDraft headRepositoryOwner { login } ${PR_STATUS_FIELDS}`;
 
@@ -196,14 +196,21 @@ function failedCheck(node: Node): FailedCheck | null {
   return check;
 }
 
+/** Whether a check run or commit status hasn't finished. */
+function isRunning(node: Node): boolean {
+  if (node.__typename === "CheckRun") return node.status !== "COMPLETED";
+  return node.__typename === "StatusContext" && (node.state === "PENDING" || node.state === "EXPECTED");
+}
+
 /** A PR's checks and reviews from the PR_STATUS_FIELDS of a GraphQL answer. */
-export function prStatusFrom(node: Node): PrStatus {
+function prStatusFrom(node: Node): PrStatus {
   const commit = (nodesOf(node.commits)[0]?.commit ?? null) as Node | null;
   const rollup = (commit?.statusCheckRollup ?? null) as Node | null;
   return {
     head: text(commit?.oid),
     checks: (rollup && ROLLUP_STATE[String(rollup.state)]) ?? null,
     failed: nodesOf(rollup?.contexts).flatMap((c) => failedCheck(c) ?? []),
+    running: nodesOf(rollup?.contexts).filter(isRunning).length,
     review: REVIEW_STATE[String(node.reviewDecision)] ?? null,
     unresolved: nodesOf(node.reviewThreads).filter((t) => t.isResolved === false).length,
   };
@@ -231,7 +238,7 @@ export function parseAnswer(q: GitHubQuery, output: string): GitHubAnswer {
     if (item) answer.items[n] = item;
   }
   q.heads.forEach((head, i) => {
-    const nodes = (repository[`h${i}`] as { nodes?: Node[] } | null)?.nodes ?? [];
+    const nodes = nodesOf(repository[`h${i}`]);
     answer.heads[head] = nodes.flatMap((node) => {
       // A branch of the same name in a stranger's fork isn't this thread's.
       const owner = (node.headRepositoryOwner as { login?: unknown } | null)?.login;
