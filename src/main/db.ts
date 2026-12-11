@@ -460,7 +460,7 @@ export class Store {
             AND json_extract(json, '$.message.parent_tool_use_id') IS NULL
             AND json_type(json, '$.message.message.content') = 'array'
             AND EXISTS (SELECT 1 FROM json_each(events.json, '$.message.message.content') AS block
-              WHERE block.type = 'object' AND json_extract(block.value, '$.type') = 'text' AND trim(json_extract(block.value, '$.text')) <> ''))
+              WHERE block.type = 'object' AND json_extract(block.value, '$.type') = 'text' AND trim(json_extract(block.value, '$.text'), char(32, 9, 10, 13)) <> ''))
         ) ORDER BY seq DESC LIMIT ?`,
       )
       .all(threadId, limit)

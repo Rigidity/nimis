@@ -179,12 +179,13 @@ type SetupStart =
   | { kind: "rerun"; worktreePath: string; branch: string };
 
 /**
- * A run of messages agents sent each other, begun by one of the user's: its root's id, and how many
- * agent-sent messages led to a thread's latest one (0 for the user's own).
+ * A run of messages and threads agents started among themselves, begun by one of the user's messages:
+ * how many agent-sent messages led to a thread's latest one (0 for the user's own), and how many
+ * threads agents have started in the run so far (shared by every thread in it).
  */
 interface AgentChain {
-  root: string;
   hops: number;
+  budget: { threads: number };
 }
 
 /** A worktree thread that's still being created and set up. */
@@ -297,10 +298,8 @@ export class Backend {
   private linkCalls = new Map<string, Map<string, ToolCall>>();
   /** Threads whose agent settled them through nimis's tools: they're settled once their turn ends (see settleWhenTurnEnds). */
   private settleAfterTurn = new Set<string>();
-  /** Where each thread's latest message came from, for the limits on agents working among themselves. */
+  /** The chain each thread's latest message belongs to, for the limits on agents working among themselves. */
   private agentChains = new Map<string, AgentChain>();
-  /** How many threads agents have started in each chain, by its root. See MAX_AGENT_THREADS. */
-  private chainThreads = new Map<string, number>();
 
   constructor(
     private store: Store,
@@ -695,10 +694,20 @@ export class Backend {
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A thread needs a first message.");
     const chain = this.chainFrom(fromThread, true);
-    // Up to date before the thread's first links are found, so they land where they were found. A
-    // stuck filesystem mustn't hold up the thread, though; detection waits for it then.
-    await Promise.race([this.lookUpGitHubRepo(project.path), sleep(REPO_LOOKUP_WAIT_MS, undefined, { ref: false })]);
-    if (!this.store.getProject(project.id)) throw new Error("Unknown project.");
+    try {
+      // Up to date before the thread's first links are found, so they land where they were found. A
+      // stuck filesystem mustn't hold up the thread, though; detection waits for it then.
+      await Promise.race([this.lookUpGitHubRepo(project.path), sleep(REPO_LOOKUP_WAIT_MS, undefined, { ref: false })]);
+      if (!this.store.getProject(project.id)) throw new Error("Unknown project.");
+      // The thread that asked was deleted or settled meanwhile, so nothing wants this one any more.
+      if (fromThread !== undefined && (!this.runners.has(fromThread) || this.deleting.has(fromThread))) {
+        throw new Error("The thread that asked for this one has stopped.");
+      }
+    } catch (err) {
+      // Give back the place chainFrom kept for it.
+      if (fromThread !== undefined) chain.budget.threads--;
+      throw err;
+    }
 
     const now = Date.now();
     const id = randomUUID();
@@ -725,7 +734,6 @@ export class Backend {
       updatedAt: now,
     });
     this.agentChains.set(id, chain);
-    if (fromThread !== undefined) this.chainThreads.set(chain.root, (this.chainThreads.get(chain.root) ?? 0) + 1);
     this.emit({ type: "thread-updated", thread });
     const uuid = randomUUID();
     this.appendEvent(id, { kind: "user", text: prompt, uuid });
@@ -928,7 +936,9 @@ export class Backend {
     this.checkCanSend(thread);
     const trimmed = text.trim();
     if (!trimmed) return;
-    // Counted as it's sent, queued or not, so a message waiting in a queue still counts toward the limits.
+    // The latest message's chain counts, even while the thread works on earlier ones (or the message
+    // waits in its queue): keeping theirs would let two busy threads pass messages back and forth
+    // without ever reaching the limit.
     this.agentChains.set(threadId, this.chainFrom(fromThread, false));
     // Writing to a settled thread means you're back on it, and to one about to settle, that it isn't
     // done, even if the message waits in the queue.
@@ -1135,19 +1145,27 @@ export class Backend {
 
   /**
    * The chain a message (or a new thread's prompt) sent by `fromThread`'s agent belongs to; a new one
-   * for the user's own. Throws past MAX_AGENT_HOPS, or for a new thread, MAX_AGENT_THREADS.
+   * for the user's own. Throws past MAX_AGENT_HOPS, or for a new thread past MAX_AGENT_THREADS, and
+   * otherwise counts the new thread at once, so calls made together can't all slip under the limit.
    */
   private chainFrom(fromThread: string | undefined, newThread: boolean): AgentChain {
-    // A thread with no chain wrote nothing since nimis started, so it's as if the user had.
-    const parent = fromThread === undefined ? undefined : (this.agentChains.get(fromThread) ?? { root: fromThread, hops: 0 });
-    if (!parent) return { root: randomUUID(), hops: 0 };
-    if (parent.hops + 1 > MAX_AGENT_HOPS) {
+    if (fromThread === undefined) return { hops: 0, budget: { threads: 0 } };
+    let parent = this.agentChains.get(fromThread);
+    if (!parent) {
+      // It has had no message since nimis started, so it's as if the user had written to it.
+      parent = { hops: 0, budget: { threads: 0 } };
+      this.agentChains.set(fromThread, parent);
+    }
+    if (parent.hops >= MAX_AGENT_HOPS) {
       throw new Error(`Threads have passed ${MAX_AGENT_HOPS} messages in a row to each other without the user writing in between. Ask the user before going on.`);
     }
-    if (newThread && (this.chainThreads.get(parent.root) ?? 0) >= MAX_AGENT_THREADS) {
-      throw new Error(`Agents have started ${MAX_AGENT_THREADS} threads since the user last wrote. Ask the user before starting more.`);
+    if (newThread) {
+      if (parent.budget.threads >= MAX_AGENT_THREADS) {
+        throw new Error(`Agents have started ${MAX_AGENT_THREADS} threads since the user last wrote. Ask the user before starting more.`);
+      }
+      parent.budget.threads++;
     }
-    return { root: parent.root, hops: parent.hops + 1 };
+    return { hops: parent.hops + 1, budget: parent.budget };
   }
 
   /**
@@ -1777,14 +1795,12 @@ export class Backend {
   }
 
   /**
-   * Finds one of a thread's links by its id, or by what `addLink` takes (a URL, "owner/repo#12", "#12"
-   * in the project's GitHub repository, a Jira key). Without a GitHub repository, "#12" matches the
-   * one link numbered 12, if just one is.
+   * Finds one of a thread's links by what `addLink` takes (a URL, "owner/repo#12", "#12" in the
+   * project's GitHub repository, a Jira key). Without a GitHub repository, "#12" matches the one link
+   * numbered 12, if just one is.
    */
   async findLink(threadId: string, target: string): Promise<ThreadLink> {
     const thread = this.mustThread(threadId);
-    const byId = thread.links.find((l) => l.id === target);
-    if (byId) return byId;
     const ref = parseLinkTarget(target, await this.linkContext(thread.projectId))?.ref.toLowerCase();
     const byRef = ref ? thread.links.filter((l) => l.ref.toLowerCase() === ref) : [];
     const wanted = target.trim();

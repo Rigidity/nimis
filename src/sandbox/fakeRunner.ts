@@ -19,6 +19,11 @@ export interface FakeRunnerOptions {
    * do. False leaves only the session's running total, as older ones do. Default true.
    */
   turnCost?: boolean;
+  /**
+   * Whether a message that arrives during a turn is answered by that turn's result, as Claude Code can
+   * answer several queued messages at once. False leaves it for the next turn. Default false.
+   */
+  foldQueued?: boolean;
 }
 
 /**
@@ -66,6 +71,7 @@ export class FakeRunner implements AgentRunner {
   private timeScale: number;
   private plan: boolean;
   private reportsTurnCost: boolean;
+  private foldQueued: boolean;
 
   constructor(
     thread: Thread,
@@ -78,6 +84,7 @@ export class FakeRunner implements AgentRunner {
     this.timeScale = options.timeScale ?? 1;
     this.plan = options.plan ?? true;
     this.reportsTurnCost = options.turnCost ?? true;
+    this.foldQueued = options.foldQueued ?? false;
   }
 
   send(text: string, uuid: string, priority?: "next"): void {
@@ -183,7 +190,8 @@ export class FakeRunner implements AgentRunner {
     const lower = text.toLowerCase();
     let steps = 1;
     const costBefore = this.totalCost;
-    const result = (fields: Record<string, unknown>) =>
+    const result = (fields: Record<string, unknown>) => {
+      if (this.foldQueued) uuids.push(...this.queue.splice(0).map((m) => m.uuid));
       this.emit({
         type: "result",
         duration_ms: Date.now() - startedAt,
@@ -194,6 +202,7 @@ export class FakeRunner implements AgentRunner {
         user_message_uuids: uuids,
         ...fields,
       });
+    };
 
     /**
      * Calls a tool, asking for approval first when the permission mode requires it. Returns whether it

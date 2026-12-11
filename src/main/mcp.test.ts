@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 // The MCP SDK comes with the Agent SDK, which serves nimis's tools through it.
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { FakeRunner } from "../sandbox/fakeRunner";
+import { FakeTitler } from "../sandbox/fakeTitler";
 import { makeProject, sh, waitFor } from "../test/helpers";
-import { MAX_AGENT_HOPS, MAX_AGENT_THREADS } from "./backend";
+import { Backend, MAX_AGENT_HOPS, MAX_AGENT_THREADS } from "./backend";
 import { nimisMcp, type NimisToolName } from "./mcp";
 
 /** A project whose origin is acme/app on GitHub, with one local thread that has finished its first turn. */
@@ -160,6 +162,8 @@ describe("reading", () => {
     sdk({ type: "user", parent_tool_use_id: null, message: { content: "a tool result" } });
     sdk({ type: "result", subtype: "success" });
     assistant([{ type: "text", text: "kept" }]);
+    // More blank ones than get_thread shows: they mustn't take the places of real messages.
+    for (let i = 0; i < 8; i++) assistant([{ type: "text", text: "\n" }, { type: "tool_use", id: `b${i}`, name: "Bash", input: {} }]);
     t.store.appendEvent(second, { kind: "setup", stream: "info", text: "setup output" });
     t.store.appendEvent(second, { kind: "error", text: "it broke" });
     expect((await t.json("get_thread", { threadId: second })).recentMessages).toEqual([
@@ -247,6 +251,25 @@ describe("steering threads", () => {
     expect(await t.call("unsettle_thread", { threadId: second })).toMatch(/isn't settled/);
   });
 
+  it("settles its own thread at once if it isn't working", async () => {
+    const t = await setUp();
+    expect(await t.call("settle_thread")).toMatch(/will be settled/);
+    expect(t.thread(t.self)!.settledAt).not.toBeNull();
+  });
+
+  it("doesn't settle its own thread if the turn that ends answered a message sent after the settle", async () => {
+    const t = await makeProject({ fake: { foldQueued: true } });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => t.statusOf(thread.id) === "running", "the turn");
+    expect((await nimisMcp(t.backend, thread.id).call("settle_thread", {})).isError).toBeUndefined();
+    t.backend.sendMessage(thread.id, "one more thing");
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn, which answers both");
+    expect(t.results(thread.id)).toHaveLength(1);
+    expect(t.results(thread.id)[0].user_message_uuids).toHaveLength(2);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(t.thread(thread.id)!.settledAt).toBeNull();
+  });
+
   it("settles its own thread once the turn it asked in ends", async () => {
     const t = await setUp();
     t.backend.sendMessage(t.self, "slow");
@@ -290,23 +313,48 @@ describe("steering threads", () => {
     await waitFor(() => t.thread(t.self)!.settledAt !== null, "the thread to settle");
   });
 
+  /** Has two threads answer each other, as two agents talking among themselves would, until refused. Returns the last sender. */
+  async function pingPong(backend: Backend, a: string, b: string) {
+    const tools = { [a]: nimisMcp(backend, a), [b]: nimisMcp(backend, b) };
+    let from = a;
+    for (let hop = 1; hop <= MAX_AGENT_HOPS; hop++) {
+      const to = from === a ? b : a;
+      const result = await tools[from].call("send_message", { threadId: to, text: `hop ${hop}` });
+      expect(result.isError, result.content[0].text).toBeUndefined();
+      from = to;
+    }
+    const refused = await tools[from].call("send_message", { threadId: from === a ? b : a, text: "one more" });
+    expect(refused).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/Ask the user/) }] });
+    return { from, to: from === a ? b : a, tools: tools[from] };
+  }
+
   it("stops threads passing messages back and forth without the user", async () => {
     const t = await setUp();
     const second = await t.other();
-    const tools = { [t.self]: t.tools, [second]: nimisMcp(t.backend, second) };
-    // Each thread answers the other, as two agents talking among themselves would.
-    let from = t.self;
-    for (let hop = 1; hop <= MAX_AGENT_HOPS; hop++) {
-      const to = from === t.self ? second : t.self;
-      expect((await tools[from].call("send_message", { threadId: to, text: `hop ${hop}` })).isError).toBeUndefined();
-      from = to;
-    }
-    const refused = await tools[from].call("send_message", { threadId: from === t.self ? second : t.self, text: "one more" });
-    expect(refused).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/Ask the user/) }] });
-    expect((await tools[from].call("create_thread", { prompt: "go on elsewhere", workspace: "local" })).isError).toBe(true);
+    const { from, to, tools } = await pingPong(t.backend, t.self, second);
+    expect((await tools.call("create_thread", { prompt: "go on elsewhere", workspace: "local" })).isError).toBe(true);
     // Once the user writes to it, it may again.
     t.backend.sendMessage(from, "carry on");
-    expect((await tools[from].call("send_message", { threadId: from === t.self ? second : t.self, text: "one more" })).isError).toBeUndefined();
+    expect((await tools.call("send_message", { threadId: to, text: "one more" })).isError).toBeUndefined();
+  });
+
+  it("counts from the start again after a restart", async () => {
+    const t = await setUp();
+    const second = await t.other();
+    await pingPong(t.backend, t.self, second);
+    await waitFor(() => t.statusOf(t.self) === "idle" && t.statusOf(second) === "idle", "the threads to finish");
+    t.backend.shutdown();
+    const restarted = new Backend(t.store, () => {}, (thread, hooks) => new FakeRunner(thread, hooks, { timeScale: 0.02 }), new FakeTitler({ timeScale: 0.02, costUsd: 0 }), { sweepIntervalMs: 0 });
+    // Neither has had a message since, so each starts as if the user had written to it.
+    await pingPong(restarted, t.self, second);
+    restarted.shutdown();
+  });
+
+  it("won't start a thread for a thread that has stopped", async () => {
+    const t = await setUp();
+    await t.backend.settleThread(t.self);
+    expect(await t.fails("create_thread", { prompt: "orphan", workspace: "local" })).toMatch(/has stopped/);
+    expect(t.backend.listThreads()).toHaveLength(1);
   });
 
   it("counts threads started by threads in the same chain, and caps how many agents start", async () => {
@@ -390,9 +438,8 @@ describe("linking", () => {
     expect((await tools.call("set_link_role", { link: "#3", role: "reviewing" })).content[0].text).toBe("a/b#3 is now reviewing.");
     await tools.call("link", { target: "c/d#3" });
     expect(await tools.call("unlink", { link: "#3" })).toMatchObject({ isError: true, content: [{ text: "Several links are #3: a/b#3, ABC-3, c/d#3. Use the full ref." }] });
-    // By id, and ignoring case.
-    const id = t.thread(thread.id)!.links.find((l) => l.ref === "c/d#3")!.id;
-    expect((await tools.call("unlink", { link: id })).content[0].text).toBe("Removed c/d#3.");
+    // Ignoring case.
+    expect((await tools.call("unlink", { link: "C/D#3" })).content[0].text).toBe("Removed c/d#3.");
     expect((await tools.call("unlink", { link: "abc-3" })).content[0].text).toBe("Removed ABC-3.");
     expect((await tools.call("unlink", { link: "A/B#3" })).content[0].text).toBe("Removed a/b#3.");
   });
