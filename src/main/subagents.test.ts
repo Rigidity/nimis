@@ -18,7 +18,7 @@ const start = (t: T, prompt: string, permissionMode: "default" | "bypassPermissi
 const timeline = (t: T, threadId: string) => buildTimeline(t.backend.getEvents(threadId));
 const agent = (t: T, threadId: string, description: string): Subagent | undefined =>
   [...timeline(t, threadId).agents.values()].find((a) => a.description === description);
-const live = (t: T, threadId: string) => new Set(t.backend.liveTasks()[threadId] ?? []);
+const live = (t: T, threadId: string) => new Set(t.backend.liveTasks()[threadId]?.taskIds ?? []);
 const statusOf = (t: T, threadId: string, description: string) => {
   const a = agent(t, threadId, description);
   return a && subagentStatus(a, live(t, threadId), false);
@@ -36,7 +36,7 @@ describe("sub-agents", () => {
     const testsCall = timeline(t, thread.id).items.flatMap((i) => (i.kind === "tools" ? i.tools : [])).find((c) => c.id === tests.toolUseId);
     expect(testsCall?.result?.text).toMatch(/Async agent launched/);
     expect(statusOf(t, thread.id, "Check the test setup")).toBe("running");
-    expect(t.backend.liveTasks()[thread.id]).toEqual([tests.taskId]);
+    expect(t.backend.liveTasks()[thread.id]?.taskIds).toEqual([tests.taskId]);
 
     // When it finishes, the session takes a turn of its own to report it.
     await waitFor(() => t.results(thread.id).length === 2, "the background agent's turn");
@@ -115,7 +115,7 @@ describe("sub-agents", () => {
     const send = (m: Record<string, unknown>) => hooks.onMessage({ uuid: "u", session_id: "s", type: "system", ...m } as unknown as SDKMessage);
     send({ subtype: "task_started", task_id: "k", tool_use_id: "toolu_k", description: "d" });
     send({ subtype: "task_started", task_id: "f", tool_use_id: "toolu_f", description: "d" });
-    expect(t.backend.liveTasks()[thread.id]?.sort()).toEqual(["f", "k"]);
+    expect(t.backend.liveTasks()[thread.id]?.taskIds.sort()).toEqual(["f", "k"]);
     send({ subtype: "task_updated", task_id: "k", patch: { status: "killed" } });
     send({ subtype: "task_updated", task_id: "f", patch: { status: "failed", error: "boom" } });
     expect(t.backend.liveTasks()[thread.id]).toBeUndefined();
@@ -153,6 +153,9 @@ describe("sub-agents", () => {
 
     await waitFor(() => t.results(thread.id).length === 1, "the turn's result");
     expect(agent(t, thread.id, "Survey the repo")).toMatchObject({ background: true, ended: null });
+    // Moved to the background, it outlives the turn: still running, and still counted with the other one.
+    expect(statusOf(t, thread.id, "Survey the repo")).toBe("running");
+    expect(t.backend.liveTasks()[thread.id]?.subagents).toBe(2);
     // Each background agent reports in a turn of its own.
     await waitFor(() => t.results(thread.id).length === 3, "both agents' turns");
     expect(statusOf(t, thread.id, "Survey the repo")).toBe("completed");
@@ -171,7 +174,7 @@ describe("sub-agents", () => {
     t.backend.shutdown();
     const second = await makeBackend(t.dir);
     const tests = [...buildTimeline(second.backend.getEvents(thread.id)).agents.values()].find((a) => a.description === "Check the test setup")!;
-    expect(subagentStatus(tests, new Set(second.backend.liveTasks()[thread.id] ?? []), false)).toBe("interrupted");
+    expect(subagentStatus(tests, new Set(second.backend.liveTasks()[thread.id]?.taskIds ?? []), false)).toBe("interrupted");
     expect(tests.items.length).toBeGreaterThan(0);
   });
 });

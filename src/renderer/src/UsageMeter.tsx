@@ -1,9 +1,9 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { Gauge, TimerReset } from "lucide-react";
 import { formatPercent, type PlanUsage, tightestWindow, usageAt, type UsageWindow, usageWindowLabel, windowHasReset } from "@shared/types";
-import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { cn } from "@/lib/utils";
 import { timeAgoPhrase, timeUntil, useMinuteTick } from "./time";
+import { TopBarHoverCard } from "./TopBarHoverCard";
 import { describePace, type Pace, windowPace } from "./usagePace";
 
 type Level = "normal" | "warning" | "danger";
@@ -60,9 +60,7 @@ const PACE_TEXT: Record<Pace["state"], string> = { reserve: "text-success", defi
  */
 export function UsageMeter({ usage }: { usage: PlanUsage | null }) {
   useMinuteTick();
-  // Opened by hovering, focusing or clicking, so it can be reached even when hover doesn't arrive.
   const [open, setOpen] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
   if (!usage) return null;
   const now = Date.now();
   const current = usageAt(usage, now);
@@ -78,14 +76,13 @@ export function UsageMeter({ usage }: { usage: PlanUsage | null }) {
     .filter(Boolean)
     .join(" ");
   return (
-    <HoverCard openDelay={150} closeDelay={100} open={open} onOpenChange={setOpen}>
-      <HoverCardTrigger asChild>
-        <button
-          ref={trigger}
-          className="no-drag flex h-6 items-center gap-2 rounded-md px-2 text-xs text-muted-foreground tabular-nums hover:bg-accent hover:text-foreground"
-          aria-label={label}
-          onClick={() => setOpen(true)}
-        >
+    <TopBarHoverCard
+      label={label}
+      open={open}
+      onOpenChange={setOpen}
+      contentClassName="w-76 p-3.5"
+      trigger={
+        <>
           <Gauge className="size-3.5" />
           <span>{usageWindowLabel(tightest.id)}</span>
           <Bar window={tightest} pace={pace} className="w-14" />
@@ -96,41 +93,33 @@ export function UsageMeter({ usage }: { usage: PlanUsage | null }) {
               {resets}
             </span>
           )}
-        </button>
-      </HoverCardTrigger>
-      <HoverCardContent
-        align="end"
-        className="w-76 p-3.5"
-        // A click on the meter isn't a click outside the card, which would close it only to open it again.
-        onPointerDownOutside={(e) => {
-          if (trigger.current?.contains(e.target as Node)) e.preventDefault();
-        }}
-      >
-        <div className="mb-3 text-sm font-medium">Plan usage</div>
-        <div className="flex flex-col gap-3">
-          {[...current.windows]
-            .sort((a, b) => b.utilization - a.utilization)
-            .map((w) => {
-              const p = windowPace(w, now);
-              return (
-                <div key={w.id} className="flex flex-col gap-1.5">
-                  <div className="flex items-baseline justify-between text-xs">
-                    <span className="font-medium">{usageWindowLabel(w.id)}</span>
-                    <span className={cn("tabular-nums", tone(w).text)}>{formatPercent(w.utilization)} used</span>
-                  </div>
-                  <Bar window={w} pace={p} />
-                  {p && <div className={cn("text-[11px]", p.limitReached ? "text-destructive" : PACE_TEXT[p.state])}>{describePace(p)}</div>}
-                  {w.resetsAt !== null && (
-                    <div className="text-[11px] text-muted-foreground">{windowHasReset(w, now) ? "Reset since the last report" : `Resets in ${timeUntil(w.resetsAt)}`}</div>
-                  )}
+        </>
+      }
+    >
+      <div className="mb-3 text-sm font-medium">Plan usage</div>
+      <div className="flex flex-col gap-3">
+        {[...current.windows]
+          .sort((a, b) => b.utilization - a.utilization)
+          .map((w) => {
+            const p = windowPace(w, now);
+            return (
+              <div key={w.id} className="flex flex-col gap-1.5">
+                <div className="flex items-baseline justify-between text-xs">
+                  <span className="font-medium">{usageWindowLabel(w.id)}</span>
+                  <span className={cn("tabular-nums", tone(w).text)}>{formatPercent(w.utilization)} used</span>
                 </div>
-              );
-            })}
-        </div>
-        <div className="mt-3 border-t pt-2.5 text-[11px] text-muted-foreground">
-          The tick in each bar is where usage would be at an even pace. Reported by Claude Code {timeAgoPhrase(usage.at)}. It updates as threads run.
-        </div>
-      </HoverCardContent>
-    </HoverCard>
+                <Bar window={w} pace={p} />
+                {p && <div className={cn("text-[11px]", p.limitReached ? "text-destructive" : PACE_TEXT[p.state])}>{describePace(p)}</div>}
+                {w.resetsAt !== null && (
+                  <div className="text-[11px] text-muted-foreground">{windowHasReset(w, now) ? "Reset since the last report" : `Resets in ${timeUntil(w.resetsAt)}`}</div>
+                )}
+              </div>
+            );
+          })}
+      </div>
+      <div className="mt-3 border-t pt-2.5 text-[11px] text-muted-foreground">
+        The tick in each bar is where usage would be at an even pace. Reported by Claude Code {timeAgoPhrase(usage.at)}. It updates as threads run.
+      </div>
+    </TopBarHoverCard>
   );
 }
