@@ -2200,6 +2200,7 @@ describe("snoozing", () => {
     const listed = vi.spyOn(t.store, "snoozedThreads");
     // Caught at once: the refusal comes before the test waits for it.
     const deleting = t.backend.deleteThread(thread.id, true).catch((err: unknown) => err);
+    expect(() => t.backend.snoozeThread(thread.id, 60)).toThrow(/being deleted/);
     t.backend.wakeSnoozed();
     expect(t.thread(thread.id)!.snoozedUntil).not.toBeNull();
     const before = listed.mock.calls.length;
@@ -2245,6 +2246,42 @@ describe("snoozing", () => {
     expect(() => t.backend.snoozeThread(a.id, 60)).toThrow(/settled/);
   });
 
+  it("won't snooze a thread waiting for an approval", async () => {
+    const t = await snoozingProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local" });
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
+    expect(() => t.backend.snoozeThread(thread.id, 60)).toThrow(/waiting for your approval/);
+    expect(t.thread(thread.id)!.snoozedUntil).toBeNull();
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
+  });
+
+  it("waits out a snooze longer than a timer can hold in steps, rather than firing at once", async () => {
+    const clock = Date.now();
+    const t = await makeProject({ backend: { sweepIntervalMs: 0, now: () => clock } });
+    const a = await t.backend.createThread({ projectId: t.project.id, prompt: "a", workspace: "local" });
+    await waitFor(() => t.statusOf(a.id) === "idle", "a's turn");
+    const listed = vi.spyOn(t.store, "snoozedThreads");
+    t.backend.snoozeThread(a.id, 60 * 24 * 60); // 60 days, past setTimeout's ~24.8-day limit
+    await new Promise((r) => setTimeout(r, 50));
+    // A delay over the limit would fire after 1ms, and again and again.
+    expect(listed.mock.calls.length).toBeLessThan(3);
+    expect(t.thread(a.id)!.snoozedUntil).not.toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("stops waking threads once it shuts down", async () => {
+    let clock = Date.now();
+    const t = await makeProject({ backend: { sweepIntervalMs: 0, now: () => clock } });
+    const a = await t.backend.createThread({ projectId: t.project.id, prompt: "a", workspace: "local" });
+    await waitFor(() => t.statusOf(a.id) === "idle", "a's turn");
+    t.backend.snoozeThread(a.id, 0.002); // 120ms
+    t.backend.shutdown();
+    clock += 60_000;
+    await new Promise((r) => setTimeout(r, 300));
+    expect(t.thread(a.id)!.snoozedUntil).not.toBeNull();
+  });
+
   it("rejects a snooze that isn't a positive length", async () => {
     const t = await snoozingProject();
     const a = await t.idleThread("a");
@@ -2258,7 +2295,7 @@ describe("snoozing", () => {
     const b = await t.backend.createThread({ projectId: t.project.id, prompt: "b", workspace: "local" });
     await waitFor(() => t.statusOf(a.id) === "idle" && t.statusOf(b.id) === "idle", "the turns");
     t.backend.snoozeThread(a.id, 0.002); // 120ms
-    t.backend.snoozeThread(b.id, 0.005); // 300ms
+    t.backend.snoozeThread(b.id, 0.02); // 1.2s, so a stalled test run doesn't wake both at once
     expect(t.thread(a.id)!.snoozedUntil).not.toBeNull();
     await waitFor(() => t.thread(a.id)!.snoozedUntil === null, "the first wake", 3000);
     expect(t.thread(b.id)!.snoozedUntil).not.toBeNull();
@@ -2284,11 +2321,15 @@ describe("snoozing", () => {
   it("sets the wake timer at launch for threads still snoozed", async () => {
     const first = await snoozingProject();
     const a = await first.idleThread("a");
-    // Due 300ms from now on the real clock, which the second backend goes by.
-    first.backend.snoozeThread(a.id, (Date.now() - first.now() + 300) / 60_000);
+    first.backend.snoozeThread(a.id, 60);
     first.backend.shutdown();
-    const second = await makeBackend(first.dir, { backend: { sweepIntervalMs: 0 } });
-    expect(second.thread(a.id)!.snoozedUntil).not.toBeNull();
+    const due = first.thread(a.id)!.snoozedUntil!;
+    // Launched 300ms before it's due, on a clock that then jumps to the due time, so only a timer
+    // set at launch (300ms on the real clock) can wake it.
+    let clock = due - 300;
+    const second = await makeBackend(first.dir, { backend: { sweepIntervalMs: 0, now: () => clock } });
+    expect(second.thread(a.id)!.snoozedUntil).toBe(due);
+    clock = due;
     await waitFor(() => second.thread(a.id)!.snoozedUntil === null, "the wake timer", 3000);
     second.backend.shutdown();
   });

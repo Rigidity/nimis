@@ -381,7 +381,7 @@ export class Store {
       .map((r) => ({ id: (r as Row).id as string, snoozedUntil: (r as Row).snoozed_until as number }));
   }
 
-    deleteThread(id: string): void {
+  deleteThread(id: string): void {
     this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
   }
 

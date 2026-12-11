@@ -1865,6 +1865,8 @@ export class Backend {
     const thread = this.mustThread(threadId);
     if (thread.settledAt !== null) throw new Error("A settled thread can't be snoozed. Unsettle it first.");
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
+    // It can't go on without you, so it isn't hidden (an approval asked for later wakes it the same way).
+    if (thread.status === "awaiting-approval") throw new Error("This thread is waiting for your approval. Answer it before snoozing the thread.");
     // Snoozing isn't activity, so the thread keeps its age.
     this.update(threadId, { snoozedUntil: this.now() + Math.round(minutes * 60_000), updatedAt: thread.updatedAt });
     this.scheduleWake();

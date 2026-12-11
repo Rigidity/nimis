@@ -123,9 +123,9 @@ function cleanupBlocked(thread: Thread, settings: Settings | null): string | nul
   return thread.cleanupBlocked && settings && cleanupDueAt(thread, settings) !== null ? thread.cleanupBlocked : null;
 }
 
-/** The lengths a thread can be snoozed for, in minutes, from Settings. */
+/** The lengths a thread can be snoozed for, in minutes, from Settings (the defaults until they've loaded). */
 function snoozeChoices(settings: Settings | null): readonly number[] {
-  return settings?.snoozeMinutes.length ? settings.snoozeMinutes : DEFAULT_SNOOZE_MINUTES;
+  return settings?.snoozeMinutes ?? DEFAULT_SNOOZE_MINUTES;
 }
 
 /** When a snoozed thread comes back, in a few words: "in 2h", "soon". */
@@ -417,10 +417,12 @@ function SidebarGroupToggle({ label, count, open, onToggle }: { label: string; c
 }
 
 /** A sidebar row's Snooze submenu: the lengths from Settings. */
-function SnoozeSubmenu({ threadId, settings, label }: { threadId: string; settings: Settings | null; label: string }) {
+function SnoozeSubmenu({ thread, settings, label }: { thread: Thread; settings: Settings | null; label: string }) {
+  const threadId = thread.id;
   return (
     <ContextMenuSub>
-      <ContextMenuSubTrigger className="gap-2">
+      {/* A thread waiting for an approval can't go on without you, so it can't be snoozed. */}
+      <ContextMenuSubTrigger className="gap-2" disabled={thread.status === "awaiting-approval"}>
         <AlarmClock /> {label}
       </ContextMenuSubTrigger>
       <ContextMenuSubContent className="w-36">
@@ -640,7 +642,7 @@ export function App() {
                             <ContextMenuItem disabled={titling.has(t.id)} onSelect={() => void regenerateTitle(t.id)}>
                               <Sparkles /> Regenerate name
                             </ContextMenuItem>
-                            <SnoozeSubmenu threadId={t.id} settings={settings} label="Snooze" />
+                            <SnoozeSubmenu thread={t} settings={settings} label="Snooze" />
                             <ContextMenuItem disabled={isSettingUp(t.status)} onSelect={() => void settleThread(t.id)}>
                               <CircleCheck /> Settle
                             </ContextMenuItem>
@@ -677,7 +679,7 @@ export function App() {
                               <ContextMenuItem onSelect={() => void unsnoozeThread(t.id)}>
                                 <AlarmClockOff /> Unsnooze
                               </ContextMenuItem>
-                              <SnoozeSubmenu threadId={t.id} settings={settings} label="Snooze again" />
+                              <SnoozeSubmenu thread={t} settings={settings} label="Snooze again" />
                               <ContextMenuItem onSelect={() => setRenamingId(t.id)}>
                                 <Pencil /> Rename
                               </ContextMenuItem>
@@ -969,7 +971,7 @@ function ThreadView({
         </IconButton>
         {thread.settledAt === null &&
           (thread.snoozedUntil === null ? (
-            <SnoozeMenu thread={thread} settings={settings} disabled={removing} />
+            <SnoozeMenu thread={thread} settings={settings} disabled={removing || thread.status === "awaiting-approval"} />
           ) : (
             <IconButton label="Unsnooze thread" onClick={() => void unsnoozeThread(thread.id)} disabled={removing}>
               <AlarmClockOff />
@@ -1518,7 +1520,7 @@ function SnoozeLengths({ value, onChange }: { value: number[]; onChange: (minute
   };
   const isDefault = value.length === DEFAULT_SNOOZE_MINUTES.length && value.every((m, i) => m === DEFAULT_SNOOZE_MINUTES[i]);
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-2" data-snooze-lengths>
       <div className="flex flex-wrap items-center gap-1.5">
         {value.map((m) => (
           <span key={m} className="flex h-6.5 items-center gap-0.5 rounded-full border bg-muted/40 pr-0.5 pl-2.5 text-xs">
@@ -1551,9 +1553,11 @@ function SnoozeLengths({ value, onChange }: { value: number[]; onChange: (minute
               add();
             }
           }}
-          // A length typed and left (to press Save, say) is added rather than lost.
-          onBlur={() => {
-            if (text.trim()) add();
+          // A length typed and left for Save, or elsewhere on the page, is added rather than lost. Not when
+          // focus moves within the editor (adding would shift the chip being clicked) or leaves the window.
+          onBlur={(e) => {
+            const to = e.relatedTarget;
+            if (text.trim() && to && !e.currentTarget.closest("[data-snooze-lengths]")?.contains(to)) add();
           }}
         />
         <Button size="sm" variant="outline" disabled={!text.trim()} onClick={add}>
