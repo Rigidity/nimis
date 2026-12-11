@@ -24,7 +24,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { createServer as createViteServer } from "vite";
 import { rendererConfig, rendererRoot } from "../../renderer.vite";
-import type { BackendEvent } from "@shared/types";
+import type { BackendEvent, SpeechState } from "@shared/types";
 import { createHandlers } from "../main/api";
 import { Backend, DEFAULT_SETTINGS } from "../main/backend";
 import { Store } from "../main/db";
@@ -34,6 +34,8 @@ import { fakeRelauncher } from "./fakeRelaunch";
 import { DEMO_PAGES, FakeBrowserHost } from "./fakeBrowser";
 import { FakeRunner, readFakeTranscript, useFakeTranscriptFile } from "./fakeRunner";
 import { FakeTitler } from "./fakeTitler";
+import { FakeSpeech } from "./fakeSpeech";
+import { WhisperSpeech } from "../main/speech";
 import { listenOnFreePort, lockFolder, portFree } from "./instance";
 
 const root = resolve(import.meta.dirname, "../..");
@@ -130,6 +132,11 @@ if (backend.listProjects().length === 0) {
 
 // Only the fake sandbox can relaunch, and only pretend to (see fakeRelaunch.ts); the real one has nothing to relaunch.
 const relauncher = args.fake ? fakeRelauncher(join(dir, "relaunch"), root, join(dir, "nimis.db"), (state) => emit({ type: "relaunch-updated", state })) : null;
+// The fake sandbox pretends to transcribe; the real one runs Whisper, with its models in the data folder.
+const emitSpeech = (state: SpeechState) => emit({ type: "speech-updated", state });
+const speech = args.fake
+  ? new FakeSpeech(emitSpeech)
+  : new WhisperSpeech({ workerFile: new URL("../main/speechWorker.ts", import.meta.url), modelsDir: join(dir, "models"), emit: emitSpeech });
 const handlers = createHandlers(backend, {
   // Browsers can't open a native folder picker; the HTTP bridge asks for a path and calls addProjectAtPath.
   pickDirectory: async () => null,
@@ -138,6 +145,7 @@ const handlers = createHandlers(backend, {
   // Nor editors and terminals.
   launch: async (command) => console.log(`[sandbox] ${command.file} ${command.args.join(" ")} ignored`),
   relaunch: relauncher ?? undefined,
+  speech,
 });
 const calls: Record<string, (...a: unknown[]) => unknown> = {
   ...(handlers as Record<string, (...a: unknown[]) => unknown>),

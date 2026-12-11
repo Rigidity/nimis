@@ -41,6 +41,32 @@ export const BYPASS_ASKS: { value: BypassAsks; label: string }[] = [
   { value: "reject", label: "Reject them" },
 ];
 
+/**
+ * A Whisper model voice input can transcribe with (see src/main/speech.ts), or "off". Each is
+ * downloaded from Hugging Face the first time it's used, then runs on this machine. English only:
+ * transformers.js doesn't detect the language, so a multilingual model would need to be told it.
+ */
+export type VoiceModel = "off" | "whisper-base.en" | "whisper-small.en";
+
+/** The choices Settings offers for Settings.voiceModel, with their download sizes. */
+export const VOICE_MODELS: { value: VoiceModel; label: string }[] = [
+  { value: "whisper-base.en", label: "Whisper Base, English (77 MB)" },
+  { value: "whisper-small.en", label: "Whisper Small, English (250 MB)" },
+  { value: "off", label: "Off" },
+];
+
+/** Where the speech model is (see src/main/speech.ts). Not persisted. */
+export type SpeechState =
+  /** Nothing loaded: never used yet, or unloaded after a while unused. */
+  | { status: "idle" }
+  /** Downloading the model, `loaded` of `total` bytes so far. */
+  | { status: "downloading"; model: VoiceModel; loaded: number; total: number }
+  /** Loading it from disk into memory. */
+  | { status: "loading"; model: VoiceModel }
+  | { status: "ready"; model: VoiceModel }
+  /** It couldn't be downloaded or loaded; the next recording tries again. */
+  | { status: "failed"; model: VoiceModel; error: string };
+
 export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
 /** How much Claude thinks before answering. A model without a level runs at the nearest one it has. */
@@ -451,6 +477,8 @@ export interface Settings {
    * never. Has no effect with an API key, which reports no plan usage.
    */
   usageStopPercent: number | null;
+  /** The speech model the composer's microphone transcribes with, on this machine, or "off" to hide the microphone. */
+  voiceModel: VoiceModel;
 }
 
 export interface CreateThreadInput {
@@ -728,7 +756,9 @@ export type BackendEvent =
    * The thread just started needing the user (see needsAttention): its turn finished or failed, a
    * tool call wants approval, or its snooze ended. For alerts (a sound, a bounce); the thread's state arrives as thread-updated.
    */
-  | { type: "thread-attention"; threadId: string; reason: AttentionReason };
+  | { type: "thread-attention"; threadId: string; reason: AttentionReason }
+  /** The voice input model started or finished downloading or loading, or failed. Not persisted. */
+  | { type: "speech-updated"; state: SpeechState };
 
 /** The tasks a thread's session is running now: their ids, and how many of them are sub-agents (which count as activity). */
 export interface LiveTasks {
@@ -936,6 +966,19 @@ export interface NimisApi {
   buildForRelaunch(branch: string): Promise<void>;
   /** Quits and starts the build that's ready. Rejects if it has a warning other than `confirmed`, the one the user agreed to. */
   relaunch(confirmed: string | null): Promise<void>;
+
+  /** Where the speech model for voice input is. */
+  speechState(): Promise<SpeechState>;
+  /**
+   * Starts getting the voice input model ready (downloading it the first time), so it's loaded by the
+   * time the recording that's starting ends. Returns at once.
+   */
+  prepareSpeech(): Promise<void>;
+  /**
+   * Transcribes a recording on this machine with the voice input model, waiting for it to be ready.
+   * `audio` is base64 of 16 kHz mono 16-bit little-endian PCM (see encodePcm16).
+   */
+  transcribe(audio: string): Promise<string>;
 
   onEvent(listener: (event: BackendEvent) => void): () => void;
 }

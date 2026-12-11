@@ -28,6 +28,7 @@ import {
   type ThreadQueue,
   cleanupDueAt,
   BYPASS_ASKS,
+  VOICE_MODELS,
   DEFAULT_SNOOZE_MINUTES,
   MAX_SNOOZE_MINUTES,
   MAX_SNOOZE_OPTIONS,
@@ -264,6 +265,7 @@ export const DEFAULT_SETTINGS: Settings = {
   terminal: TERMINALS[0]!.id,
   terminalCommand: "",
   usageStopPercent: null,
+  voiceModel: "whisper-base.en",
 };
 
 /**
@@ -871,6 +873,9 @@ export class Backend {
     }
     if (patch.bypassAsks !== undefined && !BYPASS_ASKS.some((o) => o.value === patch.bypassAsks)) {
       throw new Error(`"${patch.bypassAsks}" isn't one of the choices for calls asked about in bypass mode.`);
+    }
+    if (patch.voiceModel !== undefined && !VOICE_MODELS.some((o) => o.value === patch.voiceModel)) {
+      throw new Error(`"${patch.voiceModel}" isn't one of the speech models nimis offers.`);
     }
     const merged = { ...this.getSettings(), ...patch };
     for (const key of ["editor", "terminal"] as const) {

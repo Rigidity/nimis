@@ -1,0 +1,331 @@
+import { LoaderCircle, Mic, Square } from "lucide-react";
+import { type RefObject, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { toast } from "sonner";
+import { encodePcm16, SPEECH_SAMPLE_RATE } from "@shared/pcm";
+import type { SpeechState } from "@shared/types";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { PromptInputButton } from "@/components/ai-elements/prompt-input";
+import { cn } from "@/lib/utils";
+import { showError } from "./errors";
+import {
+  formatElapsed,
+  HOLD_MS,
+  insertTranscript,
+  isSilent,
+  isVoiceShortcut,
+  MAX_RECORDING_MS,
+  releasesVoiceShortcut,
+  speechProgressText,
+  voiceShortcutLabel,
+} from "./voice";
+
+type Phase = "idle" | "starting" | "recording" | "transcribing";
+
+/** A recording in progress: the microphone, what it has recorded, and the meter reading it. */
+interface Recording {
+  cancelled: boolean;
+  stream?: MediaStream;
+  recorder?: MediaRecorder;
+  chunks: Blob[];
+  meter?: AudioContext;
+  frame?: number;
+  timeout?: number;
+}
+
+const NOTHING_HEARD = "Nothing was heard. Check that the right microphone is selected in your system's sound settings.";
+
+/**
+ * The composer's microphone: click it (or press the shortcut) to start recording and again to stop,
+ * or hold the shortcut and let go to stop. The recording is transcribed on this machine and handed to
+ * `onText` for the draft, to edit before sending. Escape drops a recording. Shows nothing when voice
+ * input is off in Settings.
+ */
+export function VoiceInput({ enabled, disabled, onText }: { enabled: boolean; disabled?: boolean; onText: (text: string) => void }) {
+  const [phase, setPhase] = useState<Phase>("idle");
+  const [startedAt, setStartedAt] = useState(0);
+  const speech = useSpeechState();
+  const recording = useRef<Recording | null>(null);
+  const transcribing = useRef(false);
+  const mounted = useRef(true);
+  const meterEl = useRef<HTMLSpanElement>(null);
+  const onTextRef = useRef(onText);
+  onTextRef.current = onText;
+
+  /** Lets go of the microphone and stops the meter. Safe to call more than once. */
+  const release = (r: Recording) => {
+    r.stream?.getTracks().forEach((t) => t.stop());
+    if (r.frame) cancelAnimationFrame(r.frame);
+    if (r.timeout) clearTimeout(r.timeout);
+    void r.meter?.close();
+    r.meter = undefined;
+    r.frame = undefined;
+  };
+
+  const cancel = () => {
+    const r = recording.current;
+    if (!r) return;
+    r.cancelled = true;
+    if (r.recorder?.state === "recording") r.recorder.stop();
+    release(r);
+    recording.current = null;
+    if (mounted.current) setPhase("idle");
+  };
+
+  const start = async () => {
+    if (recording.current || transcribing.current) return;
+    const r: Recording = { cancelled: false, chunks: [] };
+    recording.current = r;
+    setPhase("starting");
+    // The model loads (or downloads, the first time) while you talk.
+    window.nimis.prepareSpeech().catch(showError);
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    } catch (err) {
+      if (recording.current === r) {
+        recording.current = null;
+        if (mounted.current) setPhase("idle");
+      }
+      if (!r.cancelled) showError(microphoneError(err));
+      return;
+    }
+    r.stream = stream;
+    if (r.cancelled) return release(r);
+    const recorder = new MediaRecorder(stream);
+    r.recorder = recorder;
+    recorder.ondataavailable = (e) => {
+      if (e.data.size) r.chunks.push(e.data);
+    };
+    recorder.start();
+    r.timeout = window.setTimeout(() => void stop(), MAX_RECORDING_MS);
+    watchLevel(r, stream, meterEl);
+    setStartedAt(Date.now());
+    setPhase("recording");
+  };
+
+  const stop = async () => {
+    const r = recording.current;
+    if (!r) return;
+    // Let go before the microphone was ready (or allowed): there's nothing to transcribe.
+    if (!r.recorder) return cancel();
+    recording.current = null;
+    transcribing.current = true;
+    setPhase("transcribing");
+    try {
+      const recorder = r.recorder;
+      const stopped = new Promise((resolve) => recorder.addEventListener("stop", resolve, { once: true }));
+      recorder.stop();
+      await stopped;
+      release(r);
+      const samples = await decodeRecording(new Blob(r.chunks, { type: recorder.mimeType }));
+      if (!samples || isSilent(samples)) return void toast(NOTHING_HEARD);
+      const text = await window.nimis.transcribe(encodePcm16(samples));
+      if (!text) return void toast(NOTHING_HEARD);
+      // A composer that's gone (its thread closed) has no draft to add to.
+      if (mounted.current) onTextRef.current(text);
+    } catch (err) {
+      showError(err);
+    } finally {
+      release(r);
+      transcribing.current = false;
+      if (mounted.current) setPhase("idle");
+    }
+  };
+
+  // Leaving the composer drops a recording and lets go of the microphone.
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      cancel();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once
+  }, []);
+
+  // The shortcut: a press starts or stops; holding it, letting go stops (push to talk). Escape drops it.
+  const actions = useRef({ start, stop, cancel });
+  actions.current = { start, stop, cancel };
+  const canStart = enabled && !disabled;
+  useEffect(() => {
+    if (!enabled) return;
+    /** When the shortcut went down to start a recording, while it's held. */
+    let heldSince: number | null = null;
+    const letGo = () => {
+      if (heldSince === null) return;
+      const held = Date.now() - heldSince;
+      heldSince = null;
+      if (held >= HOLD_MS) void actions.current.stop();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && recording.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        heldSince = null;
+        return actions.current.cancel();
+      }
+      if (!isVoiceShortcut(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.repeat) return;
+      if (recording.current) {
+        heldSince = null;
+        void actions.current.stop();
+      } else if (canStart && !transcribing.current && !document.querySelector("[role=alertdialog]")) {
+        heldSince = Date.now();
+        void actions.current.start();
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (releasesVoiceShortcut(e)) letGo();
+    };
+    // Switching away while holding it lets go too: the key coming up happens elsewhere.
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", letGo);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", letGo);
+    };
+  }, [enabled, canStart]);
+
+  if (!enabled) return null;
+  const active = phase === "starting" || phase === "recording";
+  // Only while it's wanted: the first recording waits on the model.
+  const progress = phase === "idle" ? null : speechProgressText(speech);
+  const shortcut = voiceShortcutLabel();
+  return (
+    <div className="flex items-center gap-1.5">
+      {progress && <span className="text-xs whitespace-nowrap text-muted-foreground">{progress}…</span>}
+      {phase === "recording" && <Elapsed since={startedAt} />}
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <PromptInputButton
+            className={cn("relative rounded-full", active ? "bg-destructive/10 text-destructive hover:bg-destructive/15 hover:text-destructive" : "text-muted-foreground")}
+            aria-label={active ? "Stop recording and transcribe" : phase === "transcribing" ? "Transcribing" : "Dictate"}
+            aria-pressed={active}
+            disabled={phase === "transcribing" || (!active && disabled)}
+            onClick={() => void (active ? stop() : start())}
+          >
+            {phase === "transcribing" ? (
+              <LoaderCircle className="animate-spin" />
+            ) : active ? (
+              <>
+                {/* Grows with how loud the microphone is (see watchLevel). */}
+                <span
+                  ref={meterEl}
+                  aria-hidden
+                  className="absolute inset-0 rounded-full bg-destructive/20 transition-transform duration-75"
+                  style={{ transform: "scale(calc(1 + var(--level, 0) * 0.6))" }}
+                />
+                <Square className="relative size-3 fill-current" />
+              </>
+            ) : (
+              <Mic />
+            )}
+          </PromptInputButton>
+        </TooltipTrigger>
+        <TooltipContent>
+          {active ? `Stop and transcribe (${shortcut}, or Esc to discard)` : phase === "transcribing" ? "Transcribing on this machine" : `Dictate (${shortcut}, or hold it to talk)`}
+        </TooltipContent>
+      </Tooltip>
+    </div>
+  );
+}
+
+/**
+ * What a composer gives VoiceInput: put the transcript in the draft where the caret is (in place of
+ * any selection), then put the caret after it.
+ */
+export function insertIntoDraft(textarea: RefObject<HTMLTextAreaElement | null>, draft: string, setDraft: (value: string) => void) {
+  return (text: string) => {
+    const el = textarea.current;
+    const { value, caret } = insertTranscript(draft, el?.selectionStart ?? draft.length, el?.selectionEnd ?? draft.length, text);
+    // Put in now, so the caret can go after it.
+    flushSync(() => setDraft(value));
+    if (!el || el.disabled) return;
+    el.focus();
+    el.setSelectionRange(caret, caret);
+  };
+}
+
+/** The speech model's state, as the backend reports it. */
+function useSpeechState(): SpeechState {
+  const [state, setState] = useState<SpeechState>({ status: "idle" });
+  useEffect(() => {
+    let live = true;
+    const off = window.nimis.onEvent((e) => {
+      if (e.type === "speech-updated") {
+        live = false; // An event is newer than whatever the first read returns.
+        setState(e.state);
+      }
+    });
+    void window.nimis.speechState().then((s) => live && setState(s), () => {});
+    return off;
+  }, []);
+  return state;
+}
+
+/** How long the recording has been going, updated each second. */
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 250);
+    return () => clearInterval(timer);
+  }, []);
+  return <span className="font-mono text-xs text-destructive tabular-nums">{formatElapsed(now - since)}</span>;
+}
+
+/** Sets `--level` (0 to 1) on the meter element as the microphone's loudness changes, without re-rendering. */
+function watchLevel(r: Recording, stream: MediaStream, meterEl: RefObject<HTMLSpanElement | null>): void {
+  const meter = new AudioContext();
+  r.meter = meter;
+  const analyser = meter.createAnalyser();
+  analyser.fftSize = 512;
+  meter.createMediaStreamSource(stream).connect(analyser);
+  const data = new Float32Array(analyser.fftSize);
+  const tick = () => {
+    analyser.getFloatTimeDomainData(data);
+    let sum = 0;
+    for (const s of data) sum += s * s;
+    // Speech sits around an RMS of 0.02 to 0.2; spread that over the meter.
+    const level = Math.min(1, Math.sqrt(sum / data.length) * 6);
+    meterEl.current?.style.setProperty("--level", level.toFixed(2));
+    r.frame = requestAnimationFrame(tick);
+  };
+  tick();
+}
+
+/** Smaller than this, a recording holds no audio, only its container's header. */
+const EMPTY_RECORDING_BYTES = 1_000;
+
+/** The recording as 16 kHz mono samples, the way Whisper takes it, or null if it holds no audio. */
+async function decodeRecording(blob: Blob): Promise<Float32Array | null> {
+  let audio: AudioBuffer;
+  try {
+    // decodeAudioData resamples to the context's rate.
+    audio = await new OfflineAudioContext(1, 1, SPEECH_SAMPLE_RATE).decodeAudioData(await blob.arrayBuffer());
+  } catch (err) {
+    // Stopped before the microphone sent anything: there's only a header, which won't decode.
+    if (blob.size < EMPTY_RECORDING_BYTES) return null;
+    throw new Error(`The recording couldn't be read: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (audio.numberOfChannels === 1) return audio.getChannelData(0);
+  const mono = new Float32Array(audio.length);
+  for (let c = 0; c < audio.numberOfChannels; c++) {
+    const channel = audio.getChannelData(c);
+    for (let i = 0; i < mono.length; i++) mono[i]! += channel[i]! / audio.numberOfChannels;
+  }
+  return mono;
+}
+
+/** What to tell the user when the microphone can't be used. */
+function microphoneError(err: unknown): string {
+  const name = err instanceof DOMException ? err.name : "";
+  if (name === "NotAllowedError" || name === "SecurityError") {
+    return "nimis isn't allowed to use the microphone. Allow it in System Settings → Privacy & Security → Microphone, then try again.";
+  }
+  if (name === "NotFoundError") return "No microphone was found.";
+  return `The microphone couldn't be started: ${err instanceof Error ? err.message : String(err)}`;
+}

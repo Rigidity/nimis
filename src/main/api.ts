@@ -16,8 +16,10 @@ import type {
   Settings,
 } from "@shared/types";
 import type { Backend } from "./backend";
+import { decodePcm16 } from "@shared/pcm";
 import { openCommand, type OpenCommand } from "./openIn";
 import type { Relauncher } from "./relaunch";
+import type { SpeechEngine } from "./speech";
 
 /** What differs between hosts: the Electron app uses native dialogs, the browser sandbox does not. */
 export interface HostServices {
@@ -27,6 +29,8 @@ export interface HostServices {
   launch(command: OpenCommand): Promise<void>;
   /** Running nimis from a branch, where the host can: the Electron app, and the fake sandbox (pretending). */
   relaunch?: Pick<Relauncher, "info" | "build" | "relaunch">;
+  /** What transcribes voice input: Whisper in a worker thread, or a stand-in in the fake sandbox. */
+  speech: SpeechEngine;
 }
 
 const noRelaunch = () => Promise.reject(new Error("Relaunching is only possible in the nimis app."));
@@ -111,5 +115,9 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     relaunchInfo: () => host.relaunch?.info() ?? Promise.resolve(null),
     buildForRelaunch: (branch: string) => host.relaunch?.build(branch) ?? noRelaunch(),
     relaunch: (confirmed: string | null) => host.relaunch?.relaunch(confirmed) ?? noRelaunch(),
+
+    speechState: async () => host.speech.state(),
+    prepareSpeech: async () => host.speech.prepare(backend.getSettings().voiceModel),
+    transcribe: (audio: string) => host.speech.transcribe(backend.getSettings().voiceModel, decodePcm16(audio)),
   };
 }

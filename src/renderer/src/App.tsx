@@ -16,6 +16,7 @@ import {
   modelOptions,
   PERMISSION_MODES,
   BYPASS_ASKS,
+  VOICE_MODELS,
   type PermissionMode,
   type PlanUsage,
   type Project,
@@ -88,6 +89,8 @@ import { type MessageFocus, Timeline } from "./Timeline";
 import { SearchField, SearchResults, useSearch } from "./Search";
 import { liveResults, resultMessage } from "./searchView";
 import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
+import { voiceShortcutLabel } from "./voice";
+import { insertIntoDraft, VoiceInput } from "./VoiceInput";
 import { UsageMeter, UsageStopBanner } from "./UsageMeter";
 import {
   interruptThread,
@@ -1117,6 +1120,7 @@ const Composer = memo(function Composer({
   canSend,
   placeholder,
   textareaRef,
+  voice,
 }: {
   threadId: string;
   permissionMode: PermissionMode;
@@ -1125,6 +1129,8 @@ const Composer = memo(function Composer({
   canSend: boolean;
   placeholder: string;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
+  /** Whether voice input is on in Settings. */
+  voice: boolean;
 }) {
   const [draft, setDraft] = useState("");
   const guard = useSendGuard();
@@ -1156,6 +1162,7 @@ const Composer = memo(function Composer({
       <PromptInputFooter>
         <ComposerOptions threadId={threadId} permissionMode={permissionMode} effort={effort} />
         <div className="flex items-center gap-1">
+          <VoiceInput enabled={voice} disabled={!canSend || guard.sending} onText={insertIntoDraft(textareaRef, draft, setDraft)} />
           <AttachButton disabled={!canSend || guard.sending} />
           <ComposerSend threadId={threadId} busy={busy} canSend={canSend && !guard.sending} hasText={!!draft.trim()} />
         </div>
@@ -1410,6 +1417,7 @@ const ThreadView = memo(function ThreadView({
             canSend={canSend}
             placeholder={composerPlaceholder()}
             textareaRef={composer}
+            voice={!!settings && settings.voiceModel !== "off"}
           />
         </div>
       </div>
@@ -1529,6 +1537,7 @@ function NewThread({
   onCreated: (t: Thread) => void;
 }) {
   const [prompt, setPrompt] = useState("");
+  const promptRef = useRef<HTMLTextAreaElement>(null);
   const [workspace, setWorkspace] = useState<Workspace>(requested);
   useEffect(() => setWorkspace(requested), [requested, request]);
   const [mode, setMode] = useState<PermissionMode>(settings.defaultPermissionMode);
@@ -1559,7 +1568,15 @@ function NewThread({
       <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
         <ComposerAttachments />
         <PromptInputBody>
-          <PromptInputTextarea autoFocus className="min-h-30" placeholder="Describe the task…" value={prompt} readOnly={submitting} onChange={(e) => setPrompt(e.target.value)} />
+          <PromptInputTextarea
+            ref={promptRef}
+            autoFocus
+            className="min-h-30"
+            placeholder="Describe the task…"
+            value={prompt}
+            readOnly={submitting}
+            onChange={(e) => setPrompt(e.target.value)}
+          />
         </PromptInputBody>
         <PromptInputFooter>
           <PromptInputTools className="min-w-0 flex-wrap gap-2">
@@ -1582,6 +1599,7 @@ function NewThread({
             <ModelEffortMenu model={model} onModelChange={setModel} effort={effort} onEffortChange={setEffort} />
           </PromptInputTools>
           <div className="flex items-center gap-1">
+            <VoiceInput enabled={settings.voiceModel !== "off"} disabled={submitting} onText={insertIntoDraft(promptRef, prompt, setPrompt)} />
             <AttachButton disabled={submitting} />
             <PromptInputSubmit className="rounded-full" disabled={!prompt.trim() || submitting} status={submitting ? "submitted" : undefined} aria-label="Start thread">
               {submitting ? undefined : <ArrowUp />}
@@ -1983,6 +2001,13 @@ function SettingsView({ settings, onPlan, onSaved }: { settings: Settings; onPla
           description="Once, while you're in another app. On Windows and Linux, the taskbar button flashes instead."
         >
           <Checkbox id="alert-bounce" checked={draft.alertBounce} onCheckedChange={(v) => set("alertBounce", v === true)} />
+        </SettingRow>
+        <SettingRow
+          id="voice-model"
+          title="Voice input"
+          description={`The microphone in the composer (${voiceShortcutLabel()}, or hold it to talk) puts what you say in the draft, to edit before sending. Whisper transcribes it on this computer: the model is downloaded from Hugging Face the first time you use it, and your recordings never leave the computer. Small is more accurate, and a bigger download.`}
+        >
+          <OptionSelect id="voice-model" label="Voice input" options={VOICE_MODELS} value={draft.voiceModel} onChange={(v) => set("voiceModel", v)} />
         </SettingRow>
       </Card>
       <SaveBar saved={saved} onSave={save} />

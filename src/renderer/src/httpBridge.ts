@@ -88,6 +88,9 @@ export function installHttpBridge(): void {
     relaunchInfo: fn("relaunchInfo"),
     buildForRelaunch: fn("buildForRelaunch"),
     relaunch: fn("relaunch"),
+    speechState: fn("speechState"),
+    prepareSpeech: fn("prepareSpeech"),
+    transcribe: fn("transcribe"),
     onEvent(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

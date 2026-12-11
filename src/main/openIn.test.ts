@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { openLabel } from "@shared/openIn";
 import { makeBackend, makeProject, sh, tempDir, waitFor } from "../test/helpers";
 import { createHandlers, type HostServices } from "./api";
+import { FakeSpeech } from "../sandbox/fakeSpeech";
 import { DEFAULT_SETTINGS } from "./backend";
 import { launch, openCommand, type OpenCommand } from "./openIn";
 
@@ -101,7 +102,7 @@ describe("launch", () => {
 describe("openThreadIn", () => {
   async function setup() {
     const t = await makeProject();
-    const host: HostServices = { pickDirectory: async () => null, openPath: vi.fn(async () => {}), launch: vi.fn(async () => {}) };
+    const host: HostServices = { pickDirectory: async () => null, openPath: vi.fn(async () => {}), launch: vi.fn(async () => {}), speech: new FakeSpeech(() => {}) };
     const handlers = createHandlers(t.backend, host);
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the turn to end");
@@ -143,7 +144,7 @@ describe("openThreadIn on a worktree thread without its worktree", () => {
     const project = await t.backend.addProject(repo);
     const thread = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "worktree" });
     await waitFor(() => t.statusOf(thread.id) === "error", "the worktree to fail");
-    const host: HostServices = { pickDirectory: async () => null, openPath: vi.fn(async () => {}), launch: vi.fn(async () => {}) };
+    const host: HostServices = { pickDirectory: async () => null, openPath: vi.fn(async () => {}), launch: vi.fn(async () => {}), speech: new FakeSpeech(() => {}) };
     const handlers = createHandlers(t.backend, host);
     for (const target of ["editor", "terminal", "finder"] as const) {
       await expect(handlers.openThreadIn(thread.id, target)).rejects.toThrow(/worktree hasn't been created/);

@@ -62,6 +62,9 @@ const api: NimisApi = {
   relaunchInfo: call("relaunchInfo"),
   buildForRelaunch: call("buildForRelaunch"),
   relaunch: call("relaunch"),
+  speechState: call("speechState"),
+  prepareSpeech: call("prepareSpeech"),
+  transcribe: call("transcribe"),
   onEvent(listener) {
     const handler = (_e: unknown, event: BackendEvent) => listener(event);
     ipcRenderer.on("nimis:event", handler);
