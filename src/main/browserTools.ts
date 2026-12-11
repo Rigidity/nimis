@@ -13,9 +13,10 @@ export const BROWSER_INSTRUCTIONS = [
 ].join(" ");
 
 /** How long navigate waits for a page to load before reporting that it's still loading. */
-export const NAVIGATE_TIMEOUT_MS = 15_000;
-/** The longest wait_for waits. */
-export const WAIT_LIMIT_MS = 30_000;
+const NAVIGATE_TIMEOUT_MS = 15_000;
+/** How long wait_for waits by default, and at most. */
+const WAIT_DEFAULT_MS = 5000;
+const WAIT_LIMIT_MS = 30_000;
 
 type Result = Awaited<ReturnType<SdkMcpToolDefinition["handler"]>>;
 
@@ -64,7 +65,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
   return [
     tool(
       "navigate",
-      "Loads a URL in the embedded browser, or goes back, forward or reloads. Waits for the page to load (up to 15 seconds).",
+      `Loads a URL in the embedded browser, or goes back, forward or reloads. Waits for the page to load (up to ${NAVIGATE_TIMEOUT_MS / 1000} seconds).`,
       {
         url: z.string().optional().describe("The URL to load, like http://localhost:5173 or example.com."),
         action: z.enum(["back", "forward", "reload"]).optional().describe("Instead of a URL: go back, go forward or reload."),
@@ -170,10 +171,10 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
       {
         text: z.string().optional().describe("Text to wait for."),
         selector: z.string().optional().describe("A CSS selector to wait for."),
-        timeout_ms: z.number().optional().describe("How long to wait at most, in milliseconds. Defaults to 5000; at most 30000."),
+        timeout_ms: z.number().optional().describe(`How long to wait at most, in milliseconds. Defaults to ${WAIT_DEFAULT_MS}; at most ${WAIT_LIMIT_MS}.`),
       },
       run(async (input: { text?: string; selector?: string; timeout_ms?: number }) => {
-        const timeout = Math.min(Math.max(input.timeout_ms ?? 5000, 0), WAIT_LIMIT_MS);
+        const timeout = Math.min(Math.max(input.timeout_ms ?? WAIT_DEFAULT_MS, 0), WAIT_LIMIT_MS);
         if (input.text === undefined && input.selector === undefined) {
           await new Promise((r) => setTimeout(r, timeout));
           return text(`Waited ${timeout} ms.`);

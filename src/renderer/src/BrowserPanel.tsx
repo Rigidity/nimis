@@ -33,12 +33,14 @@ export function useBrowserPanel(threadId: string) {
 
   useEffect(() => {
     let live = false;
+    let loaded = false;
     let hadPage = false;
     const off = window.nimis.onEvent((e) => {
       if (e.type !== "browser-updated" || e.threadId !== threadId) return;
       live = true;
-      // Hiding the panel lasts as long as the page: a new one (the agent's, say) shows itself.
-      if (e.state && !hadPage && panelChoice.get(threadId) === false) {
+      // Hiding the panel lasts as long as the page: a new one (the agent's, say) shows itself. Until
+      // the first answer arrives there's no telling whether a page is new, so a hide stands.
+      if (e.state && loaded && !hadPage && panelChoice.get(threadId) === false) {
         panelChoice.delete(threadId);
         setChoice(undefined);
       }
@@ -46,6 +48,7 @@ export function useBrowserPanel(threadId: string) {
       setState(e.state);
     });
     void window.nimis.getBrowser(threadId).then((s) => {
+      loaded = true;
       // An event that arrived while this loaded is newer.
       if (live) return;
       hadPage = s !== null;

@@ -198,7 +198,7 @@ export class ElectronBrowserHost implements BrowserHost {
   async press(threadId: string, key: string): Promise<void> {
     const params = keyEventParams(key);
     await this.cdp(threadId, "Input.dispatchKeyEvent", { type: params.text ? "keyDown" : "rawKeyDown", ...params });
-    await this.cdp(threadId, "Input.dispatchKeyEvent", { type: "keyUp", ...params, text: undefined });
+    await this.cdp(threadId, "Input.dispatchKeyEvent", { type: "keyUp", ...params, text: undefined, commands: undefined });
   }
 
   async scroll(threadId: string, dx: number, dy: number, target: BrowserTarget | null): Promise<string> {
@@ -218,8 +218,8 @@ export class ElectronBrowserHost implements BrowserHost {
       try {
         if (await this.helper(threadId, "has", condition)) return true;
       } catch (err) {
-        // A bad selector won't get better; a page between documents will.
-        if (err instanceof Error && /selector/.test(err.message)) throw err;
+        // A bad selector won't get better, nor a closed page; a page between documents will.
+        if (!this.pages.has(threadId) || (err instanceof Error && /selector/.test(err.message))) throw err;
       }
       if (Date.now() >= deadline) return false;
       await new Promise((r) => setTimeout(r, 250));

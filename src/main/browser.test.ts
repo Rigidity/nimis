@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { normalizeUrl } from "@shared/types";
-import { acceptsDialog, allowedBrowserUrl, allowsNavigation, CONSOLE_LIMIT, keyEventParams, popupTarget, pushConsole } from "./browser";
+import { acceptsDialog, allowedBrowserUrl, awaitLoad, allowsNavigation, CONSOLE_LIMIT, keyEventParams, popupTarget, pushConsole } from "./browser";
 import { PAGE_SCRIPT, pageCall } from "./browserPage";
 
 describe("normalizeUrl", () => {
@@ -77,8 +77,10 @@ describe("keyEventParams", () => {
   it("maps characters and modifiers", () => {
     expect(keyEventParams("a")).toEqual({ key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 0, text: "a" });
     expect(keyEventParams("Shift+a")).toEqual({ key: "A", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 8, text: "A" });
-    // With Control or Meta a key is a shortcut and types nothing.
-    expect(keyEventParams("Meta+a")).toEqual({ key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 4 });
+    // With Control or Meta a key is a shortcut and types nothing; on macOS editing shortcuts are named commands.
+    expect(keyEventParams("Meta+a", false)).toEqual({ key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 4 });
+    expect(keyEventParams("Meta+a", true)).toEqual({ key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 4, commands: ["selectAll"] });
+    expect(keyEventParams("Meta+Shift+a", true).commands).toBeUndefined();
     expect(keyEventParams("Shift+Tab")).toMatchObject({ key: "Tab", modifiers: 8 });
     expect(keyEventParams("Control+Shift+ArrowLeft").modifiers).toBe(10);
     expect(keyEventParams("+")).toMatchObject({ key: "+", text: "+" });
@@ -88,6 +90,17 @@ describe("keyEventParams", () => {
   it("refuses keys it doesn't know", () => {
     expect(() => keyEventParams("Hyper+a")).toThrow(/Unknown modifier/);
     expect(() => keyEventParams("Banana")).toThrow(/Unknown key/);
+  });
+});
+
+describe("awaitLoad", () => {
+  it("throws for a load that fails in time, and lets a slow one keep loading", async () => {
+    await expect(awaitLoad(Promise.resolve("boom"), 50)).rejects.toThrow("The page didn't load: boom.");
+    await expect(awaitLoad(new Promise(() => {}), 10)).resolves.toBeUndefined();
+    await expect(awaitLoad(new Promise((r) => setTimeout(() => r("late"), 40)), 10)).resolves.toBeUndefined();
+    await expect(awaitLoad(Promise.resolve(null), 50)).resolves.toBeUndefined();
+    // With no timeout it doesn't wait at all, even for a failure.
+    await expect(awaitLoad(Promise.resolve("boom"), 0)).resolves.toBeUndefined();
   });
 });
 

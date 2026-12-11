@@ -141,7 +141,14 @@ export interface KeyEventParams {
   modifiers: number;
   /** What the key types, if anything (only without Control, Meta or Alt). */
   text?: string;
+  /**
+   * Editing commands the key runs. On macOS, Chromium runs shortcuts like Cmd+A through the system's
+   * key bindings, which synthetic key events skip, so they're named here instead.
+   */
+  commands?: string[];
 }
+
+const MAC_COMMANDS: Record<string, string> = { a: "selectAll", c: "copy", x: "cut", v: "paste", z: "undo" };
 
 const NAMED_KEYS: Record<string, { code: string; keyCode: number; text?: string }> = {
   Enter: { code: "Enter", keyCode: 13, text: "\r" },
@@ -166,7 +173,7 @@ const MODIFIERS: Record<string, number> = { Alt: 1, Option: 1, Control: 2, Ctrl:
  * Turns a key like "Enter", "a", "Shift+Tab" or "Control+ArrowLeft" into the fields of a CDP key
  * event. Throws for a key it doesn't know.
  */
-export function keyEventParams(spec: string): KeyEventParams {
+export function keyEventParams(spec: string, mac = process.platform === "darwin"): KeyEventParams {
   // "+" on its own, or at the end ("Shift++"), is the plus key.
   const parts = spec === "+" ? ["+"] : spec.endsWith("++") ? [...spec.slice(0, -2).split("+"), "+"] : spec.split("+");
   let modifiers = 0;
@@ -189,11 +196,13 @@ export function keyEventParams(spec: string): KeyEventParams {
   const upper = raw.toUpperCase();
   const letter = /^[A-Z]$/.test(upper);
   const digit = /^[0-9]$/.test(raw);
+  const command = mac && modifiers === 4 ? MAC_COMMANDS[raw.toLowerCase()] : undefined;
   return {
     key: shifted,
     code: letter ? `Key${upper}` : digit ? `Digit${raw}` : "",
     windowsVirtualKeyCode: letter || digit ? upper.charCodeAt(0) : 0,
     modifiers,
     ...(types ? { text: shifted } : {}),
+    ...(command ? { commands: [command] } : {}),
   };
 }

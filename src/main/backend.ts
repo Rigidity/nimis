@@ -2247,8 +2247,8 @@ export class Backend {
 /**
  * An SDK message as stored: image data in tool results (a browser screenshot, a Read of a picture) is
  * dropped, keeping the blocks and their type, so the timeline still shows there was an image without
- * the database holding every screenshot. That covers both what the model got (`message.content`)
- * and the tool's own output (`tool_use_result`, which for MCP tools is the raw content again).
+ * the database holding every screenshot. The whole message is walked, since the tool's own output
+ * (`tool_use_result`) repeats the image too.
  */
 export function withoutImageData(message: SDKMessage): SDKMessage {
   if (message.type !== "user") return message;
@@ -2256,21 +2256,24 @@ export function withoutImageData(message: SDKMessage): SDKMessage {
   const strip = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(strip);
     if (!value || typeof value !== "object") return value;
-    const v = value as Record<string, unknown> & { source?: Record<string, unknown> };
-    // Messages API blocks carry the data in `source`, MCP results directly.
-    if (v.type === "image" && v.source?.type === "base64" && typeof v.source.data === "string" && v.source.data) {
-      changed = true;
-      return { ...v, source: { ...v.source, data: "" } };
+    const v = value as Record<string, unknown> & { source?: Record<string, unknown>; file?: Record<string, unknown> };
+    if (v.type === "image") {
+      // Messages API blocks carry the data in `source`, MCP results directly, Read's output in `file`.
+      if (v.source?.type === "base64" && typeof v.source.data === "string" && v.source.data) {
+        changed = true;
+        return { ...v, source: { ...v.source, data: "" } };
+      }
+      if (typeof v.data === "string" && v.data) {
+        changed = true;
+        return { ...v, data: "" };
+      }
+      if (typeof v.file?.base64 === "string" && v.file.base64) {
+        changed = true;
+        return { ...v, file: { ...v.file, base64: "" } };
+      }
     }
-    if (v.type === "image" && typeof v.data === "string" && v.data) {
-      changed = true;
-      return { ...v, data: "" };
-    }
-    const out: Record<string, unknown> = {};
-    for (const [k, x] of Object.entries(v)) out[k] = strip(x);
-    return out;
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, strip(x)]));
   };
-  const stripped = { ...message, message: strip(message.message), tool_use_result: strip(message.tool_use_result) };
-  if (message.tool_use_result === undefined) delete (stripped as { tool_use_result?: unknown }).tool_use_result;
+  const stripped = strip(message);
   return changed ? (stripped as SDKMessage) : message;
 }

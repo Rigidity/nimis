@@ -180,11 +180,14 @@ describe("withoutImageData", () => {
       tool_use_result: [
         { type: "image", source: { type: "base64", media_type: "image/jpeg", data: "BBBB" } },
         { type: "image", data: "CCCC", mimeType: "image/jpeg" },
+        // A Read of a picture.
+        { type: "image", file: { base64: "DDDD", type: "image/png" } },
       ],
     } as never;
     const stored = JSON.stringify(withoutImageData(message));
     expect(stored).not.toContain("BBBB");
     expect(stored).not.toContain("CCCC");
+    expect(stored).not.toContain("DDDD");
     expect(stored).toContain('"text":"shot"');
   });
 });
