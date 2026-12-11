@@ -76,6 +76,7 @@ import { clockTime, timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
 import { Timeline } from "./Timeline";
 import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
 import { UsageMeter } from "./UsageMeter";
+import logoUrl from "../../../assets/icon.png";
 
 type View =
   | { kind: "empty" }
@@ -621,12 +622,9 @@ const SettledThreadRow = memo(function SettledThreadRow({
   );
 });
 
+/** The 64×64 pixel art logo. Shown at 32 or 64 CSS pixels so it scales by whole pixels on 1× and 2× screens. */
 function Logo({ className }: { className?: string }) {
-  return (
-    <span className={cn("grid size-5.5 place-items-center rounded-md bg-linear-160 from-emerald-400 to-emerald-600 text-xs font-bold text-white", className)}>
-      N
-    </span>
-  );
+  return <img src={logoUrl} alt="" draggable={false} className={cn("size-8 shrink-0 [image-rendering:pixelated]", className)} />;
 }
 
 export function App() {
@@ -753,7 +751,7 @@ export function App() {
       <aside className="relative flex shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground select-none" style={{ width: sidebar.width }}>
         <SidebarResizeHandle sidebar={sidebar} />
         <div className="drag flex items-center gap-2 pt-11 pr-2.5 pb-1.5 pl-4">
-          <Logo />
+          <Logo className="-my-1.5 -mr-1 -ml-1.5" />
           <span className="text-sm font-semibold tracking-tight">nimis</span>
           <span className="flex-1" />
           <IconButton label="Settings" onClick={() => setView({ kind: "settings" })}>
@@ -904,7 +902,7 @@ export function App() {
       <main className="relative flex min-w-0 flex-1 flex-col">
         {view.kind === "empty" && (
           <div className="m-auto flex flex-col items-center gap-1.5 p-6 text-center">
-            <Logo className="mb-2.5 size-11 rounded-xl text-xl shadow-lg" />
+            <Logo className="-mt-3 mb-0.5 size-16" />
             <h1 className="text-lg font-semibold tracking-tight">{projects.length ? "Pick up a thread" : "Welcome to nimis"}</h1>
             <p className="mb-3 max-w-85 text-muted-foreground">
               {projects.length

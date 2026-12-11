@@ -19,6 +19,8 @@ const runRoot = defaultRunRoot();
 const databaseFile = () => join(app.getPath("userData"), "nimis.db");
 /** How long a new nimis waits for the one it replaces to finish quitting and let go of the lock. */
 const LOCK_WAIT_MS = 5_000;
+/** The app icon. nimis isn't packaged into an app bundle, so the window and Dock take it from here. */
+const iconFile = () => join(app.getAppPath(), "assets/icon-512.png");
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
@@ -29,6 +31,7 @@ function createWindow(): void {
     title: "nimis",
     titleBarStyle: "hiddenInset",
     backgroundColor: "#0f1115",
+    icon: iconFile(),
     webPreferences: {
       preload: join(import.meta.dirname, "../preload/index.cjs"),
       contextIsolation: true,
@@ -128,6 +131,7 @@ app.whenReady().then(async () => {
   }
   const store = new Store(databaseFile());
   writePidFile(runRoot, { pid: process.pid, dir: app.getAppPath() });
+  if (process.platform === "darwin") app.dock?.setIcon(iconFile());
   backend = new Backend(store, emit, undefined, undefined, undefined, { browser, imagesDir: join(app.getPath("userData"), "images") });
   registerIpc();
   createWindow();
