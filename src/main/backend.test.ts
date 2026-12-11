@@ -3715,8 +3715,18 @@ describe("link status and auto-settle", () => {
     t.github.setStatus("acme/app", number, { conflicts: true });
     await t.backend.refreshLinks(id);
     expect(calls()).toBe(1);
+    const notes = () => t.backend.getEvents(id).filter((e) => e.event.kind === "user" && e.event.text.startsWith(NIMIS_NOTE)).length;
+    expect(notes()).toBe(0);
     // Held back still, but not news again.
     await t.backend.refreshLinks(id);
+    await t.backend.refreshLinks(id);
+    expect(calls()).toBe(1);
+    // Once the queue goes, the thread hears about both, and the user isn't called over again for it.
+    t.backend.resumeQueue(id);
+    await waitFor(() => t.statusOf(id) === "idle" && t.backend.getQueue(id).items.length === 0, "the queue");
+    await t.backend.refreshLinks(id);
+    await waitFor(() => t.statusOf(id) === "idle", "the note's turn");
+    expect(notes()).toBe(1);
     expect(calls()).toBe(1);
     t.backend.shutdown();
   });
@@ -3734,6 +3744,35 @@ describe("link status and auto-settle", () => {
     const count = t.github.queries.length;
     await new Promise((r) => setTimeout(r, 120));
     expect(t.github.queries.length).toBe(count);
+    t.backend.shutdown();
+  });
+
+  it("leaves a conflict seen while the thread works, or while its background work runs, to the call when that ends", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    const { number } = t.pr(id);
+    await t.backend.refreshLinks(id);
+    const calls = () => t.events.filter((e) => e.type === "thread-attention" && e.threadId === id && e.reason === "pr-conflict").length;
+    const finished = () => t.events.filter((e) => e.type === "thread-attention" && e.threadId === id && e.reason === "finished").length;
+    // Working on a turn.
+    t.backend.sendMessage(id, "slow");
+    await waitFor(() => t.statusOf(id) === "running", "the slow turn");
+    t.github.setStatus("acme/app", number, { conflicts: true });
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, "acme/app#" + number)?.pr?.conflicts).toBe(true);
+    expect(calls()).toBe(0);
+    const before = finished();
+    await waitFor(() => t.statusOf(id) === "idle", "the turn");
+    await waitFor(() => finished() > before, "the turn's own call");
+    // Idle, but its background command still runs.
+    t.github.setStatus("acme/app", number, { conflicts: false });
+    await t.backend.refreshLinks(id);
+    t.backend.sendMessage(id, "background slow");
+    await waitFor(() => t.statusOf(id) === "idle" && Object.keys(t.backend.liveTasks()).includes(id), "the turn to end with its command running");
+    t.backend.markThreadSeen(id);
+    t.github.setStatus("acme/app", number, { conflicts: true });
+    await t.backend.refreshLinks(id);
+    expect(calls()).toBe(0);
     t.backend.shutdown();
   });
 
