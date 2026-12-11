@@ -33,11 +33,12 @@ describe("bulkTargets", () => {
 });
 
 describe("totalSize", () => {
-  it("adds up measured sizes and says when some are still unmeasured", () => {
+  it("adds up measured sizes, and says when some are still being measured or couldn't be", () => {
     const list = [wt("/a"), wt("/b"), wt("/c", { missing: true })];
-    expect(totalSize(list, { "/a": { bytes: 10, buildBytes: 4 } })).toEqual({ bytes: 10, buildBytes: 4, partial: true });
-    expect(totalSize(list, { "/a": { bytes: 10, buildBytes: 4 }, "/b": "failed" })).toEqual({ bytes: 10, buildBytes: 4, partial: true });
-    expect(totalSize(list, { "/a": { bytes: 10, buildBytes: 4 }, "/b": { bytes: 5, buildBytes: 0 } })).toEqual({ bytes: 15, buildBytes: 4, partial: false });
+    expect(totalSize(list, { "/a": { bytes: 10, buildBytes: 4 } })).toEqual({ bytes: 10, buildBytes: 4, measuring: true, partial: true });
+    // One that couldn't be measured isn't still being measured.
+    expect(totalSize(list, { "/a": { bytes: 10, buildBytes: 4 }, "/b": "failed" })).toEqual({ bytes: 10, buildBytes: 4, measuring: false, partial: true });
+    expect(totalSize(list, { "/a": { bytes: 10, buildBytes: 4 }, "/b": { bytes: 5, buildBytes: 0 } })).toEqual({ bytes: 15, buildBytes: 4, measuring: false, partial: false });
   });
 });
 

@@ -426,10 +426,11 @@ export async function pruneWorktrees(repo: string): Promise<void> {
 
 /**
  * How many commits a checkout's HEAD has that no remote-tracking branch contains, or null when the
- * repository has no remote to push to.
+ * repository has no remote, or none of its branches have been fetched.
  */
 export async function unpushedCommits(path: string): Promise<number | null> {
-  if (!(await defaultRemote(path))) return null;
+  // Without any remote branch fetched, every commit would count: there's nothing to compare with.
+  if (!(await defaultRemote(path)) || !(await git(path, "for-each-ref", "--count=1", "refs/remotes/"))) return null;
   return Number(await git(path, "rev-list", "--count", "HEAD", "--not", "--remotes"));
 }
 

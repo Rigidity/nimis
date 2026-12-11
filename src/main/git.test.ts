@@ -219,6 +219,9 @@ describe("unpushedCommits", () => {
 
     const local = makeRepo(join(dir, "local"));
     expect(await unpushedCommits(local)).toBeNull();
+    // A remote added but never fetched has nothing to compare with either.
+    sh(local, "remote", "add", "origin", join(dir, "nowhere.git"));
+    expect(await unpushedCommits(local)).toBeNull();
   });
 });
 

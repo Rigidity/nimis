@@ -31,19 +31,29 @@ export function missingWorktrees(list: DiskWorktree[]): DiskWorktree[] {
   return list.filter((w) => w.missing && !w.locked);
 }
 
-/** The total of the sizes measured so far for these worktrees, and whether any is still unmeasured. */
-export function totalSize(items: DiskWorktree[], sizes: Record<string, WorktreeSize | "failed">): { bytes: number; buildBytes: number; partial: boolean } {
+/**
+ * The total of the sizes measured so far for these worktrees: `measuring` while some are still being
+ * measured, and `partial` when any isn't counted (still being measured, or couldn't be).
+ */
+export function totalSize(
+  items: DiskWorktree[],
+  sizes: Record<string, WorktreeSize | "failed">,
+): { bytes: number; buildBytes: number; measuring: boolean; partial: boolean } {
   let bytes = 0;
   let buildBytes = 0;
+  let measuring = false;
   let partial = false;
   for (const w of items) {
+    if (w.missing) continue;
     const size = sizes[w.path];
-    if (size && size !== "failed") {
+    if (size === undefined) measuring = partial = true;
+    else if (size === "failed") partial = true;
+    else {
       bytes += size.bytes;
       buildBytes += size.buildBytes;
-    } else if (!w.missing) partial = true;
+    }
   }
-  return { bytes, buildBytes, partial };
+  return { bytes, buildBytes, measuring, partial };
 }
 
 /** The worktrees grouped by project, in the sidebar's project order; ones of a removed project last. */

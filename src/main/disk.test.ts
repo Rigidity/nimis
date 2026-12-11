@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { commit, makeProject, sh, tempDir, waitFor } from "../test/helpers";
@@ -247,6 +247,53 @@ describe("disk cleanup", () => {
     expect(await t.listed(realpathSync(path))).toMatchObject({ thread: { id, status: "creating" }, notRemovable: expect.stringMatching(/isn't settled/) });
     await expect(t.backend.removeDiskWorktree(path)).rejects.toThrow(/isn't settled/);
     expect(existsSync(path)).toBe(true);
+  });
+
+  it("never offers a project's own folder, even when that project is a worktree in the worktrees folder", async () => {
+    const t = await setup();
+    const asProject = t.addOrphan("as-project");
+    const project = await t.backend.addProject(asProject);
+    const local = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(local.id) === "idle", "the first turn");
+    expect(await t.listed(asProject)).toBeUndefined();
+    await expect(t.backend.removeDiskWorktree(asProject)).rejects.toThrow(/isn't one of the worktrees/);
+    expect(existsSync(asProject)).toBe(true);
+  });
+
+  it("still knows a thread's worktree once its folder is gone, when the worktrees folder is reached through a symlink", async () => {
+    const t = await setup();
+    const link = join(t.dir, "link");
+    symlinkSync(t.dir, link);
+    await t.backend.updateSettings({ worktreesDir: join(link, "worktrees") });
+    const thread = await t.worktreeThread();
+    expect(thread.worktreePath!.startsWith(link)).toBe(true);
+    rmSync(thread.worktreePath!, { recursive: true, force: true });
+    const row = (await t.backend.listDiskWorktrees()).find((w) => w.missing);
+    expect(row).toMatchObject({ thread: { id: thread.id } });
+  });
+
+  it("a worktree git only partly removes leaves its settled thread in error, and cleanup keeps the thread", async () => {
+    const t = await setup();
+    const thread = await t.worktreeThread();
+    const path = thread.worktreePath!;
+    // An ignored folder git can't delete: git forgets the worktree, then fails on the files.
+    writeFileSync(join(path, ".gitignore"), "out/\n");
+    sh(path, "add", ".gitignore");
+    sh(path, "commit", "-qm", "Ignore out");
+    const locked = join(path, "out", "locked");
+    mkdirSync(locked, { recursive: true });
+    writeFileSync(join(locked, "f"), "x\n");
+    chmodSync(locked, 0o555);
+    try {
+      await t.backend.settleThread(thread.id);
+      await expect(t.backend.removeDiskWorktree(path)).rejects.toThrow(/only partly removed/);
+      expect(t.thread(thread.id)).toMatchObject({ worktreePath: null, status: "error", cleanupBlocked: expect.stringMatching(/only partly removed/) });
+      t.advance(4 * 86_400_000);
+      await t.backend.sweepSettled();
+      expect(t.thread(thread.id)).toBeDefined();
+    } finally {
+      chmodSync(locked, 0o755);
+    }
   });
 
   it("prunes worktrees whose folders are gone, keeping their branches", async () => {

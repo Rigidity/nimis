@@ -326,6 +326,14 @@ class ThreadKeptError extends Error {
   }
 }
 
+/**
+ * A path to compare worktrees by: its folder with symlinks resolved, as git lists worktrees, even once
+ * the worktree itself is gone (when realPath can't resolve it).
+ */
+function diskPathKey(path: string): string {
+  return join(realPath(dirname(path)), basename(path));
+}
+
 /** A worktree disk cleanup looks after: its project, what git lists for it, its thread, and whether its folder is gone. */
 interface DiskEntry {
   project: Project;
@@ -2424,23 +2432,28 @@ export class Backend {
   private async diskWorktreeEntries(): Promise<DiskEntry[]> {
     const root = realPath(this.getSettings().worktreesDir);
     const threads = this.store.listThreads();
+    const projects = this.store.listProjects();
     const byPath = new Map<string, Thread>();
-    for (const t of threads) if (t.worktreePath) byPath.set(realPath(t.worktreePath), t);
+    for (const t of threads) if (t.worktreePath) byPath.set(diskPathKey(t.worktreePath), t);
     // A worktree being created belongs to its thread before the thread records it.
     for (const [id, p] of Object.entries(this.pendingWorktrees())) {
       const t = threads.find((th) => th.id === id);
-      if (t && !byPath.has(realPath(p.worktreePath))) byPath.set(realPath(p.worktreePath), t);
+      if (t && !byPath.has(diskPathKey(p.worktreePath))) byPath.set(diskPathKey(p.worktreePath), t);
     }
+    // A project can be a worktree itself (added from the worktrees folder, say), and threads run in its
+    // folder: never offer to remove that.
+    const inUse = new Set([...projects.map((p) => diskPathKey(p.path)), ...threads.map((t) => diskPathKey(t.cwd))]);
     const seen = new Set<string>();
     const found: DiskEntry[] = [];
-    for (const project of this.store.listProjects()) {
+    for (const project of projects) {
       const worktrees = await listWorktrees(project.path).catch(() => []);
       // The first is the main checkout, never cleaned up.
       for (const entry of worktrees.slice(1)) {
-        const path = realPath(entry.path);
+        const path = diskPathKey(entry.path);
         if (seen.has(path)) continue;
         seen.add(path);
         const thread = byPath.get(path) ?? null;
+        if (!thread && inUse.has(path)) continue;
         if (thread || path.startsWith(root + sep)) found.push({ project, entry, thread, missing: entry.prunable || !existsSync(entry.path) });
       }
     }
@@ -2479,9 +2492,9 @@ export class Backend {
       if (this.freeing.has(thread.id)) return "It's being removed.";
       if (this.deleting.has(thread.id)) return "Its thread is being deleted.";
       if (thread.settledAt === null) return "Its thread isn't settled.";
-      if (thread.worktreePath === null || realPath(thread.worktreePath) !== realPath(entry.path)) return "Its thread is still being set up.";
+      if (thread.worktreePath === null || diskPathKey(thread.worktreePath) !== diskPathKey(entry.path)) return "Its thread is still being set up.";
       if (this.scheduler.targets(thread.id)) return "A schedule sends messages to its thread.";
-    } else if (this.removingOrphans.has(realPath(entry.path))) {
+    } else if (this.removingOrphans.has(diskPathKey(entry.path))) {
       return "It's being removed.";
     }
     return null;
@@ -2489,8 +2502,8 @@ export class Backend {
 
   /** The entry for `path` among the worktrees disk cleanup looks after; throws if it isn't one. */
   private async diskWorktree(path: string) {
-    const real = realPath(path);
-    const found = (await this.diskWorktreeEntries()).find((e) => realPath(e.entry.path) === real);
+    const key = diskPathKey(path);
+    const found = (await this.diskWorktreeEntries()).find((e) => diskPathKey(e.entry.path) === key);
     if (!found) throw new Error("That isn't one of the worktrees nimis looks after (or it's already gone).");
     return found;
   }
@@ -2512,15 +2525,15 @@ export class Backend {
     const reason = this.whyNotRemovable(entry, thread, missing);
     if (reason) throw new Error(reason);
     if (thread) return this.removeSettledWorktree(thread.id, project);
-    const real = realPath(entry.path);
-    this.removingOrphans.add(real);
+    const key = diskPathKey(entry.path);
+    this.removingOrphans.add(key);
     try {
       const risk = await workAtRisk(entry.path);
       if (risk) throw new Error(`It wasn't removed because ${risk}.`);
       const { branchKept } = await removeWorktree(project.path, entry.path, entry.branch);
       return { keptBranch: branchKept ? entry.branch : null };
     } finally {
-      this.removingOrphans.delete(real);
+      this.removingOrphans.delete(key);
     }
   }
 
@@ -2562,8 +2575,8 @@ export class Backend {
     const missing = (await this.diskWorktreeEntries()).filter(({ entry, missing }) => missing && !entry.locked);
     const projects = new Map(missing.map(({ project }) => [project.id, project]));
     for (const project of projects.values()) await pruneWorktrees(project.path);
-    const left = new Set((await this.diskWorktreeEntries()).map(({ entry }) => realPath(entry.path)));
-    return { pruned: missing.filter(({ entry }) => !left.has(realPath(entry.path))).length };
+    const left = new Set((await this.diskWorktreeEntries()).map(({ entry }) => diskPathKey(entry.path)));
+    return { pruned: missing.filter(({ entry }) => !left.has(diskPathKey(entry.path))).length };
   }
 
   // Approvals

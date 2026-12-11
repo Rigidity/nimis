@@ -18,10 +18,10 @@ const DU_TIMEOUT_MS = 5 * 60_000;
  * How much disk a folder takes, and how much of that is build folders (see BUILD_FOLDERS) within
  * BUILD_DEPTH levels of it, not counting one inside another. Uses `du`, which doesn't follow symlinks.
  */
-export async function measureFolder(path: string, signal?: AbortSignal): Promise<WorktreeSize> {
+export async function measureFolder(path: string): Promise<WorktreeSize> {
   let stdout: string;
   try {
-    ({ stdout } = await run("du", ["-k", "-d", String(BUILD_DEPTH), path], { maxBuffer: 64 * 1024 * 1024, timeout: DU_TIMEOUT_MS, signal }));
+    ({ stdout } = await run("du", ["-k", "-d", String(BUILD_DEPTH), path], { maxBuffer: 64 * 1024 * 1024, timeout: DU_TIMEOUT_MS }));
   } catch (err) {
     // du exits 1 when it can't read some of the folder, but still lists what it could.
     const e = err as { code?: unknown; stdout?: string };

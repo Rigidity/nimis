@@ -138,7 +138,7 @@ export function DiskCleanupCard({ projects, onOpenThread }: { projects: Project[
             <p className="mt-1.5 text-xs">
               {worktreeCount(list.length)} · {fileSize(total.bytes)}
               {total.buildBytes > 0 && <span className="text-muted-foreground">, {fileSize(total.buildBytes)} of it build output and dependencies</span>}
-              {total.partial && <span className="text-muted-foreground"> · measuring…</span>}
+              {total.measuring ? <span className="text-muted-foreground"> · measuring…</span> : total.partial && <span className="text-muted-foreground"> · some couldn't be measured</span>}
             </p>
           )}
         </div>

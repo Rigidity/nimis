@@ -247,7 +247,8 @@ describe("worktree threads", () => {
     chmodSync(locked, 0o555);
     try {
       await expect(t.backend.deleteThread(thread.id, true)).rejects.toThrow(/only partly removed/);
-      expect(t.thread(thread.id)).toMatchObject({ status: "error", worktreePath: null });
+      // Cleanup leaves it alone, so the note of the files left behind stays.
+      expect(t.thread(thread.id)).toMatchObject({ status: "error", worktreePath: null, cleanupBlocked: expect.stringMatching(/only partly removed/) });
       expect(() => t.backend.sendMessage(thread.id, "carry on")).toThrow(/never created/);
     } finally {
       chmodSync(locked, 0o755);
