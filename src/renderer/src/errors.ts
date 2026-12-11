@@ -1,6 +1,6 @@
 import { toast } from "sonner";
 
-function errorText(err: unknown): string {
+export function errorText(err: unknown): string {
   const message = err instanceof Error ? err.message : String(err);
   // Electron prefixes IPC errors with "Error invoking remote method '…': Error: ".
   return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "");

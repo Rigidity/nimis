@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { BROWSER_TOOL_PREFIX, type EffortLevel, type PermissionMode, type Thread } from "@shared/types";
 import type { MessageContent } from "../main/attachments";
@@ -95,12 +96,16 @@ export class FakeRunner implements AgentRunner {
   /** Sub-agents running now, by task id. */
   private tasks = new Map<string, FakeTask>();
 
+  /** The thread's worktree, if it has one: the fake Edit really changes README.md there, so the changes panel has something to show. */
+  private worktree: string | null;
+
   constructor(
     thread: Thread,
     private hooks: RunnerHooks,
     options: FakeRunnerOptions = {},
   ) {
     this.sessionId = thread.sessionId ?? randomUUID();
+    this.worktree = thread.worktreePath;
     this.mode = thread.permissionMode;
     this.effort = thread.effort;
     this.model = thread.model;
@@ -502,7 +507,11 @@ export class FakeRunner implements AgentRunner {
           { type: "tool_use", id: edit.id, name: "Edit", input: edit.input },
         ]);
         const ranBash = await callTool(bash.id, "Bash", bash.input, " M README.md");
-        const ranEdit = await callTool(edit.id, "Edit", edit.input, "The file README.md has been updated.");
+        const ranEdit = await callTool(edit.id, "Edit", edit.input, async () => {
+          // Only in a worktree nimis made: a project folder can be any checkout the sandbox was pointed at.
+          if (this.worktree) appendFileSync(join(this.worktree, "README.md"), "hello\n");
+          return { content: "The file README.md has been updated." };
+        });
         await wait(300);
         this.assistant([{ type: "text", text: ranBash && ranEdit ? "Done: the README is updated." : "OK, I skipped what you denied." }]);
       } else if (lower.includes("tool") || text.includes(RESUME_NUDGE)) {

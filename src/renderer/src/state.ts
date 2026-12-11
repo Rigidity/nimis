@@ -74,6 +74,8 @@ export function useBackendState() {
           break; // Per-thread; handled by useThreadQueue.
         case "browser-updated":
           break; // Per-thread; handled by useBrowserPanel (BrowserPanel.tsx).
+        case "changes-updated":
+          break; // Handled by useChangeTotals (changeTotals.ts).
         case "tasks-changed":
           // The tasks themselves are per-thread, handled by useThreadEvents and useLiveTasks; this keeps the counts.
           subagentsLive.add(e.threadId);

@@ -7,11 +7,12 @@
 // page in an iframe itself.
 
 import { ArrowLeft, ArrowRight, Globe, Loader2, PanelRightClose, RotateCw, TriangleAlert, X } from "lucide-react";
-import { type FormEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type BrowserState, normalizeUrl } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { PanelButton, PanelNotice, SidePanel } from "./SidePanel";
 
 /**
  * Whether the user opened (true) or hid (false) each thread's panel, kept while the app runs so
@@ -20,7 +21,8 @@ import { cn } from "@/lib/utils";
  */
 const panelChoice = new Map<string, boolean>();
 const WIDTH_KEY = "nimis.browserPanelWidth";
-const MIN_WIDTH = 320;
+/** Where the panel's notices sit: over the page's spot, centred. */
+const NOTICE = "absolute inset-0 m-auto max-w-80 p-6";
 
 /** The thread's browser page as the backend reports it, and whether its panel is open. */
 export function useBrowserPanel(threadId: string) {
@@ -73,15 +75,6 @@ function overlaysCovering(rect: DOMRect): boolean {
   return document.querySelector("[data-slot=alert-dialog-overlay], [data-slot=dialog-overlay]") !== null;
 }
 
-function ToolbarButton({ label, onClick, disabled, children }: { label: string; onClick: () => void; disabled?: boolean; children: ReactNode }) {
-  // A native title, not a Radix tooltip: the tooltip would open under the page in the desktop app.
-  return (
-    <Button variant="ghost" size="icon-sm" className="size-7 text-muted-foreground" aria-label={label} title={label} onClick={onClick} disabled={disabled}>
-      {children}
-    </Button>
-  );
-}
-
 export function BrowserPanel({
   threadId,
   state,
@@ -93,12 +86,10 @@ export function BrowserPanel({
   onHide: () => void;
   onError: (err: unknown) => void;
 }) {
-  const [width, setWidth] = useState(() => Number(localStorage.getItem(WIDTH_KEY)) || 560);
   const [dragging, setDragging] = useState(false);
   const [covered, setCovered] = useState(false);
   const [draft, setDraft] = useState(state?.url ?? "");
   const [editing, setEditing] = useState(false);
-  const panel = useRef<HTMLDivElement>(null);
   const placeholder = useRef<HTMLDivElement>(null);
 
   const url = state && state.url !== "about:blank" ? state.url : "";
@@ -182,47 +173,18 @@ export function BrowserPanel({
     };
   }, [threadId, showNative]);
 
-  const startDrag = (e: PointerEvent<HTMLDivElement>) => {
-    const el = panel.current;
-    if (!el) return;
-    e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    setDragging(true);
-    const right = el.getBoundingClientRect().right;
-    // The panel's max-width keeps the chat usable; the width kept is what it ends up at.
-    const move = (ev: globalThis.PointerEvent) => setWidth(Math.round(Math.max(right - ev.clientX, MIN_WIDTH)));
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      setDragging(false);
-      const settled = Math.round(el.getBoundingClientRect().width);
-      setWidth(settled);
-      localStorage.setItem(WIDTH_KEY, String(settled));
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-  };
-
   return (
-    // Capped by ThreadView (an @container) so the chat keeps 360px.
-    <div ref={panel} className="relative flex max-w-[calc(100cqw-360px)] min-w-80 shrink-0 flex-col border-l bg-background" style={{ width }}>
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize the browser"
-        className={cn("absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize hover:bg-ring/30", dragging && "bg-ring/40")}
-        onPointerDown={startDrag}
-      />
+    <SidePanel widthKey={WIDTH_KEY} label="Resize the browser" onDragging={setDragging}>
       <div className="flex items-center gap-0.5 border-b px-2 py-1.5">
-        <ToolbarButton label="Back" onClick={() => void navigate({ kind: "back" })} disabled={!state?.canGoBack}>
+        <PanelButton label="Back" onClick={() => void navigate({ kind: "back" })} disabled={!state?.canGoBack}>
           <ArrowLeft />
-        </ToolbarButton>
-        <ToolbarButton label="Forward" onClick={() => void navigate({ kind: "forward" })} disabled={!state?.canGoForward}>
+        </PanelButton>
+        <PanelButton label="Forward" onClick={() => void navigate({ kind: "forward" })} disabled={!state?.canGoForward}>
           <ArrowRight />
-        </ToolbarButton>
-        <ToolbarButton label="Reload" onClick={() => void navigate({ kind: "reload" })} disabled={!state}>
+        </PanelButton>
+        <PanelButton label="Reload" onClick={() => void navigate({ kind: "reload" })} disabled={!state}>
           {state?.loading ? <Loader2 className="animate-spin" /> : <RotateCw />}
-        </ToolbarButton>
+        </PanelButton>
         <form className="mx-1 min-w-0 flex-1" onSubmit={submit}>
           <Input
             className="h-7 rounded-full bg-muted/50 px-3 font-mono text-xs"
@@ -245,13 +207,13 @@ export function BrowserPanel({
           />
         </form>
         {state && (
-          <ToolbarButton label="Close page" onClick={() => void window.nimis.closeBrowser(threadId).catch(onError)}>
+          <PanelButton label="Close page" onClick={() => void window.nimis.closeBrowser(threadId).catch(onError)}>
             <X />
-          </ToolbarButton>
+          </PanelButton>
         )}
-        <ToolbarButton label="Hide browser" onClick={onHide}>
+        <PanelButton label="Hide browser" onClick={onHide}>
           <PanelRightClose />
-        </ToolbarButton>
+        </PanelButton>
       </div>
       <div ref={placeholder} className="relative min-h-0 flex-1 bg-muted/30">
         {state?.display === "frame" && !state.error && url && (
@@ -265,35 +227,25 @@ export function BrowserPanel({
           />
         )}
         {state?.error ? (
-          <Notice icon={<TriangleAlert className="text-warning" />} title="The page didn't load">
+          <PanelNotice className={NOTICE} icon={<TriangleAlert className="text-warning" />} title="The page didn't load">
             <span className="break-all">{state.error}</span>
             <Button size="sm" variant="outline" className="mt-2" onClick={() => void navigate({ kind: "reload" })}>
               Try again
             </Button>
-          </Notice>
+          </PanelNotice>
         ) : !state || !url ? (
-          <Notice icon={<Globe />} title="No page open">
+          <PanelNotice className={NOTICE} icon={<Globe />} title="No page open">
             Enter a URL above. Claude can use this browser too, and it opens here when it does.
-          </Notice>
+          </PanelNotice>
         ) : (
           state.display === "native" &&
           !showNative && (
-            <Notice icon={<Globe />} title={state.title || url}>
+            <PanelNotice className={NOTICE} icon={<Globe />} title={state.title || url}>
               {dragging ? "Resizing…" : "Hidden while a dialog, menu or notification is over it."}
-            </Notice>
+            </PanelNotice>
           )
         )}
       </div>
-    </div>
-  );
-}
-
-function Notice({ icon, title, children }: { icon: ReactNode; title: string; children: ReactNode }) {
-  return (
-    <div className="absolute inset-0 m-auto flex max-w-80 flex-col items-center justify-center gap-1.5 p-6 text-center text-sm text-muted-foreground [&>svg]:mb-1 [&>svg]:size-6">
-      {icon}
-      <span className="font-medium text-foreground">{title}</span>
-      {children}
-    </div>
+    </SidePanel>
   );
 }

@@ -4,6 +4,7 @@ import type {
   AttachmentUpload,
   BrowserNavigation,
   BrowserRect,
+  ChangeSection,
   CreateThreadInput,
   EffortLevel,
   LinkRole,
@@ -93,6 +94,10 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       return host.launch(openCommand(target, backend.getSettings(), thread.cwd));
     },
     openAttachment: (threadId: string, path: string) => host.openPath(backend.attachmentPath(threadId, path)),
+
+    getChanges: (threadId: string) => backend.getChanges(threadId),
+    getFileDiff: (threadId: string, section: ChangeSection, path: string, untracked: boolean) => backend.getFileDiff(threadId, section, path, untracked),
+    changeTotals: () => backend.changeTotals(),
 
     getBrowser: (threadId: string) => backend.getBrowser(threadId),
     navigateBrowser: (threadId: string, navigation: BrowserNavigation) => backend.navigateBrowser(threadId, navigation),
