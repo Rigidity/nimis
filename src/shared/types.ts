@@ -116,6 +116,11 @@ export interface Thread {
    * A snoozed thread keeps running; it's only out of the way in the sidebar.
    */
   snoozedUntil: number | null;
+  /**
+   * When the thread last stopped working (its turn finished or failed, or setup failed) without the
+   * user having looked at it since, or null. Cleared once they open it, or when it starts working again.
+   */
+  attentionAt: number | null;
   /** The issues, PRs and tickets linked to the thread (not ones removed from it), oldest first. */
   links: ThreadLink[];
 }
@@ -151,6 +156,15 @@ export interface ThreadLink {
   state: string | null;
   createdAt: number;
   updatedAt: number;
+}
+
+/**
+ * Whether a thread is waiting on the user: it finished or failed (or its snooze ended) and they
+ * haven't looked yet, or a tool call is waiting for their approval. Settled and snoozed threads never are.
+ */
+export function needsAttention(thread: Pick<Thread, "status" | "attentionAt" | "settledAt" | "snoozedUntil">): boolean {
+  if (thread.settledAt !== null || thread.snoozedUntil !== null) return false;
+  return thread.status === "awaiting-approval" || thread.attentionAt !== null;
 }
 
 /**
@@ -342,6 +356,10 @@ export interface Settings {
   autoSettleMerged: boolean;
   /** The lengths a thread can be snoozed for, in minutes, shortest first. */
   snoozeMinutes: number[];
+  /** Play a sound when a thread needs the user (it finished, failed or wants an approval). */
+  alertSound: boolean;
+  /** Bounce the Dock icon (flash the taskbar button elsewhere) when a thread needs the user while nimis is in the background. */
+  alertBounce: boolean;
 }
 
 export interface CreateThreadInput {
@@ -511,15 +529,28 @@ export type BackendEvent =
   | { type: "thread-titling"; threadId: string; titling: boolean }
   | { type: "approval-requested"; request: ApprovalRequest }
   | { type: "approval-resolved"; id: string; threadId: string }
-  /** The thread's session's sub-agent tasks that are running now, by task id (not persisted). */
-  | { type: "tasks-changed"; threadId: string; taskIds: string[] }
+  /** The thread's session's tasks that are running now (not persisted). */
+  | ({ type: "tasks-changed"; threadId: string } & LiveTasks)
   | { type: "projects-changed" }
   | { type: "usage-updated"; usage: PlanUsage }
   /** Building nimis from a branch made progress (desktop app only; not persisted). */
   | { type: "relaunch-updated"; state: RelaunchState }
   | { type: "queue-updated"; queue: ThreadQueue }
   /** A thread's browser page changed, opened (it had none) or closed (null). Not persisted. */
-  | { type: "browser-updated"; threadId: string; state: BrowserState | null };
+  | { type: "browser-updated"; threadId: string; state: BrowserState | null }
+  /**
+   * The thread just started needing the user (see needsAttention): its turn finished or failed, a
+   * tool call wants approval, or its snooze ended. For alerts (a sound, a bounce); the thread's state arrives as thread-updated.
+   */
+  | { type: "thread-attention"; threadId: string; reason: AttentionReason };
+
+/** The tasks a thread's session is running now: their ids, and how many of them are sub-agents (which count as activity). */
+export interface LiveTasks {
+  taskIds: string[];
+  subagents: number;
+}
+
+export type AttentionReason = "finished" | "failed" | "approval" | "snooze-ended";
 
 /** Building nimis from a branch to relaunch into it (see src/main/relaunch.ts). */
 export type RelaunchState =
@@ -619,10 +650,12 @@ export interface NimisApi {
   /** Removes a link. nimis won't link it again on its own; adding it by hand does. */
   removeLink(threadId: string, linkId: string): Promise<void>;
   setLinkRole(threadId: string, linkId: string, role: LinkRole): Promise<void>;
+  /** The user has looked at the thread, so it no longer needs their attention for what it last finished. */
+  markThreadSeen(threadId: string): Promise<void>;
   pendingApprovals(): Promise<ApprovalRequest[]>;
   resolveApproval(id: string, allow: boolean, message?: string): Promise<void>;
-  /** The sub-agent tasks running right now in each thread's session, by thread id. */
-  liveTasks(): Promise<Record<string, string[]>>;
+  /** The tasks running right now in each thread's session, by thread id; threads running none are left out. */
+  liveTasks(): Promise<Record<string, LiveTasks>>;
   /** Stops one sub-agent (or other task) of the thread's session; the rest of the turn goes on. */
   stopTask(threadId: string, taskId: string): Promise<void>;
   /**

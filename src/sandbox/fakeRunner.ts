@@ -343,7 +343,7 @@ export class FakeRunner implements AgentRunner {
 
   /**
    * A background agent ended: like Claude Code, the session takes a turn of its own to tell Claude,
-   * once any turn in progress is over. It answers none of the user's messages.
+   * once any turn in progress is over. Its result carries no user_message_uuids, as with the real CLI.
    */
   private async backgroundAgentEnded(spec: AgentScript, outcome: AgentOutcome): Promise<void> {
     if (outcome.status === "stopped" || this.stopped) return;
@@ -355,7 +355,7 @@ export class FakeRunner implements AgentRunner {
     const ended = outcome.status === "failed" ? "failed" : "finished";
     this.assistant([{ type: "text", text: `The background agent "${spec.description}" ${ended}: ${outcome.text}` }]);
     this.totalCost += 0.005;
-    this.emit({ type: "result", subtype: "success", is_error: false, result: "", duration_ms: Date.now() - startedAt, num_turns: 1, total_cost_usd: this.totalCost, user_message_uuids: [] });
+    this.emit({ type: "result", subtype: "success", is_error: false, result: "", duration_ms: Date.now() - startedAt, num_turns: 1, total_cost_usd: this.totalCost });
     this.busy = false;
     void this.drain();
   }

@@ -156,8 +156,11 @@ export async function makeBackend(dir: string, options: BackendTestOptions = {})
         const m = e.event.kind === "sdk" ? (e.event.message as { type: string; user_message_uuids?: string[] }) : null;
         return m?.type === "result" ? [m] : [];
       }),
-    /** Every status a thread was set to, in order. */
-    statuses: (id: string) => events.flatMap((e) => (e.type === "thread-updated" && e.thread.id === id ? [e.thread.status] : [])),
+    /** Every status a thread changed to, in order (updates that keep its status, like marking it seen, aren't listed again). */
+    statuses: (id: string) =>
+      events
+        .flatMap((e) => (e.type === "thread-updated" && e.thread.id === id ? [e.thread.status] : []))
+        .filter((s, i, all) => i === 0 || all[i - 1] !== s),
     eventKinds: (id: string) => backend.getEvents(id).map((e) => e.event.kind),
     /** The thread's queued messages' texts, in order. */
     queued: (id: string) => backend.getQueue(id).items.map((m) => m.text),

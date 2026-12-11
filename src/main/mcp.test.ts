@@ -138,7 +138,11 @@ describe("reading", () => {
     // The fake's sub-agents' own text and tool calls aren't messages of the thread's; only its two lines around them are.
     const SPLIT = "I'll split this between two sub-agents: one surveys the repo while the other checks the tests in the background.";
     const SURVEY = "The survey is done: It's a tiny demo: a README, a package.json and `src/index.ts`, whose `main()` prints a greeting. The test check is still running in the background; I'll report back when it finishes.";
+    const BACKGROUND = "The background agent \"Check the test setup\" finished: Tests run with `npm test` (Node's built-in runner, 3 tests in `src/greet.test.ts`), and all of them pass.";
     await turn("agent please");
+    // The background sub-agent reports in a turn the session takes by itself; wait for it, so it can't land later.
+    const ended = t.results(second).length;
+    await waitFor(() => t.results(second).length > ended && t.statusOf(second) === "idle", "the background agent's report");
     await turn("fail now");
     expect(t.statusOf(second)).toBe("error");
 
@@ -146,19 +150,19 @@ describe("reading", () => {
     expect(thread).toMatchObject({ id: second, status: "error", error: "error during execution", model: "fake-agent", permissionMode: "bypassPermissions" });
     expect(thread.you).toBeUndefined();
     expect(thread.recentMessages).toEqual([
-      { from: "user", text: `${"x".repeat(399)}…` },
       { from: "assistant", text: `You said: ${"x".repeat(389)}…` },
       { from: "user", text: "agent please" },
       { from: "assistant", text: SPLIT },
       { from: "assistant", text: SURVEY },
+      { from: "assistant", text: BACKGROUND },
       { from: "user", text: "fail now" },
     ]);
     // Only the last six.
     await turn("one");
     expect((await t.json("get_thread", { threadId: second })).recentMessages.map((m: { text: string }) => m.text)).toEqual([
-      "agent please",
       SPLIT,
       SURVEY,
+      BACKGROUND,
       "fail now",
       "one",
       "You said: one",

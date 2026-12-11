@@ -56,6 +56,7 @@ const thread: Thread = {
   settledAt: null,
   cleanupBlocked: null,
   snoozedUntil: null,
+  attentionAt: null,
 };
 
 describe("ThreadRunner", () => {
