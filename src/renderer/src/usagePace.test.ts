@@ -116,8 +116,21 @@ describe("the recent pace", () => {
   it("holds a burst only for as long as it was measured over, then goes back to the average", () => {
     // Half way through the week at 20%, with 6 points in the past 2 hours.
     const pace = windowPace(week(0.2, 3.5 * day, [[120, 0.14]]), now)!;
-    expect(pace.projected).toBeCloseTo(0.2 + 0.06 + 0.2 * (3.5 * day - 2 * hour) / (3.5 * day), 4);
+    expect(pace.projected).toBeCloseTo(0.2 + 0.06 + (0.2 * (3.5 * day - 2 * hour)) / (3.5 * day), 4);
     expect(pace.untilLimitMs).toBeNull();
+    // The same 6 points in the past half hour hold for half an hour, not two.
+    const short = windowPace(week(0.2, 3.5 * day, [[30, 0.14]]), now)!;
+    expect(short.projected).toBeCloseTo(0.2 + 0.06 + (0.2 * (3.5 * day - 30 * minute)) / (3.5 * day), 4);
+  });
+
+  it("never reads using a little more as a slower pace than using a little less", () => {
+    // Half way through a 5-hour window at 50%, 20 points an hour on average.
+    const at = (base: number) => windowPace({ ...fiveHour(0.5, 0.5), readings: [{ at: now - 110 * minute, utilization: base }] }, now)!.projected!;
+    const rises = [0.5, 0.495, 0.49, 0.485, 0.48, 0.47, 0.45].map(at);
+    for (let i = 1; i < rises.length; i++) expect(rises[i]).toBeGreaterThanOrEqual(rises[i - 1] - 1e-9);
+    // A point in 110 minutes is at most 2, well under the average: the projection follows it, not the average.
+    expect(at(0.49)).toBeCloseTo(0.5 + (0.02 / (110 * minute)) * 110 * minute + (0.5 / (2.5 * hour)) * 40 * minute, 4);
+    expect(at(0.49)).toBeLessThan(windowPace(fiveHour(0.5, 0.5), now)!.projected!);
   });
 
   it("says when the limit is hit at the recent rate", () => {
@@ -132,19 +145,21 @@ describe("the recent pace", () => {
     expect(slow.untilLimitMs).toBeCloseTo(2 * hour + (0.09 - 0.02) / average, -3);
   });
 
-  it("falls back to the average over a rise or span too small to tell", () => {
-    expect(recentRate(week(0.3, day, [[120, 0.29]]), now)).toBeNull();
-    expect(recentRate(week(0.3, day, [[15, 0.2]]), now)).toBeNull();
-    expect(recentRate(week(0.3, day, []), now)).toBeNull();
+  it("falls back to the average over a span too short to tell, or a rise no faster than it", () => {
+    const average = 0.3 / (6 * day);
+    // A point in 2 hours is somewhere under 2, which can't be told apart from the week's average of 0.3 in 6 days.
+    expect(recentRate(week(0.3, day, [[120, 0.29]]), now, average)).toBeNull();
+    expect(recentRate(week(0.3, day, [[15, 0.2]]), now, average)).toBeNull();
+    expect(recentRate(week(0.3, day, []), now, average)).toBeNull();
     expect(windowPace(week(0.3, day, [[120, 0.29]]), now)).toMatchObject({ recent: false });
     expect(describePace(windowPace(week(0.3, day, [[120, 0.29]]), now)!)).toMatch(/at this pace/);
   });
 
   it("uses only the past two hours, measured up to now, so a pause brings the rate down", () => {
     // The reading from 3 hours ago is too old: the rate runs from the one 100 minutes ago.
-    expect(recentRate(week(0.3, day, [[180, 0.1], [100, 0.26]]), now)).toBeCloseTo(0.04 / (100 * minute));
+    expect(recentRate(week(0.3, day, [[180, 0.1], [100, 0.26]]), now, 0)).toEqual({ rate: expect.closeTo(0.04 / (100 * minute)), spanMs: 100 * minute });
     // 4 points between an hour and 50 minutes ago is spread over the hour up to now, not the 10 minutes it took.
-    expect(recentRate(week(0.3, day, [[60, 0.26], [50, 0.3]]), now)).toBeCloseTo(0.04 / (60 * minute));
+    expect(recentRate(week(0.3, day, [[60, 0.26], [50, 0.3]]), now, 0)?.rate).toBeCloseTo(0.04 / (60 * minute));
   });
 
   it("isn't used too early in the window", () => {

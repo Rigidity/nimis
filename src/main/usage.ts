@@ -10,6 +10,14 @@ function toWindow(id: string, raw: Record<string, unknown>): UsageWindow | null 
   return { id, utilization: raw.utilization, resetsAt: toMs(raw.resetsAt), status: typeof raw.status === "string" ? raw.status : "allowed" };
 }
 
+/** A window whose reset time moved by more than this has started a new period. */
+const RESET_TOLERANCE_MS = 10 * 60_000;
+
+/** Whether `window` is in the same period as an earlier report of it: not reset, and not fallen. */
+function samePeriod(earlier: Pick<UsageWindow, "utilization" | "resetsAt">, window: UsageWindow): boolean {
+  return window.utilization >= earlier.utilization && Math.abs((earlier.resetsAt ?? 0) - (window.resetsAt ?? 0)) <= RESET_TOLERANCE_MS;
+}
+
 /** While utilization holds still, a reading is kept this often, so the span of steady use stays known. */
 const READING_EVERY_MS = 5 * 60_000;
 
@@ -19,11 +27,7 @@ const READING_EVERY_MS = 5 * 60_000;
  * gone by. A window that reset or fell has started a new period, so its old readings are dropped.
  */
 function withReadings(window: UsageWindow, previous: UsageWindow | undefined, at: number): UsageWindow {
-  const samePeriod =
-    previous !== undefined &&
-    window.utilization >= previous.utilization &&
-    Math.abs((previous.resetsAt ?? 0) - (window.resetsAt ?? 0)) <= RESET_TOLERANCE_MS;
-  const kept = (samePeriod ? (previous.readings ?? []) : []).filter((r) => r.at >= at - USAGE_READINGS_MS && r.at <= at);
+  const kept = (previous && samePeriod(previous, window) ? (previous.readings ?? []) : []).filter((r) => r.at >= at - USAGE_READINGS_MS && r.at <= at);
   const last = kept.at(-1);
   const add = !last || last.utilization !== window.utilization || at - last.at >= READING_EVERY_MS;
   return { ...window, readings: add ? [...kept, { at, utilization: window.utilization }] : kept };
@@ -100,9 +104,6 @@ const SAMPLE_SPAN = 0.03;
 const MAX_SAMPLES = 10;
 /** Samples needed before estimating; fewer give too much weight to usage from outside nimis. */
 const MIN_SAMPLES = 2;
-/** A window whose reset time moved by more than this has started a new period. */
-const RESET_TOLERANCE_MS = 10 * 60_000;
-
 /**
  * Counts a finished turn's cost against every window in the latest usage report. Once a window
  * has risen by SAMPLE_SPAN since the anchor, its rise per dollar becomes a sample, and counting
@@ -123,13 +124,7 @@ export function calibrate(previous: Calibration, usage: PlanUsage, cost: number 
     const c = previous[w.id];
     const samples = c?.samples ?? [];
     const startHere = (kept: number[]): WindowCalibration => ({ anchor: clear ? w.utilization : null, resetsAt: w.resetsAt, cost: 0, samples: kept });
-    if (
-      !c ||
-      c.anchor === null ||
-      cost === null ||
-      w.utilization < c.anchor ||
-      Math.abs((c.resetsAt ?? 0) - (w.resetsAt ?? 0)) > RESET_TOLERANCE_MS
-    ) {
+    if (!c || c.anchor === null || cost === null || !samePeriod({ utilization: c.anchor, resetsAt: c.resetsAt }, w)) {
       next[w.id] = startHere(samples);
       continue;
     }
