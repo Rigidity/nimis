@@ -281,12 +281,13 @@ function liveTasks(tasks: Map<string, Task> | null): LiveTasks {
   return {
     taskIds: all.map(([id]) => id),
     subagents: all.filter(([, t]) => t.active && t.subagent).length,
-    otherTasks: all.filter(([, t]) => t.active && !t.subagent).length,
+    // A command running in the foreground is part of the turn, not background work.
+    otherTasks: all.filter(([, t]) => t.active && !t.subagent && t.backgrounded).length,
   };
 }
 
 /** Whether any of a session's tasks count as activity. */
-function anyActive(tasks: Map<string, Task> | undefined): boolean {
+function anyActive(tasks: Map<string, Task> | null | undefined): boolean {
   return [...(tasks?.values() ?? [])].some((t) => t.active);
 }
 
@@ -489,6 +490,11 @@ export class Backend {
   private ownTurns = new Set<string>();
   /** Threads whose session is expected to start a turn of its own soon, with the timer that gives up on it (see backgroundWorkEnded). */
   private ownTurnWaits = new Map<string, ReturnType<typeof setTimeout>>();
+  /**
+   * Threads stopped while waiting for such a turn, with when the wait would have ended: a report turn
+   * that begins before then was already on its way when the user pressed Stop, so it's stopped too.
+   */
+  private stoppedWaits = new Map<string, number>();
   /** Threads that just stopped working, to check once whatever stopped them has finished (see update). */
   private attentionChecks = new Set<string>();
 
@@ -1319,9 +1325,8 @@ export class Backend {
       return;
     }
     this.forcing.set(threadId, id);
-    // Only waiting for a report turn that hasn't begun (see backgroundWorkEnded): nothing to stop, so
-    // giving up on it sends this message, as a result would.
-    if (this.ownTurnWaits.has(threadId) && !this.pending.has(threadId)) {
+    // Nothing to stop yet, so giving up on the report turn sends this message, as a result would.
+    if (this.onlyAwaitingOwnTurn(threadId)) {
       this.giveUpOwnTurn(threadId);
       return;
     }
@@ -1457,6 +1462,7 @@ export class Backend {
     if (begins && !message.parent_tool_use_id) {
       this.clearOwnTurnWait(threadId);
       this.noticeOwnTurn(threadId);
+      this.stopIfStoppedWait(threadId);
     }
     if (message.type === "stream_event") {
       if (!message.parent_tool_use_id) this.onStreamEvent(threadId, message.event);
@@ -1478,6 +1484,7 @@ export class Backend {
     }
     if (message.type === "result") {
       this.clearOwnTurnWait(threadId);
+      this.stoppedWaits.delete(threadId);
       this.endForegroundTasks(threadId);
       this.ownTurns.delete(threadId);
       this.recordTurnUsage(threadId, message);
@@ -1667,7 +1674,7 @@ export class Backend {
     if (!this.store.getThread(threadId)) return;
     const ids = [...(tasks?.keys() ?? [])];
     if (ids.length !== (before?.size ?? 0) || ids.some((id) => !before?.has(id))) this.emit({ type: "tasks-changed", threadId, ...liveTasks(tasks) });
-    if (anyActive(before) && !anyActive(tasks ?? undefined)) this.backgroundWorkEnded(threadId, reported);
+    if (anyActive(before) && !anyActive(tasks)) this.backgroundWorkEnded(threadId, reported);
   }
 
   /** Whether the thread's session is running tasks that count as activity (see Task.active). */
@@ -1697,6 +1704,14 @@ export class Backend {
   }
 
   /**
+   * Whether the thread is only waiting for the turn its session takes to report background work that
+   * ended (see backgroundWorkEnded), which hasn't begun: no message of the user's is on its way.
+   */
+  private onlyAwaitingOwnTurn(threadId: string): boolean {
+    return this.ownTurnWaits.has(threadId) && !this.pending.has(threadId);
+  }
+
+  /**
    * The turn the session was expected to take (see backgroundWorkEnded) hasn't begun: the thread isn't
    * working after all. As after a result, a message queued meanwhile goes now. With one of the user's
    * messages sent to the session meanwhile, its turn is coming, so the thread stays working.
@@ -1706,6 +1721,17 @@ export class Backend {
     if (!this.ownTurns.delete(threadId) || this.pending.has(threadId)) return;
     if (this.store.getThread(threadId)?.status === "running") this.update(threadId, { status: "idle" });
     this.afterResult(threadId, false);
+  }
+
+  /** Stops a report turn that begins soon after the user stopped the wait for it (see stoppedWaits). */
+  private stopIfStoppedWait(threadId: string): void {
+    const until = this.stoppedWaits.get(threadId);
+    if (until === undefined) return;
+    this.stoppedWaits.delete(threadId);
+    const runner = this.runners.get(threadId);
+    if (Date.now() > until || !runner || !this.ownTurns.has(threadId)) return;
+    this.interrupted.add(threadId);
+    void runner.interrupt().catch(() => {});
   }
 
   /** Stops waiting for a turn the session was expected to start (see backgroundWorkEnded). */
@@ -1783,10 +1809,13 @@ export class Backend {
     this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
     // Stopped by hand, the thread isn't done; it shouldn't settle when the turn ends.
     this.cancelSettleAfterTurn(threadId);
-    // Only waiting for the turn the session takes to report background work that ended, which hasn't
-    // begun: there's nothing to interrupt, and a report turn that begins later wasn't stopped.
-    if (this.ownTurnWaits.has(threadId) && !this.pending.has(threadId)) {
+    // The report turn hasn't begun: the thread stops working now rather than once it would have ended.
+    // Its request may already be on its way, so the session is interrupted too, and a report turn that
+    // begins within the wait is stopped as it begins.
+    if (this.onlyAwaitingOwnTurn(threadId)) {
+      this.stoppedWaits.set(threadId, Date.now() + (this.options.ownTurnWaitMs ?? OWN_TURN_WAIT_MS));
       this.giveUpOwnTurn(threadId);
+      await runner.interrupt();
       return;
     }
     // A turn of the user's, or one the session started by itself, ends with a result the mark labels.
@@ -2338,12 +2367,20 @@ export class Backend {
   // Lifecycle
 
   shutdown(): void {
-    // Background work ends with the sessions, so a thread whose turn is over but that was waiting on
-    // it needs the user when nimis next starts, as it would have once that work ended.
-    // The same conditions as checkAttention's.
-    for (const threadId of this.tasks.keys()) {
+    // Background work ends with the sessions, so a thread whose turn is over but that was waiting on it,
+    // or on the turn reporting it, needs the user when nimis next starts, as it would have once that
+    // work was done. One waiting for a report turn is idle, not cut off mid-turn: that turn never began.
+    const waited = new Set<string>();
+    for (const threadId of [...this.ownTurnWaits.keys()]) {
+      if (!this.onlyAwaitingOwnTurn(threadId)) continue;
+      this.clearOwnTurnWait(threadId);
+      this.ownTurns.delete(threadId);
+      this.update(threadId, { status: "idle" });
+      waited.add(threadId);
+    }
+    for (const threadId of new Set([...this.tasks.keys(), ...waited])) {
       const thread = this.store.getThread(threadId);
-      if (thread?.status === "idle" && thread.attentionAt === null && thread.settledAt === null && thread.snoozedUntil === null && !this.deleting.has(threadId) && this.hasActiveTasks(threadId)) {
+      if (thread?.status === "idle" && thread.attentionAt === null && this.mayCallOver(thread) && (waited.has(threadId) || this.hasActiveTasks(threadId))) {
         this.update(threadId, { attentionAt: this.now(), updatedAt: thread.updatedAt });
       }
     }
@@ -2715,6 +2752,7 @@ export class Backend {
     this.stampsUuids.delete(threadId);
     this.ownTurns.delete(threadId);
     this.clearOwnTurnWait(threadId);
+    this.stoppedWaits.delete(threadId);
     this.clearPartial(threadId);
     // The session's tasks, subagents among them, end with it.
     this.setTasks(threadId, null);
@@ -2751,7 +2789,7 @@ export class Backend {
       this.autoSettle(threadId);
       const thread = this.store.getThread(threadId);
       // A snoozed one is left alone until it wakes, which calls the user over then.
-      if (!thread || this.quitting || this.deleting.has(threadId) || thread.settledAt !== null || thread.snoozedUntil !== null) return;
+      if (!thread || this.quitting || !this.mayCallOver(thread)) return;
       if (thread.status !== "idle" && thread.status !== "error") return;
       // Its turn is over, but work it started in the background still runs: it isn't done until that
       // ends (see backgroundWorkEnded). A failed turn needs a look now.
@@ -2759,6 +2797,11 @@ export class Backend {
       if (thread.attentionAt === null) this.update(threadId, { attentionAt: this.now(), updatedAt: thread.updatedAt });
       this.emit({ type: "thread-attention", threadId, reason: thread.status === "error" ? "failed" : "finished" });
     });
+  }
+
+  /** Whether a thread that stopped working may call the user over: not if it's settled, snoozed or being deleted. */
+  private mayCallOver(thread: Thread): boolean {
+    return thread.settledAt === null && thread.snoozedUntil === null && !this.deleting.has(thread.id);
   }
 
   /** The user has looked at the thread: what it last finished no longer needs them. */

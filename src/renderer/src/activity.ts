@@ -56,10 +56,13 @@ export function count(n: number, noun: string): string {
   return `${n} ${plural(n, noun)}`;
 }
 
-/** What a thread's session is running, in words: "1 sub-agent", "2 sub-agents and 1 background task". */
-export function tasksText(tasks: TaskCounts | undefined): string {
+/**
+ * What a thread's session is running, in words: "1 sub-agent", "2 sub-agents and 1 background task".
+ * `subagent` is the word for one, for the top bar, which spells it "subagent".
+ */
+export function tasksText(tasks: TaskCounts | undefined, subagent = "sub-agent"): string {
   const parts = [];
-  if (tasks?.subagents) parts.push(count(tasks.subagents, "sub-agent"));
+  if (tasks?.subagents) parts.push(count(tasks.subagents, subagent));
   if (tasks?.otherTasks) parts.push(count(tasks.otherTasks, "background task"));
   return parts.join(" and ");
 }

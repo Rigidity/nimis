@@ -347,8 +347,7 @@ export class FakeRunner implements AgentRunner {
   }
 
   /**
-   * A background agent ended: like Claude Code, the session takes a turn of its own to tell Claude,
-   * once any turn in progress is over. Its result carries no user_message_uuids, as with the real CLI.
+   * A background agent ended: unless it was stopped, the session reports it in a turn of its own.
    */
   private async backgroundAgentEnded(spec: AgentScript, outcome: AgentOutcome): Promise<void> {
     if (outcome.status === "stopped") return;

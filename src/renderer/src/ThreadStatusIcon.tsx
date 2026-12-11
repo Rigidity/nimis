@@ -6,7 +6,8 @@ import { STATUS } from "./status";
 /**
  * What a thread's status icon shows. The glyph fills up as the thread becomes the user's to act on:
  * an open spinning arc while it works, a half-filled ring while its turn is over but sub-agents or
- * background commands it started still run, and a solid dot once it's done. Only states that want the user get a color.
+ * background commands it started still run, and a solid dot once it's done. Only states that want
+ * the user get a color.
  */
 export type Indicator = "working" | "pending" | "ready" | "seen" | "approval" | "error";
 
