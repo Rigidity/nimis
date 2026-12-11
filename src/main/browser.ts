@@ -19,7 +19,7 @@ export interface BrowserScreenshot {
 
 export interface BrowserHost {
   /**
-   * Opens a blank page for the thread if it has none. `partition` names the cookie and storage jar
+   * Opens a blank page for the thread if it has none, and returns its page either way. `partition` names the cookie and storage jar
    * it uses; threads of one project share theirs.
    */
   open(threadId: string, partition: string): BrowserState;
@@ -72,6 +72,56 @@ export function allowedBrowserUrl(url: string): boolean {
     return false;
   }
 }
+
+/**
+ * Whether the page may go to `url`. Only the main frame is held to the allowed schemes; frames inside
+ * the page (srcdoc, blob: and data: frames included) are the page's own business, and Chromium's.
+ */
+export function allowsNavigation(url: string, isMainFrame: boolean): boolean {
+  return !isMainFrame || allowedBrowserUrl(url);
+}
+
+/**
+ * Where a link that opens a new window (target=_blank, window.open) goes instead: the same page, for
+ * a web page; nowhere otherwise, since a popup opened blank (for script to fill in) or at a file
+ * would replace the page the user and agent were working on.
+ */
+export function popupTarget(url: string): string | null {
+  return /^https?:/i.test(url) && allowedBrowserUrl(url) ? url : null;
+}
+
+/** JS dialogs are answered at once so they can't block the page (or the agent): alerts and leaving are accepted, confirms and prompts dismissed. */
+export function acceptsDialog(type: string | undefined): boolean {
+  return type === "alert" || type === "beforeunload";
+}
+
+/** Throws the error both hosts give for a URL the page may not load. */
+export function assertAllowedUrl(url: string): void {
+  if (!allowedBrowserUrl(url)) throw new Error(`The browser only opens http, https and file URLs, not ${url}.`);
+}
+
+/**
+ * Waits up to `timeoutMs` for a load that resolves with why it failed (or null), and throws if it
+ * failed in that time. A load still going at the timeout isn't an error; with no timeout this returns
+ * at once, leaving the page to show any failure itself.
+ */
+export async function awaitLoad(failure: Promise<string | null>, timeoutMs: number): Promise<void> {
+  if (timeoutMs <= 0) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const failed = await Promise.race([failure, new Promise<null>((r) => (timer = setTimeout(() => r(null), timeoutMs)))]);
+  clearTimeout(timer);
+  if (failed) throw new Error(`The page didn't load: ${failed}.`);
+}
+
+/** A page's console messages, oldest first, emptying the buffer when `clear` is set. */
+export function takeConsole(buffer: string[], clear: boolean): string[] {
+  const lines = [...buffer];
+  if (clear) buffer.length = 0;
+  return lines;
+}
+
+/** The error for a tool call on a thread whose page is gone. */
+export const NO_PAGE = "The thread has no browser page open.";
 
 /** Console messages a page keeps, newest last. */
 export const CONSOLE_LIMIT = 200;

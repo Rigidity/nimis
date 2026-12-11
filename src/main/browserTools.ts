@@ -50,7 +50,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
     <A,>(act: (args: A) => Promise<Result>) =>
     async (args: A): Promise<Result> => {
       try {
-        if (!host.state(threadId)) host.open(threadId, browserPartition(projectId));
+        host.open(threadId, browserPartition(projectId));
         return await act(args);
       } catch (err) {
         return failure(err instanceof Error ? err.message : String(err));

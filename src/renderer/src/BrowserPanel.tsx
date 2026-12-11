@@ -13,53 +13,53 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
-/** Whether each thread's panel is open, kept while the app runs so switching threads doesn't lose it. */
-const panelOpen = new Map<string, boolean>();
+/**
+ * Whether the user opened (true) or hid (false) each thread's panel, kept while the app runs so
+ * switching threads doesn't lose it. A thread with no choice shows its panel while it has a page, so
+ * a page the agent opened in a thread you weren't looking at is there when you go to it.
+ */
+const panelChoice = new Map<string, boolean>();
 const WIDTH_KEY = "nimis.browserPanelWidth";
 const MIN_WIDTH = 320;
 
 /** The thread's browser page as the backend reports it, and whether its panel is open. */
 export function useBrowserPanel(threadId: string) {
   const [state, setState] = useState<BrowserState | null>(null);
-  const [open, setOpenState] = useState(() => panelOpen.get(threadId) ?? false);
+  const [choice, setChoice] = useState(() => panelChoice.get(threadId));
   const setOpen = (value: boolean) => {
-    panelOpen.set(threadId, value);
-    setOpenState(value);
+    panelChoice.set(threadId, value);
+    setChoice(value);
   };
-  const hadPage = useRef(false);
 
   useEffect(() => {
     let live = false;
-    const apply = (next: BrowserState | null) => {
-      // A page that just opened (the agent's first browser tool, or the user's first URL) shows itself.
-      if (next && !hadPage.current) {
-        panelOpen.set(threadId, true);
-        setOpenState(true);
-      }
-      hadPage.current = next !== null;
-      setState(next);
-    };
+    let hadPage = false;
     const off = window.nimis.onEvent((e) => {
       if (e.type !== "browser-updated" || e.threadId !== threadId) return;
       live = true;
-      apply(e.state);
+      // Hiding the panel lasts as long as the page: a new one (the agent's, say) shows itself.
+      if (e.state && !hadPage && panelChoice.get(threadId) === false) {
+        panelChoice.delete(threadId);
+        setChoice(undefined);
+      }
+      hadPage = e.state !== null;
+      setState(e.state);
     });
     void window.nimis.getBrowser(threadId).then((s) => {
-      // An event that arrived while this loaded is newer. A page already open when the thread is shown
-      // doesn't reopen a panel the user closed.
+      // An event that arrived while this loaded is newer.
       if (live) return;
-      hadPage.current = s !== null;
+      hadPage = s !== null;
       setState(s);
     });
     return off;
   }, [threadId]);
 
-  return { state, open, setOpen };
+  return { state, open: choice ?? state !== null, setOpen };
 }
 
-/** Elements of the app's own that float over the page: dialogs, menus, popovers (not tooltips). */
+/** Elements of the app's own that float over the page: dialogs, menus, popovers, toasts (not tooltips). */
 function overlaysCovering(rect: DOMRect): boolean {
-  const floating = document.querySelectorAll<HTMLElement>("[role=dialog], [role=alertdialog], [data-radix-popper-content-wrapper]");
+  const floating = document.querySelectorAll<HTMLElement>("[role=dialog], [role=alertdialog], [data-radix-popper-content-wrapper], [data-sonner-toast]");
   for (const el of floating) {
     if (el.querySelector("[data-slot=tooltip-content]")) continue;
     const r = el.getBoundingClientRect();
@@ -126,13 +126,28 @@ export function BrowserPanel({
       setCovered(!!r && overlaysCovering(r));
     };
     check();
-    const observer = new MutationObserver(check);
-    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-state"] });
-    return () => observer.disconnect();
+    // Radix portals its dialogs and menus straight into <body>, so its children are all that matter;
+    // watching the whole tree would measure on every streamed token. A menu is placed a frame or two
+    // after it's added, so check again once it has been.
+    let frame = 0;
+    const observer = new MutationObserver(() => {
+      check();
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => (frame = requestAnimationFrame(check)));
+    });
+    observer.observe(document.body, { childList: true });
+    // Toasts render in place, in sonner's own list, and often say why something in the panel failed.
+    const toasts = document.querySelector("section[aria-label^=Notifications]");
+    if (toasts) observer.observe(toasts, { childList: true, subtree: true });
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
   }, [state?.display]);
 
   // Tell the host where to draw the native page, following every resize; hide it when it can't show.
-  const showNative = state?.display === "native" && !state.error && !dragging && !covered;
+  // A blank page would cover the "No page open" notice.
+  const showNative = state?.display === "native" && !state.error && url !== "" && !dragging && !covered;
   useLayoutEffect(() => {
     if (!showNative || !placeholder.current) return;
     const el = placeholder.current;
@@ -261,7 +276,7 @@ export function BrowserPanel({
           state.display === "native" &&
           !showNative && (
             <Notice icon={<Globe />} title={state.title || url}>
-              {dragging ? "Resizing…" : "Hidden while a dialog or menu is open."}
+              {dragging ? "Resizing…" : "Hidden while a dialog, menu or notification is over it."}
             </Notice>
           )
         )}

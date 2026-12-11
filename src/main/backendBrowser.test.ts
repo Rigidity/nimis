@@ -3,6 +3,7 @@ import { BROWSER_TOOL_PREFIX, type BrowserState } from "@shared/types";
 import { DEMO_PAGES, FakeBrowserHost } from "../sandbox/fakeBrowser";
 import { makeProject, waitFor } from "../test/helpers";
 import { withoutImageData } from "./backend";
+import { browserPartition } from "./browser";
 
 const BASE = "http://127.0.0.1:9/";
 
@@ -103,6 +104,26 @@ describe("the embedded browser", () => {
     expect(t.browser.state(b.id)).toBeNull();
   });
 
+  it("closes every page of a project that's removed", async () => {
+    const t = await browsing();
+    const a = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local" });
+    await waitFor(() => t.statusOf(a.id) === "idle", "the turn");
+    await t.backend.navigateBrowser(a.id, { kind: "url", url: `${BASE}browser-demo/` });
+    await t.backend.removeProject(t.project.id);
+    expect(t.browser.state(a.id)).toBeNull();
+  });
+
+  it("leaves the page alone when the turn is stopped while a browser tool waits for approval", async () => {
+    const t = await browsing();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "browse", workspace: "local", permissionMode: "default" });
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval");
+    await t.backend.interruptThread(thread.id);
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn to stop");
+    expect(t.backend.pendingApprovals()).toEqual([]);
+    expect(t.browser.state(thread.id)).toBeNull();
+    expect(t.eventKinds(thread.id)).toContain("interrupted");
+  });
+
   it("lets the user navigate and close a thread's page", async () => {
     const t = await browsing();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local" });
@@ -114,6 +135,9 @@ describe("the embedded browser", () => {
     await expect(t.backend.navigateBrowser(thread.id, { kind: "url", url: "javascript:alert(1)" })).rejects.toThrow(/only opens http/);
     t.backend.placeBrowser(thread.id, { x: 1, y: 2, width: 3, height: 4 });
     expect(t.browser.placement(thread.id)).toEqual({ x: 1, y: 2, width: 3, height: 4 });
+
+    // The user's pages share the project's cookies with the agent's.
+    expect(t.browser.partitions.get(thread.id)).toBe(browserPartition(t.project.id));
 
     t.backend.closeBrowser(thread.id);
     expect(t.backend.getBrowser(thread.id)).toBeNull();
@@ -147,5 +171,20 @@ describe("withoutImageData", () => {
     expect(JSON.stringify(message)).toContain("AAAA");
     const plain = { type: "user", message: { role: "user", content: "text" } } as never;
     expect(withoutImageData(plain)).toBe(plain);
+  });
+
+  it("drops image data from the tool's own output too, which for MCP tools repeats the content", () => {
+    const message = {
+      type: "user",
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: "x", content: [{ type: "text", text: "shot" }] }] },
+      tool_use_result: [
+        { type: "image", source: { type: "base64", media_type: "image/jpeg", data: "BBBB" } },
+        { type: "image", data: "CCCC", mimeType: "image/jpeg" },
+      ],
+    } as never;
+    const stored = JSON.stringify(withoutImageData(message));
+    expect(stored).not.toContain("BBBB");
+    expect(stored).not.toContain("CCCC");
+    expect(stored).toContain('"text":"shot"');
   });
 });

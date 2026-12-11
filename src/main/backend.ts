@@ -1843,7 +1843,7 @@ export class Backend {
   async navigateBrowser(threadId: string, navigation: BrowserNavigation): Promise<void> {
     const thread = this.mustThread(threadId);
     const browser = this.mustBrowser();
-    if (!browser.state(threadId)) browser.open(threadId, browserPartition(thread.projectId));
+    browser.open(threadId, browserPartition(thread.projectId));
     // The user watches it load in the panel, so don't wait for it.
     await browser.navigate(threadId, navigation, 0);
   }
@@ -2245,22 +2245,32 @@ export class Backend {
 }
 
 /**
- * An SDK message as stored: images in tool results (a browser screenshot, a Read of a picture) are
- * dropped, keeping their type, so the timeline still shows that there was one without the database
- * holding every screenshot.
+ * An SDK message as stored: image data in tool results (a browser screenshot, a Read of a picture) is
+ * dropped, keeping the blocks and their type, so the timeline still shows there was an image without
+ * the database holding every screenshot. That covers both what the model got (`message.content`)
+ * and the tool's own output (`tool_use_result`, which for MCP tools is the raw content again).
  */
 export function withoutImageData(message: SDKMessage): SDKMessage {
-  if (message.type !== "user" || !Array.isArray(message.message.content)) return message;
+  if (message.type !== "user") return message;
   let changed = false;
-  const strip = (block: unknown): unknown => {
-    const b = block as { type?: string; source?: { type?: string; data?: unknown }; content?: unknown };
-    if (b?.type === "image" && b.source?.type === "base64" && typeof b.source.data === "string") {
+  const strip = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(strip);
+    if (!value || typeof value !== "object") return value;
+    const v = value as Record<string, unknown> & { source?: Record<string, unknown> };
+    // Messages API blocks carry the data in `source`, MCP results directly.
+    if (v.type === "image" && v.source?.type === "base64" && typeof v.source.data === "string" && v.source.data) {
       changed = true;
-      return { ...b, source: { ...b.source, data: "" } };
+      return { ...v, source: { ...v.source, data: "" } };
     }
-    if (b?.type === "tool_result" && Array.isArray(b.content)) return { ...b, content: b.content.map(strip) };
-    return block;
+    if (v.type === "image" && typeof v.data === "string" && v.data) {
+      changed = true;
+      return { ...v, data: "" };
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(v)) out[k] = strip(x);
+    return out;
   };
-  const content = message.message.content.map(strip);
-  return changed ? ({ ...message, message: { ...message.message, content } } as SDKMessage) : message;
+  const stripped = { ...message, message: strip(message.message), tool_use_result: strip(message.tool_use_result) };
+  if (message.tool_use_result === undefined) delete (stripped as { tool_use_result?: unknown }).tool_use_result;
+  return changed ? (stripped as SDKMessage) : message;
 }

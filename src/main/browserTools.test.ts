@@ -56,12 +56,9 @@ describe("browser tools", () => {
   });
 
   it("opens the page in the project's partition", async () => {
-    const opened: string[] = [];
     const host = new FakeBrowserHost(() => {}, { fetch: demoFetch });
-    const open = host.open.bind(host);
-    host.open = (threadId: string, partition?: string) => (opened.push(partition ?? ""), open(threadId));
     await browserTools("t1", "p1", host)[1].handler({}, undefined);
-    expect(opened).toEqual([browserPartition("p1")]);
+    expect(host.partitions.get("t1")).toBe(browserPartition("p1"));
   });
 
   it("normalizes URLs and refuses what isn't one, or schemes the browser won't open", async () => {

@@ -4,7 +4,18 @@
 // fields; clicking a link follows it; screenshots are a placeholder image. Tests use it too.
 
 import type { BrowserNavigation, BrowserRect, BrowserState } from "@shared/types";
-import { allowedBrowserUrl, type BrowserHost, type BrowserListener, type BrowserScreenshot, type BrowserTarget, keyEventParams, pushConsole } from "../main/browser";
+import {
+  assertAllowedUrl,
+  awaitLoad,
+  type BrowserHost,
+  type BrowserListener,
+  type BrowserScreenshot,
+  type BrowserTarget,
+  keyEventParams,
+  NO_PAGE,
+  pushConsole,
+  takeConsole,
+} from "../main/browser";
 
 interface Element {
   role: string;
@@ -51,14 +62,17 @@ export class FakeBrowserHost implements BrowserHost {
   private pages = new Map<string, FakePage>();
   /** Every input the agent sent, in order, for tests. */
   readonly inputs: { threadId: string; action: string; detail: string }[] = [];
+  /** The partition each thread's page was opened in, for tests. */
+  readonly partitions = new Map<string, string>();
 
   constructor(
     private listener: BrowserListener,
     private options: FakeBrowserOptions = {},
   ) {}
 
-  open(threadId: string): BrowserState {
+  open(threadId: string, partition: string): BrowserState {
     if (!this.pages.has(threadId)) {
+      this.partitions.set(threadId, partition);
       this.pages.set(threadId, {
         history: ["about:blank"],
         index: 0,
@@ -104,7 +118,7 @@ export class FakeBrowserHost implements BrowserHost {
     const page = this.page(threadId);
     switch (navigation.kind) {
       case "url":
-        if (!allowedBrowserUrl(navigation.url)) throw new Error(`The browser only opens http, https and file URLs, not ${navigation.url}.`);
+        assertAllowedUrl(navigation.url);
         page.history.splice(page.index + 1, Infinity, navigation.url);
         page.index = page.history.length - 1;
         break;
@@ -123,10 +137,7 @@ export class FakeBrowserHost implements BrowserHost {
         throw new Error(`Unknown navigation ${JSON.stringify(unknown)}`);
       }
     }
-    const load = this.load(threadId, page);
-    if (timeoutMs <= 0) return;
-    const failed = await Promise.race([load, new Promise<null>((r) => setTimeout(() => r(null), timeoutMs))]);
-    if (failed) throw new Error(`The page didn't load: ${failed}.`);
+    await awaitLoad(this.load(threadId, page), timeoutMs);
   }
 
   /** Fetches the page's current URL; resolves with why it failed, or null. */
@@ -228,10 +239,7 @@ export class FakeBrowserHost implements BrowserHost {
   }
 
   consoleMessages(threadId: string, clear: boolean): string[] {
-    const page = this.page(threadId);
-    const lines = [...page.console];
-    if (clear) page.console.length = 0;
-    return lines;
+    return takeConsole(this.page(threadId).console, clear);
   }
 
   place(threadId: string, rect: BrowserRect | null): void {
@@ -241,7 +249,7 @@ export class FakeBrowserHost implements BrowserHost {
 
   private page(threadId: string): FakePage {
     const page = this.pages.get(threadId);
-    if (!page) throw new Error("The thread has no browser page open.");
+    if (!page) throw new Error(NO_PAGE);
     return page;
   }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { normalizeUrl } from "@shared/types";
-import { allowedBrowserUrl, CONSOLE_LIMIT, keyEventParams, pushConsole } from "./browser";
+import { acceptsDialog, allowedBrowserUrl, allowsNavigation, CONSOLE_LIMIT, keyEventParams, popupTarget, pushConsole } from "./browser";
 import { PAGE_SCRIPT, pageCall } from "./browserPage";
 
 describe("normalizeUrl", () => {
@@ -37,6 +37,32 @@ describe("allowedBrowserUrl", () => {
     expect(allowedBrowserUrl("chrome://settings")).toBe(false);
     expect(allowedBrowserUrl("devtools://devtools")).toBe(false);
     expect(allowedBrowserUrl("not a url")).toBe(false);
+  });
+});
+
+describe("what the page may do", () => {
+  it("keeps the main frame on allowed URLs, and leaves frames inside the page alone", () => {
+    expect(allowsNavigation("https://example.com/next", true)).toBe(true);
+    expect(allowsNavigation("javascript:alert(1)", true)).toBe(false);
+    expect(allowsNavigation("chrome://settings", true)).toBe(false);
+    expect(allowsNavigation("about:srcdoc", false)).toBe(true);
+    expect(allowsNavigation("blob:https://example.com/123", false)).toBe(true);
+  });
+
+  it("opens new-window links to web pages in the same page and drops the rest", () => {
+    expect(popupTarget("https://example.com/help")).toBe("https://example.com/help");
+    expect(popupTarget("http://localhost:3000/")).toBe("http://localhost:3000/");
+    expect(popupTarget("about:blank")).toBeNull();
+    expect(popupTarget("")).toBeNull();
+    expect(popupTarget("file:///etc/passwd")).toBeNull();
+    expect(popupTarget("javascript:alert(1)")).toBeNull();
+  });
+
+  it("accepts alerts and leaving the page, and dismisses confirms and prompts", () => {
+    expect(acceptsDialog("alert")).toBe(true);
+    expect(acceptsDialog("beforeunload")).toBe(true);
+    expect(acceptsDialog("confirm")).toBe(false);
+    expect(acceptsDialog("prompt")).toBe(false);
   });
 });
 

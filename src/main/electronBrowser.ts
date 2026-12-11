@@ -8,7 +8,21 @@
 
 import { type BrowserWindow, session, WebContentsView, type WebContents } from "electron";
 import type { BrowserNavigation, BrowserRect, BrowserState } from "@shared/types";
-import { allowedBrowserUrl, type BrowserHost, type BrowserListener, type BrowserScreenshot, type BrowserTarget, keyEventParams, pushConsole } from "./browser";
+import {
+  acceptsDialog,
+  allowsNavigation,
+  assertAllowedUrl,
+  awaitLoad,
+  type BrowserHost,
+  type BrowserListener,
+  type BrowserScreenshot,
+  type BrowserTarget,
+  keyEventParams,
+  NO_PAGE,
+  popupTarget,
+  pushConsole,
+  takeConsole,
+} from "./browser";
 import { pageCall } from "./browserPage";
 
 /** The isolated world the page helper runs in; any id the app doesn't otherwise use. */
@@ -120,7 +134,7 @@ export class ElectronBrowserHost implements BrowserHost {
     let loading: Promise<void>;
     switch (navigation.kind) {
       case "url":
-        if (!allowedBrowserUrl(navigation.url)) throw new Error(`The browser only opens http, https and file URLs, not ${navigation.url}.`);
+        assertAllowedUrl(navigation.url);
         loading = wc.loadURL(navigation.url);
         break;
       case "back":
@@ -143,13 +157,11 @@ export class ElectronBrowserHost implements BrowserHost {
       }
     }
     // A failed load is also shown in the panel (state.error), so one nobody waits for isn't lost.
-    const outcome = loading.then(
+    const failure = loading.then(
       () => null,
       (err: { code?: string; errno?: number; message?: string }) => (err?.errno !== undefined && IGNORED_LOAD_ERRORS.has(err.errno) ? null : (err?.code ?? err?.message ?? String(err))),
     );
-    if (timeoutMs <= 0) return;
-    const failed = await Promise.race([outcome, new Promise<null>((r) => setTimeout(() => r(null), timeoutMs))]);
-    if (failed) throw new Error(`The page didn't load: ${failed}.`);
+    await awaitLoad(failure, timeoutMs);
   }
 
   async snapshot(threadId: string): Promise<string> {
@@ -160,7 +172,7 @@ export class ElectronBrowserHost implements BrowserHost {
     const wc = this.page(threadId).view.webContents;
     const viewport = (await this.helper(threadId, "viewport")) as { width: number; height: number };
     let image = await withTimeout(wc.capturePage(), CALL_TIMEOUT_MS, "Taking the screenshot");
-    if (image.isEmpty()) throw new Error("The page couldn't be captured. Open the browser panel and try again.");
+    if (image.isEmpty()) throw new Error("The page couldn't be captured. Ask the user to show this thread's browser panel, then try again.");
     // Captured in device pixels; scale to CSS pixels so a point in it is a point to click.
     if (image.getSize().width !== viewport.width) image = image.resize({ width: viewport.width, height: viewport.height, quality: "good" });
     const { width, height } = image.getSize();
@@ -215,10 +227,7 @@ export class ElectronBrowserHost implements BrowserHost {
   }
 
   consoleMessages(threadId: string, clear: boolean): string[] {
-    const page = this.page(threadId);
-    const lines = [...page.console];
-    if (clear) page.console.length = 0;
-    return lines;
+    return takeConsole(this.page(threadId).console, clear);
   }
 
   place(threadId: string, rect: BrowserRect | null): void {
@@ -246,7 +255,7 @@ export class ElectronBrowserHost implements BrowserHost {
 
   private page(threadId: string): Page {
     const page = this.pages.get(threadId);
-    if (!page || page.view.webContents.isDestroyed()) throw new Error("The thread has no browser page open.");
+    if (!page || page.view.webContents.isDestroyed()) throw new Error(NO_PAGE);
     return page;
   }
 
@@ -272,8 +281,9 @@ export class ElectronBrowserHost implements BrowserHost {
     wc.debugger.on("message", (_e, method, params: { type?: string; message?: string }) => {
       if (method !== "Page.javascriptDialogOpening") return;
       const page = this.pages.get(threadId);
-      if (page) pushConsole(page.console, `[dialog] ${params.type}: ${params.message ?? ""} (${params.type === "alert" || params.type === "beforeunload" ? "accepted" : "dismissed"} by nimis)`);
-      void wc.debugger.sendCommand("Page.handleJavaScriptDialog", { accept: params.type === "alert" || params.type === "beforeunload" }).catch(() => {});
+      const accept = acceptsDialog(params.type);
+      if (page) pushConsole(page.console, `[dialog] ${params.type}: ${params.message ?? ""} (${accept ? "accepted" : "dismissed"} by nimis)`);
+      void wc.debugger.sendCommand("Page.handleJavaScriptDialog", { accept }).catch(() => {});
     });
   }
 
@@ -322,16 +332,16 @@ export class ElectronBrowserHost implements BrowserHost {
     });
     // Links that open a new window (target=_blank, window.open) open in this page instead.
     wc.setWindowOpenHandler(({ url }) => {
-      if (allowedBrowserUrl(url) && !url.startsWith("file:")) void wc.loadURL(url).catch(() => {});
+      const target = popupTarget(url);
+      if (target) void wc.loadURL(target).catch(() => {});
       return { action: "deny" };
     });
     // The page may only go to web pages (and files, when the agent or user opened one).
-    const guard = (e: { preventDefault(): void }, url: string) => {
-      if (!allowedBrowserUrl(url)) e.preventDefault();
+    const guard = (e: { preventDefault(): void; url: string; isMainFrame: boolean }) => {
+      if (!allowsNavigation(e.url, e.isMainFrame)) e.preventDefault();
     };
-    wc.on("will-navigate", (e) => guard(e, e.url));
-    wc.on("will-redirect", (e) => guard(e, e.url));
-    wc.on("will-frame-navigate", (e) => guard(e, e.url));
+    wc.on("will-navigate", guard);
+    wc.on("will-redirect", guard);
     // beforeunload prompts would otherwise keep the page from closing.
     wc.on("will-prevent-unload", (e) => e.preventDefault());
   }
