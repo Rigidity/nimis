@@ -30,6 +30,8 @@ const ShimmerComponent = ({ children, as: Component = "p", className, duration =
       {
         "--spread": `${(children?.length ?? 0) * spread}px`,
         "--shimmer-duration": `${duration}s`,
+        // A step every 100 ms, like the app's other ongoing animations (see animationSync.ts).
+        "--shimmer-steps": `steps(${Math.max(1, Math.round(duration * 10))})`,
       } as CSSProperties
     }
   >

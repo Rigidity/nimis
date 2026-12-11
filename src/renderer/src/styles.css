@@ -118,10 +118,15 @@
 
   /* The text shimmer (components/ai-elements/shimmer.tsx): the band's mask sweeps across while the
      text inside it holds still. Transforms only, so the compositor runs both without the main thread;
-     their length comes from the element's --shimmer-duration. The band's center travels from a
-     quarter of the text's width before it to a quarter past it. */
-  --animate-shimmer-sweep: shimmer-sweep var(--shimmer-duration, 2s) linear infinite;
-  --animate-shimmer-hold: shimmer-hold var(--shimmer-duration, 2s) linear infinite;
+     their length comes from the element's --shimmer-duration, and they move in steps of 100 ms
+     (--shimmer-steps) in phase with the other animations (animationSync.ts). The band's center
+     travels from a quarter of the text's width before it to a quarter past it. */
+  --animate-shimmer-sweep: shimmer-sweep var(--shimmer-duration, 2s) var(--shimmer-steps, steps(20)) infinite;
+  --animate-shimmer-hold: shimmer-hold var(--shimmer-duration, 2s) var(--shimmer-steps, steps(20)) infinite;
+
+  /* Tailwind's pulse, stepped every 100 ms through each half of the fade instead of easing every
+     frame, so it changes the window on the same frames as the other animations (animationSync.ts). */
+  --animate-pulse: pulse 2s steps(10) infinite;
   @keyframes shimmer-sweep {
     from {
       transform: translateX(-75%);

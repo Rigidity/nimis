@@ -303,7 +303,13 @@ export class Store {
   /** `migrations` is for tests, which play a database's history forward; nimis always runs them all. */
   constructor(file: string, migrations: readonly string[] = MIGRATIONS) {
     this.db = new DatabaseSync(file);
-    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+    // Every write runs on Electron's main thread, which also draws the window and routes its input,
+    // and a running thread stores one row per message. With the default synchronous = FULL each of
+    // those commits waited on an fsync, up to tens of milliseconds apiece on a busy disk, and the
+    // window stuttered with them. NORMAL is SQLite's recommended setting for WAL: it syncs only at
+    // checkpoints, so a commit still survives nimis crashing or being killed, and only a power loss
+    // or OS crash can lose the last few.
+    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;");
     const version = (this.db.prepare("PRAGMA user_version").get() as Row).user_version as number;
     for (let i = version; i < migrations.length; i++) {
       this.db.exec("BEGIN");

@@ -56,9 +56,11 @@ export function ThreadStatusIcon({ indicator, className }: { indicator: Indicato
       // so spinning the arc itself restyled, laid out and repainted the window on every frame for as
       // long as any thread worked, a steady 15-20% of a core. The span takes the svg's size, which the
       // thread header overrides with its own [&_svg] size, so the glyph turns about its center.
+      // It steps through 12 positions rather than turning smoothly, in phase with the other
+      // animations, so the window doesn't change every frame (see animationSync.ts).
       return (
         <span
-          className={cn("inline-flex shrink-0 animate-[spin_1.2s_linear_infinite] motion-reduce:animate-none", INDICATOR_TEXT[indicator], className)}
+          className={cn("inline-flex shrink-0 animate-[spin_1.2s_steps(12)_infinite] motion-reduce:animate-none", INDICATOR_TEXT[indicator], className)}
           aria-hidden
         >
           <svg viewBox="0 0 12 12" fill="none" className="size-3 shrink-0">
