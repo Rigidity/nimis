@@ -73,7 +73,7 @@ import {
   type ToolCall,
 } from "./links";
 import { nimisMcp } from "./mcp";
-import { CUSTOM_APP, EDITORS, TERMINALS } from "@shared/openIn";
+import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import type { BrowserNavigation, BrowserRect, BrowserState, BulkTitleResult, LiveTasks } from "@shared/types";
 import { type BrowserHost, browserPartition } from "./browser";
 import { browserTools } from "./browserTools";
@@ -804,9 +804,9 @@ export class Backend {
       throw new Error(`"${patch.branchPrefix}" can't start a git branch name. Use something like "nimis/" or "yourname/".`);
     }
     const merged = { ...this.getSettings(), ...patch };
-    for (const [key, presets] of [["editor", EDITORS], ["terminal", TERMINALS]] as const) {
+    for (const key of ["editor", "terminal"] as const) {
       const choice = patch[key];
-      if (choice !== undefined && choice !== CUSTOM_APP && !presets.some((p) => p.id === choice)) throw new Error(`"${choice}" isn't one of the ${key}s nimis offers.`);
+      if (choice !== undefined && choice !== CUSTOM_APP && !openPresets(key).some((p) => p.id === choice)) throw new Error(`"${choice}" isn't one of the ${key}s nimis offers.`);
       if (merged[key] === CUSTOM_APP && !merged[`${key}Command`].trim()) throw new Error(`Enter the ${key} command to use, or choose one of the ${key}s offered.`);
     }
     let jiraSite: string | null = null;

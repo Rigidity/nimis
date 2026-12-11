@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { openLabel } from "@shared/openIn";
-import { makeProject, tempDir, waitFor } from "../test/helpers";
+import { makeBackend, makeProject, sh, tempDir, waitFor } from "../test/helpers";
 import { createHandlers, type HostServices } from "./api";
 import { DEFAULT_SETTINGS } from "./backend";
 import { launch, openCommand, type OpenCommand } from "./openIn";
@@ -51,9 +51,10 @@ describe("openCommand", () => {
 
 describe("openLabel", () => {
   it("names the chosen app, or the kind of app for a custom command", () => {
-    expect(openLabel("editor", "zed")).toBe("Open in Zed");
-    expect(openLabel("terminal", "custom")).toBe("Open in your terminal");
-    expect(openLabel("finder", undefined)).toBe("Show in Finder");
+    expect(openLabel("editor", { editor: "zed", terminal: "custom" })).toBe("Open in Zed");
+    expect(openLabel("terminal", { editor: "zed", terminal: "custom" })).toBe("Open in your terminal");
+    expect(openLabel("editor", null)).toBe("Open in your editor");
+    expect(openLabel("finder", null)).toBe("Show in Finder");
   });
 });
 
@@ -129,6 +130,26 @@ describe("openThreadIn", () => {
     await expect(t.handlers.openThreadIn("nope", "editor")).rejects.toThrow(/no longer exists/);
     expect(t.host.launch).not.toHaveBeenCalled();
     expect(t.host.openPath).not.toHaveBeenCalled();
+  });
+});
+
+describe("openThreadIn on a worktree thread without its worktree", () => {
+  it("refuses rather than opening the project's own checkout", async () => {
+    const dir = tempDir();
+    // A repository with no commits has no base to branch from, so creating the worktree fails.
+    const repo = join(dir, "empty");
+    sh(dir, "init", "-q", "-b", "main", repo);
+    const t = await makeBackend(dir);
+    const project = await t.backend.addProject(repo);
+    const thread = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => t.statusOf(thread.id) === "error", "the worktree to fail");
+    const host: HostServices = { pickDirectory: async () => null, openPath: vi.fn(async () => {}), launch: vi.fn(async () => {}) };
+    const handlers = createHandlers(t.backend, host);
+    for (const target of ["editor", "terminal", "finder"] as const) {
+      await expect(handlers.openThreadIn(thread.id, target)).rejects.toThrow(/worktree hasn't been created/);
+    }
+    expect(host.launch).not.toHaveBeenCalled();
+    expect(host.openPath).not.toHaveBeenCalled();
   });
 });
 

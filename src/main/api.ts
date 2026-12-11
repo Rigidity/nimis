@@ -70,7 +70,9 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     openThreadIn: async (threadId: string, target: OpenTarget) => {
       const thread = backend.getThread(threadId);
       if (!thread) throw new Error("That thread no longer exists.");
-      // A worktree still being created, or removed by hand, has no folder to open.
+      // Until its worktree exists, a worktree thread's cwd is the project's own checkout, which isn't the thread's to open.
+      if (thread.workspace === "worktree" && !thread.worktreePath) throw new Error("This thread's worktree hasn't been created.");
+      // A worktree removed by hand has no folder to open.
       if (!existsSync(thread.cwd)) throw new Error(`${thread.cwd} doesn't exist.`);
       if (target === "finder") return host.openPath(thread.cwd);
       return host.launch(openCommand(target, backend.getSettings(), thread.cwd));

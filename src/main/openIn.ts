@@ -42,7 +42,8 @@ export function openCommand(target: "editor" | "terminal", settings: Settings, f
     if (!command) throw new Error(`Set the ${target} command in Settings first.`);
     return inShell(command, `the ${target} command`);
   }
-  const preset = openPresets(target).find((p) => p.id === choice) ?? openPresets(target)[0]!;
+  const presets = openPresets(target);
+  const preset = presets.find((p) => p.id === choice) ?? presets[0]!;
   if (platform === "darwin") return { file: "open", args: ["-a", preset.macApp, folder], cwd: folder, label: preset.label };
   if (!preset.cli) throw new Error(`${preset.label} is only on macOS. Choose a custom ${target} command in Settings.`);
   return inShell(preset.cli, preset.label);
@@ -62,7 +63,6 @@ export function launch(command: OpenCommand, waitMs = LAUNCH_WAIT_MS): Promise<v
   const dir = mkdtempSync(join(tmpdir(), "nimis-open-"));
   const errFile = join(dir, "stderr");
   const fd = openSync(errFile, "w");
-  const cleanUp = () => rmSync(dir, { recursive: true, force: true });
   return new Promise<void>((resolve, reject) => {
     const child = spawn(command.file, command.args, {
       cwd: command.cwd,
@@ -70,31 +70,34 @@ export function launch(command: OpenCommand, waitMs = LAUNCH_WAIT_MS): Promise<v
       detached: true,
       stdio: ["ignore", "ignore", fd],
     });
-    /** Settled: by the wait running out, an error or the exit. The file is removed once it is. */
+    /** Settled: by the wait running out, an error or the exit. The file is removed once it is, so a later exit mustn't read it. */
     let done = false;
-    const timer = setTimeout(() => {
-      done = true;
-      // Still running: it's the app itself, or a launcher that waits for it. Leave it be; it keeps
-      // writing to the file it has open, which is gone from the folder.
-      child.unref();
-      resolve();
-    }, waitMs);
-    child.on("error", (err) => {
-      clearTimeout(timer);
+    const settle = (finish: () => void) => {
       if (done) return;
       done = true;
-      reject(new Error(`Couldn't open ${command.label}: ${err.message}`));
-    });
-    child.on("exit", (code, signal) => {
       clearTimeout(timer);
-      if (done) return;
-      done = true;
-      if (code === 0) return resolve();
-      const why = readFileSync(errFile, "utf8").trim().split("\n").filter(Boolean).pop() ?? (signal ? `stopped by ${signal}` : `exit code ${code}`);
-      reject(new Error(`Couldn't open ${command.label}: ${why}`));
-    });
+      finish();
+    };
+    const timer = setTimeout(
+      () =>
+        settle(() => {
+          // Still running: it's the app itself, or a launcher that waits for it. Leave it be; it keeps
+          // writing to the file it has open, which is gone from the folder.
+          child.unref();
+          resolve();
+        }),
+      waitMs,
+    );
+    child.on("error", (err) => settle(() => reject(new Error(`Couldn't open ${command.label}: ${err.message}`))));
+    child.on("exit", (code, signal) =>
+      settle(() => {
+        if (code === 0) return resolve();
+        const why = readFileSync(errFile, "utf8").trim().split("\n").filter(Boolean).pop() ?? (signal ? `stopped by ${signal}` : `exit code ${code}`);
+        reject(new Error(`Couldn't open ${command.label}: ${why}`));
+      }),
+    );
   }).finally(() => {
     closeSync(fd);
-    cleanUp();
+    rmSync(dir, { recursive: true, force: true });
   });
 }

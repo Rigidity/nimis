@@ -30,9 +30,9 @@ export function openPresets(target: "editor" | "terminal"): readonly OpenAppPres
   return target === "editor" ? EDITORS : TERMINALS;
 }
 
-/** What the open button and menu entry say, for the editor or terminal chosen in Settings (`choice`). */
-export function openLabel(target: OpenTarget, choice: string | undefined): string {
+/** What the open button and menu entry say, for the editor or terminal chosen in Settings (null until they've loaded). */
+export function openLabel(target: OpenTarget, apps: { editor: string; terminal: string } | null): string {
   if (target === "finder") return "Show in Finder";
-  const preset = openPresets(target).find((p) => p.id === choice);
+  const preset = openPresets(target).find((p) => p.id === apps?.[target]);
   return preset ? `Open in ${preset.label}` : `Open in your ${target}`;
 }

@@ -15,14 +15,9 @@ function openThreadIn(threadId: string, target: OpenTarget): void {
   window.nimis.openThreadIn(threadId, target).catch(showError);
 }
 
-/** What opening in `target` is called; `apps` is null until the settings have loaded. */
-function label(target: OpenTarget, apps: OpenApps | null): string {
-  return openLabel(target, target === "finder" ? undefined : apps?.[target]);
-}
-
 /** One of the thread header's open buttons: an icon, and the folder's name on the project folder's Finder button. */
 function OpenButton({ thread, target, apps, children }: { thread: Thread; target: OpenTarget; apps: OpenApps | null; children?: ReactNode }) {
-  const text = label(target, apps);
+  const text = openLabel(target, apps);
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -58,7 +53,7 @@ export function OpenInMenuItems({ threadId, apps }: { threadId: string; apps: Op
       <ContextMenuSeparator />
       {(["editor", "terminal", "finder"] as const).map((target) => (
         <ContextMenuItem key={target} onSelect={() => openThreadIn(threadId, target)}>
-          {ICONS[target]} {label(target, apps)}
+          {ICONS[target]} {openLabel(target, apps)}
         </ContextMenuItem>
       ))}
     </>
