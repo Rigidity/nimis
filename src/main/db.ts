@@ -134,6 +134,8 @@ function toProject(r: Row): Project {
     setupScript: r.setup_script as string,
     position: r.position as number,
     createdAt: r.created_at as number,
+    // Not stored; the Backend fills it in.
+    githubRepo: null,
   };
 }
 
@@ -256,7 +258,7 @@ export class Store {
   }
 
   /** Adds the project below every other one. Returns it as stored. */
-  insertProject(p: Omit<Project, "position">): Project {
+  insertProject(p: Omit<Project, "position" | "githubRepo">): Project {
     this.db
       .prepare(
         `INSERT INTO projects (id, name, path, setup_script, position, created_at)

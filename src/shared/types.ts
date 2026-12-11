@@ -64,6 +64,11 @@ export interface Project {
   /** Place in the sidebar, ascending. */
   position: number;
   createdAt: number;
+  /**
+   * The GitHub repository gh uses for the project ("owner/repo"), or null if it has none or nimis
+   * hasn't looked yet. Not stored: the backend looks it up from the project's remotes.
+   */
+  githubRepo: string | null;
 }
 
 export type ThreadStatus = "creating" | "setting-up" | "idle" | "running" | "awaiting-approval" | "error";

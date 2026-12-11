@@ -2,6 +2,7 @@
 // new sighting changes a link the thread already has. Pure functions, so they're tested on their own;
 // the backend feeds them user messages, tool calls with their results, and branch names.
 
+import { GITHUB_URL_SOURCE, JIRA_URL_SOURCE } from "@shared/links";
 import type { LinkKind, LinkRole, LinkSource, ThreadLink } from "@shared/types";
 import type { Remote } from "./git";
 
@@ -38,8 +39,6 @@ export interface Detection {
 /** A stored link, including one the user or an agent removed (which nimis keeps so it isn't linked again). */
 export type LinkRecord = ThreadLink & { dismissed: boolean };
 
-const GITHUB_URL_SOURCE = String.raw`https?://(?:www\.)?github\.com/([\w.-]+)/([\w.-]+)/(pull|issues)/(\d+)`;
-const JIRA_URL_SOURCE = String.raw`(https?://[^\s/?#]+(?:/[^\s?#]*?)?)/browse/([A-Za-z][A-Za-z0-9_]+-\d+)(?![\w-])`;
 const GITHUB_URLS = new RegExp(GITHUB_URL_SOURCE, "gi");
 const FIRST_GITHUB_URL = new RegExp(GITHUB_URL_SOURCE, "i");
 const GITHUB_URL_TARGET = new RegExp(String.raw`^${GITHUB_URL_SOURCE}(?:[/?#]\S*)?$`, "i");

@@ -1,0 +1,100 @@
+// How the issues, PRs and tickets linked to a thread are shown: their short refs, states, tooltips,
+// and the GitHub and Jira URLs in messages that show as chips. Kept free of React so it can be unit
+// tested; Links.tsx renders it.
+
+import { GITHUB_URL_SOURCE, itemAtUrl, JIRA_URL_SOURCE } from "@shared/links";
+import type { LinkKind, LinkRole, LinkSource, ThreadLink } from "@shared/types";
+
+/** "#12" for an issue or PR in the project's own repository, else the ref as stored ("owner/repo#12", "CLD-1234"). */
+export function shortRef(ref: string, repo: string | null): string {
+  const hash = ref.lastIndexOf("#");
+  if (hash > 0 && repo && ref.slice(0, hash).toLowerCase() === repo.toLowerCase()) return ref.slice(hash);
+  return ref;
+}
+
+export const KIND_NOUN: Record<LinkKind, string> = { "github-pr": "PR", "github-issue": "issue", jira: "ticket" };
+
+const KIND_NAME: Record<LinkKind, string> = { "github-pr": "Pull request", "github-issue": "GitHub issue", jira: "Jira ticket" };
+
+export const ROLE_LABEL: Record<LinkRole, string> = { implementing: "implementing", reviewing: "reviewing" };
+
+const SOURCE_LABEL: Record<LinkSource, string> = { auto: "Linked by nimis", agent: "Linked by an agent", user: "Linked by you" };
+
+/**
+ * The GitHub state the icon and colour show: "open", "draft", "merged" or "closed", or null when it's
+ * unknown or the link is a Jira ticket (whose states are each site's own).
+ */
+export type GitHubState = "open" | "draft" | "merged" | "closed";
+
+export function githubState(link: Pick<ThreadLink, "kind" | "state">): GitHubState | null {
+  if (link.kind === "jira") return null;
+  const state = link.state?.toLowerCase();
+  return state === "open" || state === "draft" || state === "merged" || state === "closed" ? state : null;
+}
+
+/** Why a Jira link can't be opened: no Jira site is known yet. */
+export const NO_JIRA_SITE = "nimis doesn't know your Jira site yet, so this ticket can't be opened. Set it in Settings.";
+
+/** A link's tooltip, one line each: what it is, its title, its state, what the thread does with it and who linked it. */
+export function linkTooltip(link: ThreadLink): string[] {
+  const lines = [`${KIND_NAME[link.kind]} ${link.ref}`];
+  if (link.title) lines.push(link.title);
+  const state = link.state ? `${link.state.charAt(0).toUpperCase()}${link.state.slice(1)} · ` : "";
+  lines.push(`${state}${link.role === "reviewing" ? "Reviewing" : "Implementing"} · ${SOURCE_LABEL[link.source]}`);
+  if (!link.url) lines.push(NO_JIRA_SITE);
+  return lines;
+}
+
+/**
+ * Where a `linked` row opens: the link's URL then, or, if it had none (a Jira ticket linked before
+ * the site was known), the URL the thread's link has now.
+ */
+export function linkedUrl(snapshot: ThreadLink, links: ThreadLink[]): string | null {
+  return snapshot.url ?? links.find((l) => l.ref.toLowerCase() === snapshot.ref.toLowerCase())?.url ?? null;
+}
+
+/** The link a sidebar row shows: the first PR, else the first link. Null when the thread has none. */
+export function leadLink(links: ThreadLink[]): ThreadLink | null {
+  return links.find((l) => l.kind === "github-pr") ?? links[0] ?? null;
+}
+
+/** A GitHub issue or PR, or Jira ticket, URL found in text. */
+export interface UrlItem {
+  url: string;
+  kind: LinkKind;
+  ref: string;
+}
+
+/** A URL in a GitHub issue or PR, or Jira ticket, as a chip: what it is, or null to leave it as a plain link. */
+export function urlItem(url: string | undefined): UrlItem | null {
+  if (!url) return null;
+  const item = itemAtUrl(url);
+  return item && { url, ...item };
+}
+
+/**
+ * GitHub issue/PR and Jira ticket URLs in plain text, with any page, query or anchor after them, but
+ * not punctuation that ends a sentence or closes brackets around the URL.
+ */
+const ITEM_URLS = new RegExp(String.raw`(?:${GITHUB_URL_SOURCE}|${JIRA_URL_SOURCE})(?:[/?#][^\s<>"'\`]*)?`, "gi");
+
+/** Splits plain text (a user's message) into text and the issue, PR and ticket URLs in it. */
+export function textWithItems(text: string): (string | UrlItem)[] {
+  const parts: (string | UrlItem)[] = [];
+  let at = 0;
+  for (const m of text.matchAll(ITEM_URLS)) {
+    const url = m[0].replace(/[.,;:!?)\]}>*_]+$/, "");
+    const item = urlItem(url);
+    if (!item) continue;
+    if (m.index > at) parts.push(text.slice(at, m.index));
+    parts.push(item);
+    at = m.index + url.length;
+  }
+  if (at < text.length) parts.push(text.slice(at));
+  return parts;
+}
+
+/** A line for a sidebar row's tooltip naming the thread's links, or null when it has none. */
+export function linksLine(links: ThreadLink[], repo: string | null): string | null {
+  return links.length ? `Linked: ${links.map((l) => shortRef(l.ref, repo)).join(", ")}` : null;
+}

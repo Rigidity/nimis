@@ -1,0 +1,113 @@
+import { describe, expect, it } from "vitest";
+import type { ThreadLink } from "@shared/types";
+import { githubState, leadLink, linkedUrl, linksLine, linkTooltip, shortRef, textWithItems, urlItem } from "./linkView";
+
+const link = (fields: Partial<ThreadLink>): ThreadLink => ({
+  id: "l",
+  threadId: "t",
+  kind: "github-pr",
+  ref: "acme/app#12",
+  url: "https://github.com/acme/app/pull/12",
+  role: "implementing",
+  source: "auto",
+  title: null,
+  state: null,
+  createdAt: 0,
+  updatedAt: 0,
+  ...fields,
+});
+
+describe("shortRef", () => {
+  it("drops the project's own repository, ignoring case, and keeps any other", () => {
+    expect(shortRef("acme/app#12", "acme/app")).toBe("#12");
+    expect(shortRef("ACME/App#12", "acme/app")).toBe("#12");
+    expect(shortRef("acme/app-old#12", "acme/app")).toBe("acme/app-old#12");
+    expect(shortRef("acme/app#12", null)).toBe("acme/app#12");
+    expect(shortRef("CLD-1234", "acme/app")).toBe("CLD-1234");
+  });
+});
+
+describe("githubState", () => {
+  it("knows GitHub's states in any case, and not Jira's", () => {
+    expect(githubState(link({ state: "merged" }))).toBe("merged");
+    expect(githubState(link({ state: "OPEN" }))).toBe("open");
+    expect(githubState(link({ state: null }))).toBeNull();
+    expect(githubState(link({ kind: "jira", state: "open" }))).toBeNull();
+    expect(githubState(link({ state: "In Progress" }))).toBeNull();
+  });
+});
+
+describe("linkTooltip", () => {
+  it("says what it is, its title and state, the role and who linked it", () => {
+    expect(linkTooltip(link({ title: "Fix the parser", state: "open", role: "reviewing" }))).toEqual([
+      "Pull request acme/app#12",
+      "Fix the parser",
+      "Open · Reviewing · Linked by nimis",
+    ]);
+    expect(linkTooltip(link({ kind: "jira", ref: "CLD-9", url: "https://acme.atlassian.net/browse/CLD-9", source: "user" }))).toEqual([
+      "Jira ticket CLD-9",
+      "Implementing · Linked by you",
+    ]);
+  });
+
+  it("explains why a Jira ticket with no site can't be opened", () => {
+    expect(linkTooltip(link({ kind: "jira", ref: "CLD-9", url: null })).at(-1)).toMatch(/doesn't know your Jira site/);
+  });
+});
+
+describe("linkedUrl", () => {
+  it("uses the URL the link had, else the one the thread's link has now", () => {
+    const then = link({ kind: "jira", ref: "CLD-9", url: null });
+    expect(linkedUrl(then, [link({ ref: "cld-9", url: "https://acme.atlassian.net/browse/CLD-9" })])).toBe("https://acme.atlassian.net/browse/CLD-9");
+    expect(linkedUrl(then, [])).toBeNull();
+    expect(linkedUrl(link({}), [])).toBe("https://github.com/acme/app/pull/12");
+  });
+});
+
+describe("leadLink and linksLine", () => {
+  it("leads with the first PR and names every link", () => {
+    const issue = link({ id: "i", kind: "github-issue", ref: "acme/app#3" });
+    const pr = link({ id: "p" });
+    expect(leadLink([issue, pr])).toBe(pr);
+    expect(leadLink([issue])).toBe(issue);
+    expect(leadLink([])).toBeNull();
+    expect(linksLine([issue, pr, link({ ref: "CLD-1", kind: "jira" })], "acme/app")).toBe("Linked: #3, #12, CLD-1");
+    expect(linksLine([], "acme/app")).toBeNull();
+  });
+});
+
+describe("urlItem", () => {
+  it("recognizes GitHub issues and PRs (and their pages) and Jira tickets, and nothing else", () => {
+    expect(urlItem("https://github.com/acme/app/pull/12")).toMatchObject({ kind: "github-pr", ref: "acme/app#12" });
+    expect(urlItem("https://github.com/acme/app/pull/12/files#diff-1")).toMatchObject({ kind: "github-pr", ref: "acme/app#12" });
+    expect(urlItem("https://www.github.com/acme/app/issues/3?x=1")).toMatchObject({ kind: "github-issue", ref: "acme/app#3" });
+    expect(urlItem("https://acme.atlassian.net/browse/cld-12")).toMatchObject({ kind: "jira", ref: "CLD-12" });
+    expect(urlItem("https://jira.acme.com/jira/browse/OPS-1")).toMatchObject({ kind: "jira", ref: "OPS-1" });
+    expect(urlItem("https://github.com/acme/app")).toBeNull();
+    expect(urlItem("https://github.com/acme/app/pulls")).toBeNull();
+    expect(urlItem("https://example.com/pull/12")).toBeNull();
+    expect(urlItem("streamdown:incomplete-link")).toBeNull();
+    expect(urlItem(undefined)).toBeNull();
+  });
+});
+
+describe("textWithItems", () => {
+  it("splits out issue, PR and ticket URLs, leaving punctuation and other URLs in the text", () => {
+    expect(textWithItems("See https://github.com/acme/app/pull/12. Also (https://acme.atlassian.net/browse/CLD-1), and https://example.com/x")).toEqual([
+      "See ",
+      { url: "https://github.com/acme/app/pull/12", kind: "github-pr", ref: "acme/app#12" },
+      ". Also (",
+      { url: "https://acme.atlassian.net/browse/CLD-1", kind: "jira", ref: "CLD-1" },
+      "), and https://example.com/x",
+    ]);
+  });
+
+  it("keeps a URL's page and anchor, and returns plain text whole", () => {
+    expect(textWithItems("https://github.com/acme/app/pull/12/files#r1!")).toEqual([
+      { url: "https://github.com/acme/app/pull/12/files#r1", kind: "github-pr", ref: "acme/app#12" },
+      "!",
+    ]);
+    expect(textWithItems("review #12")).toEqual(["review #12"]);
+    expect(textWithItems("")).toEqual([]);
+  });
+});

@@ -2223,9 +2223,25 @@ describe("links", () => {
     expect(t.linkedEvents()).toEqual(["other/lib#3", "acme/app#12"]);
     expect((await t.backend.addLink(t.thread, "ACME/app#12")).id).toBe(t.links()[1].id);
     expect(t.links()).toHaveLength(2);
-    // The timeline shows nothing for them yet.
-    const events = t.backend.getEvents(t.thread);
-    expect(buildItems(events)).toEqual(buildItems(events.filter((e) => e.event.kind !== "linked")));
+    // The timeline shows a row where each was linked.
+    expect(buildItems(t.backend.getEvents(t.thread)).flatMap((i) => (i.kind === "linked" ? [i.link.ref] : []))).toEqual(["other/lib#3", "acme/app#12"]);
+  });
+
+  it("tells the UI each project's GitHub repository once it's known", async () => {
+    const t = await makeProject();
+    expect(t.backend.listProjects()[0].githubRepo).toBeNull();
+    sh(t.repo, "remote", "add", "origin", "https://github.com/acme/app.git");
+    const changes = () => t.events.filter((e) => e.type === "projects-changed").length;
+    const before = changes();
+    // Creating a thread looks the repository up again.
+    await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.backend.listProjects()[0].githubRepo === "acme/app", "the repository");
+    expect(changes()).toBe(before + 1);
+    expect(t.backend.updateProject(t.project.id, { name: "app" }).githubRepo).toBe("acme/app");
+    expect((await t.backend.addProject(t.repo)).githubRepo).toBe("acme/app");
+    // Looking again and finding the same repository says nothing new.
+    await t.backend.createThread({ projectId: t.project.id, prompt: "again", workspace: "local" });
+    expect(changes()).toBe(before + 2); // Only updateProject's.
   });
 
   it("resolves #12 against the repository gh uses, such as a fork's upstream", async () => {

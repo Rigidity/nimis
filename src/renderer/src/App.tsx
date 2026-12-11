@@ -1,5 +1,5 @@
 import { ArrowUp, Brain, ChevronDown, ChevronRight, CircleCheck, Cpu, FolderOpen, FolderPlus, GitBranch, HardDrive, Pencil, Plus, Settings as SettingsIcon, Shield, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2 } from "lucide-react";
-import { type DragEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type DragEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   type ApprovalRequest,
@@ -54,6 +54,9 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { PromptInput, PromptInputBody, PromptInputFooter, PromptInputSubmit, PromptInputTextarea, PromptInputTools } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
+import { showError } from "./errors";
+import { LinkChips, LinkIndicator, LinksContext } from "./Links";
+import { linksLine } from "./linkView";
 import { type DropPlace, moveId } from "./reorder";
 import { QueuePanel } from "./QueuePanel";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
@@ -89,14 +92,6 @@ const STATUS: Record<ThreadStatus, { label: string; tone: keyof typeof TONE }> =
 function StatusDot({ status }: { status: ThreadStatus }) {
   return <span className={cn("size-1.75 shrink-0 rounded-full", TONE[STATUS[status].tone].dot)} />;
 }
-
-function errorText(err: unknown): string {
-  const message = err instanceof Error ? err.message : String(err);
-  // Electron prefixes IPC errors with "Error invoking remote method '…': Error: ".
-  return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
-}
-
-const showError = (err: unknown) => toast.error(errorText(err));
 
 /** A length of time, roughly: "12m", "5h", "3d". */
 function shortDuration(ms: number): string {
@@ -356,6 +351,7 @@ function SidebarThreadRow(props: {
             {drag?.dropPlace && <DropLine place={drag.dropPlace} />}
             {props.icon}
             <ThreadTitle thread={thread} titling={props.titling} className="min-w-0 flex-1" />
+            <LinkIndicator links={thread.links} />
             {props.trailing && (
               <span className={cn("shrink-0 text-[11px] tabular-nums text-muted-foreground/60", action && "group-hover/row:invisible")}>{props.trailing}</span>
             )}
@@ -571,7 +567,7 @@ export function App() {
                         {...rowProps(t)}
                         icon={<StatusDot status={t.status} />}
                         trailing={timeAgo(t.updatedAt)}
-                        tooltip={[t.title, STATUS[t.status].label, t.status === "error" ? t.error : null]}
+                        tooltip={[t.title, STATUS[t.status].label, t.status === "error" ? t.error : null, linksLine(t.links, p.githubRepo)]}
                         menu={
                           <>
                             <ContextMenuItem onSelect={() => setRenamingId(t.id)}>
@@ -626,7 +622,7 @@ export function App() {
                               )
                             }
                             trailing={blocked ? null : cleanupText(t, settings)}
-                            tooltip={[t.title, blocked ? `Not cleaned up: ${blocked}` : cleanupText(t, settings, true)]}
+                            tooltip={[t.title, blocked ? `Not cleaned up: ${blocked}` : cleanupText(t, settings, true), linksLine(t.links, p.githubRepo)]}
                             menu={
                               <>
                                 <ContextMenuItem onSelect={() => void unsettleThread(t.id)}>
@@ -674,6 +670,7 @@ export function App() {
           <ThreadView
             key={view.threadId}
             thread={currentThread}
+            repo={projects.find((p) => p.id === currentThread.projectId)?.githubRepo ?? null}
             titling={titling.has(view.threadId)}
             approvals={approvals.filter((a) => a.threadId === view.threadId)}
             onPlan={usage !== null}
@@ -724,12 +721,15 @@ function StopButton({ onClick }: { onClick: () => void }) {
 /** `onPlan`: the account is on a claude.ai plan, where usage is measured against limits rather than in dollars. */
 function ThreadView({
   thread,
+  repo,
   titling,
   approvals,
   onPlan,
   settings,
 }: {
   thread: Thread;
+  /** The project's GitHub repository, which links' refs are shown relative to. */
+  repo: string | null;
   titling: boolean;
   approvals: ApprovalRequest[];
   onPlan: boolean;
@@ -741,6 +741,7 @@ function ThreadView({
   const [deleting, setDeleting] = useState(false);
   const [removeWorktree, setRemoveWorktree] = useState(true);
   const [removing, setRemoving] = useState(false);
+  const linksContext = useMemo(() => ({ repo, links: thread.links }), [repo, thread.links]);
 
   const busy = isBusy(thread.status);
   const settingUp = isSettingUp(thread.status);
@@ -839,6 +840,7 @@ function ThreadView({
               </span>
             )}
             {!onPlan && thread.costUsd > 0 && <span className="tabular-nums">${thread.costUsd.toFixed(2)}</span>}
+            <LinkChips threadId={thread.id} links={thread.links} repo={repo} />
           </div>
         </div>
         {thread.settledAt === null ? (
@@ -855,7 +857,9 @@ function ThreadView({
         </IconButton>
       </header>
 
-      <Timeline events={events} partial={partial} approvals={approvals} running={busy} settingUp={settingUp} />
+      <LinksContext.Provider value={linksContext}>
+        <Timeline events={events} partial={partial} approvals={approvals} running={busy} settingUp={settingUp} />
+      </LinksContext.Provider>
 
       <div className="px-6 pb-5">
         <div className="mx-auto max-w-3xl">

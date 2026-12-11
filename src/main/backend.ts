@@ -627,12 +627,16 @@ export class Backend {
   // Projects
 
   listProjects(): Project[] {
-    return this.store.listProjects();
+    return this.store.listProjects().map((p) => this.withGitHubRepo(p));
+  }
+
+  private withGitHubRepo(project: Project): Project {
+    return { ...project, githubRepo: this.githubRepos.get(project.path) ?? null };
   }
 
   async addProject(path: string): Promise<Project> {
     const existing = this.store.findProjectByPath(path);
-    if (existing) return existing;
+    if (existing) return this.withGitHubRepo(existing);
     if (!(await isGitRepo(path))) throw new Error(`${path} is not a git repository.`);
     const project = this.store.insertProject({ id: randomUUID(), name: basename(path), path, setupScript: "", createdAt: Date.now() });
     this.emit({ type: "projects-changed" });
@@ -643,7 +647,7 @@ export class Backend {
   updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript">>): Project {
     this.store.updateProject(id, patch);
     this.emit({ type: "projects-changed" });
-    return this.store.getProject(id)!;
+    return this.withGitHubRepo(this.store.getProject(id)!);
   }
 
   reorderProjects(ids: string[]): void {
@@ -1906,7 +1910,10 @@ export class Backend {
     const lookup: Promise<string | null> = listRemotes(path)
       .then(pickGitHubRepo)
       .then((repo) => {
+        const changed = (this.githubRepos.get(path) ?? null) !== repo;
         this.githubRepos.set(path, repo);
+        // Projects show their links' refs relative to their repository.
+        if (changed) this.emit({ type: "projects-changed" });
         if (this.githubRepoLookups.get(path) === lookup) this.githubRepoLookups.delete(path);
         return repo;
       });

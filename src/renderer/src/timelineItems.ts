@@ -1,7 +1,18 @@
 // Turns a thread's stored events into the rows the timeline renders. Kept free of React so it
 // can be unit tested; Timeline.tsx renders the result.
 
-import { formatPercent, formatShare, type PlanUsage, resultFailed, resultFailure, type StoredEvent, tightestWindow, toolResultText, usageWindowLabel } from "@shared/types";
+import {
+  formatPercent,
+  formatShare,
+  type PlanUsage,
+  resultFailed,
+  resultFailure,
+  type StoredEvent,
+  type ThreadLink,
+  tightestWindow,
+  toolResultText,
+  usageWindowLabel,
+} from "@shared/types";
 
 type Block = { type: string; [key: string]: unknown };
 type SdkMessage = { type: string; subtype?: string; message?: { content?: string | Block[] }; [key: string]: unknown };
@@ -22,6 +33,8 @@ export type Item =
   | { kind: "assistant-text"; key: string; text: string }
   | { kind: "tools"; key: string; tools: ToolItem[] }
   | { kind: "setup"; key: string; lines: { stream: string; text: string }[]; failed: boolean }
+  /** An issue, PR or ticket was linked to the thread here; `link` is how it was then. */
+  | { kind: "linked"; key: string; link: ThreadLink }
   /** `setup` is true for a failure to create or set up the worktree. */
   | { kind: "error"; key: string; text: string; setup: boolean }
   /** nimis restarted during the turn and picked it up again. */
@@ -83,7 +96,7 @@ export function buildItems(events: StoredEvent[]): Item[] {
         items.push({ kind: "resumed", key });
         break;
       case "linked":
-        // Shown with the thread's links for now; a row of its own comes with the link UI.
+        items.push({ kind: "linked", key, link: event.link });
         break;
       case "usage":
         usage = event.usage;
