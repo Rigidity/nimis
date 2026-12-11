@@ -28,6 +28,8 @@ describe("nextCronRun", () => {
     // The 15th, or any Friday: Friday the 11th comes first.
     expect(nextCronRun("0 9 15 * 5", now)).toBe(at(2026, 12, 11, 9));
     expect(nextCronRun("0 9 15 * *", now)).toBe(at(2026, 12, 15, 9));
+    // A field starting with "*" isn't restricted for that rule, as in Vixie cron: odd days that are Mondays.
+    expect(nextCronRun("0 9 */2 * 1", now)).toBe(at(2026, 12, 21, 9));
   });
 
   it("crosses months and years, and finds a leap day", () => {

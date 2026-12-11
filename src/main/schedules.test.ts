@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PlanUsage, ScheduleInput } from "@shared/types";
 import { resetFakeUsage } from "../sandbox/fakeRunner";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
+import { MAX_TIMER_MS, Scheduler } from "./schedules";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -191,14 +192,16 @@ describe("schedules", () => {
     // Held at an approval, so messages to it wait in its queue.
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local", permissionMode: "default" });
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
+    // Something else waiting in the queue doesn't hold the schedule back; only its own last prompt does.
+    t.backend.sendMessage(thread.id, "something else");
     const s = t.backend.createSchedule(t.input({ threadId: thread.id, prompt: "check again" }));
     t.setClock(s.nextRunAt!);
     await t.backend.runDueSchedules();
-    expect(t.queued(thread.id)).toEqual(["check again"]);
+    expect(t.queued(thread.id)).toEqual(["something else", "check again"]);
     expect(t.backend.listSchedules()[0].lastError).toBeNull();
     t.advance(HOUR);
     await t.backend.runDueSchedules();
-    expect(t.queued(thread.id)).toEqual(["check again"]);
+    expect(t.queued(thread.id)).toEqual(["something else", "check again"]);
     expect(t.backend.listSchedules()[0]).toMatchObject({ nextRunAt: s.nextRunAt! + 2 * HOUR, lastError: expect.stringMatching(/still waiting in the thread's queue/) });
     t.backend.shutdown();
   });
@@ -246,5 +249,67 @@ describe("schedules", () => {
     const half = new Date(t.now());
     half.setMinutes(half.getMinutes() < 30 ? 30 : 90, 0, 0);
     expect(t.backend.setSchedulePaused(s.id, false).nextRunAt).toBe(half.getTime());
+  });
+});
+
+describe("the schedule timer", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("waits in steps for a run further off than a timer can wait, and runs it once when due", async () => {
+    const t = await makeProject({ backend: { sweepIntervalMs: 0, scheduleTimer: false } });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let clock = Date.now();
+    const started: string[] = [];
+    const scheduler = new Scheduler(t.store, () => {}, {
+      now: () => clock,
+      getThread: () => undefined,
+      createThread: async (input) => {
+        started.push(input.prompt);
+        return { id: "t" } as never;
+      },
+      sendMessage: () => {},
+      queued: () => [],
+    });
+    const due = clock + 40 * 24 * HOUR;
+    scheduler.create({ projectId: t.project.id, name: "", prompt: "monthly", when: { kind: "once", at: due }, threadId: null, workspace: "local", model: "m", permissionMode: "default", effort: "low" });
+    expect(vi.getTimerCount()).toBe(1);
+
+    // The longest a timer waits: nothing's due yet, and it waits again.
+    clock += MAX_TIMER_MS;
+    await vi.advanceTimersByTimeAsync(MAX_TIMER_MS);
+    expect(started).toEqual([]);
+    expect(vi.getTimerCount()).toBe(1);
+
+    // A timer that fires a moment early waits again too.
+    clock = due - 1;
+    await vi.runOnlyPendingTimersAsync();
+    expect(started).toEqual([]);
+    expect(vi.getTimerCount()).toBe(1);
+
+    clock = due;
+    await vi.runOnlyPendingTimersAsync();
+    expect(started).toEqual(["monthly"]);
+    expect(vi.getTimerCount()).toBe(0);
+    scheduler.stop();
+  });
+});
+
+describe("cleanup of settled threads", () => {
+  it("leaves a settled thread that a schedule still writes to", async () => {
+    const t = await scheduling();
+    await t.backend.updateSettings({ cleanUpSettledAfterHours: 1 });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    await t.backend.settleThread(thread.id);
+    const s = t.backend.createSchedule(t.input({ threadId: thread.id, when: { kind: "cron", cron: "0 0 1 1 *" } }));
+    t.advance(2 * HOUR);
+    await t.backend.sweepSettled();
+    expect(t.thread(thread.id)).toBeDefined();
+    // Once the schedule is paused, the thread is cleaned up as usual.
+    t.backend.setSchedulePaused(s.id, true);
+    await t.backend.sweepSettled();
+    expect(t.thread(thread.id)).toBeUndefined();
   });
 });

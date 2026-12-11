@@ -10,7 +10,7 @@ interface CronSpec {
   days: Set<number>;
   months: Set<number>;
   weekdays: Set<number>;
-  /** The day-of-month and day-of-week fields were "*": cron matches a day if either restricted field does. */
+  /** The day-of-month and day-of-week fields start with "*": with neither, cron matches a day if either field does. */
   anyDay: boolean;
   anyWeekday: boolean;
 }
@@ -77,7 +77,8 @@ function parseCron(expr: string): CronSpec {
   const parts = text.split(/\s+/);
   if (parts.length !== 5) throw new Error("A cron expression has five fields: minute, hour, day of month, month and day of week.");
   const [minutes, hours, days, months, weekdays] = parts.map((p, i) => parseField(p, i));
-  return { minutes, hours, days, months, weekdays, anyDay: parts[2] === "*", anyWeekday: parts[4] === "*" };
+  // As in Vixie cron, a day field starting with "*" (like "*/2") doesn't count as restricted for the OR rule.
+  return { minutes, hours, days, months, weekdays, anyDay: parts[2].startsWith("*"), anyWeekday: parts[4].startsWith("*") };
 }
 
 /** How far ahead nextCronRun looks: far enough for "29 Feb", which can be eight years away. */
@@ -87,10 +88,8 @@ function dayMatches(spec: CronSpec, d: Date): boolean {
   if (!spec.months.has(d.getMonth() + 1)) return false;
   const day = spec.days.has(d.getDate());
   const weekday = spec.weekdays.has(d.getDay());
-  // Cron's rule: with both day fields restricted, either one matching is enough.
-  if (spec.anyDay) return weekday;
-  if (spec.anyWeekday) return day;
-  return day || weekday;
+  // Cron's rule: with both day fields restricted, either one matching is enough; otherwise both must.
+  return spec.anyDay || spec.anyWeekday ? day && weekday : day || weekday;
 }
 
 /**

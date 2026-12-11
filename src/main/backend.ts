@@ -2197,6 +2197,8 @@ export class Backend {
       const due = cleanupDueAt(thread, settings);
       const now = this.now();
       if (due === null || due > now) continue;
+      // A schedule still writes to it: it's settled between runs, not done with.
+      if (this.scheduler.targets(thread.id)) continue;
       const tried = this.cleanupTried.get(thread.id);
       if (tried !== undefined && now - tried < CLEANUP_RETRY_MS) continue;
       this.cleanupTried.set(thread.id, now);

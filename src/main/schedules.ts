@@ -64,6 +64,11 @@ export class Scheduler {
     return this.store.listSchedules();
   }
 
+  /** Whether a schedule that isn't paused sends to this thread. */
+  targets(threadId: string): boolean {
+    return this.store.listSchedules().some((s) => s.threadId === threadId && !s.paused);
+  }
+
   /** Throws unless the input makes a schedule that can run, and returns it tidied. */
   private check(input: ScheduleInput): ScheduleInput {
     if (!this.store.getProject(input.projectId)) throw new Error("Unknown project.");
