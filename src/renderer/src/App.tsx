@@ -1,4 +1,4 @@
-import { AlarmClock, AlarmClockOff, ArrowUp, Brain, ChevronDown, ChevronRight, CircleCheck, Cpu, FolderPlus, GitBranch, Globe, HardDrive, Pencil, Plus, Settings as SettingsIcon, Shield, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowUp, Brain, ChevronDown, ChevronRight, CircleCheck, Cpu, FolderPlus, GitBranch, Globe, HardDrive, Pencil, Plus, Search, Settings as SettingsIcon, Shield, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { type DragEvent, memo, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { FileUIPart } from "ai";
@@ -12,8 +12,8 @@ import {
   snoozeLabel,
   type EffortLevel,
   effortLabel,
-  MODELS,
   modelLabel,
+  modelOptions,
   PERMISSION_MODES,
   type PermissionMode,
   type Project,
@@ -62,7 +62,9 @@ import { showError } from "./errors";
 import { LinkChips, LinkIndicator, LinksContext } from "./Links";
 import { jiraSites, linksLine } from "./linkView";
 import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
-import { waitingOnUser } from "./activity";
+import { activity, waitingOnUser } from "./activity";
+import { CommandPalette, type ThreadCommands } from "./CommandPalette";
+import { shortcutFor, shortcutLabel } from "./shortcuts";
 import { ActivitySummary } from "./ActivitySummary";
 import { useAttentionAlerts, useWindowFocused } from "./alerts";
 import { Badge } from "@/components/ui/badge";
@@ -85,7 +87,7 @@ import logoUrl from "../../../assets/icon.png";
 type View =
   | { kind: "empty" }
   | { kind: "thread"; threadId: string }
-  | { kind: "new-thread"; projectId: string }
+  | { kind: "new-thread"; projectId: string; workspace?: Workspace }
   | { kind: "project-settings"; projectId: string }
   | { kind: "settings" };
 
@@ -237,11 +239,6 @@ function PermissionSelect(props: { value: PermissionMode; onChange: (mode: Permi
 
 function EffortSelect(props: { value: EffortLevel; onChange: (effort: EffortLevel) => void; pill?: boolean }) {
   return <OptionSelect label="Reasoning effort" icon={<Brain className="size-3.5" />} options={EFFORT_LEVELS} {...props} />;
-}
-
-/** Model choices, keeping a value that isn't in the list (e.g. set before the list changed) selectable. */
-function modelOptions(current: string) {
-  return MODELS.some((m) => m.value === current) ? MODELS : [...MODELS, { value: current, label: current }];
 }
 
 function ModelSelect(props: { value: string; onChange: (model: string) => void }) {
@@ -654,6 +651,9 @@ export function App() {
   const [snoozedOpen, setSnoozedOpen] = useState<Set<string>>(new Set());
   const [dragging, setDragging] = useState<Dragging | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  /** What the open thread's view lets the palette do; ThreadView fills it in. */
+  const threadCommands = useRef<ThreadCommands | null>(null);
   useMinuteTick();
 
   // Leave views whose thread or project was deleted.
@@ -688,6 +688,29 @@ export function App() {
   const threadApprovals = useMemo(() => approvals.filter((a) => a.threadId === openThreadId), [approvals, openThreadId]);
   const currentProject =
     view.kind === "new-thread" || view.kind === "project-settings" ? projects.find((p) => p.id === view.projectId) : undefined;
+
+  /** The project a new thread goes in by default: the one on screen, else the first. */
+  const defaultProjectId = currentThread?.projectId ?? currentProject?.id ?? projects[0]?.id ?? null;
+  const newThread = (projectId: string, workspace?: Workspace) => setView({ kind: "new-thread", projectId, workspace });
+
+  // The app's keyboard shortcuts (see shortcuts.ts), read through a ref so the listener stays put.
+  const onShortcut = useRef<(e: KeyboardEvent) => void>(() => {});
+  onShortcut.current = (e) => {
+    const shortcut = shortcutFor(e);
+    if (!shortcut) return;
+    e.preventDefault();
+    // Not over a confirmation that's waiting for an answer, like Delete thread's.
+    if (document.querySelector("[role=alertdialog]")) return;
+    if (shortcut === "palette") return setPaletteOpen((open) => !open);
+    setPaletteOpen(false);
+    if (shortcut === "settings") setView({ kind: "settings" });
+    else if (defaultProjectId) newThread(defaultProjectId);
+  };
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => onShortcut.current(e);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const toggleIn = (set: typeof setCollapsed) => (id: string) =>
     set((s) => {
@@ -770,6 +793,9 @@ export function App() {
           <Logo className="-my-1.5 -mr-1 -ml-1.5" />
           <span className="text-sm font-semibold tracking-tight">nimis</span>
           <span className="flex-1" />
+          <IconButton label={`Search and commands (${shortcutLabel("palette")})`} onClick={() => setPaletteOpen(true)}>
+            <Search />
+          </IconButton>
           <IconButton label="Settings" onClick={() => setView({ kind: "settings" })}>
             <SettingsIcon />
           </IconButton>
@@ -840,7 +866,7 @@ export function App() {
                     <IconButton label="Project settings" onClick={() => setView({ kind: "project-settings", projectId: p.id })} className="size-6">
                       <SlidersHorizontal />
                     </IconButton>
-                    <IconButton label="New thread" onClick={() => setView({ kind: "new-thread", projectId: p.id })} className="size-6">
+                    <IconButton label="New thread" onClick={() => newThread(p.id)} className="size-6">
                       <Plus />
                     </IconButton>
                   </div>
@@ -929,7 +955,7 @@ export function App() {
                 : "Add a git repository, then start threads that each run Claude Code in their own worktree."}
             </p>
             {projects.length ? (
-              <Button onClick={() => setView({ kind: "new-thread", projectId: projects[0].id })}>
+              <Button onClick={() => newThread(projects[0].id)}>
                 <Plus /> New thread in {projects[0].name}
               </Button>
             ) : (
@@ -949,12 +975,14 @@ export function App() {
             subagents={subagents[view.threadId] ?? 0}
             onPlan={usage !== null}
             settings={settings}
+            commands={threadCommands}
           />
         )}
         {view.kind === "new-thread" && settings && currentProject && (
           <NewThread
-            key={view.projectId}
+            key={`${view.projectId}:${view.workspace ?? "worktree"}`}
             project={currentProject}
+            workspace={view.workspace}
             settings={settings}
             onCreated={(t) => {
               upsertThread(t);
@@ -975,6 +1003,24 @@ export function App() {
         <ActivitySummary threads={threads} projects={projects} subagents={subagents} isSeen={isSeen} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
         <UsageMeter usage={usage} />
       </div>
+
+      <CommandPalette
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        projects={projects}
+        threads={threads}
+        currentThread={currentThread}
+        threadCommands={threadCommands}
+        titling={titling}
+        subagents={subagents}
+        attention={paletteOpen ? activity(threads, subagents, isSeen).attention : []}
+        isSeen={isSeen}
+        settings={settings}
+        defaultProjectId={defaultProjectId}
+        openThread={(threadId) => setView({ kind: "thread", threadId })}
+        newThread={newThread}
+        openSettings={() => setView({ kind: "settings" })}
+      />
     </div>
   );
 }
@@ -1086,6 +1132,7 @@ const ThreadView = memo(function ThreadView({
   subagents,
   onPlan,
   settings,
+  commands,
 }: {
   thread: Thread;
   /** The project's GitHub repository, which links' refs are shown relative to. */
@@ -1096,6 +1143,8 @@ const ThreadView = memo(function ThreadView({
   subagents: number;
   onPlan: boolean;
   settings: Settings | null;
+  /** Filled in with what the command palette can do to this thread. */
+  commands: RefObject<ThreadCommands | null>;
 }) {
   const { events, loaded } = useThreadEvents(thread.id, showError);
   const browser = useBrowserPanel(thread.id);
@@ -1138,6 +1187,17 @@ const ThreadView = memo(function ThreadView({
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, []);
+  // What the command palette can do here, kept current as the browser panel opens and closes.
+  useEffect(() => {
+    commands.current = { threadId: thread.id, rename: () => setRenaming(true), browserOpen: browser.open, setBrowserOpen: browser.setOpen };
+  });
+  useEffect(
+    () => () => {
+      if (commands.current?.threadId === thread.id) commands.current = null;
+    },
+    [commands, thread.id],
+  );
+
   const composerPlaceholder = () => {
     if (removing) return "Deleting this thread…";
     if (settingUp) return "Setting up the worktree…";
@@ -1362,9 +1422,9 @@ function SettledBanner({ thread, settings }: { thread: Thread; settings: Setting
   );
 }
 
-function NewThread({ project, settings, onCreated }: { project: Project; settings: Settings; onCreated: (t: Thread) => void }) {
+function NewThread({ project, workspace: initialWorkspace, settings, onCreated }: { project: Project; workspace?: Workspace; settings: Settings; onCreated: (t: Thread) => void }) {
   const [prompt, setPrompt] = useState("");
-  const [workspace, setWorkspace] = useState<Workspace>("worktree");
+  const [workspace, setWorkspace] = useState<Workspace>(initialWorkspace ?? "worktree");
   const [mode, setMode] = useState<PermissionMode>(settings.defaultPermissionMode);
   const [model, setModel] = useState(settings.defaultModel);
   const [effort, setEffort] = useState<EffortLevel>(settings.defaultEffort);

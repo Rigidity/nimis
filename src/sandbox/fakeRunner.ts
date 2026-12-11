@@ -76,6 +76,8 @@ export class FakeRunner implements AgentRunner {
   private mode: PermissionMode;
   /** The level the fake was told to use; it doesn't change what the fake does. */
   effort: EffortLevel;
+  /** The model the fake was told to use; like effort, it doesn't change what the fake does. */
+  model: string | null;
   private queue: { text: string; uuid: string; priority?: "next" }[] = [];
   private busy = false;
   private cancelTurn: (() => void) | null = null;
@@ -99,6 +101,7 @@ export class FakeRunner implements AgentRunner {
     this.sessionId = thread.sessionId ?? randomUUID();
     this.mode = thread.permissionMode;
     this.effort = thread.effort;
+    this.model = thread.model;
     this.timeScale = options.timeScale ?? 1;
     this.plan = options.plan ?? true;
     this.reportsTurnCost = options.turnCost ?? true;
@@ -139,6 +142,10 @@ export class FakeRunner implements AgentRunner {
 
   async setEffort(effort: EffortLevel): Promise<void> {
     this.effort = effort;
+  }
+
+  async setModel(model: string): Promise<void> {
+    this.model = model;
   }
 
   private exited?: Promise<void>;

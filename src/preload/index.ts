@@ -25,6 +25,7 @@ const api: NimisApi = {
   interruptThread: call("interruptThread"),
   setPermissionMode: call("setPermissionMode"),
   setEffort: call("setEffort"),
+  setModel: call("setModel"),
   renameThread: call("renameThread"),
   regenerateTitle: call("regenerateTitle"),
   regenerateOpenTitles: call("regenerateOpenTitles"),

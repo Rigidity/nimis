@@ -1745,6 +1745,15 @@ export class Backend {
     this.update(threadId, { effort });
   }
 
+  async setModel(threadId: string, model: string): Promise<void> {
+    const trimmed = model.trim();
+    if (!trimmed) throw new Error("Choose a model.");
+    this.mustThread(threadId);
+    // Like effort: a model the live session refused isn't shown as the thread's.
+    await this.runners.get(threadId)?.setModel(trimmed);
+    this.update(threadId, { model: trimmed });
+  }
+
   /** Sets a title by hand, which nimis then leaves alone. An empty title hands naming back to nimis. */
   async renameThread(threadId: string, title: string): Promise<void> {
     const thread = this.mustThread(threadId);
