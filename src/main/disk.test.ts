@@ -36,7 +36,8 @@ describe("measureFolder", () => {
 describe("disk cleanup", () => {
   /** A project with a worktree thread, settled or not, and helpers to add worktrees no thread has. */
   async function setup() {
-    const t = await makeProject({ backend: { sweepIntervalMs: 0 } });
+    let clock = Date.now();
+    const t = await makeProject({ backend: { sweepIntervalMs: 0, scheduleTimer: false, now: () => clock } });
     const worktreesDir = t.backend.getSettings().worktreesDir;
     const addOrphan = (name: string) => {
       const path = join(worktreesDir, "repo", name);
@@ -49,7 +50,7 @@ describe("disk cleanup", () => {
       return t.thread(thread.id)!;
     };
     const listed = async (path: string) => (await t.backend.listDiskWorktrees()).find((w) => w.path === path);
-    return { ...t, worktreesDir, addOrphan, worktreeThread, listed };
+    return { ...t, worktreesDir, addOrphan, worktreeThread, listed, advance: (ms: number) => (clock += ms) };
   }
 
   it("lists threads' worktrees and others in the worktrees folder, but not the main checkout or the user's own worktrees", async () => {
@@ -159,6 +160,93 @@ describe("disk cleanup", () => {
     await deletion;
     expect(t.thread(thread.id)).toBeUndefined();
     expect(existsSync(thread.worktreePath!)).toBe(false);
+  });
+
+  it("keeps a settled thread's branch with unmerged commits, and says so on the thread", async () => {
+    const t = await setup();
+    const thread = await t.worktreeThread();
+    commit(thread.worktreePath!, "work.txt", "done\n");
+    await t.backend.settleThread(thread.id);
+    expect(await t.backend.removeDiskWorktree(thread.worktreePath!)).toEqual({ keptBranch: thread.branch });
+    expect(existsSync(thread.worktreePath!)).toBe(false);
+    expect(await listBranches(t.repo)).toContain(thread.branch);
+    expect(t.backend.getEvents(thread.id).at(-1)?.event).toEqual({ kind: "worktree-removed", path: thread.worktreePath, branch: thread.branch, branchKept: true });
+  });
+
+  it("won't remove the worktree of a thread taken back while the worktrees were being listed", async () => {
+    const t = await setup();
+    const thread = await t.worktreeThread();
+    await t.backend.settleThread(thread.id);
+    // Listing awaits git; the user unsettles and replies meanwhile.
+    const removal = t.backend.removeDiskWorktree(thread.worktreePath!);
+    t.backend.unsettleThread(thread.id);
+    t.backend.sendMessage(thread.id, "slow please");
+    await expect(removal).rejects.toThrow(/isn't settled/);
+    expect(existsSync(thread.worktreePath!)).toBe(true);
+    expect(t.thread(thread.id)?.worktreePath).toBe(thread.worktreePath);
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the reply's turn to finish");
+  });
+
+  it("cleanup still deletes a settled thread once its worktree was removed", async () => {
+    const t = await setup();
+    const thread = await t.worktreeThread();
+    await t.backend.settleThread(thread.id);
+    await t.backend.removeDiskWorktree(thread.worktreePath!);
+    t.advance(4 * 86_400_000);
+    await t.backend.sweepSettled();
+    expect(t.thread(thread.id)).toBeUndefined();
+  });
+
+  it("won't remove a settled thread's worktree that a schedule sends messages to", async () => {
+    const t = await setup();
+    const thread = await t.worktreeThread();
+    await t.backend.settleThread(thread.id);
+    t.backend.createSchedule({
+      projectId: t.project.id,
+      name: "",
+      prompt: "check my PRs",
+      when: { kind: "cron", cron: "0 * * * *" },
+      threadId: thread.id,
+      workspace: "local",
+      model: "claude-haiku-5-5",
+      permissionMode: "acceptEdits",
+      effort: "low",
+    });
+    expect((await t.listed(realpathSync(thread.worktreePath!)))?.notRemovable).toMatch(/schedule/);
+    await expect(t.backend.removeDiskWorktree(thread.worktreePath!)).rejects.toThrow(/schedule/);
+    expect(existsSync(thread.worktreePath!)).toBe(true);
+  });
+
+  it("counts a worktree still being created as its thread's, not one without a thread", async () => {
+    const t = await setup();
+    const id = "c0ffee00-creating";
+    const path = join(t.worktreesDir, "repo", "creating");
+    t.store.insertThread({
+      id,
+      projectId: t.project.id,
+      title: "new",
+      titleSource: "user",
+      titledAtTurn: 0,
+      status: "creating",
+      workspace: "worktree",
+      cwd: t.repo,
+      worktreePath: null,
+      branch: null,
+      sessionId: null,
+      model: null,
+      permissionMode: "default",
+      effort: "medium",
+      costUsd: 0,
+      error: null,
+      createdAt: 0,
+      updatedAt: 0,
+    });
+    t.store.setSetting("pendingWorktrees", { [id]: { branch: "test/creating", worktreePath: path } });
+    sh(t.repo, "worktree", "add", "-q", "-b", "test/creating", path);
+
+    expect(await t.listed(realpathSync(path))).toMatchObject({ thread: { id, status: "creating" }, notRemovable: expect.stringMatching(/isn't settled/) });
+    await expect(t.backend.removeDiskWorktree(path)).rejects.toThrow(/isn't settled/);
+    expect(existsSync(path)).toBe(true);
   });
 
   it("prunes worktrees whose folders are gone, keeping their branches", async () => {

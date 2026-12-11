@@ -727,7 +727,6 @@ export interface FileChange {
 /** The two parts of a thread's diff: commits since its base, and what isn't committed yet. */
 export type ChangeSection = "committed" | "uncommitted";
 
-/** Lines added and removed across a thread's changes, and how many files changed. */
 /** How much disk a worktree takes. */
 export interface WorktreeSize {
   bytes: number;
@@ -763,6 +762,7 @@ export interface PruneResult {
   pruned: number;
 }
 
+/** Lines added and removed across a thread's changes, and how many files changed. */
 export interface ChangeTotals {
   added: number;
   removed: number;

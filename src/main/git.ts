@@ -336,7 +336,8 @@ export async function addWorktree(repo: string, path: string, branch: string, ba
  * - a rebase, merge, cherry-pick or bisect in progress.
  */
 export async function workAtRisk(path: string): Promise<string | null> {
-  if ((await git(path, "status", "--porcelain", "--untracked-files=no")) !== "") return "it has uncommitted changes";
+  // No optional locks: a refresh of the index could collide with a session's own `git add` or commit.
+  if ((await git(path, "--no-optional-locks", "status", "--porcelain", "--untracked-files=no")) !== "") return "it has uncommitted changes";
   // ls-files with only the project's .gitignore files, so personal ignore rules can't hide anything.
   if ((await git(path, "ls-files", "--others", "--exclude-per-directory=.gitignore", "--directory", "--no-empty-directory")) !== "") {
     return "it has uncommitted changes (untracked files the project's .gitignore doesn't cover)";

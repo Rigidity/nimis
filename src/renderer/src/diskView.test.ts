@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DiskWorktree, Project } from "@shared/types";
-import { bulkTargets, byProject, diskSize, missingWorktrees, totalSize } from "./diskView";
+import { bulkTargets, byProject, missingWorktrees, totalSize } from "./diskView";
 
 function wt(path: string, patch: Partial<DiskWorktree> = {}): DiskWorktree {
   return { projectId: "p1", path, branch: null, thread: null, missing: false, locked: false, atRisk: null, unpushed: null, notRemovable: null, ...patch };
@@ -8,15 +8,6 @@ function wt(path: string, patch: Partial<DiskWorktree> = {}): DiskWorktree {
 
 const settledThread = { id: "t", title: "T", status: "idle" as const, settled: true };
 const openThread = { id: "u", title: "U", status: "running" as const, settled: false };
-
-describe("diskSize", () => {
-  it("picks a unit", () => {
-    expect(diskSize(512)).toBe("512 B");
-    expect(diskSize(14 * 1024)).toBe("14 KB");
-    expect(diskSize(3.2 * 1024 ** 2)).toBe("3.2 MB");
-    expect(diskSize(1.45 * 1024 ** 3)).toBe("1.4 GB");
-  });
-});
 
 describe("bulkTargets", () => {
   const list = [

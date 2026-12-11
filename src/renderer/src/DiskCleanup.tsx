@@ -18,7 +18,9 @@ import { Card } from "@/components/ui/card";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { errorText, showError } from "./errors";
-import { type BulkKind, bulkTargets, byProject, diskSize, missingWorktrees, removable, totalSize, worktreeCount } from "./diskView";
+import { fileSize } from "./attachmentFiles";
+import { type BulkKind, bulkTargets, byProject, missingWorktrees, removable, totalSize, worktreeCount } from "./diskView";
+import { mapLimit } from "@shared/mapLimit";
 import { STATUS, TONE } from "./status";
 
 /** How many worktrees are measured at once. */
@@ -45,15 +47,15 @@ export function DiskCleanupCard({ projects, onOpenThread }: { projects: Project[
   useEffect(() => () => void scanId.current++, []);
 
   const measure = async (items: DiskWorktree[], id: number) => {
-    const queue = items.filter((w) => !w.missing);
-    const next = async () => {
-      for (let w = queue.shift(); w && id === scanId.current; w = queue.shift()) {
-        const path = w.path;
+    await mapLimit(
+      items.filter((w) => !w.missing),
+      MEASURE_AT_ONCE,
+      async ({ path }) => {
+        if (id !== scanId.current) return;
         const size = await window.nimis.measureWorktree(path).catch(() => "failed" as const);
         if (id === scanId.current) setSizes((s) => ({ ...s, [path]: size }));
-      }
-    };
-    await Promise.all(Array.from({ length: MEASURE_AT_ONCE }, next));
+      },
+    );
   };
 
   /** Lists the worktrees again; `remeasure` measures them all again too, not just ones not measured yet. */
@@ -134,8 +136,8 @@ export function DiskCleanupCard({ projects, onOpenThread }: { projects: Project[
           </p>
           {list && total && (
             <p className="mt-1.5 text-xs">
-              {worktreeCount(list.length)} · {diskSize(total.bytes)}
-              {total.buildBytes > 0 && <span className="text-muted-foreground">, {diskSize(total.buildBytes)} of it build output and dependencies</span>}
+              {worktreeCount(list.length)} · {fileSize(total.bytes)}
+              {total.buildBytes > 0 && <span className="text-muted-foreground">, {fileSize(total.buildBytes)} of it build output and dependencies</span>}
               {total.partial && <span className="text-muted-foreground"> · measuring…</span>}
             </p>
           )}
@@ -228,7 +230,7 @@ function ConfirmText({ confirm, sizes }: { confirm: Confirm; sizes: Sizes }) {
           {bytes > 0 && (
             <p>
               Frees {partial ? "at least " : "about "}
-              {diskSize(bytes)}.
+              {fileSize(bytes)}.
             </p>
           )}
           {settledThreads && <p>The threads stay settled, with their history, but can't be replied to without a worktree.</p>}
@@ -318,8 +320,8 @@ function WorktreeRow({
           <span className="text-muted-foreground">Unknown</span>
         ) : (
           <>
-            <div>{diskSize(size.bytes)}</div>
-            {size.buildBytes > 0 && <div className="text-muted-foreground">{diskSize(size.buildBytes)} build</div>}
+            <div>{fileSize(size.bytes)}</div>
+            {size.buildBytes > 0 && <div className="text-muted-foreground">{fileSize(size.buildBytes)} build</div>}
           </>
         )}
       </div>

@@ -2,14 +2,6 @@ import type { DiskWorktree, Project, WorktreeSize } from "@shared/types";
 
 // What Settings' disk cleanup shows, worked out apart from React so it can be tested.
 
-/** A size on disk in words: "820 B", "14 KB", "3.2 MB", "1.4 GB". */
-export function diskSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 ** 2) return `${Math.round(bytes / 1024)} KB`;
-  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
-}
-
 /** What the bulk actions act on. */
 export type BulkKind = "orphaned" | "settled";
 
