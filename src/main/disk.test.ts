@@ -260,6 +260,29 @@ describe("disk cleanup", () => {
     expect(existsSync(asProject)).toBe(true);
   });
 
+  it("never offers a worktree with a project inside it", async () => {
+    const t = await setup();
+    const orphan = t.addOrphan("holds-project");
+    mkdirSync(join(orphan, "pkg"));
+    commit(orphan, "pkg/index.js", "x\n");
+    await t.backend.addProject(join(orphan, "pkg"));
+    expect(await t.listed(orphan)).toBeUndefined();
+    await expect(t.backend.removeDiskWorktree(orphan)).rejects.toThrow(/isn't one of the worktrees/);
+    expect(existsSync(orphan)).toBe(true);
+  });
+
+  it("won't remove a settled thread's worktree that a project, or another thread, also runs in", async () => {
+    const t = await setup();
+    const thread = await t.worktreeThread();
+    const other = await t.backend.addProject(thread.worktreePath!);
+    const local = await t.backend.createThread({ projectId: other.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(local.id) === "idle", "the local thread's turn");
+    await t.backend.settleThread(thread.id);
+    expect((await t.listed(realpathSync(thread.worktreePath!)))?.notRemovable).toMatch(/another thread, uses this folder/);
+    await expect(t.backend.removeDiskWorktree(thread.worktreePath!)).rejects.toThrow(/uses this folder/);
+    expect(existsSync(thread.worktreePath!)).toBe(true);
+  });
+
   it("still knows a thread's worktree once its folder is gone, when the worktrees folder is reached through a symlink", async () => {
     const t = await setup();
     const link = join(t.dir, "link");

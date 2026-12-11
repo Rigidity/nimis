@@ -2440,9 +2440,6 @@ export class Backend {
       const t = threads.find((th) => th.id === id);
       if (t && !byPath.has(diskPathKey(p.worktreePath))) byPath.set(diskPathKey(p.worktreePath), t);
     }
-    // A project can be a worktree itself (added from the worktrees folder, say), and threads run in its
-    // folder: never offer to remove that.
-    const inUse = new Set([...projects.map((p) => diskPathKey(p.path)), ...threads.map((t) => diskPathKey(t.cwd))]);
     const seen = new Set<string>();
     const found: DiskEntry[] = [];
     for (const project of projects) {
@@ -2453,7 +2450,8 @@ export class Backend {
         if (seen.has(path)) continue;
         seen.add(path);
         const thread = byPath.get(path) ?? null;
-        if (!thread && inUse.has(path)) continue;
+        // A folder a project or a local thread uses (a project added from the worktrees folder, say) is theirs.
+        if (!thread && this.usedByOthers(entry.path, null)) continue;
         if (thread || path.startsWith(root + sep)) found.push({ project, entry, thread, missing: entry.prunable || !existsSync(entry.path) });
       }
     }
@@ -2488,6 +2486,7 @@ export class Backend {
   private whyNotRemovable(entry: WorktreeEntry, thread: Thread | null, missing: boolean): string | null {
     if (missing) return "Its folder is already gone. Prune to have git forget it.";
     if (entry.locked) return "It's locked with git worktree lock.";
+    if (this.usedByOthers(entry.path, thread)) return "A project, or another thread, uses this folder or one inside it.";
     if (thread) {
       if (this.freeing.has(thread.id)) return "It's being removed.";
       if (this.deleting.has(thread.id)) return "Its thread is being deleted.";
@@ -2498,6 +2497,19 @@ export class Backend {
       return "It's being removed.";
     }
     return null;
+  }
+
+  /**
+   * Whether a project's folder, or the folder any thread but `owner` runs in, is this worktree or inside
+   * it, so removing it would pull the folder out from under them. Reads the store as it is now.
+   */
+  private usedByOthers(worktreePath: string, owner: Thread | null): boolean {
+    const key = diskPathKey(worktreePath);
+    const inside = (path: string) => {
+      const other = diskPathKey(path);
+      return other === key || other.startsWith(key + sep);
+    };
+    return this.store.listProjects().some((p) => inside(p.path)) || this.store.listThreads().some((t) => t.id !== owner?.id && inside(t.cwd));
   }
 
   /** The entry for `path` among the worktrees disk cleanup looks after; throws if it isn't one. */
