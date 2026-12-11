@@ -373,7 +373,15 @@ export class Store {
       .run(id);
   }
 
-  deleteThread(id: string): void {
+  /** The snoozed threads and when each comes back, without loading the threads themselves. */
+  snoozedThreads(): { id: string; snoozedUntil: number }[] {
+    return this.db
+      .prepare("SELECT id, snoozed_until FROM threads WHERE snoozed_until IS NOT NULL")
+      .all()
+      .map((r) => ({ id: (r as Row).id as string, snoozedUntil: (r as Row).snoozed_until as number }));
+  }
+
+    deleteThread(id: string): void {
     this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
   }
 

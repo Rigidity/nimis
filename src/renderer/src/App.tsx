@@ -401,6 +401,39 @@ function SidebarThreadRow(props: {
   );
 }
 
+/** The fold button over a project's Snoozed or Settled threads. */
+function SidebarGroupToggle({ label, count, open, onToggle }: { label: string; count: number; open: boolean; onToggle: () => void }) {
+  return (
+    <button
+      className="flex h-6.5 w-full items-center gap-1.5 rounded-md pl-6.5 text-left text-xs text-muted-foreground/80 hover:text-sidebar-foreground"
+      onClick={onToggle}
+      aria-expanded={open}
+    >
+      <ChevronRight className={cn("size-3 shrink-0 transition-transform", open && "rotate-90")} />
+      {label}
+      <span className="tabular-nums text-muted-foreground/60">{count}</span>
+    </button>
+  );
+}
+
+/** A sidebar row's Snooze submenu: the lengths from Settings. */
+function SnoozeSubmenu({ threadId, settings, label }: { threadId: string; settings: Settings | null; label: string }) {
+  return (
+    <ContextMenuSub>
+      <ContextMenuSubTrigger className="gap-2">
+        <AlarmClock /> {label}
+      </ContextMenuSubTrigger>
+      <ContextMenuSubContent className="w-36">
+        {snoozeChoices(settings).map((m) => (
+          <ContextMenuItem key={m} onSelect={() => void snoozeThread(threadId, m)}>
+            {snoozeLabel(m)}
+          </ContextMenuItem>
+        ))}
+      </ContextMenuSubContent>
+    </ContextMenuSub>
+  );
+}
+
 function Logo({ className }: { className?: string }) {
   return (
     <span className={cn("grid size-5.5 place-items-center rounded-md bg-linear-160 from-emerald-400 to-emerald-600 text-xs font-bold text-white", className)}>
@@ -607,18 +640,7 @@ export function App() {
                             <ContextMenuItem disabled={titling.has(t.id)} onSelect={() => void regenerateTitle(t.id)}>
                               <Sparkles /> Regenerate name
                             </ContextMenuItem>
-                            <ContextMenuSub>
-                              <ContextMenuSubTrigger className="gap-2">
-                                <AlarmClock /> Snooze
-                              </ContextMenuSubTrigger>
-                              <ContextMenuSubContent className="w-36">
-                                {snoozeChoices(settings).map((m) => (
-                                  <ContextMenuItem key={m} onSelect={() => void snoozeThread(t.id, m)}>
-                                    {snoozeLabel(m)}
-                                  </ContextMenuItem>
-                                ))}
-                              </ContextMenuSubContent>
-                            </ContextMenuSub>
+                            <SnoozeSubmenu threadId={t.id} settings={settings} label="Snooze" />
                             <ContextMenuItem disabled={isSettingUp(t.status)} onSelect={() => void settleThread(t.id)}>
                               <CircleCheck /> Settle
                             </ContextMenuItem>
@@ -640,15 +662,7 @@ export function App() {
                   })}
                 {open && snoozedThreads.length > 0 && (
                   <>
-                    <button
-                      className="flex h-6.5 w-full items-center gap-1.5 rounded-md pl-6.5 text-left text-xs text-muted-foreground/80 hover:text-sidebar-foreground"
-                      onClick={() => toggleSnoozed(p.id)}
-                      aria-expanded={showSnoozed}
-                    >
-                      <ChevronRight className={cn("size-3 shrink-0 transition-transform", showSnoozed && "rotate-90")} />
-                      Snoozed
-                      <span className="tabular-nums text-muted-foreground/60">{snoozedThreads.length}</span>
-                    </button>
+                    <SidebarGroupToggle label="Snoozed" count={snoozedThreads.length} open={showSnoozed} onToggle={() => toggleSnoozed(p.id)} />
                     {showSnoozed &&
                       snoozedThreads.map((t) => (
                         <SidebarThreadRow
@@ -663,18 +677,7 @@ export function App() {
                               <ContextMenuItem onSelect={() => void unsnoozeThread(t.id)}>
                                 <AlarmClockOff /> Unsnooze
                               </ContextMenuItem>
-                              <ContextMenuSub>
-                                <ContextMenuSubTrigger className="gap-2">
-                                  <AlarmClock /> Snooze again
-                                </ContextMenuSubTrigger>
-                                <ContextMenuSubContent className="w-36">
-                                  {snoozeChoices(settings).map((m) => (
-                                    <ContextMenuItem key={m} onSelect={() => void snoozeThread(t.id, m)}>
-                                      {snoozeLabel(m)}
-                                    </ContextMenuItem>
-                                  ))}
-                                </ContextMenuSubContent>
-                              </ContextMenuSub>
+                              <SnoozeSubmenu threadId={t.id} settings={settings} label="Snooze again" />
                               <ContextMenuItem onSelect={() => setRenamingId(t.id)}>
                                 <Pencil /> Rename
                               </ContextMenuItem>
@@ -690,15 +693,7 @@ export function App() {
                 )}
                 {open && settledThreads.length > 0 && (
                   <>
-                    <button
-                      className="flex h-6.5 w-full items-center gap-1.5 rounded-md pl-6.5 text-left text-xs text-muted-foreground/80 hover:text-sidebar-foreground"
-                      onClick={() => toggleSettled(p.id)}
-                      aria-expanded={showSettled}
-                    >
-                      <ChevronRight className={cn("size-3 shrink-0 transition-transform", showSettled && "rotate-90")} />
-                      Settled
-                      <span className="tabular-nums text-muted-foreground/60">{settledThreads.length}</span>
-                    </button>
+                    <SidebarGroupToggle label="Settled" count={settledThreads.length} open={showSettled} onToggle={() => toggleSettled(p.id)} />
                     {showSettled &&
                       settledThreads.map((t) => {
                         const blocked = cleanupBlocked(t, settings);
@@ -1362,9 +1357,16 @@ function ProjectSettings({ project }: { project: Project }) {
 }
 
 function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: Settings) => void }) {
-  const [draft, setDraft] = useState(settings);
+  const [draft, setDraftState] = useState(settings);
+  // The draft as of the latest edit, even one this render hasn't seen: a snooze length added as its
+  // field loses focus to Save lands in the same moment as the click.
+  const latestDraft = useRef(settings);
+  const setDraft = (next: Settings) => {
+    latestDraft.current = next;
+    setDraftState(next);
+  };
   const [saved, flash] = useFlash();
-  const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setDraft((d) => ({ ...d, [key]: value }));
+  const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setDraft({ ...latestDraft.current, [key]: value });
 
   // nimis may have filled in a setting since the app loaded them (the Jira site, say).
   useEffect(() => {
@@ -1378,7 +1380,7 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
   const save = async () => {
     try {
       // Only what was changed here, so a setting nimis filled in meanwhile (the Jira site) isn't put back.
-      const changed = Object.fromEntries(Object.entries(draft).filter(([key, value]) => value !== settings[key as keyof Settings]));
+      const changed = Object.fromEntries(Object.entries(latestDraft.current).filter(([key, value]) => value !== settings[key as keyof Settings]));
       const latest = await window.nimis.updateSettings(changed);
       onSaved(latest);
       // Shows what was stored, such as the Jira site as nimis normalized it.
@@ -1548,6 +1550,10 @@ function SnoozeLengths({ value, onChange }: { value: number[]; onChange: (minute
               e.preventDefault();
               add();
             }
+          }}
+          // A length typed and left (to press Save, say) is added rather than lost.
+          onBlur={() => {
+            if (text.trim()) add();
           }}
         />
         <Button size="sm" variant="outline" disabled={!text.trim()} onClick={add}>

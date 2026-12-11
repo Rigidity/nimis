@@ -116,6 +116,17 @@ describe("reading", () => {
     expect(await t.fails("list_threads", { project: "nope" })).toMatch(/No project is "nope"/);
   });
 
+  it("says when a snoozed thread comes back", async () => {
+    const t = await setUp();
+    const other = await t.other();
+    t.backend.snoozeThread(other, 60);
+    const at = new Date(t.thread(other)!.snoozedUntil!).toISOString();
+    const listed = await t.json("list_threads");
+    expect(listed.find((th: { id: string }) => th.id === other)).toMatchObject({ snoozedUntil: at });
+    expect(listed.find((th: { id: string }) => th.id === t.self).snoozedUntil).toBeUndefined();
+    expect(await t.json("get_thread", { threadId: other })).toMatchObject({ snoozedUntil: at });
+  });
+
   it("shows another thread's last few messages, shortened, without tool-only and subagent messages", async () => {
     const t = await setUp();
     const second = await t.other("x".repeat(500));

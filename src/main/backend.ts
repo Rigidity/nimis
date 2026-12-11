@@ -1874,30 +1874,37 @@ export class Backend {
   unsnoozeThread(threadId: string): void {
     const thread = this.mustThread(threadId);
     if (thread.snoozedUntil === null) return;
-    this.store.moveThreadToTop(threadId);
-    this.update(threadId, { snoozedUntil: null, updatedAt: thread.updatedAt });
+    this.wake(thread);
     this.scheduleWake();
   }
 
   /** Brings back every snoozed thread whose time is up, then waits for the next one. */
   wakeSnoozed(): void {
     const now = this.now();
-    for (const t of this.store.listThreads()) {
-      if (t.snoozedUntil !== null && t.snoozedUntil <= now && !this.deleting.has(t.id)) {
-        this.store.moveThreadToTop(t.id);
-        this.update(t.id, { snoozedUntil: null, updatedAt: t.updatedAt });
-      }
+    for (const { id, snoozedUntil } of this.store.snoozedThreads()) {
+      const thread = snoozedUntil <= now && !this.deleting.has(id) ? this.store.getThread(id) : undefined;
+      if (thread) this.wake(thread);
     }
     this.scheduleWake();
   }
 
-  /** Sets the timer for the next snoozed thread due back, replacing the one set before. */
+  /** Takes a thread out of its project's Snoozed group, to the top of its threads. Waking isn't activity, so it keeps its age. */
+  private wake(thread: Thread): void {
+    this.store.moveThreadToTop(thread.id);
+    this.update(thread.id, { snoozedUntil: null, updatedAt: thread.updatedAt });
+  }
+
+  /**
+   * Sets the timer for the next snoozed thread due back, replacing the one set before. Threads being
+   * deleted are left out (wakeSnoozed skips them, so a due one would fire the timer again at once);
+   * the delete re-arms it when it ends, in case it was refused.
+   */
   private scheduleWake(): void {
     if (this.wakeTimer) clearTimeout(this.wakeTimer);
     this.wakeTimer = null;
     if (this.quitting || this.options.snoozeTimer === false) return;
     let next = Infinity;
-    for (const t of this.store.listThreads()) if (t.snoozedUntil !== null && t.snoozedUntil < next) next = t.snoozedUntil;
+    for (const { id, snoozedUntil } of this.store.snoozedThreads()) if (snoozedUntil < next && !this.deleting.has(id)) next = snoozedUntil;
     if (next === Infinity) return;
     this.wakeTimer = setTimeout(() => this.wakeSnoozed(), Math.min(Math.max(0, next - this.now()), MAX_TIMER_MS));
     // A pending wake shouldn't keep the process (the sandbox, a test run) alive.
@@ -1969,7 +1976,11 @@ export class Backend {
     }
     if (inProgress) return inProgress;
     if (!this.store.hasThread(threadId)) return Promise.reject(new Error("Unknown thread."));
-    const deletion = this.deleteThreadNow(threadId, removeWorktreeToo).finally(() => this.deleting.delete(threadId));
+    const deletion = this.deleteThreadNow(threadId, removeWorktreeToo).finally(() => {
+      this.deleting.delete(threadId);
+      // A snoozed thread due back while it was being deleted, and kept after all, comes back now.
+      if (!this.quitting) this.wakeSnoozed();
+    });
     this.deleting.set(threadId, deletion);
     return deletion;
   }
@@ -2057,7 +2068,7 @@ export class Backend {
       signal.addEventListener("abort", () => this.settleApproval(request.id, false, "Cancelled.", false), { once: true });
       this.update(threadId, { status: "awaiting-approval" });
       // It can't go on without you, so it doesn't wait out its snooze.
-      if (this.store.getThread(threadId)?.snoozedUntil != null) this.unsnoozeThread(threadId);
+      this.unsnoozeThread(threadId);
       this.emit({ type: "approval-requested", request });
     });
   }
