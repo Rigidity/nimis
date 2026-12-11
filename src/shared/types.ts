@@ -459,6 +459,17 @@ export function resultFailure(result: { subtype?: unknown; result?: unknown }): 
   return String(result.subtype).replaceAll("_", " ");
 }
 
+/** The text of a tool_result block's content: its text blocks, "[image]" for images, JSON for anything else. */
+export function toolResultText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((c: { type?: unknown; text?: unknown }) => (c?.type === "text" ? String(c.text) : c?.type === "image" ? "[image]" : JSON.stringify(c)))
+      .join("\n");
+  }
+  return content == null ? "" : JSON.stringify(content, null, 2);
+}
+
 /** A thread whose session is working on a turn (including waiting for an approval). */
 export function isBusy(status: ThreadStatus): boolean {
   return status === "running" || status === "awaiting-approval";

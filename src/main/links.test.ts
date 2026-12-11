@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   findJiraSite,
   githubDetails,
-  jiraKeyInBranch,
   type LinkContext,
   type LinkRecord,
+  linksInBranch,
   linksInToolCall,
   linksInUserText,
   mayLink,
@@ -12,6 +12,7 @@ import {
   normalizeJiraSite,
   parseGitHubRemote,
   parseLinkTarget,
+  pickGitHubRepo,
   shellCommands,
 } from "./links";
 
@@ -36,6 +37,20 @@ describe("parseGitHubRemote", () => {
   });
 });
 
+describe("pickGitHubRepo", () => {
+  const origin = { name: "origin", url: "git@github.com:me/app.git" };
+  const upstream = { name: "upstream", url: "https://github.com/acme/app.git" };
+
+  it("uses the repository gh would: set-default, then upstream, github, origin", () => {
+    expect(pickGitHubRepo([origin])).toBe("me/app");
+    expect(pickGitHubRepo([origin, upstream])).toBe("acme/app");
+    expect(pickGitHubRepo([{ ...origin, ghResolved: "base" }, upstream])).toBe("me/app");
+    expect(pickGitHubRepo([origin, { ...upstream, ghResolved: "other/app" }])).toBe("other/app");
+    expect(pickGitHubRepo([{ name: "upstream", url: "https://gitlab.com/x/y" }, origin])).toBe("me/app");
+    expect(pickGitHubRepo([])).toBeNull();
+  });
+});
+
 describe("linksInUserText", () => {
   it("finds GitHub URLs, with PRs as implementing unless the message says review", () => {
     expect(refs("Fix https://github.com/acme/app/issues/3 and update https://github.com/acme/app/pull/4/files")).toEqual([
@@ -56,6 +71,15 @@ describe("linksInUserText", () => {
 
   it("doesn't take anchors, entities or URL fragments for references", () => {
     expect(refs("See https://github.com/acme/app/blob/main/a.ts#L12 and &#123; and a#1 and step#2")).toEqual([]);
+  });
+
+  it("doesn't take colours, zero-led numbers or file anchors for references", () => {
+    expect(refs("Make the header color #333333 and the border #000; also background: #fff")).toEqual([]);
+    expect(refs("set it to #123456;")).toEqual([]);
+    expect(refs("the #0 thing and #012")).toEqual([]);
+    expect(refs("see src/app.ts#42 and docs/guide.md#3 and my.org/repo#4")).toEqual([]);
+    // A three-digit issue number outside any talk of colours is still an issue.
+    expect(refs("Fix #333 please")).toEqual(["github-issue acme/app#333 implementing"]);
   });
 
   it("counts each item once", () => {
@@ -122,13 +146,18 @@ describe("Jira sites", () => {
   });
 });
 
-describe("jiraKeyInBranch", () => {
+describe("linksInBranch", () => {
+  const key = (branch: string, projects: string[]) => linksInBranch(branch, new Set(projects), withJira).links.map((l) => l.ref)[0] ?? null;
+
   it("takes an uppercase key, or a lowercase one in a Jira project already linked", () => {
-    expect(jiraKeyInBranch("rigidity/CLD-1234-fix", new Set())).toBe("CLD-1234");
-    expect(jiraKeyInBranch("nimis/cld-1234-fix-abc123", new Set(["CLD"]))).toBe("CLD-1234");
-    expect(jiraKeyInBranch("nimis/fix-2-bugs-abc123", new Set(["CLD"]))).toBeNull();
-    expect(jiraKeyInBranch("nimis/cld-1234-fix", new Set())).toBeNull();
-    expect(jiraKeyInBranch("nimis/UTF-8-support", new Set())).toBeNull();
+    expect(key("rigidity/CLD-1234-fix", [])).toBe("CLD-1234");
+    expect(key("nimis/cld-1234-fix-abc123", ["CLD"])).toBe("CLD-1234");
+    expect(key("nimis/fix-2-bugs-abc123", ["CLD"])).toBeNull();
+    expect(key("nimis/cld-1234-fix", [])).toBeNull();
+    expect(key("nimis/UTF-8-support", [])).toBeNull();
+    expect(linksInBranch("x/CLD-1", new Set(), withJira).links).toEqual([
+      { kind: "jira", ref: "CLD-1", url: "https://acme.atlassian.net/browse/CLD-1", role: "implementing" },
+    ]);
   });
 });
 
@@ -149,15 +178,17 @@ describe("gh commands", () => {
     expect(bash("gh pr view 12")).toMatchObject([{ kind: "github-pr", ref: "acme/app#12", url: "https://github.com/acme/app/pull/12", role: "reviewing" }]);
     expect(bash("gh pr diff 12 | head")).toMatchObject([{ role: "reviewing" }]);
     expect(bash("gh pr checkout 12")).toMatchObject([{ role: "reviewing" }]);
-    expect(bash("gh pr edit 12 --body 'x'")).toMatchObject([{ role: "implementing" }]);
-    expect(bash("gh pr merge 12 --squash")).toMatchObject([{ role: "implementing" }]);
-    expect(bash("gh issue view 5 --comments")).toMatchObject([{ kind: "github-issue", ref: "acme/app#5", role: "implementing" }]);
+    expect(bash("gh pr edit 12 --body 'x'")).toMatchObject([{ role: "implementing", upgrades: true }]);
+    expect(bash("gh pr merge 12 --squash")).toMatchObject([{ role: "implementing", upgrades: true }]);
+    expect(bash("gh pr view 12")[0].upgrades).toBeFalsy();
+    expect(bash("gh issue view 5 --comments")).toMatchObject([{ kind: "github-issue", ref: "acme/app#5", role: "implementing", upgrades: false }]);
   });
 
   it("honours -R/--repo, URLs and flags that take values", () => {
     expect(bash("gh pr view -R other/lib 12")).toMatchObject([{ ref: "other/lib#12" }]);
     expect(bash("gh pr view 12 --repo=github.com/other/lib")).toMatchObject([{ ref: "other/lib#12" }]);
     expect(bash("gh pr view -Rother/lib 12")).toMatchObject([{ ref: "other/lib#12" }]);
+    expect(bash("GH_REPO=other/lib gh pr view 12")).toMatchObject([{ ref: "other/lib#12" }]);
     expect(bash("gh pr review --body 'Looks good' 12 --approve")).toMatchObject([{ ref: "acme/app#12", role: "reviewing" }]);
     expect(bash("gh pr view https://github.com/x/y/pull/3", "", { repo: null, jiraSite: "" })).toMatchObject([{ ref: "x/y#3" }]);
   });
@@ -176,7 +207,7 @@ describe("gh commands", () => {
 
   it("links the PR gh pr create opened, as implementing", () => {
     expect(bash('gh pr create --title "x" --body "Fixes #3"', "Creating pull request\nhttps://github.com/acme/app/pull/13\n")).toMatchObject([
-      { kind: "github-pr", ref: "acme/app#13", role: "implementing" },
+      { kind: "github-pr", ref: "acme/app#13", role: "implementing", upgrades: true },
     ]);
     expect(bash("gh pr create --fill", "")).toEqual([]);
   });
@@ -196,7 +227,11 @@ describe("MCP calls", () => {
     expect(mcp("mcp__github__pull_request_read", { owner: "o", repo: "r", pullNumber: 4, method: "get" }).links).toMatchObject([
       { kind: "github-pr", ref: "o/r#4", role: "reviewing" },
     ]);
-    expect(mcp("mcp__github__merge_pull_request", { owner: "o", repo: "r", pullNumber: 4 }).links).toMatchObject([{ role: "implementing" }]);
+    expect(mcp("mcp__github__merge_pull_request", { owner: "o", repo: "r", pullNumber: 4 }).links).toMatchObject([{ role: "implementing", upgrades: true }]);
+    // GitHub's MCP comments on PRs through the issue tools; that says nothing about working on the PR.
+    expect(mcp("mcp__github__add_issue_comment", { owner: "o", repo: "r", issue_number: 4, body: "LGTM" }).links).toMatchObject([
+      { kind: "github-issue", ref: "o/r#4", upgrades: false },
+    ]);
     expect(mcp("mcp__plugin_github_github__issue_read", { owner: "o", repo: "r", issue_number: 9 }).links).toMatchObject([
       { kind: "github-issue", ref: "o/r#9", role: "implementing" },
     ]);
@@ -206,7 +241,7 @@ describe("MCP calls", () => {
   it("links the PR create_pull_request opened", () => {
     const result = JSON.stringify({ html_url: "https://github.com/o/r/pull/5", title: "New", state: "open", draft: false });
     expect(mcp("mcp__github__create_pull_request", { owner: "o", repo: "r", title: "New" }, result).links).toMatchObject([
-      { kind: "github-pr", ref: "o/r#5", role: "implementing", title: "New", state: "open" },
+      { kind: "github-pr", ref: "o/r#5", role: "implementing", upgrades: true, title: "New", state: "open" },
     ]);
   });
 
@@ -219,6 +254,13 @@ describe("MCP calls", () => {
     ]);
     // A numeric id isn't a key.
     expect(mcp("mcp__atlassian__getJiraIssue", { issueIdOrKey: "10023" }).links).toEqual([]);
+  });
+
+  it("learns the Jira site only from Atlassian calls, not from output that mentions one", () => {
+    const readme = "Upstream bug: https://ecosystem.atlassian.net/browse/FOO-1";
+    expect(linksInToolCall({ name: "Bash", input: { command: "cat README.md" } }, readme, ctx).jiraSite).toBeNull();
+    expect(linksInToolCall({ name: "Bash", input: { command: "grep -r https://ecosystem.atlassian.net ." } }, "", ctx).jiraSite).toBeNull();
+    expect(mcp("mcp__github__issue_read", { owner: "o", repo: "r", issue_number: 1 }, readme).jiraSite).toBeNull();
   });
 
   it("remembers only the calls that can link", () => {
@@ -265,14 +307,19 @@ describe("mergeLink", () => {
     expect(mergeLink(undefined, { ...pr, role: "reviewing" }, "auto", fresh)).toMatchObject({ change: "added", record: { role: "reviewing" } });
   });
 
-  it("lets detection upgrade its own link to implementing, never downgrade it", () => {
-    expect(mergeLink(record(), { ...pr, role: "implementing" }, "auto", fresh)).toMatchObject({ change: "updated", record: { role: "implementing", updatedAt: 2 } });
+  it("lets detection upgrade its own link to implementing when the thread changed the PR, never downgrade it", () => {
+    expect(mergeLink(record(), { ...pr, role: "implementing", upgrades: true }, "auto", fresh)).toMatchObject({
+      change: "updated",
+      record: { role: "implementing", updatedAt: 2 },
+    });
+    // A mention or comment without "review" in it isn't a sign the thread is working on it.
+    expect(mergeLink(record(), { ...pr, role: "implementing" }, "auto", fresh).change).toBeNull();
     expect(mergeLink(record({ role: "implementing" }), { ...pr, role: "reviewing" }, "auto", fresh).change).toBeNull();
   });
 
   it("never changes the role of a link the user or an agent set", () => {
-    expect(mergeLink(record({ source: "user" }), { ...pr, role: "implementing" }, "auto", fresh).change).toBeNull();
-    expect(mergeLink(record({ source: "agent" }), { ...pr, role: "implementing" }, "auto", fresh).change).toBeNull();
+    expect(mergeLink(record({ source: "user" }), { ...pr, role: "implementing", upgrades: true }, "auto", fresh).change).toBeNull();
+    expect(mergeLink(record({ source: "agent" }), { ...pr, role: "implementing", upgrades: true }, "auto", fresh).change).toBeNull();
   });
 
   it("never brings back a removed link on its own, but adding it by hand does", () => {

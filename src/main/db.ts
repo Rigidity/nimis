@@ -326,6 +326,10 @@ export class Store {
     return r ? toThread(r as Row, this.listLinks(id).map(publicLink)) : undefined;
   }
 
+  hasThread(id: string): boolean {
+    return this.db.prepare("SELECT 1 FROM threads WHERE id = ?").get(id) !== undefined;
+  }
+
   /** Adds the thread above its project's other threads, not settled. Returns it as stored. */
   insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked" | "links">): Thread {
     this.db
@@ -370,10 +374,10 @@ export class Store {
 
   // Links
 
-  /** A thread's links, oldest first; removed ones only if asked for. */
-  listLinks(threadId: string, withDismissed = false): LinkRecord[] {
+  /** A thread's links, oldest first, without the removed ones. */
+  listLinks(threadId: string): LinkRecord[] {
     return this.db
-      .prepare(`SELECT * FROM thread_links WHERE thread_id = ?${withDismissed ? "" : " AND dismissed = 0"} ORDER BY created_at, rowid`)
+      .prepare("SELECT * FROM thread_links WHERE thread_id = ? AND dismissed = 0 ORDER BY created_at, rowid")
       .all(threadId)
       .map((r) => toLink(r as Row));
   }

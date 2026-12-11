@@ -27,6 +27,7 @@ import {
   isSettingUp,
   resultFailed,
   resultFailure,
+  toolResultText,
   usageAt,
 } from "@shared/types";
 import { publicLink, type StoredQueuedMessage, type Store } from "./db";
@@ -34,12 +35,12 @@ import {
   addWorktree,
   deleteBranch,
   forgetMissingWorktree,
-  git,
   isGitRepo,
   isRegisteredWorktree,
   isValidBranchPrefix,
   listBranches,
   listRemoteBranches,
+  listRemotes,
   listWorktrees,
   realPath,
   removeWorktree,
@@ -51,18 +52,16 @@ import {
 import {
   type Detection,
   type FoundLink,
-  jiraKeyInBranch,
-  jiraUrl,
   type LinkContext,
+  linksInBranch,
   linksInToolCall,
   linksInUserText,
   mayLink,
   mergeLink,
   normalizeJiraSite,
-  parseGitHubRemote,
   parseLinkTarget,
+  pickGitHubRepo,
   type ToolCall,
-  toolResultText,
 } from "./links";
 import { type AgentRunner, readTranscript, type RunnerFactory, ThreadRunner, type TranscriptReader } from "./runner";
 import { answeredUuids, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
@@ -806,10 +805,7 @@ export class Backend {
         return null;
       }
       this.update(thread.id, { worktreePath, branch, cwd: worktreePath, status: "setting-up" });
-      this.detectLinks(thread.id, (ctx) => {
-        const key = jiraKeyInBranch(branch, this.store.jiraProjects());
-        return { links: key ? [{ kind: "jira", ref: key, url: jiraUrl(ctx.jiraSite, key), role: "implementing" }] : [], jiraSite: null };
-      });
+      this.detectLinks(thread.id, (ctx) => linksInBranch(branch, this.store.jiraProjects(), ctx));
       return { worktreePath, branch };
     } finally {
       // Recorded on the thread, removed, or never created. Only a crash or a kill leaves it for the next start.
@@ -1663,7 +1659,7 @@ export class Backend {
       }
       throw new Error(`"${target.trim()}" isn't a GitHub issue or PR, or a Jira ticket. Use a URL, owner/repo#12, #12 or a key like ABC-123.`);
     }
-    if (found.kind === "jira" && found.url) this.learnJiraSite(normalizeJiraSite(found.url.replace(/\/browse\/.*$/, "")) || null);
+    if (found.kind === "jira" && found.url) this.learnJiraSite(normalizeJiraSite(found.url));
     const link = this.saveLinks(threadId, [{ ...found, role }], source)[0];
     if (!link) throw new Error("Unknown thread.");
     return link;
@@ -1698,7 +1694,7 @@ export class Backend {
    * in the timeline where it was found. Returns each link as stored, in order; empty if the thread is gone.
    */
   private saveLinks(threadId: string, found: FoundLink[], source: LinkSource): ThreadLink[] {
-    if (!this.store.getThread(threadId)) return [];
+    if (!this.store.hasThread(threadId)) return [];
     const now = Date.now();
     let changed = false;
     const saved = found.map((f) => {
@@ -1738,11 +1734,13 @@ export class Backend {
 
   /** Remembers this message's tool calls that may link something, and checks the results of earlier ones. */
   private detectInToolCalls(threadId: string, message: Extract<SDKMessage, { type: "assistant" | "user" }>): void {
-    if (!this.getSettings().autoLink) return;
     const content = message.message.content;
     if (!Array.isArray(content)) return;
+    // Read the setting only for a message that has a call worth checking; most have none.
+    let autoLink: boolean | undefined;
+    const on = () => (autoLink ??= this.getSettings().autoLink);
     for (const block of content as unknown as { type: string; [key: string]: unknown }[]) {
-      if (block.type === "tool_use" && typeof block.name === "string" && mayLink(block.name)) {
+      if (block.type === "tool_use" && typeof block.name === "string" && mayLink(block.name) && on()) {
         const calls = this.linkCalls.get(threadId) ?? new Map<string, ToolCall>();
         calls.set(String(block.id), { name: block.name, input: (block.input ?? {}) as Record<string, unknown> });
         this.linkCalls.set(threadId, calls);
@@ -1767,8 +1765,8 @@ export class Backend {
     if (this.githubRepos.has(path)) return withRepo(this.githubRepos.get(path)!);
     let lookup = this.githubRepoLookups.get(path);
     if (!lookup) {
-      lookup = git(path, "remote", "get-url", "origin")
-        .then(parseGitHubRemote, () => null)
+      lookup = listRemotes(path)
+        .then(pickGitHubRepo)
         .then((repo) => {
           this.githubRepos.set(path, repo);
           this.githubRepoLookups.delete(path);
@@ -1831,7 +1829,7 @@ export class Backend {
 
   private appendEvent(threadId: string, event: ThreadEvent): void {
     // Late output (a runner or setup script winding down) can arrive after the thread is deleted.
-    if (!this.store.getThread(threadId)) return;
+    if (!this.store.hasThread(threadId)) return;
     this.emit({ type: "thread-event", event: this.store.appendEvent(threadId, event) });
   }
 }

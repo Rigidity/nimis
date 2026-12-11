@@ -3,6 +3,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { promisify } from "node:util";
+import type { Remote } from "./links";
 
 const run = promisify(execFile);
 
@@ -11,6 +12,26 @@ export async function git(cwd: string, ...args: [{ signal?: AbortSignal }, ...st
   const [options, rest] = typeof args[0] === "object" ? [args[0], args.slice(1) as string[]] : [{}, args as string[]];
   const { stdout } = await run("git", rest, { cwd, maxBuffer: 16 * 1024 * 1024, signal: options.signal });
   return stdout.trim();
+}
+
+/** The repository's remotes with their URLs, and the mark `gh repo set-default` leaves on one. */
+export async function listRemotes(repo: string): Promise<Remote[]> {
+  let out: string;
+  try {
+    out = await git(repo, "config", "--get-regexp", String.raw`^remote\..*\.(url|gh-resolved)$`);
+  } catch {
+    return []; // No remotes (git config exits 1), or not a repository.
+  }
+  const remotes = new Map<string, Remote>();
+  for (const line of out.split("\n")) {
+    const m = /^remote\.(.+)\.(url|gh-resolved) (.*)$/.exec(line);
+    if (!m) continue;
+    const remote = remotes.get(m[1]) ?? { name: m[1], url: "" };
+    if (m[2] === "url") remote.url = m[3];
+    else remote.ghResolved = m[3];
+    remotes.set(m[1], remote);
+  }
+  return [...remotes.values()].filter((r) => r.url);
 }
 
 export async function isGitRepo(path: string): Promise<boolean> {

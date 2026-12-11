@@ -2185,7 +2185,7 @@ describe("links", () => {
     const links = () => t.thread(thread.id)!.links;
     const refs = () => links().map((l) => `${l.ref} ${l.role} ${l.source}`);
     const linkedEvents = () => t.backend.getEvents(thread.id).flatMap((e) => (e.event.kind === "linked" ? [e.event.link.ref] : []));
-    return { ...t, thread: thread.id, links, refs, linkedEvents };
+    return { ...t, thread: thread.id, thread_: () => t.thread(thread.id)!, links, refs, linkedEvents };
   }
 
   const send = async (t: Awaited<ReturnType<typeof linked>>, text: string) => {
@@ -2202,10 +2202,23 @@ describe("links", () => {
     // Every change to a thread's links reaches the UI on the thread itself.
     const last = t.events.findLast((e) => e.type === "thread-updated" && e.thread.id === t.thread);
     expect(last?.type === "thread-updated" && last.thread.links).toHaveLength(2);
-    // Saying it again changes nothing and records nothing.
-    await send(t, "review #12 again");
+    // Saying it again, in any case, changes nothing and records nothing.
+    await send(t, "review #12 again, and Other/Lib#3");
     expect(t.linkedEvents()).toEqual(["other/lib#3", "acme/app#12"]);
-    expect(() => buildItems(t.backend.getEvents(t.thread))).not.toThrow();
+    expect((await t.backend.addLink(t.thread, "ACME/app#12")).id).toBe(t.links()[1].id);
+    expect(t.links()).toHaveLength(2);
+    // The timeline shows nothing for them yet.
+    const events = t.backend.getEvents(t.thread);
+    expect(buildItems(events)).toEqual(buildItems(events.filter((e) => e.event.kind !== "linked")));
+  });
+
+  it("resolves #12 against the repository gh uses, such as a fork's upstream", async () => {
+    const t = await makeProject();
+    sh(t.repo, "remote", "add", "origin", "git@github.com:me/app.git");
+    sh(t.repo, "remote", "add", "upstream", "https://github.com/acme/app.git");
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "Fix #12", workspace: "local" });
+    await waitFor(() => t.thread(thread.id)!.links.length === 1, "the link");
+    expect(t.thread(thread.id)!.links[0].ref).toBe("acme/app#12");
   });
 
   it("links from the thread's gh and Atlassian calls, not its subagents', and learns the Jira site", async () => {
@@ -2214,10 +2227,26 @@ describe("links", () => {
     expect(t.links()[0]).toMatchObject({ kind: "github-pr", title: "Fix the parser", state: "open", url: "https://github.com/octo/demo/pull/12" });
     expect(t.links()[2]).toMatchObject({ kind: "jira", url: "https://acme.atlassian.net/browse/DEMO-7", title: "Retry failed uploads", state: "In Progress" });
     expect(t.backend.getSettings().jiraSite).toBe("https://acme.atlassian.net");
-    // The linked rows come right after the results that showed them.
-    const kinds = t.eventKinds(t.thread);
-    expect(kinds.filter((k) => k === "linked")).toHaveLength(3);
-    expect(kinds.at(-2)).not.toBe("linked");
+    // Each linked row comes right after the tool result that showed it.
+    const events = t.backend.getEvents(t.thread).map((e) => e.event);
+    const commandOf = new Map<string, string>();
+    for (const e of events) {
+      const content = e.kind === "sdk" ? (e.message as { message?: { content?: unknown } }).message?.content : null;
+      for (const b of Array.isArray(content) ? (content as { type: string; id?: string; input?: Record<string, unknown> }[]) : []) {
+        if (b.type === "tool_use") commandOf.set(String(b.id), String(b.input?.command ?? b.input?.issueIdOrKey));
+      }
+    }
+    const shownBy = events.flatMap((e, i) => {
+      if (e.kind !== "linked") return [];
+      const before = events[i - 1];
+      const content = before.kind === "sdk" ? (before.message as { message?: { content?: { type: string; tool_use_id?: string }[] } }).message?.content : [];
+      return [[e.link.ref, commandOf.get(String(content?.find((b) => b.type === "tool_result")?.tool_use_id))]];
+    });
+    expect(shownBy).toEqual([
+      ["octo/demo#12", "gh pr view 12 -R octo/demo --json title,state,isDraft"],
+      ["octo/demo#13", 'gh pr create --title "Add retries" --body "Retries failed uploads."'],
+      ["DEMO-7", "DEMO-7"],
+    ]);
   });
 
   it("doesn't link from a denied tool call", async () => {
@@ -2236,9 +2265,19 @@ describe("links", () => {
     const t = await linked("Review #12 and #13");
     await waitFor(() => t.links().length === 2, "the links");
     const [pr12, pr13] = t.links();
+    const { updatedAt } = t.thread_();
     t.backend.removeLink(t.thread, pr12.id);
     t.backend.setLinkRole(t.thread, pr13.id, "reviewing");
     expect(t.refs()).toEqual(["acme/app#13 reviewing user"]);
+    // Link changes aren't activity in the thread.
+    expect(t.thread_().updatedAt).toBe(updatedAt);
+    expect(t.store.findLink(t.thread, pr12.ref)).toMatchObject({ dismissed: true, source: "user" });
+    expect(() => t.backend.setLinkRole(t.thread, pr12.id, "implementing")).toThrow(/removed/);
+    // Removing it again does nothing: who removed it stays, and nothing is sent.
+    const sent = t.events.length;
+    t.backend.removeLink(t.thread, pr12.id, "agent");
+    expect(t.store.findLink(t.thread, pr12.ref)?.source).toBe("user");
+    expect(t.events.length).toBe(sent);
 
     // Working on both now: detection doesn't revive #12 or upgrade the user's #13.
     await send(t, "Implement #12 and #13");
@@ -2250,9 +2289,11 @@ describe("links", () => {
     expect(t.linkedEvents()).toEqual(["acme/app#12", "acme/app#13", "acme/app#12"]);
   });
 
-  it("upgrades its own reviewing link once the thread works on the PR", async () => {
+  it("upgrades its own reviewing link once the thread makes or changes the PR, not when it's just mentioned", async () => {
     const t = await linked("Review https://github.com/octo/demo/pull/13");
     await waitFor(() => t.links().length === 1, "the link");
+    expect(t.refs()).toEqual(["octo/demo#13 reviewing auto"]);
+    await send(t, "What did CI say on https://github.com/octo/demo/pull/13?");
     expect(t.refs()).toEqual(["octo/demo#13 reviewing auto"]);
     await send(t, "link"); // Opens octo/demo#13 with gh pr create.
     expect(t.refs()).toContain("octo/demo#13 implementing auto");
@@ -2303,6 +2344,13 @@ describe("links", () => {
     expect(t.thread(thread.id)!.links).toEqual([]);
     expect(t.backend.getSettings().jiraSite).toBe("");
     expect((await t.backend.addLink(thread.id, "#12")).ref).toBe("acme/app#12");
+    // A Jira URL added by hand still teaches the site, which gives keys added earlier their URLs.
+    const key = await t.backend.addLink(thread.id, "CLD-9");
+    expect(key.url).toBeNull();
+    await t.backend.addLink(thread.id, "https://acme.atlassian.net/browse/CLD-10");
+    expect(t.backend.getSettings().jiraSite).toBe("https://acme.atlassian.net");
+    const last = t.events.findLast((e) => e.type === "thread-updated" && e.thread.id === thread.id);
+    expect(last?.type === "thread-updated" && last.thread.links.find((l) => l.ref === "CLD-9")?.url).toBe("https://acme.atlassian.net/browse/CLD-9");
   });
 
   it("keeps links across a restart, and removes them with their thread", async () => {
@@ -2312,7 +2360,7 @@ describe("links", () => {
     const second = await makeBackend(t.dir);
     expect(second.backend.listThreads().find((th) => th.id === t.thread)?.links.map((l) => l.ref)).toEqual(["acme/app#5"]);
     await second.backend.deleteThread(t.thread, false);
-    expect(second.store.listLinks(t.thread, true)).toEqual([]);
+    expect(second.store.findLink(t.thread, "acme/app#5")).toBeUndefined();
     second.backend.shutdown();
   });
 
