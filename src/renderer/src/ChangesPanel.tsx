@@ -3,7 +3,7 @@
 
 import { ChevronRight, FileDiff, Loader2, PanelRightClose, RotateCw, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { type ChangeSection, type ChangeTotals, type FileChange, type FileChangeStatus, sameTotals, type Thread, type ThreadChanges } from "@shared/types";
+import { type ChangeSection, type ChangeTotals, type FileChange, type FileChangeStatus, isSettingUp, sameTotals, type Thread, type ThreadChanges } from "@shared/types";
 import { CodeBlock } from "@/components/ai-elements/code-block";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
@@ -92,13 +92,14 @@ function useThreadChanges(thread: Thread) {
         setVersion((v) => v + 1);
         setChanges(c);
         setError(null);
-        setLoading(false);
+        // A Refresh asked for during this load keeps spinning until the load it asked for is done.
+        if (!loadAgain.current) setLoading(false);
         settle(lastTotals.current);
       },
       (err: unknown) => {
         if (mine !== seq.current) return;
         setError(errorText(err));
-        setLoading(false);
+        if (!loadAgain.current) setLoading(false);
         settle(lastTotals.current);
       },
     );
@@ -181,7 +182,13 @@ export function ChangesPanel({ thread, onHide }: { thread: Thread; onHide: () =>
             <PanelNotice className={NOTICE} icon={<Loader2 className="animate-spin" />} title="Reading the changes…" />
           ) : (
             <PanelNotice className={NOTICE} icon={<FileDiff />} title="Nothing to show yet">
-              {worktree ? "The worktree folder isn't there any more." : thread.workspace === "local" ? "The project folder isn't there." : "The worktree is still being set up."}
+              {worktree
+                ? "The worktree folder isn't there any more."
+                : thread.workspace === "local"
+                  ? "The project folder isn't there."
+                  : isSettingUp(thread.status)
+                    ? "The worktree is still being set up."
+                    : "This thread has no worktree: it wasn't created, or it was removed."}
             </PanelNotice>
           )
         ) : empty ? (

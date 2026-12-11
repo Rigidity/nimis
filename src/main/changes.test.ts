@@ -201,9 +201,14 @@ describe("Backend changes", () => {
     await waitFor(() => totals()?.added === 2, "the changes to be counted");
     expect(t.backend.changeTotals()).toEqual({ [thread.id]: { added: 2, removed: 0, files: 1 } });
 
+    // Reading the changes counts them too, so the sidebar keeps up with an open panel between turns.
+    await t.backend.changesCounted();
+    writeFileSync(join(worktreePath!, "more.txt"), "c\n");
     const changes = await t.backend.getChanges(thread.id);
+    expect(t.backend.changeTotals()[thread.id]).toEqual({ added: 3, removed: 0, files: 2 });
+    expect(totals()).toEqual({ added: 3, removed: 0, files: 2 });
     expect(changes?.base?.ref).toBe("main");
-    expect(changes?.uncommitted.map((f) => f.path)).toEqual(["made.txt"]);
+    expect(changes?.uncommitted.map((f) => f.path)).toEqual(["made.txt", "more.txt"]);
     expect(await t.backend.getFileDiff(thread.id, "uncommitted", "made.txt", true)).toContain("+b");
     // Only files the listing has: an untracked file's diff reads it whole.
     await expect(t.backend.getFileDiff(thread.id, "uncommitted", "../../etc/passwd", true)).rejects.toThrow(/no uncommitted changes/);
@@ -220,6 +225,16 @@ describe("Backend changes", () => {
     const changes = await t.backend.getChanges(thread.id);
     expect(changes).toMatchObject({ base: null, committed: [], uncommitted: [{ path: "README.md", status: "modified" }] });
     expect(t.backend.changeTotals()).toEqual({});
+  });
+
+  it("counts a new worktree's changes once it's created, before its first turn ends", async () => {
+    const t = await makeProject();
+    // A tool call waiting for approval holds the first turn open, with no result yet to count after.
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "worktree" });
+    await waitFor(() => t.backend.changeTotals()[thread.id] !== undefined, "the first count");
+    expect(t.statusOf(thread.id)).toBe("awaiting-approval");
+    expect(t.backend.changeTotals()[thread.id]).toEqual({ added: 0, removed: 0, files: 0 });
+    await t.backend.interruptThread(thread.id);
   });
 
   it("counts again after each tool call, while the turn is still going", async () => {
@@ -313,6 +328,15 @@ describe("ChangeTracker", () => {
     await changes.count("t");
     await again;
     expect(events.at(-1)).toEqual({ type: "changes-updated", threadId: "t", totals: { added: 1, removed: 0, files: 1 } });
+  });
+
+  it("counts nothing once stopped", async () => {
+    const { changes, events } = await tracker();
+    changes.schedule("t");
+    changes.stop();
+    await new Promise((r) => setTimeout(r, 50));
+    await changes.count("t");
+    expect(events).toEqual([]);
   });
 
   it("doesn't record totals for a thread deleted while it counted", async () => {
