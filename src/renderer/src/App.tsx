@@ -60,6 +60,7 @@ import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { useBackendState, useThreadEvents } from "./state";
 import { timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
 import { Timeline } from "./Timeline";
+import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
 import { UsageMeter } from "./UsageMeter";
 
 type View =
@@ -747,6 +748,27 @@ function ThreadView({
   // A worktree thread without its worktree (never created, or removed) has nowhere safe to run.
   const stranded = thread.workspace === "worktree" && !thread.worktreePath && !settingUp;
   const canSend = !settingUp && !stranded && !removing;
+
+  // Opening the thread, or its worktree finishing setup, puts the cursor in the composer, unless
+  // something else is taking keys (a title being renamed, a queued message being edited, a dialog).
+  const composer = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (canSend && composer.current && !holdsKeys(document.activeElement)) focusAtEnd(composer.current);
+  }, [canSend]);
+
+  // Typing anywhere else in the thread goes to the composer, so you don't have to click it first.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const el = composer.current;
+      if (!el || el.disabled) return;
+      const { key, ctrlKey, metaKey, isComposing, defaultPrevented } = e;
+      const target = e.target instanceof Element ? e.target : null;
+      // Focusing during keydown sends the key's character to the composer.
+      if (shouldFocusComposer({ key, ctrlKey, metaKey, isComposing, defaultPrevented, target })) focusAtEnd(el);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
   const composerPlaceholder = () => {
     if (removing) return "Deleting this thread…";
     if (settingUp) return "Setting up the worktree…";
@@ -864,6 +886,7 @@ function ThreadView({
           <PromptInput className={composerClass} onSubmit={() => void send()}>
             <PromptInputBody>
               <PromptInputTextarea
+                ref={composer}
                 className="min-h-13"
                 placeholder={composerPlaceholder()}
                 value={draft}
