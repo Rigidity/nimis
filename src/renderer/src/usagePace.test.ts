@@ -133,6 +133,13 @@ describe("the recent pace", () => {
     expect(at(0.49)).toBeLessThan(windowPace(fiveHour(0.5, 0.5), now)!.projected!);
   });
 
+  it("holds the recent rate only until the reset when that comes sooner", () => {
+    // 40 minutes left, after 6 points in the past 2 hours: 3 points an hour for 40 minutes.
+    const pace = windowPace(week(0.5, 40 * minute, [[120, 0.44]]), now)!;
+    expect(pace.projected).toBeCloseTo(0.5 + 0.02, 4);
+    expect(pace.untilLimitMs).toBeNull();
+  });
+
   it("says when the limit is hit at the recent rate", () => {
     // 2 points left at 6 points an hour: 20 minutes.
     const pace = windowPace(week(0.98, 1 * day, [[60, 0.92]]), now)!;
