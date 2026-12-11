@@ -21,6 +21,7 @@ import { createHandlers } from "../main/api";
 import { Backend, DEFAULT_SETTINGS } from "../main/backend";
 import { Store } from "../main/db";
 import { git } from "../main/git";
+import { fakeRelauncher } from "./fakeRelaunch";
 import { FakeRunner, readFakeTranscript, useFakeTranscriptFile } from "./fakeRunner";
 import { FakeTitler } from "./fakeTitler";
 
@@ -96,11 +97,16 @@ if (backend.listProjects().length === 0) {
   backend.updateProject(project.id, { setupScript: 'echo "Setting up $NIMIS_BRANCH"' });
 }
 
+// Only the fake sandbox can relaunch, and only pretend to (see fakeRelaunch.ts); the real one has nothing to relaunch.
+const relauncher = args.fake ? fakeRelauncher(join(dir, "relaunch"), root, store, (state) => emit({ type: "relaunch-updated", state })) : null;
 const handlers = createHandlers(backend, {
   // Browsers can't open a native folder picker; the HTTP bridge asks for a path and calls addProjectAtPath.
   pickDirectory: async () => null,
   // Don't open Finder windows on the host from a test browser.
   openPath: async (path) => console.log(`[sandbox] openPath(${path}) ignored`),
+  relaunch: relauncher
+    ? { info: () => relauncher.info(), build: (branch) => relauncher.build(branch), relaunch: (confirmed) => relauncher.relaunch(confirmed) }
+    : undefined,
 });
 const calls: Record<string, (...a: unknown[]) => unknown> = {
   ...(handlers as Record<string, (...a: unknown[]) => unknown>),

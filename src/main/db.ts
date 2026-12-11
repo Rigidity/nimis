@@ -139,6 +139,11 @@ export class Store {
     }
   }
 
+  /** How many migrations this database has run; nimis code that knows fewer is older than it. */
+  schemaVersion(): number {
+    return (this.db.prepare("PRAGMA user_version").get() as Row).user_version as number;
+  }
+
   // Projects
 
   listProjects(): Project[] {

@@ -268,7 +268,29 @@ export type BackendEvent =
   | { type: "approval-requested"; request: ApprovalRequest }
   | { type: "approval-resolved"; id: string; threadId: string }
   | { type: "projects-changed" }
-  | { type: "usage-updated"; usage: PlanUsage };
+  | { type: "usage-updated"; usage: PlanUsage }
+  /** Building nimis from a branch made progress (desktop app only; not persisted). */
+  | { type: "relaunch-updated"; state: RelaunchState };
+
+/** Building nimis from a branch to relaunch into it (see src/main/relaunch.ts). */
+export type RelaunchState =
+  | { status: "idle" }
+  | { status: "building"; branch: string; step: string }
+  | {
+      status: "ready";
+      branch: string;
+      commit: string;
+      subject: string;
+      /** Why relaunching into it needs confirming (its code is older than the database, say), or null. */
+      warning: string | null;
+    }
+  | { status: "failed"; branch: string; error: string };
+
+export interface RelaunchInfo {
+  /** The code the app is running: the branch (null when detached) and commit. */
+  running: { branch: string | null; commit: string };
+  state: RelaunchState;
+}
 
 /** The API the preload script exposes to the renderer as `window.nimis`. */
 export interface NimisApi {
@@ -310,6 +332,13 @@ export interface NimisApi {
 
   getSettings(): Promise<Settings>;
   updateSettings(patch: Partial<Settings>): Promise<Settings>;
+
+  /** Running nimis from a branch; null where it isn't possible (the sandbox, or an app not run from a git checkout). */
+  relaunchInfo(): Promise<RelaunchInfo | null>;
+  /** Starts building `branch` from the remote; progress arrives as relaunch-updated events. */
+  buildForRelaunch(branch: string): Promise<void>;
+  /** Quits and starts the build that's ready. Rejects if it has a warning and `confirmed` isn't set. */
+  relaunch(confirmed: boolean): Promise<void>;
 
   onEvent(listener: (event: BackendEvent) => void): () => void;
 }

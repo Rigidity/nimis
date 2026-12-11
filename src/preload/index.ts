@@ -32,6 +32,9 @@ const api: NimisApi = {
   getUsage: call("getUsage"),
   getSettings: call("getSettings"),
   updateSettings: call("updateSettings"),
+  relaunchInfo: call("relaunchInfo"),
+  buildForRelaunch: call("buildForRelaunch"),
+  relaunch: call("relaunch"),
   onEvent(listener) {
     const handler = (_e: unknown, event: BackendEvent) => listener(event);
     ipcRenderer.on("nimis:event", handler);

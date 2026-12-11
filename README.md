@@ -30,6 +30,20 @@ npm run typecheck
 npm test             # Vitest: backend flows with the fake agent, git against temporary repos, timeline logic
 ```
 
+### Running nimis from a branch
+
+When you build nimis with nimis, run it from its own copy rather than from your checkout, so edits and thread worktrees never change the app you're using:
+
+```sh
+npm run relaunch               # build main as it is on origin, quit nimis, start the new build
+npm run relaunch -- my-branch  # the same for another branch
+npm run relaunch -- old --force  # relaunch even if that code is older than nimis's database
+```
+
+In the app, Settings → **Run from a branch** does the same in two steps: Build, then Relaunch now. nimis builds into one of two copies in `~/.nimis/app` (`NIMIS_RUN_DIR` to change it), never the one it's running from or the last one it launched, and only quits once the build has succeeded; threads that were working carry on in the new one. Both share your database, so nimis asks before running code older than it. Only one nimis runs at a time.
+
+The first time, quit a nimis started some other way (`npm run dev` from an older checkout, say) yourself before running `npm run relaunch`: one that predates this can't be asked to quit.
+
 The app keeps its database at `~/Library/Application Support/nimis/nimis.db`. New worktrees go to `~/.nimis/worktrees/<project>/<thread>` by default; you can change the folder and the branch prefix in Settings.
 
 ## Browser sandbox
@@ -63,6 +77,8 @@ With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTi
 | `quiet` | Moves no usage limit by a whole point, so Claude Code sends no usage report for the turn. Every other completed turn adds 4 points to the 5-hour limit and 1 to the weekly one. |
 | anything else | Echoes the message back. |
 
+The fake sandbox also shows Settings → Run from a branch, with a build that only pretends (`src/sandbox/fakeRelaunch.ts`): a branch name containing `fail` fails to build, one containing `old` builds code older than the database, and Relaunch only logs.
+
 ## Layout
 
 ```
@@ -70,9 +86,11 @@ src/shared/types.ts       types shared by every layer, including the NimisApi co
 src/main/                 backend: SQLite store, git and worktrees, Agent SDK runner, Electron entry
   api.ts                  transport-independent handlers behind window.nimis
   backend.ts              threads, sessions, approvals, worktree setup
+  relaunch.ts             building a branch into ~/.nimis/app and relaunching into it
 src/preload/              Electron bridge: window.nimis over IPC
 src/renderer/             React UI (shadcn/ui + Tailwind CSS); httpBridge.ts provides window.nimis over HTTP in the sandbox
   src/components/ui/      shadcn/ui components, added with `npx shadcn@latest add <name>`
   src/components/ai-elements/  Vercel AI Elements (conversation, message, tool, prompt input), adapted for nimis
 src/sandbox/              browser sandbox server and fake agent
+scripts/relaunch.ts       `npm run relaunch`
 ```
