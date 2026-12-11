@@ -449,8 +449,9 @@ describe("turns", () => {
   });
 
   it("streams text in batches, then replaces it with the finished message", async () => {
-    // The fake agent sends a chunk of the reply every 3ms here, so several land in each 20ms interval.
-    const t = await makeProject({ fake: { timeScale: 0.1 }, backend: { partialIntervalMs: 20 } });
+    // The fake agent sends a chunk of the reply every 3ms here, so many land in each 60ms interval,
+    // with room to spare for timers running late on a busy machine.
+    const t = await makeProject({ fake: { timeScale: 0.1 }, backend: { partialIntervalMs: 60 } });
     const created = await t.backend.createThread({ projectId: t.project.id, prompt: "long", workspace: "local" });
     await waitFor(() => t.statusOf(created.id) === "idle", "the turn");
     const partials = t.events.flatMap((e, i) => (e.type === "thread-partial" ? [{ i, text: e.text }] : []));
@@ -474,13 +475,19 @@ describe("turns", () => {
   });
 
   it("text batched for later isn't sent once the turn is stopped", async () => {
-    const t = await makeProject({ fake: { timeScale: 0.1 }, backend: { partialIntervalMs: 200 } });
+    // A chunk every 15ms: the reply takes most of a second, so the stop lands partway through it.
+    const t = await makeProject({ fake: { timeScale: 0.5 }, backend: { partialIntervalMs: 200 } });
     const created = await t.backend.createThread({ projectId: t.project.id, prompt: "long", workspace: "local" });
     // The first text goes out at once; what follows waits for the interval, which the stop cuts short.
     await waitFor(() => t.events.some((e) => e.type === "thread-partial" && e.text), "the first streamed text");
     await t.backend.interruptThread(created.id);
     await waitFor(() => t.statusOf(created.id) === "idle", "the stopped turn");
     await new Promise((r) => setTimeout(r, 300));
+    // The stop cut the reply off: it was never finished and stored.
+    const replied = t.backend
+      .getEvents(created.id)
+      .some((e) => e.event.kind === "sdk" && JSON.stringify(e.event.message).includes("## Plan") && (e.event.message as { type: string }).type === "assistant");
+    expect(replied).toBe(false);
     const partials = t.events.flatMap((e) => (e.type === "thread-partial" ? [e.text] : []));
     expect(partials).toHaveLength(2);
     expect(partials[1]).toBeNull();
