@@ -62,6 +62,7 @@ export function installHttpBridge(): void {
     unsnoozeThread: fn("unsnoozeThread"),
     deleteThread: fn("deleteThread"),
     getEvents: fn("getEvents"),
+    searchThreads: fn("searchThreads"),
     toolImage: fn("toolImage"),
     addLink: fn("addLink"),
     removeLink: fn("removeLink"),

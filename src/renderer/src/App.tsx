@@ -79,7 +79,9 @@ import { addSnoozeLength } from "./snoozeLengths";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { useBackendState, useThreadEvents } from "./state";
 import { clockTime, timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
-import { Timeline } from "./Timeline";
+import { type MessageFocus, Timeline } from "./Timeline";
+import { SearchField, SearchResults, useSearch } from "./Search";
+import { liveResults, resultMessage } from "./searchView";
 import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
 import { UsageMeter } from "./UsageMeter";
 import {
@@ -97,7 +99,8 @@ import logoUrl from "../../../assets/icon.png";
 
 type View =
   | { kind: "empty" }
-  | { kind: "thread"; threadId: string }
+  /** `at` is a message to show, from a search result; a new object each time, so choosing it again shows it again. */
+  | { kind: "thread"; threadId: string; at?: MessageFocus }
   /** `request` tells one ask for a new thread from the next, so asking again applies `workspace` again. */
   | { kind: "new-thread"; projectId: string; workspace: Workspace; request: number }
   | { kind: "project-settings"; projectId: string }
@@ -654,6 +657,11 @@ export function App() {
   /** What the open thread's view lets the palette do; ThreadView fills it in. */
   const threadCommands = useRef<ThreadCommands | null>(null);
   const newThreadRequests = useRef(0);
+  /** What's typed in the sidebar's search field. While it has words, the sidebar shows what it finds. */
+  const [search, setSearch] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
+  const found = useSearch(search);
+  const searching = search.trim() !== "";
   useMinuteTick();
 
   // Leave views whose thread or project was deleted.
@@ -723,6 +731,8 @@ export function App() {
   const toggle = toggleIn(setCollapsed);
   const toggleSettled = toggleIn(setSettledOpen);
   const toggleSnoozed = toggleIn(setSnoozedOpen);
+
+  const openResult = (threadId: string, seq: number | null) => setView({ kind: "thread", threadId, ...(seq === null ? {} : { at: { seq } }) });
 
   const startDrag = (e: DragEvent<HTMLElement>, item: Dragging) => {
     e.dataTransfer.effectAllowed = "move";
@@ -802,7 +812,26 @@ export function App() {
           </IconButton>
         </div>
 
-        <div className="flex min-h-10 items-center justify-between pt-3 pr-2.5 pb-1 pl-4 text-xs font-medium text-muted-foreground">
+        {projects.length > 0 && (
+          <div className="px-2.5 pt-2">
+            <SearchField
+              value={search}
+              onChange={setSearch}
+              inputRef={searchRef}
+              onSubmit={() => {
+                const first = found?.query === search.trim() ? liveResults(found.results, threads)[0] : undefined;
+                if (first) openResult(first.result.threadId, resultMessage(first.result));
+              }}
+            />
+          </div>
+        )}
+
+        {searching && (
+          <nav className="flex-1 overflow-y-auto px-2 pt-2 pb-3">
+            <SearchResults found={found} threads={threads} projects={projects} activeThreadId={openThreadId} onOpen={openResult} />
+          </nav>
+        )}
+        <div className={cn("flex min-h-10 items-center justify-between pt-3 pr-2.5 pb-1 pl-4 text-xs font-medium text-muted-foreground", searching && "hidden")}>
           Projects
           {/* Labelled, with a folder icon, so it isn't mistaken for the project rows' New thread "+". Until there's a
               project, the empty state below has the same button. */}
@@ -819,7 +848,8 @@ export function App() {
         </div>
 
         <nav
-          className="flex-1 overflow-y-auto px-2 pb-3"
+          // Hidden rather than unmounted while searching, so the folds and drags in it are kept.
+          className={cn("flex-1 overflow-y-auto px-2 pb-3", searching && "hidden")}
           // Only drags no row accepted get here (accepted ones stop propagating), so hide the drop line.
           onDragOver={() => dropTarget && setDropTarget(null)}
           onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDropTarget(null)}
@@ -977,6 +1007,7 @@ export function App() {
             onPlan={usage !== null}
             settings={settings}
             commands={threadCommands}
+            focus={view.at}
           />
         )}
         {view.kind === "new-thread" && settings && currentProject && (
@@ -1135,6 +1166,7 @@ const ThreadView = memo(function ThreadView({
   onPlan,
   settings,
   commands,
+  focus,
 }: {
   thread: Thread;
   /** The project's GitHub repository, which links' refs are shown relative to. */
@@ -1147,6 +1179,8 @@ const ThreadView = memo(function ThreadView({
   settings: Settings | null;
   /** Filled in with what the command palette can do to this thread. */
   commands: RefObject<ThreadCommands | null>;
+  /** A message to scroll to, from a search result. */
+  focus?: MessageFocus;
 }) {
   const { events, loaded } = useThreadEvents(thread.id, showError);
   const browser = useBrowserPanel(thread.id);
@@ -1307,7 +1341,7 @@ const ThreadView = memo(function ThreadView({
       </header>
 
       <LinksContext.Provider value={linksContext}>
-        <Timeline threadId={thread.id} loaded={loaded} onError={showError} events={events} approvals={approvals} running={busy} settingUp={settingUp} />
+        <Timeline threadId={thread.id} loaded={loaded} onError={showError} events={events} approvals={approvals} running={busy} settingUp={settingUp} focus={focus} />
       </LinksContext.Provider>
 
       <div className="col-start-1 px-6 pb-5">
