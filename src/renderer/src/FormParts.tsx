@@ -2,10 +2,12 @@ import { Brain, Shield } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { EFFORT_LEVELS, type EffortLevel, modelOptions, PERMISSION_MODES, type PermissionMode } from "@shared/types";
+import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
-// Form pieces shared by the new-thread page, Settings and Schedules.
+// Form pieces and buttons shared by the new-thread page, Settings, the sidebar and Schedules.
 
 export const pillTrigger = "h-7! rounded-full px-2.5 text-xs gap-1.5 shadow-none";
 
@@ -75,5 +77,31 @@ export function SettingRow({ id, title, description, children, stacked }: { id?:
       </div>
       <div className={stacked ? "w-full" : "w-70 shrink-0"}>{children}</div>
     </div>
+  );
+}
+
+/** An icon-only button with a tooltip. */
+export function IconButton({
+  label,
+  onClick,
+  children,
+  className,
+  disabled,
+}: {
+  label: string;
+  onClick: () => void;
+  children: ReactNode;
+  className?: string;
+  disabled?: boolean;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button variant="ghost" size="icon-sm" aria-label={label} className={cn("text-muted-foreground", className)} onClick={onClick} disabled={disabled}>
+          {children}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
   );
 }

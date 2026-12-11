@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { cronError, cronPreset, describeCron, nextCronRun, nextRun, presetCron } from "./schedule";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cronPreset, describeCron, nextCronRun, nextRun, nextRunOrError, presetCron } from "./schedule";
 
 /** A local time. */
 const at = (y: number, mo: number, d: number, h = 0, mi = 0) => new Date(y, mo - 1, d, h, mi).getTime();
@@ -45,11 +45,38 @@ describe("nextCronRun", () => {
   });
 });
 
-describe("cronError", () => {
-  it("says what's wrong, or nothing", () => {
-    expect(cronError("0 9 * * 1-5")).toBeNull();
-    expect(cronError("0 0 31 2 *")).toMatch(/never matches/);
-    expect(cronError("nonsense")).toMatch(/five fields/);
+describe("across clock changes", () => {
+  // Node reads TZ again whenever it's set.
+  beforeEach(() => {
+    vi.stubEnv("TZ", "America/New_York");
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("never gives a time already past in the hour that repeats when clocks go back", () => {
+    // 1 November 2026: 01:00–01:59 happens twice. 06:20Z is 01:20 EST, the second time round.
+    const after = Date.UTC(2026, 10, 1, 6, 20);
+    for (const cron of ["*/15 * * * *", "30 * * * *", "* * * * *"]) expect(nextCronRun(cron, after)).toBeGreaterThan(after);
+    // Times in the repeat read as their first occurrence, which already ran: the next is after it.
+    expect(nextCronRun("30 * * * *", after)).toBe(Date.UTC(2026, 10, 1, 7, 30));
+    expect(nextCronRun("*/15 * * * *", after)).toBe(Date.UTC(2026, 10, 1, 7, 0));
+    // 9 AM that day is still 9 AM local.
+    expect(nextCronRun("0 9 * * *", after)).toBe(Date.UTC(2026, 10, 1, 14, 0));
+  });
+
+  it("runs once at a time the clocks skip, an hour later", () => {
+    // 8 March 2026: 02:00–02:59 doesn't happen. 02:30 lands at 03:30 EDT (07:30Z).
+    expect(nextCronRun("30 2 * * *", Date.UTC(2026, 2, 8, 5))).toBe(Date.UTC(2026, 2, 8, 7, 30));
+  });
+});
+
+describe("nextRunOrError", () => {
+  it("says what's wrong, or when", () => {
+    expect(nextRunOrError({ kind: "cron", cron: "0 9 * * 1-5" }, Date.now())).toHaveProperty("at");
+    expect(nextRunOrError({ kind: "cron", cron: "0 0 31 2 *" }, Date.now())).toEqual({ error: expect.stringMatching(/never matches/) });
+    expect(nextRunOrError({ kind: "cron", cron: "nonsense" }, Date.now())).toEqual({ error: expect.stringMatching(/won't do: .*five fields/) });
+    expect(nextRunOrError({ kind: "once", at: 1 }, 2)).toEqual({ error: expect.stringMatching(/has passed/) });
   });
 });
 

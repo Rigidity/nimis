@@ -80,16 +80,6 @@ function parseCron(expr: string): CronSpec {
   return { minutes, hours, days, months, weekdays, anyDay: parts[2] === "*", anyWeekday: parts[4] === "*" };
 }
 
-/** Why a cron expression won't do, or null if it's fine (it parses and matches some moment in the next few years). */
-export function cronError(expr: string): string | null {
-  try {
-    if (nextCronRun(expr, Date.now()) === null) return "That cron expression never matches a real date.";
-    return null;
-  } catch (err) {
-    return err instanceof Error ? err.message : String(err);
-  }
-}
-
 /** How far ahead nextCronRun looks: far enough for "29 Feb", which can be eight years away. */
 const SEARCH_DAYS = 366 * 9;
 
@@ -109,9 +99,9 @@ function dayMatches(spec: CronSpec, d: Date): boolean {
  */
 export function nextCronRun(expr: string, after: number): number | null {
   const spec = parseCron(expr);
-  const start = new Date(after);
-  start.setSeconds(0, 0);
-  start.setMinutes(start.getMinutes() + 1);
+  // The next whole minute, in absolute time: local-time setters would read a time in the hour that
+  // repeats when clocks go back as its first occurrence, an hour earlier, and give a time already past.
+  const start = new Date(Math.floor(after / 60_000) * 60_000 + 60_000);
   const hours = [...spec.hours].sort((a, b) => a - b);
   const minutes = [...spec.minutes].sort((a, b) => a - b);
   for (let i = 0; i < SEARCH_DAYS; i++) {
@@ -121,6 +111,7 @@ export function nextCronRun(expr: string, after: number): number | null {
       for (const m of minutes) {
         const at = new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m).getTime();
         // A time a clock change skipped lands an hour off; it still counts once, at the moment it maps to.
+        // One in the hour that repeats reads as its first occurrence, which may be past: it's skipped.
         if (at >= start.getTime()) return at;
       }
     }
@@ -132,6 +123,21 @@ export function nextCronRun(expr: string, after: number): number | null {
 export function nextRun(when: ScheduleWhen, after: number): number | null {
   if (when.kind === "once") return when.at > after ? when.at : null;
   return nextCronRun(when.cron, after);
+}
+
+/**
+ * When a schedule runs next after `after`, or why it won't: a one-off whose time has passed, or a
+ * cron expression that doesn't parse or never matches. The backend and the editor both say it this way.
+ */
+export function nextRunOrError(when: ScheduleWhen, after: number): { at: number } | { error: string } {
+  let at: number | null;
+  try {
+    at = nextRun(when, after);
+  } catch (err) {
+    return { error: `That cron expression won't do: ${err instanceof Error ? err.message : String(err)}` };
+  }
+  if (at === null) return { error: when.kind === "once" ? "That time has passed. Pick one still to come." : "That cron expression never matches a real date." };
+  return { at };
 }
 
 /** The simple repeats the UI offers; anything else is edited as a cron expression. */

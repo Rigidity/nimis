@@ -45,7 +45,7 @@ import {
   usageStopFor,
 } from "@shared/types";
 import { publicLink, type StoredQueuedMessage, type Store } from "./db";
-import { Scheduler } from "./schedules";
+import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
 import {
   addWorktree,
@@ -172,9 +172,6 @@ const SWEEP_INTERVAL_MS = 60_000;
 
 /** How long after a settled thread's cleanup was refused (it has uncommitted work, say) it's tried again. */
 const CLEANUP_RETRY_MS = 3_600_000;
-
-/** The longest delay setTimeout takes; a snooze ending later is waited for in steps. */
-const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /** How long after resuming one thread at launch the next one waits, so sessions don't all start at once. */
 const RESUME_GAP_MS = 750;
@@ -536,6 +533,7 @@ export class Backend {
         getThread: (id) => this.store.getThread(id),
         createThread: (input) => this.createThread(input),
         sendMessage: (threadId, text) => this.sendMessage(threadId, text),
+        queued: (threadId) => this.store.listQueue(threadId).map((m) => m.text),
       },
       options.scheduleTimer !== false,
     );

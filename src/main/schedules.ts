@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { nextRun } from "@shared/schedule";
+import { nextRun, nextRunOrError } from "@shared/schedule";
 import { EFFORT_LEVELS, PERMISSION_MODES, type BackendEvent, type CreateThreadInput, type Schedule, type ScheduleInput, type Thread } from "@shared/types";
 import type { Store } from "./db";
 
-/** The longest delay setTimeout takes; a run further off is waited for in steps. */
-const MAX_TIMER_MS = 2 ** 31 - 1;
+/** The longest delay setTimeout takes; a wait any longer is done in steps. */
+export const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /** What the scheduler needs from the backend to run a schedule. */
 export interface ScheduleHost {
@@ -14,12 +14,27 @@ export interface ScheduleHost {
   createThread(input: CreateThreadInput): Promise<Thread>;
   /** Sends a message to a thread as the user would; throws if it can't. */
   sendMessage(threadId: string, text: string): void;
+  /** The texts of the messages waiting in a thread's queue. */
+  queued(threadId: string): string[];
 }
 
 /** A schedule's thread was deleted: every run would fail the same way, so the schedule is paused. */
 class ThreadGoneError extends Error {
   constructor() {
-    super("Its thread was deleted, so the schedule was paused. Edit it to pick another thread, or to start a new one each time.");
+    super("Its thread was deleted, so the schedule was paused. Edit it to pick another thread (or to start a new one each time), then resume it.");
+  }
+}
+
+/**
+ * A schedule's next run after `now`, or null if it has none. Never `now` or earlier, whatever the
+ * cron reading gives, so a mistake there can't make it run again and again.
+ */
+function safeNextRun(s: Schedule, now: number): number | null {
+  try {
+    const next = nextRun(s.when, now);
+    return next !== null && next > now ? next : null;
+  } catch {
+    return null;
   }
 }
 
@@ -70,14 +85,9 @@ export class Scheduler {
 
   /** When a schedule runs next from now; throws if it never will. */
   private nextFrom(input: ScheduleInput, now: number): number {
-    let next: number | null;
-    try {
-      next = nextRun(input.when, now);
-    } catch (err) {
-      throw new Error(`That cron expression won't do: ${errorMessage(err)}`);
-    }
-    if (next === null) throw new Error(input.when.kind === "once" ? "That time has passed. Pick one still to come." : "That cron expression never matches a real date.");
-    return next;
+    const next = nextRunOrError(input.when, now);
+    if ("error" in next) throw new Error(next.error);
+    return next.at;
   }
 
   create(input: ScheduleInput): Schedule {
@@ -140,15 +150,7 @@ export class Scheduler {
     const now = this.host.now();
     const due = this.store.listSchedules().filter((s) => !s.paused && s.nextRunAt !== null && s.nextRunAt <= now);
     // Moved on before running, so a run that's slow to start (or a timer firing again) doesn't run it twice.
-    for (const s of due) {
-      let nextRunAt: number | null;
-      try {
-        nextRunAt = nextRun(s.when, now);
-      } catch {
-        nextRunAt = null;
-      }
-      this.store.saveSchedule({ ...s, nextRunAt });
-    }
+    for (const s of due) this.store.saveSchedule({ ...s, nextRunAt: safeNextRun(s, now) });
     if (due.length) this.changed();
     else this.arm();
     await Promise.all(due.map((s) => this.run(s).catch(() => {})));
@@ -178,6 +180,9 @@ export class Scheduler {
     }
     const thread = this.host.getThread(s.threadId);
     if (!thread) throw new ThreadGoneError();
+    // While the thread is busy the prompt waits in its queue. A run that finds the last one's still
+    // waiting is skipped, so a thread held at an approval overnight doesn't wake to a pile of copies.
+    if (this.host.queued(thread.id).includes(s.prompt)) throw new Error("Skipped: the prompt from its last run is still waiting in the thread's queue.");
     this.host.sendMessage(thread.id, s.prompt);
     return thread;
   }

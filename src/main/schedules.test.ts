@@ -27,7 +27,12 @@ async function scheduling() {
   return { ...t, input, threads, advance: (ms: number) => (clock += ms), now: () => clock, setClock: (ms: number) => (clock = ms) };
 }
 
-const nextHour = (ms: number) => Math.floor(ms / HOUR) * HOUR + HOUR;
+/** The next :00 on the local clock (cron runs in local time, which isn't always a whole number of hours from UTC). */
+const nextHour = (ms: number) => {
+  const d = new Date(ms);
+  d.setMinutes(60, 0, 0);
+  return d.getTime();
+};
 
 describe("schedules", () => {
   beforeEach(resetFakeUsage);
@@ -70,6 +75,43 @@ describe("schedules", () => {
     await t.backend.runDueSchedules();
     expect(t.threads()).toHaveLength(1);
     t.backend.shutdown();
+  });
+
+  it("runs once when the timer and the sweep's backstop find it due together", async () => {
+    const t = await scheduling();
+    const s = t.backend.createSchedule(t.input());
+    t.setClock(s.nextRunAt!);
+    await Promise.all([t.backend.runDueSchedules(), t.backend.runDueSchedules()]);
+    expect(t.threads()).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
+  it("runs by itself on its timer while nimis is open", async () => {
+    const t = await makeProject({ backend: { sweepIntervalMs: 0 } });
+    const s = t.backend.createSchedule({
+      projectId: t.project.id,
+      name: "",
+      prompt: "on time",
+      when: { kind: "once", at: Date.now() + 300 },
+      threadId: null,
+      workspace: "local",
+      model: "claude-haiku-5-5",
+      permissionMode: "acceptEdits",
+      effort: "low",
+    });
+    await waitFor(() => t.backend.listThreads(t.project.id).length === 1, "the scheduled thread");
+    expect(t.backend.listSchedules()[0]).toMatchObject({ id: s.id, nextRunAt: null, lastThreadId: t.backend.listThreads(t.project.id)[0].id });
+    t.backend.shutdown();
+  });
+
+  it("stops running once deleted", async () => {
+    const t = await scheduling();
+    const s = t.backend.createSchedule(t.input());
+    t.backend.deleteSchedule(s.id);
+    expect(t.events.at(-1)).toEqual({ type: "schedules-changed", schedules: [] });
+    t.setClock(s.nextRunAt!);
+    await t.backend.runDueSchedules();
+    expect(t.threads()).toHaveLength(0);
   });
 
   it("runs a one-off once, after which it's done and can't be resumed without a new time", async () => {
@@ -140,6 +182,25 @@ describe("schedules", () => {
     await t.backend.runDueSchedules();
     expect(t.backend.listSchedules()[0]).toMatchObject({ paused: true, nextRunAt: null, lastError: expect.stringMatching(/thread was deleted/) });
     await expect(t.backend.runScheduleNow(s.id)).rejects.toThrow(/thread was deleted/);
+    // Editing it to start new threads clears the reason; it stays paused until resumed.
+    expect(t.backend.updateSchedule(s.id, t.input({ threadId: null }))).toMatchObject({ paused: true, lastError: null });
+  });
+
+  it("doesn't pile up copies in a busy thread's queue: a run whose last copy is still waiting is skipped", async () => {
+    const t = await scheduling();
+    // Held at an approval, so messages to it wait in its queue.
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local", permissionMode: "default" });
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
+    const s = t.backend.createSchedule(t.input({ threadId: thread.id, prompt: "check again" }));
+    t.setClock(s.nextRunAt!);
+    await t.backend.runDueSchedules();
+    expect(t.queued(thread.id)).toEqual(["check again"]);
+    expect(t.backend.listSchedules()[0].lastError).toBeNull();
+    t.advance(HOUR);
+    await t.backend.runDueSchedules();
+    expect(t.queued(thread.id)).toEqual(["check again"]);
+    expect(t.backend.listSchedules()[0]).toMatchObject({ nextRunAt: s.nextRunAt! + 2 * HOUR, lastError: expect.stringMatching(/still waiting in the thread's queue/) });
+    t.backend.shutdown();
   });
 
   it("is refused while work is stopped at the usage limit, says why, and runs again at its next time", async () => {
@@ -152,6 +213,20 @@ describe("schedules", () => {
     await waitFor(() => reopened.backend.listSchedules()[0].lastRunAt !== null, "the run at launch");
     expect(reopened.backend.listThreads(t.project.id)).toHaveLength(0);
     expect(reopened.backend.listSchedules()[0]).toMatchObject({ paused: false, nextRunAt: s.nextRunAt! + HOUR, lastError: expect.stringMatching(/nimis stopped all work/) });
+  });
+
+  it("is refused while work is stopped when it writes to an existing thread", async () => {
+    const t = await scheduling();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    const s = t.backend.createSchedule(t.input({ threadId: thread.id, prompt: "check again" }));
+    t.backend.shutdown();
+    t.store.setSetting("planUsage", { windows: [{ id: "seven_day", utilization: 0.95, resetsAt: s.nextRunAt! + 10 * HOUR, status: "allowed" }], at: t.now() } satisfies PlanUsage);
+    t.store.setSetting("usageStopPercent", 90);
+    const reopened = await makeBackend(t.dir, { backend: { sweepIntervalMs: 0, scheduleTimer: false, now: () => s.nextRunAt! } });
+    await waitFor(() => reopened.backend.listSchedules()[0].lastRunAt !== null, "the run at launch");
+    expect(reopened.backend.listSchedules()[0].lastError).toMatch(/nimis stopped all work/);
+    expect(reopened.eventKinds(thread.id).filter((k) => k === "user")).toHaveLength(1);
   });
 
   it("goes with its project", async () => {
@@ -168,6 +243,8 @@ describe("schedules", () => {
     t.backend.setSchedulePaused(s.id, true);
     expect(() => t.backend.updateSchedule(s.id, t.input({ when: { kind: "once", at: t.now() - 1 } }))).toThrow(/has passed/);
     expect(t.backend.updateSchedule(s.id, t.input({ name: "Renamed", when: { kind: "cron", cron: "30 * * * *" } }))).toMatchObject({ name: "Renamed", paused: true, nextRunAt: null });
-    expect(t.backend.setSchedulePaused(s.id, false).nextRunAt).toBe(Math.floor(t.now() / HOUR) * HOUR + (t.now() % HOUR < 30 * MINUTE ? 30 * MINUTE : 90 * MINUTE));
+    const half = new Date(t.now());
+    half.setMinutes(half.getMinutes() < 30 ? 30 : 90, 0, 0);
+    expect(t.backend.setSchedulePaused(s.id, false).nextRunAt).toBe(half.getTime());
   });
 });

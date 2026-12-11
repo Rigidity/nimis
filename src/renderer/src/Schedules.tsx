@@ -1,5 +1,5 @@
 import { CalendarClock, GitBranch, HardDrive, Pause, Pencil, Play, Plus, Trash2, Zap } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { describeCron, WEEKDAYS } from "@shared/schedule";
 import type { Project, Schedule, Settings, Thread } from "@shared/types";
@@ -19,11 +19,10 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { showError } from "./errors";
-import { EffortSelect, FormPage, ModelSelect, OptionSelect, PermissionSelect, SettingRow } from "./FormParts";
+import { EffortSelect, FormPage, IconButton, ModelSelect, OptionSelect, PermissionSelect, SettingRow } from "./FormParts";
 import { draftFrom, draftInput, draftNextRun, NEW_THREAD, newDraft, REPEATS, type ScheduleDraft } from "./scheduleDraft";
-import { clockTime, timeAgoPhrase, timeUntil } from "./time";
+import { clockTime, timeAgoPhrase, timeUntil, useMinuteTick } from "./time";
 
 /** Every schedule, kept current from the backend's schedules-changed events. */
 function useSchedules(): Schedule[] | null {
@@ -62,6 +61,8 @@ export function SchedulesView({
   openThread: (threadId: string) => void;
 }) {
   const schedules = useSchedules();
+  // Keeps "in 45m" and "5m ago" current, here and in the editor.
+  useMinuteTick();
   /** The schedule being edited: "new", or its id. */
   const [editing, setEditing] = useState<string | null>(null);
   const editingSchedule = schedules?.find((s) => s.id === editing);
@@ -150,7 +151,7 @@ function ScheduleCard({
           <p className="mt-0.5 text-xs text-muted-foreground">
             {whenText(s)} · {project?.name ?? "Unknown project"} ·{" "}
             {s.threadId === null ? (
-              `new ${s.workspace === "worktree" ? "worktree" : "local"} thread`
+              `new ${s.workspace} thread`
             ) : target ? (
               <button type="button" className="underline-offset-2 hover:underline" onClick={() => openThread(target.id)}>
                 to “{target.title}”
@@ -161,18 +162,18 @@ function ScheduleCard({
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
-          <CardButton label="Run now" onClick={() => void runNow()} disabled={running}>
+          <IconButton label="Run now" onClick={() => void runNow()} disabled={running}>
             <Zap />
-          </CardButton>
-          <CardButton label={s.paused ? "Resume" : "Pause"} onClick={() => window.nimis.setSchedulePaused(s.id, !s.paused).catch(showError)} disabled={done}>
+          </IconButton>
+          <IconButton label={s.paused ? "Resume" : "Pause"} onClick={() => window.nimis.setSchedulePaused(s.id, !s.paused).catch(showError)} disabled={done}>
             {s.paused ? <Play /> : <Pause />}
-          </CardButton>
-          <CardButton label="Edit" onClick={onEdit}>
+          </IconButton>
+          <IconButton label="Edit" onClick={onEdit}>
             <Pencil />
-          </CardButton>
-          <CardButton label="Delete" onClick={() => setDeleting(true)}>
+          </IconButton>
+          <IconButton label="Delete" onClick={() => setDeleting(true)}>
             <Trash2 />
-          </CardButton>
+          </IconButton>
         </div>
       </div>
       <p className="line-clamp-2 text-xs whitespace-pre-wrap text-muted-foreground/80">{s.prompt}</p>
@@ -213,19 +214,6 @@ function ScheduleCard({
         </AlertDialogContent>
       </AlertDialog>
     </Card>
-  );
-}
-
-function CardButton({ label, onClick, disabled, children }: { label: string; onClick: () => void; disabled?: boolean; children: ReactNode }) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Button variant="ghost" size="icon-sm" aria-label={label} className="text-muted-foreground" onClick={onClick} disabled={disabled}>
-          {children}
-        </Button>
-      </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
-    </Tooltip>
   );
 }
 

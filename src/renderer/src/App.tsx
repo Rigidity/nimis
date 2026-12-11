@@ -79,7 +79,7 @@ import { type OpenApps, OpenInButtons, OpenInMenuItems } from "./OpenIn";
 import { QueuePanel } from "./QueuePanel";
 import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, composerUploads, useHasAttachments, useSendGuard } from "./ComposerAttachments";
 import { addSnoozeLength } from "./snoozeLengths";
-import { EffortSelect, FormPage, ModelSelect, OptionSelect, PermissionSelect, pillTrigger, SettingRow } from "./FormParts";
+import { EffortSelect, FormPage, IconButton, ModelSelect, OptionSelect, PermissionSelect, pillTrigger, SettingRow } from "./FormParts";
 import { SchedulesView } from "./Schedules";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { useBackendState, useThreadEvents } from "./state";
@@ -143,32 +143,6 @@ function wakeText(thread: Thread, long = false): string {
 
 function basename(path: string): string {
   return path.split("/").filter(Boolean).pop() ?? path;
-}
-
-/** An icon-only button with a tooltip. */
-function IconButton({
-  label,
-  onClick,
-  children,
-  className,
-  disabled,
-}: {
-  label: string;
-  onClick: () => void;
-  children: ReactNode;
-  className?: string;
-  disabled?: boolean;
-}) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Button variant="ghost" size="icon-sm" aria-label={label} className={cn("text-muted-foreground", className)} onClick={onClick} disabled={disabled}>
-          {children}
-        </Button>
-      </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
-    </Tooltip>
-  );
 }
 
 /** A thread's title, shimmering while nimis generates a new one. */

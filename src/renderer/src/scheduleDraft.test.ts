@@ -58,7 +58,7 @@ describe("schedule drafts", () => {
 
   it("says why it can't run: a time that's passed, a missing date or a broken cron expression", () => {
     const d = { ...newDraft("p", settings, now), prompt: "go" };
-    expect(draftNextRun({ ...d, repeat: "once", onceAt: "2026-12-10T08:00" }, now)).toEqual({ error: "That time has passed." });
+    expect(draftNextRun({ ...d, repeat: "once", onceAt: "2026-12-10T08:00" }, now)).toEqual({ error: expect.stringMatching(/has passed/) });
     expect(draftNextRun({ ...d, repeat: "once", onceAt: "" }, now)).toEqual({ error: "Pick a date and time." });
     expect(draftNextRun({ ...d, repeat: "custom", cron: "0 9 * *" }, now)).toMatchObject({ error: expect.stringMatching(/five fields/) });
   });

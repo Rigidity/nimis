@@ -1,6 +1,6 @@
 // The schedule editor's form, and turning it into a schedule and back. Kept free of React so it's testable.
 
-import { cronPreset, nextRun, presetCron, type RepeatPreset, type ScheduleWhen } from "@shared/schedule";
+import { cronPreset, nextRunOrError, presetCron, type RepeatPreset, type ScheduleWhen } from "@shared/schedule";
 import type { EffortLevel, PermissionMode, Schedule, ScheduleInput, Settings, Workspace } from "@shared/types";
 
 export type Repeat = "once" | RepeatPreset["kind"];
@@ -135,14 +135,7 @@ export function draftWhen(d: ScheduleDraft): ScheduleWhen | null {
 /** When the form's schedule would next run, or why it can't: a time that's passed, or a cron expression that won't do. */
 export function draftNextRun(d: ScheduleDraft, now = Date.now()): { at: number } | { error: string } {
   const when = draftWhen(d);
-  if (!when) return { error: "Pick a date and time." };
-  try {
-    const at = nextRun(when, now);
-    if (at === null) return { error: when.kind === "once" ? "That time has passed." : "That cron expression never matches a real date." };
-    return { at };
-  } catch (err) {
-    return { error: err instanceof Error ? err.message : String(err) };
-  }
+  return when ? nextRunOrError(when, now) : { error: "Pick a date and time." };
 }
 
 /** What to save, or null if the form isn't complete. */
