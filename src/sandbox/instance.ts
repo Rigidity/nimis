@@ -18,6 +18,17 @@ export interface FolderLock {
   release(): void;
 }
 
+const SQLITE_BUSY = 5;
+const SQLITE_NOTADB = 26;
+
+function readOwner(dir: string): LockOwner {
+  try {
+    return JSON.parse(readFileSync(join(dir, "sandbox.json"), "utf8")) as LockOwner;
+  } catch {
+    return {}; // Not written yet, or the holder is between writes.
+  }
+}
+
 /**
  * Takes a data folder for this process, or returns who holds it.
  *
@@ -27,19 +38,28 @@ export interface FolderLock {
  * Who holds it goes in `sandbox.json` next to it, for the refusal message only.
  */
 export function lockFolder(dir: string): { lock: FolderLock } | { owner: LockOwner } {
-  const db = new DatabaseSync(join(dir, "sandbox.lock"));
-  try {
-    db.exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;");
-  } catch {
-    db.close();
-    let owner: LockOwner = {};
+  const file = join(dir, "sandbox.lock");
+  let db: DatabaseSync | undefined;
+  for (let attempt = 0; !db; attempt++) {
+    let candidate: DatabaseSync | undefined;
     try {
-      owner = JSON.parse(readFileSync(join(dir, "sandbox.json"), "utf8")) as LockOwner;
-    } catch {
-      // Not written yet, or the holder is between writes.
+      candidate = new DatabaseSync(file);
+      candidate.exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;");
+      db = candidate;
+    } catch (err) {
+      candidate?.close();
+      const code = (err as { errcode?: number }).errcode;
+      if (code === SQLITE_BUSY) return { owner: readOwner(dir) };
+      // Not a database, such as a lock file from before it was one. Nothing can hold a lock on
+      // it, so it's safe to replace.
+      if (code === SQLITE_NOTADB && attempt === 0) {
+        rmSync(file, { force: true });
+        continue;
+      }
+      throw new Error(`Could not lock ${dir} (${file}): ${err instanceof Error ? err.message : String(err)}`);
     }
-    return { owner };
   }
+  const held = db;
   const info = join(dir, "sandbox.json");
   const write = (owner: LockOwner) => writeFileSync(info, JSON.stringify(owner));
   write({ pid: process.pid });
@@ -51,7 +71,7 @@ export function lockFolder(dir: string): { lock: FolderLock } | { owner: LockOwn
         if (released) return;
         released = true;
         rmSync(info, { force: true });
-        db.close();
+        held.close();
       },
     },
   };

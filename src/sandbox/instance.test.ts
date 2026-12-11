@@ -32,6 +32,17 @@ describe("data folder lock", () => {
     if ("lock" in second) second.lock.release();
   });
 
+  it("replaces a lock file that isn't a database", () => {
+    writeFileSync(join(dir, "sandbox.lock"), JSON.stringify({ pid: 1, url: "http://127.0.0.1:4791" }));
+    const result = lockFolder(dir);
+    expect("lock" in result).toBe(true);
+    if ("lock" in result) result.lock.release();
+  });
+
+  it("reports a folder it can't lock as an error, not as held", () => {
+    expect(() => lockFolder(join(dir, "missing"))).toThrow(/^Could not lock/);
+  });
+
   // Holds the folder in a child process, printing "locked" or "refused" and holding a won lock until killed or done.
   // Run with node directly rather than the tsx CLI, which runs the script in a child that a kill wouldn't reach.
   // From the repo root, where `--import tsx` resolves (the test setup moves into a temporary folder).
