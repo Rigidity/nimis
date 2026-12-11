@@ -2,8 +2,9 @@
 // What it does depends on the model named in workerData.repo:
 //   "...fail..."   fails to load
 //   "...crash..."  exits while transcribing
-//   "...cached..." loads with no download (its progress arrives complete at once)
+//   "...cached..." loads with no download, so reports no progress
 //   "...slow..."   takes half a second per transcription
+//   "...lazy..."   takes half a second to load
 //   anything else  "downloads" in two steps, then answers with how many samples it heard.
 
 import { parentPort, workerData } from "node:worker_threads";
@@ -12,11 +13,9 @@ const { repo } = workerData;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function load() {
-  await sleep(10);
+  await sleep(repo.includes("lazy") ? 500 : 10);
   if (repo.includes("fail")) throw new Error("no network");
-  if (repo.includes("cached")) {
-    parentPort.postMessage({ type: "progress", loaded: 100, total: 100 });
-  } else {
+  if (!repo.includes("cached")) {
     parentPort.postMessage({ type: "progress", loaded: 40, total: 100 });
     await sleep(10);
     parentPort.postMessage({ type: "progress", loaded: 100, total: 100 });

@@ -3,16 +3,16 @@
 // about two seconds, so the progress shows; each transcription takes half a second and says how long
 // the recording was.
 
-import type { SpeechState, VoiceModel } from "@shared/types";
+import type { SpeechState } from "@shared/types";
 import { SPEECH_SAMPLE_RATE } from "@shared/pcm";
-import type { SpeechEngine } from "../main/speech";
+import type { SpeechEngine, SpeechModel } from "../main/speech";
 
 /** The size the fake download pretends to be, in bytes. */
 const FAKE_MODEL_BYTES = 77_000_000;
 
 export class FakeSpeech implements SpeechEngine {
   private current: SpeechState = { status: "idle" };
-  private loading: { model: VoiceModel; done: Promise<void> } | null = null;
+  private loading: { model: SpeechModel; done: Promise<void> } | null = null;
 
   constructor(
     private readonly emit: (state: SpeechState) => void,
@@ -23,12 +23,11 @@ export class FakeSpeech implements SpeechEngine {
     return this.current;
   }
 
-  prepare(model: VoiceModel): void {
-    if (model === "off") throw new Error("Voice input is off in Settings.");
+  prepare(model: SpeechModel): void {
     void this.load(model);
   }
 
-  async transcribe(model: VoiceModel, pcm: Float32Array): Promise<string> {
+  async transcribe(model: SpeechModel, pcm: Float32Array): Promise<string> {
     await this.load(model);
     await sleep(this.delays.transcribe);
     const seconds = (pcm.length / SPEECH_SAMPLE_RATE).toFixed(1);
@@ -37,11 +36,10 @@ export class FakeSpeech implements SpeechEngine {
 
   close(): void {}
 
-  private load(model: VoiceModel): Promise<void> {
-    if (model === "off") return Promise.reject(new Error("Voice input is off in Settings."));
+  private load(model: SpeechModel): Promise<void> {
     if (this.loading?.model === model) return this.loading.done;
     // Taken before the download starts, so its first progress counts as this model's.
-    const loading: { model: VoiceModel; done: Promise<void> } = { model, done: Promise.resolve() };
+    const loading: { model: SpeechModel; done: Promise<void> } = { model, done: Promise.resolve() };
     this.loading = loading;
     loading.done = (async () => {
       const steps = 10;

@@ -7,7 +7,7 @@ import type { SpeechState } from "@shared/types";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { PromptInputButton } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
-import { showError } from "./errors";
+import { errorText, showError } from "./errors";
 import {
   formatElapsed,
   HOLD_MS,
@@ -27,6 +27,8 @@ interface Recording {
   cancelled: boolean;
   stream?: MediaStream;
   recorder?: MediaRecorder;
+  /** Settles when the recorder has stopped, whoever stopped it, with all it recorded in `chunks`. */
+  stopped?: Promise<unknown>;
   chunks: Blob[];
   meter?: AudioContext;
   frame?: number;
@@ -97,6 +99,14 @@ export function VoiceInput({ enabled, disabled, onText }: { enabled: boolean; di
     recorder.ondataavailable = (e) => {
       if (e.data.size) r.chunks.push(e.data);
     };
+    r.stopped = new Promise((resolve) => recorder.addEventListener("stop", resolve, { once: true }));
+    // The browser stops it by itself when the microphone goes away (unplugged, AirPods disconnected):
+    // transcribe what it got.
+    recorder.addEventListener("stop", () => {
+      if (recording.current !== r) return;
+      toast("The microphone stopped, so the recording ended there.");
+      void actions.current.stop();
+    });
     recorder.start();
     r.timeout = window.setTimeout(() => void stop(), MAX_RECORDING_MS);
     watchLevel(r, stream, meterEl);
@@ -114,9 +124,8 @@ export function VoiceInput({ enabled, disabled, onText }: { enabled: boolean; di
     setPhase("transcribing");
     try {
       const recorder = r.recorder;
-      const stopped = new Promise((resolve) => recorder.addEventListener("stop", resolve, { once: true }));
-      recorder.stop();
-      await stopped;
+      if (recorder.state !== "inactive") recorder.stop();
+      await r.stopped;
       release(r);
       const samples = await decodeRecording(new Blob(r.chunks, { type: recorder.mimeType }));
       if (!samples || isSilent(samples)) return void toast(NOTHING_HEARD);
@@ -267,7 +276,7 @@ function useSpeechState(): SpeechState {
   return state;
 }
 
-/** How long the recording has been going, updated each second. */
+/** How long the recording has been going, checked a few times a second so the seconds turn over on time. */
 function Elapsed({ since }: { since: number }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -309,7 +318,7 @@ async function decodeRecording(blob: Blob): Promise<Float32Array | null> {
   } catch (err) {
     // Stopped before the microphone sent anything: there's only a header, which won't decode.
     if (blob.size < EMPTY_RECORDING_BYTES) return null;
-    throw new Error(`The recording couldn't be read: ${err instanceof Error ? err.message : String(err)}`);
+    throw new Error(`The recording couldn't be read: ${errorText(err)}`);
   }
   if (audio.numberOfChannels === 1) return audio.getChannelData(0);
   const mono = new Float32Array(audio.length);
@@ -327,5 +336,5 @@ function microphoneError(err: unknown): string {
     return "nimis isn't allowed to use the microphone. Allow it in System Settings → Privacy & Security → Microphone, then try again.";
   }
   if (name === "NotFoundError") return "No microphone was found.";
-  return `The microphone couldn't be started: ${err instanceof Error ? err.message : String(err)}`;
+  return `The microphone couldn't be started: ${errorText(err)}`;
 }

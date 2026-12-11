@@ -6,7 +6,7 @@ import { encodePcm16 } from "@shared/pcm";
 import { FakeSpeech } from "../sandbox/fakeSpeech";
 import { makeBackend, tempDir, waitFor } from "../test/helpers";
 import { createHandlers, type HostServices } from "./api";
-import { removePartialDownloads, WhisperSpeech } from "./speech";
+import { removePartialDownloads, type SpeechModel, WhisperSpeech } from "./speech";
 
 // The worker is a stand-in that speaks the same messages (see fakeSpeechWorker.mjs); the real one
 // would download a model.
@@ -18,7 +18,7 @@ function makeSpeech(idleMs?: number) {
   return { speech, states };
 }
 
-const model = (name: string) => name as VoiceModel;
+const model = (name: string) => name as SpeechModel;
 const samples = (n: number) => new Float32Array(n);
 
 describe("WhisperSpeech", () => {
@@ -43,7 +43,7 @@ describe("WhisperSpeech", () => {
     const { speech, states } = makeSpeech();
     try {
       await speech.transcribe(model("whisper-cached"), samples(10));
-      expect(states.map((s) => s.status)).toEqual(["loading", "loading", "ready"]);
+      expect(states.map((s) => s.status)).toEqual(["loading", "ready"]);
     } finally {
       speech.close();
     }
@@ -59,12 +59,6 @@ describe("WhisperSpeech", () => {
     } finally {
       speech.close();
     }
-  });
-
-  it("refuses when voice input is off", async () => {
-    const { speech } = makeSpeech();
-    expect(() => speech.prepare("off")).toThrow(/off in Settings/);
-    await expect(speech.transcribe("off", samples(1))).rejects.toThrow(/off in Settings/);
   });
 
   it("switches models, failing what was waiting on the old one", async () => {
@@ -112,6 +106,19 @@ describe("WhisperSpeech", () => {
       expect(await speech.transcribe(model("whisper-slow"), samples(3))).toBe("onnx-community/whisper-slow heard 3 samples");
       expect(speech.state().status).toBe("ready");
       await waitFor(() => speech.state().status === "idle", "the model to be unloaded");
+    } finally {
+      speech.close();
+    }
+  });
+
+  it("doesn't unload a model that's still loading", async () => {
+    const { speech, states } = makeSpeech(100);
+    try {
+      // Loading takes longer than the idle time, with nothing waiting on it.
+      speech.prepare(model("whisper-lazy"));
+      await waitFor(() => speech.state().status === "ready", "the model to load");
+      expect(states.map((s) => s.status)).not.toContain("idle");
+      await waitFor(() => speech.state().status === "idle", "the model to be unloaded once it's ready and unused");
     } finally {
       speech.close();
     }

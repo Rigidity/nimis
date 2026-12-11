@@ -9,13 +9,16 @@ import { Worker } from "node:worker_threads";
 import type { SpeechState, VoiceModel } from "@shared/types";
 import type { SpeechWorkerData, SpeechWorkerMessage, SpeechWorkerRequest } from "./speechWorker";
 
+/** A speech model to load: any but "off", which api.ts refuses before it gets here. */
+export type SpeechModel = Exclude<VoiceModel, "off">;
+
 /** What transcribes voice input: Whisper (WhisperSpeech), or a stand-in in the fake sandbox. */
 export interface SpeechEngine {
   state(): SpeechState;
   /** Starts loading `model` (downloading it if needed), unless it's loaded or loading. */
-  prepare(model: VoiceModel): void;
+  prepare(model: SpeechModel): void;
   /** Transcribes 16 kHz mono samples with `model`, loading it first if needed. */
-  transcribe(model: VoiceModel, pcm: Float32Array): Promise<string>;
+  transcribe(model: SpeechModel, pcm: Float32Array): Promise<string>;
   /** Stops any work and frees the model. */
   close(): void;
 }
@@ -25,7 +28,7 @@ const IDLE_MS = 10 * 60_000;
 
 /** The worker running one model, and the transcriptions waiting on it. */
 interface Loaded {
-  model: VoiceModel;
+  model: SpeechModel;
   worker: Worker;
   pending: Map<number, { resolve: (text: string) => void; reject: (err: Error) => void }>;
 }
@@ -51,12 +54,12 @@ export class WhisperSpeech implements SpeechEngine {
     return this.current;
   }
 
-  prepare(model: VoiceModel): void {
+  prepare(model: SpeechModel): void {
     this.load(model);
     this.touch();
   }
 
-  async transcribe(model: VoiceModel, pcm: Float32Array): Promise<string> {
+  async transcribe(model: SpeechModel, pcm: Float32Array): Promise<string> {
     const loaded = this.load(model);
     const id = this.nextId++;
     const done = new Promise<string>((resolve, reject) => loaded.pending.set(id, { resolve, reject }));
@@ -76,8 +79,7 @@ export class WhisperSpeech implements SpeechEngine {
   }
 
   /** The worker for `model`, started if it isn't running (replacing one for another model). */
-  private load(model: VoiceModel): Loaded {
-    if (model === "off") throw new Error("Voice input is off in Settings.");
+  private load(model: SpeechModel): Loaded {
     if (this.loaded?.model === model) return this.loaded;
     this.unload(new Error("The voice input model was changed in Settings."));
     // A download cut short (nimis quit, the model changed) leaves its partial file behind.
@@ -99,7 +101,7 @@ export class WhisperSpeech implements SpeechEngine {
       if (this.loaded !== loaded) return;
       switch (m.type) {
         case "progress":
-          // Read from disk, the progress arrives all at once; downloading, it creeps up.
+          // Once it's all downloaded, it's loaded from disk.
           if (m.loaded < m.total) this.setState({ status: "downloading", model, loaded: m.loaded, total: m.total });
           else this.setState({ status: "loading", model });
           break;
@@ -141,7 +143,8 @@ export class WhisperSpeech implements SpeechEngine {
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
-      if (this.loaded?.pending.size) return this.touch();
+      // Not while something waits on it, or while it's still downloading or loading: that would start it over.
+      if (this.loaded?.pending.size || this.current.status === "downloading" || this.current.status === "loading") return this.touch();
       this.unload(new Error("Voice input was unloaded."));
     }, this.options.idleMs ?? IDLE_MS);
     this.idleTimer.unref();

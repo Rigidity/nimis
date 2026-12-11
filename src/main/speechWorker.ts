@@ -4,7 +4,10 @@
 // workerData names the model and the folder models are kept in. The worker loads the model as it
 // starts (downloading it the first time), says how that goes, then answers transcription requests.
 
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
+import { downloadReporter } from "./speechProgress";
 
 /** What the worker is started with. */
 export interface SpeechWorkerData {
@@ -19,6 +22,7 @@ export type SpeechWorkerRequest = { id: number; pcm: Float32Array };
 
 /** What the worker reports. */
 export type SpeechWorkerMessage =
+  /** Downloading the model (only sent when it isn't already on disk). */
   | { type: "progress"; loaded: number; total: number }
   | { type: "ready" }
   | { type: "load-failed"; error: string }
@@ -37,17 +41,12 @@ async function load(): Promise<Transcriber> {
   env.cacheDir = cacheDir;
   // Only what's downloaded into cacheDir, never a "models" folder that happens to sit beside the package.
   env.allowLocalModels = false;
-  // Progress comes for every few kilobytes; pass it on once per whole percent.
-  let lastPercent = -1;
   const transcriber = await pipeline("automatic-speech-recognition", repo, {
     dtype: "q8",
-    progress_callback: (info) => {
-      if (info.status !== "progress_total" || !info.total) return;
-      const percent = Math.floor((info.loaded / info.total) * 100);
-      if (percent === lastPercent) return;
-      lastPercent = percent;
-      post({ type: "progress", loaded: info.loaded, total: info.total });
-    },
+    progress_callback: downloadReporter(
+      (name, file) => existsSync(join(cacheDir, name, file)),
+      (loaded, total) => post({ type: "progress", loaded, total }),
+    ),
   });
   return transcriber as unknown as Transcriber;
 }

@@ -84,7 +84,7 @@ export function useBackendState() {
         case "thread-attention":
           break; // An alert; handled by useAttentionAlerts.
         case "speech-updated":
-          break; // Handled by useVoiceInput (VoiceInput.tsx).
+          break; // Handled by useSpeechState (VoiceInput.tsx).
         default: {
           const unhandled: never = e;
           void unhandled;
