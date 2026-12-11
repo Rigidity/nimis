@@ -60,8 +60,11 @@ export interface RunnerHooks {
     signal: AbortSignal,
     /** Set when a sub-agent made the call: its task id. */
     agentId?: string,
-    /** Whether one of the user's own `permissions.ask` rules made Claude Code ask. */
-    askRule?: boolean,
+    /**
+     * Whether this is only one of Claude Code's safety checks (a write to .git, .claude or a shell config
+     * file, a dangerous rm...), not a question for the user or one of their own ask rules or hooks.
+     */
+    safetyCheck?: boolean,
   ): Promise<PermissionResult>;
   /** The session ended, either because it was stopped or because it failed. */
   onExit(error: Error | null): void;
@@ -117,6 +120,26 @@ export const readTranscript: TranscriptReader = async (sessionId, cwd) => {
 };
 
 /**
+ * The fields the SDK passes to canUseTool at run time but leaves out of its CanUseTool type (sdk.mjs
+ * copies them from the control request; sdk.d.ts documents them there as decision_reason_type and
+ * requires_user_interaction).
+ */
+interface AskDetails {
+  decisionReasonType?: string;
+  requiresUserInteraction?: boolean;
+  matchedAskRule?: unknown;
+}
+
+/**
+ * Whether Claude Code asks only because of one of its safety checks. A compound Bash command reports
+ * "subcommandResults" whether a safety check or an ask rule is nested inside, so it doesn't count.
+ * Without the type (an older CLI), it doesn't either.
+ */
+export function isSafetyCheck(options: AskDetails): boolean {
+  return options.decisionReasonType === "safetyCheck" && !options.requiresUserInteraction && options.matchedAskRule === undefined;
+}
+
+/**
  * Owns one live Claude Code session for a thread. The session stays open between turns,
  * so follow-up messages go to the same process; after an app restart the thread resumes
  * from its stored session id.
@@ -151,8 +174,10 @@ export class ThreadRunner implements AgentRunner {
         },
         // Sub-agents' text and thinking too, not only their tool calls, so their whole chat can be shown.
         forwardSubagentText: true,
-        canUseTool: (toolName, input, { signal, decisionReason, toolUseID, agentID, matchedAskRule }) =>
-          hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID, matchedAskRule !== undefined),
+        canUseTool: (toolName, input, options) => {
+          const { signal, decisionReason, toolUseID, agentID } = options;
+          return hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID, isSafetyCheck(options));
+        },
       },
     });
     this.q = q;

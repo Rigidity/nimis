@@ -245,38 +245,45 @@ describe("attention", () => {
     for (const a of t.backend.pendingApprovals()) t.backend.resolveApproval(a.id, false);
   });
 
-  it("answers safety checks in bypass mode as the setting says, but still asks questions and ask-rule calls", async () => {
+  it("answers safety checks in bypass mode as the setting says, and asks about everything else", async () => {
     const t = await makeProject();
     const thread = await local(t, "hello", { permissionMode: "default" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
     const backend = t.backend as unknown as {
-      requestApproval(id: string, tool: string, input: Record<string, unknown>, toolUseId: string, reason: string | undefined, signal: AbortSignal, agentId?: string, askRule?: boolean): Promise<{ behavior: string }>;
+      requestApproval(id: string, tool: string, input: Record<string, unknown>, toolUseId: string, reason: string | undefined, signal: AbortSignal, agentId?: string, safetyCheck?: boolean): Promise<{ behavior: string }>;
     };
-    const ask = (tool: string, toolUseId: string, askRule = false) => backend.requestApproval(thread.id, tool, { command: "rm -rf x" }, toolUseId, "safety", new AbortController().signal, undefined, askRule);
+    const ask = (toolUseId: string, safetyCheck = true) => backend.requestApproval(thread.id, "Bash", { command: "rm -rf x" }, toolUseId, "safety", new AbortController().signal, undefined, safetyCheck);
     const pending = () => t.backend.pendingApprovals().map((a) => a.toolUseId);
+    const denyAll = () => {
+      for (const a of t.backend.pendingApprovals()) t.backend.resolveApproval(a.id, false);
+    };
 
     // The setting only applies in bypass mode.
     await t.backend.updateSettings({ bypassAsks: "approve" });
-    void ask("Bash", "toolu_1");
+    void ask("toolu_1");
     expect(pending()).toEqual(["toolu_1"]);
-    t.backend.resolveApproval(t.backend.pendingApprovals()[0]!.id, false);
+    denyAll();
 
     await t.backend.setPermissionMode(thread.id, "bypassPermissions");
-    expect(await ask("Bash", "toolu_2")).toMatchObject({ behavior: "allow" });
-    void ask("AskUserQuestion", "toolu_3");
-    void ask("Bash", "toolu_4", true);
-    expect(pending()).toEqual(["toolu_3", "toolu_4"]);
-    for (const a of t.backend.pendingApprovals()) t.backend.resolveApproval(a.id, false);
+    expect(await ask("toolu_2")).toMatchObject({ behavior: "allow" });
+    expect(t.statusOf(thread.id)).toBe("idle");
+    // Not a safety check (an ask rule, a hook, a question for the user): it asks.
+    void ask("toolu_3", false);
+    expect(pending()).toEqual(["toolu_3"]);
+    denyAll();
 
     await t.backend.updateSettings({ bypassAsks: "reject" });
-    expect(await ask("Bash", "toolu_5")).toMatchObject({ behavior: "deny" });
+    expect(await ask("toolu_4")).toMatchObject({ behavior: "deny" });
     expect(pending()).toEqual([]);
-    expect(t.backend.getEvents(thread.id).some((e) => e.event.kind === "denied" && e.event.toolUseId === "toolu_5")).toBe(true);
+    expect(t.backend.getEvents(thread.id).some((e) => e.event.kind === "denied" && e.event.toolUseId === "toolu_4")).toBe(true);
+    void ask("toolu_5", false);
+    expect(pending()).toEqual(["toolu_5"]);
+    denyAll();
 
     await t.backend.updateSettings({ bypassAsks: "ask" });
-    void ask("Bash", "toolu_6");
+    void ask("toolu_6");
     expect(pending()).toEqual(["toolu_6"]);
-    t.backend.resolveApproval(t.backend.pendingApprovals()[0]!.id, false);
+    denyAll();
 
     await expect(t.backend.updateSettings({ bypassAsks: "always" as never })).rejects.toThrow();
   });

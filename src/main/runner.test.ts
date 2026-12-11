@@ -30,7 +30,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
 
 // The test setup file already loaded the backend (and the real SDK) through the test helpers.
 vi.resetModules();
-const { ThreadRunner } = await import("./runner");
+const { isSafetyCheck, ThreadRunner } = await import("./runner");
 
 const thread: Thread = {
   id: "t",
@@ -84,11 +84,27 @@ describe("ThreadRunner", () => {
     const signal = new AbortController().signal;
     await canUseTool("Bash", { command: "ls" }, { signal, toolUseID: "toolu_1", agentID: "task_1", decisionReason: "asks" });
     expect(requestApproval).toHaveBeenCalledWith("Bash", { command: "ls" }, "toolu_1", "asks", signal, "task_1", false);
+    await canUseTool("Bash", { command: "rm -rf x" }, { signal, toolUseID: "toolu_3", decisionReason: "dangerous rm", decisionReasonType: "safetyCheck" });
+    expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "rm -rf x" }, "toolu_3", "dangerous rm", signal, undefined, true);
 
     await runner.stopTask("task_1");
     expect(session.stopTask).toHaveBeenCalledWith("task_1");
     expect(await runner.backgroundTask("toolu_2")).toBe(true);
     expect(session.backgroundTasks).toHaveBeenCalledWith("toolu_2");
     await runner.stop();
+  });
+});
+
+describe("isSafetyCheck", () => {
+  it("is true only for a plain safety check", () => {
+    expect(isSafetyCheck({ decisionReasonType: "safetyCheck" })).toBe(true);
+    // The user's own ask rules and hooks, compound commands, and questions for the user still ask.
+    expect(isSafetyCheck({ decisionReasonType: "rule" })).toBe(false);
+    expect(isSafetyCheck({ decisionReasonType: "hook" })).toBe(false);
+    expect(isSafetyCheck({ decisionReasonType: "subcommandResults" })).toBe(false);
+    expect(isSafetyCheck({ decisionReasonType: "safetyCheck", matchedAskRule: { source: "userSettings", toolName: "Bash" } })).toBe(false);
+    expect(isSafetyCheck({ decisionReasonType: "safetyCheck", requiresUserInteraction: true })).toBe(false);
+    // An older CLI that doesn't say why.
+    expect(isSafetyCheck({})).toBe(false);
   });
 });

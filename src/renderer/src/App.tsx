@@ -1833,8 +1833,9 @@ function SettingsView({ settings, onPlan, onSaved }: { settings: Settings; onPla
           description={
             <>
               Even in Bypass permissions, Claude Code still asks before some risky calls: writing to <code>.git</code>, <code>.claude</code> or shell
-              config files, a dangerous <code>rm</code>, and the like. Choose whether nimis asks you, approves them or rejects them. Questions Claude asks
-              you, and your own <code>permissions.ask</code> rules, always ask.
+              config files, a dangerous <code>rm</code>, and the like. Choose whether nimis asks you, approves them or rejects them. Everything else
+              still asks: questions Claude asks you, your own <code>permissions.ask</code> rules and hooks, and commands chained with <code>&&</code>{" "}
+              or <code>;</code> that trip a check.
               {draft.bypassAsks === "approve" && (
                 <span className="mt-1.5 flex gap-1.5 text-warning">
                   <TriangleAlert className="mt-px size-3.5 shrink-0" />

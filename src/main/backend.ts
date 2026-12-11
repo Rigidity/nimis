@@ -241,9 +241,6 @@ function checkSnoozeMinutes(value: unknown): number[] {
   return minutes;
 }
 
-/** Tools whose approval is really a question for the user, which nimis can't answer for them. */
-const USER_INPUT_TOOLS = new Set(["AskUserQuestion", "ExitPlanMode"]);
-
 export const DEFAULT_SETTINGS: Settings = {
   branchPrefix: "nimis/",
   worktreesDir: join(homedir(), ".nimis", "worktrees"),
@@ -1465,8 +1462,8 @@ export class Backend {
       const created: AgentRunner = (runner = this.createRunner(thread, {
         onMessage: (m) => this.onSdkMessage(threadId, m),
         nimis: nimisMcp(this, threadId),
-        requestApproval: (toolName, input, toolUseId, reason, signal, agentId, askRule) =>
-          this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, askRule),
+        requestApproval: (toolName, input, toolUseId, reason, signal, agentId, safetyCheck) =>
+          this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck),
         browserTools: this.options.browser && browserTools(threadId, thread.projectId, this.options.browser),
         onExit: (error) => {
           // A session stopped earlier can finish exiting after a new one has started; leave that one be.
@@ -2268,9 +2265,9 @@ export class Backend {
     reason: string | undefined,
     signal: AbortSignal,
     agentId?: string,
-    askRule = false,
+    safetyCheck = false,
   ): Promise<PermissionResult> {
-    const answer = this.bypassAnswer(threadId, toolName, askRule);
+    const answer = safetyCheck ? this.bypassAnswer(threadId) : null;
     if (answer === "approve") return Promise.resolve({ behavior: "allow", updatedInput: input });
     if (answer === "reject") {
       this.appendEvent(threadId, { kind: "denied", toolUseId });
@@ -2291,12 +2288,10 @@ export class Backend {
   }
 
   /**
-   * How nimis answers a call Claude Code asks about without the user, or null to ask them: only in
-   * "Bypass permissions", where the bypassAsks setting decides. Questions for the user need their
-   * answers, and their own ask rules are their stated wish to be asked, so those always ask.
+   * How nimis answers one of Claude Code's safety checks without the user, or null to ask them: only
+   * in "Bypass permissions", where the bypassAsks setting decides.
    */
-  private bypassAnswer(threadId: string, toolName: string, askRule: boolean): "approve" | "reject" | null {
-    if (askRule || USER_INPUT_TOOLS.has(toolName)) return null;
+  private bypassAnswer(threadId: string): "approve" | "reject" | null {
     if (this.store.getThread(threadId)?.permissionMode !== "bypassPermissions") return null;
     const setting = this.getSettings().bypassAsks;
     return setting === "approve" || setting === "reject" ? setting : null;

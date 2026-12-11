@@ -405,8 +405,8 @@ export interface Settings {
   defaultModel: string;
   defaultPermissionMode: PermissionMode;
   /**
-   * What threads in "Bypass permissions" do with the calls Claude Code still asks about there. Questions
-   * for the user (AskUserQuestion) and the user's own `permissions.ask` rules always ask.
+   * What threads in "Bypass permissions" do with Claude Code's safety checks. Anything else asked there
+   * (a question for the user, the user's own ask rules or hooks) always asks.
    */
   bypassAsks: BypassAsks;
   defaultEffort: EffortLevel;
