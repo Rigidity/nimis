@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { needsAttention, type Settings, type Thread } from "@shared/types";
+import type { Settings, Thread } from "@shared/types";
 
 let audio: AudioContext | null = null;
 
@@ -71,8 +71,8 @@ export function useAttentionAlerts(openThread: Thread | undefined, settings: Set
     [],
   );
 
-  // One waiting for an approval counts too: the desktop app takes its notification away (see src/main/index.ts).
-  const seenId = focused && openThread && needsAttention(openThread) ? openThread.id : null;
+  // One waiting for an approval counts too: the desktop app takes its notification away (see withNotifications).
+  const seenId = focused && openThread && (openThread.attentionAt != null || openThread.status === "awaiting-approval") ? openThread.id : null;
   useEffect(() => {
     if (seenId) void window.nimis.markThreadSeen(seenId).catch(() => {});
   }, [seenId, openThread?.attentionAt, openThread?.status]);

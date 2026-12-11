@@ -5,18 +5,13 @@ import { createHandlers } from "./api";
 import { Backend, DEFAULT_SETTINGS } from "./backend";
 import { Store } from "./db";
 import { ElectronBrowserHost } from "./electronBrowser";
-import { Notifier } from "./notifications";
+import { Notifier, ThreadOpener, withNotifications } from "./notifications";
 import { launch } from "./openIn";
 import { defaultRunRoot, readDatabaseState, Relauncher, removePidFile, writePidFile } from "./relaunch";
 
 let mainWindow: BrowserWindow | null = null;
 let backend: Backend;
 let store: Store;
-/**
- * A thread whose notification was clicked while nimis had no window: the new window shows it once
- * its renderer has loaded the threads (see registerIpc).
- */
-let pendingOpen: string | null = null;
 let quitting = false;
 // Threads' browser pages live in the main window, so they're shown and hidden by the renderer.
 const browser = new ElectronBrowserHost(
@@ -46,6 +41,8 @@ function createWindow(): void {
       sandbox: true,
     },
   });
+  // Until the page has loaded its threads, a thread a notification opens waits (see ThreadOpener).
+  mainWindow.webContents.on("did-start-loading", () => opener.loading());
   mainWindow.on("closed", () => {
     mainWindow = null;
     // The pages were in the window; a new window starts without them.
@@ -96,18 +93,18 @@ const notifier = new Notifier({
   pendingApprovals: () => backend?.pendingApprovals() ?? [],
   resolveApproval: (id, allow) => backend?.resolveApproval(id, allow),
   openThread(threadId) {
-    if (!mainWindow) {
-      pendingOpen = threadId;
-      createWindow();
-      return;
+    if (!mainWindow) createWindow();
+    else {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
     }
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
     if (process.platform === "darwin") app.focus({ steal: true });
-    emit({ type: "open-thread", threadId });
+    opener.open(threadId);
   },
 });
+/** Shows the thread a clicked notification is about, once the window has loaded. */
+const opener = new ThreadOpener((threadId) => emit({ type: "open-thread", threadId }));
 
 /**
  * Bounces the Dock icon once (flashes the taskbar button elsewhere) when a thread needs the user while
@@ -128,7 +125,7 @@ function registerIpc(): void {
     emit: (state) => emit({ type: "relaunch-updated", state }),
     quit: () => app.quit(),
   });
-  const handlers = createHandlers(backend, {
+  const handlers = withNotifications(createHandlers(backend, {
     async pickDirectory() {
       const result = await dialog.showOpenDialog(mainWindow!, {
         title: "Add a project",
@@ -144,22 +141,7 @@ function registerIpc(): void {
     },
     launch,
     relaunch: relauncher,
-  });
-  const { listThreads, markThreadSeen } = handlers;
-  // Opening a thread in nimis takes its notification away, approvals' included (which markThreadSeen leaves alone).
-  handlers.markThreadSeen = (threadId) => {
-    notifier.seen(threadId);
-    return markThreadSeen(threadId);
-  };
-  // A new window asks for the threads as it loads, having started listening for events; the thread a
-  // notification opened follows the answer, so the window knows the thread when it's told to show it.
-  handlers.listThreads = (...args) => {
-    const threads = listThreads(...args);
-    const threadId = pendingOpen;
-    pendingOpen = null;
-    if (threadId) setImmediate(() => emit({ type: "open-thread", threadId }));
-    return threads;
-  };
+  }), notifier, opener);
   for (const [name, fn] of Object.entries(handlers)) {
     ipcMain.handle(`nimis:${name}`, (_e, ...args) => (fn as (...a: unknown[]) => unknown)(...args));
   }

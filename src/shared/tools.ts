@@ -10,9 +10,14 @@ export function toolLabel(name: string): string {
 
 /** One-line summary of a tool call's input, e.g. the command for Bash or the path for Edit. */
 export function toolSummary(input: unknown): string {
+  return toolSubject(input).split("\n")[0]!;
+}
+
+/** What a tool call acts on, whole: the command for Bash, the path for Edit, and so on. toolSummary is its first line. */
+export function toolSubject(input: unknown): string {
   const i = (input ?? {}) as Record<string, unknown>;
   const pick = i.command ?? i.file_path ?? i.path ?? i.pattern ?? i.url ?? i.query ?? i.description ?? i.prompt ?? browserSummary(i);
-  return typeof pick === "string" ? pick.split("\n")[0]! : "";
+  return typeof pick === "string" ? pick : "";
 }
 
 /** What a browser tool call acts on: the element, the text typed, the key or the script. */

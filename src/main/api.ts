@@ -31,7 +31,7 @@ export interface HostServices {
 
 const noRelaunch = () => Promise.reject(new Error("Relaunching is only possible in the nimis app."));
 
-type Handlers = { [K in Exclude<keyof NimisApi, "onEvent">]: (...args: Parameters<NimisApi[K]>) => unknown };
+export type Handlers = { [K in Exclude<keyof NimisApi, "onEvent">]: (...args: Parameters<NimisApi[K]>) => unknown };
 
 /**
  * The request handlers behind `window.nimis`, independent of transport. Electron serves them

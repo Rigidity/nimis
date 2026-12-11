@@ -1996,7 +1996,7 @@ function SettingsView({ settings, onPlan, onSaved }: { settings: Settings; onPla
         <SettingRow
           id="alert-notify"
           title="Show a notification when a thread needs you"
-          description="While you're in another app. Allow or Deny an approval right from its notification; click any notification to open its thread. Notifications go once you open the thread in nimis."
+          description="While you're in another app. An approval's has Allow and Deny (Deny and Open when it can't show the whole call); the others have Open. Click one to open its thread; it goes once you open the thread in nimis."
         >
           <Checkbox id="alert-notify" checked={draft.alertNotify} onCheckedChange={(v) => set("alertNotify", v === true)} />
         </SettingRow>
