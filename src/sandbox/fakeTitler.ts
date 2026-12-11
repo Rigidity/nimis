@@ -1,4 +1,4 @@
-import type { TitleContext, TitleReply, Titler } from "../main/titler";
+import { BRANCH_WORDS, type TitleContext, type TitleReply, type Titler } from "../main/titler";
 
 export interface FakeTitlerOptions {
   /** Multiplies the delay; tests use a small value to run quickly. Default 1. */
@@ -12,7 +12,8 @@ const TRIGGERS = new Set(["tool", "tools", "agent", "slow", "fail", "apierror", 
 
 /**
  * A stand-in for the title model, so naming can be exercised without spending tokens. It names a
- * thread after the first few words of the latest message (skipping the fake agent's trigger words),
+ * thread after the first few words (up to the length setting) of the latest message, skipping the
+ * fake agent's trigger words, and its branch after the first BRANCH_WORDS of them. It
  * answers KEEP when that's the current title, and fails when the message says "notitle".
  */
 export class FakeTitler implements Titler {
@@ -42,10 +43,11 @@ export class FakeTitler implements Titler {
       .split(/\s+/)
       .map((w) => w.replace(/[^\p{L}\p{N}_-]/gu, ""))
       .filter((w) => w && !TRIGGERS.has(w.toLowerCase()))
-      .slice(0, 5);
+      .slice(0, context.maxWords);
     if (!words.length) return context.allowKeep ? "KEEP" : "Fake thread";
     const title = words.join(" ");
     const named = title[0].toUpperCase() + title.slice(1);
-    return context.allowKeep && named === context.currentTitle ? "KEEP" : named;
+    const branch = words.slice(0, BRANCH_WORDS).join("-").toLowerCase();
+    return `NAME: ${context.allowKeep && named === context.currentTitle ? "KEEP" : named}\nBRANCH: ${branch}`;
   }
 }
