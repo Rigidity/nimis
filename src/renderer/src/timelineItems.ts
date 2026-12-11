@@ -291,7 +291,9 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
           const taskId = m.task_id;
           const toolUseId = typeof m.tool_use_id === "string" ? m.tool_use_id : null;
           const task = byTask.get(taskId) ?? (toolUseId ? agents.get(toolUseId) : undefined);
-          if (m.subtype === "task_started" && toolUseId && (m.task_type === undefined || m.task_type === "local_agent")) {
+          // A sub-agent's task (local, or remote for one launched in the cloud); a background command's isn't.
+          const agentTask = m.task_type === undefined || m.task_type === "local_agent" || (toolUseId !== null && isAgentTool(tools.get(toolUseId)?.name ?? ""));
+          if (m.subtype === "task_started" && toolUseId && agentTask) {
             const started = agentFor(toolUseId, seq, at);
             started.taskId = taskId;
             byTask.set(taskId, started);
@@ -410,7 +412,8 @@ export function placeApprovals(timeline: Timeline, approvals: ApprovalRequest[])
     const starts = timeline.agents.get(request.toolUseId);
     const cards = starts ? [...chain, starts] : chain;
     for (const agent of cards) byAgent.set(agent.toolUseId, [...(byAgent.get(agent.toolUseId) ?? []), { request, who: chain.at(-1) }]);
-    if (!cards.length && !timeline.toolOwner.has(request.toolUseId)) orphans.push(request);
+    // Claude's own calls show their approval inline; anything else with no card would have nowhere.
+    if (!cards.length && timeline.toolOwner.get(request.toolUseId) !== null) orphans.push(request);
   }
   return { byAgent, orphans };
 }
