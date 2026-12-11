@@ -1,8 +1,8 @@
-// The issues, PRs and tickets linked to a thread: chips in its header, an indicator on its sidebar
+// The issues, PRs and tickets linked to a thread: chips in its header, pills on its sidebar
 // row, rows in its timeline, and chips for such URLs in messages. linkView.ts holds the logic.
 
 import { ChevronDown, CircleCheck, CircleCheckBig, CircleDot, Copy, ExternalLink, Eye, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Hammer, Plus, Ticket, X, type LucideIcon } from "lucide-react";
-import { type ComponentProps, createContext, type ReactNode, useContext, useRef, useState } from "react";
+import { type ComponentProps, createContext, isValidElement, type ReactNode, useContext, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { defaultComponents, type ExtraProps } from "streamdown";
 import type { GitHubState, LinkKind, ThreadLink } from "@shared/types";
@@ -11,8 +11,9 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { count } from "./activity";
 import { showError } from "./errors";
-import { doneVerb, githubState, KIND_NOUN, listTail, leadLink, linkedUrl, linkTooltip, NO_JIRA_SITE, shortRef, textWithItems, threadLinkFor, type UrlItem, urlItem, writtenText } from "./linkView";
+import { doneVerb, githubState, KIND_NOUN, listTail, linkedUrl, linkGroups, MAX_ROW_PILLS, linkTooltip, NO_JIRA_SITE, shortRef, textWithItems, threadLinkFor, type UrlItem, urlItem, writtenText } from "./linkView";
 
 /**
  * What links in a thread's view are shown relative to: its project's GitHub repository, the thread's
@@ -186,14 +187,57 @@ export function LinkChips({ threadId, links, repo }: { threadId: string; links: 
   );
 }
 
-/** A sidebar row's hint that the thread has links: its PR (or first link) and how many there are. */
-export function LinkIndicator({ links }: { links: ThreadLink[] }) {
-  const lead = leadLink(links);
-  if (!lead) return null;
+/**
+ * A sidebar row's links: a pill for each (icon and short ref) when there are few and they fit, else a
+ * count of each kind, so issues and tickets aren't counted as PRs. Takes the row's spare width.
+ */
+export function RowLinks({ links, repo }: { links: ThreadLink[]; repo: string | null }) {
+  if (!links.length) return null;
+  // A new set of links starts afresh, so its pills are measured once they're on screen.
+  return <FittedLinks key={links.map((l) => `${l.id}:${l.ref}`).join() + repo} links={links} repo={repo} />;
+}
+
+/** RowLinks once it has links: tries the pills, and keeps their width to know when they fit again. */
+function FittedLinks({ links, repo }: { links: ThreadLink[]; repo: string | null }) {
+  const box = useRef<HTMLSpanElement>(null);
+  /** How wide the pills are, measured when they first overflow; null until then. */
+  const [pillsWidth, setPillsWidth] = useState<number | null>(null);
+  const [fits, setFits] = useState(true);
+  const pills = links.length <= MAX_ROW_PILLS && fits;
+  useLayoutEffect(() => {
+    const el = box.current!;
+    const check = () => {
+      if (pills) {
+        if (el.scrollWidth <= el.clientWidth) return;
+        setPillsWidth(el.scrollWidth);
+        setFits(false);
+      } else if (pillsWidth !== null) {
+        setFits(el.clientWidth >= pillsWidth);
+      }
+    };
+    check();
+    const observer = new ResizeObserver(check);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [pills, pillsWidth]);
   return (
-    <span data-slot="link-indicator" className="flex shrink-0 items-center gap-0.5 text-[11px] tabular-nums text-muted-foreground/60">
-      <LinkIcon kind={lead.kind} state={lead.state} className="size-3" />
-      {links.length > 1 && links.length}
+    <span ref={box} data-slot="row-links" className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
+      {pills
+        ? links.map((link) => (
+            <span
+              key={link.id}
+              className="flex shrink-0 items-center gap-0.5 rounded-full border border-sidebar-border bg-sidebar-accent/50 px-1.5 text-[10.5px] leading-4 font-medium"
+            >
+              <LinkIcon kind={link.kind} state={link.state} className="size-2.75" />
+              {shortRef(link.ref, repo)}
+            </span>
+          ))
+        : linkGroups(links).map((group) => (
+            <span key={group.kind} className="flex shrink-0 items-center gap-0.5 pr-1 text-[11px] tabular-nums text-muted-foreground" aria-label={count(group.count, KIND_NOUN[group.kind])}>
+              <LinkIcon kind={group.kind} state={group.lead.state} className="size-3" />
+              {group.count}
+            </span>
+          ))}
     </span>
   );
 }
@@ -276,8 +320,22 @@ function ResponseLink(props: ComponentProps<"a"> & ExtraProps) {
   const { jiraSites } = useContext(LinksContext);
   const item = urlItem(props.href, jiraSites);
   if (!item) return <DefaultLink {...props} />;
-  const text = typeof props.children === "string" ? writtenText(props.children, item.url) : props.children;
-  return <UrlChip item={item} text={text} />;
+  const plain = plainText(props.children);
+  return <UrlChip item={item} text={plain !== null && writtenText(plain, item) === null ? null : props.children} />;
+}
+
+/**
+ * A link's text, when it's plain text or elements (such as inline code) that each hold only plain
+ * text, as Streamdown gives `[`#12`](url)` and `[ `#12` ](url)`; else null.
+ */
+function plainText(children: ReactNode): string | null {
+  if (typeof children === "string") return children;
+  if (Array.isArray(children)) {
+    const parts = children.map(plainText);
+    return parts.every((p) => p !== null) ? parts.join("") : null;
+  }
+  if (isValidElement<{ children?: ReactNode }>(children) && typeof children.props.children === "string") return children.props.children;
+  return null;
 }
 
 /** Streamdown components for messages: see ResponseLink. */

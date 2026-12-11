@@ -6,6 +6,7 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import type { GitHubState } from "@shared/types";
+import { findOnPath } from "./commands";
 import { githubFields } from "./links";
 
 export interface GitHubItem {
@@ -241,13 +242,12 @@ export class GhCli implements GitHub {
     });
   }
 
-  /** gh on the PATH, or where it's usually installed. */
+  /**
+   * gh on the PATH, or where it's usually installed, as an absolute path: spawning a bare name
+   * searches the PATH on the main thread (see `command`).
+   */
   private ghPath(): string {
-    this.path ??= onPath("gh") ? "gh" : (GH_PLACES.find((p) => existsSync(p)) ?? "gh");
+    this.path ??= findOnPath("gh") ?? GH_PLACES.find((p) => existsSync(p)) ?? "gh";
     return this.path;
   }
-}
-
-function onPath(name: string): boolean {
-  return (process.env.PATH ?? "").split(":").some((dir) => dir && existsSync(`${dir}/${name}`));
 }

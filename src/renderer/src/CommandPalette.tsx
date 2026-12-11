@@ -3,11 +3,12 @@
 
 import { AlarmClock, Check, CircleCheck } from "lucide-react";
 import { type KeyboardEvent, type RefObject, useEffect, useRef, useState } from "react";
-import type { Project, Settings, Thread, Workspace } from "@shared/types";
+import type { PromptTemplate } from "@shared/templates";
+import type { Project, Settings, TaskCounts, Thread, Workspace } from "@shared/types";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { waitingOnUser } from "./activity";
-import { PAGE_TITLES, type Page, type PaletteInput, type PaletteItem, paletteGroups, shortcutCommand, type ThreadCommands } from "./paletteCommands";
+import { type Page, pageTitle, type PaletteInput, type PaletteItem, paletteGroups, shortcutCommand, type ThreadCommands } from "./paletteCommands";
 import { shortcutFor, shortcutLabel } from "./shortcuts";
 import { ThreadStatusIcon, threadIndicator } from "./ThreadStatusIcon";
 
@@ -23,7 +24,8 @@ export function CommandPalette(props: {
   /** What the thread on screen's view can do; null when none is open. */
   threadCommands: RefObject<ThreadCommands | null>;
   titling: ReadonlySet<string>;
-  subagents: Readonly<Record<string, number>>;
+  /** What each thread's session is running, by thread id. */
+  tasks: Readonly<Record<string, TaskCounts>>;
   /** Threads waiting on the user, the one that has waited longest first. */
   attention: Thread[];
   isSeen: (t: Thread) => boolean;
@@ -32,6 +34,10 @@ export function CommandPalette(props: {
   defaultProjectId: string | null;
   openThread: (threadId: string) => void;
   newThread: (projectId: string, workspace: Workspace) => void;
+  /** Opens the new thread page filled in from a template. */
+  newThreadFromTemplate: (projectId: string, templateId: string) => void;
+  /** Every template and snippet. */
+  templates: readonly PromptTemplate[];
   openSettings: () => void;
 }) {
   const [search, setSearch] = useState("");
@@ -66,6 +72,8 @@ export function CommandPalette(props: {
     defaultProjectId: props.defaultProjectId,
     openThread: props.openThread,
     newThread: props.newThread,
+    newThreadFromTemplate: props.newThreadFromTemplate,
+    templates: props.templates,
     openSettings: props.openSettings,
   };
   const groups = props.open ? paletteGroups(input) : [];
@@ -141,7 +149,7 @@ export function CommandPalette(props: {
           <CommandInput
             value={search}
             onValueChange={setSearch}
-            placeholder={page ? PAGE_TITLES[page] : "Search threads and commands…"}
+            placeholder={page ? pageTitle(page, props.templates) : "Search threads and commands…"}
             onKeyDown={(e) => {
               if (e.key === "Backspace" && !search && page) {
                 e.preventDefault();
@@ -155,7 +163,7 @@ export function CommandPalette(props: {
               <CommandGroup key={g.heading} heading={g.heading}>
                 {g.items.map((item) => (
                   <CommandItem key={item.id} value={item.id} disabled={item.disabled} onSelect={() => choose(item)}>
-                    <ItemIcon item={item} subagents={props.subagents} isSeen={props.isSeen} />
+                    <ItemIcon item={item} tasks={props.tasks} isSeen={props.isSeen} />
                     <span className="truncate">{item.label}</span>
                     <span className="ml-auto flex min-w-0 items-center gap-2 pl-2">
                       {item.hint && <span className="truncate text-xs text-muted-foreground">{item.hint}</span>}
@@ -174,12 +182,12 @@ export function CommandPalette(props: {
 }
 
 /** A command's icon, or a thread's status: as in the sidebar for an open thread, else snoozed or settled. */
-function ItemIcon({ item, subagents, isSeen }: { item: PaletteItem; subagents: Readonly<Record<string, number>>; isSeen: (t: Thread) => boolean }) {
+function ItemIcon({ item, tasks, isSeen }: { item: PaletteItem; tasks: Readonly<Record<string, TaskCounts>>; isSeen: (t: Thread) => boolean }) {
   if (item.thread) {
     const { thread: t, tier } = item.thread;
     if (tier === "snoozed") return <AlarmClock />;
     if (tier === "settled") return <CircleCheck />;
-    return <ThreadStatusIcon indicator={threadIndicator(t.status, waitingOnUser(t, isSeen, subagents[t.id]), subagents[t.id] ?? 0)} />;
+    return <ThreadStatusIcon indicator={threadIndicator(t.status, waitingOnUser(t, isSeen, tasks[t.id]), tasks[t.id])} />;
   }
   // Choices on a page line up with each other, with or without an icon.
   return item.icon ? <item.icon /> : <span className="size-4 shrink-0" />;

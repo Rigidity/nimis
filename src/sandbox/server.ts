@@ -111,6 +111,11 @@ if (backend.getSettings().defaultModel === DEFAULT_SETTINGS.defaultModel) {
   await backend.updateSettings({ defaultModel: "claude-haiku-5-5" });
 }
 
+// Agents drive sandboxes in nimis's own browser, where the chime for every fake turn that finishes
+// plays out loud while the user is busy elsewhere (a scripted run can finish dozens a minute). So each
+// start turns it off; turn it back on in Settings to test it.
+if (backend.getSettings().alertSound) await backend.updateSettings({ alertSound: false });
+
 // First run: create a small demo repository and register it, so there's something to click on.
 if (backend.listProjects().length === 0) {
   const repo = join(dir, "repos", "demo");
