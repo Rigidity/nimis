@@ -1,6 +1,7 @@
 // Voice input's logic, kept free of React so it can be tested: the push-to-talk shortcut, where the
 // transcript goes in the draft, telling a silent recording, and how the model's progress reads.
 
+import { insertAt } from "@shared/templates";
 import type { SpeechState } from "@shared/types";
 import { isMac, type ShortcutKey } from "./shortcuts";
 
@@ -31,12 +32,12 @@ export function voiceShortcutLabel(mac = isMac): string {
  * and where the caret goes after it.
  */
 export function insertTranscript(draft: string, start: number, end: number, text: string): { value: string; caret: number } {
-  const before = draft.slice(0, start);
-  const after = draft.slice(end);
+  const before = draft.slice(0, Math.min(start, end));
+  const after = draft.slice(Math.max(start, end));
   const lead = before && !/\s$/.test(before) ? " " : "";
   const trail = after && !/^[\s.,;:!?)]/.test(after) ? " " : "";
-  const inserted = lead + text + trail;
-  return { value: before + inserted + after, caret: before.length + lead.length + text.length };
+  const { draft: value, cursor } = insertAt(draft, start, end, lead + text + trail);
+  return { value, caret: cursor - trail.length };
 }
 
 /**
