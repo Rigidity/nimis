@@ -34,7 +34,7 @@ const SPEECH_MODEL_FILES: Record<SpeechModel, { file: string; language: string }
 
 const MODELS_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
 
-export const INSTALL_HINT = "Voice input needs whisper.cpp. Install it with `brew install whisper-cpp`, then try again.";
+export const INSTALL_HINT = "Voice input needs whisper.cpp. Install it by running brew install whisper-cpp in Terminal, then try again.";
 
 /** How long the model stays in memory after it was last used. */
 const IDLE_MS = 10 * 60_000;

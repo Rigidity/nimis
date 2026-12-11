@@ -2376,7 +2376,7 @@ function SettingsView({
             <>
               The microphone in the composer ({voiceShortcutLabel()}, or hold it to talk) puts what you say in the draft, to edit before sending. OpenAI's Whisper transcribes it on
               this computer, run by whisper.cpp (install it with <code>brew install whisper-cpp</code>): the model is downloaded from Hugging Face the first time you use it, and
-              your recordings never leave the computer.
+              your recordings never leave the computer. Turbo is Whisper Large v3 Turbo, its most accurate model for the size.
               {draft.voiceModel !== "off" && speech.status === "unavailable" && (
                 <span className="mt-1.5 flex gap-1.5 text-warning">
                   <TriangleAlert className="mt-px size-3.5 shrink-0" />

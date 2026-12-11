@@ -58,9 +58,9 @@ export type SpeechModel = "turbo" | "turbo-any" | "base.en";
 
 /** The choices Settings offers for Settings.voiceModel, with their download sizes. */
 export const VOICE_MODELS: { value: VoiceModel; label: string }[] = [
-  { value: "turbo", label: "Whisper Large v3 Turbo, English (574 MB)" },
-  { value: "turbo-any", label: "Whisper Large v3 Turbo, any language (574 MB)" },
-  { value: "base.en", label: "Whisper Base, English: faster, less accurate (148 MB)" },
+  { value: "turbo", label: "Turbo, English (574 MB)" },
+  { value: "turbo-any", label: "Turbo, any language (574 MB)" },
+  { value: "base.en", label: "Base, English: faster, less accurate (148 MB)" },
   { value: "off", label: "Off" },
 ];
 
