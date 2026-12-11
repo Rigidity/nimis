@@ -67,7 +67,8 @@ function clip(text: string): string {
 /** Whether a notification showing `subject` whole shows everything the call would do. */
 function isWhole(request: ApprovalRequest, subject: string): boolean {
   const fields = WHOLE_TOOLS[request.toolName];
-  if (!fields || subject === "" || subject.includes("\n") || subject.length > MAX_SUBJECT) return false;
+  // Not a control character, which could show as a line break (or hide what follows).
+  if (!fields || subject === "" || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(subject) || subject.length > MAX_SUBJECT) return false;
   return fields === "any" || Object.keys(request.input).every((key) => fields.includes(key));
 }
 

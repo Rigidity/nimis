@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ApprovalRequest, Settings, Thread } from "@shared/types";
 import type { Handlers } from "./api";
+import type { RunnerHooks } from "./runner";
 import { describeApproval, type NotificationSpec, Notifier, type NotifierHost, ThreadOpener, withNotifications } from "./notifications";
 import { makeProject, waitFor } from "../test/helpers";
 
@@ -189,6 +190,36 @@ describe("notifications", () => {
     expect(t.open()).toEqual([]);
   });
 
+  it("several approvals at once: Allow on one notifies the next; ones cancelled together notify none", async () => {
+    const t = await withNotifier();
+    const created = await thread(t, "slow", "bypassPermissions");
+    await waitFor(() => t.runners.length === 1 && t.statusOf(created.id) === "running", "the turn to start");
+    // The fake agent asks one at a time, so ask as the session would for calls running side by side.
+    const { hooks } = t.runners[0] as unknown as { hooks: RunnerHooks };
+    const ask = (command: string, signal = new AbortController().signal) => void hooks.requestApproval("Bash", { command }, `toolu_${command}`, undefined, signal);
+    ask("ls");
+    ask("pwd");
+    expect(t.shown.map((n) => n.spec.body)).toEqual(["ls"]);
+    t.shown[0]!.action(0);
+    expect(t.shown.map((n) => [n.spec.body, n.open])).toEqual([
+      ["ls", false],
+      ["pwd", true],
+    ]);
+    t.shown[1]!.action(1);
+    expect(t.open()).toEqual([]);
+
+    const [a, b] = [new AbortController(), new AbortController()];
+    ask("one", a.signal);
+    ask("two", b.signal);
+    expect(t.shown).toHaveLength(3);
+    // As on Stop, with the SDK cancelling each in a message of its own.
+    a.abort();
+    await new Promise((r) => setImmediate(r));
+    b.abort();
+    expect(t.shown).toHaveLength(3);
+    expect(t.open()).toEqual([]);
+  });
+
   it("snoozing or settling a thread takes its notification away", async () => {
     const t = await withNotifier();
     const a = await thread(t, "hello", "bypassPermissions");
@@ -234,6 +265,9 @@ describe("describeApproval", () => {
     const long = describeApproval(request({ input: { command: "x".repeat(300) } }));
     expect(long.body.split("\n")[0]).toHaveLength(180);
     expect(long.body.split("\n")[0]!.endsWith("…")).toBe(true);
+    // A control character that could show as a line break.
+    expect(describeApproval(request({ input: { command: "echo hi\u2028\u2028; rm -rf x" } })).whole).toBe(false);
+    expect(describeApproval(request({ input: { command: "echo hi\r; rm -rf x" } })).whole).toBe(false);
     // A Bash option that changes what the call does.
     expect(describeApproval(request({ input: { command: "ls", dangerouslyDisableSandbox: true } })).whole).toBe(false);
     // An edit's new contents, an MCP tool that writes, a sub-agent's prompt, a question, a call with no one-line subject.

@@ -86,8 +86,8 @@ const notifier = new Notifier({
   show(spec, handlers) {
     const notification = new Notification({
       title: spec.title,
-      subtitle: spec.subtitle,
-      body: spec.body,
+      // Only macOS shows a subtitle; elsewhere it leads the text.
+      ...(process.platform === "darwin" ? { subtitle: spec.subtitle, body: spec.body } : { body: [spec.subtitle, spec.body].filter(Boolean).join("\n") }),
       groupId: spec.threadId,
       // The window plays the chime, if the alertSound setting is on.
       silent: true,
@@ -122,9 +122,10 @@ const opener = new ThreadOpener((threadId) => emit({ type: "open-thread", thread
  */
 function requestAttention(): void {
   // The backend can raise alerts while it starts, before it's assigned.
-  if (!inBackground() || !backend?.getSettings().alertBounce) return;
+  // Without a window there's nothing to flash, and on macOS (as before notifications) no bounce either.
+  if (!mainWindow || !inBackground() || !backend?.getSettings().alertBounce) return;
   if (process.platform === "darwin") app.dock?.bounce("informational");
-  else mainWindow?.flashFrame(true);
+  else mainWindow.flashFrame(true);
 }
 
 function registerIpc(): void {
