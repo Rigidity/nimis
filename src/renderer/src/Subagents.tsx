@@ -1,9 +1,9 @@
 // Sub-agents in a thread: their status, totals and controls, the list of them, and the side sheet
 // that shows one's whole chat. Timeline.tsx renders the chat itself and the card in the timeline.
 
-import { Bot, CheckCircle, ChevronRight, CircleStop, Clock, PanelRightOpen, Square, SquareArrowDown, XCircle } from "lucide-react";
+import { Bot, CheckCircle, ChevronRight, CircleStop, Clock, Square, SquareArrowDown, XCircle } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
-import { toast } from "sonner";
+import { StatusBadge } from "@/components/ai-elements/tool";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -12,7 +12,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn } from "@/lib/utils";
 import type { Subagent, SubagentStatus } from "./timelineItems";
 
-const STATUS: Record<SubagentStatus, { label: string; icon: ReactNode }> = {
+const SUBAGENT_STATUS: Record<SubagentStatus, { label: string; icon: ReactNode }> = {
   running: { label: "Running", icon: <Clock className="size-3.5 animate-pulse text-info" /> },
   completed: { label: "Done", icon: <CheckCircle className="size-3.5 text-success" /> },
   failed: { label: "Failed", icon: <XCircle className="size-3.5 text-destructive" /> },
@@ -21,17 +21,11 @@ const STATUS: Record<SubagentStatus, { label: string; icon: ReactNode }> = {
 };
 
 export function SubagentStatusBadge({ status }: { status: SubagentStatus }) {
-  const { label, icon } = STATUS[status];
-  return (
-    <Badge className="gap-1 rounded-full px-2 py-0 text-[11px]" variant="secondary">
-      {icon}
-      {label}
-    </Badge>
-  );
+  return <StatusBadge {...SUBAGENT_STATUS[status]} />;
 }
 
 /** The current time, updated every second while `active`. */
-export function useNow(active: boolean): number {
+function useNow(active: boolean): number {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (!active) return;
@@ -42,7 +36,7 @@ export function useNow(active: boolean): number {
   return now;
 }
 
-export function formatElapsed(ms: number): string {
+function formatElapsed(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000));
   if (s < 60) return `${s}s`;
   return `${Math.floor(s / 60)}m ${s % 60}s`;
@@ -74,14 +68,24 @@ export function SubagentStats({ agent, status, className }: { agent: Subagent; s
  * Stop and Move to background, for a running sub-agent. Stop ends only this sub-agent (and the ones
  * it started); the turn goes on. Moving it to the background lets the turn go on without waiting.
  */
-export function SubagentControls({ threadId, agent, status }: { threadId: string; agent: Subagent; status: SubagentStatus }) {
+export function SubagentControls({
+  threadId,
+  agent,
+  status,
+  onError,
+}: {
+  threadId: string;
+  agent: Subagent;
+  status: SubagentStatus;
+  onError: (err: unknown) => void;
+}) {
   const [busy, setBusy] = useState(false);
   if (status !== "running" || !agent.taskId) return null;
   const taskId = agent.taskId;
   const act = (what: () => Promise<unknown>) => {
     setBusy(true);
     what()
-      .catch((err: unknown) => toast.error(err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(err)))
+      .catch(onError)
       .finally(() => setBusy(false));
   };
   return (
@@ -163,7 +167,7 @@ export function SubagentList({
                 }}
               >
                 <span className="flex w-full items-center gap-2">
-                  <span title={STATUS[status].label}>{STATUS[status].icon}</span>
+                  <span title={SUBAGENT_STATUS[status].label}>{SUBAGENT_STATUS[status].icon}</span>
                   <span className="shrink-0 font-medium">{agent.type}</span>
                   <span className="min-w-0 flex-1 truncate text-muted-foreground">{agent.description}</span>
                 </span>
@@ -188,9 +192,11 @@ export function SubagentSheet({
   chain,
   onOpen,
   onClose,
+  onError,
   children,
 }: {
   threadId: string;
+  onError: (err: unknown) => void;
   agent: Subagent | undefined;
   status: SubagentStatus;
   /** The sub-agents this one runs inside, outermost first. */
@@ -226,7 +232,7 @@ export function SubagentSheet({
               <SheetDescription asChild>
                 <div className="flex min-h-7 items-center gap-2 text-xs">
                   <SubagentStats agent={agent} status={status} className="flex-1" />
-                  <SubagentControls threadId={threadId} agent={agent} status={status} />
+                  <SubagentControls threadId={threadId} agent={agent} status={status} onError={onError} />
                 </div>
               </SheetDescription>
             </SheetHeader>
@@ -235,16 +241,6 @@ export function SubagentSheet({
         )}
       </SheetContent>
     </Sheet>
-  );
-}
-
-/** Opens a sub-agent's chat. */
-export function OpenSubagentButton({ onClick }: { onClick: () => void }) {
-  return (
-    <Button size="xs" variant="ghost" onClick={onClick}>
-      <PanelRightOpen />
-      Open
-    </Button>
   );
 }
 

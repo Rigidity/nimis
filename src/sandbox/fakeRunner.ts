@@ -120,8 +120,8 @@ export class FakeRunner implements AgentRunner {
   }
 
   async backgroundTask(toolUseId: string): Promise<boolean> {
-    const task = [...this.tasks.values()].find((t) => t.toolUseId === toolUseId && !t.background);
-    if (!task) return false;
+    const task = this.taskFor(toolUseId);
+    if (!task || task.background) return false;
     task.background = true;
     this.emit({ type: "system", subtype: "task_updated", task_id: task.taskId, patch: { is_backgrounded: true } });
     task.onBackground?.();
@@ -226,6 +226,22 @@ export class FakeRunner implements AgentRunner {
    * parent_tool_use_id set to the Agent call), task_progress after each tool call, and a
    * task_notification when it ends. Resolves with how it ended; never rejects.
    */
+  private taskFor(toolUseId: string): FakeTask | undefined {
+    return [...this.tasks.values()].find((t) => t.toolUseId === toolUseId);
+  }
+
+  /** Answers an Agent call for an agent that runs in the background, as Claude Code does right away. */
+  private launched(spec: AgentScript): void {
+    const taskId = this.taskFor(spec.id)?.taskId ?? "";
+    this.toolResult(spec.id, `Async agent launched successfully.\nagentId: ${taskId}`, false, null, {
+      status: "async_launched",
+      isAsync: true,
+      agentId: taskId,
+      description: spec.description,
+      prompt: spec.prompt,
+    });
+  }
+
   private async runAgent(spec: AgentScript, scale: number, parent?: FakeTask): Promise<AgentOutcome> {
     const taskId = `a${randomUUID().slice(0, 12).replace("-", "")}`;
     const task: FakeTask = { taskId, toolUseId: spec.id, abort: new AbortController(), background: !!spec.background };
@@ -237,6 +253,8 @@ export class FakeRunner implements AgentRunner {
     const startedAt = Date.now();
     const usage = { total_tokens: 0, tool_uses: 0, duration_ms: 0 };
     const tick = () => Object.assign(usage, { duration_ms: Date.now() - startedAt });
+    const progress = (lastTool: string) =>
+      this.emit({ type: "system", subtype: "task_progress", task_id: taskId, tool_use_id: spec.id, description: spec.description, subagent_type: spec.type, usage: tick(), last_tool_name: lastTool });
     this.emit({
       type: "system",
       subtype: "task_started",
@@ -273,7 +291,7 @@ export class FakeRunner implements AgentRunner {
           this.toolResult(id, allowed ? output : denial, !allowed, spec.id);
           usage.tool_uses++;
           if (!allowed) text = spec.deniedReport ?? "I couldn't finish: a command was denied.";
-          this.emit({ type: "system", subtype: "task_progress", task_id: taskId, tool_use_id: spec.id, description: spec.description, subagent_type: spec.type, usage: tick(), last_tool_name: name });
+          progress(name);
           if (!allowed) break;
         }
         if (step.agent) {
@@ -285,7 +303,7 @@ export class FakeRunner implements AgentRunner {
           else this.toolResult(child.id, "The user stopped this agent.", true, spec.id);
           usage.total_tokens += outcome.usage.total_tokens;
           usage.tool_uses++;
-          this.emit({ type: "system", subtype: "task_progress", task_id: taskId, tool_use_id: spec.id, description: spec.description, subagent_type: spec.type, usage: tick(), last_tool_name: "Agent" });
+          progress("Agent");
         }
       }
       if (!text) {
@@ -311,7 +329,7 @@ export class FakeRunner implements AgentRunner {
   private foregroundAgent(spec: AgentScript, scale: number, onEnd: (outcome: AgentOutcome) => void): Promise<AgentOutcome | "backgrounded"> {
     return new Promise((resolve) => {
       const run = this.runAgent(spec, scale);
-      const task = [...this.tasks.values()].find((t) => t.toolUseId === spec.id);
+      const task = this.taskFor(spec.id);
       if (task) task.onBackground = () => resolve("backgrounded");
       void run.then((outcome) => (outcome.background ? onEnd(outcome) : resolve(outcome)));
     });
@@ -530,13 +548,11 @@ export class FakeRunner implements AgentRunner {
         // A background agent's call returns at once; its real end comes later as a task_notification.
         void this.runAgent(tests, scale).then((outcome) => this.backgroundAgentEnded(tests, outcome));
         await wait(100);
-        const testsTask = [...this.tasks.values()].find((t) => t.toolUseId === tests.id);
-        this.toolResult(tests.id, `Async agent launched successfully.\nagentId: ${testsTask?.taskId ?? "gone"}`, false, null, asyncOutput(tests, testsTask?.taskId));
+        this.launched(tests);
         const outcome = await this.foregroundAgent(survey, scale, (o) => void this.backgroundAgentEnded(survey, o));
         if (abort.signal.aborted) throw new Error("interrupted");
         if (outcome === "backgrounded") {
-          const task = [...this.tasks.values()].find((t) => t.toolUseId === survey.id);
-          this.toolResult(survey.id, `Async agent launched successfully.\nagentId: ${task?.taskId ?? "gone"}`, false, null, asyncOutput(survey, task?.taskId));
+          this.launched(survey);
           this.assistant([{ type: "text", text: "Both agents are working in the background now. I'll report back when they finish." }]);
         } else if (outcome.status === "completed") {
           this.toolResult(survey.id, outcome.text, false, null, completedOutput(outcome));
@@ -679,11 +695,6 @@ function completedOutput(outcome: AgentOutcome): Record<string, unknown> {
     totalToolUseCount: outcome.usage.tool_uses,
     totalDurationMs: outcome.usage.duration_ms,
   };
-}
-
-/** An Agent call's output when the agent runs in the background. */
-function asyncOutput(spec: AgentScript, agentId = ""): Record<string, unknown> {
-  return { status: "async_launched", isAsync: true, agentId, description: spec.description, prompt: spec.prompt };
 }
 
 /** Resolves after `ms`, or rejects once `signal` aborts. */

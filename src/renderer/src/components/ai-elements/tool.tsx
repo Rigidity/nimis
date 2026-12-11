@@ -19,7 +19,7 @@ export const Tool = ({ className, ...props }: ToolProps) => (
   <Collapsible className={cn("not-prose group/tool w-full overflow-hidden rounded-lg border bg-card", className)} {...props} />
 );
 
-const STATUS: Record<ToolState, { label: string; icon: ReactNode }> = {
+export const TOOL_STATUS: Record<ToolState, { label: string; icon: ReactNode }> = {
   "input-streaming": { label: "Pending", icon: <CircleIcon className="size-3.5" /> },
   "input-available": { label: "Running", icon: <ClockIcon className="size-3.5 animate-pulse text-info" /> },
   "approval-requested": { label: "Needs approval", icon: <ShieldAlertIcon className="size-3.5 text-warning" /> },
@@ -39,8 +39,16 @@ export type ToolHeaderProps = {
   className?: string;
 };
 
+/** A status pill, like the one on a tool call's header. */
+export const StatusBadge = ({ label, icon }: { label: string; icon: ReactNode }) => (
+  <Badge className="gap-1 rounded-full px-2 py-0 text-[11px]" variant="secondary">
+    {icon}
+    {label}
+  </Badge>
+);
+
 export const ToolHeader = ({ className, title, state, summary, icon: Icon = WrenchIcon }: ToolHeaderProps) => {
-  const status = STATUS[state];
+  const status = TOOL_STATUS[state];
   return (
     <CollapsibleTrigger className={cn("flex min-h-9 w-full items-center gap-2.5 px-3 text-left text-sm hover:bg-accent/50", className)}>
       <Icon className="size-4 shrink-0 text-muted-foreground" />
@@ -50,10 +58,7 @@ export const ToolHeader = ({ className, title, state, summary, icon: Icon = Wren
         // A finished call only needs a check mark; other states get a labelled badge.
         <span title={status.label}>{status.icon}</span>
       ) : (
-        <Badge className="gap-1 rounded-full px-2 py-0 text-[11px]" variant="secondary">
-          {status.icon}
-          {status.label}
-        </Badge>
+        <StatusBadge {...status} />
       )}
       <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground/60 transition-transform group-data-[state=open]/tool:rotate-90" />
     </CollapsibleTrigger>

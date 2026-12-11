@@ -119,6 +119,8 @@ export type Timeline = {
   agents: Map<string, Subagent>;
   /** Which sub-agent each tool call belongs to, by tool call id: null for the thread's own. */
   toolOwner: Map<string, string | null>;
+  /** Sub-agents by their task id. */
+  byTask: Map<string, Subagent>;
 };
 
 export function buildItems(events: StoredEvent[]): Item[] {
@@ -349,7 +351,7 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
     const lastText = agent.items.findLast((i) => i.kind === "assistant-text");
     if (agent.ended === "completed" && lastText?.kind === "assistant-text") agent.report = lastText.text;
   }
-  return { items, agents, toolOwner };
+  return { items, agents, toolOwner, byTask };
 }
 
 /**

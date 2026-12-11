@@ -1,17 +1,17 @@
-import { AlertCircle, Bot, CircleStop, FilePen, FileText, FolderGit2, Globe, ListTodo, RotateCcw, Search, ShieldAlert, SquareTerminal, type LucideIcon } from "lucide-react";
-import { type ReactNode, useMemo, useState } from "react";
+import { AlertCircle, Bot, CircleStop, PanelRightOpen, FilePen, FileText, FolderGit2, Globe, ListTodo, RotateCcw, Search, ShieldAlert, SquareTerminal, type LucideIcon } from "lucide-react";
+import { useMemo, useState } from "react";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, type StoredEvent } from "@shared/types";
 import { Conversation, ConversationContent, ConversationScrollButton } from "@/components/ai-elements/conversation";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { Shimmer } from "@/components/ai-elements/shimmer";
-import { Tool, ToolContent, ToolHeader, ToolInput, ToolOutput, type ToolState } from "@/components/ai-elements/tool";
+import { StatusBadge, Tool, TOOL_STATUS, ToolContent, ToolHeader, ToolInput, ToolOutput, type ToolState } from "@/components/ai-elements/tool";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
 import { AutoSettledRow, LinkedRow, RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
 import { useLiveTasks } from "./state";
-import { OpenSubagentButton, SubagentControls, SubagentList, SubagentSheet, SubagentStats, SubagentStatusBadge, subagentName } from "./Subagents";
+import { SubagentControls, SubagentList, SubagentSheet, SubagentStats, SubagentStatusBadge, subagentName } from "./Subagents";
 import {
   agentChain,
   buildTimeline,
@@ -150,8 +150,11 @@ export function Timeline({
   approvals,
   running,
   settingUp,
+  onError,
 }: {
   threadId: string;
+  /** Shows an error from a sub-agent control. */
+  onError: (err: unknown) => void;
   events: StoredEvent[];
   /** Text Claude is streaming right now. */
   partial: string | null;
@@ -175,29 +178,33 @@ export function Timeline({
   }, [events]);
 
   const ctx = useMemo((): Ctx => {
-    const byTask = new Map([...timeline.agents.values()].flatMap((a) => (a.taskId ? [[a.taskId, a] as const] : [])));
     /** The sub-agents an approval's tool call runs inside, outermost first. */
     const chainOf = (a: ApprovalRequest): Subagent[] => {
       const chain = agentChain(timeline, a.toolUseId);
       if (chain.length || !a.agentId) return chain;
       // Its tool call hasn't arrived yet; the sub-agent that asked is known by its task id.
-      const agent = byTask.get(a.agentId);
+      const agent = timeline.byTask.get(a.agentId);
       return agent ? [...agentChain(timeline, agent.toolUseId), agent] : [];
     };
     const chains = new Map(approvals.map((a) => [a.id, chainOf(a)]));
+    // Once per change, not per row: the list and every card ask for these.
+    const statuses = new Map(
+      [...timeline.agents.values()].map((agent) => {
+        const root = agentChain(timeline, agent.toolUseId)[0] ?? agent;
+        return [agent, subagentStatus(agent, liveTasks, running && root.seq > turnStartSeq)];
+      }),
+    );
     return {
       threadId,
+      onError,
       timeline,
       approvalFor: new Map(approvals.map((a) => [a.toolUseId, a])),
       approvalsIn: (agent) => approvals.filter((a) => chains.get(a.id)?.includes(agent)).map((a) => ({ request: a, who: chains.get(a.id)!.at(-1)! })),
-      statusOf: (agent) => {
-        const root = agentChain(timeline, agent.toolUseId)[0] ?? agent;
-        return subagentStatus(agent, liveTasks, running && root.seq > turnStartSeq);
-      },
+      statusOf: (agent) => statuses.get(agent) ?? "interrupted",
       open: setOpenAgent,
       orphanApprovals: approvals.filter((a) => !shownToolIds.has(a.toolUseId) && !chains.get(a.id)?.length),
     };
-  }, [threadId, timeline, approvals, liveTasks, running, turnStartSeq, shownToolIds]);
+  }, [threadId, onError, timeline, approvals, liveTasks, running, turnStartSeq, shownToolIds]);
 
   const agents = [...timeline.agents.values()];
   const shown = openAgent ? timeline.agents.get(openAgent) : undefined;
@@ -239,6 +246,7 @@ export function Timeline({
         chain={shown ? agentChain(timeline, shown.toolUseId) : []}
         onOpen={setOpenAgent}
         onClose={() => setOpenAgent(null)}
+        onError={onError}
       >
         {shown && <SubagentChat agent={shown} ctx={ctx} />}
       </SubagentSheet>
@@ -249,6 +257,7 @@ export function Timeline({
 /** What rendering a list of items needs beyond the items: approvals, sub-agents' status, and opening one. */
 type Ctx = {
   threadId: string;
+  onError: (err: unknown) => void;
   timeline: TimelineData;
   approvalFor: Map<string, ApprovalRequest>;
   /** Approvals waiting for a tool call of this sub-agent or of one it started, with the sub-agent that asked. */
@@ -311,12 +320,7 @@ function ItemList({
       case "auto-settled":
         return <AutoSettledRow key={item.key} links={item.links} />;
       case "error":
-        return (
-          <div key={item.key} className="flex items-start gap-2.5 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-sm whitespace-pre-wrap break-words">
-            <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" />
-            <span>{item.text}</span>
-          </div>
-        );
+        return <ErrorRow key={item.key} text={item.text} />;
       case "resumed":
         return (
           <div key={item.key} className="flex items-center gap-2.5 text-xs text-info">
@@ -351,6 +355,22 @@ function ItemList({
   });
 }
 
+function ErrorRow({ text }: { text: string }) {
+  return (
+    <div className="flex items-start gap-2.5 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-sm whitespace-pre-wrap break-words">
+      <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" />
+      <span>{text}</span>
+    </div>
+  );
+}
+
+const ENDED: Record<Exclude<SubagentStatus, "running">, string> = {
+  completed: "Done",
+  failed: "Failed",
+  stopped: "Stopped before it finished",
+  interrupted: "Interrupted: the session ended before it finished",
+};
+
 /** What a sub-agent is doing now, or what it came back with. */
 function subagentActivity(agent: Subagent, status: SubagentStatus): string {
   if (status === "running") {
@@ -360,8 +380,7 @@ function subagentActivity(agent: Subagent, status: SubagentStatus): string {
     return `${tool.result ? "Thinking after" : isAgentTool(tool.name) ? "Waiting for" : "Running"} ${toolLabel(tool.name)}${summary ? `: ${summary}` : ""}`;
   }
   if (agent.error) return agent.error;
-  if (status === "stopped") return "Stopped before it finished";
-  if (status === "interrupted") return "Interrupted: the session ended before it finished";
+  if (status === "stopped" || status === "interrupted") return ENDED[status];
   return agent.report?.split("\n").find((l) => l.trim())?.replaceAll("`", "") ?? "";
 }
 
@@ -378,13 +397,16 @@ function SubagentCard({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
           <span className="shrink-0 font-medium">{agent.type}</span>
           <span className="min-w-0 flex-1 truncate text-muted-foreground">{agent.description}</span>
         </button>
-        {pending.length > 0 && status === "running" ? <SubagentStatusBadgeApproval /> : <SubagentStatusBadge status={status} />}
-        <OpenSubagentButton onClick={() => ctx.open(agent.toolUseId)} />
+        {pending.length > 0 && status === "running" ? <StatusBadge {...TOOL_STATUS["approval-requested"]} /> : <SubagentStatusBadge status={status} />}
+        <Button size="xs" variant="ghost" onClick={() => ctx.open(agent.toolUseId)}>
+          <PanelRightOpen />
+          Open
+        </Button>
       </div>
       <div className="flex min-h-7 items-center gap-2 pr-3 pb-1.5 pl-9.5 text-xs text-muted-foreground">
         <span className={cn("min-w-0 flex-1 truncate", status === "running" ? "font-mono" : "", status === "failed" && "text-destructive")}>{activity}</span>
         <SubagentStats agent={agent} status={status} className="shrink-0" />
-        <SubagentControls threadId={ctx.threadId} agent={agent} status={status} />
+        <SubagentControls threadId={ctx.threadId} agent={agent} status={status} onError={ctx.onError} />
       </div>
       {pending.map(({ request, who }) => (
         <Approval key={request.id} request={request} who={subagentName(who)} />
@@ -393,36 +415,11 @@ function SubagentCard({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
   );
 }
 
-function SubagentStatusBadgeApproval() {
-  return (
-    <span className="flex shrink-0 items-center gap-1 rounded-full bg-secondary px-2 text-[11px] font-medium">
-      <ShieldAlert className="size-3.5 text-warning" />
-      Needs approval
-    </span>
-  );
-}
-
 /** A sub-agent's whole chat: its prompt, its messages and tool calls, and how it ended. */
 function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
   const status = ctx.statusOf(agent);
   const running = status === "running";
   const said = agent.items.some((i) => i.kind === "assistant-text");
-  let ending: ReactNode = null;
-  if (running) {
-    ending = (
-      <Shimmer className="text-sm" duration={1.6}>
-        Working…
-      </Shimmer>
-    );
-  } else {
-    ending = (
-      <div className={cn("flex items-center gap-2.5 text-xs text-muted-foreground/70", status === "failed" && "text-destructive")}>
-        <Separator className="flex-1" />
-        <span>{status === "completed" ? "Done" : status === "failed" ? "Failed" : status === "stopped" ? "Stopped" : "Interrupted: the session ended before it finished"}</span>
-        <Separator className="flex-1" />
-      </div>
-    );
-  }
   return (
     <Conversation className="min-h-0">
       <ConversationContent className="gap-3.5 px-5 pt-5 pb-8">
@@ -443,13 +440,18 @@ function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
             </MessageContent>
           </Message>
         )}
-        {agent.error && status !== "running" && (
-          <div className="flex items-start gap-2.5 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-sm whitespace-pre-wrap break-words">
-            <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" />
-            <span>{agent.error}</span>
+        {agent.error && !running && <ErrorRow text={agent.error} />}
+        {running ? (
+          <Shimmer className="text-sm" duration={1.6}>
+            Working…
+          </Shimmer>
+        ) : (
+          <div className={cn("flex items-center gap-2.5 text-xs text-muted-foreground/70", status === "failed" && "text-destructive")}>
+            <Separator className="flex-1" />
+            <span>{ENDED[status]}</span>
+            <Separator className="flex-1" />
           </div>
         )}
-        {ending}
       </ConversationContent>
       <ConversationScrollButton />
     </Conversation>
