@@ -1,32 +1,41 @@
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import type { RelaunchState } from "@shared/types";
 import { commit, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
+import { APPLIED_MIGRATIONS_KEY, MIGRATIONS, migrationHash, Store } from "./db";
 import {
   type BuildOptions,
   type BuiltApp,
   buildBranch,
   cleanEnv,
   type CommandRunner,
-  databaseVersion,
+  type DatabaseState,
+  describeCheckout,
   launchedSlot,
   launchWhenExited,
+  loginShell,
   migrationWarning,
+  readDatabaseState,
+  readMigrations,
   readPidFile,
   recordLaunch,
+  processesUsing,
+  relaunchFromCli,
   Relauncher,
   removePidFile,
-  runningApp,
   slotToBuild,
   writePidFile,
 } from "./relaunch";
 
-/** A repo shaped enough like nimis for buildBranch: a lockfile, with a `feature` branch. */
+const repoRoot = resolve(import.meta.dirname, "../..");
+
+/** A repo shaped enough like nimis for buildBranch: a lockfile and nimis's .gitignore, with a `feature` branch. */
 function makeSource(): string {
   const source = makeRepo(join(tempDir(), "source"));
+  commit(source, ".gitignore", "node_modules/\nout/\n", "Ignore build output");
   commit(source, "package-lock.json", '{"lockfileVersion":3}\n', "Add a lockfile");
   sh(source, "branch", "feature");
   return source;
@@ -46,8 +55,10 @@ function fakeNpm(commands: string[], fail?: string): CommandRunner {
   };
 }
 
+const HASHES = ["h1", "h2", "h3"];
+
 function options(root: string, source: string, overrides: Partial<BuildOptions> = {}, commands: string[] = []): BuildOptions {
-  return { root, source, branch: "main", run: fakeNpm(commands), countMigrations: async () => 7, ...overrides };
+  return { root, source, branch: "main", run: fakeNpm(commands), readMigrations: async () => HASHES, ...overrides };
 }
 
 describe("building a branch", () => {
@@ -58,7 +69,7 @@ describe("building a branch", () => {
     const steps: string[] = [];
     const built = await buildBranch(options(root, source, { onStep: (s) => steps.push(s) }, commands));
 
-    expect(built).toEqual({ dir: join(root, "a"), branch: "main", commit: sh(source, "rev-parse", "main"), subject: "Add a lockfile", migrations: 7 });
+    expect(built).toEqual({ dir: join(root, "a"), branch: "main", commit: sh(source, "rev-parse", "main"), subject: "Add a lockfile", migrations: HASHES });
     expect(existsSync(join(root, "a", "package-lock.json"))).toBe(true);
     expect(commands).toEqual(["npm ci --no-audit --no-fund", "npm run build"]);
     expect(steps).toEqual(["Fetching", "Checking out main", "Installing dependencies", "Building", "Checking the database version"]);
@@ -76,22 +87,39 @@ describe("building a branch", () => {
     expect(existsSync(join(root, "a", "new.txt"))).toBe(true);
   });
 
-  it("installs only when the lockfile changed, and drops what an earlier build left", async () => {
+  it("installs only when the lockfile changed, and drops what an earlier build left, ignored files too", async () => {
     const source = makeSource();
     const root = join(tempDir(), "app");
     await buildBranch(options(root, source));
     writeFileSync(join(root, "a", "stale.txt"), "left over\n");
+    // A tracked file changed in the slot is put back.
+    writeFileSync(join(root, "a", "README.md"), "edited\n");
 
     const again: string[] = [];
     await buildBranch(options(root, source, {}, again));
     expect(again).toEqual(["npm run build"]);
     expect(existsSync(join(root, "a", "stale.txt"))).toBe(false);
+    expect(readFileSync(join(root, "a", "README.md"), "utf8")).toBe("hi\n");
     expect(existsSync(join(root, "a", "node_modules"))).toBe(true);
+
+    // The last build's out/ is gone too, so a build that makes nothing doesn't pass for one that did.
+    await expect(buildBranch(options(root, source, { run: async () => {} }))).rejects.toThrow("Building main didn't produce out/main/index.js.");
 
     commit(source, "package-lock.json", '{"lockfileVersion":3,"packages":{}}\n', "Change the lockfile");
     const changed: string[] = [];
     await buildBranch(options(root, source, {}, changed));
     expect(changed).toEqual(["npm ci --no-audit --no-fund", "npm run build"]);
+  });
+
+  it("installs again after an install that failed", async () => {
+    const source = makeSource();
+    const root = join(tempDir(), "app");
+    await buildBranch(options(root, source));
+    commit(source, "package-lock.json", '{"lockfileVersion":3,"packages":{}}\n', "Change the lockfile");
+    await expect(buildBranch(options(root, source, { run: fakeNpm([], "npm ci") }))).rejects.toThrow();
+    const commands: string[] = [];
+    await buildBranch(options(root, source, {}, commands));
+    expect(commands).toEqual(["npm ci --no-audit --no-fund", "npm run build"]);
   });
 
   it("builds another branch", async () => {
@@ -104,15 +132,33 @@ describe("building a branch", () => {
     expect(existsSync(join(built.dir, "feature.txt"))).toBe(true);
   });
 
-  it("refuses a branch the source doesn't have", async () => {
+  it("refuses a branch the source doesn't have, or no longer has", async () => {
     const source = makeSource();
-    await expect(buildBranch(options(tempDir(), source, { branch: "nope" }))).rejects.toThrow(`There's no branch nope on ${source}.`);
+    const root = tempDir();
+    await expect(buildBranch(options(root, source, { branch: "nope" }))).rejects.toThrow(`There's no branch nope on ${source}.`);
+    await buildBranch(options(root, source, { branch: "feature" }));
+    sh(source, "branch", "-D", "feature");
+    await expect(buildBranch(options(root, source, { branch: "feature" }))).rejects.toThrow("There's no branch feature");
   });
 
-  it("fails when the build fails or produces no app", async () => {
+  it("follows the source when it moves, and starts again in a slot left half made", async () => {
+    const source = makeSource();
+    const root = join(tempDir(), "app");
+    await buildBranch(options(root, source));
+    const moved = join(tempDir(), "moved");
+    sh(tempDir(), "clone", "-q", "--bare", source, moved);
+    sh(source, "commit", "-q", "--allow-empty", "-m", "Only on the old source");
+    expect((await buildBranch(options(root, moved))).subject).toBe("Add a lockfile");
+
+    const half = join(tempDir(), "half");
+    mkdirSync(join(half, "a"), { recursive: true });
+    writeFileSync(join(half, "a", "partial"), "");
+    expect((await buildBranch(options(half, source))).dir).toBe(join(half, "a"));
+  });
+
+  it("fails when the build fails", async () => {
     const source = makeSource();
     await expect(buildBranch(options(tempDir(), source, { run: fakeNpm([], "npm run build") }))).rejects.toThrow(/npm run build.*failed/);
-    await expect(buildBranch(options(tempDir(), source, { run: async () => {} }))).rejects.toThrow("Building main didn't produce out/main/index.js.");
   });
 
   it("never builds into the running app or the last one launched", async () => {
@@ -142,21 +188,66 @@ describe("building a branch", () => {
   });
 });
 
-describe("the database check", () => {
-  it("reads a database's version, 0 when there's none", () => {
-    const file = join(tempDir(), "nimis.db");
-    expect(databaseVersion(file)).toBe(0);
-    const db = new DatabaseSync(file);
-    db.exec("PRAGMA user_version = 9");
-    db.close();
-    expect(databaseVersion(file)).toBe(9);
+describe("running commands", () => {
+  it("passes on what a command prints and resolves when it succeeds", async () => {
+    const lines: string[] = [];
+    await loginShell("echo out; echo err >&2; printf last", tempDir(), (l) => lines.push(l));
+    expect(lines.sort()).toEqual(["err", "last", "out"]);
   });
 
-  it("warns about code older than the database, or of unknown age", () => {
-    expect(migrationWarning({ branch: "main", migrations: 9 }, 9)).toBeNull();
-    expect(migrationWarning({ branch: "main", migrations: 10 }, 9)).toBeNull();
-    expect(migrationWarning({ branch: "old", migrations: 7 }, 9)).toMatch(/old is older than nimis's database \(it knows 7 of its 9 changes\)/);
-    expect(migrationWarning({ branch: "odd", migrations: null }, 9)).toMatch(/Couldn't tell whether odd knows every change/);
+  it("rejects with the exit code and the end of the output when it fails", async () => {
+    await expect(loginShell("echo out; echo err >&2; exit 3", tempDir(), () => {})).rejects.toThrow(/failed \(exit 3\):\n(out\nerr|err\nout)/);
+  });
+
+  it("runs without Electron's variables", async () => {
+    process.env.ELECTRON_RUN_AS_NODE = "1";
+    process.env.npm_lifecycle_event = "start";
+    const lines: string[] = [];
+    try {
+      await loginShell('echo "[$ELECTRON_RUN_AS_NODE][$npm_lifecycle_event]"', tempDir(), (l) => lines.push(l));
+      const env = cleanEnv();
+      expect(env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+      expect(env.PATH).toBe(process.env.PATH);
+    } finally {
+      delete process.env.ELECTRON_RUN_AS_NODE;
+      delete process.env.npm_lifecycle_event;
+    }
+    expect(lines).toEqual(["[][]"]);
+  });
+});
+
+describe("the database check", () => {
+  it("records what each migration was, so a different one under the same number shows", () => {
+    const file = join(tempDir(), "nimis.db");
+    expect(readDatabaseState(file)).toEqual({ version: 0, applied: [] });
+    new Store(file);
+    expect(readDatabaseState(file)).toEqual({ version: MIGRATIONS.length, applied: MIGRATIONS.map(migrationHash) });
+  });
+
+  it("keeps no record for migrations run before nimis kept them", () => {
+    const file = join(tempDir(), "nimis.db");
+    const db = new DatabaseSync(file);
+    for (const sql of MIGRATIONS.slice(0, 2)) db.exec(sql);
+    db.exec("PRAGMA user_version = 2");
+    db.close();
+    new Store(file);
+    expect(readDatabaseState(file).applied).toEqual([null, null, ...MIGRATIONS.slice(2).map(migrationHash)]);
+  });
+
+  it("reads the migrations a build has, the way Store records them", async () => {
+    expect(await readMigrations(repoRoot)).toEqual(MIGRATIONS.map(migrationHash));
+    expect(await readMigrations(tempDir())).toBeNull();
+  });
+
+  it("warns about code older than the database, different from what it ran, or of unknown age", () => {
+    const db: DatabaseState = { version: 2, applied: ["h1", "h2"] };
+    expect(migrationWarning({ branch: "main", migrations: ["h1", "h2"] }, db)).toBeNull();
+    expect(migrationWarning({ branch: "main", migrations: ["h1", "h2", "h3"] }, db)).toBeNull();
+    expect(migrationWarning({ branch: "old", migrations: ["h1"] }, db)).toMatch(/old is older than nimis's database \(it knows 1 of its 2 changes\)/);
+    expect(migrationWarning({ branch: "other", migrations: ["h1", "x2", "h3"] }, db)).toMatch(/other changes nimis's database differently .*change 2 isn't the same/);
+    // Unknown where nimis kept no record.
+    expect(migrationWarning({ branch: "other", migrations: ["x1", "h2"] }, { version: 2, applied: [null, "h2"] })).toBeNull();
+    expect(migrationWarning({ branch: "odd", migrations: null }, db)).toMatch(/Couldn't tell whether odd knows every change/);
   });
 });
 
@@ -198,63 +289,160 @@ describe("launching", () => {
 
   it("refuses a slot without Electron", () => {
     expect(() => launchWhenExited(tempDir(), tempDir(), null)).toThrow();
+    const { dir } = fakeSlot();
+    writeFileSync(join(dir, "node_modules", "electron", "path.txt"), "missing");
+    expect(() => launchWhenExited(tempDir(), dir, null)).toThrow(`There's no Electron in ${dir}`);
   });
 
-  it("drops Electron's and npm's variables from what it starts", () => {
-    process.env.ELECTRON_RUN_AS_NODE = "1";
-    process.env.npm_lifecycle_event = "start";
-    try {
-      const env = cleanEnv();
-      expect(env.ELECTRON_RUN_AS_NODE).toBeUndefined();
-      expect(env.npm_lifecycle_event).toBeUndefined();
-      expect(env.PATH).toBe(process.env.PATH);
-    } finally {
-      delete process.env.ELECTRON_RUN_AS_NODE;
-      delete process.env.npm_lifecycle_event;
-    }
-  });
-
-  it("keeps a pid file only for a running app, and removes only its own", () => {
+  it("keeps a pid file, and removes only its own", () => {
     const root = tempDir();
     writePidFile(root, { pid: process.pid, dir: "/app" });
-    expect(runningApp(root)).toEqual({ pid: process.pid, dir: "/app" });
+    expect(readPidFile(root)).toEqual({ pid: process.pid, dir: "/app" });
     removePidFile(root, process.pid + 1);
     expect(readPidFile(root)).not.toBeNull();
     removePidFile(root, process.pid);
     expect(readPidFile(root)).toBeNull();
+  });
+});
 
-    const gone = spawn("true");
-    writePidFile(root, { pid: gone.pid!, dir: "/app" });
-    return new Promise<void>((resolve) =>
-      gone.on("exit", () => {
-        expect(runningApp(root)).toBeNull();
-        resolve();
-      }),
-    );
+describe("what's running", () => {
+  it("finds the processes with the database open", async () => {
+    const file = join(tempDir(), "nimis.db");
+    expect(await processesUsing(file)).toEqual([]);
+    writeFileSync(file, "");
+    expect(await processesUsing(file)).toEqual([]);
+    const store = new Store(file);
+    expect(await processesUsing(file)).toEqual([process.pid]);
+    void store;
+  });
+
+  it("names the branch a launched slot was built from, though it's on a detached commit", async () => {
+    const source = makeSource();
+    const root = tempDir();
+    const slot = join(tempDir(), "slot");
+    sh(tempDir(), "clone", "-q", source, slot);
+    sh(slot, "checkout", "-q", "--detach");
+    const commit = sh(slot, "rev-parse", "HEAD");
+    expect(await describeCheckout(root, slot)).toEqual({ source, commit, branch: null });
+    recordLaunch(root, { dir: slot, branch: "feature", commit });
+    expect((await describeCheckout(root, slot))?.branch).toBe("feature");
+    // Not once the slot holds something else.
+    sh(slot, "checkout", "-q", "--detach", "HEAD~1");
+    expect((await describeCheckout(root, slot))?.branch).toBeNull();
+    // A checkout on a branch says so.
+    sh(slot, "checkout", "-q", "main");
+    expect((await describeCheckout(root, slot))?.branch).toBe("main");
+  });
+});
+
+describe("relaunching from the command line", () => {
+  function cli(overrides: Partial<Parameters<typeof relaunchFromCli>[0]> = {}) {
+    const root = tempDir();
+    const database = join(tempDir(), "nimis.db");
+    new Store(database);
+    const log: string[] = [];
+    const launches: { dir: string; pid: number | null }[] = [];
+    const built: BuiltApp = { dir: "/slot", branch: "main", commit: "c0ffee1234", subject: "Do the thing", migrations: MIGRATIONS.map(migrationHash) };
+    const options = {
+      root,
+      source: "/source",
+      branch: "main",
+      force: false,
+      database,
+      log: (l: string) => log.push(l),
+      quitTimeoutMs: 1_000,
+      build: async (o: BuildOptions) => ({ ...built, branch: o.branch }),
+      launch: (_root: string, dir: string, pid: number | null) => launches.push({ dir, pid }),
+      processesUsing: async () => [] as number[],
+      ...overrides,
+    };
+    return { root, options, log, launches, run: () => relaunchFromCli(options) };
+  }
+
+  it("starts the build at once when no nimis is running", async () => {
+    const t = cli();
+    await t.run();
+    expect(t.launches).toEqual([{ dir: "/slot", pid: null }]);
+    expect(launchedSlot(t.root)).toEqual({ dir: "/slot", branch: "main", commit: "c0ffee1234" });
+  });
+
+  it("leaves the start to a launcher waiting on the running nimis, then asks it to quit", async () => {
+    const app = spawn("sleep", ["30"]);
+    const t = cli({ processesUsing: async () => [app.pid!] });
+    writePidFile(t.root, { pid: app.pid!, dir: "/running" });
+    let builtWith: BuildOptions | undefined;
+    t.options.build = async (o) => ((builtWith = o), { dir: "/slot", branch: "main", commit: "c0ffee1234", subject: "s", migrations: MIGRATIONS.map(migrationHash) });
+    await t.run();
+    expect(builtWith?.running).toBe("/running");
+    expect(t.launches).toEqual([{ dir: "/slot", pid: app.pid }]);
+    expect(app.exitCode !== null || app.signalCode === "SIGTERM").toBe(true);
+    expect(t.log.at(-1)).toBe("nimis quit; the new build is starting.");
+  });
+
+  it("doesn't wait forever for a nimis that won't quit; its launcher starts the build when it does", async () => {
+    const stubborn = spawn("sh", ["-c", "trap '' TERM; echo ready; while :; do sleep 0.1; done"]);
+    await new Promise((r) => stubborn.stdout.once("data", r));
+    try {
+      const t = cli({ processesUsing: async () => [stubborn.pid!] });
+      writePidFile(t.root, { pid: stubborn.pid!, dir: "/running" });
+      await t.run();
+      expect(t.launches).toEqual([{ dir: "/slot", pid: stubborn.pid }]);
+      expect(t.log.at(-1)).toMatch(/hasn't quit yet\. The new build will start as soon as it does\./);
+    } finally {
+      stubborn.kill("SIGKILL");
+    }
+  });
+
+  it("refuses while a nimis it can't ask to quit has the database open", async () => {
+    const t = cli({ processesUsing: async () => [4242] });
+    await expect(t.run()).rejects.toThrow(/Process 4242 has nimis's database open but can't be asked to quit/);
+    expect(t.launches).toEqual([]);
+    expect(launchedSlot(t.root)).toBeNull();
+  });
+
+  it("ignores a pid file left by a nimis that's gone, whatever has its pid now", async () => {
+    const t = cli();
+    // This test's own process: alive, but without the database open.
+    writePidFile(t.root, { pid: process.pid, dir: "/running" });
+    await t.run();
+    expect(t.launches).toEqual([{ dir: "/slot", pid: null }]);
+  });
+
+  it("needs --force to relaunch into code that doesn't match the database", async () => {
+    const old = (o: BuildOptions) => Promise.resolve({ dir: "/slot", branch: o.branch, commit: "c0ffee1234", subject: "s", migrations: MIGRATIONS.slice(0, 1).map(migrationHash) });
+    const t = cli({ build: old });
+    await expect(t.run()).rejects.toThrow(/older than nimis's database[\s\S]*--force/);
+    expect(t.launches).toEqual([]);
+    const forced = cli({ build: old, force: true });
+    await forced.run();
+    expect(forced.launches).toHaveLength(1);
   });
 });
 
 describe("the app's relauncher", () => {
-  function relauncher(build: (o: BuildOptions) => Promise<BuiltApp>, version = 9) {
+  function relauncher(build: (o: BuildOptions) => Promise<BuiltApp>, database: DatabaseState = { version: 3, applied: HASHES }) {
     // The app runs from a clone, with an origin to build from.
+    const origin = makeSource();
     const source = join(tempDir(), "running");
-    sh(tempDir(), "clone", "-q", makeSource(), source);
+    sh(tempDir(), "clone", "-q", origin, source);
     const root = tempDir();
     const states: RelaunchState[] = [];
-    const launched: string[] = [];
+    const launched: { dir: string; pid: number | null }[] = [];
     let quits = 0;
+    let launch = (_root: string, dir: string, pid: number | null) => void launched.push({ dir, pid });
     const r = new Relauncher({
       root,
       running: source,
-      databaseVersion: () => version,
+      database: () => database,
       emit: (s) => states.push(s),
       quit: () => quits++,
       build,
-      launch: (_root, dir) => launched.push(dir),
+      launch: (...args) => launch(...args),
     });
-    return { r, root, source, states, launched, quits: () => quits };
+    return { r, root, origin, source, states, launched, quits: () => quits, failLaunch: () => (launch = () => { throw new Error("no Electron"); }) };
   }
-  const built = (o: BuildOptions, migrations: number | null = 9): BuiltApp => ({ dir: "/slot", branch: o.branch, commit: "c0ffee1234", subject: "Do the thing", migrations });
+  const built = (o: BuildOptions, migrations: string[] | null = HASHES): BuiltApp => ({ dir: "/slot", branch: o.branch, commit: "c0ffee1234", subject: "Do the thing", migrations });
+  const ready = (t: { states: RelaunchState[] }) => waitFor(() => t.states.at(-1)?.status === "ready", "the build");
 
   it("describes what's running", async () => {
     const t = relauncher(async (o) => built(o));
@@ -262,39 +450,74 @@ describe("the app's relauncher", () => {
   });
 
   it("isn't available for an app not run from a git checkout", async () => {
-    const r = new Relauncher({ root: tempDir(), running: tempDir(), databaseVersion: () => 0, emit: () => {}, quit: () => {} });
+    const r = new Relauncher({ root: tempDir(), running: tempDir(), database: () => ({ version: 0, applied: [] }), emit: () => {}, quit: () => {} });
     expect(await r.info()).toBeNull();
     await expect(r.build("main")).rejects.toThrow(/isn't running from a git checkout/);
   });
 
-  it("reports the build's progress, then relaunches into it", async () => {
+  it("builds from where the app's code came from, never over the app, and reports progress", async () => {
+    let options: BuildOptions | undefined;
     const t = relauncher(async (o) => {
+      options = o;
       o.onStep?.("Building");
       return built(o);
     });
     await t.r.build(" main ");
-    await waitFor(() => t.states.at(-1)?.status === "ready", "the build");
+    await ready(t);
+    expect(options).toMatchObject({ root: t.root, source: t.origin, branch: "main", running: t.source });
     expect(t.states).toEqual([
       { status: "building", branch: "main", step: "Starting" },
       { status: "building", branch: "main", step: "Building" },
       { status: "ready", branch: "main", commit: "c0ffee1234", subject: "Do the thing", warning: null },
     ]);
-    expect(t.quits()).toBe(0);
-    await t.r.relaunch(false);
-    expect(t.launched).toEqual(["/slot"]);
-    expect(t.quits()).toBe(1);
-    expect(launchedSlot(t.root)).toEqual({ dir: "/slot", branch: "main", commit: "c0ffee1234" });
   });
 
-  it("needs confirming to relaunch into code older than the database", async () => {
-    const t = relauncher(async (o) => built(o, 7));
+  it("relaunches through a launcher that waits for this app to exit, once", async () => {
+    const t = relauncher(async (o) => built(o));
+    await t.r.build("main");
+    await ready(t);
+    expect(t.quits()).toBe(0);
+    await t.r.relaunch(false);
+    expect(t.launched).toEqual([{ dir: "/slot", pid: process.pid }]);
+    expect(t.quits()).toBe(1);
+    expect(t.states.at(-1)).toEqual({ status: "relaunching", branch: "main" });
+    expect(launchedSlot(t.root)).toEqual({ dir: "/slot", branch: "main", commit: "c0ffee1234" });
+    await expect(t.r.relaunch(true)).rejects.toThrow("There's no build ready to relaunch into.");
+    await expect(t.r.build("main")).rejects.toThrow("nimis is relaunching.");
+    expect(t.launched).toHaveLength(1);
+  });
+
+  it("neither records nor quits when the launcher can't start", async () => {
+    const t = relauncher(async (o) => built(o));
+    await t.r.build("main");
+    await ready(t);
+    t.failLaunch();
+    await expect(t.r.relaunch(false)).rejects.toThrow("no Electron");
+    expect(t.quits()).toBe(0);
+    expect(launchedSlot(t.root)).toBeNull();
+  });
+
+  it("needs confirming to relaunch into code that doesn't match the database", async () => {
+    const t = relauncher(async (o) => built(o, HASHES.slice(0, 1)));
     await t.r.build("old");
-    await waitFor(() => t.states.at(-1)?.status === "ready", "the build");
+    await ready(t);
     expect(t.states.at(-1)).toMatchObject({ warning: expect.stringMatching(/older than nimis's database/) });
     await expect(t.r.relaunch(false)).rejects.toThrow(/older than nimis's database/);
     expect(t.launched).toEqual([]);
     await t.r.relaunch(true);
-    expect(t.launched).toEqual(["/slot"]);
+    expect(t.launched).toHaveLength(1);
+  });
+
+  it("asks again when the database moved on after the build", async () => {
+    const database: DatabaseState = { version: 3, applied: HASHES };
+    const t = relauncher(async (o) => built(o), database);
+    await t.r.build("main");
+    await ready(t);
+    expect(t.states.at(-1)).toMatchObject({ warning: null });
+    database.version = 4;
+    await expect(t.r.relaunch(false)).rejects.toThrow(/older than nimis's database/);
+    expect(t.states.at(-1)).toMatchObject({ status: "ready", warning: expect.stringMatching(/older than/) });
+    expect(t.launched).toEqual([]);
   });
 
   it("reports a failed build, and has nothing to relaunch into", async () => {
@@ -312,14 +535,19 @@ describe("the app's relauncher", () => {
     let finish!: (b: BuiltApp) => void;
     const t = relauncher((o) => (o.branch === "slow" ? new Promise((r) => (finish = r)) : Promise.resolve(built(o))));
     await t.r.build("main");
-    await waitFor(() => t.states.at(-1)?.status === "ready", "the first build");
+    await ready(t);
     await t.r.build("slow");
     await expect(t.r.build("main")).rejects.toThrow("nimis is already building slow.");
     await expect(t.r.relaunch(true)).rejects.toThrow("There's no build ready to relaunch into.");
     await expect(t.r.build("  ")).rejects.toThrow("Enter a branch to build.");
-    finish({ dir: "/slow", branch: "slow", commit: "5101", subject: "Slow", migrations: 9 });
-    await waitFor(() => t.states.at(-1)?.status === "ready", "the slow build");
+    finish({ dir: "/slow", branch: "slow", commit: "5101", subject: "Slow", migrations: HASHES });
+    await ready(t);
     await t.r.relaunch(false);
-    expect(t.launched).toEqual(["/slow"]);
+    expect(t.launched).toEqual([{ dir: "/slow", pid: process.pid }]);
   });
+});
+
+it("keeps the applied-migrations record out of the user's settings", () => {
+  const store = new Store(join(tempDir(), "nimis.db"));
+  expect(store.getValue(APPLIED_MIGRATIONS_KEY)).toHaveLength(MIGRATIONS.length);
 });

@@ -40,9 +40,9 @@ npm run relaunch -- my-branch  # the same for another branch
 npm run relaunch -- old --force  # relaunch even if that code is older than nimis's database
 ```
 
-In the app, Settings → **Run from a branch** does the same in two steps: Build, then Relaunch now. nimis builds into one of two copies in `~/.nimis/app` (`NIMIS_RUN_DIR` to change it), never the one it's running from or the last one it launched, and only quits once the build has succeeded; threads that were working carry on in the new one. Both share your database, so nimis asks before running code older than it. Only one nimis runs at a time.
+In the app, Settings → **Run from a branch** does the same in two steps: Build, then Relaunch now. nimis builds into one of two copies in `~/.nimis/app` (`NIMIS_RUN_DIR` to change it), never the one it's running from or the last one it launched, and only quits once the build has succeeded; threads that were working carry on in the new one. Every branch shares your database, so nimis asks before running code that's older than it or changes it differently from the code that last ran it. Only one nimis runs at a time.
 
-The first time, quit a nimis started some other way (`npm run dev` from an older checkout, say) yourself before running `npm run relaunch`: one that predates this can't be asked to quit.
+`npm run relaunch` refuses while a nimis it can't ask to quit has the database open, such as one from before relaunching existed: quit that one yourself, then run it again.
 
 The app keeps its database at `~/Library/Application Support/nimis/nimis.db`. New worktrees go to `~/.nimis/worktrees/<project>/<thread>` by default; you can change the folder and the branch prefix in Settings.
 

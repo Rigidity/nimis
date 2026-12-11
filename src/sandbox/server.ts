@@ -98,15 +98,13 @@ if (backend.listProjects().length === 0) {
 }
 
 // Only the fake sandbox can relaunch, and only pretend to (see fakeRelaunch.ts); the real one has nothing to relaunch.
-const relauncher = args.fake ? fakeRelauncher(join(dir, "relaunch"), root, store, (state) => emit({ type: "relaunch-updated", state })) : null;
+const relauncher = args.fake ? fakeRelauncher(join(dir, "relaunch"), root, join(dir, "nimis.db"), (state) => emit({ type: "relaunch-updated", state })) : null;
 const handlers = createHandlers(backend, {
   // Browsers can't open a native folder picker; the HTTP bridge asks for a path and calls addProjectAtPath.
   pickDirectory: async () => null,
   // Don't open Finder windows on the host from a test browser.
   openPath: async (path) => console.log(`[sandbox] openPath(${path}) ignored`),
-  relaunch: relauncher
-    ? { info: () => relauncher.info(), build: (branch) => relauncher.build(branch), relaunch: (confirmed) => relauncher.relaunch(confirmed) }
-    : undefined,
+  relaunch: relauncher ?? undefined,
 });
 const calls: Record<string, (...a: unknown[]) => unknown> = {
   ...(handlers as Record<string, (...a: unknown[]) => unknown>),

@@ -1,11 +1,13 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { promisify } from "node:util";
 import type { RelaunchInfo, RelaunchState } from "@shared/types";
-import { git } from "./git";
+import { APPLIED_MIGRATIONS_KEY, migrationHash } from "./db";
+import { git, realPath } from "./git";
 
 /**
  * Running nimis from a branch. The app runs from nimis's own clones of the repo (two "slots" in
@@ -39,12 +41,12 @@ export interface BuiltApp {
   branch: string;
   commit: string;
   subject: string;
-  /** How many migrations its code knows, or null if that couldn't be read. */
-  migrations: number | null;
+  /** A hash of each migration its code has (see migrationHash), or null if they couldn't be read. */
+  migrations: string[] | null;
 }
 
 /** Runs a shell command in `cwd`, passing on each line it prints; rejects with the output's tail if it fails. */
-export type CommandRunner = (command: string, cwd: string, onLine: (line: string) => void, signal?: AbortSignal) => Promise<void>;
+export type CommandRunner = (command: string, cwd: string, onLine: (line: string) => void) => Promise<void>;
 
 export interface BuildOptions {
   root: string;
@@ -55,11 +57,10 @@ export interface BuildOptions {
   running?: string;
   onStep?: (step: string) => void;
   onLine?: (line: string) => void;
-  signal?: AbortSignal;
   /** How npm runs; tests run it without a login shell. */
   run?: CommandRunner;
-  /** How the build's migrations are counted; tests stub it. */
-  countMigrations?: (dir: string) => Promise<number | null>;
+  /** How the build's migrations are read; tests stub it. */
+  readMigrations?: (dir: string) => Promise<string[] | null>;
 }
 
 /**
@@ -76,72 +77,91 @@ export function cleanEnv(): NodeJS.ProcessEnv {
 }
 
 /** Runs a command through the user's login shell, like setup scripts, so npm is on PATH even for an app started from Finder. */
-export const loginShell: CommandRunner = (command, cwd, onLine, signal) =>
+export const loginShell: CommandRunner = (command, cwd, onLine) =>
   new Promise((resolve, reject) => {
-    const child = spawn(process.env.SHELL || "/bin/sh", ["-lc", command], { cwd, env: cleanEnv(), signal });
+    const child = spawn(process.env.SHELL || "/bin/sh", ["-lc", command], { cwd, env: cleanEnv() });
     const tail: string[] = [];
-    let partial = "";
-    const take = (chunk: Buffer) => {
-      const lines = (partial + chunk.toString()).split("\n");
-      partial = lines.pop() ?? "";
-      for (const line of lines) {
-        onLine(line);
-        tail.push(line);
-        if (tail.length > 20) tail.shift();
-      }
+    const add = (line: string) => {
+      onLine(line);
+      tail.push(line);
+      if (tail.length > 20) tail.shift();
     };
-    child.stdout.on("data", take);
-    child.stderr.on("data", take);
+    // Each stream has its own unfinished last line, so the two never run together.
+    const partial = { stdout: "", stderr: "" };
+    const take = (stream: "stdout" | "stderr") => (chunk: Buffer) => {
+      const lines = (partial[stream] + chunk.toString()).split("\n");
+      partial[stream] = lines.pop() ?? "";
+      lines.forEach(add);
+    };
+    child.stdout.on("data", take("stdout"));
+    child.stderr.on("data", take("stderr"));
     child.on("error", reject);
     child.on("close", (code) => {
-      if (partial) tail.push(partial);
+      for (const rest of [partial.stdout, partial.stderr]) if (rest) add(rest);
       if (code === 0) resolve();
       else reject(new Error(`\`${command}\` failed${code === null ? "" : ` (exit ${code})`}:\n${tail.join("\n")}`));
     });
   });
 
-/** Reads how many migrations a build's code knows, by importing its db.ts with its own tsx. */
-export async function countMigrations(dir: string): Promise<number | null> {
-  let out = "";
+const MIGRATIONS_MARKER = "nimis-migrations=";
+
+/** Reads a build's migrations by importing its db.ts with its own tsx, and hashes them like Store does. */
+export async function readMigrations(dir: string): Promise<string[] | null> {
+  let found: string | null = null;
+  const script = `import('./src/main/db.ts').then((m) => console.log('${MIGRATIONS_MARKER}' + JSON.stringify(m.MIGRATIONS)))`;
   try {
-    await loginShell(`./node_modules/.bin/tsx --eval "import('./src/main/db.ts').then((m) => console.log('migrations=' + m.MIGRATIONS.length))"`, dir, (line) => (out += `${line}\n`));
+    await loginShell(`./node_modules/.bin/tsx --eval "${script}"`, dir, (line) => {
+      if (line.startsWith(MIGRATIONS_MARKER)) found = line.slice(MIGRATIONS_MARKER.length);
+    });
+    const migrations: unknown = found === null ? null : JSON.parse(found);
+    return Array.isArray(migrations) && migrations.every((m) => typeof m === "string") ? migrations.map(migrationHash) : null;
   } catch {
     return null;
   }
-  const match = /migrations=(\d+)/.exec(out);
-  return match ? Number(match[1]) : null;
 }
 
-/** The schema version of a nimis database, or 0 if there's none yet. */
-export function databaseVersion(file: string): number {
-  if (!existsSync(file)) return 0;
+/** What a nimis database has run: how many migrations, and the hash of each one nimis recorded (null where it didn't). */
+export interface DatabaseState {
+  version: number;
+  applied: (string | null)[];
+}
+
+/** Reads a nimis database's state without changing it; an empty state if there's no database yet. */
+export function readDatabaseState(file: string): DatabaseState {
+  if (!existsSync(file)) return { version: 0, applied: [] };
   const db = new DatabaseSync(file, { readOnly: true });
   try {
-    return (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+    const version = (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+    let applied: (string | null)[] = [];
+    try {
+      const row = db.prepare("SELECT value FROM settings WHERE key = ?").get(APPLIED_MIGRATIONS_KEY) as { value: string } | undefined;
+      if (row) applied = JSON.parse(row.value);
+    } catch {
+      // A database too old to have a settings table has no record either.
+    }
+    return { version, applied };
   } finally {
     db.close();
   }
 }
 
-/** What's wrong with launching a build against a database at `version`, or null if nothing is. */
-export function migrationWarning(build: Pick<BuiltApp, "migrations" | "branch">, version: number): string | null {
-  if (build.migrations === null) return `Couldn't tell whether ${build.branch} knows every change made to nimis's database, so it may not work with your threads.`;
-  if (build.migrations < version) {
-    return `${build.branch} is older than nimis's database (it knows ${build.migrations} of its ${version} changes), so it may not work with your threads, and switching back may not undo anything it writes.`;
+/** What's wrong with launching a build against a database, or null if nothing is. */
+export function migrationWarning(build: Pick<BuiltApp, "migrations" | "branch">, db: DatabaseState): string | null {
+  const { migrations, branch } = build;
+  if (migrations === null) return `Couldn't tell whether ${branch} knows every change made to nimis's database, so it may not work with your threads.`;
+  if (migrations.length < db.version) {
+    return `${branch} is older than nimis's database (it knows ${migrations.length} of its ${db.version} changes), so it may not work with your threads, and switching back may not undo anything it writes.`;
+  }
+  // A change with the same number but different contents: one on a branch that was revised, or a
+  // different branch's. The database ran the other one, and won't run this one.
+  const differs = migrations.slice(0, db.version).findIndex((hash, i) => db.applied[i] != null && db.applied[i] !== hash);
+  if (differs !== -1) {
+    return `${branch} changes nimis's database differently from the code that last ran it (change ${differs + 1} isn't the same), so it may not work with your threads.`;
   }
   return null;
 }
 
-function same(a: string, b: string): boolean {
-  const real = (p: string) => {
-    try {
-      return realpathSync(p);
-    } catch {
-      return p;
-    }
-  };
-  return real(a) === real(b);
-}
+const same = (a: string, b: string) => realPath(a) === realPath(b);
 
 /** The slot last launched, recorded by recordLaunch. */
 export function launchedSlot(root: string): { dir: string; branch: string; commit: string } | null {
@@ -177,13 +197,15 @@ export async function buildBranch(o: BuildOptions): Promise<BuiltApp> {
 
   step("Fetching");
   if (!existsSync(join(dir, ".git"))) {
+    // Nothing usable is there (a clone cut off partway, say); start it again.
     mkdirSync(o.root, { recursive: true });
     rmSync(dir, { recursive: true, force: true });
-    await git(o.root, { signal: o.signal }, "clone", "--quiet", "--no-checkout", o.source, dir);
+    await git(o.root, "clone", "--quiet", "--no-checkout", o.source, dir);
   } else {
     await git(dir, "remote", "set-url", "origin", o.source);
   }
-  await git(dir, { signal: o.signal }, "fetch", "--quiet", "--prune", "origin");
+  // --prune, so a branch deleted from the remote isn't built from what's left of it.
+  await git(dir, "fetch", "--quiet", "--prune", "origin");
   let commit: string;
   try {
     commit = await git(dir, "rev-parse", "--verify", "--quiet", `refs/remotes/origin/${o.branch}^{commit}`);
@@ -193,7 +215,8 @@ export async function buildBranch(o: BuildOptions): Promise<BuiltApp> {
 
   step(`Checking out ${o.branch}`);
   await git(dir, "checkout", "--quiet", "--force", "--detach", commit);
-  // The slot is nimis's own: drop anything a previous build left, but keep the installed packages.
+  // The slot is nimis's own: drop anything a previous build left, ignored files included (out/),
+  // but keep the installed packages.
   await git(dir, "clean", "-fdxq", "-e", "/node_modules");
 
   const lockfile = join(dir, "package-lock.json");
@@ -201,17 +224,19 @@ export async function buildBranch(o: BuildOptions): Promise<BuiltApp> {
   const installed = join(dir, "node_modules", ".nimis-lockfile-hash");
   if (!existsSync(installed) || readFileSync(installed, "utf8") !== hash) {
     step("Installing dependencies");
-    await run("npm ci --no-audit --no-fund", dir, line, o.signal);
+    // Forget the last install first, so one that fails partway is redone next time.
+    rmSync(installed, { force: true });
+    await run("npm ci --no-audit --no-fund", dir, line);
     mkdirSync(join(dir, "node_modules"), { recursive: true });
     writeFileSync(installed, hash);
   }
 
   step("Building");
-  await run("npm run build", dir, line, o.signal);
+  await run("npm run build", dir, line);
   if (!existsSync(join(dir, "out", "main", "index.js"))) throw new Error(`Building ${o.branch} didn't produce out/main/index.js.`);
 
   step("Checking the database version");
-  const migrations = await (o.countMigrations ?? countMigrations)(dir);
+  const migrations = await (o.readMigrations ?? readMigrations)(dir);
   const subject = await git(dir, "log", "-1", "--format=%s", commit);
   return { dir, branch: o.branch, commit, subject, migrations };
 }
@@ -239,6 +264,7 @@ export function launchWhenExited(root: string, dir: string, pid: number | null):
       detached: true,
       stdio: ["ignore", log, log],
     });
+    child.on("error", (err) => console.error(`[nimis] Couldn't start the launcher for ${dir}: ${err.message}`));
     child.unref();
   } finally {
     closeSync(log);
@@ -280,10 +306,17 @@ export function isAlive(pid: number): boolean {
   }
 }
 
-/** The running app from the pid file, if it's still running. */
-export function runningApp(root: string): RunningApp | null {
-  const app = readPidFile(root);
-  return app && isAlive(app.pid) ? app : null;
+/** The processes that have `file` open (lsof), or null if that couldn't be found out. */
+export async function processesUsing(file: string): Promise<number[] | null> {
+  if (!existsSync(file)) return [];
+  try {
+    const { stdout } = await promisify(execFile)("lsof", ["-t", "--", file]);
+    return stdout.split("\n").filter(Boolean).map(Number);
+  } catch (err) {
+    // lsof exits 1, printing nothing, when no process has the file open.
+    const e = err as { code?: unknown; stdout?: string };
+    return e.code === 1 && !e.stdout ? [] : null;
+  }
 }
 
 /** Where `dir` (an app's folder) gets its code: its origin remote, its commit, and the branch it's on, if any. */
@@ -291,21 +324,91 @@ export async function describeCheckout(root: string, dir: string): Promise<{ sou
   try {
     const source = await git(dir, "remote", "get-url", "origin");
     const commit = await git(dir, "rev-parse", "HEAD");
-    const launched = launchedSlot(root);
-    if (launched && same(launched.dir, dir) && launched.commit === commit) return { source, commit, branch: launched.branch };
     const branch = await git(dir, "rev-parse", "--abbrev-ref", "HEAD");
-    return { source, commit, branch: branch === "HEAD" ? null : branch };
+    if (branch !== "HEAD") return { source, commit, branch };
+    // Slots are on a detached HEAD; the launch record says which branch it was built from.
+    const launched = launchedSlot(root);
+    return { source, commit, branch: launched && same(launched.dir, dir) && launched.commit === commit ? launched.branch : null };
   } catch {
     return null;
   }
+}
+
+export interface RelaunchFromCliOptions {
+  root: string;
+  source: string;
+  branch: string;
+  /** Relaunch even if the build's code doesn't match the database. */
+  force: boolean;
+  database: string;
+  log: (line: string) => void;
+  /** How long to wait for the running nimis to quit before saying the new one starts when it does. */
+  quitTimeoutMs?: number;
+  /** Overrides for tests. */
+  build?: (o: BuildOptions) => Promise<BuiltApp>;
+  launch?: (root: string, dir: string, pid: number | null) => void;
+  processesUsing?: (file: string) => Promise<number[] | null>;
+}
+
+/**
+ * `npm run relaunch`: builds the branch, then hands over from the running nimis to the build. The
+ * build is started by a detached launcher that waits for the running nimis to exit, which is then
+ * asked to quit (SIGTERM, which it treats as a normal quit). Only a nimis that recorded itself in the
+ * pid file is asked to; any other process with the database open (a build from before relaunching
+ * existed, say) has to be quit by hand first, or two would share the database.
+ */
+export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> {
+  const built = await (o.build ?? buildBranch)({
+    root: o.root,
+    source: o.source,
+    branch: o.branch,
+    running: readPidFile(o.root)?.dir,
+    onStep: (step) => o.log(`\n== ${step}`),
+    onLine: o.log,
+  });
+  o.log(`\nBuilt ${o.branch} at ${built.commit.slice(0, 7)} (${built.subject}) in ${built.dir}.`);
+
+  const warning = migrationWarning(built, readDatabaseState(o.database));
+  if (warning && !o.force) throw new Error(`${warning}\nRun again with --force to relaunch anyway.`);
+
+  // Checked now, after the build, since nimis may have been started or quit meanwhile.
+  const recorded = readPidFile(o.root);
+  const openers = await (o.processesUsing ?? processesUsing)(o.database);
+  // With lsof, the recorded nimis is the one only if it has the database open (a pid file left by a
+  // crash may name some other process by now); without lsof, if a process with its pid is alive.
+  const running = recorded && (openers ? openers.includes(recorded.pid) : isAlive(recorded.pid)) ? recorded : null;
+  const others = (openers ?? []).filter((pid) => pid !== running?.pid && pid !== process.pid);
+  if (others.length) {
+    throw new Error(
+      `Process ${others.join(", ")} has nimis's database open but can't be asked to quit (it may be a nimis from before relaunching existed). Quit it, then run this again.`,
+    );
+  }
+
+  (o.launch ?? launchWhenExited)(o.root, built.dir, running?.pid ?? null);
+  recordLaunch(o.root, built);
+  if (!running) {
+    o.log("Started nimis.");
+    return;
+  }
+  o.log(`Asking nimis (pid ${running.pid}) to quit; the new build starts once it has…`);
+  process.kill(running.pid, "SIGTERM");
+  const deadline = Date.now() + (o.quitTimeoutMs ?? 30_000);
+  while (isAlive(running.pid)) {
+    if (Date.now() > deadline) {
+      o.log(`nimis (pid ${running.pid}) hasn't quit yet. The new build will start as soon as it does.`);
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  o.log("nimis quit; the new build is starting.");
 }
 
 export interface RelauncherOptions {
   root: string;
   /** The folder the running app was started from. */
   running: string;
-  /** The schema version of the database the app is using. */
-  databaseVersion: () => number;
+  /** What the database the app is using has run. */
+  database: () => DatabaseState;
   emit: (state: RelaunchState) => void;
   /** Quits the app normally, so threads are left to resume in the new one. */
   quit: () => void;
@@ -332,6 +435,7 @@ export class Relauncher {
     branch = branch.trim();
     if (!branch) throw new Error("Enter a branch to build.");
     if (this.state.status === "building") throw new Error(`nimis is already building ${this.state.branch}.`);
+    if (this.state.status === "relaunching") throw new Error("nimis is relaunching.");
     const running = await describeCheckout(this.o.root, this.o.running);
     if (!running) throw new Error("This nimis isn't running from a git checkout, so it can't build another branch.");
     this.ready = null;
@@ -345,7 +449,7 @@ export class Relauncher {
     }).then(
       (built) => {
         this.ready = built;
-        this.set({ status: "ready", branch, commit: built.commit, subject: built.subject, warning: migrationWarning(built, this.o.databaseVersion()) });
+        this.set({ status: "ready", branch, commit: built.commit, subject: built.subject, warning: migrationWarning(built, this.o.database()) });
       },
       (err: unknown) => this.set({ status: "failed", branch, error: err instanceof Error ? err.message : String(err) }),
     );
@@ -355,11 +459,16 @@ export class Relauncher {
   async relaunch(confirmed: boolean): Promise<void> {
     const built = this.ready;
     if (!built || this.state.status !== "ready") throw new Error("There's no build ready to relaunch into.");
-    // Read again: the database may have moved on since the build finished.
-    const warning = migrationWarning(built, this.o.databaseVersion());
-    if (warning && !confirmed) throw new Error(warning);
+    // Read again: the database may have moved on since the build finished. If it has, ask again.
+    const warning = migrationWarning(built, this.o.database());
+    if (warning && !confirmed) {
+      this.set({ ...this.state, warning });
+      throw new Error(warning);
+    }
+    // The launcher waits for this process to exit: until then it holds the single-instance lock.
     (this.o.launch ?? launchWhenExited)(this.o.root, built.dir, process.pid);
     recordLaunch(this.o.root, built);
+    this.set({ status: "relaunching", branch: built.branch });
     this.o.quit();
   }
 

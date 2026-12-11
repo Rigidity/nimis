@@ -1,5 +1,17 @@
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { EffortLevel, PermissionMode, Project, Settings, StoredEvent, Thread, ThreadEvent, ThreadStatus, TitleSource, Workspace } from "@shared/types";
+
+/**
+ * Where the hash of each migration this database ran is kept (by index; null where it ran before
+ * nimis kept them), so code with a different migration under the same number can be told apart
+ * before it's run against the database (see migrationWarning in relaunch.ts).
+ */
+export const APPLIED_MIGRATIONS_KEY = "appliedMigrations";
+
+export function migrationHash(sql: string): string {
+  return createHash("sha256").update(sql).digest("hex").slice(0, 16);
+}
 
 /** Schema migrations, in order. Append new ones; never edit one that has shipped. */
 export const MIGRATIONS = [
@@ -130,17 +142,22 @@ export class Store {
   constructor(file: string) {
     this.db = new DatabaseSync(file);
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
-    const version = (this.db.prepare("PRAGMA user_version").get() as Row).user_version as number;
+    const version = this.schemaVersion();
     for (let i = version; i < MIGRATIONS.length; i++) {
       this.db.exec("BEGIN");
       this.db.exec(MIGRATIONS[i]);
       this.db.exec(`PRAGMA user_version = ${i + 1}`);
       this.db.exec("COMMIT");
     }
+    if (version < MIGRATIONS.length) {
+      const applied = this.getValue<(string | null)[]>(APPLIED_MIGRATIONS_KEY) ?? [];
+      for (let i = 0; i < MIGRATIONS.length; i++) applied[i] = i < version ? (applied[i] ?? null) : migrationHash(MIGRATIONS[i]);
+      this.setSetting(APPLIED_MIGRATIONS_KEY, applied);
+    }
   }
 
-  /** How many migrations this database has run; nimis code that knows fewer is older than it. */
-  schemaVersion(): number {
+  /** How many migrations this database has run. */
+  private schemaVersion(): number {
     return (this.db.prepare("PRAGMA user_version").get() as Row).user_version as number;
   }
 

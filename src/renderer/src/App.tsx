@@ -1218,7 +1218,7 @@ function RelaunchCard() {
 
   if (!info) return null;
   const { running, state } = info;
-  const building = state.status === "building";
+  const building = state.status === "building" || state.status === "relaunching";
 
   const build = async () => {
     try {
@@ -1262,9 +1262,8 @@ function RelaunchCard() {
       </SettingRow>
       {state.status !== "idle" && (
         <div className="flex items-start gap-6 border-t px-4.5 py-4 text-sm">
-          {state.status === "building" && (
-            <Shimmer className="text-sm">{`Building ${state.branch}: ${state.step}…`}</Shimmer>
-          )}
+          {state.status === "building" && <Shimmer className="text-sm">{`Building ${state.branch}: ${state.step}…`}</Shimmer>}
+          {state.status === "relaunching" && <Shimmer className="text-sm">{`Relaunching into ${state.branch}…`}</Shimmer>}
           {state.status === "failed" && (
             <div className="min-w-0 flex-1">
               <p className="font-medium text-destructive">Couldn't build {state.branch}. nimis is still running the code it was.</p>

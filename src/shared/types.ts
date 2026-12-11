@@ -284,7 +284,9 @@ export type RelaunchState =
       /** Why relaunching into it needs confirming (its code is older than the database, say), or null. */
       warning: string | null;
     }
-  | { status: "failed"; branch: string; error: string };
+  | { status: "failed"; branch: string; error: string }
+  /** Quitting, to start the build once this app has exited. */
+  | { status: "relaunching"; branch: string };
 
 export interface RelaunchInfo {
   /** The code the app is running: the branch (null when detached) and commit. */

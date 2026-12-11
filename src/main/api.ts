@@ -1,16 +1,13 @@
-import type { CreateThreadInput, EffortLevel, NimisApi, PermissionMode, Project, RelaunchInfo, Settings } from "@shared/types";
+import type { CreateThreadInput, EffortLevel, NimisApi, PermissionMode, Project, Settings } from "@shared/types";
 import type { Backend } from "./backend";
+import type { Relauncher } from "./relaunch";
 
 /** What differs between hosts: the Electron app uses native dialogs, the browser sandbox does not. */
 export interface HostServices {
   pickDirectory(): Promise<string | null>;
   openPath(path: string): Promise<void>;
   /** Running nimis from a branch, where the host can (the Electron app). */
-  relaunch?: {
-    info(): Promise<RelaunchInfo | null>;
-    build(branch: string): Promise<void>;
-    relaunch(confirmed: boolean): Promise<void>;
-  };
+  relaunch?: Pick<Relauncher, "info" | "build" | "relaunch">;
 }
 
 const noRelaunch = () => Promise.reject(new Error("Relaunching is only possible in the nimis app."));
