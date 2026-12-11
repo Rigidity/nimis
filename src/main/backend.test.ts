@@ -2194,6 +2194,22 @@ describe("links", () => {
     await waitFor(() => t.results(t.thread).length > turns && t.statusOf(t.thread) === "idle", "the turn");
   };
 
+  it("links what a queued message names once it's sent, not while it waits", async () => {
+    const t = await linked();
+    t.backend.sendMessage(t.thread, "slow");
+    await waitFor(() => t.statusOf(t.thread) === "running", "the slow turn");
+    t.backend.sendMessage(t.thread, "Now fix issue #7");
+    expect(t.queued(t.thread)).toEqual(["Now fix issue #7"]);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(t.refs()).toEqual([]);
+    await waitFor(() => t.queued(t.thread).length === 0, "the queued message to be sent");
+    await waitFor(() => t.links().length === 1, "the link");
+    expect(t.refs()).toEqual(["acme/app#7 implementing auto"]);
+    // Recorded where it was sent: after the user's message, not before the turn it waited on.
+    const kinds = t.backend.getEvents(t.thread).map((e) => e.event.kind);
+    expect(kinds.lastIndexOf("linked")).toBeGreaterThan(kinds.lastIndexOf("user"));
+  });
+
   it("links what the user's message names, resolving PR #12 against the project's GitHub origin", async () => {
     const t = await linked("Please review PR #12 and https://github.com/other/lib/issues/3");
     await waitFor(() => t.links().length === 2, "the links");
