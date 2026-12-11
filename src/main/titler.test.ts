@@ -42,6 +42,7 @@ describe("buildTitleContext", () => {
         assistant([tool("Write", { file_path: "/elsewhere/notes.md" }), tool("Edit", { file_path: "/repo/wt/src/main/titler.ts" })]),
       ]),
       true,
+      4,
     );
 
     expect(ctx).toMatchObject({
@@ -72,7 +73,7 @@ describe("buildTitleContext", () => {
   it("keeps the most recent conversation within its budget, and says how much it left out", () => {
     const events: ThreadEvent[] = [user("first")];
     for (let i = 0; i < 40; i++) events.push(user(`message ${i} ${"y".repeat(400)}`));
-    const ctx = buildTitleContext(thread, "p", stored(events), false);
+    const ctx = buildTitleContext(thread, "p", stored(events), false, 4);
     expect(ctx.firstMessage).toBe("first");
     expect(ctx.conversation.at(-1)!.text).toMatch(/^message 39 /);
     expect(ctx.omitted).toBeGreaterThan(0);
@@ -82,7 +83,7 @@ describe("buildTitleContext", () => {
   });
 
   it("truncates a long first message", () => {
-    const ctx = buildTitleContext(thread, "p", stored([user("z".repeat(10_000))]), false);
+    const ctx = buildTitleContext(thread, "p", stored([user("z".repeat(10_000))]), false, 4);
     expect(ctx.firstMessage.length).toBe(3000);
     expect(ctx.firstMessage.endsWith("…")).toBe(true);
   });
@@ -90,7 +91,7 @@ describe("buildTitleContext", () => {
 
 describe("renderTitlePrompt", () => {
   it("offers KEEP only when it's allowed, and leaves out empty sections", () => {
-    const base = buildTitleContext(thread, "nimis", stored([user("hello")]), false);
+    const base = buildTitleContext(thread, "nimis", stored([user("hello")]), false, 4);
     const fresh = renderTitlePrompt(base);
     expect(fresh).toContain("<project>\nnimis (branch me/current-abc123)\n</project>");
     expect(fresh).toContain("<first_message>\nhello\n</first_message>");
@@ -133,7 +134,7 @@ describe("parseBranchReply", () => {
   it.each([
     ["NOW: x\nNAME: Fix login redirect\nBRANCH: fix-login-loop", "fix-login-loop"],
     ["NAME: KEEP\nbranch:  `Fix Login Loop` ", "fix-login-loop"],
-    ["BRANCH: nimis/fix-login", "fix-login"],
+    ["BRANCH: fix/login-loop", "fix-login-loop"],
     ["BRANCH: " + "word-".repeat(20), "word-word-word-word-word-word"],
   ])("reads %j as %j", (reply, branch) => {
     expect(parseBranchReply(reply)).toBe(branch);
@@ -142,6 +143,7 @@ describe("parseBranchReply", () => {
   it("gives null when there's no usable branch line", () => {
     expect(parseBranchReply("NAME: Fix login redirect")).toBeNull();
     expect(parseBranchReply("NAME: Fix\nBRANCH: ???")).toBeNull();
+    expect(parseBranchReply("NAME: Fix\nBRANCH:")).toBeNull();
   });
 });
 

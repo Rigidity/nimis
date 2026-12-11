@@ -23,7 +23,6 @@ import {
   type ThreadLink,
   type ThreadQueue,
   cleanupDueAt,
-  DEFAULT_TITLE_WORDS,
   TITLE_WORDS_RANGE,
   isBusy,
   isSettingUp,
@@ -188,7 +187,7 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultPermissionMode: "default",
   defaultEffort: "medium",
   autoTitle: true,
-  titleMaxWords: DEFAULT_TITLE_WORDS,
+  titleMaxWords: 4,
   cleanUpSettled: true,
   cleanUpSettledAfterHours: 72,
   resumeOnLaunch: true,
@@ -698,7 +697,7 @@ export class Backend {
     }
     const words = patch.titleMaxWords;
     if (words !== undefined && !(Number.isInteger(words) && words >= TITLE_WORDS_RANGE.min && words <= TITLE_WORDS_RANGE.max)) {
-      throw new Error(`The title length must be a whole number of words from ${TITLE_WORDS_RANGE.min} to ${TITLE_WORDS_RANGE.max}.`);
+      throw new Error(`The name length must be a whole number of words from ${TITLE_WORDS_RANGE.min} to ${TITLE_WORDS_RANGE.max}.`);
     }
     if (patch.branchPrefix !== undefined && !(await isValidBranchPrefix(patch.branchPrefix))) {
       throw new Error(`"${patch.branchPrefix}" can't start a git branch name. Use something like "nimis/" or "yourname/".`);
@@ -1621,8 +1620,8 @@ export class Backend {
     // A rename or a delete while this ran wins.
     const latest = this.store.getThread(threadId);
     if (!latest || (latest.titleSource === "user" && !force)) return;
-    // Only a worktree still to be created takes it; an existing branch is never renamed.
-    if (latest.workspace === "worktree" && !latest.branch) {
+    // Only a worktree whose name isn't picked yet takes it; an existing branch is never renamed.
+    if (latest.workspace === "worktree" && !latest.branch && !this.pendingWorktrees()[threadId]) {
       if (branchName) this.branchNames.set(threadId, branchName);
       // A new title without a branch name of its own: name the branch after the title.
       else if (title) this.branchNames.delete(threadId);

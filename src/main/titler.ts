@@ -1,6 +1,6 @@
 import { tmpdir } from "node:os";
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import { DEFAULT_TITLE_WORDS, type StoredEvent, type Thread } from "@shared/types";
+import type { StoredEvent, Thread } from "@shared/types";
 import { slugify } from "./git";
 
 /**
@@ -13,7 +13,7 @@ import { slugify } from "./git";
 export const TITLE_MODEL = "claude-haiku-5-5";
 
 /** The most words, and characters, of the branch name the title model suggests alongside a title. */
-const BRANCH_WORDS = 3;
+export const BRANCH_WORDS = 3;
 const BRANCH_CHARS = 30;
 
 /** Everything the title model sees about a thread, distilled from its stored events. */
@@ -118,7 +118,7 @@ export function buildTitleContext(
   projectName: string,
   events: StoredEvent[],
   allowKeep: boolean,
-  maxWords: number = DEFAULT_TITLE_WORDS,
+  maxWords: number,
 ): TitleContext {
   const roots = [thread.worktreePath, thread.cwd].filter((p): p is string => !!p).map((p) => p.replace(/\/+$/, "") + "/");
   const relative = (path: string) => {
@@ -281,9 +281,9 @@ export function parseBranchReply(reply: string): string | null {
     .split("\n")
     .map((l) => l.trim())
     .find((l) => /^branch\s*:/i.test(l));
-  if (!line) return null;
-  const words = slugify(line.replace(/^branch\s*:\s*/i, "").replace(/^.*\//, ""), BRANCH_CHARS);
-  return words === "thread" ? null : words;
+  const raw = line?.replace(/^branch\s*:\s*/i, "") ?? "";
+  // Slashes become hyphens: the branch prefix is the user's to set.
+  return /[a-z0-9]/i.test(raw) ? slugify(raw, BRANCH_CHARS) : null;
 }
 
 /**
