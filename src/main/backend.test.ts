@@ -13,7 +13,7 @@ import { GitHubUnavailable } from "./github";
 import { parseGitHubRef } from "./links";
 import { threadLinkFor } from "../renderer/src/linkView";
 import { MIGRATIONS, Store } from "./db";
-import type { Calibration } from "./usage";
+import { type Calibration, withoutReadings } from "./usage";
 
 describe("worktree threads", () => {
   it("won't run a worktree thread whose worktree was never created", async () => {
@@ -1461,7 +1461,9 @@ describe("plan usage", () => {
     // The usage event comes just before the result it belongs to.
     expect(t.eventKinds(thread.id).slice(-2)).toEqual(["usage", "sdk"]);
     const result = buildItems(t.backend.getEvents(thread.id)).find((i) => i.kind === "result");
-    expect(result).toMatchObject({ usage });
+    // The turn keeps usage as it stood, without the readings the meter tells the pace from.
+    expect(usage?.windows[0].readings).toHaveLength(1);
+    expect(result).toMatchObject({ usage: withoutReadings(usage!) });
 
     expect(new Backend(t.store, () => {}).getUsage()).toEqual(usage);
   });
@@ -1556,7 +1558,8 @@ describe("plan usage", () => {
     const t = await onPlan();
     t.backend.sendMessage(t.first.id, "quiet please");
     await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the quiet turn");
-    expect(t.usageOf(t.first.id)).toEqual([t.backend.getUsage(), t.backend.getUsage()]);
+    const shown = withoutReadings(t.backend.getUsage()!);
+    expect(t.usageOf(t.first.id)).toEqual([shown, shown]);
   });
 
   it("stamps a limit that has reset since the last report as empty", async () => {
@@ -1627,7 +1630,7 @@ describe("plan usage", () => {
     await waitFor(() => t.statusOf(t.first.id) === "error", "the crash");
     t.backend.sendMessage(t.first.id, "quiet");
     await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the new session's turn");
-    expect(t.usageOf(t.first.id)).toEqual([t.backend.getUsage(), null]);
+    expect(t.usageOf(t.first.id)).toEqual([withoutReadings(t.backend.getUsage()!), null]);
   });
 
   it("doesn't let a session that never reported usage hold up a sample", async () => {
