@@ -115,6 +115,8 @@ export interface BackendTestOptions {
   github?: FakeGitHub;
   backend?: BackendOptions;
   fake?: FakeRunnerOptions;
+  /** Called with every event the backend emits, after it's recorded in `events`. */
+  onEvent?: (event: BackendEvent) => void;
 }
 
 /**
@@ -132,7 +134,10 @@ export async function makeBackend(dir: string, options: BackendTestOptions = {})
   const runnerThreads: Thread[] = [];
   /** Every session started, oldest first. */
   const runners: FakeRunner[] = [];
-  const backend = new Backend(store, (e) => events.push(e), (thread, hooks) => {
+  const backend = new Backend(store, (e) => {
+    events.push(e);
+    options.onEvent?.(e);
+  }, (thread, hooks) => {
     runnerThreads.push(thread);
     const runner = new FakeRunner(thread, hooks, { timeScale: 0.02, github, ...options.fake });
     runners.push(runner);

@@ -122,9 +122,9 @@ const opener = new ThreadOpener((threadId) => emit({ type: "open-thread", thread
  */
 function requestAttention(): void {
   // The backend can raise alerts while it starts, before it's assigned.
-  if (!mainWindow || !inBackground() || !backend?.getSettings().alertBounce) return;
+  if (!inBackground() || !backend?.getSettings().alertBounce) return;
   if (process.platform === "darwin") app.dock?.bounce("informational");
-  else mainWindow.flashFrame(true);
+  else mainWindow?.flashFrame(true);
 }
 
 function registerIpc(): void {
@@ -185,6 +185,8 @@ app.whenReady().then(async () => {
     app.quit();
     return;
   }
+  // A notification left from the last run (one that quit before clearing it, or crashed) does nothing now.
+  if (process.platform === "darwin") Notification.removeAll();
   const store = new Store(databaseFile());
   writePidFile(runRoot, { pid: process.pid, dir: app.getAppPath() });
   if (process.platform === "darwin") app.dock?.setIcon(iconFile());
@@ -199,6 +201,7 @@ app.whenReady().then(async () => {
 
 app.on("before-quit", () => {
   quitting = true;
+  notifier.clearAll();
   backend?.shutdown();
 });
 app.on("will-quit", () => removePidFile(runRoot, process.pid));

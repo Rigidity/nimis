@@ -41,9 +41,9 @@ export interface NotifierHost {
 const MAX_LINE = 180;
 /**
  * The longest command (or path, URL…) an approval's notification offers Allow for: short enough to
- * show in full on its own line, even in a banner.
+ * show in full as the first two lines of a banner's text.
  */
-const MAX_SUBJECT = 100;
+const MAX_SUBJECT = 80;
 /**
  * The tools an approval's notification can offer Allow for, since their subject is what the call
  * does: with the other input fields that change nothing that matters, or "any" for read-only tools.
@@ -64,7 +64,7 @@ function clip(text: string): string {
   return line.length > MAX_LINE ? `${line.slice(0, MAX_LINE - 1)}…` : line;
 }
 
-/** Whether a notification showing `subject` on its own line shows everything the call would do. */
+/** Whether a notification showing `subject` whole shows everything the call would do. */
 function isWhole(request: ApprovalRequest, subject: string): boolean {
   const fields = WHOLE_TOOLS[request.toolName];
   if (!fields || subject === "" || subject.includes("\n") || subject.length > MAX_SUBJECT) return false;
@@ -72,21 +72,20 @@ function isWhole(request: ApprovalRequest, subject: string): boolean {
 }
 
 /**
- * What an approval's notification says (who wants to use which tool, on what, and why it asks), and
- * whether that's the whole call, so it can be allowed from the notification. A whole call's subject
- * is shown as it is, on a line of its own; any other is cut short and says to open nimis.
+ * What an approval's notification says: who wants to use which tool (its subtitle), and on what and
+ * why it asks (its text), and whether that's the whole call, so it can be allowed from the
+ * notification. A whole call's subject is shown as it is, first, where a banner shows it all; any
+ * other is cut short and says to open nimis.
  */
-export function describeApproval(request: ApprovalRequest): { body: string; whole: boolean } {
+export function describeApproval(request: ApprovalRequest): { subtitle: string; body: string; whole: boolean } {
   const subject = toolSubject(request.input).trim();
   const whole = isWhole(request, subject);
   const who = request.agentId ? "A sub-agent" : "Claude";
-  const head = `${who} wants to use ${toolLabel(request.toolName)}`;
   const [first = "", ...more] = subject.split("\n");
-  const shown = more.length ? `${first.trim()} …` : subject;
-  const lines = whole ? [clip(`${head}:`), subject] : [clip(shown ? `${head}: ${shown}` : head)];
+  const lines = whole ? [subject] : first ? [clip(more.length ? `${first} …` : first)] : [];
   if (request.reason) lines.push(clip(request.reason));
   if (!whole) lines.push("Open nimis to see all of it.");
-  return { body: lines.join("\n"), whole };
+  return { subtitle: clip(`${who} wants to use ${toolLabel(request.toolName)}`), body: lines.join("\n"), whole };
 }
 
 /**
@@ -101,6 +100,8 @@ export function describeApproval(request: ApprovalRequest): { body: string; whol
 export class Notifier {
   /** Each thread's notification, and the approval it asks about, if it's an approval's. */
   private shown = new Map<string, { notification: ShownNotification; approvalId: string | null }>();
+  /** The approval being answered from its notification right now. */
+  private answering: string | null = null;
 
   constructor(private host: NotifierHost) {}
 
@@ -113,14 +114,10 @@ export class Notifier {
       case "approval-resolved":
         if (this.shown.get(event.threadId)?.approvalId !== event.id) break;
         this.clear(event.threadId);
-        // Several approvals at once start the thread needing the user only once, so the next one waiting
-        // gets a notification of its own. Not straight away: a thread that's stopped or deleted declines
-        // all its approvals one after another, and the next one is about to go too.
-        queueMicrotask(() => {
-          if (!this.shown.has(event.threadId) && this.host.thread(event.threadId)?.status === "awaiting-approval") {
-            this.notify(event.threadId, "approval");
-          }
-        });
+        // Several approvals at once start the thread needing the user only once, so once the user answers
+        // one from its notification, the next one waiting gets a notification of its own. Not when it was
+        // cancelled: a thread that's stopped or deleted declines its approvals one after another.
+        if (event.id === this.answering) this.notify(event.threadId, "approval");
         break;
       case "thread-updated":
         if (!needsAttention(event.thread)) this.clear(event.thread.id);
@@ -136,12 +133,27 @@ export class Notifier {
     this.clear(threadId);
   }
 
+  /** Takes every notification away, as nimis quits: their buttons would do nothing once it's gone. */
+  clearAll(): void {
+    for (const threadId of [...this.shown.keys()]) this.clear(threadId);
+  }
+
+  private answer(approvalId: string, allow: boolean): void {
+    this.answering = approvalId;
+    try {
+      this.host.resolveApproval(approvalId, allow);
+    } finally {
+      this.answering = null;
+    }
+  }
+
   private notify(threadId: string, reason: AttentionReason): void {
     if (!this.host.settings().alertNotify || !this.host.inBackground()) return;
     const thread = this.host.thread(threadId);
     // Snoozed and settled threads don't call the user over.
     if (!thread || !needsAttention(thread)) return;
     const open = { label: "Open", run: () => this.host.openThread(threadId) };
+    let subtitle = this.host.projectName(thread.projectId) ?? "";
     let body: string;
     let actions: { label: string; run: () => void }[];
     let approvalId: string | null = null;
@@ -150,16 +162,16 @@ export class Notifier {
       if (!approval) return;
       approvalId = approval.id;
       const described = describeApproval(approval);
-      body = described.body;
-      const deny = { label: "Deny", run: () => this.host.resolveApproval(approval.id, false) };
-      actions = described.whole ? [{ label: "Allow", run: () => this.host.resolveApproval(approval.id, true) }, deny] : [deny, open];
+      ({ subtitle, body } = described);
+      const deny = { label: "Deny", run: () => this.answer(approval.id, false) };
+      actions = described.whole ? [{ label: "Allow", run: () => this.answer(approval.id, true) }, deny] : [deny, open];
     } else {
       body = attentionBody(reason, thread);
       actions = [open];
     }
     this.clear(threadId);
     const notification = this.host.show(
-      { threadId, title: thread.title, subtitle: this.host.projectName(thread.projectId) ?? "", body, actions: actions.map((a) => a.label) },
+      { threadId, title: thread.title, subtitle, body, actions: actions.map((a) => a.label) },
       { click: open.run, action: (index) => actions[index]?.run() },
     );
     this.shown.set(threadId, { notification, approvalId });

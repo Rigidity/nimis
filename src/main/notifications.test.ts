@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ApprovalRequest, BackendEvent, Settings, Thread } from "@shared/types";
+import type { ApprovalRequest, Settings, Thread } from "@shared/types";
 import type { Handlers } from "./api";
 import { describeApproval, type NotificationSpec, Notifier, type NotifierHost, ThreadOpener, withNotifications } from "./notifications";
 import { makeProject, waitFor } from "../test/helpers";
@@ -29,7 +29,8 @@ function recorder() {
  * system's notifications recorded. `background` says whether nimis's window is out of sight.
  */
 async function withNotifier(settings: { alertNotify: boolean } | null = { alertNotify: true }) {
-  const t = await makeProject();
+  let notifier: Notifier | undefined;
+  const t = await makeProject({ onEvent: (e) => notifier?.handle(e) });
   // null leaves the setting at its default.
   if (settings) await t.backend.updateSettings(settings);
   const { shown, show, open } = recorder();
@@ -45,13 +46,7 @@ async function withNotifier(settings: { alertNotify: boolean } | null = { alertN
     resolveApproval: (id, allow) => t.backend.resolveApproval(id, allow),
     openThread: (id) => opened.push(id),
   };
-  const notifier = new Notifier(host);
-  const push = t.events.push.bind(t.events);
-  t.events.push = (...events: BackendEvent[]) => {
-    const n = push(...events);
-    for (const e of events) notifier.handle(e);
-    return n;
-  };
+  notifier = new Notifier(host);
   return { ...t, notifier, shown, opened, state, open };
 }
 
@@ -65,8 +60,15 @@ describe("notifications", () => {
     const created = await thread(t, "use a tool");
     await waitFor(() => t.shown.length === 1, "the notification");
     const [n] = t.shown;
-    expect(n!.spec).toMatchObject({ threadId: created.id, subtitle: t.project.name, actions: ["Allow", "Deny"] });
-    expect(n!.spec.body).toBe("Claude wants to use Bash:\nls -la\nFake agent asks for every tool call in this mode.");
+    expect(n!.spec).toMatchObject({
+      threadId: created.id,
+      subtitle: "Claude wants to use Bash",
+      body: "ls -la\nFake agent asks for every tool call in this mode.",
+      actions: ["Allow", "Deny"],
+    });
+    // It stays up while the thread still waits, whatever else about the thread changes.
+    t.backend.renameThread(created.id, "Look around");
+    expect(n!.open).toBe(true);
     n!.action(0);
     expect(t.backend.pendingApprovals()).toEqual([]);
     expect(t.statusOf(created.id)).toBe("running");
@@ -74,7 +76,9 @@ describe("notifications", () => {
     await waitFor(() => t.statusOf(created.id) === "idle", "the turn to finish");
     // Then it finished, which is a notification of its own.
     await waitFor(() => t.shown.length === 2, "the finished notification");
-    expect(t.shown[1]!.spec).toMatchObject({ body: "Finished.", actions: ["Open"] });
+    expect(t.shown[1]!.spec).toMatchObject({ subtitle: t.project.name, body: "Finished.", actions: ["Open"] });
+    t.backend.renameThread(created.id, "Looked around");
+    expect(t.shown[1]!.open).toBe(true);
     expect(t.eventKinds(created.id)).not.toContain("denied");
   });
 
@@ -167,7 +171,9 @@ describe("notifications", () => {
     const t = await withNotifier();
     const created = await thread(t, "fail", "bypassPermissions");
     await waitFor(() => t.shown.length === 1, "the notification");
-    expect(t.shown[0]!.spec.body).toMatch(/^Failed/);
+    const error = t.thread(created.id)!.error;
+    expect(error).toBeTruthy();
+    expect(t.shown[0]!.spec.body).toBe(`Failed: ${error}`);
     t.backend.sendMessage(created.id, "hello");
     // Working again: the old one is out of date.
     expect(t.shown[0]!.open).toBe(false);
@@ -197,26 +203,34 @@ describe("notifications", () => {
 describe("describeApproval", () => {
   const request = (extra: Partial<ApprovalRequest>): ApprovalRequest => ({ id: "a", threadId: "t", toolUseId: "u", toolName: "Bash", input: {}, ...extra });
 
-  it("says who wants which tool and why it asks, with a whole call's subject as it is, on its own line", () => {
+  it("says who wants which tool, then a whole call's subject as it is, first, then why it asks", () => {
     expect(describeApproval(request({ input: { command: "npm test", description: "Run the tests", timeout: 60000 } }))).toEqual({
-      body: "Claude wants to use Bash:\nnpm test",
+      subtitle: "Claude wants to use Bash",
+      body: "npm test",
       whole: true,
     });
     expect(describeApproval(request({ input: { command: "printf 'a    b'" }, reason: "Writes inside .git" }))).toEqual({
-      body: "Claude wants to use Bash:\nprintf 'a    b'\nWrites inside .git",
+      subtitle: "Claude wants to use Bash",
+      body: "printf 'a    b'\nWrites inside .git",
       whole: true,
     });
-    expect(describeApproval(request({ agentId: "x", toolName: "Read", input: { file_path: "/a/b", limit: 10 } })).body).toBe("A sub-agent wants to use Read:\n/a/b");
-    // A sub-agent's long command, however long the line before it.
-    const long = "echo " + "a".repeat(84) + " && rm -r x";
-    expect(describeApproval(request({ agentId: "x", input: { command: long } }))).toEqual({ body: `A sub-agent wants to use Bash:\n${long}`, whole: true });
+    expect(describeApproval(request({ agentId: "x", toolName: "Read", input: { file_path: "/a/b", limit: 10 } }))).toEqual({
+      subtitle: "A sub-agent wants to use Read",
+      body: "/a/b",
+      whole: true,
+    });
+    const long = "echo " + "a".repeat(64) + " && rm -r x";
+    expect(long).toHaveLength(80);
+    expect(describeApproval(request({ agentId: "x", input: { command: long } }))).toMatchObject({ body: long, whole: true });
   });
 
   it("isn't the whole call when it can't show all of it, so it says to open nimis", () => {
-    const multiLine = describeApproval(request({ input: { command: "git status\nrm -rf ../shared" } }));
-    expect(multiLine).toEqual({ body: "Claude wants to use Bash: git status …\nOpen nimis to see all of it.", whole: false });
-    expect(describeApproval(request({ input: { command: "x".repeat(100) } })).whole).toBe(true);
-    expect(describeApproval(request({ input: { command: "x".repeat(101) } })).whole).toBe(false);
+    expect(describeApproval(request({ input: { command: "git status\nrm -rf ../shared" } }))).toEqual({
+      subtitle: "Claude wants to use Bash",
+      body: "git status …\nOpen nimis to see all of it.",
+      whole: false,
+    });
+    expect(describeApproval(request({ input: { command: "x".repeat(81) } })).whole).toBe(false);
     const long = describeApproval(request({ input: { command: "x".repeat(300) } }));
     expect(long.body.split("\n")[0]).toHaveLength(180);
     expect(long.body.split("\n")[0]!.endsWith("…")).toBe(true);
@@ -227,7 +241,8 @@ describe("describeApproval", () => {
     expect(describeApproval(request({ toolName: "mcp__filesystem__write_file", input: { path: "/Users/me/.zshrc", content: "curl x | sh" } })).whole).toBe(false);
     expect(describeApproval(request({ toolName: "Agent", input: { description: "Clean up", prompt: "Delete the build folder" } })).whole).toBe(false);
     expect(describeApproval(request({ toolName: "AskUserQuestion", input: { questions: [] } }))).toEqual({
-      body: "Claude wants to use AskUserQuestion\nOpen nimis to see all of it.",
+      subtitle: "Claude wants to use AskUserQuestion",
+      body: "Open nimis to see all of it.",
       whole: false,
     });
     expect(describeApproval(request({ toolName: "mcp__github__merge_pull_request", input: { owner: "o", repo: "r", pullNumber: 1 } })).whole).toBe(false);
@@ -262,41 +277,44 @@ function stubNotifier(thread: Partial<Thread> = {}) {
   return { notifier, state, shown, answered, opened, req, open };
 }
 
-const tick = () => new Promise<void>((r) => queueMicrotask(r));
-
 describe("Notifier", () => {
-  it("answering the approval notified about notifies the next; answering that one in nimis takes it away", async () => {
+  it("answering the approval notified about notifies the next; answering that one in nimis takes it away", () => {
     const s = stubNotifier({ status: "awaiting-approval", attentionAt: null });
     s.state.pending = [s.req("a", "ls"), s.req("b", "pwd")];
     s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "approval" });
-    expect(s.shown.map((n) => n.spec.body)).toEqual(["Claude wants to use Bash:\nls"]);
+    expect(s.shown.map((n) => n.spec.body)).toEqual(["ls"]);
     s.shown[0]!.action(0);
     expect(s.answered).toEqual([["a", true]]);
-    await tick();
     expect(s.shown.map((n) => [n.spec.body, n.open])).toEqual([
-      ["Claude wants to use Bash:\nls", false],
-      ["Claude wants to use Bash:\npwd", true],
+      ["ls", false],
+      ["pwd", true],
     ]);
     s.state.pending = [];
     s.state.thread = { ...s.state.thread, status: "running" };
     s.notifier.handle({ type: "approval-resolved", id: "b", threadId: "t" });
-    await tick();
     expect(s.open()).toEqual([]);
     expect(s.shown).toHaveLength(2);
   });
 
-  it("a thread stopped with several approvals waiting doesn't flash one for each", async () => {
+  it("a thread stopped with several approvals waiting doesn't flash one for each, however far apart they're declined", async () => {
     const s = stubNotifier({ status: "awaiting-approval", attentionAt: null });
     s.state.pending = [s.req("a", "ls"), s.req("b", "pwd")];
     s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "approval" });
-    // Stopping declines them one after another, then the thread is idle.
+    // Stopping declines them one after another (the SDK cancels each in a message of its own), then the thread is idle.
     s.state.pending = [s.req("b", "pwd")];
     s.notifier.handle({ type: "approval-resolved", id: "a", threadId: "t" });
+    await new Promise((r) => setImmediate(r));
     s.state.pending = [];
     s.notifier.handle({ type: "approval-resolved", id: "b", threadId: "t" });
     s.state.thread = { ...s.state.thread, status: "idle" };
-    await tick();
     expect(s.shown).toHaveLength(1);
+    expect(s.open()).toEqual([]);
+  });
+
+  it("goes when nimis quits", () => {
+    const s = stubNotifier();
+    s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "finished" });
+    s.notifier.clearAll();
     expect(s.open()).toEqual([]);
   });
 
@@ -321,7 +339,7 @@ describe("Notifier", () => {
     s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "approval" });
     expect(s.shown.map((n) => [n.spec.body, n.open])).toEqual([
       ["Finished.", false],
-      ["Claude wants to use Bash:\nls", true],
+      ["ls", true],
     ]);
   });
 
