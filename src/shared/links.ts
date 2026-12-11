@@ -8,18 +8,20 @@ export const GITHUB_URL_SOURCE = String.raw`https?://(?:www\.)?github\.com/([\w.
 /** A Jira ticket URL: the site (with any path before "/browse"), then the key. */
 export const JIRA_URL_SOURCE = String.raw`(https?://[^\s/?#]+(?:/[^\s?#]*?)?)/browse/([A-Za-z][A-Za-z0-9_]+-\d+)(?![\w-])`;
 
-const GITHUB_URL = new RegExp(String.raw`^${GITHUB_URL_SOURCE}(?:[/?#]\S*)?$`, "i");
-const JIRA_URL = new RegExp(String.raw`^${JIRA_URL_SOURCE}(?:[/?#]\S*)?$`);
+/** A whole string that is a GitHub issue or PR URL, or a page of one (its files, a comment). */
+export const GITHUB_URL_TARGET = new RegExp(String.raw`^${GITHUB_URL_SOURCE}(?:[/?#]\S*)?$`, "i");
+/** A whole string that is a Jira ticket URL. */
+export const JIRA_URL_TARGET = new RegExp(String.raw`^${JIRA_URL_SOURCE}(?:[/?#]\S*)?$`);
 
 /**
  * What a URL points at, if it's a GitHub issue or PR (or a page of one, like its files) or a Jira
  * ticket: its kind and ref, as links store them ("owner/repo#12", "CLD-1234"). Null for anything else.
  */
 export function itemAtUrl(url: string): { kind: LinkKind; ref: string } | null {
-  const github = GITHUB_URL.exec(url);
+  const github = GITHUB_URL_TARGET.exec(url);
   if (github) {
     return { kind: github[3].toLowerCase() === "pull" ? "github-pr" : "github-issue", ref: `${github[1]}/${github[2].replace(/\.git$/, "")}#${github[4]}` };
   }
-  const jira = JIRA_URL.exec(url);
+  const jira = JIRA_URL_TARGET.exec(url);
   return jira ? { kind: "jira", ref: jira[2].toUpperCase() } : null;
 }

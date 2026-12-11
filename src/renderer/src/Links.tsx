@@ -12,10 +12,13 @@ import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { showError } from "./errors";
-import { githubState, KIND_NOUN, leadLink, linkedUrl, linkTooltip, NO_JIRA_SITE, ROLE_LABEL, shortRef, textWithItems, type UrlItem, urlItem } from "./linkView";
+import { githubState, KIND_NOUN, leadLink, linkTooltip, NO_JIRA_SITE, shortRef, textWithItems, threadLinkFor, type UrlItem, urlItem, writtenText } from "./linkView";
 
-/** What links in a thread's view are shown relative to: its project's GitHub repository and the thread's links. */
-export const LinksContext = createContext<{ repo: string | null; links: ThreadLink[] }>({ repo: null, links: [] });
+/**
+ * What links in a thread's view are shown relative to: its project's GitHub repository, the thread's
+ * links, and the Jira sites whose ticket URLs show as chips (see jiraSites).
+ */
+export const LinksContext = createContext<{ repo: string | null; links: ThreadLink[]; jiraSites: string[] }>({ repo: null, links: [], jiraSites: [] });
 
 const STATE_ICON: Record<string, { icon: LucideIcon; className: string }> = {
   "github-pr:open": { icon: GitPullRequest, className: "text-success" },
@@ -34,12 +37,6 @@ export function LinkIcon({ kind, state, className }: { kind: LinkKind; state?: s
   const shown = github ? STATE_ICON[`${kind}:${github}`] : undefined;
   const Icon = shown?.icon ?? KIND_ICON[kind];
   return <Icon className={cn("size-3.25 shrink-0", shown?.className, className)} />;
-}
-
-/** The thread's link to the same item, if it has one, for its state. */
-function useThreadLink(ref: string): ThreadLink | undefined {
-  const { links } = useContext(LinksContext);
-  return links.find((l) => l.ref.toLowerCase() === ref.toLowerCase());
 }
 
 const copyLink = (url: string) =>
@@ -148,7 +145,8 @@ function AddLink({ threadId }: { threadId: string }) {
         aria-label="Issue, PR or ticket to link"
         placeholder="URL, owner/repo#12, #12 or ABC-123"
         autoFocus
-        disabled={adding}
+        // Not disabled, which would drop the focus: after an error the field is ready to retype or Escape.
+        readOnly={adding}
         value={value}
         onChange={(e) => setValue(e.target.value)}
         onBlur={() => !adding && close()}
@@ -198,11 +196,13 @@ export function LinkIndicator({ links }: { links: ThreadLink[] }) {
 /** A timeline row where an issue, PR or ticket was linked: "Linked PR #12 · reviewing". */
 export function LinkedRow({ link }: { link: ThreadLink }) {
   const { repo, links } = useContext(LinksContext);
-  const url = linkedUrl(link, links);
+  // The link as the thread has it now: its state, and a URL a ticket linked before the Jira site was known lacked.
+  const current = threadLinkFor(link.ref, links);
+  const url = link.url ?? current?.url;
   const ref = shortRef(link.ref, repo);
   return (
     <div className="flex min-w-0 items-center gap-1.5 px-1 text-xs text-muted-foreground">
-      <LinkIcon kind={link.kind} state={useThreadLink(link.ref)?.state ?? link.state} />
+      <LinkIcon kind={link.kind} state={current?.state ?? link.state} />
       <span className="shrink-0">Linked {KIND_NOUN[link.kind]}</span>
       {url ? (
         <a href={url} target="_blank" rel="noreferrer" className="flex shrink-0 items-center gap-0.5 font-medium text-foreground/85 hover:underline">
@@ -215,15 +215,18 @@ export function LinkedRow({ link }: { link: ThreadLink }) {
         </span>
       )}
       {link.title && <span className="min-w-0 truncate">{link.title}</span>}
-      <span className="shrink-0">· {ROLE_LABEL[link.role]}</span>
+      <span className="shrink-0">· {link.role}</span>
     </div>
   );
 }
 
-/** A GitHub issue or PR, or Jira ticket, URL in a message, as a compact chip that opens it in the browser. */
-function UrlChip({ item, children }: { item: UrlItem; children?: ReactNode }) {
-  const { repo } = useContext(LinksContext);
-  const state = useThreadLink(item.ref)?.state;
+/**
+ * A GitHub issue or PR, or Jira ticket, URL in a message, as a compact chip that opens it in the
+ * browser. It always shows the ref the URL points at, after any text the link was written with.
+ */
+function UrlChip({ item, text }: { item: UrlItem; text?: ReactNode }) {
+  const { repo, links } = useContext(LinksContext);
+  const state = threadLinkFor(item.ref, links)?.state;
   return (
     <a
       href={item.url}
@@ -233,7 +236,8 @@ function UrlChip({ item, children }: { item: UrlItem; children?: ReactNode }) {
       className="mx-px inline-flex max-w-full items-center gap-1 rounded-md border bg-muted/40 px-1.5 align-[-0.2em] text-[0.9em] leading-snug font-medium text-foreground no-underline hover:bg-accent"
     >
       <LinkIcon kind={item.kind} state={state} />
-      <span className="truncate">{children ?? shortRef(item.ref, repo)}</span>
+      {text && <span className="truncate font-normal">{text}</span>}
+      <span className="shrink-0">{shortRef(item.ref, repo)}</span>
       <ExternalLink className="size-3 shrink-0 text-muted-foreground" />
     </a>
   );
@@ -243,12 +247,11 @@ const DefaultLink = defaultComponents.a;
 
 /** Streamdown's link: GitHub issue/PR and Jira ticket URLs as chips, anything else as usual. */
 function ResponseLink(props: ComponentProps<"a"> & ExtraProps) {
-  const item = urlItem(props.href);
+  const { jiraSites } = useContext(LinksContext);
+  const item = urlItem(props.href, jiraSites);
   if (!item) return <DefaultLink {...props} />;
-  // A bare URL shows as its ref; link text someone wrote is kept.
-  const text = typeof props.children === "string" ? props.children : null;
-  const bare = text !== null && text.replace(/^https?:\/\//, "") === item.url.replace(/^https?:\/\//, "");
-  return <UrlChip item={item}>{bare ? undefined : props.children}</UrlChip>;
+  const text = typeof props.children === "string" ? writtenText(props.children, item.url) : props.children;
+  return <UrlChip item={item} text={text} />;
 }
 
 /** Streamdown components for messages: see ResponseLink. */
@@ -256,5 +259,6 @@ export const RESPONSE_COMPONENTS = { a: ResponseLink };
 
 /** A user's message as plain text, with its issue, PR and ticket URLs as chips. One element, so the chips flow with the text. */
 export function TextWithLinks({ text }: { text: string }) {
-  return <div>{textWithItems(text).map((part, i) => (typeof part === "string" ? part : <UrlChip key={i} item={part} />))}</div>;
+  const { jiraSites } = useContext(LinksContext);
+  return <div>{textWithItems(text, jiraSites).map((part, i) => (typeof part === "string" ? part : <UrlChip key={i} item={part} />))}</div>;
 }

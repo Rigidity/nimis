@@ -56,7 +56,7 @@ import { PromptInput, PromptInputBody, PromptInputFooter, PromptInputSubmit, Pro
 import { cn } from "@/lib/utils";
 import { showError } from "./errors";
 import { LinkChips, LinkIndicator, LinksContext } from "./Links";
-import { linksLine } from "./linkView";
+import { jiraSites, linksLine } from "./linkView";
 import { type DropPlace, moveId } from "./reorder";
 import { QueuePanel } from "./QueuePanel";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
@@ -741,7 +741,8 @@ function ThreadView({
   const [deleting, setDeleting] = useState(false);
   const [removeWorktree, setRemoveWorktree] = useState(true);
   const [removing, setRemoving] = useState(false);
-  const linksContext = useMemo(() => ({ repo, links: thread.links }), [repo, thread.links]);
+  const jiraSite = settings?.jiraSite ?? "";
+  const linksContext = useMemo(() => ({ repo, links: thread.links, jiraSites: jiraSites(jiraSite, thread.links) }), [repo, thread.links, jiraSite]);
 
   const busy = isBusy(thread.status);
   const settingUp = isSettingUp(thread.status);

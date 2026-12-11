@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ThreadLink } from "@shared/types";
-import { githubState, leadLink, linkedUrl, linksLine, linkTooltip, shortRef, textWithItems, urlItem } from "./linkView";
+import { githubState, jiraSites, leadLink, linkedUrl, linksLine, linkTooltip, shortRef, textWithItems, threadLinkFor, urlItem, writtenText } from "./linkView";
 
 const link = (fields: Partial<ThreadLink>): ThreadLink => ({
   id: "l",
@@ -76,24 +76,60 @@ describe("leadLink and linksLine", () => {
   });
 });
 
+const SITES = ["https://acme.atlassian.net", "https://jira.acme.com/jira"];
+
+describe("jiraSites", () => {
+  it("takes the setting and the sites the thread's Jira links open on, once each", () => {
+    const ticket = link({ kind: "jira", ref: "OPS-1", url: "https://Jira.acme.com/jira/browse/OPS-1" });
+    expect(jiraSites("https://acme.atlassian.net", [ticket, link({}), ticket, link({ kind: "jira", url: null })])).toEqual(SITES);
+    expect(jiraSites("", [])).toEqual([]);
+    expect(jiraSites("", [link({ kind: "jira", ref: "X-1", url: "https://evil.example/browse/X-1", source: "agent" })])).toEqual([]);
+  });
+});
+
+describe("threadLinkFor", () => {
+  it("finds the thread's link ignoring case", () => {
+    const pr = link({});
+    expect(threadLinkFor("ACME/App#12", [pr])).toBe(pr);
+    expect(threadLinkFor("acme/app#13", [pr])).toBeUndefined();
+  });
+});
+
 describe("urlItem", () => {
-  it("recognizes GitHub issues and PRs (and their pages) and Jira tickets, and nothing else", () => {
-    expect(urlItem("https://github.com/acme/app/pull/12")).toMatchObject({ kind: "github-pr", ref: "acme/app#12" });
-    expect(urlItem("https://github.com/acme/app/pull/12/files#diff-1")).toMatchObject({ kind: "github-pr", ref: "acme/app#12" });
-    expect(urlItem("https://www.github.com/acme/app/issues/3?x=1")).toMatchObject({ kind: "github-issue", ref: "acme/app#3" });
-    expect(urlItem("https://acme.atlassian.net/browse/cld-12")).toMatchObject({ kind: "jira", ref: "CLD-12" });
-    expect(urlItem("https://jira.acme.com/jira/browse/OPS-1")).toMatchObject({ kind: "jira", ref: "OPS-1" });
-    expect(urlItem("https://github.com/acme/app")).toBeNull();
-    expect(urlItem("https://github.com/acme/app/pulls")).toBeNull();
-    expect(urlItem("https://example.com/pull/12")).toBeNull();
-    expect(urlItem("streamdown:incomplete-link")).toBeNull();
-    expect(urlItem(undefined)).toBeNull();
+  it("recognizes GitHub issues and PRs (and their pages) and tickets on known Jira sites, and nothing else", () => {
+    expect(urlItem("https://github.com/acme/app/pull/12", [])).toMatchObject({ kind: "github-pr", ref: "acme/app#12" });
+    expect(urlItem("https://github.com/acme/app/pull/12/files#diff-1", [])).toMatchObject({ kind: "github-pr", ref: "acme/app#12" });
+    expect(urlItem("https://www.github.com/acme/app/issues/3?x=1", [])).toMatchObject({ kind: "github-issue", ref: "acme/app#3" });
+    expect(urlItem("https://acme.atlassian.net/browse/cld-12", SITES)).toMatchObject({ kind: "jira", ref: "CLD-12" });
+    expect(urlItem("https://jira.acme.com/jira/browse/OPS-1", SITES)).toMatchObject({ kind: "jira", ref: "OPS-1" });
+    expect(urlItem("https://github.com/acme/app", [])).toBeNull();
+    expect(urlItem("https://github.com/acme/app/pulls", [])).toBeNull();
+    expect(urlItem("https://github.com.evil.example/acme/app/pull/1", [])).toBeNull();
+    expect(urlItem("https://example.com/pull/12", [])).toBeNull();
+    expect(urlItem("streamdown:incomplete-link", [])).toBeNull();
+    expect(urlItem(undefined, [])).toBeNull();
+  });
+
+  it("leaves a /browse/ URL on any other host a plain link, so a chip never vouches for it", () => {
+    expect(urlItem("https://evil.example/browse/CLD-1", SITES)).toBeNull();
+    expect(urlItem("https://acme.atlassian.net@evil.example/browse/CLD-1", SITES)).toBeNull();
+    expect(urlItem("https://acme.atlassian.net.evil.example/browse/CLD-1", SITES)).toBeNull();
+    expect(urlItem("https://acme.atlassian.net/browse/CLD-1", [])).toBeNull();
+  });
+});
+
+describe("writtenText", () => {
+  it("is nothing for a bare URL and the text for a link written with some", () => {
+    expect(writtenText("https://github.com/acme/app/pull/12", "https://github.com/acme/app/pull/12")).toBeNull();
+    expect(writtenText("github.com/acme/app/pull/12/", "https://github.com/acme/app/pull/12")).toBeNull();
+    expect(writtenText("the fix", "https://github.com/acme/app/pull/12")).toBe("the fix");
+    expect(writtenText(null, "https://github.com/acme/app/pull/12")).toBeNull();
   });
 });
 
 describe("textWithItems", () => {
   it("splits out issue, PR and ticket URLs, leaving punctuation and other URLs in the text", () => {
-    expect(textWithItems("See https://github.com/acme/app/pull/12. Also (https://acme.atlassian.net/browse/CLD-1), and https://example.com/x")).toEqual([
+    expect(textWithItems("See https://github.com/acme/app/pull/12. Also (https://acme.atlassian.net/browse/CLD-1), and https://example.com/x", SITES)).toEqual([
       "See ",
       { url: "https://github.com/acme/app/pull/12", kind: "github-pr", ref: "acme/app#12" },
       ". Also (",
@@ -102,12 +138,13 @@ describe("textWithItems", () => {
     ]);
   });
 
-  it("keeps a URL's page and anchor, and returns plain text whole", () => {
-    expect(textWithItems("https://github.com/acme/app/pull/12/files#r1!")).toEqual([
+  it("keeps a URL's page and anchor, leaves unknown Jira hosts alone, and returns plain text whole", () => {
+    expect(textWithItems("https://github.com/acme/app/pull/12/files#r1!", [])).toEqual([
       { url: "https://github.com/acme/app/pull/12/files#r1", kind: "github-pr", ref: "acme/app#12" },
       "!",
     ]);
-    expect(textWithItems("review #12")).toEqual(["review #12"]);
-    expect(textWithItems("")).toEqual([]);
+    expect(textWithItems("see https://evil.example/browse/CLD-1", SITES)).toEqual(["see https://evil.example/browse/CLD-1"]);
+    expect(textWithItems("review #12", [])).toEqual(["review #12"]);
+    expect(textWithItems("", [])).toEqual([]);
   });
 });

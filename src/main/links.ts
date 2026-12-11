@@ -2,7 +2,7 @@
 // new sighting changes a link the thread already has. Pure functions, so they're tested on their own;
 // the backend feeds them user messages, tool calls with their results, and branch names.
 
-import { GITHUB_URL_SOURCE, JIRA_URL_SOURCE } from "@shared/links";
+import { GITHUB_URL_SOURCE, GITHUB_URL_TARGET, JIRA_URL_SOURCE, JIRA_URL_TARGET } from "@shared/links";
 import type { LinkKind, LinkRole, LinkSource, ThreadLink } from "@shared/types";
 import type { Remote } from "./git";
 
@@ -41,9 +41,7 @@ export type LinkRecord = ThreadLink & { dismissed: boolean };
 
 const GITHUB_URLS = new RegExp(GITHUB_URL_SOURCE, "gi");
 const FIRST_GITHUB_URL = new RegExp(GITHUB_URL_SOURCE, "i");
-const GITHUB_URL_TARGET = new RegExp(String.raw`^${GITHUB_URL_SOURCE}(?:[/?#]\S*)?$`, "i");
 const JIRA_URLS = new RegExp(JIRA_URL_SOURCE, "g");
-const JIRA_URL_TARGET = new RegExp(String.raw`^${JIRA_URL_SOURCE}(?:[/?#]\S*)?$`);
 const ATLASSIAN_SITE = /https:\/\/([a-z0-9][a-z0-9-]*)\.atlassian\.net(?![\w.-])/i;
 const JIRA_KEY = /^[A-Z][A-Z0-9_]+-\d+$/;
 /** A Jira key standing on its own in text: not part of a word, path, version or URL. */

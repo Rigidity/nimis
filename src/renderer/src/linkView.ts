@@ -3,7 +3,7 @@
 // tested; Links.tsx renders it.
 
 import { GITHUB_URL_SOURCE, itemAtUrl, JIRA_URL_SOURCE } from "@shared/links";
-import type { LinkKind, LinkRole, LinkSource, ThreadLink } from "@shared/types";
+import type { LinkKind, LinkSource, ThreadLink } from "@shared/types";
 
 /** "#12" for an issue or PR in the project's own repository, else the ref as stored ("owner/repo#12", "CLD-1234"). */
 export function shortRef(ref: string, repo: string | null): string {
@@ -16,16 +16,14 @@ export const KIND_NOUN: Record<LinkKind, string> = { "github-pr": "PR", "github-
 
 const KIND_NAME: Record<LinkKind, string> = { "github-pr": "Pull request", "github-issue": "GitHub issue", jira: "Jira ticket" };
 
-export const ROLE_LABEL: Record<LinkRole, string> = { implementing: "implementing", reviewing: "reviewing" };
-
 const SOURCE_LABEL: Record<LinkSource, string> = { auto: "Linked by nimis", agent: "Linked by an agent", user: "Linked by you" };
 
-/**
- * The GitHub state the icon and colour show: "open", "draft", "merged" or "closed", or null when it's
- * unknown or the link is a Jira ticket (whose states are each site's own).
- */
 export type GitHubState = "open" | "draft" | "merged" | "closed";
 
+/**
+ * The GitHub state the icon and colour show, or null when it's unknown or the link is a Jira ticket
+ * (whose states are each site's own).
+ */
 export function githubState(link: Pick<ThreadLink, "kind" | "state">): GitHubState | null {
   if (link.kind === "jira") return null;
   const state = link.state?.toLowerCase();
@@ -39,8 +37,7 @@ export const NO_JIRA_SITE = "nimis doesn't know your Jira site yet, so this tick
 export function linkTooltip(link: ThreadLink): string[] {
   const lines = [`${KIND_NAME[link.kind]} ${link.ref}`];
   if (link.title) lines.push(link.title);
-  const state = link.state ? `${link.state.charAt(0).toUpperCase()}${link.state.slice(1)} · ` : "";
-  lines.push(`${state}${link.role === "reviewing" ? "Reviewing" : "Implementing"} · ${SOURCE_LABEL[link.source]}`);
+  lines.push([link.state, link.role, SOURCE_LABEL[link.source]].filter(Boolean).map((w) => `${w!.charAt(0).toUpperCase()}${w!.slice(1)}`).join(" · "));
   if (!link.url) lines.push(NO_JIRA_SITE);
   return lines;
 }
@@ -50,7 +47,12 @@ export function linkTooltip(link: ThreadLink): string[] {
  * the site was known), the URL the thread's link has now.
  */
 export function linkedUrl(snapshot: ThreadLink, links: ThreadLink[]): string | null {
-  return snapshot.url ?? links.find((l) => l.ref.toLowerCase() === snapshot.ref.toLowerCase())?.url ?? null;
+  return snapshot.url ?? threadLinkFor(snapshot.ref, links)?.url ?? null;
+}
+
+/** The thread's link to this item, if it has one. Refs match ignoring case, as links are stored. */
+export function threadLinkFor(ref: string, links: ThreadLink[]): ThreadLink | undefined {
+  return links.find((l) => l.ref.toLowerCase() === ref.toLowerCase());
 }
 
 /** The link a sidebar row shows: the first PR, else the first link. Null when the thread has none. */
@@ -65,11 +67,32 @@ export interface UrlItem {
   ref: string;
 }
 
-/** A URL in a GitHub issue or PR, or Jira ticket, as a chip: what it is, or null to leave it as a plain link. */
-export function urlItem(url: string | undefined): UrlItem | null {
+/**
+ * The Jira sites whose ticket URLs show as chips: the one in Settings and the ones the thread's Jira
+ * links open on, unless an agent linked them (an agent could name any host). A "/browse/KEY" URL on
+ * any other host is just a link, since a chip would vouch for it.
+ */
+export function jiraSites(setting: string, links: ThreadLink[]): string[] {
+  const sites = links.flatMap((l) => (l.kind === "jira" && l.source !== "agent" && l.url?.includes("/browse/") ? [l.url.slice(0, l.url.lastIndexOf("/browse/"))] : []));
+  return [...new Set([setting, ...sites].filter(Boolean).map((s) => s.toLowerCase()))];
+}
+
+/** A URL to a GitHub issue or PR, or to a ticket on one of `sites`, as a chip; null to leave it a plain link. */
+export function urlItem(url: string | undefined, sites: string[]): UrlItem | null {
   if (!url) return null;
   const item = itemAtUrl(url);
-  return item && { url, ...item };
+  if (!item) return null;
+  if (item.kind === "jira" && !sites.some((site) => url.toLowerCase().startsWith(`${site}/browse/`))) return null;
+  return { url, ...item };
+}
+
+/**
+ * The text a link written in markdown shows besides its ref: null for a bare URL (autolinked, so its
+ * text is the URL), which shows as just its ref.
+ */
+export function writtenText(text: string | null, url: string): string | null {
+  const bare = (u: string) => u.replace(/^https?:\/\//i, "").replace(/\/$/, "");
+  return text !== null && bare(text) === bare(url) ? null : text;
 }
 
 /**
@@ -78,13 +101,13 @@ export function urlItem(url: string | undefined): UrlItem | null {
  */
 const ITEM_URLS = new RegExp(String.raw`(?:${GITHUB_URL_SOURCE}|${JIRA_URL_SOURCE})(?:[/?#][^\s<>"'\`]*)?`, "gi");
 
-/** Splits plain text (a user's message) into text and the issue, PR and ticket URLs in it. */
-export function textWithItems(text: string): (string | UrlItem)[] {
+/** Splits plain text (a user's message) into text and the issue, PR and ticket URLs in it (see urlItem). */
+export function textWithItems(text: string, sites: string[]): (string | UrlItem)[] {
   const parts: (string | UrlItem)[] = [];
   let at = 0;
   for (const m of text.matchAll(ITEM_URLS)) {
     const url = m[0].replace(/[.,;:!?)\]}>*_]+$/, "");
-    const item = urlItem(url);
+    const item = urlItem(url, sites);
     if (!item) continue;
     if (m.index > at) parts.push(text.slice(at, m.index));
     parts.push(item);
