@@ -144,6 +144,14 @@ npm test
 
 **PR.** Push and open a PR, ready for review rather than a draft, with `gh pr create --base <branch>`, where the branch is Base without the `origin/` prefix (`main`, not `origin/main`), or push to the existing PR when continuing on its branch. The title follows the same style. The body says what changed and why, links the issue ("Closes #n", or "Part of #n" for a tracking issue) or the PR it follows up, says how it was tested (the checks, the sandbox flows, and any real-session runs with their cost), shows the screenshots for any visible UI change (see "Screenshots in PRs" in `CLAUDE.md`), and lists the provisional decisions for the user. The repo has no BugBot, so end the body with a risk assessment in a `> [!NOTE]` callout: a bolded **Low Risk**, **Medium Risk** or **High Risk**, one or two sentences on what could break (the user's repositories, their Claude spend, their nimis data) and what limits it, and a short overview of the changes grouped by area. For stacked work, use `gh stack` rather than setting PR bases by hand: `gh stack submit --auto --open` creates the PRs with generated titles (without `--open` they're drafts), so set each title and body afterwards with `gh pr edit <n> --title ... --body ...`.
 
+**Conflicts with the base.** nimis watches the PR and shows when it starts to conflict with its base branch; with "Tell threads about failed checks, review comments and conflicts" on, it also sends the thread a message starting "From nimis:". Resolving one is part of the work, not a new task:
+
+- `git fetch`, then bring the base in the way the branch already does: merge `origin/main` (or the parent branch) into it if it has merge commits from the base, else rebase onto it. In a `gh stack`, use `gh stack rebase` rather than rebasing branches by hand, then `gh stack push`.
+- Resolve each conflict by reading both sides: keep the base's change and re-apply this branch's intent on top of it, rather than picking one side wholesale. A migration appended to `MIGRATIONS` on both sides keeps both, the base's first, renumbering nothing that has shipped.
+- Rerun `npm run typecheck`, `npm test` and `npm run build`; for a resolution that changed behaviour (not just text next to text), rerun the sandbox flows it touches, and, if the resolution was more than mechanical, one correctness review round against the new base.
+- Push (a rebase with `git push --force-with-lease`), and say in a PR comment what the resolution changed, if anything beyond taking both sides.
+- If you can't resolve a conflict without guessing at what someone else's change meant, stop and say so: that's the user's call.
+
 **Report.** End with this, in the reply to the user:
 
 ```markdown

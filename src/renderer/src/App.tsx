@@ -2244,14 +2244,14 @@ function SettingsView({
         <SettingRow
           id="auto-settle-merged"
           title="Settle threads when their PRs are done"
-          description="Settles a thread once every PR linked to it has been merged or closed, when it isn't working on anything. nimis checks linked issues and PRs with your gh login every few minutes and after each turn. Linking a PR that's already merged doesn't settle a thread."
+          description="Settles a thread once every PR linked to it has been merged or closed, when it isn't working on anything. nimis checks linked issues and PRs with your gh login every minute (every 20 seconds while a PR's checks run) and after each turn. Linking a PR that's already merged doesn't settle a thread."
         >
           <Checkbox id="auto-settle-merged" checked={draft.autoSettleMerged} onCheckedChange={(v) => set("autoSettleMerged", v === true)} />
         </SettingRow>
         <SettingRow
           id="notify-pr-activity"
-          title="Tell threads about failed checks and review comments"
-          description="When checks fail, a reviewer requests changes or new review comments arrive on a PR a thread is implementing (opened from its branch, or marked as implementing by you or an agent), nimis sends the thread a message about it, so it can fix them. Each message starts a turn. Checks and reviews show on linked PRs either way."
+          title="Tell threads about failed checks, review comments and conflicts"
+          description="When checks fail, a reviewer requests changes, new review comments arrive or the base branch moves on and conflicts with a PR a thread is implementing (opened from its branch, or marked as implementing by you or an agent), nimis sends the thread a message about it, so it can fix them. Each message starts a turn. Checks, reviews and conflicts show on linked PRs either way, and a new conflict calls you over to the thread when this is off."
         >
           <Checkbox id="notify-pr-activity" checked={draft.notifyPrActivity} onCheckedChange={(v) => set("notifyPrActivity", v === true)} />
         </SettingRow>

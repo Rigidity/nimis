@@ -82,6 +82,7 @@ describe("prStatus", () => {
     expect(prStatusLines({ ...pr, checks: "passing", failed: [], review: null, unresolved: 1 })).toEqual(["Checks passed", "1 unresolved comment"]);
     expect(prStatusLines({ ...pr, checks: null, failed: [], review: "changes-requested", unresolved: 0 })).toEqual(["Changes requested"]);
     expect(prStatusLines({ head: null, checks: null, failed: [], running: 0, review: null, unresolved: 0 })).toEqual([]);
+    expect(prStatusLines({ ...pr, conflicts: true })).toEqual(["Conflicts with the base branch", "Checks failed: test", "Approved · 2 unresolved comments"]);
     expect(linkTooltip(link({ state: "open", pr })).slice(-2)).toEqual(["Checks failed: test", "Approved · 2 unresolved comments"]);
     expect(linkTooltip(link({ state: "merged", pr })).at(-1)).toBe("Merged · Implementing · Linked by nimis");
   });

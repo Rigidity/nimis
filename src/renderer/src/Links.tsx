@@ -1,7 +1,7 @@
 // The issues, PRs and tickets linked to a thread: chips in its header, pills on its sidebar
 // row, rows in its timeline, and chips for such URLs in messages. linkView.ts holds the logic.
 
-import { Check, ChevronDown, CircleCheck, CircleCheckBig, CircleDashed, CircleDot, Copy, ExternalLink, Eye, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Hammer, MessageSquare, Plus, Ticket, UserRoundCheck, UserRoundX, X, type LucideIcon } from "lucide-react";
+import { Check, ChevronDown, CircleCheck, CircleCheckBig, CircleDashed, CircleDot, Copy, ExternalLink, Eye, GitMerge, GitMergeConflict, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Hammer, MessageSquare, Plus, Ticket, UserRoundCheck, UserRoundX, X, type LucideIcon } from "lucide-react";
 import { type ComponentProps, createContext, isValidElement, type ReactNode, useContext, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { defaultComponents, type ExtraProps } from "streamdown";
@@ -15,6 +15,7 @@ import { count } from "./activity";
 import { showError } from "./errors";
 import {
   CHECKS_LABEL,
+  CONFLICTS_LABEL,
   doneVerb,
   githubState,
   KIND_NOUN,
@@ -74,14 +75,17 @@ const REVIEW_ICON: Partial<Record<ReviewState, { icon: LucideIcon; className: st
 };
 
 /**
- * An open PR's checks (✓, ✗ or running) and, when it's approved or changes were requested, its review,
- * as icons; with `words`, the review in words too ("approved").
+ * An open PR's conflict with its base, if it has one, its checks (✓, ✗ or running) and, when it's
+ * approved or changes were requested, its review, as icons; with `words`, the conflict and review in
+ * words too ("conflicts", "approved").
  */
 function PrStatusIcons({ pr, words, className }: { pr: PrStatus; words?: boolean; className?: string }) {
   const checks = pr.checks && CHECKS_ICON[pr.checks];
   const review = pr.review && REVIEW_ICON[pr.review];
   return (
     <>
+      {pr.conflicts && <GitMergeConflict className={cn("size-3.25 shrink-0 text-destructive", className)} role="img" aria-label={CONFLICTS_LABEL} />}
+      {pr.conflicts && words && <span className="text-destructive">conflicts</span>}
       {checks && <checks.icon className={cn("size-3.25 shrink-0", checks.className, className)} role="img" aria-label={CHECKS_LABEL[pr.checks!]} />}
       {review && <review.icon className={cn("size-3.25 shrink-0", review.className, className)} role="img" aria-label={REVIEW_LABEL[pr.review!]} />}
       {review && words && <span className={review.className}>{REVIEW_LABEL[pr.review!].toLowerCase()}</span>}

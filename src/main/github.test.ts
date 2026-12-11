@@ -25,7 +25,7 @@ const CLI_OUTPUT = JSON.stringify({
 });
 
 /** What an open PR with no checks and no reviews reads as. */
-const NO_STATUS = { head: null, checks: null, failed: [], running: 0, review: null, unresolved: 0 };
+const NO_STATUS = { head: null, checks: null, failed: [], running: 0, review: null, unresolved: 0, conflicts: null };
 
 describe("buildQuery", () => {
   it("asks for each number and branch, passing names only as variables", () => {
@@ -97,7 +97,7 @@ describe("parseAnswer", () => {
       },
     };
     const item = parseAnswer({ repo: "a/b", numbers: [7], heads: [] }, JSON.stringify({ data: { repository: { n7: pr } } })).items[7];
-    expect(item.pr).toMatchObject({ head: "abc", checks: "failing", running: 3, review: "changes-requested", unresolved: 2 });
+    expect(item.pr).toMatchObject({ head: "abc", checks: "failing", running: 3, review: "changes-requested", unresolved: 2, conflicts: null });
     expect(item.pr!.failed.map((c) => [c.name, c.url])).toEqual([["test", "https://ci/1"], ["e2e", null], ["ci/legacy", "https://legacy/3"]]);
     expect(item.pr!.failed[0].summary).toMatch(/^2 failed: x+…$/);
     expect(item.pr!.failed[0].summary).toHaveLength(300);
@@ -112,7 +112,12 @@ describe("parseAnswer", () => {
       running: 0,
       review: "approved",
       unresolved: 2,
+      conflicts: null,
     });
+    // Whether it conflicts with its base; UNKNOWN (or nothing) while GitHub works it out.
+    expect(answer({ mergeable: "CONFLICTING" })?.conflicts).toBe(true);
+    expect(answer({ mergeable: "MERGEABLE" })?.conflicts).toBe(false);
+    expect(answer({ mergeable: "UNKNOWN" })?.conflicts).toBeNull();
     expect(answer({ reviewDecision: null, reviewThreads: null, commits: { nodes: [{ commit: { oid: "e", statusCheckRollup: null } }] } })).toEqual({ ...NO_STATUS, head: "e" });
     // A closed PR has none.
     expect(answer({ state: "CLOSED" })).toBeNull();
