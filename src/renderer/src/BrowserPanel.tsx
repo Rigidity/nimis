@@ -21,6 +21,8 @@ import { PanelButton, PanelNotice, SidePanel } from "./SidePanel";
  */
 const panelChoice = new Map<string, boolean>();
 const WIDTH_KEY = "nimis.browserPanelWidth";
+/** Where the panel's notices sit: over the page's spot, centred. */
+const NOTICE = "absolute inset-0 m-auto max-w-80 p-6";
 
 /** The thread's browser page as the backend reports it, and whether its panel is open. */
 export function useBrowserPanel(threadId: string) {
@@ -225,20 +227,20 @@ export function BrowserPanel({
           />
         )}
         {state?.error ? (
-          <PanelNotice className="absolute inset-0 m-auto max-w-80 p-6" icon={<TriangleAlert className="text-warning" />} title="The page didn't load">
+          <PanelNotice className={NOTICE} icon={<TriangleAlert className="text-warning" />} title="The page didn't load">
             <span className="break-all">{state.error}</span>
             <Button size="sm" variant="outline" className="mt-2" onClick={() => void navigate({ kind: "reload" })}>
               Try again
             </Button>
           </PanelNotice>
         ) : !state || !url ? (
-          <PanelNotice className="absolute inset-0 m-auto max-w-80 p-6" icon={<Globe />} title="No page open">
+          <PanelNotice className={NOTICE} icon={<Globe />} title="No page open">
             Enter a URL above. Claude can use this browser too, and it opens here when it does.
           </PanelNotice>
         ) : (
           state.display === "native" &&
           !showNative && (
-            <PanelNotice className="absolute inset-0 m-auto max-w-80 p-6" icon={<Globe />} title={state.title || url}>
+            <PanelNotice className={NOTICE} icon={<Globe />} title={state.title || url}>
               {dragging ? "Resizing…" : "Hidden while a dialog, menu or notification is over it."}
             </PanelNotice>
           )

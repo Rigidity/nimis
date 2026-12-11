@@ -40,15 +40,21 @@ export class ChangeTracker {
     return path && existsSync(path) ? path : null;
   }
 
-  private async checkout(threadId: string): Promise<Checkout | null> {
+  /** A worktree thread's checkout, if its worktree is there. */
+  private worktreeCheckout(threadId: string): Checkout | null {
     const thread = this.store.getThread(threadId);
     const project = thread && this.store.getProject(thread.projectId);
-    if (!thread || !project) return null;
     const worktree = this.worktree(threadId);
-    if (worktree) return { cwd: worktree, repo: project.path, worktree: true };
+    return project && worktree ? { cwd: worktree, repo: project.path, worktree: true } : null;
+  }
+
+  private async checkout(threadId: string): Promise<Checkout | null> {
+    const worktree = this.worktreeCheckout(threadId);
+    if (worktree) return worktree;
+    const thread = this.store.getThread(threadId);
     // A worktree thread without its worktree (being set up, or removed) has nothing to show.
-    if (thread.workspace === "local" && existsSync(thread.cwd)) return { cwd: await checkoutRoot(thread.cwd), repo: project.path, worktree: false };
-    return null;
+    if (!thread || thread.workspace !== "local" || !this.store.getProject(thread.projectId) || !existsSync(thread.cwd)) return null;
+    return { cwd: await checkoutRoot(thread.cwd), repo: this.store.getProject(thread.projectId)!.path, worktree: false };
   }
 
   private async base(checkout: Checkout) {
@@ -104,12 +110,12 @@ export class ChangeTracker {
       do {
         this.countAgain.delete(threadId);
         // Only worktree threads have totals (a project-folder thread's checkout isn't just its own).
-        if (!this.worktree(threadId)) {
+        const checkout = this.worktreeCheckout(threadId);
+        if (!checkout) {
           this.forget(threadId);
           return;
         }
         try {
-          const checkout = (await this.checkout(threadId))!;
           const totals = await countChanges(checkout.cwd, (await this.base(checkout))?.commit ?? null);
           // Deleted (or its worktree removed) while this counted.
           if (this.worktree(threadId) === checkout.cwd) this.record(threadId, totals);
@@ -120,6 +126,11 @@ export class ChangeTracker {
     } finally {
       this.counting.delete(threadId);
     }
+  }
+
+  /** Resolves once no count is waiting to start or running; for tests. */
+  async idle(): Promise<void> {
+    while (this.timers.size || this.counting.size) await new Promise((r) => setTimeout(r, 10));
   }
 
   /** Counts every worktree thread's changes (settled ones too, which show them as well), one at a time; for when nimis starts. */

@@ -226,14 +226,13 @@ describe("Backend changes", () => {
     const t = await makeProject();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
-    // Let every count the first turn asked for finish, then change a file: nothing counts it until something asks.
-    await new Promise((r) => setTimeout(r, 500));
-    writeFileSync(join(t.thread(thread.id)!.worktreePath!, "made.txt"), "a\n");
-    await new Promise((r) => setTimeout(r, 300));
-    expect(t.backend.changeTotals()[thread.id]?.files).toBe(0);
-    // "tools" asks to run Bash, then to Edit: the turn waits on the second approval after the first call's result.
+    // "tools" asks to run Bash, then to Edit. Change a file while the first approval waits, once every
+    // count asked for so far is done: from here, only the Bash call's result asks for one before the turn ends.
     t.backend.sendMessage(thread.id, "tools");
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the Bash approval");
+    await t.backend.changesCounted();
+    writeFileSync(join(t.thread(thread.id)!.worktreePath!, "made.txt"), "a\n");
+    // The Bash call's result counts again, while the turn waits on the Edit approval.
     t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
     await waitFor(() => t.backend.changeTotals()[thread.id]?.files === 1, "the changes to be counted");
     expect(t.statusOf(thread.id)).toBe("awaiting-approval");

@@ -2323,6 +2323,11 @@ export class Backend {
     return this.changes.all();
   }
 
+  /** Resolves once no count of a thread's changes is waiting or running; for tests. */
+  changesCounted(): Promise<void> {
+    return this.changes.idle();
+  }
+
   getBrowser(threadId: string): BrowserState | null {
     return this.options.browser?.state(threadId) ?? null;
   }

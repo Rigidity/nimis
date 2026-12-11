@@ -13,6 +13,8 @@ import { PanelButton, PanelNotice, SidePanel } from "./SidePanel";
 const WIDTH_KEY = "nimis.changesPanelWidth";
 /** How often an open panel looks again, to catch changes made outside a turn (by the user, say). */
 const POLL_MS = 5000;
+/** Where the panel's notices sit: below its header, in the scrolling list. */
+const NOTICE = "px-6 py-16";
 /** Diffs longer than this are shown without highlighting, which would take too long. */
 const MAX_HIGHLIGHTED = 150_000;
 
@@ -51,43 +53,53 @@ function useThreadChanges(thread: Thread) {
   /** Moves on with each load, so open diffs load again too (an edit can change a file without changing its counts). */
   const [version, setVersion] = useState(0);
   const threadId = thread.id;
+  /** Moves on when the panel closes, so a load that was on its way is dropped. */
   const seq = useRef(0);
   /** The totals of the last load, so the changes-updated event that load itself caused doesn't load again. */
   const lastTotals = useRef<ChangeTotals | null>(null);
   /**
-   * Whether a load is on its way, and the totals of the last changes-updated event that came meanwhile
-   * (`undefined` for none). A load's own event can arrive before its answer, so events wait for it.
+   * Whether a load is on its way; whether to load again once it's back (asked for meanwhile); and the
+   * totals of the last changes-updated event that came meanwhile (`undefined` for none). Loads never
+   * overlap, so a slow repository still shows something, and a load's own event, which can arrive
+   * before its answer, waits to be compared with it.
    */
   const inFlight = useRef(false);
+  const loadAgain = useRef(false);
   const heldEvent = useRef<ChangeTotals | null | undefined>(undefined);
 
-  /** Loads them again; `visibly` shows the spinner (the background checks don't). */
+  /** Loads them again (after the load on its way, if there is one); `visibly` shows the spinner (the background checks don't). */
   const refresh = useCallback((visibly = false) => {
-    const mine = ++seq.current;
-    inFlight.current = true;
     if (visibly) setLoading(true);
+    if (inFlight.current) {
+      loadAgain.current = true;
+      return;
+    }
+    inFlight.current = true;
+    const mine = seq.current;
     const settle = (totals: ChangeTotals | null) => {
       inFlight.current = false;
+      const again = loadAgain.current;
       const held = heldEvent.current;
+      loadAgain.current = false;
       heldEvent.current = undefined;
-      // Something changed again after this load counted.
-      if (held !== undefined && !sameTotals(held, totals)) refresh();
+      // Asked for again meanwhile, or something changed after this load counted.
+      if (again || (held !== undefined && !sameTotals(held, totals))) refresh();
     };
     window.nimis.getChanges(threadId).then(
       (c) => {
         if (mine !== seq.current) return;
         lastTotals.current = c?.totals ?? null;
-        settle(lastTotals.current);
         setVersion((v) => v + 1);
         setChanges(c);
         setError(null);
         setLoading(false);
+        settle(lastTotals.current);
       },
       (err: unknown) => {
         if (mine !== seq.current) return;
-        settle(lastTotals.current);
         setError(errorText(err));
         setLoading(false);
+        settle(lastTotals.current);
       },
     );
   }, [threadId]);
@@ -107,6 +119,8 @@ function useThreadChanges(thread: Thread) {
       clearInterval(poll);
       seq.current++;
       inFlight.current = false;
+      loadAgain.current = false;
+      heldEvent.current = undefined;
     };
   }, [threadId, refresh]);
 
@@ -159,19 +173,19 @@ export function ChangesPanel({ thread, onHide }: { thread: Thread; onHide: () =>
           </p>
         )}
         {error ? (
-          <PanelNotice className="px-6 py-16" icon={<TriangleAlert className="text-warning" />} title="Couldn't read the changes">
+          <PanelNotice className={NOTICE} icon={<TriangleAlert className="text-warning" />} title="Couldn't read the changes">
             <span className="break-all">{error}</span>
           </PanelNotice>
         ) : !changes ? (
           loading ? (
-            <PanelNotice className="px-6 py-16" icon={<Loader2 className="animate-spin" />} title="Reading the changes…" />
+            <PanelNotice className={NOTICE} icon={<Loader2 className="animate-spin" />} title="Reading the changes…" />
           ) : (
-            <PanelNotice className="px-6 py-16" icon={<FileDiff />} title="Nothing to show yet">
+            <PanelNotice className={NOTICE} icon={<FileDiff />} title="Nothing to show yet">
               {worktree ? "The worktree folder isn't there any more." : thread.workspace === "local" ? "The project folder isn't there." : "The worktree is still being set up."}
             </PanelNotice>
           )
         ) : empty ? (
-          <PanelNotice className="px-6 py-16" icon={<FileDiff />} title="No changes yet">
+          <PanelNotice className={NOTICE} icon={<FileDiff />} title="No changes yet">
             {worktree ? "Nothing has changed since the branch started." : "The project folder has no uncommitted changes."}
           </PanelNotice>
         ) : (
