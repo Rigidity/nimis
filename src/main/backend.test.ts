@@ -2776,16 +2776,22 @@ describe("link status and auto-settle", () => {
     await waitFor(() => t.statusOf(id) === "idle", "the turn to stop");
     await t.send(id, "mergepr");
     await waitFor(() => t.thread(id)!.settledAt !== null, "the thread to settle");
-    // Stopped with a follow-up queued: the follow-up's turn ends well, during which the PR is merged.
+    // Stopped with a follow-up queued: the Stop pauses the queue, so the PR merged meanwhile doesn't
+    // settle the thread until the user lets the follow-up go and its turn ends well.
     const queued = await t.start("openpr");
     const { number } = t.pr(queued);
     t.backend.sendMessage(queued, "slow");
     await waitFor(() => t.statusOf(queued) === "running", "the turn");
     t.backend.sendMessage(queued, "slow, then more");
+    expect(t.queued(queued)).toEqual(["slow, then more"]);
     await t.backend.interruptThread(queued);
-    await waitFor(() => t.results(queued).length === 2, "the stopped turn");
+    await waitFor(() => t.results(queued).length === 2 && t.statusOf(queued) === "idle", "the stopped turn");
     t.github.setState("acme/app", number, "merged");
     await t.backend.refreshLinks();
+    expect(t.link(queued, t.pr(queued).ref)?.state).toBe("merged");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(t.thread(queued)!.settledAt).toBeNull();
+    t.backend.resumeQueue(queued);
     await waitFor(() => t.thread(queued)!.settledAt !== null, "the thread to settle after its follow-up");
     expect(t.results(queued)).toHaveLength(3);
     t.backend.shutdown();
@@ -2966,6 +2972,30 @@ describe("link status and auto-settle", () => {
     await t.backend.refreshLinks();
     expect(t.link(id, t.pr(id).ref)?.state).toBe("merged");
     expect(t.thread(id)!.settledAt).toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("doesn't settle a thread while a message waits in its queue, and settles it once that turn ends", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    t.backend.sendMessage(id, "slow");
+    await waitFor(() => t.statusOf(id) === "running", "the turn");
+    t.backend.sendMessage(id, "one more thing");
+    const [queued] = t.backend.getQueue(id).items;
+    // Held in an editor, so it's still queued when the turn ends and the thread is idle.
+    t.backend.updateQueuedMessage(queued.id, { editor: "e", editing: true });
+    t.github.setState("acme/app", t.pr(id).number, "merged");
+    await t.backend.refreshLinks();
+    expect(t.link(id, t.pr(id).ref)?.state).toBe("merged");
+    await waitFor(() => t.statusOf(id) === "idle", "the slow turn");
+    await t.backend.refreshLinks();
+    expect(t.queued(id)).toEqual(["one more thing"]);
+    expect(t.thread(id)!.settledAt).toBeNull();
+    // Let go, it's sent; the thread settles once its turn ends.
+    t.backend.updateQueuedMessage(queued.id, { editor: "e", editing: false });
+    await waitFor(() => t.thread(id)!.settledAt !== null, "the thread to settle");
+    expect(t.backend.getEvents(id).flatMap((e) => (e.event.kind === "user" ? [e.event.text] : [])).at(-1)).toBe("one more thing");
+    expect(t.queued(id)).toEqual([]);
     t.backend.shutdown();
   });
 

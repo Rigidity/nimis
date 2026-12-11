@@ -2127,8 +2127,9 @@ export class Backend {
   /**
    * Settles a thread one of whose PRs was seen being merged or closed (see saveLinks), if every PR
    * linked to it is now merged or closed, automatic settling is on, and it's idle, with a last turn
-   * that neither failed nor was stopped. A busy thread waits for its turn to end; anything else drops
-   * it, so a PR still open settles it when it's merged in turn.
+   * that neither failed nor was stopped. A busy thread, or one with messages still queued for it,
+   * waits for that work to end; anything else drops it, so a PR still open settles it when it's merged
+   * in turn.
    */
   private autoSettle(threadId: string): void {
     if (!this.settleWaiting.has(threadId)) return;
@@ -2138,7 +2139,8 @@ export class Backend {
       this.settleWaiting.delete(threadId);
       return;
     }
-    if (isBusy(thread.status) || isSettingUp(thread.status) || this.pending.has(threadId) || this.hasPendingApproval(threadId)) return;
+    // Queued messages are work the user still wants done, even while the queue waits (paused, or held in an editor).
+    if (isBusy(thread.status) || isSettingUp(thread.status) || this.pending.has(threadId) || this.hasPendingApproval(threadId) || this.store.listQueue(threadId).length) return;
     this.settleWaiting.delete(threadId);
     // A failed or stopped turn needs a look, whatever happened to the PRs meanwhile.
     if (thread.status === "error" || this.lastTurnStopped.has(threadId)) return;
