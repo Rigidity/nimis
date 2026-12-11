@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Gauge, TimerReset } from "lucide-react";
 import { formatPercent, type PlanUsage, tightestWindow, usageAt, type UsageWindow, usageWindowLabel, windowHasReset } from "@shared/types";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
@@ -40,10 +40,10 @@ function Bar({ window, pace, className }: { window: UsageWindow; pace: Pace | nu
   return (
     <div className={cn("relative h-1.5 rounded-full bg-muted", className)}>
       <div className="absolute inset-0 overflow-hidden rounded-full">
-        {pace?.state === "reserve" && <div className="absolute inset-y-0 bg-success/35" style={{ left: percent(used), width: percent(elapsed - used) }} />}
+        {pace?.state === "reserve" && !pace.limitReached && <div className="absolute inset-y-0 bg-success/35" style={{ left: percent(used), width: percent(elapsed - used) }} />}
         <div className={cn("absolute inset-y-0 left-0", ahead ? colors.onPace : colors.bar)} style={{ width: percent(ahead ? elapsed : used) }} />
         {ahead && (
-<div className={cn("absolute inset-y-0", colors.overPace)} style={{ left: percent(elapsed), width: percent(used - elapsed) }} />
+          <div className={cn("absolute inset-y-0", colors.overPace)} style={{ left: percent(elapsed), width: percent(used - elapsed) }} />
         )}
       </div>
       {pace && <div className="absolute -inset-y-0.5 w-0.5 -translate-x-1/2 rounded-full bg-foreground" style={{ left: percent(elapsed) }} />}
@@ -62,6 +62,7 @@ export function UsageMeter({ usage }: { usage: PlanUsage | null }) {
   useMinuteTick();
   // Opened by hovering, focusing or clicking, so it can be reached even when hover doesn't arrive.
   const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
   if (!usage) return null;
   const now = Date.now();
   const current = usageAt(usage, now);
@@ -80,6 +81,7 @@ export function UsageMeter({ usage }: { usage: PlanUsage | null }) {
     <HoverCard openDelay={150} closeDelay={100} open={open} onOpenChange={setOpen}>
       <HoverCardTrigger asChild>
         <button
+          ref={trigger}
           className="no-drag flex h-6 items-center gap-2 rounded-md px-2 text-xs text-muted-foreground tabular-nums hover:bg-accent hover:text-foreground"
           aria-label={label}
           onClick={() => setOpen(true)}
@@ -96,7 +98,14 @@ export function UsageMeter({ usage }: { usage: PlanUsage | null }) {
           )}
         </button>
       </HoverCardTrigger>
-      <HoverCardContent align="end" className="w-76 p-3.5">
+      <HoverCardContent
+        align="end"
+        className="w-76 p-3.5"
+        // A click on the meter isn't a click outside the card, which would close it only to open it again.
+        onPointerDownOutside={(e) => {
+          if (trigger.current?.contains(e.target as Node)) e.preventDefault();
+        }}
+      >
         <div className="mb-3 text-sm font-medium">Plan usage</div>
         <div className="flex flex-col gap-3">
           {[...current.windows]
@@ -110,7 +119,7 @@ export function UsageMeter({ usage }: { usage: PlanUsage | null }) {
                     <span className={cn("tabular-nums", tone(w).text)}>{formatPercent(w.utilization)} used</span>
                   </div>
                   <Bar window={w} pace={p} />
-                  {p && <div className={cn("text-[11px]", PACE_TEXT[p.state])}>{describePace(p)}</div>}
+                  {p && <div className={cn("text-[11px]", p.limitReached ? "text-destructive" : PACE_TEXT[p.state])}>{describePace(p)}</div>}
                   {w.resetsAt !== null && (
                     <div className="text-[11px] text-muted-foreground">{windowHasReset(w, now) ? "Reset since the last report" : `Resets in ${timeUntil(w.resetsAt)}`}</div>
                   )}
