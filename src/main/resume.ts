@@ -54,6 +54,21 @@ export function answeredUuids(result: ResultMessage): string[] | undefined {
 }
 
 /**
+ * Whether the session was partway through a turn it started by itself (to report a background
+ * sub-agent or command that finished, say), which answers none of the user's messages: its own
+ * output comes after the last turn ended, with a result or an error.
+ */
+export function inOwnTurn(events: StoredEvent[]): boolean {
+  const ended = events.findLastIndex(({ event }) => event.kind === "error" || (event.kind === "sdk" && (event.message as ResultMessage).type === "result"));
+  const output = events.findLastIndex(({ event }) => {
+    if (event.kind !== "sdk") return false;
+    const m = event.message as { type?: string; parent_tool_use_id?: string | null };
+    return m.type === "assistant" && !m.parent_tool_use_id;
+  });
+  return output > ended;
+}
+
+/**
  * The messages sent to the thread's session that no result answered, in the order they were last
  * sent, or null when that can't be told (a message stored before nimis recorded uuids, with no
  * result after it).

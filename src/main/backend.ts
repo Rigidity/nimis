@@ -79,7 +79,7 @@ import { type BrowserHost, browserPartition } from "./browser";
 import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
 import { type AgentRunner, readTranscript, type RunnerFactory, ThreadRunner, type TranscriptReader } from "./runner";
-import { answeredUuids, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
+import { answeredUuids, inOwnTurn, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
 
 /**
@@ -630,7 +630,10 @@ export class Backend {
     const unanswered = reason ? null : unansweredMessages(events);
     if (!reason && !unanswered) reason = "it was started by an older version of nimis";
     const plan = unanswered && planResume(unanswered, transcript, lastResultAt(events));
-    if (!plan || (!plan.covers.length && !plan.resend.length)) {
+    // A turn Claude Code started by itself answers none of the user's messages, so it shows only in
+    // its output; a busy thread with neither (one whose session crashed, say) has nothing to pick up.
+    const ownTurn = !!plan && inOwnTurn(events);
+    if (!plan || (!plan.covers.length && !plan.resend.length && !ownTurn)) {
       this.abandonResume(threadId, reason ? `${QUIT_MID_TURN} It wasn't resumed automatically because ${reason}. Send a message to carry on.` : QUIT_MID_TURN);
       return;
     }
@@ -638,7 +641,8 @@ export class Backend {
     this.resumes.delete(threadId);
     this.autoResumed.add(threadId);
     this.store.setSetting(AUTO_RESUMED_KEY, [...this.autoResumed]);
-    const nudge = plan.covers.length ? randomUUID() : undefined;
+    // The note also picks up a turn of the session's own, standing for none of the user's messages then.
+    const nudge = plan.covers.length || ownTurn ? randomUUID() : undefined;
     const resends = plan.resend.map((m) => m.uuid);
     this.appendEvent(threadId, { kind: "resumed", ...(nudge ? { uuid: nudge } : {}), covers: plan.covers, ...(resends.length ? { resends } : {}) });
     if (nudge) this.startTurn(threadId, RESUME_NUDGE, nudge, plan.coveredUserMessages);
@@ -2663,16 +2667,16 @@ export class Backend {
     if (thread?.attentionAt != null) this.update(threadId, { attentionAt: null, updatedAt: thread.updatedAt });
   }
 
-  /**
-   * Claude Code starts some turns by itself, answering no message (to report a background subagent
-   * that finished, say). Output from the session while the thread is neither working nor waiting
-   * for one of the user's messages is such a turn: the thread is working again until its result.
-   */
   /** Whether the thread's session is working on a turn: one of the user's, or one it started by itself. */
   private inTurn(threadId: string): boolean {
     return this.pending.has(threadId) || this.ownTurns.has(threadId);
   }
 
+  /**
+   * Claude Code starts some turns by itself, answering no message (to report a background subagent
+   * that finished, say). Output from the session while the thread is neither working nor waiting
+   * for one of the user's messages is such a turn: the thread is working again until its result.
+   */
   private noticeOwnTurn(threadId: string): void {
     if (this.pending.has(threadId) || !this.runners.has(threadId)) return;
     const thread = this.store.getThread(threadId);

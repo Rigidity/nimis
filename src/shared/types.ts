@@ -247,8 +247,8 @@ export type ThreadEvent =
   /**
    * nimis restarted during this turn and picked it up again. `uuid` is the hidden message sent to the
    * session to carry on, if one was needed; it stands for `covers`, the messages the session had
-   * received but not answered, so they count as answered once it is. `resends` are the messages the
-   * session never received, sent again after it.
+   * received but not answered, so they count as answered once it is (none, for a turn Claude Code
+   * started by itself). `resends` are the messages the session never received, sent again after it.
    */
   | { kind: "resumed"; uuid?: string; covers: string[]; resends?: string[] }
   /**

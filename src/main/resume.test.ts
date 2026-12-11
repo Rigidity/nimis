@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { planResume, type Unanswered, unansweredMessages } from "./resume";
+import { inOwnTurn, planResume, type Unanswered, unansweredMessages } from "./resume";
 
 /** Events stored one millisecond apart, starting at 1. */
 function stored(...events: ThreadEvent[]): StoredEvent[] {
@@ -74,6 +74,28 @@ describe("unansweredMessages", () => {
 
 const transcript = (received: string[], compactedAt: number | null = null) => ({ received: new Set(received), compactedAt });
 const message = (uuid: string, sentAt = 10): Unanswered => ({ uuid, text: uuid, userMessages: 1, sentAt });
+
+describe("inOwnTurn", () => {
+  const said = (parent: string | null = null): ThreadEvent => ({ kind: "sdk", message: { type: "assistant", parent_tool_use_id: parent, message: { content: [] } } });
+  const task: ThreadEvent = { kind: "sdk", message: { type: "system", subtype: "task_notification" } };
+
+  it("sees the session's own output after the last turn ended as a turn it started by itself", () => {
+    expect(inOwnTurn(stored(user("a"), said(), result("a"), task, said()))).toBe(true);
+  });
+
+  it("doesn't count a turn that ended, by a result or an error", () => {
+    expect(inOwnTurn(stored(user("a"), said(), result("a")))).toBe(false);
+    expect(inOwnTurn(stored(user("a"), said(), result("a"), said(), { kind: "error", text: "crashed" }))).toBe(false);
+  });
+
+  it("doesn't count a background task's report or a sub-agent's output on their own", () => {
+    expect(inOwnTurn(stored(user("a"), result("a"), task, said("toolu_1")))).toBe(false);
+  });
+
+  it("is false for a thread with no output", () => {
+    expect(inOwnTurn(stored(user("a")))).toBe(false);
+  });
+});
 
 describe("planResume", () => {
   it("covers what the session received with a note and sends the rest again", () => {
