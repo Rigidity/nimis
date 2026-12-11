@@ -17,8 +17,6 @@ import { cn } from "@/lib/utils";
 const panelOpen = new Map<string, boolean>();
 const WIDTH_KEY = "nimis.browserPanelWidth";
 const MIN_WIDTH = 320;
-/** What the chat keeps at least, so the panel can't squeeze it away. */
-const MIN_CHAT = 360;
 
 /** The thread's browser page as the backend reports it, and whether its panel is open. */
 export function useBrowserPanel(threadId: string) {
@@ -167,26 +165,29 @@ export function BrowserPanel({
   }, [threadId, showNative]);
 
   const startDrag = (e: PointerEvent<HTMLDivElement>) => {
-    const row = panel.current?.parentElement;
-    if (!row) return;
+    const el = panel.current;
+    if (!el) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     setDragging(true);
-    const right = row.getBoundingClientRect().right;
-    const max = row.getBoundingClientRect().width - MIN_CHAT;
-    const move = (ev: globalThis.PointerEvent) => setWidth(Math.round(Math.min(Math.max(right - ev.clientX, MIN_WIDTH), Math.max(max, MIN_WIDTH))));
+    const right = el.getBoundingClientRect().right;
+    // The panel's max-width keeps the chat usable; the width kept is what it ends up at.
+    const move = (ev: globalThis.PointerEvent) => setWidth(Math.round(Math.max(right - ev.clientX, MIN_WIDTH)));
     const up = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       setDragging(false);
-      setWidth((w) => (localStorage.setItem(WIDTH_KEY, String(w)), w));
+      const settled = Math.round(el.getBoundingClientRect().width);
+      setWidth(settled);
+      localStorage.setItem(WIDTH_KEY, String(settled));
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
   };
 
   return (
-    <div ref={panel} className="relative flex max-w-[calc(100%-360px)] min-w-80 shrink-0 flex-col border-l bg-background" style={{ width }}>
+    // Capped by ThreadView (an @container) so the chat keeps 360px.
+    <div ref={panel} className="relative flex max-w-[calc(100cqw-360px)] min-w-80 shrink-0 flex-col border-l bg-background" style={{ width }}>
       <div
         role="separator"
         aria-orientation="vertical"

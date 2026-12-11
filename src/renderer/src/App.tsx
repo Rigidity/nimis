@@ -784,7 +784,7 @@ function ThreadView({
 
   return (
     // The browser panel, when open, takes a column beside the timeline and composer.
-    <div className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_minmax(0,1fr)_auto]">
+    <div className="@container grid h-full min-h-0 grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_minmax(0,1fr)_auto]">
       <header className="drag col-span-2 flex items-center gap-4 border-b pt-9 pr-4 pb-3 pl-6">
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           {renaming ? (

@@ -160,7 +160,7 @@ export class FakeBrowserHost implements BrowserHost {
     const lines = [`Page: ${page.title || "(untitled)"}`, `URL: ${url}`, "Viewport: 1280×800, scrolled to 0 (the sandbox's stand-in browser)", ""];
     const body = page.html.replace(/<(script|style|head|noscript|template)\b[\s\S]*?<\/\1>/gi, "");
     // Headings, links, buttons, fields and text, in the order they appear.
-    const pattern = /<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>|<a\b([^>]*)>([\s\S]*?)<\/a>|<button\b([^>]*)>([\s\S]*?)<\/button>|<(input|textarea|select)\b([^>]*)>|([^<]+)/gi;
+    const pattern = /<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>|<a\b([^>]*)>([\s\S]*?)<\/a>|<button\b([^>]*)>([\s\S]*?)<\/button>|<(input|textarea|select)\b([^>]*)>|<[^>]*>|([^<]+)/gi;
     for (const m of body.matchAll(pattern)) {
       if (m[1]) lines.push(`heading(${m[1]}) "${textOf(m[2])}"`);
       else if (m[3] !== undefined) this.addRef(page, lines, { role: "link", name: textOf(m[4]), href: new URL(attr(m[3], "href") || url, url).href });
