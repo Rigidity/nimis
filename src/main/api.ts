@@ -60,6 +60,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     interruptThread: (threadId: string) => backend.interruptThread(threadId),
     setPermissionMode: (threadId: string, mode: PermissionMode) => backend.setPermissionMode(threadId, mode),
     setEffort: (threadId: string, effort: EffortLevel) => backend.setEffort(threadId, effort),
+    setModel: (threadId: string, model: string) => backend.setModel(threadId, model),
     renameThread: (threadId: string, title: string) => backend.renameThread(threadId, title),
     regenerateTitle: (threadId: string) => backend.regenerateTitle(threadId),
     regenerateOpenTitles: () => backend.regenerateOpenTitles(),

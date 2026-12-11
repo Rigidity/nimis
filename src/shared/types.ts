@@ -52,6 +52,11 @@ export const MODELS: { value: string; label: string }[] = [
   { value: "claude-haiku-5-5", label: "Haiku 5.5" },
 ];
 
+/** Model choices, keeping a value that isn't in the list (e.g. set before the list changed) selectable. */
+export function modelOptions(current: string | null): { value: string; label: string }[] {
+  return !current || MODELS.some((m) => m.value === current) ? MODELS : [...MODELS, { value: current, label: current }];
+}
+
 /** A readable name for a model id, falling back to the id itself. */
 export function modelLabel(id: string): string {
   return MODELS.find((m) => m.value === id)?.label ?? id;
@@ -681,6 +686,8 @@ export interface NimisApi {
   setPermissionMode(threadId: string, mode: PermissionMode): Promise<void>;
   /** Takes effect from the session's next request, including mid-turn. */
   setEffort(threadId: string, effort: EffortLevel): Promise<void>;
+  /** Switches the thread to another model; a live session uses it from its next request. */
+  setModel(threadId: string, model: string): Promise<void>;
   /** An empty title hands naming back to nimis, which generates a new one. */
   renameThread(threadId: string, title: string): Promise<void>;
   /** Generates a new title now, even for a thread you named, and lets nimis keep it current. */

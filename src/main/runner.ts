@@ -81,6 +81,8 @@ export interface AgentRunner {
   interrupt(): Promise<void>;
   setPermissionMode(mode: PermissionMode): Promise<void>;
   setEffort(effort: EffortLevel): Promise<void>;
+  /** Uses this model from the session's next request. */
+  setModel(model: string): Promise<void>;
   /** Stops one task (a sub-agent, say) without ending the turn. */
   stopTask(taskId: string): Promise<void>;
   /** Moves the foreground task the tool call started to the background; false if there was none. */
@@ -184,6 +186,10 @@ export class ThreadRunner implements AgentRunner {
   async setEffort(effort: EffortLevel): Promise<void> {
     // The flag settings layer is the session's own, so this doesn't change the user's Claude Code settings.
     await this.q.applyFlagSettings({ effortLevel: effort });
+  }
+
+  async setModel(model: string): Promise<void> {
+    await this.q.setModel(model);
   }
 
   async stopTask(taskId: string): Promise<void> {

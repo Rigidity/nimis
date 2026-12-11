@@ -1798,6 +1798,43 @@ describe("reasoning effort", () => {
   });
 });
 
+describe("model", () => {
+  it("switches a live session's model mid-thread, and a later session starts with it", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", model: "claude-opus-5-5" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    expect(t.runners[0].model).toBe("claude-opus-5-5");
+
+    await t.backend.setModel(thread.id, "claude-haiku-5-5");
+    expect(t.runners[0].model).toBe("claude-haiku-5-5");
+    expect(t.thread(thread.id)!.model).toBe("claude-haiku-5-5");
+
+    t.backend.shutdown();
+    const restarted = new Backend(t.store, () => {}, (th, hooks) => {
+      t.runnerThreads.push(th);
+      return new FakeRunner(th, hooks, { timeScale: 0.02 });
+    });
+    await restarted.setModel(thread.id, "claude-sonnet-5-5");
+    restarted.sendMessage(thread.id, "again");
+    expect(t.runnerThreads.at(-1)!.model).toBe("claude-sonnet-5-5");
+    restarted.shutdown();
+  });
+
+  it("keeps the thread's model when the live session refuses a change, and refuses an empty one", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", model: "claude-opus-5-5" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    // The session's own report of its model, which the fake gives as "fake-agent".
+    const before = t.thread(thread.id)!.model;
+    t.runners[0].setModel = async () => {
+      throw new Error("refused");
+    };
+    await expect(t.backend.setModel(thread.id, "claude-haiku-5-5")).rejects.toThrow(/refused/);
+    await expect(t.backend.setModel(thread.id, "  ")).rejects.toThrow(/model/);
+    expect(t.thread(thread.id)!.model).toBe(before);
+  });
+});
+
 describe("sidebar order", () => {
   it("puts new projects last and new threads first, and keeps a manual order", async () => {
     const t = await makeProject();

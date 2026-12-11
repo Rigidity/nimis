@@ -51,6 +51,7 @@ export function installHttpBridge(): void {
     interruptThread: fn("interruptThread"),
     setPermissionMode: fn("setPermissionMode"),
     setEffort: fn("setEffort"),
+    setModel: fn("setModel"),
     renameThread: fn("renameThread"),
     regenerateTitle: fn("regenerateTitle"),
     regenerateOpenTitles: fn("regenerateOpenTitles"),
