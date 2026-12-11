@@ -18,6 +18,7 @@ import {
   type Project,
   type RelaunchInfo,
   type Settings,
+  type TaskCounts,
   type Thread,
   type Workspace,
   isBusy,
@@ -449,7 +450,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   renaming,
   trailing,
   attention,
-  subagents,
+  tasks,
   dragging,
   anyDragging,
   acceptsDrop,
@@ -466,8 +467,8 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   trailing: string;
   /** The thread is waiting on the user. */
   attention: boolean;
-  /** How many sub-agents the thread's session is running. */
-  subagents: number;
+  /** What the thread's session is running: sub-agents, background commands… */
+  tasks: TaskCounts | undefined;
   /** This row is the one being dragged. */
   dragging: boolean;
   anyDragging: boolean;
@@ -478,7 +479,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   snoozeChoices: readonly number[];
   actions: RowActions;
 }) {
-  const indicator = threadIndicator(t.status, attention, subagents);
+  const indicator = threadIndicator(t.status, attention, tasks);
   return (
     <SidebarThreadRow
       thread={t}
@@ -489,7 +490,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
       icon={<ThreadStatusIcon indicator={indicator} />}
       trailing={trailing}
       attention={attention}
-      tooltip={[t.title, indicatorLabel(t.status, indicator, subagents), t.status === "error" ? t.error : null, linksLine(t.links, repo)]}
+      tooltip={[t.title, indicatorLabel(t.status, indicator, tasks), t.status === "error" ? t.error : null, linksLine(t.links, repo)]}
       menu={
         <>
           <ContextMenuItem onSelect={() => actions.rename(t.id)}>
@@ -628,7 +629,7 @@ function Logo({ className }: { className?: string }) {
 }
 
 export function App() {
-  const { projects, threads, approvals, titling, subagents, settings, usage, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
+  const { projects, threads, approvals, titling, tasks, settings, usage, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
   const sidebar = useSidebarWidth();
   const [view, setView] = useState<View>({ kind: "empty" });
   /** The sidebar thread whose name is being edited. */
@@ -800,7 +801,7 @@ export function App() {
             const open = !collapsed.has(p.id);
             const showSettled = settledOpen.has(p.id);
             // Folded away, the project shows how many of its threads are waiting on the user.
-            const waiting = open ? 0 : activeThreads.filter((t) => waitingOnUser(t, isSeen, subagents[t.id])).length;
+            const waiting = open ? 0 : activeThreads.filter((t) => waitingOnUser(t, isSeen, tasks[t.id])).length;
             const acceptsProject = dragging?.kind === "project";
             return (
               <div
@@ -842,8 +843,8 @@ export function App() {
                         active={openThreadId === t.id}
                         renaming={renamingId === t.id}
                         trailing={timeAgo(t.updatedAt)}
-                        attention={waitingOnUser(t, isSeen, subagents[t.id])}
-                        subagents={subagents[t.id] ?? 0}
+                        attention={waitingOnUser(t, isSeen, tasks[t.id])}
+                        tasks={tasks[t.id]}
                         dragging={dragging?.id === t.id}
                         anyDragging={dragging !== null}
                         acceptsDrop={acceptsDrop}
@@ -927,7 +928,7 @@ export function App() {
             repo={projects.find((p) => p.id === currentThread.projectId)?.githubRepo ?? null}
             titling={titling.has(view.threadId)}
             approvals={threadApprovals}
-            subagents={subagents[view.threadId] ?? 0}
+            tasks={tasks[view.threadId]}
             onPlan={usage !== null}
             settings={settings}
           />
@@ -953,7 +954,7 @@ export function App() {
         below, which reach up under the strip, would otherwise mark the usage meter a drag area again.
       */}
       <div className="drag fixed inset-x-0 top-0 z-10 flex h-8 items-center justify-end gap-2 pr-3">
-        <ActivitySummary threads={threads} projects={projects} subagents={subagents} isSeen={isSeen} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
+        <ActivitySummary threads={threads} projects={projects} tasks={tasks} isSeen={isSeen} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
         <UsageMeter usage={usage} />
       </div>
     </div>
@@ -1047,7 +1048,7 @@ const ThreadView = memo(function ThreadView({
   repo,
   titling,
   approvals,
-  subagents,
+  tasks,
   onPlan,
   settings,
 }: {
@@ -1056,8 +1057,8 @@ const ThreadView = memo(function ThreadView({
   repo: string | null;
   titling: boolean;
   approvals: ApprovalRequest[];
-  /** How many sub-agents the thread's session is running. */
-  subagents: number;
+  /** What the thread's session is running: sub-agents, background commands… */
+  tasks: TaskCounts | undefined;
   onPlan: boolean;
   settings: Settings | null;
 }) {
@@ -1072,7 +1073,7 @@ const ThreadView = memo(function ThreadView({
 
   const busy = isBusy(thread.status);
   // The thread on screen never waits on the user: they're looking at it.
-  const indicator = threadIndicator(thread.status, false, subagents);
+  const indicator = threadIndicator(thread.status, false, tasks);
   const settingUp = isSettingUp(thread.status);
   // A worktree thread without its worktree (never created, or removed) has nowhere safe to run.
   const stranded = thread.workspace === "worktree" && !thread.worktreePath && !settingUp;
@@ -1154,7 +1155,7 @@ const ThreadView = memo(function ThreadView({
               title={thread.status === "error" ? (thread.error ?? undefined) : undefined}
             >
               <ThreadStatusIcon indicator={indicator} />
-              {indicatorLabel(thread.status, indicator, subagents)}
+              {indicatorLabel(thread.status, indicator, tasks)}
             </span>
             {thread.branch ? (
               <span className="flex min-w-0 items-center gap-1.5 font-mono" title="Branch">

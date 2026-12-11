@@ -171,12 +171,14 @@ describe("attention", () => {
   it("follows a turn Claude Code starts by itself, and alerts when it ends", async () => {
     const t = await makeProject();
     const thread = await local(t, "agent");
-    await waitFor(() => alerts(t, thread.id).length === 1, "the first turn");
+    await waitFor(() => t.results(thread.id).length === 1, "the first turn");
     const before = t.events.length;
-    // The background subagent finishes, and the session reports it in a turn of its own.
-    await waitFor(() => alerts(t, thread.id).length === 2, "its own turn to end");
+    // The background subagent finishes, and the session reports it in a turn of its own. The thread
+    // waited on the subagent, not on the user, so the alert comes once, when that turn ends.
+    await waitFor(() => alerts(t, thread.id).length === 1, "its own turn to end");
+    expect(t.results(thread.id)).toHaveLength(2);
     const updates = t.events.slice(before).flatMap((e) => (e.type === "thread-updated" && e.thread.id === thread.id ? [e.thread] : []));
-    // Working (and no longer waiting on the user) while it ran, then waiting on the user again.
+    // Working (and not waiting on the user) while it ran, then waiting on the user.
     expect(updates.find((u) => u.status === "running")).toMatchObject({ attentionAt: null });
     expect(t.statusOf(thread.id)).toBe("idle");
     expect(t.thread(thread.id)!.attentionAt).not.toBeNull();
@@ -292,7 +294,7 @@ describe("subagents", () => {
     // The fake's "agent": a foreground subagent that starts a nested one, and one in the background.
     const thread = await local(t, "agent");
     await waitFor(() => running(t)[thread.id] === 3, "the subagents to start");
-    await waitFor(() => alerts(t, thread.id).length === 1, "the turn to finish");
+    await waitFor(() => t.results(thread.id).length === 1, "the turn to finish");
     expect(running(t)).toEqual({ [thread.id]: 1 });
     await waitFor(() => running(t)[thread.id] === undefined, "the background subagent to end");
     expect(subagentCounts(t, thread.id)).toEqual([1, 2, 3, 2, 1, 0]);
@@ -347,8 +349,10 @@ describe("subagents", () => {
   it("forgets a session's subagents when it ends", async () => {
     const t = await makeProject();
     const thread = await local(t, "agent");
-    await waitFor(() => alerts(t, thread.id).length === 1, "the turn to finish");
+    await waitFor(() => t.results(thread.id).length === 1, "the turn to finish");
     expect(running(t)).toEqual({ [thread.id]: 1 });
+    // Its turn is over, but the thread waits on the background subagent rather than on the user.
+    expect(alerts(t, thread.id)).toEqual([]);
     await t.backend.settleThread(thread.id);
     expect(running(t)).toEqual({});
     expect(subagentCounts(t, thread.id).at(-1)).toBe(0);

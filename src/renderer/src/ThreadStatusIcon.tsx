@@ -1,19 +1,20 @@
-import type { ThreadStatus } from "@shared/types";
+import type { TaskCounts, ThreadStatus } from "@shared/types";
 import { cn } from "@/lib/utils";
+import { activeTasks, count } from "./activity";
 import { STATUS } from "./status";
 
 /**
  * What a thread's status icon shows. The glyph fills up as the thread becomes the user's to act on:
- * an open spinning arc while it works, a half-filled ring while its turn is over but sub-agents it
- * started still run, and a solid dot once it's done. Only states that want the user get a color.
+ * an open spinning arc while it works, a half-filled ring while its turn is over but sub-agents or
+ * background commands it started still run, and a solid dot once it's done. Only states that want the user get a color.
  */
 export type Indicator = "working" | "pending" | "ready" | "seen" | "approval" | "error";
 
 /**
  * The thread's indicator. `waiting` is whether it waits on the user (it finished and they haven't
- * looked; see `waitingOnUser`), and `subagents` how many sub-agents its session is still running.
+ * looked; see `waitingOnUser`), and `tasks` what its session is still running.
  */
-export function threadIndicator(status: ThreadStatus, waiting: boolean, subagents: number): Indicator {
+export function threadIndicator(status: ThreadStatus, waiting: boolean, tasks?: TaskCounts): Indicator {
   switch (status) {
     case "creating":
     case "setting-up":
@@ -24,16 +25,24 @@ export function threadIndicator(status: ThreadStatus, waiting: boolean, subagent
     case "error":
       return "error";
     case "idle":
-      if (subagents > 0) return "pending";
+      if (activeTasks(tasks) > 0) return "pending";
       return waiting ? "ready" : "seen";
   }
 }
 
 /** A few words for the thread's state, for tooltips and the thread header. */
-export function indicatorLabel(status: ThreadStatus, indicator: Indicator, subagents: number): string {
-  if (indicator === "pending") return subagents === 1 ? "Waiting on 1 sub-agent" : `Waiting on ${subagents} sub-agents`;
+export function indicatorLabel(status: ThreadStatus, indicator: Indicator, tasks?: TaskCounts): string {
+  if (indicator === "pending") return `Waiting on ${tasksText(tasks)}`;
   if (indicator === "ready") return "Ready for you";
   return STATUS[status].label;
+}
+
+/** What a thread's session is running, in words: "1 sub-agent", "2 sub-agents and 1 background task". */
+export function tasksText(tasks: TaskCounts | undefined): string {
+  const parts = [];
+  if (tasks?.subagents) parts.push(count(tasks.subagents, "sub-agent"));
+  if (tasks?.otherTasks) parts.push(count(tasks.otherTasks, "background task"));
+  return parts.join(" and ");
 }
 
 /** Each state's color, for the icon and the label next to it: neutral unless the state wants the user. */

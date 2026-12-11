@@ -544,10 +544,19 @@ export type BackendEvent =
    */
   | { type: "thread-attention"; threadId: string; reason: AttentionReason };
 
-/** The tasks a thread's session is running now: their ids, and how many of them are sub-agents (which count as activity). */
-export interface LiveTasks {
+/**
+ * The tasks a thread's session is running now: their ids, and how many of them count as activity,
+ * split into sub-agents and the rest (background commands, workflows…). Housekeeping tasks, such as
+ * watchers, don't count.
+ */
+export interface LiveTasks extends TaskCounts {
   taskIds: string[];
+}
+
+/** How many of a session's tasks count as activity: sub-agents, and other tasks such as background commands. */
+export interface TaskCounts {
   subagents: number;
+  otherTasks: number;
 }
 
 export type AttentionReason = "finished" | "failed" | "approval" | "snooze-ended";

@@ -1,32 +1,46 @@
 import { describe, expect, it } from "vitest";
-import { indicatorLabel, threadIndicator } from "./ThreadStatusIcon";
+import { indicatorLabel, tasksText, threadIndicator } from "./ThreadStatusIcon";
+
+const agents = (n: number) => ({ subagents: n, otherTasks: 0 });
+const commands = (n: number) => ({ subagents: 0, otherTasks: n });
 
 describe("threadIndicator", () => {
   it("shows a thread mid-turn or being set up as working", () => {
-    for (const status of ["creating", "setting-up", "running"] as const) expect(threadIndicator(status, true, 2)).toBe("working");
+    for (const status of ["creating", "setting-up", "running"] as const) expect(threadIndicator(status, true, agents(2))).toBe("working");
   });
 
-  it("shows an idle thread with sub-agents still running as pending, seen or not", () => {
-    expect(threadIndicator("idle", true, 1)).toBe("pending");
-    expect(threadIndicator("idle", false, 3)).toBe("pending");
+  it("shows an idle thread with sub-agents or background commands still running as pending, seen or not", () => {
+    expect(threadIndicator("idle", true, agents(1))).toBe("pending");
+    expect(threadIndicator("idle", false, agents(3))).toBe("pending");
+    expect(threadIndicator("idle", true, commands(1))).toBe("pending");
+    expect(threadIndicator("idle", false, commands(1))).toBe("pending");
   });
 
   it("tells a finished turn the user hasn't seen from one they have", () => {
-    expect(threadIndicator("idle", true, 0)).toBe("ready");
-    expect(threadIndicator("idle", false, 0)).toBe("seen");
+    expect(threadIndicator("idle", true, undefined)).toBe("ready");
+    expect(threadIndicator("idle", false, { subagents: 0, otherTasks: 0 })).toBe("seen");
   });
 
   it("keeps approvals and errors visible whatever else is going on", () => {
-    expect(threadIndicator("awaiting-approval", false, 2)).toBe("approval");
-    expect(threadIndicator("error", false, 2)).toBe("error");
+    expect(threadIndicator("awaiting-approval", false, agents(2))).toBe("approval");
+    expect(threadIndicator("error", false, commands(2))).toBe("error");
   });
 });
 
 describe("indicatorLabel", () => {
-  it("names setup steps and counts sub-agents", () => {
-    expect(indicatorLabel("setting-up", "working", 0)).toBe("Running setup");
-    expect(indicatorLabel("running", "working", 0)).toBe("Working");
-    expect(indicatorLabel("idle", "pending", 1)).toBe("Waiting on 1 sub-agent");
-    expect(indicatorLabel("idle", "pending", 2)).toBe("Waiting on 2 sub-agents");
+  it("names setup steps and counts what the thread is waiting on", () => {
+    expect(indicatorLabel("setting-up", "working", undefined)).toBe("Running setup");
+    expect(indicatorLabel("running", "working", undefined)).toBe("Working");
+    expect(indicatorLabel("idle", "pending", agents(1))).toBe("Waiting on 1 sub-agent");
+    expect(indicatorLabel("idle", "pending", agents(2))).toBe("Waiting on 2 sub-agents");
+    expect(indicatorLabel("idle", "pending", commands(1))).toBe("Waiting on 1 background task");
+    expect(indicatorLabel("idle", "pending", { subagents: 1, otherTasks: 2 })).toBe("Waiting on 1 sub-agent and 2 background tasks");
+  });
+});
+
+describe("tasksText", () => {
+  it("is empty when nothing runs", () => {
+    expect(tasksText(undefined)).toBe("");
+    expect(tasksText({ subagents: 0, otherTasks: 0 })).toBe("");
   });
 });
