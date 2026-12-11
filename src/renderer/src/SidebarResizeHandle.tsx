@@ -76,7 +76,7 @@ export function SidebarResizeHandle({ sidebar }: { sidebar: ReturnType<typeof us
       tabIndex={0}
       title="Drag to resize, double-click to reset"
       // Below the window's drag strip, and clickable inside the sidebar header's drag region (Electron).
-      className="group/resize no-drag absolute top-8 -right-1.5 bottom-0 z-20 flex w-3 cursor-col-resize justify-center outline-none"
+      className="group/resize no-drag absolute top-8 -right-1.5 bottom-0 z-20 flex w-3 cursor-col-resize touch-none justify-center outline-none"
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={finish}
