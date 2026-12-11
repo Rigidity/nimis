@@ -136,7 +136,7 @@ describe("reading", () => {
       { from: "user", text: `${"x".repeat(399)}…` },
       { from: "assistant", text: `You said: ${"x".repeat(389)}…` },
       { from: "user", text: "agent please" },
-      { from: "assistant", text: "The subagent found only a README." },
+      { from: "assistant", text: "The subagents found only a README." },
       { from: "user", text: "fail now" },
     ]);
     // Only the last six.
@@ -144,7 +144,7 @@ describe("reading", () => {
     expect((await t.json("get_thread", { threadId: second })).recentMessages.map((m: { text: string }) => m.text)).toEqual([
       `You said: ${"x".repeat(389)}…`,
       "agent please",
-      "The subagent found only a README.",
+      "The subagents found only a README.",
       "fail now",
       "one",
       "You said: one",
