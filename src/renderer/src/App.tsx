@@ -55,6 +55,7 @@ import { Shimmer } from "@/components/ai-elements/shimmer";
 import { PromptInput, PromptInputBody, PromptInputFooter, PromptInputSubmit, PromptInputTextarea, PromptInputTools } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
 import { type DropPlace, moveId } from "./reorder";
+import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { useBackendState, useThreadEvents } from "./state";
 import { timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
 import { Timeline } from "./Timeline";
@@ -390,6 +391,7 @@ function Logo({ className }: { className?: string }) {
 
 export function App() {
   const { projects, threads, approvals, titling, settings, usage, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
+  const sidebar = useSidebarWidth();
   const [view, setView] = useState<View>({ kind: "empty" });
   /** The sidebar thread whose name is being edited. */
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -492,7 +494,8 @@ export function App() {
         <UsageMeter usage={usage} />
       </div>
 
-      <aside className="flex w-66 shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground select-none">
+      <aside className="relative flex shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground select-none" style={{ width: sidebar.width }}>
+        <SidebarResizeHandle sidebar={sidebar} />
         <div className="drag flex items-center gap-2 pt-11 pr-2.5 pb-1.5 pl-4">
           <Logo />
           <span className="text-sm font-semibold tracking-tight">nimis</span>
