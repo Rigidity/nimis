@@ -1,8 +1,9 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
-import { dirname } from "node:path";
+import { lstat, mkdir, open, readlink } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
+import type { ChangeSection, ChangeTotals, FileChange, FileChangeStatus } from "@shared/types";
 
 const run = promisify(execFile);
 
@@ -103,6 +104,168 @@ export async function resolveBaseRef(repo: string, signal?: AbortSignal): Promis
     if (ref) return ref;
   }
   return git(repo, "rev-parse", "--abbrev-ref", "HEAD");
+}
+
+// Changes
+
+/** Options every diff here passes, so the user's git config (colour, external diff tools, relative paths) can't change the output. */
+const DIFF = ["diff", "--no-ext-diff", "--no-color", "--no-relative", "-M"];
+/** How many untracked files a listing reads and counts, at most. */
+export const MAX_UNTRACKED = 300;
+/** Untracked files larger than this aren't read to count their lines. */
+const MAX_COUNTED_BYTES = 1024 * 1024;
+/** Diffs longer than this are cut short. */
+export const MAX_DIFF_CHARS = 1024 * 1024;
+
+/** Runs git and returns its output untrimmed (file names can end in spaces). Rejects on a nonzero exit unless it's in `ok`. */
+async function gitOutput(cwd: string, args: string[], ok: number[] = []): Promise<string> {
+  try {
+    return (await run("git", args, { cwd, maxBuffer: 64 * 1024 * 1024 })).stdout;
+  } catch (err) {
+    const e = err as { code?: unknown; stdout?: string };
+    if (typeof e.code === "number" && ok.includes(e.code) && typeof e.stdout === "string") return e.stdout;
+    throw err;
+  }
+}
+
+/**
+ * What a worktree's committed changes are compared with: where its HEAD forked from the remote's
+ * default branch (as last fetched; nothing is fetched here), or from the main checkout's branch when
+ * the repository has no remote. Null if there's no such branch or no common commit.
+ */
+export async function changesBase(repo: string, worktree: string): Promise<{ ref: string; commit: string } | null> {
+  const remote = await defaultRemote(repo);
+  const ref = (remote && (await remoteDefaultRef(repo, remote))) || (await git(repo, "symbolic-ref", "-q", "--short", "HEAD").catch(() => null));
+  if (!ref) return null;
+  try {
+    return { ref, commit: await git(worktree, "merge-base", "HEAD", ref) };
+  } catch {
+    return null;
+  }
+}
+
+function changeStatus(letter: string): FileChangeStatus {
+  if (letter === "A" || letter === "C") return "added";
+  if (letter === "D") return "deleted";
+  if (letter === "R") return "renamed";
+  return "modified";
+}
+
+/** The files `git diff <range>` changes, with their line counts. */
+async function diffFiles(cwd: string, range: string[]): Promise<FileChange[]> {
+  const [names, counts] = await Promise.all([
+    gitOutput(cwd, [...DIFF, "--name-status", "-z", ...range, "--"]),
+    gitOutput(cwd, [...DIFF, "--numstat", "-z", ...range, "--"]),
+  ]);
+  const files: FileChange[] = [];
+  const n = names.split("\0");
+  for (let i = 0; i + 1 < n.length; ) {
+    const letter = n[i][0];
+    if (letter === "R" || letter === "C") {
+      files.push({ path: n[i + 2], oldPath: letter === "R" ? n[i + 1] : null, status: changeStatus(letter), added: null, removed: null });
+      i += 3;
+    } else {
+      files.push({ path: n[i + 1], oldPath: null, status: changeStatus(letter), added: null, removed: null });
+      i += 2;
+    }
+  }
+  // --numstat lists the same files: "added\tremoved\tpath", or for a rename or copy
+  // "added\tremoved\t" followed by the old and new paths. Matched by path, in case they differ.
+  const byPath = new Map(files.map((f) => [f.path, f]));
+  const c = counts.split("\0");
+  for (let i = 0; i < c.length; ) {
+    const m = /^(-|\d+)\t(-|\d+)\t(.*)$/s.exec(c[i]);
+    if (!m) break;
+    const path = m[3] === "" ? c[i + 2] : m[3];
+    i += m[3] === "" ? 3 : 1;
+    const file = byPath.get(path);
+    if (!file) continue;
+    file.added = m[1] === "-" ? null : Number(m[1]);
+    file.removed = m[2] === "-" ? null : Number(m[2]);
+  }
+  return files;
+}
+
+/** Lines in an untracked file, or null if it's binary or too large to read. A symlink counts as its target's path. */
+async function countLines(path: string): Promise<number | null> {
+  const info = await lstat(path);
+  if (info.isSymbolicLink()) return (await readlink(path)) ? 1 : 0;
+  if (info.size > MAX_COUNTED_BYTES) return null;
+  const handle = await open(path, "r");
+  try {
+    const buffer = await handle.readFile();
+    if (buffer.subarray(0, 8000).includes(0)) return null;
+    let lines = 0;
+    for (const byte of buffer) if (byte === 10) lines++;
+    return buffer.length && buffer[buffer.length - 1] !== 10 ? lines + 1 : lines;
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Untracked files the repository doesn't ignore (as `git status` lists them), the first `MAX_UNTRACKED`, with their line counts. */
+async function untrackedFiles(cwd: string): Promise<{ files: FileChange[]; omitted: number }> {
+  const paths = (await gitOutput(cwd, ["ls-files", "--others", "--exclude-standard", "--full-name", "-z"])).split("\0").filter(Boolean);
+  const files: FileChange[] = [];
+  for (const path of paths.slice(0, MAX_UNTRACKED)) {
+    const lines = await countLines(join(cwd, path)).catch(() => null);
+    files.push({ path, oldPath: null, status: "added", added: lines, removed: lines === null ? null : 0, untracked: true });
+  }
+  return { files, omitted: Math.max(paths.length - MAX_UNTRACKED, 0) };
+}
+
+/** Adds up line counts (binary files count as none), and how many distinct files changed. */
+export function sumChanges(...lists: FileChange[][]): ChangeTotals {
+  const paths = new Set<string>();
+  let added = 0;
+  let removed = 0;
+  for (const file of lists.flat()) {
+    paths.add(file.path);
+    added += file.added ?? 0;
+    removed += file.removed ?? 0;
+  }
+  return { added, removed, files: paths.size };
+}
+
+/**
+ * What a checkout has changed: commits since `base` (none without one), and what isn't committed:
+ * tracked files that differ from HEAD (staged or not) and untracked files that aren't ignored.
+ * `totals` is the net change from `base` (or from HEAD) to the files as they are now.
+ */
+export async function listChanges(cwd: string, base: string | null) {
+  const [committed, tracked, untracked, net] = await Promise.all([
+    base ? diffFiles(cwd, [base, "HEAD"]) : Promise.resolve([]),
+    diffFiles(cwd, ["HEAD"]),
+    untrackedFiles(cwd),
+    base ? diffFiles(cwd, [base]) : null,
+  ]);
+  const uncommitted = [...tracked, ...untracked.files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return { committed, uncommitted, untrackedOmitted: untracked.omitted, totals: sumChanges(net ?? tracked, untracked.files) };
+}
+
+/** Just the totals of `listChanges`, for counting often. */
+export async function countChanges(cwd: string, base: string | null): Promise<ChangeTotals> {
+  const [net, untracked] = await Promise.all([diffFiles(cwd, base ? [base] : ["HEAD"]), untrackedFiles(cwd)]);
+  return sumChanges(net, untracked.files);
+}
+
+/**
+ * The unified diff of one file `listChanges` listed: in `section` "committed", from `base` to HEAD;
+ * in "uncommitted", from HEAD to the file as it is now (for an untracked file, the whole file as added).
+ */
+export async function fileDiff(cwd: string, base: string | null, section: ChangeSection, file: FileChange): Promise<string> {
+  const paths = file.oldPath ? [file.oldPath, file.path] : [file.path];
+  let diff: string;
+  if (section === "committed") {
+    if (!base) return "";
+    diff = await gitOutput(cwd, [...DIFF, base, "HEAD", "--", ...paths]);
+  } else if (file.untracked) {
+    // Exits 1 when the files differ, which they always do here.
+    diff = await gitOutput(cwd, ["diff", "--no-ext-diff", "--no-color", "--no-index", "--", "/dev/null", file.path], [1]);
+  } else {
+    diff = await gitOutput(cwd, [...DIFF, "HEAD", "--", ...paths]);
+  }
+  return diff.length > MAX_DIFF_CHARS ? `${diff.slice(0, MAX_DIFF_CHARS)}\n… (the rest of this diff is too long to show)\n` : diff;
 }
 
 export async function addWorktree(repo: string, path: string, branch: string, baseRef: string): Promise<void> {

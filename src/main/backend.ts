@@ -86,6 +86,8 @@ import { type BrowserHost, browserPartition } from "./browser";
 import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
 import { messageContent, saveAttachments, withAttachments } from "./attachments";
+import { ChangeTracker } from "./changes";
+import type { ChangeSection, ChangeTotals, ThreadChanges } from "@shared/types";
 import { type AgentRunner, readTranscript, type RunnerFactory, ThreadRunner, type TranscriptReader } from "./runner";
 import { answeredUuids, inOwnTurn, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
@@ -221,6 +223,10 @@ export interface BackendOptions {
   browser?: BrowserHost;
   /** Where images from tool results are saved, a folder per thread. Without it they're dropped. */
   imagesDir?: string;
+  /** Overrides COUNT_DELAY_MS, how long after a tool call a thread's changes are counted again. */
+  changesDelayMs?: number;
+  /** False skips counting every open worktree thread's changes at start; tests turn it off. */
+  countChangesOnStart?: boolean;
 }
 
 /** The snooze lengths to save from Settings, shortest first without repeats. Throws if they won't do. */
@@ -467,6 +473,7 @@ export class Backend {
   private attentionChecks = new Set<string>();
 
   private images: ImageFiles | null;
+  private changes: ChangeTracker;
 
   constructor(
     private store: Store,
@@ -478,6 +485,7 @@ export class Backend {
   ) {
     this.githubAsker = new GitHubAsker(github, () => this.now());
     this.images = options.imagesDir ? new ImageFiles(options.imagesDir) : null;
+    this.changes = new ChangeTracker(store, emit, options.changesDelayMs);
     this.usage = store.getValue<PlanUsage>(USAGE_KEY);
     this.calibration = store.getValue<Calibration>(CALIBRATION_KEY) ?? {};
     // Threads resumed after the last start whose resumed turn never ended: nimis didn't quit cleanly
@@ -519,6 +527,7 @@ export class Backend {
     // Catch up on PRs merged while nimis was closed, then keep checking.
     const poll = options.githubPollIntervalMs ?? GITHUB_POLL_MS;
     if (poll > 0) this.scheduleRefresh(0, poll);
+    if (options.countChangesOnStart !== false) void this.changes.countAll();
   }
 
   private now(): number {
@@ -1136,6 +1145,7 @@ export class Backend {
         return null;
       }
       this.update(thread.id, { worktreePath, branch, cwd: worktreePath, status: "setting-up" });
+      this.changes.schedule(thread.id);
       this.detectLinks(thread.id, (ctx) => linksInBranch(branch, this.store.jiraProjects(), ctx));
       return { worktreePath, branch };
     } finally {
@@ -1550,6 +1560,8 @@ export class Backend {
         void this.refreshLinks(threadId);
       }
     }
+    // A tool call (the thread's own or a sub-agent's) may have changed files, and so may a turn.
+    if (message.type === "user" || message.type === "result") this.changes.schedule(threadId);
     if (message.type === "result") this.afterResult(threadId, resultFailed(message));
   }
 
@@ -2228,6 +2240,7 @@ export class Backend {
     this.lastTurnStopped.delete(threadId);
     this.options.browser?.close(threadId);
     this.images?.removeThread(threadId);
+    this.changes.forget(threadId);
     this.emit({ type: "thread-deleted", threadId });
     return { keptBranch };
   }
@@ -2293,6 +2306,22 @@ export class Backend {
 
   // Browser
 
+  // Changes
+
+  getChanges(threadId: string): Promise<ThreadChanges | null> {
+    this.mustThread(threadId);
+    return this.changes.getChanges(threadId);
+  }
+
+  getFileDiff(threadId: string, section: ChangeSection, path: string): Promise<string> {
+    this.mustThread(threadId);
+    return this.changes.getFileDiff(threadId, section, path);
+  }
+
+  changeTotals(): Record<string, ChangeTotals> {
+    return this.changes.all();
+  }
+
   getBrowser(threadId: string): BrowserState | null {
     return this.options.browser?.state(threadId) ?? null;
   }
@@ -2329,6 +2358,7 @@ export class Backend {
     for (const timer of this.partialTimers.values()) clearTimeout(timer);
     this.partialTimers.clear();
     this.githubAsker.stop();
+    this.changes.stop();
     // Nothing will wait for setup scripts, so kill them outright, including ones already being cancelled.
     for (const setup of this.setups.values()) {
       setup.kill.abort();

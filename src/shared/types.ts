@@ -634,6 +634,48 @@ export function normalizeUrl(input: string): string | null {
   }
 }
 
+/** How a file differs from what it's compared with. */
+export type FileChangeStatus = "added" | "modified" | "deleted" | "renamed";
+
+/** One file's change in a thread's diff. */
+export interface FileChange {
+  path: string;
+  /** Where a renamed file was before. */
+  oldPath: string | null;
+  status: FileChangeStatus;
+  /** Lines added and removed; null for a binary file (or an untracked one too large to count). */
+  added: number | null;
+  removed: number | null;
+  /** A new file git doesn't track yet (only among uncommitted changes). */
+  untracked?: boolean;
+}
+
+/** The two parts of a thread's diff: commits since its base, and what isn't committed yet. */
+export type ChangeSection = "committed" | "uncommitted";
+
+/** Lines added and removed across a thread's changes, and how many files changed. */
+export interface ChangeTotals {
+  added: number;
+  removed: number;
+  files: number;
+}
+
+/** What a thread has changed. */
+export interface ThreadChanges {
+  /**
+   * What the committed changes are compared with: where the thread's branch forked from the remote's
+   * default branch (or the project's branch, with no remote). Null for a thread in the project folder,
+   * which shows only the checkout's uncommitted changes (whoever made them), or when no base can be found.
+   */
+  base: { ref: string; commit: string } | null;
+  committed: FileChange[];
+  /** Changes to tracked files (staged or not) and untracked files the repository doesn't ignore. */
+  uncommitted: FileChange[];
+  /** Untracked files beyond the first few hundred aren't listed or counted. */
+  untrackedOmitted: number;
+  totals: ChangeTotals;
+}
+
 /** Pushed from main to renderer. */
 export type BackendEvent =
   | { type: "thread-updated"; thread: Thread }
@@ -654,6 +696,8 @@ export type BackendEvent =
   | { type: "queue-updated"; queue: ThreadQueue }
   /** A thread's browser page changed, opened (it had none) or closed (null). Not persisted. */
   | { type: "browser-updated"; threadId: string; state: BrowserState | null }
+  /** A thread's change totals were counted again (and differ), or it no longer has any to show (null). Not persisted. */
+  | { type: "changes-updated"; threadId: string; totals: ChangeTotals | null }
   /**
    * The thread just started needing the user (see needsAttention): its turn finished or failed, a
    * tool call wants approval, or its snooze ended. For alerts (a sound, a bounce); the thread's state arrives as thread-updated.
@@ -831,6 +875,16 @@ export interface NimisApi {
   openThreadIn(threadId: string, target: OpenTarget): Promise<void>;
   /** Opens a file attached to one of the thread's messages (its `path`) in its app. Refuses any other path. */
   openAttachment(threadId: string, path: string): Promise<void>;
+
+  /**
+   * What the thread has changed in its worktree (or, for a thread in the project folder, the
+   * checkout's uncommitted changes). Null when it has no folder to look at (still being set up, or gone).
+   */
+  getChanges(threadId: string): Promise<ThreadChanges | null>;
+  /** The unified diff of one file listed by getChanges, in that section. */
+  getFileDiff(threadId: string, section: ChangeSection, path: string): Promise<string>;
+  /** The last counted change totals of each worktree thread, by thread id; threads not yet counted are left out. */
+  changeTotals(): Promise<Record<string, ChangeTotals>>;
 
   /** The plan's usage limits as last reported, or null before any session has reported them. */
   getUsage(): Promise<PlanUsage | null>;

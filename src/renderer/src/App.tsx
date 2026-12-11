@@ -1,4 +1,4 @@
-import { AlarmClock, AlarmClockOff, ArrowUp, Brain, ChevronDown, ChevronRight, CircleCheck, Cpu, FolderPlus, GitBranch, Globe, HardDrive, Pencil, Plus, Search, Settings as SettingsIcon, Shield, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowUp, Brain, ChevronDown, ChevronRight, CircleCheck, Cpu, FileDiff, FolderPlus, GitBranch, Globe, HardDrive, Pencil, Plus, Search, Settings as SettingsIcon, Shield, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { type DragEvent, memo, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { FileUIPart } from "ai";
@@ -67,6 +67,8 @@ import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
 import { activity, waitingOnUser } from "./activity";
 import { CommandPalette, type ThreadCommands } from "./CommandPalette";
 import { shortcutFor, shortcutLabel } from "./shortcuts";
+import { ChangeCounts, ChangesPanel, useChangesPanel } from "./ChangesPanel";
+import { useChangeTotals } from "./changeTotals";
 import { ActivitySummary } from "./ActivitySummary";
 import { useAttentionAlerts, useWindowFocused } from "./alerts";
 import { Badge } from "@/components/ui/badge";
@@ -373,6 +375,7 @@ function SidebarThreadRow(props: {
             {drag?.dropPlace && <DropLine place={drag.dropPlace} />}
             {props.icon}
             <ThreadTitle thread={thread} titling={props.titling} className="min-w-0 flex-1" />
+            <RowChangeCounts threadId={thread.id} />
             <LinkIndicator links={thread.links} />
             {props.attention ? (
               <AttentionBadge thread={thread} className={cn(action && "group-hover/row:invisible")} />
@@ -402,6 +405,13 @@ function SidebarThreadRow(props: {
       )}
     </div>
   );
+}
+
+/** A sidebar row's change totals, when its worktree has any. */
+function RowChangeCounts({ threadId }: { threadId: string }) {
+  const totals = useChangeTotals(threadId);
+  if (!totals?.files) return null;
+  return <ChangeCounts totals={totals} className="gap-0.5 text-[10.5px] opacity-70" />;
 }
 
 /** The fold button over a project's Snoozed or Settled threads. */
@@ -1196,6 +1206,8 @@ const ThreadView = memo(function ThreadView({
 }) {
   const { events, loaded } = useThreadEvents(thread.id, showError);
   const browser = useBrowserPanel(thread.id);
+  const [changesOpen, setChangesOpen] = useChangesPanel(thread.id);
+  const changeTotals = useChangeTotals(thread.id);
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [removeWorktree, setRemoveWorktree] = useState(true);
@@ -1313,6 +1325,16 @@ const ThreadView = memo(function ThreadView({
             )}
             {/* A worktree folder is named after its branch, so only the project folder needs a label. */}
             <OpenInButtons thread={thread} apps={settings} folderName={thread.branch ? undefined : basename(thread.cwd)} />
+            {changeTotals && changeTotals.files > 0 && (
+              <button
+                className="no-drag flex items-center gap-1.5 hover:text-foreground"
+                title={`${changeTotals.files} ${changeTotals.files === 1 ? "file" : "files"} changed since the branch started. Click to see the changes.`}
+                onClick={() => setChangesOpen(true)}
+              >
+                <FileDiff />
+                <ChangeCounts totals={changeTotals} />
+              </button>
+            )}
             {thread.model && (
               <span className="flex items-center gap-1.5" title="Model">
                 <Cpu />
@@ -1325,8 +1347,22 @@ const ThreadView = memo(function ThreadView({
           </div>
         </div>
         <IconButton
+          label={changesOpen ? "Hide changes" : "Show changes"}
+          onClick={() => {
+            // One side panel at a time: the chat keeps its room.
+            if (!changesOpen) browser.setOpen(false);
+            setChangesOpen(!changesOpen);
+          }}
+          className={cn(changesOpen && "bg-accent text-foreground")}
+        >
+          <FileDiff />
+        </IconButton>
+        <IconButton
           label={browser.open ? "Hide browser" : "Show browser"}
-          onClick={() => browser.setOpen(!browser.open)}
+          onClick={() => {
+            if (!browser.open) setChangesOpen(false);
+            browser.setOpen(!browser.open);
+          }}
           className={cn(browser.open && "bg-accent text-foreground")}
         >
           <Globe />
@@ -1374,9 +1410,10 @@ const ThreadView = memo(function ThreadView({
           />
         </div>
       </div>
-      {browser.open && (
+      {(browser.open || changesOpen) && (
         <div className="col-start-2 row-span-2 row-start-2 flex min-h-0">
-          <BrowserPanel threadId={thread.id} state={browser.state} onHide={() => browser.setOpen(false)} onError={showError} />
+          {changesOpen && <ChangesPanel key={thread.id} thread={thread} onHide={() => setChangesOpen(false)} />}
+          {browser.open && <BrowserPanel threadId={thread.id} state={browser.state} onHide={() => browser.setOpen(false)} onError={showError} />}
         </div>
       )}
 

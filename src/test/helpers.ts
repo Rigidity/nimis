@@ -137,7 +137,7 @@ export async function makeBackend(dir: string, options: BackendTestOptions = {})
     const runner = new FakeRunner(thread, hooks, { timeScale: 0.02, github, ...options.fake });
     runners.push(runner);
     return runner;
-  }, titler, github, { readTranscript: readFakeTranscript, resumeGapMs: 10, githubPollIntervalMs: 0, imagesDir: join(dir, "images"), ...options.backend });
+  }, titler, github, { readTranscript: readFakeTranscript, resumeGapMs: 10, githubPollIntervalMs: 0, countChangesOnStart: false, changesDelayMs: 20, imagesDir: join(dir, "images"), ...options.backend });
   await backend.updateSettings({ worktreesDir: join(dir, "worktrees"), branchPrefix: "test/" });
   return {
     store,

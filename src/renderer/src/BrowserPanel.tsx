@@ -7,11 +7,12 @@
 // page in an iframe itself.
 
 import { ArrowLeft, ArrowRight, Globe, Loader2, PanelRightClose, RotateCw, TriangleAlert, X } from "lucide-react";
-import { type FormEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type BrowserState, normalizeUrl } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { PanelResizeHandle, usePanelWidth } from "./panelResize";
 
 /**
  * Whether the user opened (true) or hid (false) each thread's panel, kept while the app runs so
@@ -20,7 +21,6 @@ import { cn } from "@/lib/utils";
  */
 const panelChoice = new Map<string, boolean>();
 const WIDTH_KEY = "nimis.browserPanelWidth";
-const MIN_WIDTH = 320;
 
 /** The thread's browser page as the backend reports it, and whether its panel is open. */
 export function useBrowserPanel(threadId: string) {
@@ -93,12 +93,10 @@ export function BrowserPanel({
   onHide: () => void;
   onError: (err: unknown) => void;
 }) {
-  const [width, setWidth] = useState(() => Number(localStorage.getItem(WIDTH_KEY)) || 560);
-  const [dragging, setDragging] = useState(false);
+  const { width, dragging, panel, startDrag } = usePanelWidth(WIDTH_KEY, 560);
   const [covered, setCovered] = useState(false);
   const [draft, setDraft] = useState(state?.url ?? "");
   const [editing, setEditing] = useState(false);
-  const panel = useRef<HTMLDivElement>(null);
   const placeholder = useRef<HTMLDivElement>(null);
 
   const url = state && state.url !== "about:blank" ? state.url : "";
@@ -182,37 +180,10 @@ export function BrowserPanel({
     };
   }, [threadId, showNative]);
 
-  const startDrag = (e: PointerEvent<HTMLDivElement>) => {
-    const el = panel.current;
-    if (!el) return;
-    e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    setDragging(true);
-    const right = el.getBoundingClientRect().right;
-    // The panel's max-width keeps the chat usable; the width kept is what it ends up at.
-    const move = (ev: globalThis.PointerEvent) => setWidth(Math.round(Math.max(right - ev.clientX, MIN_WIDTH)));
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      setDragging(false);
-      const settled = Math.round(el.getBoundingClientRect().width);
-      setWidth(settled);
-      localStorage.setItem(WIDTH_KEY, String(settled));
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-  };
-
   return (
     // Capped by ThreadView (an @container) so the chat keeps 360px.
     <div ref={panel} className="relative flex max-w-[calc(100cqw-360px)] min-w-80 shrink-0 flex-col border-l bg-background" style={{ width }}>
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize the browser"
-        className={cn("absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize hover:bg-ring/30", dragging && "bg-ring/40")}
-        onPointerDown={startDrag}
-      />
+      <PanelResizeHandle label="Resize the browser" dragging={dragging} onPointerDown={startDrag} />
       <div className="flex items-center gap-0.5 border-b px-2 py-1.5">
         <ToolbarButton label="Back" onClick={() => void navigate({ kind: "back" })} disabled={!state?.canGoBack}>
           <ArrowLeft />
