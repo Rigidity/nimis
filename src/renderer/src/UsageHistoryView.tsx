@@ -6,11 +6,14 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { count } from "./activity";
+import { showError } from "./errors";
 import { useMinuteTick } from "./time";
 import {
   dayStart,
   formatMeasure,
   HISTORY_RANGES,
+  limitName,
   measureKey,
   measureLabel,
   summarizeUsage,
@@ -20,15 +23,14 @@ import {
   usageMeasures,
 } from "./usageHistory";
 
-const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 const dayName = (start: number, today: number, style: "short" | "long" = "long") =>
   start === today
     ? "Today"
     : new Date(start).toLocaleDateString(undefined, style === "short" ? { month: "short", day: "numeric" } : { weekday: "short", month: "short", day: "numeric" });
 
 /**
- * The turns of the longest range, refetched as turns finish or threads are deleted (their titles
- * change), and each minute, so a new day starts on time.
+ * The turns of the longest range, refetched as turns finish and as threads change (a rename) or are
+ * deleted. Days roll over without a refetch: the view works them out again each minute.
  */
 function useTurnHistory(): TurnUsage[] | null {
   const [turns, setTurns] = useState<TurnUsage[] | null>(null);
@@ -41,19 +43,20 @@ function useTurnHistory(): TurnUsage[] | null {
       timer = setTimeout(() => setRefresh((n) => n + 1), 500);
     };
     const off = window.nimis.onEvent((e) => {
-      if (e.type === "thread-deleted") later();
+      if (e.type === "thread-deleted" || e.type === "thread-updated") later();
       if (e.type === "thread-event" && e.event.event.kind === "sdk" && (e.event.event.message as { type?: string }).type === "result") later();
     });
-    const tick = setInterval(() => setRefresh((n) => n + 1), 60_000);
     return () => {
       off();
       clearTimeout(timer);
-      clearInterval(tick);
     };
   }, []);
   useEffect(() => {
     let live = true;
-    void window.nimis.getUsageHistory(dayStart(Date.now(), Math.max(...HISTORY_RANGES) - 1)).then((t) => live && setTurns(t));
+    window.nimis.getUsageHistory(dayStart(Date.now(), Math.max(...HISTORY_RANGES) - 1)).then(
+      (t) => live && setTurns(t),
+      (err) => live && showError(err),
+    );
     return () => {
       live = false;
     };
@@ -103,7 +106,7 @@ export function UsageHistoryView({ onOpenThread }: { onOpenThread: (threadId: st
         <div className="flex items-baseline gap-2">
           <span className="text-2xl font-semibold tabular-nums">{formatMeasure(summary.total.value, measure)}</span>
           <span className="text-muted-foreground">
-            {measure.kind === "cost" ? "at API prices" : `of the ${measureLabel(measure).replace(/^Share of /, "")}`} over {count(summary.total.turns, "turn")}
+            {measure.kind === "cost" ? "at API prices" : `of the ${limitName(measure.windowId)}`} over {count(summary.total.turns, "turn")}
           </span>
         </div>
         <DayChart summary={summary} measure={measure} now={now} />

@@ -59,26 +59,33 @@ describe("Store", () => {
       before.appendEvent("key", result({ total_cost_usd: 0.5 }));
       const after = new Store(file);
       const turns = after.listTurnUsage(0);
-      expect(turns.map(({ threadId, plan, shares, threadTitle, projectName }) => ({ threadId, plan, shares, threadTitle, projectName }))).toEqual([
-        { threadId: "plan", plan: true, shares: { five_hour: 0.02 }, threadTitle: "On a plan", projectName: "Project" },
-        { threadId: "plan", plan: true, shares: {}, threadTitle: "On a plan", projectName: "Project" },
-        { threadId: "key", plan: false, shares: null, threadTitle: "On a key", projectName: "Project" },
-        { threadId: "key", plan: false, shares: null, threadTitle: "On a key", projectName: "Project" },
-        { threadId: "key", plan: false, shares: null, threadTitle: "On a key", projectName: "Project" },
+      expect(turns.map(({ threadId, shares, threadTitle, projectName }) => ({ threadId, shares, threadTitle, projectName }))).toEqual([
+        { threadId: "plan", shares: { five_hour: 0.02 }, threadTitle: "On a plan", projectName: "Project" },
+        { threadId: "plan", shares: {}, threadTitle: "On a plan", projectName: "Project" },
+        { threadId: "key", shares: null, threadTitle: "On a key", projectName: "Project" },
+        { threadId: "key", shares: null, threadTitle: "On a key", projectName: "Project" },
+        { threadId: "key", shares: null, threadTitle: "On a key", projectName: "Project" },
       ]);
       expect(turns.map((u) => u.costUsd)).toEqual([0.5, 0.3, 1, 0.5, expect.closeTo(0.3)]);
     });
 
-    it("keeps a turn after its thread and project are gone", () => {
+    it("keeps a turn after its thread and project are gone, under the thread's final title", () => {
       const { store } = makeStore();
       addThread(store, "t1", "Old title");
-      store.insertTurnUsage({ threadId: "t1", projectId: "p1", threadTitle: "Old title", at: 5, costUsd: 0.1, plan: true, shares: { seven_day: 0.01 } });
+      addThread(store, "t2", "Other");
+      store.insertTurnUsage({ threadId: "t1", projectId: "p1", threadTitle: "Old title", at: 5, costUsd: 0.1, shares: { seven_day: 0.01 } });
+      store.insertTurnUsage({ threadId: "t2", projectId: "p1", threadTitle: "Other", at: 6, costUsd: 0.2, shares: null });
+      // Renamed after its last turn, as naming does once a turn ends.
       store.updateThread("t1", { title: "New title" });
-      expect(store.listTurnUsage(0)).toMatchObject([{ threadTitle: "New title", threadExists: true }]);
-      expect(store.listTurnUsage(6)).toEqual([]);
+      store.updateThread("t2", { title: "Other, renamed" });
+      expect(store.listTurnUsage(0)).toMatchObject([{ threadTitle: "New title", threadExists: true }, { threadTitle: "Other, renamed" }]);
+      expect(store.listTurnUsage(6).map((u) => u.threadId)).toEqual(["t2"]);
+      store.deleteThread("t1");
+      // Its project's removal deletes t2 along with it.
       store.deleteProject("p1");
       expect(store.listTurnUsage(0)).toEqual([
-        { threadId: "t1", projectId: "p1", threadTitle: "Old title", threadExists: false, projectName: null, at: 5, costUsd: 0.1, plan: true, shares: { seven_day: 0.01 } },
+        { threadId: "t1", projectId: "p1", threadTitle: "New title", threadExists: false, projectName: null, at: 5, costUsd: 0.1, shares: { seven_day: 0.01 } },
+        { threadId: "t2", projectId: "p1", threadTitle: "Other, renamed", threadExists: false, projectName: null, at: 6, costUsd: 0.2, shares: null },
       ]);
     });
   });

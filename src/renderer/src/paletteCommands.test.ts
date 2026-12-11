@@ -50,6 +50,16 @@ const group = (i: PaletteInput, heading: string) => paletteGroups(i).find((g) =>
 const ids = (i: PaletteInput, heading: string) => group(i, heading).map((x) => x.id);
 const item = (i: PaletteInput, id: string) => paletteGroups(i).flatMap((g) => g.items).find((x) => x.id === id);
 
+describe("places to go", () => {
+  it("include Usage history, which opens it", () => {
+    const i = input();
+    expect(ids(i, "Go to")).toContain("usage-history");
+    item(i, "usage-history")!.run?.();
+    expect(i.openUsageHistory).toHaveBeenCalled();
+    expect(i.openSettings).not.toHaveBeenCalled();
+  });
+});
+
 describe("the thread on screen's commands", () => {
   it("aren't there without a thread on screen", () => {
     expect(headings(input())).toEqual(["Go to", "New thread"]);

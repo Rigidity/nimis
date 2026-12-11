@@ -506,7 +506,7 @@ export interface PlanUsage {
 export interface TurnUsage {
   threadId: string;
   projectId: string;
-  /** The thread's title now, or as it was at this turn once the thread is deleted. */
+  /** The thread's title now, or its final title once it's deleted. */
   threadTitle: string;
   /** False once the thread is deleted. */
   threadExists: boolean;
@@ -516,11 +516,10 @@ export interface TurnUsage {
   at: number;
   /** What the turn cost at API list prices. On a plan it's spent from the plan's limits instead. */
   costUsd: number;
-  /** Whether the session reported plan usage (a claude.ai plan, not an API key). */
-  plan: boolean;
   /**
-   * On a plan, the turn's estimated share of each limit it could be estimated for, by window id
-   * (empty until nimis has learned enough, see src/main/usage.ts); null off a plan.
+   * On a plan (a session that reported plan usage), the turn's estimated share of each limit it could
+   * be estimated for, by window id (empty until nimis has learned enough, see src/main/usage.ts).
+   * Null off a plan, as with an API key.
    */
   shares: Record<string, number> | null;
 }

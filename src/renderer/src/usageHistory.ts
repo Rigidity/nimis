@@ -1,4 +1,4 @@
-import { type TurnUsage, usageWindowLabel } from "@shared/types";
+import { formatShare, type TurnUsage, usageWindowLabel } from "@shared/types";
 
 /**
  * What the usage history adds up: what turns cost at API list prices, or on a plan, their
@@ -31,8 +31,11 @@ export function usageMeasures(turns: readonly TurnUsage[]): UsageMeasure[] {
 
 export const measureKey = (m: UsageMeasure) => (m.kind === "cost" ? "cost" : `share:${m.windowId}`);
 
+/** The limit a share measure is of, as "weekly limit". */
+export const limitName = (windowId: string) => `${usageWindowLabel(windowId).toLowerCase()} limit`;
+
 export function measureLabel(m: UsageMeasure): string {
-  return m.kind === "cost" ? "Cost at API prices" : `Share of ${usageWindowLabel(m.windowId).toLowerCase()} limit`;
+  return m.kind === "cost" ? "Cost at API prices" : `Share of ${limitName(m.windowId)}`;
 }
 
 /** What a turn adds to `measure`, or null when it has no estimate for that limit. */
@@ -42,11 +45,8 @@ export function turnValue(turn: TurnUsage, measure: UsageMeasure): number | null
 
 /** A total of `measure`: dollars and cents, or an estimated percentage of the limit. */
 export function formatMeasure(value: number, measure: UsageMeasure): string {
-  if (measure.kind === "cost") return value > 0 && value < 0.005 ? "<$0.01" : `$${value.toFixed(2)}`;
-  const pct = value * 100;
-  if (pct === 0) return "0%";
-  if (pct < 0.1) return "<0.1%";
-  return `~${pct < 10 ? pct.toFixed(1) : Math.round(pct)}%`;
+  if (measure.kind === "share") return value === 0 ? "0%" : formatShare(value);
+  return value > 0 && value < 0.005 ? "<$0.01" : `$${value.toFixed(2)}`;
 }
 
 /** Midnight, local time, `days` days before the day `now` is in (0 for today's). */
@@ -127,11 +127,12 @@ export function summarizeUsage(turns: readonly TurnUsage[], measure: UsageMeasur
     project.value += value;
     project.turns++;
     projects.set(turn.projectId, project);
-    // Turns come oldest first, so the latest one's title and project win.
     const thread = threads.get(turn.threadId) ?? { threadId: turn.threadId, title: turn.threadTitle, exists: turn.threadExists, projectName: turn.projectName, value: 0, turns: 0 };
+    // Turns come oldest first, so the latest one's title and project win.
+    Object.assign(thread, { title: turn.threadTitle, exists: turn.threadExists, projectName: turn.projectName });
     thread.value += value;
     thread.turns++;
-    threads.set(turn.threadId, { ...thread, title: turn.threadTitle, exists: turn.threadExists, projectName: turn.projectName });
+    threads.set(turn.threadId, thread);
   }
   return {
     total,

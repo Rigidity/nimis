@@ -6,12 +6,12 @@ const NOW = new Date(2026, 11, 11, 15, 0).getTime();
 const HOUR = 3_600_000;
 
 function turn(patch: Partial<TurnUsage>): TurnUsage {
-  return { threadId: "t1", projectId: "p1", threadTitle: "Thread", threadExists: true, projectName: "Project", at: NOW, costUsd: 0.1, plan: true, shares: {}, ...patch };
+  return { threadId: "t1", projectId: "p1", threadTitle: "Thread", threadExists: true, projectName: "Project", at: NOW, costUsd: 0.1, shares: {}, ...patch };
 }
 
 describe("usageMeasures", () => {
   it("offers the weekly limits first, then the others, then cost", () => {
-    const turns = [turn({ shares: { five_hour: 0.01, seven_day_opus: 0.01 } }), turn({ shares: { seven_day: 0.01 } }), turn({ plan: false, shares: null })];
+    const turns = [turn({ shares: { five_hour: 0.01, seven_day_opus: 0.01 } }), turn({ shares: { seven_day: 0.01 } }), turn({ shares: null })];
     expect(usageMeasures(turns)).toEqual([
       { kind: "share", windowId: "seven_day" },
       { kind: "share", windowId: "seven_day_opus" },
@@ -21,7 +21,7 @@ describe("usageMeasures", () => {
   });
 
   it("offers only cost before any turn has an estimate, or with an API key", () => {
-    expect(usageMeasures([turn({ shares: {} }), turn({ plan: false, shares: null })])).toEqual([{ kind: "cost" }]);
+    expect(usageMeasures([turn({ shares: {} }), turn({ shares: null })])).toEqual([{ kind: "cost" }]);
     expect(usageMeasures([])).toEqual([{ kind: "cost" }]);
   });
 });
@@ -42,7 +42,7 @@ describe("summarizeUsage", () => {
   });
 
   it("counts only turns with an estimate for the limit, and says how many it left out", () => {
-    const turns = [turn({ shares: { seven_day: 0.02 } }), turn({ shares: {} }), turn({ plan: false, shares: null })];
+    const turns = [turn({ shares: { seven_day: 0.02 } }), turn({ shares: {} }), turn({ shares: null })];
     const s = summarizeUsage(turns, { kind: "share", windowId: "seven_day" }, 7, NOW);
     expect(s.total).toEqual({ value: 0.02, turns: 1 });
     expect(s.unestimated).toBe(2);

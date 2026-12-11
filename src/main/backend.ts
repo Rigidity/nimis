@@ -1603,9 +1603,8 @@ export class Backend {
     const thread = this.store.getThread(threadId);
     const cost = turnCost(result as unknown as Record<string, unknown>, thread?.costUsd ?? 0);
     // A session that never reported usage is on an API key, so what it spends isn't plan usage.
-    const plan = this.usage !== null && this.reportingSessions.has(threadId);
     let shares: Record<string, number> | null = null;
-    if (this.usage && plan) {
+    if (this.usage && this.reportingSessions.has(threadId)) {
       this.calibration = calibrate(this.calibration, this.usage, cost, this.usageInFlight(threadId, "turn"));
       this.store.setSetting(CALIBRATION_KEY, this.calibration);
       shares = cost === null ? {} : estimateShares(this.calibration, cost);
@@ -1615,7 +1614,7 @@ export class Backend {
     }
     // A turn of unknown cost has nothing to add to the history. Late results from a deleted thread aren't kept either.
     if (cost === null || !thread) return;
-    this.store.insertTurnUsage({ threadId, projectId: thread.projectId, threadTitle: thread.title, at: Date.now(), costUsd: cost, plan, shares });
+    this.store.insertTurnUsage({ threadId, projectId: thread.projectId, threadTitle: thread.title, at: Date.now(), costUsd: cost, shares });
   }
 
   /**
