@@ -1,5 +1,6 @@
 import { AlertCircle, Bot, CircleStop, PanelRightOpen, FilePen, FileText, FolderGit2, Globe, ListTodo, RotateCcw, Search, ShieldAlert, SquareTerminal, type LucideIcon } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
+import { useStickToBottomContext } from "use-stick-to-bottom";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, type StoredEvent } from "@shared/types";
 import { Conversation, ConversationContent, ConversationScrollButton } from "@/components/ai-elements/conversation";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
@@ -150,8 +151,49 @@ function formatDuration(ms: number): string {
   return `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`;
 }
 
+/**
+ * Where each thread was left, for this session: "bottom" when it was following the end,
+ * else its scrollTop. Threads with no entry open at the bottom.
+ */
+const savedScroll = new Map<string, number | "bottom">();
+
+/**
+ * Puts a thread back where it was when it was last open, or at the bottom, before the first
+ * paint, and records where it's left when it closes. Without this the timeline would animate
+ * down from the top every time a thread is opened.
+ */
+function ScrollMemory({ threadId }: { threadId: string }) {
+  const { scrollRef, stopScroll, state } = useStickToBottomContext();
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const saved = savedScroll.get(threadId) ?? "bottom";
+    if (saved === "bottom") {
+      el.scrollTop = el.scrollHeight;
+    } else {
+      // Let go of the bottom first, so the library doesn't pull the thread back down to it.
+      stopScroll();
+      el.scrollTop = saved;
+    }
+    // Tracked as it scrolls rather than read on the way out, when it can already read 0.
+    let top = el.scrollTop;
+    const onScroll = () => {
+      top = el.scrollTop;
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      // The library's lock, not the distance from the end: while content streams in, its scroll
+      // animation trails the end by hundreds of pixels even though the thread is following it.
+      savedScroll.set(threadId, state.isAtBottom ? "bottom" : top);
+    };
+  }, [threadId, scrollRef, stopScroll, state]);
+  return null;
+}
+
 export function Timeline({
   threadId,
+  loaded,
   events,
   partial,
   approvals,
@@ -160,6 +202,8 @@ export function Timeline({
   onError,
 }: {
   threadId: string;
+  /** Whether the thread's stored events have arrived yet. */
+  loaded: boolean;
   /** Shows an error from a sub-agent control. */
   onError: (err: unknown) => void;
   events: StoredEvent[];
@@ -214,29 +258,38 @@ export function Timeline({
           <SubagentList agents={agents} statusOf={ctx.statusOf} parentOf={(a) => (a.parentToolUseId ? timeline.agents.get(a.parentToolUseId) : undefined)} onOpen={setOpenAgent} />
         </div>
       )}
-      <Conversation className="min-h-0">
-        <ConversationContent className="mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8">
-          <ItemList items={timeline.items} ctx={ctx} live={(index) => running && index > turnStart} settingUp={settingUp} lastSetupKey={lastSetupKey} />
-          {ctx.orphanApprovals.map((a) => (
-            <div key={a.id} className="overflow-hidden rounded-lg border bg-card">
-              <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false }} approval={a} live />
-            </div>
-          ))}
-          {partial && (
-            <Message from="assistant" className="max-w-full">
-              <MessageContent className="w-full">
-                <MessageResponse components={RESPONSE_COMPONENTS}>{partial}</MessageResponse>
-              </MessageContent>
-            </Message>
-          )}
-          {running && !partial && approvals.length === 0 && (
-            <Shimmer className="text-sm" duration={1.6}>
-              Working…
-            </Shimmer>
-          )}
-        </ConversationContent>
-        <ConversationScrollButton />
-      </Conversation>
+      {/* Mounted only once the history is in, so it opens already full and ScrollMemory can place
+          it, instead of growing from empty and animating down to catch up. */}
+      {!loaded ? (
+        <div className="min-h-0 flex-1" />
+      ) : (
+        <Conversation className="min-h-0" initial="instant">
+          {/* Scrollable from the first render: the library only sets overflow in its own layout effect,
+              which runs after ScrollMemory's, so ScrollMemory couldn't set scrollTop yet. */}
+          <ConversationContent scrollClassName="overflow-y-auto" className="mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8">
+            <ItemList items={timeline.items} ctx={ctx} live={(index) => running && index > turnStart} settingUp={settingUp} lastSetupKey={lastSetupKey} />
+            {ctx.orphanApprovals.map((a) => (
+              <div key={a.id} className="overflow-hidden rounded-lg border bg-card">
+                <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false }} approval={a} live />
+              </div>
+            ))}
+            {partial && (
+              <Message from="assistant" className="max-w-full">
+                <MessageContent className="w-full">
+                  <MessageResponse components={RESPONSE_COMPONENTS}>{partial}</MessageResponse>
+                </MessageContent>
+              </Message>
+            )}
+            {running && !partial && approvals.length === 0 && (
+              <Shimmer className="text-sm" duration={1.6}>
+                Working…
+              </Shimmer>
+            )}
+          </ConversationContent>
+          <ScrollMemory threadId={threadId} />
+          <ConversationScrollButton />
+        </Conversation>
+      )}
       <SubagentSheet
         threadId={threadId}
         agent={shown}
