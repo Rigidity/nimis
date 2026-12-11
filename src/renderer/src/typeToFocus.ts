@@ -14,10 +14,6 @@ const EDITABLE = "input, textarea, select, [contenteditable]:not([contenteditabl
 /** Open overlays that handle keys of their own: dialogs, and menus and lists with type-to-select. */
 const OVERLAY = "[role=dialog], [role=alertdialog], [role=menu], [role=menubar], [role=listbox], [role=tree], [role=grid]";
 
-/** Controls that Space activates, so a Space typed on one must stay with it. */
-const SPACE_CONTROL =
-  "button, a[href], summary, [role=button], [role=link], [role=checkbox], [role=switch], [role=radio], [role=tab], [role=option], [role=menuitem], [role=slider], [role=combobox]";
-
 /** Whether focus is somewhere that takes keys itself: a text field, or an open dialog or menu. */
 export function holdsKeys(target: KeyLike["target"]): boolean {
   if (!target || typeof target.closest !== "function") return false;
@@ -29,18 +25,18 @@ export function holdsKeys(target: KeyLike["target"]): boolean {
  * character lands there: a single printable character without Ctrl or Cmd (those are shortcuts), typed
  * outside a text field, an open dialog and an open menu.
  *
- * Run it in the capture phase and stop the key there when it's true: a focused control can act on
- * letters too (a closed Radix Select picks the first option starting with the typed letter), and the
- * key should only go to the composer.
+ * Run it in the capture phase and, when it's true and a control has focus, stop the key there: a
+ * focused control can act on letters too (a closed Radix Select picks the first option starting with
+ * the typed letter), and the key should only go to the composer.
  */
 export function shouldFocusComposer(e: KeyLike): boolean {
   if (e.isComposing) return false;
-  // Option is left alone: on macOS it types characters (and on some layouts, ones like @).
+  // Option still counts: on macOS it types characters (on some layouts, ones like @).
   if (e.ctrlKey || e.metaKey) return false;
-  // Named keys ("Enter", "ArrowUp", "Dead", "Process") are longer than one code point.
-  if ([...e.key].length !== 1) return false;
-  if (holdsKeys(e.target)) return false;
-  return !(e.key === " " && e.target?.closest(SPACE_CONTROL));
+  // Named keys ("Enter", "ArrowUp", "Dead", "Process") are longer than one code point. Space is left
+  // alone too: it activates a focused control or scrolls the timeline, and a message doesn't start with one.
+  if (e.key === " " || [...e.key].length !== 1) return false;
+  return !holdsKeys(e.target);
 }
 
 /** Focuses a text field with the cursor after its text, where typing continues a draft. */

@@ -767,7 +767,8 @@ function ThreadView({
       if (!shouldFocusComposer({ key, ctrlKey, metaKey, isComposing, target })) return;
       // Focusing during keydown sends the key's character to the composer.
       focusAtEnd(el);
-      e.stopPropagation();
+      // Keep the key from the control that had focus; with none, leave it for document-level hotkeys.
+      if (target && target !== document.body) e.stopPropagation();
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);

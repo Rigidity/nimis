@@ -19,7 +19,7 @@ const key = (k: string, extra: Partial<KeyLike> = {}): KeyLike => ({
 
 describe("shouldFocusComposer", () => {
   it("takes printable characters typed with nothing focused", () => {
-    for (const k of ["a", "Z", "7", "?", " ", "é", "😀"]) expect(shouldFocusComposer(key(k)), k).toBe(true);
+    for (const k of ["a", "Z", "7", "?", "é", "😀"]) expect(shouldFocusComposer(key(k)), k).toBe(true);
   });
 
   it("takes characters typed with Shift or Option", () => {
@@ -28,7 +28,7 @@ describe("shouldFocusComposer", () => {
   });
 
   it("leaves named keys alone", () => {
-    for (const k of ["Enter", "Escape", "Tab", "Backspace", "ArrowUp", "F5", "Dead", "Process", "Shift"]) {
+    for (const k of [" ", "Enter", "Escape", "Tab", "Backspace", "ArrowUp", "F5", "Dead", "Process", "Shift"]) {
       expect(shouldFocusComposer(key(k)), k).toBe(false);
     }
   });
@@ -55,16 +55,10 @@ describe("shouldFocusComposer", () => {
     }
   });
 
-  it("lets Space activate a focused control, but sends letters typed on one to the composer", () => {
-    expect(shouldFocusComposer(key(" ", { target: el("button") }))).toBe(false);
-    expect(shouldFocusComposer(key(" ", { target: el("[role=checkbox]") }))).toBe(false);
+  it("sends letters typed on a focused control to the composer", () => {
     expect(shouldFocusComposer(key("a", { target: el("button") }))).toBe(true);
-  });
-
-  it("takes letters typed on a closed select, so they don't pick an option, but lets Space open it", () => {
-    const trigger = el("button", "[role=combobox]");
-    expect(shouldFocusComposer(key("b", { target: trigger }))).toBe(true);
-    expect(shouldFocusComposer(key(" ", { target: trigger }))).toBe(false);
+    // A closed select, which would otherwise pick the first option starting with the letter.
+    expect(shouldFocusComposer(key("b", { target: el("button", "[role=combobox]") }))).toBe(true);
   });
 
   it("takes a key with no element target", () => {
