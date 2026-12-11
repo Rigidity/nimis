@@ -82,8 +82,9 @@ import { QueuePanel } from "./QueuePanel";
 import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, composerUploads, useHasAttachments, useSendGuard } from "./ComposerAttachments";
 import { addSnoozeLength } from "./snoozeLengths";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
+import { OptionSelect, pillTrigger } from "./OptionSelect";
 import { useBackendState, useThreadEvents } from "./state";
-import { type PromptTemplate, templatesFor } from "@shared/templates";
+import { applyPresets, insertAt, type PromptTemplate, templatesFor } from "@shared/templates";
 import { SnippetMenu, TemplateMenu, TemplatesSettings, useTemplateFill } from "./Templates";
 import { clockTime, timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
 import { type MessageFocus, Timeline } from "./Timeline";
@@ -109,8 +110,11 @@ type View =
   /** `at` is a message to show, from a search result; a new object each time, so choosing it again shows it again. */
   | { kind: "thread"; threadId: string; at?: MessageFocus }
   /** `request` tells one ask for a new thread from the next, so asking again applies `workspace` again. */
-  /** `templateId` is a template to fill the composer with, picked from the command palette. */
-  | { kind: "new-thread"; projectId: string; workspace: Workspace; request: number; templateId?: string }
+  /**
+   * `workspace` is applied to the page; without it (a template picked in the command palette, which
+   * `templateId` names) the page keeps the one it has.
+   */
+  | { kind: "new-thread"; projectId: string; workspace?: Workspace; request: number; templateId?: string }
   | { kind: "project-settings"; projectId: string }
   /** `section` is a part of the page to scroll to. */
   | { kind: "settings"; section?: "templates" };
@@ -213,36 +217,6 @@ function TitleInput({ thread, onDone, className }: { thread: Thread; onDone: () 
         }
       }}
     />
-  );
-}
-
-const pillTrigger = "h-7! rounded-full px-2.5 text-xs gap-1.5 shadow-none";
-
-/** A select over a fixed list. As a `pill` it shows `icon` and sits in a composer's toolbar. */
-function OptionSelect<T extends string>(props: {
-  label: string;
-  icon?: ReactNode;
-  options: { value: T; label: string }[];
-  value: T;
-  onChange: (value: T) => void;
-  pill?: boolean;
-  id?: string;
-  disabled?: boolean;
-}) {
-  return (
-    <Select value={props.value} onValueChange={(v) => props.onChange(v as T)} disabled={props.disabled}>
-      <SelectTrigger id={props.id} size="sm" className={props.pill ? pillTrigger : "w-full"} aria-label={props.label}>
-        {props.pill && props.icon}
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        {props.options.map((m) => (
-          <SelectItem key={m.value} value={m.value}>
-            {m.label}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
   );
 }
 
@@ -725,8 +699,10 @@ export function App() {
 
   /** The project a new thread goes in by default: the one on screen, else the first. */
   const defaultProjectId = currentThread?.projectId ?? currentProject?.id ?? projects[0]?.id ?? null;
-  const newThread = (projectId: string, workspace: Workspace = "worktree", templateId?: string) =>
-    setView({ kind: "new-thread", projectId, workspace, request: ++newThreadRequests.current, templateId });
+  const newThread = (projectId: string, workspace: Workspace = "worktree") =>
+    setView({ kind: "new-thread", projectId, workspace, request: ++newThreadRequests.current });
+  const newThreadFromTemplate = (projectId: string, templateId: string) =>
+    setView({ kind: "new-thread", projectId, request: ++newThreadRequests.current, templateId });
   const openTemplateSettings = () => setView({ kind: "settings", section: "templates" });
   // Memoized, so the open thread's view only re-renders when they change.
   const threadSnippets = useMemo(() => templatesFor(templates, "snippet", currentThread?.projectId ?? null), [templates, currentThread?.projectId]);
@@ -1088,6 +1064,7 @@ export function App() {
         defaultProjectId={defaultProjectId}
         openThread={(threadId) => setView({ kind: "thread", threadId })}
         newThread={newThread}
+        newThreadFromTemplate={newThreadFromTemplate}
         templates={templates}
         openSettings={() => setView({ kind: "settings" })}
       />
@@ -1145,7 +1122,8 @@ const Composer = memo(function Composer({
 }) {
   const [draft, setDraft] = useState("");
   const guard = useSendGuard();
-  const { fill, dialog: fillDialog } = useTemplateFill(() => textareaRef.current?.focus({ preventScroll: true }));
+  const focusComposer = () => textareaRef.current?.focus({ preventScroll: true });
+  const { fill, dialog: fillDialog } = useTemplateFill(focusComposer);
 
   // Puts a snippet where the cursor was (replacing what was selected), and the cursor after it.
   const insertSnippet = (snippet: PromptTemplate) => {
@@ -1154,12 +1132,12 @@ const Composer = memo(function Composer({
     const start = el?.selectionStart ?? draft.length;
     const end = el?.selectionEnd ?? draft.length;
     fill(snippet, (text) => {
-      setDraft((d) => d.slice(0, start) + text + d.slice(end));
-      // Once the menu or dialog has handed the focus back, and React has put the text in.
+      const inserted = insertAt(draft, start, end, text);
+      setDraft(inserted.draft);
+      // Once React has put the text in. The menu or dialog then hands the focus back here (focusComposer), keeping the cursor.
       setTimeout(() => {
-        if (!el) return;
-        el.focus({ preventScroll: true });
-        el.setSelectionRange(start + text.length, start + text.length);
+        el?.focus({ preventScroll: true });
+        el?.setSelectionRange(inserted.cursor, inserted.cursor);
       }, 0);
     });
   };
@@ -1195,7 +1173,7 @@ const Composer = memo(function Composer({
       <PromptInputFooter>
         <ComposerOptions threadId={threadId} permissionMode={permissionMode} effort={effort} />
         <div className="flex items-center gap-1">
-          <SnippetMenu snippets={snippets} onPick={insertSnippet} disabled={!canSend || guard.sending} />
+          <SnippetMenu snippets={snippets} onPick={insertSnippet} returnFocus={focusComposer} disabled={!canSend || guard.sending} />
           <AttachButton disabled={!canSend || guard.sending} />
           <ComposerSend threadId={threadId} busy={busy} canSend={canSend && !guard.sending} hasText={!!draft.trim()} />
         </div>
@@ -1569,8 +1547,8 @@ function NewThread({
   onCreated,
 }: {
   project: Project;
-  /** Where the thread was asked to run; asking again (a new `request`) applies it again, keeping the prompt. */
-  workspace: Workspace;
+  /** Where the thread was asked to run; asking again (a new `request`) applies it again, keeping the prompt. Without one, the page keeps its own. */
+  workspace: Workspace | undefined;
   request: number;
   /** A template to fill the composer with, applied again with each new `request`. */
   template: PromptTemplate | undefined;
@@ -1581,28 +1559,33 @@ function NewThread({
   onCreated: (t: Thread) => void;
 }) {
   const [prompt, setPrompt] = useState("");
-  const [workspace, setWorkspace] = useState<Workspace>(requested);
-  useEffect(() => setWorkspace(requested), [requested, request]);
+  const [workspace, setWorkspace] = useState<Workspace>(requested ?? "worktree");
+  useEffect(() => {
+    if (requested) setWorkspace(requested);
+  }, [requested, request]);
   const [mode, setMode] = useState<PermissionMode>(settings.defaultPermissionMode);
   const [model, setModel] = useState(settings.defaultModel);
   const [effort, setEffort] = useState<EffortLevel>(settings.defaultEffort);
   // Set from the submit on, while the files are read and the thread is made.
   const { sending: submitting, ...guard } = useSendGuard();
   const promptRef = useRef<HTMLTextAreaElement>(null);
-  const { fill, dialog: fillDialog } = useTemplateFill(() => promptRef.current?.focus({ preventScroll: true }));
+  const focusPrompt = () => promptRef.current?.focus({ preventScroll: true });
+  const { fill, dialog: fillDialog } = useTemplateFill(focusPrompt);
   const offered = useMemo(() => templatesFor(templates, "template", project.id), [templates, project.id]);
 
-  // Fills in the prompt (replacing what's there) and whatever settings the template sets.
+  // Fills in the prompt (replacing what's there) and whatever settings the template sets, once its
+  // blanks are filled in; cancelling leaves the page as it was.
   const applyTemplate = (t: PromptTemplate) =>
     fill(t, (text) => {
+      const next = applyPresets({ workspace, permissionMode: mode, model, effort }, t);
       setPrompt(text);
-      if (t.workspace) setWorkspace(t.workspace);
-      if (t.permissionMode) setMode(t.permissionMode);
-      if (t.model) setModel(t.model);
-      if (t.effort) setEffort(t.effort);
+      setWorkspace(next.workspace);
+      setMode(next.permissionMode);
+      setModel(next.model);
+      setEffort(next.effort);
       setTimeout(() => promptRef.current && focusAtEnd(promptRef.current), 0);
     });
-  // One picked in the command palette. After the workspace effect above, so a template's own workspace wins.
+  // One picked in the command palette.
   useEffect(() => {
     if (template) applyTemplate(template);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per request
@@ -1653,7 +1636,7 @@ function NewThread({
             <ModelEffortMenu model={model} onModelChange={setModel} effort={effort} onEffortChange={setEffort} />
           </PromptInputTools>
           <div className="flex items-center gap-1">
-            <TemplateMenu templates={offered} onPick={applyTemplate} onManage={onManageTemplates} disabled={submitting} />
+            <TemplateMenu templates={offered} onPick={applyTemplate} onManage={onManageTemplates} returnFocus={focusPrompt} disabled={submitting} />
             <AttachButton disabled={submitting} />
             <PromptInputSubmit className="rounded-full" disabled={!prompt.trim() || submitting} status={submitting ? "submitted" : undefined} aria-label="Start thread">
               {submitting ? undefined : <ArrowUp />}

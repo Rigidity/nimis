@@ -2,8 +2,8 @@
 // menu, the dialog that fills in a template's {{placeholders}}, and the Settings card that edits them.
 
 import { FileText, MessageSquareQuote, Pencil, Plus, Trash2 } from "lucide-react";
-import { type FormEvent, useState } from "react";
-import { EFFORT_LEVELS, effortLabel, modelLabel, modelOptions, PERMISSION_MODES, type Project } from "@shared/types";
+import { type FormEvent, type ReactNode, useRef, useState } from "react";
+import { EFFORT_LEVELS, effortLabel, modelLabel, modelOptions, PERMISSION_MODES, type Project, WORKSPACES } from "@shared/types";
 import { fillTemplate, type PromptTemplate, type TemplateInput, type TemplateKind, templateFields } from "@shared/templates";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
@@ -12,12 +12,12 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { PromptInputButton } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
 import { showError } from "./errors";
+import { OptionSelect } from "./OptionSelect";
 
 /**
  * Using a template or snippet: `fill` hands its text to `done` at once when it has no placeholders,
@@ -86,75 +86,126 @@ function FillDialog({
   );
 }
 
-/** The new-thread composer's menu of templates for the project, with a way to Settings to make them. */
-export function TemplateMenu({ templates, onPick, onManage, disabled }: { templates: PromptTemplate[]; onPick: (t: PromptTemplate) => void; onManage: () => void; disabled?: boolean }) {
+/**
+ * A composer button that opens a menu. Once an item is picked, the focus goes to `returnFocus` (the
+ * composer) rather than back to the button, where the next Enter would open the menu again. Closing
+ * it without a pick (Escape) hands it back to the button as usual.
+ */
+function ComposerMenu({
+  icon,
+  label,
+  tooltip,
+  disabled,
+  className,
+  returnFocus,
+  children,
+}: {
+  icon: ReactNode;
+  label: string;
+  tooltip: string;
+  disabled?: boolean;
+  className: string;
+  returnFocus: () => void;
+  /** The menu's items; each calls `picked` from its onSelect. */
+  children: (picked: () => void) => ReactNode;
+}) {
+  const picked = useRef(false);
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={(open) => open && (picked.current = false)}>
       <Tooltip>
         <TooltipTrigger asChild>
           <DropdownMenuTrigger asChild>
-            <PromptInputButton className="rounded-full text-muted-foreground" aria-label="Templates" disabled={disabled}>
-              <FileText />
+            <PromptInputButton className="rounded-full text-muted-foreground" aria-label={tooltip} disabled={disabled}>
+              {icon}
             </PromptInputButton>
           </DropdownMenuTrigger>
         </TooltipTrigger>
-        <TooltipContent>Start from a template</TooltipContent>
+        <TooltipContent>{tooltip}</TooltipContent>
       </Tooltip>
-      <DropdownMenuContent align="end" className="w-72">
-        <DropdownMenuLabel className="text-xs text-muted-foreground">Templates</DropdownMenuLabel>
-        {templates.length === 0 ? (
-          <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">None for this project yet.</DropdownMenuLabel>
-        ) : (
-          templates.map((t) => {
-            const summary = presetSummary(t);
-            return (
-              <DropdownMenuItem key={t.id} onSelect={() => onPick(t)} className="flex-col items-start gap-0">
-                <span className="w-full truncate">{t.name}</span>
-                {summary && <span className="w-full truncate text-xs text-muted-foreground">{summary}</span>}
-              </DropdownMenuItem>
-            );
-          })
-        )}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={onManage}>
-          <Pencil /> Manage templates…
-        </DropdownMenuItem>
+      <DropdownMenuContent
+        align="end"
+        className={className}
+        onCloseAutoFocus={(e) => {
+          if (!picked.current) return;
+          e.preventDefault();
+          returnFocus();
+        }}
+      >
+        <DropdownMenuLabel className="text-xs text-muted-foreground">{label}</DropdownMenuLabel>
+        {children(() => (picked.current = true))}
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
-/** The thread composer's menu of snippets to insert. Nothing when the project has none. */
-export function SnippetMenu({ snippets, onPick, disabled }: { snippets: PromptTemplate[]; onPick: (t: PromptTemplate) => void; disabled?: boolean }) {
-  if (!snippets.length) return null;
+/** The new-thread composer's menu of templates for the project, with a way to Settings to make them. */
+export function TemplateMenu(props: { templates: PromptTemplate[]; onPick: (t: PromptTemplate) => void; onManage: () => void; returnFocus: () => void; disabled?: boolean }) {
   return (
-    <DropdownMenu>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <DropdownMenuTrigger asChild>
-            <PromptInputButton className="rounded-full text-muted-foreground" aria-label="Insert a snippet" disabled={disabled}>
-              <MessageSquareQuote />
-            </PromptInputButton>
-          </DropdownMenuTrigger>
-        </TooltipTrigger>
-        <TooltipContent>Insert a snippet</TooltipContent>
-      </Tooltip>
-      <DropdownMenuContent align="end" className="w-64">
-        <DropdownMenuLabel className="text-xs text-muted-foreground">Snippets</DropdownMenuLabel>
-        {snippets.map((s) => (
-          <DropdownMenuItem key={s.id} onSelect={() => onPick(s)}>
+    <ComposerMenu icon={<FileText />} label="Templates" tooltip="Start from a template" disabled={props.disabled} className="w-72" returnFocus={props.returnFocus}>
+      {(picked) => (
+        <>
+          {props.templates.length === 0 ? (
+            <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">None for this project yet.</DropdownMenuLabel>
+          ) : (
+            props.templates.map((t) => {
+              const summary = presetSummary(t);
+              return (
+                <DropdownMenuItem
+                  key={t.id}
+                  className="flex-col items-start gap-0"
+                  onSelect={() => {
+                    picked();
+                    props.onPick(t);
+                  }}
+                >
+                  <span className="w-full truncate">{t.name}</span>
+                  {summary && <span className="w-full truncate text-xs text-muted-foreground">{summary}</span>}
+                </DropdownMenuItem>
+              );
+            })
+          )}
+          <DropdownMenuSeparator />
+          {/* Leaves the page, so there's nothing to hand the focus back to. */}
+          <DropdownMenuItem
+            onSelect={() => {
+              picked();
+              props.onManage();
+            }}
+          >
+            <Pencil /> Manage templates…
+          </DropdownMenuItem>
+        </>
+      )}
+    </ComposerMenu>
+  );
+}
+
+/** The thread composer's menu of snippets to insert. Nothing when the project has none. */
+export function SnippetMenu(props: { snippets: PromptTemplate[]; onPick: (t: PromptTemplate) => void; returnFocus: () => void; disabled?: boolean }) {
+  if (!props.snippets.length) return null;
+  return (
+    <ComposerMenu icon={<MessageSquareQuote />} label="Snippets" tooltip="Insert a snippet" disabled={props.disabled} className="w-64" returnFocus={props.returnFocus}>
+      {(picked) =>
+        props.snippets.map((s) => (
+          <DropdownMenuItem
+            key={s.id}
+            onSelect={() => {
+              picked();
+              props.onPick(s);
+            }}
+          >
             <span className="truncate">{s.name}</span>
           </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+        ))
+      }
+    </ComposerMenu>
   );
 }
 
 /** What a template sets besides its prompt, in short, like "Local · Opus 5.5". */
 function presetSummary(t: PromptTemplate): string {
   return [
-    t.workspace === "worktree" ? "Worktree" : t.workspace === "local" ? "Local" : null,
+    t.workspace && WORKSPACES.find((w) => w.value === t.workspace)?.label,
     t.permissionMode && PERMISSION_MODES.find((m) => m.value === t.permissionMode)?.label,
     t.model && modelLabel(t.model),
     t.effort && effortLabel(t.effort),
@@ -240,7 +291,7 @@ export function TemplatesSettings({ templates, projects }: { templates: PromptTe
   );
 }
 
-/** Select value for "keep the composer's choice" (Radix selects can't use ""). */
+/** Select values for "keep the page's choice" and "every project" (Radix selects can't use ""). */
 const KEEP = "__keep";
 const ALL_PROJECTS = "__all";
 
@@ -266,22 +317,11 @@ function TemplateEditor({ id, initial, projects, onClose }: { id: string | null;
     }
   };
 
+  // A preset select, with Default (null: keep the page's choice) first.
   const preset = <T extends string>(label: string, value: T | null, options: { value: T; label: string }[], onChange: (v: T | null) => void) => (
     <div className="flex flex-col gap-1.5">
       <Label className="text-xs text-muted-foreground">{label}</Label>
-      <Select value={value ?? KEEP} onValueChange={(v) => onChange(v === KEEP ? null : (v as T))}>
-        <SelectTrigger size="sm" className="w-full" aria-label={label}>
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value={KEEP}>Default</SelectItem>
-          {options.map((o) => (
-            <SelectItem key={o.value} value={o.value}>
-              {o.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      <OptionSelect<string> label={label} options={[{ value: KEEP, label: "Default" }, ...options]} value={value ?? KEEP} onChange={(v) => onChange(v === KEEP ? null : (v as T))} />
     </div>
   );
 
@@ -306,19 +346,12 @@ function TemplateEditor({ id, initial, projects, onClose }: { id: string | null;
             </div>
             <div className="flex flex-col gap-1.5">
               <Label className="text-xs text-muted-foreground">Offered in</Label>
-              <Select value={draft.projectId ?? ALL_PROJECTS} onValueChange={(v) => set("projectId", v === ALL_PROJECTS ? null : v)}>
-                <SelectTrigger size="sm" className="w-full" aria-label="Offered in">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={ALL_PROJECTS}>All projects</SelectItem>
-                  {projects.map((p) => (
-                    <SelectItem key={p.id} value={p.id}>
-                      {p.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <OptionSelect<string>
+                label="Offered in"
+                options={[{ value: ALL_PROJECTS, label: "All projects" }, ...projects.map((p) => ({ value: p.id, label: p.name }))]}
+                value={draft.projectId ?? ALL_PROJECTS}
+                onChange={(v) => set("projectId", v === ALL_PROJECTS ? null : v)}
+              />
             </div>
           </div>
           <div className="flex flex-col gap-1.5">
@@ -338,10 +371,7 @@ function TemplateEditor({ id, initial, projects, onClose }: { id: string | null;
           </div>
           {isTemplate && (
             <div className="grid grid-cols-2 gap-3">
-              {preset("Where it runs", draft.workspace, [
-                { value: "worktree", label: "Worktree" },
-                { value: "local", label: "Local" },
-              ], (v) => set("workspace", v))}
+              {preset("Where it runs", draft.workspace, WORKSPACES, (v) => set("workspace", v))}
               {preset("Permission mode", draft.permissionMode, PERMISSION_MODES, (v) => set("permissionMode", v))}
               {preset("Model", draft.model, modelOptions(draft.model), (v) => set("model", v))}
               {preset("Reasoning effort", draft.effort, EFFORT_LEVELS, (v) => set("effort", v))}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fillTemplate, type PromptTemplate, templateFields, templatesFor } from "./templates";
+import { applyPresets, fillTemplate, insertAt, type PromptTemplate, templateFields, templatesFor } from "./templates";
 
 describe("templateFields", () => {
   it("lists each placeholder once, in order, ignoring spaces around the name", () => {
@@ -30,9 +30,41 @@ describe("templatesFor", () => {
     id, kind: "template", projectId: null, name: id, text: "x", workspace: null, permissionMode: null, model: null, effort: null, createdAt: 0, updatedAt: 0, ...patch,
   });
 
-  it("offers the global ones and the project's own, of the kind asked for, by name", () => {
+  it("offers the global ones and the project's own, of the kind asked for, in the order given", () => {
     const all = [t("b", {}), t("A", { projectId: "p1" }), t("c", { projectId: "p2" }), t("snip", { kind: "snippet" })];
-    expect(templatesFor(all, "template", "p1").map((x) => x.id)).toEqual(["A", "b"]);
+    expect(templatesFor(all, "template", "p1").map((x) => x.id)).toEqual(["b", "A"]);
     expect(templatesFor(all, "snippet", "p1").map((x) => x.id)).toEqual(["snip"]);
+  });
+});
+
+describe("applyPresets", () => {
+  const current = { workspace: "local", permissionMode: "acceptEdits", model: "claude-opus-5-5", effort: "low" } as const;
+  const none = { workspace: null, permissionMode: null, model: null, effort: null };
+
+  it("keeps every choice the page has when the template sets none", () => {
+    expect(applyPresets(current, none)).toEqual(current);
+  });
+
+  it("replaces only the choices the template sets", () => {
+    expect(applyPresets(current, { ...none, workspace: "worktree" })).toEqual({ ...current, workspace: "worktree" });
+    expect(applyPresets(current, { ...none, permissionMode: "plan" })).toEqual({ ...current, permissionMode: "plan" });
+    expect(applyPresets(current, { ...none, model: "claude-haiku-5-5" })).toEqual({ ...current, model: "claude-haiku-5-5" });
+    expect(applyPresets(current, { ...none, effort: "max" })).toEqual({ ...current, effort: "max" });
+  });
+});
+
+describe("insertAt", () => {
+  it("puts the text at the cursor, with the cursor after it", () => {
+    expect(insertAt("Before. After", 8, 8, "X ")).toEqual({ draft: "Before. X After", cursor: 10 });
+    expect(insertAt("", 0, 0, "hi")).toEqual({ draft: "hi", cursor: 2 });
+  });
+
+  it("replaces a selection, whichever way it was made", () => {
+    expect(insertAt("Before. After", 8, 13, "Done")).toEqual({ draft: "Before. Done", cursor: 12 });
+    expect(insertAt("Before. After", 13, 8, "Done")).toEqual({ draft: "Before. Done", cursor: 12 });
+  });
+
+  it("keeps a cursor past the end of the draft at its end", () => {
+    expect(insertAt("abc", 10, 10, "!")).toEqual({ draft: "abc!", cursor: 4 });
   });
 });

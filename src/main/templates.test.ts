@@ -1,8 +1,9 @@
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import type { TemplateInput } from "@shared/templates";
-import { makeProject, makeRepo } from "../test/helpers";
-import { Store } from "./db";
+import { makeProject, makeRepo, tempDir } from "../test/helpers";
+import { MIGRATIONS, Store } from "./db";
 
 const input = (patch: Partial<TemplateInput> = {}): TemplateInput => ({
   kind: "template",
@@ -70,5 +71,23 @@ describe("templates and snippets", () => {
     expect(t.backend.listTemplates().map((x) => x.id)).toEqual([global.id, others.id]);
     expect(t.events).toContainEqual({ type: "templates-changed" });
     expect(t.backend.listTemplates().some((x) => x.id === own.id)).toBe(false);
+  });
+
+  it("are added to an existing database, and go with a project made before them", () => {
+    const file = join(tempDir(), "nimis.db");
+    const old = new DatabaseSync(file);
+    // Every migration before the one that added templates.
+    for (const m of MIGRATIONS.slice(0, 12)) old.exec(m);
+    old.exec("PRAGMA user_version = 12");
+    old.exec("INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'p', '/p', 0)");
+    old.close();
+
+    const store = new Store(file);
+    expect(store.listTemplates()).toEqual([]);
+    const stored = (id: string, projectId: string | null) => ({ ...input({ projectId, name: id }), id, createdAt: 0, updatedAt: 0 });
+    store.saveTemplate(stored("own", "p"));
+    store.saveTemplate(stored("global", null));
+    store.deleteProject("p");
+    expect(store.listTemplates().map((t) => t.id)).toEqual(["global"]);
   });
 });

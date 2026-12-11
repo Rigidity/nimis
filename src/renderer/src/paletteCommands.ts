@@ -38,7 +38,7 @@ import {
   type Workspace,
 } from "@shared/types";
 import { openLabel, type OpenTarget } from "@shared/openIn";
-import { byName, type PromptTemplate } from "@shared/templates";
+import type { PromptTemplate } from "@shared/templates";
 import { rankBy, rankThreads, type ThreadTier } from "./paletteSearch";
 import type { Shortcut } from "./shortcuts";
 import {
@@ -131,8 +131,9 @@ export interface PaletteInput {
   /** The project ⌘N starts a thread in. */
   defaultProjectId: string | null;
   openThread: (threadId: string) => void;
-  /** Opens the new thread page; with a template, filled in from it. */
-  newThread: (projectId: string, workspace: Workspace, templateId?: string) => void;
+  newThread: (projectId: string, workspace: Workspace) => void;
+  /** Opens the new thread page filled in from a template, keeping the page's own workspace unless the template sets one. */
+  newThreadFromTemplate: (projectId: string, templateId: string) => void;
   /** Every template and snippet. */
   templates: readonly PromptTemplate[];
   openSettings: () => void;
@@ -279,10 +280,9 @@ function newThreadItems(input: PaletteInput): PaletteItem[] {
  */
 function templateItems(input: PaletteInput): PaletteItem[] {
   const projectName = (id: string) => input.projects.find((p) => p.id === id)?.name;
+  // Already by name, as the store lists them.
   return input.templates
     .filter((t) => t.kind === "template")
-    .slice()
-    .sort(byName)
     .flatMap((t): PaletteItem[] => {
       const base = { id: `template:${t.id}`, label: t.name, keywords: ["template", "new thread", "start"], icon: FileText };
       const only = input.projects.length === 1 ? input.projects[0].id : null;
@@ -290,7 +290,7 @@ function templateItems(input: PaletteInput): PaletteItem[] {
       if (projectId) {
         const name = projectName(projectId);
         if (!name) return [];
-        return [{ ...base, hint: name, focuses: true, run: () => input.newThread(projectId, t.workspace ?? "worktree", t.id) }];
+        return [{ ...base, hint: name, focuses: true, run: () => input.newThreadFromTemplate(projectId, t.id) }];
       }
       if (!input.projects.length) return [];
       return [{ ...base, hint: "Choose a project", page: `template:${t.id}` }];
@@ -304,7 +304,7 @@ function templateProjectsGroup(templateId: string, input: PaletteInput): Palette
   return {
     heading: "Projects",
     items: t
-      ? projects.map((p) => ({ id: `template-in:${p.id}`, label: p.name, icon: GitBranch, focuses: true, run: () => input.newThread(p.id, t.workspace ?? "worktree", t.id) }))
+      ? projects.map((p) => ({ id: `template-in:${p.id}`, label: p.name, icon: GitBranch, focuses: true, run: () => input.newThreadFromTemplate(p.id, t.id) }))
       : [],
   };
 }

@@ -42,11 +42,33 @@ export function fillTemplate(text: string, values: Readonly<Record<string, strin
   });
 }
 
-/** The templates or snippets offered in a project: its own and the global ones, by name. */
+/** The templates or snippets offered in a project: its own and the global ones, in the order given (the store's, by name). */
 export function templatesFor(templates: readonly PromptTemplate[], kind: TemplateKind, projectId: string | null): PromptTemplate[] {
-  return templates.filter((t) => t.kind === kind && (t.projectId === null || t.projectId === projectId)).sort(byName);
+  return templates.filter((t) => t.kind === kind && (t.projectId === null || t.projectId === projectId));
 }
 
+/** What a template can set on the new thread page. */
+export type TemplatePresets = Pick<PromptTemplate, "workspace" | "permissionMode" | "model" | "effort">;
+
+/** The new thread page's choices once a template is applied: each preset it has replaces that choice; the rest stay as they were. */
+export function applyPresets<C extends { [K in keyof TemplatePresets]: NonNullable<TemplatePresets[K]> }>(current: C, t: TemplatePresets): C {
+  return {
+    ...current,
+    workspace: t.workspace ?? current.workspace,
+    permissionMode: t.permissionMode ?? current.permissionMode,
+    model: t.model ?? current.model,
+    effort: t.effort ?? current.effort,
+  };
+}
+
+/** `text` put into `draft` in place of what's between `start` and `end` (the selection, or the cursor when they're equal), and where the cursor goes after it. */
+export function insertAt(draft: string, start: number, end: number, text: string): { draft: string; cursor: number } {
+  const from = Math.max(0, Math.min(start, end, draft.length));
+  const to = Math.min(draft.length, Math.max(start, end, from));
+  return { draft: draft.slice(0, from) + text + draft.slice(to), cursor: from + text.length };
+}
+
+/** Templates by name, then oldest first; how the store lists them. */
 export function byName(a: PromptTemplate, b: PromptTemplate): number {
   return a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.createdAt - b.createdAt;
 }

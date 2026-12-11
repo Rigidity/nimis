@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PromptTemplate } from "@shared/templates";
 import type { Project, Thread } from "@shared/types";
-import { type PaletteInput, paletteGroups, shortcutCommand, type ThreadCommands } from "./paletteCommands";
+import { type PaletteInput, pageTitle, paletteGroups, shortcutCommand, type ThreadCommands } from "./paletteCommands";
 
 function thread(id: string, patch: Partial<Thread> = {}): Thread {
   return {
@@ -40,6 +40,7 @@ function input(patch: Partial<PaletteInput> = {}): PaletteInput {
     defaultProjectId: "p1",
     openThread: vi.fn(),
     newThread: vi.fn(),
+    newThreadFromTemplate: vi.fn(),
     templates: [],
     openSettings: vi.fn(),
     ...patch,
@@ -181,12 +182,13 @@ function template(id: string, patch: Partial<PromptTemplate> = {}): PromptTempla
 }
 
 describe("templates", () => {
-  it("start a project's own template in its project, with its workspace", () => {
+  it("start a project's own template in its project, leaving its workspace to the template", () => {
     const i = input({ templates: [template("t", { projectId: "p2", workspace: "local" })] });
     const t = item(i, "template:t")!;
     expect(t).toMatchObject({ label: "Template t", hint: "api" });
     t.run!();
-    expect(i.newThread).toHaveBeenCalledWith("p2", "local", "t");
+    expect(i.newThreadFromTemplate).toHaveBeenCalledWith("p2", "t");
+    expect(i.newThread).not.toHaveBeenCalled();
   });
 
   it("ask which project a global template starts in, the default project first", () => {
@@ -195,18 +197,29 @@ describe("templates", () => {
     const page = { ...i, page: "template:g" as const };
     expect(ids(page, "Projects")).toEqual(["template-in:p2", "template-in:p1"]);
     item(page, "template-in:p1")!.run!();
-    expect(i.newThread).toHaveBeenCalledWith("p1", "worktree", "g");
+    expect(i.newThreadFromTemplate).toHaveBeenCalledWith("p1", "g");
   });
 
   it("start a global template straight away when there's only one project", () => {
     const i = input({ projects: [projects[0]], templates: [template("g")] });
     item(i, "template:g")!.run!();
-    expect(i.newThread).toHaveBeenCalledWith("p1", "worktree", "g");
+    expect(i.newThreadFromTemplate).toHaveBeenCalledWith("p1", "g");
   });
 
   it("leave out snippets, and are found by name", () => {
-    const i = input({ templates: [template("a", { name: "Review a PR" }), template("b", { name: "Fix flaky test" }), template("s", { kind: "snippet", name: "Review notes" })] });
+    const i = input({ templates: [template("b", { name: "Fix flaky test" }), template("a", { name: "Review a PR" }), template("s", { kind: "snippet", name: "Review notes" })] });
     expect(ids(i, "Templates")).toEqual(["template:b", "template:a"]);
     expect(ids({ ...i, search: "review" }, "Templates")).toEqual(["template:a"]);
+  });
+
+  it("leave out a template whose project is gone, and global ones while there are no projects", () => {
+    expect(item(input({ templates: [template("t", { projectId: "gone" })] }), "template:t")).toBeUndefined();
+    expect(headings(input({ projects: [], templates: [template("g")] }))).not.toContain("Templates");
+  });
+
+  it("show nothing on the page of a template that was deleted, and name the template on its page", () => {
+    expect(paletteGroups(input({ page: "template:missing" }))).toEqual([]);
+    expect(pageTitle("template:g", [template("g", { name: "Review" })])).toBe("Start “Review” in…");
+    expect(pageTitle("snooze", [])).toBe("Snooze for…");
   });
 });

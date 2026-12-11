@@ -12,6 +12,7 @@ import {
   type EffortLevel,
   EFFORT_LEVELS,
   PERMISSION_MODES,
+  WORKSPACES,
   type LinkRole,
   type LinkSource,
   type MessageAttachment,
@@ -945,7 +946,7 @@ export class Backend {
       projectId,
       name,
       text: input.text,
-      workspace: oneOf(input.workspace, ["worktree", "local"] as const, "workspace"),
+      workspace: oneOf(input.workspace, WORKSPACES.map((w) => w.value), "workspace"),
       permissionMode: oneOf(input.permissionMode, PERMISSION_MODES.map((m) => m.value), "permission mode"),
       model,
       effort: oneOf(input.effort, EFFORT_LEVELS.map((e) => e.value), "reasoning effort"),
@@ -995,12 +996,11 @@ export class Backend {
       this.forgetQueue(t.id);
       this.options.browser?.close(t.id);
     }
-    const hadTemplates = this.store.listTemplates().some((t) => t.projectId === id);
     this.store.deleteProject(id);
     for (const t of threads) this.images?.removeThread(t.id);
     this.emit({ type: "projects-changed" });
     // Its own templates and snippets went with it.
-    if (hadTemplates) this.emit({ type: "templates-changed" });
+    this.emit({ type: "templates-changed" });
   }
 
   // Threads

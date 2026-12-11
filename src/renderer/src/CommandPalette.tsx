@@ -32,7 +32,9 @@ export function CommandPalette(props: {
   /** The project ⌘N starts a thread in. */
   defaultProjectId: string | null;
   openThread: (threadId: string) => void;
-  newThread: (projectId: string, workspace: Workspace, templateId?: string) => void;
+  newThread: (projectId: string, workspace: Workspace) => void;
+  /** Opens the new thread page filled in from a template. */
+  newThreadFromTemplate: (projectId: string, templateId: string) => void;
   /** Every template and snippet. */
   templates: readonly PromptTemplate[];
   openSettings: () => void;
@@ -69,6 +71,7 @@ export function CommandPalette(props: {
     defaultProjectId: props.defaultProjectId,
     openThread: props.openThread,
     newThread: props.newThread,
+    newThreadFromTemplate: props.newThreadFromTemplate,
     templates: props.templates,
     openSettings: props.openSettings,
   };
