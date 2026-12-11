@@ -58,19 +58,20 @@ export class FakeGitHub implements GitHub {
   put(repo: string, item: FakeItem): FakeItem {
     const items = this.repos.get(repo.toLowerCase()) ?? new Map<number, FakeItem>();
     this.repos.set(repo.toLowerCase(), items);
-    items.set(item.number, { ...item });
-    return item;
+    const stored = { ...item };
+    items.set(item.number, stored);
+    return stored;
   }
 
   get(repo: string, number: number): FakeItem | undefined {
     return this.repos.get(repo.toLowerCase())?.get(number);
   }
 
-  /** Opens a PR from `head` in `repo` (the default one if not given), numbered after everything there. */
-  openPr(head: string, title: string, repo = this.repo, draft = false): FakeItem {
-    const items = this.repos.get(repo.toLowerCase());
+  /** Opens a PR from `head` in its repository, numbered after everything there. */
+  openPr(head: string, title: string): FakeItem {
+    const items = this.repos.get(this.repo.toLowerCase());
     const number = Math.max(0, ...(items ? items.keys() : [])) + 1;
-    return this.put(repo, { kind: "github-pr", number, title, state: draft ? "draft" : "open", head });
+    return this.put(this.repo, { kind: "github-pr", number, title, state: "open", head });
   }
 
   /** Sets the state of an issue or PR. */
@@ -80,9 +81,9 @@ export class FakeGitHub implements GitHub {
     item.state = state;
   }
 
-  /** The open (or draft) PRs from `head`, newest first. */
-  openPrsFrom(head: string, repo = this.repo): FakeItem[] {
-    const items = this.repos.get(repo.toLowerCase());
+  /** The open (or draft) PRs from `head` in its repository, newest first. */
+  openPrsFrom(head: string): FakeItem[] {
+    const items = this.repos.get(this.repo.toLowerCase());
     return [...(items?.values() ?? [])].filter((i) => i.head === head && (i.state === "open" || i.state === "draft")).reverse();
   }
 }

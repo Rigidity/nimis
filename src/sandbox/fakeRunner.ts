@@ -176,8 +176,8 @@ export class FakeRunner implements AgentRunner {
   private runPrTrigger(trigger: keyof typeof PR_TRIGGERS): PrOutcome {
     const github = this.github;
     if (!github) return { text: "gh: the fake agent has no fake GitHub to work in.", failed: true };
+    if (trigger === "openpr") return { text: `https://github.com/${github.repo}/pull/${github.openPr(this.branch, `Work from ${this.branch}`).number}\n`, failed: false };
     const { state, done } = PR_TRIGGERS[trigger];
-    if (!state) return { text: `https://github.com/${github.repo}/pull/${github.openPr(this.branch, `Work from ${this.branch}`).number}\n`, failed: false };
     const pr = github.openPrsFrom(this.branch)[0];
     if (!pr) return { text: `no open pull requests found for branch "${this.branch}"`, failed: true };
     github.setState(github.repo, pr.number, state);
@@ -419,9 +419,9 @@ export function useFakeTranscriptFile(file: string): void {
   for (const [id, uuids] of Object.entries(JSON.parse(readFileSync(file, "utf8")) as Record<string, string[]>)) transcripts.set(id, uuids);
 }
 
-/** The fake agent's PR triggers: what each runs, and what it does to the thread's PR in the fake GitHub (opens one, without a state). */
+/** The fake agent's PR triggers: what each runs, and for merging and closing, what it does to the thread's PR in the fake GitHub. */
 const PR_TRIGGERS = {
-  openpr: { command: (branch: string) => `git push -u origin ${branch} && gh pr create --fill`, description: "Open a PR", state: null, done: "" },
+  openpr: { command: (branch: string) => `git push -u origin ${branch} && gh pr create --fill`, description: "Open a PR" },
   mergepr: { command: () => "gh pr merge --squash", description: "Merge the PR", state: "merged", done: "Squashed and merged" },
   closepr: { command: () => "gh pr close", description: "Close the PR", state: "closed", done: "Closed" },
 } as const;

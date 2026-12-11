@@ -339,8 +339,8 @@ export class Backend {
    */
   private settleWaiting = new Set<string>();
   /**
-   * Threads whose last turn the user stopped. Like one that failed (its status is "error"), such a
-   * thread needs a look, so it isn't settled on its own until it runs again.
+   * Threads whose last finished turn the user stopped. Like one that failed (its status is "error"),
+   * such a thread needs a look, so it isn't settled on its own until a turn ends well.
    */
   private lastTurnStopped = new Set<string>();
   /**
@@ -355,7 +355,7 @@ export class Backend {
     private emit: (event: BackendEvent) => void,
     private createRunner: RunnerFactory = (thread, hooks) => new ThreadRunner(thread, hooks),
     private titler: Titler = new SdkTitler(),
-    private github: GitHub = new GhCli(),
+    github: GitHub = new GhCli(),
     private options: BackendOptions = {},
   ) {
     this.githubAsker = new GitHubAsker(github, () => this.now());
@@ -1268,7 +1268,6 @@ export class Backend {
       }));
       this.runners.set(threadId, created);
     }
-    this.lastTurnStopped.delete(threadId);
     this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages }]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null });
@@ -1300,6 +1299,7 @@ export class Backend {
       const failed = resultFailed(message);
       if (wasInterrupted && failed) this.appendEvent(threadId, { kind: "interrupted" });
       if (wasInterrupted) this.lastTurnStopped.add(threadId);
+      else this.lastTurnStopped.delete(threadId);
       const stillBusy = this.answered(threadId, answeredUuids(message));
       const error = failed && !wasInterrupted ? resultFailure(message) : null;
       // A queued follow-up is still running even if this turn failed; the failure stays in the timeline.
@@ -2081,13 +2081,14 @@ export class Backend {
     const changed = (this.changedDuringCheck = new Set());
     try {
       for (const [key, { repo, cwd, numbers, heads }] of asks) {
-        if (this.quitting || this.githubAsker.unavailable) return;
+        if (this.quitting) return;
         const answer = await this.githubAsker.ask(repo, cwd, [...numbers], [...heads]);
         if (answer) answers.set(key, answer);
       }
     } finally {
       this.changedDuringCheck = null;
     }
+    if (this.quitting) return;
 
     for (const [threadId, { branchRepo }] of asked) {
       const thread = this.store.getThread(threadId);
@@ -2123,22 +2124,14 @@ export class Backend {
     if (!this.settleWaiting.has(threadId)) return;
     const thread = this.store.getThread(threadId);
     const prs = thread?.links.filter((l) => l.kind === "github-pr") ?? [];
-    if (
-      !thread ||
-      thread.settledAt !== null ||
-      this.deleting.has(threadId) ||
-      // A failed or stopped turn needs a look, whatever happened to the PRs meanwhile.
-      thread.status === "error" ||
-      this.lastTurnStopped.has(threadId) ||
-      !this.getSettings().autoSettleMerged ||
-      !prs.length ||
-      !prs.every((l) => DONE_STATES.has(l.state))
-    ) {
+    if (!thread || thread.settledAt !== null || this.deleting.has(threadId) || !this.getSettings().autoSettleMerged || !prs.length || !prs.every((l) => DONE_STATES.has(l.state))) {
       this.settleWaiting.delete(threadId);
       return;
     }
     if (isBusy(thread.status) || isSettingUp(thread.status) || this.pending.has(threadId) || this.hasPendingApproval(threadId)) return;
     this.settleWaiting.delete(threadId);
+    // A failed or stopped turn needs a look, whatever happened to the PRs meanwhile.
+    if (thread.status === "error" || this.lastTurnStopped.has(threadId)) return;
     this.appendEvent(threadId, { kind: "auto-settled", links: prs });
     this.settleThread(threadId).catch((err) => console.warn(`[nimis] Couldn't settle thread ${threadId}: ${errorMessage(err)}`));
   }

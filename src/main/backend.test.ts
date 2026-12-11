@@ -10,6 +10,7 @@ import { FakeTitler } from "../sandbox/fakeTitler";
 import { commit, isAlive, makeBackend, makeClone, makeProject, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
 import { Backend, type BackendOptions } from "./backend";
 import { GitHubUnavailable } from "./github";
+import { parseGitHubRef } from "./links";
 import { threadLinkFor } from "../renderer/src/linkView";
 import { MIGRATIONS, Store } from "./db";
 import type { Calibration } from "./usage";
@@ -2749,6 +2750,30 @@ describe("link status and auto-settle", () => {
     expect(t.link(failed, "acme/app#2")?.state).toBe("merged");
     expect(t.thread(stopped)!.settledAt).toBeNull();
     expect(t.thread(failed)!.settledAt).toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("settles a thread that was stopped once a later turn ends well, including a follow-up queued before the stop", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    t.backend.sendMessage(id, "slow");
+    await waitFor(() => t.statusOf(id) === "running", "the turn");
+    await t.backend.interruptThread(id);
+    await waitFor(() => t.statusOf(id) === "idle", "the turn to stop");
+    await t.send(id, "mergepr");
+    await waitFor(() => t.thread(id)!.settledAt !== null, "the thread to settle");
+    // Stopped with a follow-up queued: the follow-up's turn ends well, during which the PR is merged.
+    const queued = await t.start("openpr");
+    const ref = t.thread(queued)!.links[0].ref;
+    t.backend.sendMessage(queued, "slow");
+    await waitFor(() => t.statusOf(queued) === "running", "the turn");
+    t.backend.sendMessage(queued, "slow, then more");
+    await t.backend.interruptThread(queued);
+    await waitFor(() => t.results(queued).length === 2, "the stopped turn");
+    t.github.setState("acme/app", parseGitHubRef(ref)!.number, "merged");
+    await t.backend.refreshLinks();
+    await waitFor(() => t.thread(queued)!.settledAt !== null, "the thread to settle after its follow-up");
+    expect(t.results(queued)).toHaveLength(3);
     t.backend.shutdown();
   });
 

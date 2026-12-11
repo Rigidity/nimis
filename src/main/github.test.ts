@@ -1,8 +1,8 @@
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { tempDir } from "../test/helpers";
-import { buildQuery, GhCli, GitHubUnavailable, parseAnswer } from "./github";
+import { buildQuery, GhCli, type GitHub, type GitHubAnswer, GitHubAsker, type GitHubQuery, GitHubUnavailable, parseAnswer } from "./github";
 
 /** What gh printed for a query like buildQuery's against cli/cli (numbers 1 and 99999999, branch "trunk"), shortened. */
 const CLI_OUTPUT = JSON.stringify({
@@ -113,5 +113,108 @@ describe("GhCli", () => {
     const err = await offline.gh.query({ repo: "a/b", numbers: [1], heads: [] }, offline.dir, signal).catch((e: unknown) => e);
     expect(err).not.toBeInstanceOf(GitHubUnavailable);
     expect((err as Error).message).toBe("error connecting to api.github.com");
+  });
+});
+
+describe("GitHubAsker", () => {
+  /** A GitHub that answers each number with an open PR and each branch with none, unless `fail` is set. */
+  function stub() {
+    const calls: GitHubQuery[] = [];
+    const signals: AbortSignal[] = [];
+    let fail: Error | null = null;
+    let hold: Promise<void> | null = null;
+    const github: GitHub = {
+      async query(q, _cwd, signal): Promise<GitHubAnswer> {
+        calls.push(q);
+        signals.push(signal);
+        if (hold) await hold;
+        if (fail) throw fail;
+        return {
+          items: Object.fromEntries(q.numbers.map((n) => [n, { kind: "github-pr", number: n, title: `#${n}`, state: "open" }])),
+          heads: Object.fromEntries(q.heads.map((h) => [h, []])),
+        };
+      },
+    };
+    let clock = 0;
+    const asker = new GitHubAsker(github, () => clock);
+    return {
+      asker,
+      calls,
+      signals,
+      fail: (err: Error | null) => (fail = err),
+      hold: (p: Promise<void> | null) => (hold = p),
+      tick: (ms: number) => (clock += ms),
+    };
+  }
+  const ask = (asker: GitHubAsker, numbers = [1], heads: string[] = []) => asker.ask("acme/app", "/", numbers, heads);
+
+  it("asks in batches of at most 50 numbers and 20 branches, and puts the answers together", async () => {
+    const t = stub();
+    const numbers = Array.from({ length: 120 }, (_, i) => i + 1);
+    const heads = Array.from({ length: 45 }, (_, i) => `b${i}`);
+    const answer = await ask(t.asker, numbers, heads);
+    expect(t.calls.map((c) => [c.numbers.length, c.heads.length])).toEqual([
+      [50, 20],
+      [50, 20],
+      [20, 5],
+    ]);
+    expect(Object.keys(answer!.items)).toHaveLength(120);
+    expect(Object.keys(answer!.heads)).toHaveLength(45);
+  });
+
+  it("backs a repository off after a failure, doubling, and starts over after a success, logging each run of failures once", async () => {
+    const t = stub();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    t.fail(new Error("offline"));
+    expect(await ask(t.asker)).toBeNull();
+    expect(await ask(t.asker)).toBeNull();
+    expect(t.calls).toHaveLength(1);
+    t.tick(5 * 60_000);
+    expect(await ask(t.asker)).toBeNull();
+    t.tick(5 * 60_000);
+    expect(await ask(t.asker)).toBeNull();
+    expect(t.calls).toHaveLength(2); // Ten minutes after the second failure.
+    t.tick(5 * 60_000);
+    t.fail(null);
+    expect(await ask(t.asker)).not.toBeNull();
+    t.fail(new Error("offline"));
+    expect(await ask(t.asker)).toBeNull();
+    t.tick(5 * 60_000);
+    expect(await ask(t.asker)).toBeNull();
+    expect(t.calls).toHaveLength(5); // Five minutes again after a success.
+    expect(warn).toHaveBeenCalledTimes(2);
+    warn.mockRestore();
+  });
+
+  it("asks nothing for 15 minutes when gh can't be used, logging each outage once", async () => {
+    const t = stub();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    t.fail(new GitHubUnavailable("gh isn't installed"));
+    expect(await ask(t.asker)).toBeNull();
+    expect(t.asker.unavailable).toBe(true);
+    expect(await t.asker.ask("other/repo", "/", [1], [])).toBeNull();
+    expect(t.calls).toHaveLength(1);
+    t.tick(15 * 60_000);
+    t.fail(null);
+    expect(await ask(t.asker)).not.toBeNull();
+    t.fail(new GitHubUnavailable("gh isn't installed"));
+    expect(await ask(t.asker)).toBeNull();
+    expect(warn).toHaveBeenCalledTimes(2);
+    warn.mockRestore();
+  });
+
+  it("cancels a call in progress when stopped, and asks nothing after", async () => {
+    const t = stub();
+    let release!: () => void;
+    t.hold(new Promise((r) => (release = r)));
+    const pending = ask(t.asker);
+    await Promise.resolve();
+    t.asker.stop();
+    expect(t.signals[0].aborted).toBe(true);
+    t.fail(new Error("aborted"));
+    release();
+    expect(await pending).toBeNull();
+    expect(await ask(t.asker)).toBeNull();
+    expect(t.calls).toHaveLength(1);
   });
 });
