@@ -196,10 +196,13 @@ function failedCheck(node: Node): FailedCheck | null {
   return check;
 }
 
-/** Whether a check run or commit status hasn't finished. */
+/**
+ * Whether a check run or commit status is still working. One waiting on something that may never come
+ * (a deployment's approval, a required status nothing has reported) isn't, so failures around it are told.
+ */
 function isRunning(node: Node): boolean {
-  if (node.__typename === "CheckRun") return node.status !== "COMPLETED";
-  return node.__typename === "StatusContext" && (node.state === "PENDING" || node.state === "EXPECTED");
+  if (node.__typename === "CheckRun") return node.status === "QUEUED" || node.status === "IN_PROGRESS" || node.status === "REQUESTED";
+  return node.__typename === "StatusContext" && node.state === "PENDING";
 }
 
 /** A PR's checks and reviews from the PR_STATUS_FIELDS of a GraphQL answer. */

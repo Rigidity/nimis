@@ -84,6 +84,9 @@ describe("parseAnswer", () => {
                     { __typename: "StatusContext", context: "ci/legacy", state: "ERROR", description: "Broke", targetUrl: "https://legacy/3" },
                     { __typename: "StatusContext", context: "ci/ok", state: "SUCCESS", description: null, targetUrl: null },
                     { __typename: "StatusContext", context: "ci/queued", state: "PENDING", description: null, targetUrl: null },
+                    // Waiting on something that may never come: not running.
+                    { __typename: "CheckRun", name: "deploy", status: "WAITING", conclusion: null, title: null, summary: null, detailsUrl: null },
+                    { __typename: "StatusContext", context: "ci/required", state: "EXPECTED", description: null, targetUrl: null },
                   ],
                 },
               },

@@ -3619,10 +3619,12 @@ describe("link status and auto-settle", () => {
     await refresh();
     expect(notes()).toEqual([]);
     // Once it's done, both failures in one note.
-    t.github.setStatus("acme/app", number, { failed: [{ name: "lint", url: null, summary: null }, { name: "test", url: "https://ci.example/1", summary: "2 tests failed" }], running: 0 });
+    t.github.setStatus("acme/app", number, { failed: [{ name: "lint", url: null, summary: "see other/lib#45" }, { name: "test", url: "https://ci.example/1", summary: "2 tests failed" }], running: 0 });
     await refresh();
     expect(notes()).toHaveLength(1);
-    expect(notes()[0]).toContain(`Checks failed on PR ${ref}:\n- \`lint\`\n- \`test\`: 2 tests failed (https://ci.example/1)`);
+    // What CI said isn't taken as something the thread works on.
+    expect(t.link(id, "other/lib#45")).toBeUndefined();
+    expect(notes()[0]).toContain(`Checks failed on PR ${ref}:\n- \`lint\`: see other/lib#45\n- \`test\`: 2 tests failed (https://ci.example/1)`);
     // Unchanged: nothing more, even after the turn the note started looked at GitHub again.
     await refresh();
     expect(notes()).toHaveLength(1);
@@ -3665,6 +3667,54 @@ describe("link status and auto-settle", () => {
     await t.backend.refreshLinks(id);
     await waitFor(() => t.statusOf(id) === "idle", "the turn");
     expect(users()).toBe(before + 1);
+    t.backend.shutdown();
+  });
+
+  it("doesn't tell a thread about a PR nimis only guessed it implements, until someone says it does", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ notifyPrActivity: true });
+    t.github.put("acme/app", { kind: "github-pr", number: 7, title: "A colleague's", state: "open", status: { head: "a", checks: null, failed: [], running: 0, review: null, unresolved: 0 } });
+    const id = await t.start("this broke our build, fixes #7", "local");
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, "acme/app#7")).toMatchObject({ role: "implementing", source: "auto", pr: { unresolved: 0 } });
+    const users = () => t.backend.getEvents(id).filter((e) => e.event.kind === "user").length;
+    const before = users();
+    t.github.setStatus("acme/app", 7, { unresolved: 2 });
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, "acme/app#7")?.pr?.unresolved).toBe(2);
+    expect(users()).toBe(before);
+    // Marked as implementing by the user: news from then on.
+    t.backend.setLinkRole(id, t.link(id, "acme/app#7")!.id, "implementing");
+    t.github.setStatus("acme/app", 7, { unresolved: 3 });
+    await t.backend.refreshLinks(id);
+    await waitFor(() => t.statusOf(id) === "idle", "the turn");
+    expect(users()).toBe(before + 1);
+    t.backend.shutdown();
+  });
+
+  it("doesn't let a note jump ahead of a paused queue", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ notifyPrActivity: true });
+    const id = await t.start("openpr");
+    const { number } = t.pr(id);
+    await t.backend.refreshLinks(id);
+    // Stopped with a message queued: the queue waits for the user.
+    t.backend.sendMessage(id, "slow");
+    await waitFor(() => t.statusOf(id) === "running", "the slow turn");
+    t.backend.sendMessage(id, "queued");
+    await t.backend.interruptThread(id);
+    await waitFor(() => t.statusOf(id) === "idle", "the stop");
+    const users = () => t.backend.getEvents(id).filter((e) => e.event.kind === "user").length;
+    const before = users();
+    t.github.setStatus("acme/app", number, { review: "changes-requested" });
+    await t.backend.refreshLinks(id);
+    expect(users()).toBe(before);
+    expect(t.statusOf(id)).toBe("idle");
+    t.backend.resumeQueue(id);
+    await waitFor(() => t.statusOf(id) === "idle" && t.backend.getQueue(id).items.length === 0, "the queue");
+    await t.backend.refreshLinks(id);
+    await waitFor(() => t.statusOf(id) === "idle", "the note's turn");
+    expect(t.backend.getEvents(id).some((e) => e.event.kind === "user" && e.event.text.startsWith(NIMIS_NOTE))).toBe(true);
     t.backend.shutdown();
   });
 
@@ -3715,7 +3765,7 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
-  it("keeps a PR's old status while its thread can't take a note, and tells it later", async () => {
+  it("shows a PR's new status while its thread can't take a note, and tells it later", async () => {
     const t = await ghProject();
     await t.backend.updateSettings({ notifyPrActivity: true });
     const id = await t.start("openpr");
@@ -3727,12 +3777,21 @@ describe("link status and auto-settle", () => {
     rmSync(cwd, { recursive: true, force: true });
     t.github.setStatus("acme/app", number, { review: "changes-requested" });
     await t.backend.refreshLinks(id);
-    expect(t.link(id, ref)?.pr?.review).toBe("review-required");
+    // The chip shows it at once; the thread hears about it once it can.
+    expect(t.link(id, ref)?.pr?.review).toBe("changes-requested");
+    expect(users()).toBe(before);
+    t.github.setStatus("acme/app", number, { unresolved: 2 });
+    await t.backend.refreshLinks(id);
     expect(users()).toBe(before);
     mkdirSync(cwd);
     await t.backend.refreshLinks(id);
     await waitFor(() => t.statusOf(id) === "idle", "the turn");
-    expect(t.link(id, ref)?.pr?.review).toBe("changes-requested");
+    const notes = t.backend.getEvents(id).flatMap((e) => (e.event.kind === "user" && e.event.text.startsWith(NIMIS_NOTE) ? [e.event.text] : []));
+    // One note, with everything since it was last told.
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain("a reviewer requested changes; 2 new unresolved review threads");
+    await t.backend.refreshLinks(id);
+    await waitFor(() => t.statusOf(id) === "idle", "the turn");
     expect(users()).toBe(before + 1);
     t.backend.shutdown();
   });

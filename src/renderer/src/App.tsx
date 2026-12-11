@@ -2230,7 +2230,7 @@ function SettingsView({
         <SettingRow
           id="notify-pr-activity"
           title="Tell threads about failed checks and review comments"
-          description="When checks fail, a reviewer requests changes or new review comments arrive on a PR a thread is implementing, nimis sends the thread a message about it, so it can fix them. Each message starts a turn. Checks and reviews show on linked PRs either way."
+          description="When checks fail, a reviewer requests changes or new review comments arrive on a PR a thread is implementing (opened from its branch, or marked as implementing by you or an agent), nimis sends the thread a message about it, so it can fix them. Each message starts a turn. Checks and reviews show on linked PRs either way."
         >
           <Checkbox id="notify-pr-activity" checked={draft.notifyPrActivity} onCheckedChange={(v) => set("notifyPrActivity", v === true)} />
         </SettingRow>

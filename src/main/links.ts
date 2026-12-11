@@ -541,6 +541,8 @@ export function mergeLink(
   } else {
     next.source = source;
     if (found.role) next.role = found.role;
+    // Not looked at while it was removed: the next look starts afresh.
+    if (existing.dismissed && found.pr === undefined) next.pr = null;
     next.dismissed = false;
   }
   const changed = (Object.keys(next) as (keyof LinkRecord)[]).some((k) => next[k] !== existing[k]);

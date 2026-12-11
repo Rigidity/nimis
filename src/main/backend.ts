@@ -93,7 +93,7 @@ import {
   pickGitHubRepo,
   type ToolCall,
 } from "./links";
-import { prActivity, prActivityMessage } from "./prActivity";
+import { NIMIS_NOTE, prActivity, prActivityMessage } from "./prActivity";
 import { nimisMcp } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import type { PromptTemplate, TemplateInput } from "@shared/templates";
@@ -103,7 +103,7 @@ import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
 import { messageContent, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
-import type { ChangeSection, ChangeTotals, ThreadChanges } from "@shared/types";
+import type { ChangeSection, ChangeTotals, PrStatus, ThreadChanges } from "@shared/types";
 import { type AgentRunner, readTranscript, type RunnerFactory, type SafetyCheck, ThreadRunner, type TranscriptReader } from "./runner";
 import { answeredUuids, inOwnTurn, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
@@ -468,6 +468,11 @@ export class Backend {
    * the user resumes it or the queue empties.
    */
   private queuePaused = new Map<string, string>();
+  /**
+   * PR links with news a thread couldn't be told yet (it was setting up, say), by link id: the status
+   * that news is measured from. Kept in memory, so a restart forgets it.
+   */
+  private untoldSince = new Map<string, PrStatus>();
   /**
    * Queued messages open in an editor, which are held until editing ends, with the editor holding each
    * (see QueuedMessage.editor). In memory only: a restart closes every editor.
@@ -1498,7 +1503,8 @@ export class Backend {
   private sendNow(threadId: string, text: string, attachments: MessageAttachment[], steer = false): void {
     const uuid = randomUUID();
     this.appendEvent(threadId, { kind: "user", text, uuid, ...withAttachments(attachments) });
-    this.detectLinks(threadId, (ctx) => linksInUserText(text, ctx));
+    // nimis's own notes quote CI output, which can name anything.
+    if (!text.startsWith(NIMIS_NOTE)) this.detectLinks(threadId, (ctx) => linksInUserText(text, ctx));
     // Waiting to be resumed after a restart: the resume sends it along with the rest.
     const held = this.resumes.get(threadId);
     if (held) held.push({ text, uuid, ...withAttachments(attachments) });
@@ -3067,17 +3073,25 @@ export class Backend {
         const item = ref && answers.get(ref.repo.toLowerCase())?.items[ref.number];
         if (item) found.push({ ...githubLink(ref.repo, item.kind, item.number), title: item.title, state: item.state, pr: item.pr });
       }
+      /** PRs opened from the thread's own branch. */
+      const ownPrs = new Set<string>();
       for (const pr of (branchRepo && answers.get(branchRepo.toLowerCase())?.heads[thread.branch!]) || []) {
         // Opened from the thread's own branch: the thread is working on it.
+        ownPrs.add(`${branchRepo}#${pr.number}`.toLowerCase());
         found.push({ ...githubLink(branchRepo!, "github-pr", pr.number), role: "implementing", upgrades: true, title: pr.title, state: pr.state, pr: pr.pr });
       }
       const fresh = found.filter((f) => !changed.has(`${threadId} ${f.ref.toLowerCase()}`));
-      const notes = this.prNotes(thread, fresh);
-      // A thread that can't take a message now keeps the PR's old status, so it's told on a later look.
-      const held = notes.length && !this.canTakeNote(thread) ? new Set(notes.map((n) => n.ref.toLowerCase())) : null;
-      const saving = held ? fresh.map((f) => (held.has(f.ref.toLowerCase()) ? { ...f, pr: undefined } : f)) : fresh;
-      if (saving.length) this.saveLinks(threadId, saving, "auto");
-      if (!held) for (const note of notes) this.sendNimisNote(threadId, note.text);
+      const notes = this.prNotes(thread, fresh, ownPrs);
+      if (fresh.length) this.saveLinks(threadId, fresh, "auto");
+      if (notes.length && this.canTakeNote(thread)) {
+        for (const note of notes) {
+          this.untoldSince.delete(note.linkId);
+          this.sendNimisNote(threadId, note.text);
+        }
+      } else {
+        // Told on a later look, measured from what the thread last heard about.
+        for (const note of notes) if (!this.untoldSince.has(note.linkId)) this.untoldSince.set(note.linkId, note.before);
+      }
       // What GitHub has now answered about counts again, if it was waiting for that after an unsettle.
       const unchecked = this.uncheckedSinceSettled.get(threadId);
       for (const ref of unchecked ?? []) {
@@ -3089,11 +3103,13 @@ export class Backend {
 
   /**
    * The messages to send a thread about new failed checks and review comments on the PRs it's
-   * implementing, as GitHub now reports them in `found`, by link ref; none unless
-   * Settings.notifyPrActivity is on. A PR not looked at since the thread was settled starts afresh,
-   * since what happened meanwhile is what the user came back to.
+   * implementing, as GitHub now reports them in `found`, with the status each is measured from; none
+   * unless Settings.notifyPrActivity is on. Only PRs the thread surely works on count: ones opened
+   * from its branch (`ownPrs`), and ones you or an agent marked as implementing; nimis's own guess
+   * from a mention could be anyone's PR. A PR not looked at since the thread was settled starts
+   * afresh, since what happened meanwhile is what the user came back to.
    */
-  private prNotes(thread: Thread, found: FoundLink[]): { ref: string; text: string }[] {
+  private prNotes(thread: Thread, found: FoundLink[], ownPrs: Set<string>): { linkId: string; before: PrStatus; text: string }[] {
     if (!this.getSettings().notifyPrActivity || thread.settledAt !== null) return [];
     const unchecked = this.uncheckedSinceSettled.get(thread.id);
     // The thread's own PR is found twice, by number and by branch: one message for it.
@@ -3103,14 +3119,24 @@ export class Backend {
       const ref = parseGitHubRef(f.ref);
       if (!ref || !link || link.kind !== "github-pr" || link.role !== "implementing" || f.pr === undefined || seen.has(link.id)) return [];
       seen.add(link.id);
-      if (unchecked?.has(link.ref.toLowerCase())) return [];
-      const activity = prActivity(link.pr, f.pr);
-      return activity ? [{ ref: link.ref, text: prActivityMessage(ref.repo, ref.number, activity) }] : [];
+      if (link.source === "auto" && !ownPrs.has(link.ref.toLowerCase())) return [];
+      if (unchecked?.has(link.ref.toLowerCase())) {
+        this.untoldSince.delete(link.id);
+        return [];
+      }
+      const before = this.untoldSince.get(link.id) ?? link.pr;
+      const activity = prActivity(before, f.pr);
+      if (!activity) this.untoldSince.delete(link.id);
+      return activity && before ? [{ linkId: link.id, before, text: prActivityMessage(ref.repo, ref.number, activity) }] : [];
     });
   }
 
-  /** Whether a message from nimis could be sent to the thread now (see sendMessage). */
+  /**
+   * Whether a message from nimis could be sent to the thread now (see sendMessage), without jumping
+   * ahead of messages the user left paused in its queue.
+   */
   private canTakeNote(thread: Thread): boolean {
+    if (this.queuePaused.has(thread.id) && this.store.listQueue(thread.id).length) return false;
     try {
       this.checkCanSend(thread);
       this.checkUsageStop();

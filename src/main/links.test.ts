@@ -366,6 +366,8 @@ describe("mergeLink", () => {
     // Merged or closed: cleared.
     expect(mergeLink(stored, { ...pr, state: "merged", pr: null }, "auto", fresh)).toMatchObject({ change: "updated", record: { state: "merged", pr: null } });
     expect(mergeLink(undefined, { ...pr, pr: status }, "auto", fresh).record.pr).toEqual(status);
+    // Added back after it was removed (and not looked at meanwhile): the next look starts afresh.
+    expect(mergeLink({ ...stored, dismissed: true }, pr, "user", fresh)).toMatchObject({ change: "added", record: { pr: null } });
   });
 
   it("lets detection upgrade its own link to implementing when the thread changed the PR, never downgrade it", () => {
