@@ -3544,7 +3544,13 @@ export class Backend {
         this.untoldSince.delete(link.id);
         return [];
       }
-      const before = this.untoldSince.get(link.id) ?? link.pr;
+      let untold = this.untoldSince.get(link.id);
+      // Held back before GitHub knew about conflicts: measured from the first answer it gave since.
+      if (untold && untold.conflicts == null && link.pr?.conflicts != null) {
+        untold = { ...untold, conflicts: link.pr.conflicts };
+        this.untoldSince.set(link.id, untold);
+      }
+      const before = untold ?? link.pr;
       const activity = prActivity(before, f.pr);
       if (!activity) this.untoldSince.delete(link.id);
       return activity && before ? [{ linkId: link.id, before, text: prActivityMessage(ref.repo, ref.number, activity), conflicts: activity.conflicts }] : [];

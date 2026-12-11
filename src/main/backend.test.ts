@@ -3731,6 +3731,38 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
+  it("calls the user over to a conflict on a PR first seen with its conflicts unknown, while a note is held back", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ notifyPrActivity: true });
+    const id = await t.start("hello");
+    t.github.put("acme/app", { kind: "github-pr", number: 5, title: "Mine", state: "open", status: { head: "a", checks: null, failed: [], running: 0, review: null, unresolved: 0, conflicts: null } });
+    await t.backend.addLink(id, "acme/app#5", "implementing");
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, "acme/app#5")?.pr?.conflicts).toBeNull();
+    // Stopped with a message queued: notes wait for the user.
+    t.backend.sendMessage(id, "slow");
+    await waitFor(() => t.statusOf(id) === "running", "the slow turn");
+    t.backend.sendMessage(id, "queued");
+    await t.backend.interruptThread(id);
+    await waitFor(() => t.statusOf(id) === "idle", "the stop");
+    const calls = () => t.events.filter((e) => e.type === "thread-attention" && e.threadId === id && e.reason === "pr-conflict").length;
+    // A note held back, measured from a status whose conflicts weren't known.
+    t.github.setStatus("acme/app", 5, { checks: "failing", failed: [{ name: "test", url: null, summary: null }] });
+    await t.backend.refreshLinks(id);
+    t.github.setStatus("acme/app", 5, { conflicts: false });
+    await t.backend.refreshLinks(id);
+    t.github.setStatus("acme/app", 5, { conflicts: true });
+    await t.backend.refreshLinks(id);
+    expect(calls()).toBe(1);
+    t.backend.resumeQueue(id);
+    await waitFor(() => t.statusOf(id) === "idle" && t.backend.getQueue(id).items.length === 0, "the queue");
+    await t.backend.refreshLinks(id);
+    await waitFor(() => t.statusOf(id) === "idle", "the note's turn");
+    const note = t.backend.getEvents(id).findLast((e) => e.event.kind === "user" && e.event.text.startsWith(NIMIS_NOTE));
+    expect(note?.event.kind === "user" && note.event.text).toContain("now conflicts with its base branch");
+    t.backend.shutdown();
+  });
+
   it("doesn't count a merged PR found by its branch as in flux", async () => {
     const t = await ghProject({ githubPollIntervalMs: 60_000, githubBusyPollIntervalMs: 20 });
     await t.backend.updateSettings({ autoSettleMerged: false });
