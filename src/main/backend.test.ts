@@ -3783,13 +3783,21 @@ describe("link status and auto-settle", () => {
     t.github.setStatus("acme/app", number, { unresolved: 2 });
     await t.backend.refreshLinks(id);
     expect(users()).toBe(before);
+    // Removed and added back meanwhile: it starts afresh, so there's nothing to tell.
+    const linkId = t.link(id, ref)!.id;
+    t.backend.removeLink(id, linkId);
+    await t.backend.addLink(id, ref);
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, ref)?.pr?.unresolved).toBe(2);
+    t.github.setStatus("acme/app", number, { unresolved: 3 });
+    await t.backend.refreshLinks(id);
     mkdirSync(cwd);
     await t.backend.refreshLinks(id);
     await waitFor(() => t.statusOf(id) === "idle", "the turn");
     const notes = t.backend.getEvents(id).flatMap((e) => (e.event.kind === "user" && e.event.text.startsWith(NIMIS_NOTE) ? [e.event.text] : []));
-    // One note, with everything since it was last told.
+    // One note, with what happened since the link was added back.
     expect(notes).toHaveLength(1);
-    expect(notes[0]).toContain("a reviewer requested changes; 2 new unresolved review threads");
+    expect(notes[0]).toContain(": 1 new unresolved review thread.");
     await t.backend.refreshLinks(id);
     await waitFor(() => t.statusOf(id) === "idle", "the turn");
     expect(users()).toBe(before + 1);

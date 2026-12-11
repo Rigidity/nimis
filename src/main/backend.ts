@@ -2613,6 +2613,7 @@ export class Backend {
     this.resumes.delete(threadId);
     this.setupResumes.delete(threadId);
     this.forgetQueue(threadId);
+    this.forgetUntold(this.store.getThread(threadId)?.links ?? []);
     const children = this.store.childThreadIds(threadId);
     this.store.deleteThread(threadId);
     this.cleanupTried.delete(threadId);
@@ -2837,6 +2838,8 @@ export class Backend {
     const link = this.mustLink(threadId, linkId);
     if (link.dismissed) return;
     this.store.saveLink({ ...link, dismissed: true, source, updatedAt: Date.now() });
+    // Added back, it starts afresh (see mergeLink).
+    this.untoldSince.delete(linkId);
     this.emitThread(threadId);
   }
 
@@ -3110,7 +3113,11 @@ export class Backend {
    * afresh, since what happened meanwhile is what the user came back to.
    */
   private prNotes(thread: Thread, found: FoundLink[], ownPrs: Set<string>): { linkId: string; before: PrStatus; text: string }[] {
-    if (!this.getSettings().notifyPrActivity || thread.settledAt !== null) return [];
+    if (!this.getSettings().notifyPrActivity || thread.settledAt !== null) {
+      // What happened while notes were off isn't news when they're turned on again.
+      this.forgetUntold(thread.links);
+      return [];
+    }
     const unchecked = this.uncheckedSinceSettled.get(thread.id);
     // The thread's own PR is found twice, by number and by branch: one message for it.
     const seen = new Set<string>();
@@ -3129,6 +3136,11 @@ export class Backend {
       if (!activity) this.untoldSince.delete(link.id);
       return activity && before ? [{ linkId: link.id, before, text: prActivityMessage(ref.repo, ref.number, activity) }] : [];
     });
+  }
+
+  /** Forgets what these links' threads weren't told yet (see untoldSince). */
+  private forgetUntold(links: ThreadLink[]): void {
+    for (const link of links) this.untoldSince.delete(link.id);
   }
 
   /**

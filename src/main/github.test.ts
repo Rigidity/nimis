@@ -85,6 +85,7 @@ describe("parseAnswer", () => {
                     { __typename: "StatusContext", context: "ci/ok", state: "SUCCESS", description: null, targetUrl: null },
                     { __typename: "StatusContext", context: "ci/queued", state: "PENDING", description: null, targetUrl: null },
                     // Waiting on something that may never come: not running.
+                    { __typename: "CheckRun", name: "later", status: "PENDING", conclusion: null, title: null, summary: null, detailsUrl: null },
                     { __typename: "CheckRun", name: "deploy", status: "WAITING", conclusion: null, title: null, summary: null, detailsUrl: null },
                     { __typename: "StatusContext", context: "ci/required", state: "EXPECTED", description: null, targetUrl: null },
                   ],
@@ -96,7 +97,7 @@ describe("parseAnswer", () => {
       },
     };
     const item = parseAnswer({ repo: "a/b", numbers: [7], heads: [] }, JSON.stringify({ data: { repository: { n7: pr } } })).items[7];
-    expect(item.pr).toMatchObject({ head: "abc", checks: "failing", running: 2, review: "changes-requested", unresolved: 2 });
+    expect(item.pr).toMatchObject({ head: "abc", checks: "failing", running: 3, review: "changes-requested", unresolved: 2 });
     expect(item.pr!.failed.map((c) => [c.name, c.url])).toEqual([["test", "https://ci/1"], ["e2e", null], ["ci/legacy", "https://legacy/3"]]);
     expect(item.pr!.failed[0].summary).toMatch(/^2 failed: x+…$/);
     expect(item.pr!.failed[0].summary).toHaveLength(300);

@@ -201,7 +201,8 @@ function failedCheck(node: Node): FailedCheck | null {
  * (a deployment's approval, a required status nothing has reported) isn't, so failures around it are told.
  */
 function isRunning(node: Node): boolean {
-  if (node.__typename === "CheckRun") return node.status === "QUEUED" || node.status === "IN_PROGRESS" || node.status === "REQUESTED";
+  // PENDING is a job held by a concurrency group, which will run; WAITING waits on someone's approval.
+  if (node.__typename === "CheckRun") return node.status === "QUEUED" || node.status === "IN_PROGRESS" || node.status === "REQUESTED" || node.status === "PENDING";
   return node.__typename === "StatusContext" && node.state === "PENDING";
 }
 
