@@ -507,9 +507,15 @@ export function App() {
 
         <div className="flex items-center justify-between pt-3 pr-2.5 pb-1 pl-4 text-xs font-medium text-muted-foreground">
           Projects
-          <IconButton label="Add project" onClick={addProject} className="size-6">
-            <Plus />
-          </IconButton>
+          {/* Labelled, with a folder icon, so it isn't mistaken for the project rows' New thread "+". */}
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={addProject}>
+                <FolderPlus /> Add project
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Add a git repository to run threads in</TooltipContent>
+          </Tooltip>
         </div>
 
         <nav
