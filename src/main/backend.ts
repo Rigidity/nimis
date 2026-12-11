@@ -714,7 +714,9 @@ export class Backend {
     if (this.quitting) return;
     const record: Record<string, RecordedTasks> = {};
     for (const [threadId, tasks] of this.tasks) {
-      const live = [...tasks].filter(([, t]) => t.active && inBackground(tasks, t));
+      // Not tasks a background sub-agent started: they're its own work, which starting it again redoes.
+      const startedInBackground = (t: Task) => t.parent !== null && tasks.has(t.parent) && inBackground(tasks, tasks.get(t.parent)!);
+      const live = [...tasks].filter(([, t]) => t.active && inBackground(tasks, t) && !startedInBackground(t));
       // Stored as JSON, which leaves out the fields a task doesn't have.
       if (live.length) record[threadId] = { tasks: live.map(([id, t]) => ({ id, type: t.type, description: t.description, toolUseId: t.toolUseId })) };
     }
@@ -821,6 +823,9 @@ export class Backend {
     // The note also picks up a turn of the session's own, or tells it about background tasks it lost,
     // standing for none of the user's messages then.
     const nudge = plan.covers.length || ownTurn || lost ? randomUUID() : undefined;
+    // No turn was cut off when the session had received nothing it hadn't answered (a thread whose
+    // background sub-agent was waiting for an approval, say): only its background tasks were lost.
+    const turnEnded = !!lost && (lost.turnEnded || (!plan.covers.length && !ownTurn));
     const resends = plan.resend.map((m) => m.uuid);
     const lostTasks = lost?.tasks.map(({ toolUseId, ...t }): LostTask => {
       const command = toolUseId && t.type === "local_bash" ? commandOf(events, toolUseId) : undefined;
@@ -832,9 +837,9 @@ export class Backend {
       covers: plan.covers,
       ...(resends.length ? { resends } : {}),
       ...(lostTasks ? { lostTasks } : {}),
-      ...(lost?.turnEnded ? { turnEnded: true as const } : {}),
+      ...(turnEnded ? { turnEnded: true as const } : {}),
     });
-    if (nudge) this.startTurn(threadId, lostTasks ? lostTasksNote(lostTasks, !!lost?.turnEnded) : RESUME_NUDGE, nudge, plan.coveredUserMessages);
+    if (nudge) this.startTurn(threadId, lostTasks ? lostTasksNote(lostTasks, turnEnded) : RESUME_NUDGE, nudge, plan.coveredUserMessages);
     for (const m of plan.resend) this.startTurn(threadId, m.text, m.uuid, 1, false, m.attachments);
   }
 

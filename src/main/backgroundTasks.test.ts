@@ -708,4 +708,30 @@ describe("resuming threads whose background tasks a restart ended", () => {
     expect(last.backend.getEvents(thread.id).at(-1)!.event).toMatchObject({ kind: "error", text: expect.stringMatching(/resumed for that 3 times in a row/) });
     last.backend.shutdown();
   });
+
+  it("lists a background sub-agent but not the commands it started", async () => {
+    const t = await project();
+    const thread = await idleThread(t);
+    sendSystem(t, { subtype: "task_started", task_id: "a1", description: "Review the diff", task_type: "local_agent", is_backgrounded: true });
+    sendSystem(t, { subtype: "task_started", task_id: "c1", description: "npm test", task_type: "local_bash", is_backgrounded: false, parent_task_id: "a1" });
+    sendSystem(t, { subtype: "task_started", task_id: "b1", description: "Watch CI", task_type: "local_bash", is_backgrounded: true });
+    expect(t.store.getValue<Record<string, { tasks: { id: string }[] }>>("backgroundTasks")?.[thread.id].tasks.map((x) => x.id)).toEqual(["a1", "b1"]);
+    t.backend.shutdown();
+  });
+
+  it("names lost tasks without saying a turn was cut off when the session was only waiting on a sub-agent's approval", async () => {
+    const t = await project();
+    const thread = await idleThread(t);
+    sendSystem(t, { subtype: "task_started", task_id: "a1", description: "Review the diff", task_type: "local_agent", is_backgrounded: true });
+    // A crash while the background sub-agent's approval was open: the thread is stored as awaiting one.
+    t.store.updateThread(thread.id, { status: "awaiting-approval" });
+    const second = await makeBackend(t.dir);
+    t.backend.shutdown();
+    const sent = sentTexts();
+    await second.backend.resumeInterrupted();
+    expect(resumedEvents(second, thread.id)).toMatchObject([{ covers: [], turnEnded: true, lostTasks: [{ id: "a1" }] }]);
+    expect(sent()[0]).not.toContain(RESUME_NUDGE);
+    await waitFor(() => second.statusOf(thread.id) === "idle", "the resumed turn");
+    second.backend.shutdown();
+  });
 });
