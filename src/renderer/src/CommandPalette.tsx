@@ -33,6 +33,7 @@ export function CommandPalette(props: {
   openThread: (threadId: string) => void;
   newThread: (projectId: string, workspace: Workspace) => void;
   openSettings: () => void;
+  openUsageHistory: () => void;
 }) {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState<Page | null>(null);
@@ -67,6 +68,7 @@ export function CommandPalette(props: {
     openThread: props.openThread,
     newThread: props.newThread,
     openSettings: props.openSettings,
+    openUsageHistory: props.openUsageHistory,
   };
   const groups = props.open ? paletteGroups(input) : [];
   const ids = groups.flatMap((g) => g.items.map((i) => i.id));

@@ -88,6 +88,7 @@ import { type MessageFocus, Timeline } from "./Timeline";
 import { SearchField, SearchResults, useSearch } from "./Search";
 import { liveResults, resultMessage } from "./searchView";
 import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
+import { UsageHistoryView } from "./UsageHistoryView";
 import { UsageMeter, UsageStopBanner } from "./UsageMeter";
 import {
   interruptThread,
@@ -109,7 +110,8 @@ type View =
   /** `request` tells one ask for a new thread from the next, so asking again applies `workspace` again. */
   | { kind: "new-thread"; projectId: string; workspace: Workspace; request: number }
   | { kind: "project-settings"; projectId: string }
-  | { kind: "settings" };
+  | { kind: "settings" }
+  | { kind: "usage-history" };
 
 /** A length of time, roughly: "12m", "5h", "3d". */
 function shortDuration(ms: number): string {
@@ -1047,7 +1049,14 @@ export function App() {
           />
         )}
         {view.kind === "project-settings" && currentProject && <ProjectSettings key={view.projectId} project={currentProject} />}
-        {view.kind === "settings" && settings && <SettingsView settings={settings} onPlan={usage !== null} onSaved={setSettings} />}
+        {view.kind === "settings" && settings && (
+          <SettingsView settings={settings} onPlan={usage !== null} onSaved={setSettings} onOpenUsageHistory={() => setView({ kind: "usage-history" })} />
+        )}
+        {view.kind === "usage-history" && (
+          <FormPage title="Usage history" subtitle="Where usage went: per day, by project and by thread.">
+            <UsageHistoryView onOpenThread={(threadId) => setView({ kind: "thread", threadId })} />
+          </FormPage>
+        )}
       </main>
 
       {/*
@@ -1057,7 +1066,7 @@ export function App() {
       */}
       <div className="drag fixed inset-x-0 top-0 z-10 flex h-8 items-center justify-end gap-2 pr-3">
         <ActivitySummary threads={threads} projects={projects} subagents={subagents} isSeen={isSeen} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
-        <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
+        <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={() => setView({ kind: "usage-history" })} />
       </div>
 
       <CommandPalette
@@ -1076,6 +1085,7 @@ export function App() {
         openThread={(threadId) => setView({ kind: "thread", threadId })}
         newThread={newThread}
         openSettings={() => setView({ kind: "settings" })}
+        openUsageHistory={() => setView({ kind: "usage-history" })}
       />
     </div>
   );
@@ -1775,7 +1785,7 @@ function ProjectSettings({ project }: { project: Project }) {
  * `onPlan`: a session has reported plan usage. Without it (an API key login, or none reported yet)
  * there's nothing to stop work at.
  */
-function SettingsView({ settings, onPlan, onSaved }: { settings: Settings; onPlan: boolean; onSaved: (s: Settings) => void }) {
+function SettingsView({ settings, onPlan, onSaved, onOpenUsageHistory }: { settings: Settings; onPlan: boolean; onSaved: (s: Settings) => void; onOpenUsageHistory: () => void }) {
   const [draft, setDraft] = useState(settings);
   /** A snooze length typed but not added yet; Save adds it. */
   const [snoozeText, setSnoozeText] = useState("");
@@ -1969,6 +1979,11 @@ function SettingsView({ settings, onPlan, onSaved }: { settings: Settings; onPla
             onChange={(v) => set("usageStopPercent", v === "off" ? null : Number(v))}
             disabled={!onPlan}
           />
+        </SettingRow>
+        <SettingRow title="Usage history" description="What threads have used, per day, by project and by thread, from what nimis recorded as their turns finished.">
+          <Button variant="outline" size="sm" onClick={onOpenUsageHistory}>
+            Open
+          </Button>
         </SettingRow>
         <SettingRow
           id="alert-sound"

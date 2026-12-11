@@ -5,6 +5,7 @@ import {
   AlarmClock,
   AlarmClockOff,
   BellDot,
+  ChartColumn,
   Brain,
   CircleCheck,
   Cpu,
@@ -119,6 +120,7 @@ export interface PaletteInput {
   openThread: (threadId: string) => void;
   newThread: (projectId: string, workspace: Workspace) => void;
   openSettings: () => void;
+  openUsageHistory: () => void;
 }
 
 const OPEN_ICONS: Record<OpenTarget, LucideIcon> = { editor: SquareCode, terminal: SquareTerminal, finder: FolderOpen };
@@ -223,6 +225,7 @@ function goToItems(input: PaletteInput): PaletteItem[] {
     });
   }
   items.push({ id: "settings", label: "Settings", keywords: ["preferences", "options"], icon: SettingsIcon, shortcut: "settings", focuses: true, run: input.openSettings });
+  items.push({ id: "usage-history", label: "Usage history", keywords: ["cost", "spend", "limit", "plan"], icon: ChartColumn, focuses: true, run: input.openUsageHistory });
   return items;
 }
 
