@@ -187,6 +187,11 @@ describe("the embedded browser", () => {
     expect(t.backend.getBrowser(thread.id)?.viewport).toBe("desktop");
     t.backend.setBrowserViewport(thread.id, 390);
     expect(t.backend.getBrowser(thread.id)?.viewport).toBe(390);
+    // The panel hears of it (and only once a change is made), so its menu and page follow.
+    expect(t.updates.at(-1)?.state?.viewport).toBe(390);
+    const sent = t.updates.length;
+    t.backend.setBrowserViewport(thread.id, 390);
+    expect(t.updates.length).toBe(sent);
     expect(() => t.backend.setBrowserViewport(thread.id, 12)).toThrow(/A viewport is/);
     expect(() => t.backend.setBrowserViewport(thread.id, "huge" as never)).toThrow(/A viewport is/);
 

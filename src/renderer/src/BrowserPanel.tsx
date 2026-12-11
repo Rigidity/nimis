@@ -85,12 +85,12 @@ const VIEWPORTS: { viewport: BrowserViewport; label: string; detail: string; ico
 
 /** Picks how wide the page lays out; the panel scales it to fit. */
 function ViewportMenu({ viewport, onChange }: { viewport: BrowserViewport; onChange: (viewport: BrowserViewport) => void }) {
-  const known = VIEWPORTS.find((v) => v.viewport === viewport);
-  const label = `Page width: ${known ? known.label : `${viewport} px`}`;
+  const preset = VIEWPORTS.find((v) => v.viewport === viewport);
+  const label = `Page width: ${preset ? preset.label : `${viewport} px`}`;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <PanelButton label={label}>{known?.icon ?? <Smartphone />}</PanelButton>
+        <PanelButton label={label}>{preset?.icon ?? <Smartphone />}</PanelButton>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56">
         <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Lay the page out at</DropdownMenuLabel>
@@ -102,7 +102,7 @@ function ViewportMenu({ viewport, onChange }: { viewport: BrowserViewport; onCha
               <span className="ml-auto text-xs text-muted-foreground">{v.detail}</span>
             </DropdownMenuRadioItem>
           ))}
-          {!known && (
+          {!preset && (
             <DropdownMenuRadioItem value={String(viewport)}>
               Custom
               <span className="ml-auto text-xs text-muted-foreground">{viewport} px</span>
