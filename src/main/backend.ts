@@ -67,9 +67,18 @@ import {
   type ToolCall,
 } from "./links";
 import { nimisMcp } from "./mcp";
+import type { BrowserNavigation, BrowserRect, BrowserState } from "@shared/types";
+import { type BrowserHost, browserPartition } from "./browser";
+import { browserTools } from "./browserTools";
 import { type AgentRunner, readTranscript, type RunnerFactory, ThreadRunner, type TranscriptReader } from "./runner";
 import { answeredUuids, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost } from "./usage";
+
+/**
+ * The system messages kept in a thread's timeline: the session's start, and its tasks' (sub-agents')
+ * lifecycle, which the timeline needs to show their status and totals after a restart.
+ */
+const STORED_SYSTEM = new Set(["init", "task_started", "task_progress", "task_updated", "task_notification"]);
 
 /** Where the last reported plan usage is kept, in the settings table. */
 const USAGE_KEY = "planUsage";
@@ -158,6 +167,8 @@ export interface BackendOptions {
   resumeGapMs?: number;
   /** Reads a session's transcript; the sandbox and tests read the fake agent's. */
   readTranscript?: TranscriptReader;
+  /** The host's embedded browser. Without one, sessions get no browser tools and the browser calls fail. */
+  browser?: BrowserHost;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -238,6 +249,8 @@ export class Backend {
   private setups = new Map<string, Setup>();
   /** Text of the content block each thread is currently streaming. */
   private partials = new Map<string, string>();
+  /** The tasks (sub-agents, background commands) running in each thread's session, by task id. */
+  private tasks = new Map<string, Set<string>>();
   /**
    * Messages sent to each thread's session that no result has answered yet, with how many of the
    * user's messages each stands for (more than one for a resume nudge). The thread is busy until this
@@ -723,6 +736,7 @@ export class Backend {
       this.stopRunner(t.id);
       this.cancelTitling(t.id);
       this.forgetQueue(t.id);
+      this.options.browser?.close(t.id);
     }
     this.store.deleteProject(id);
     this.emit({ type: "projects-changed" });
@@ -1241,8 +1255,9 @@ export class Backend {
       const created: AgentRunner = (runner = this.createRunner(thread, {
         onMessage: (m) => this.onSdkMessage(threadId, m),
         nimis: nimisMcp(this, threadId),
-        requestApproval: (toolName, input, toolUseId, reason, signal) =>
-          this.requestApproval(threadId, toolName, input, toolUseId, reason, signal),
+        requestApproval: (toolName, input, toolUseId, reason, signal, agentId) =>
+          this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId),
+        browserTools: this.options.browser && browserTools(threadId, thread.projectId, this.options.browser),
         onExit: (error) => {
           // A session stopped earlier can finish exiting after a new one has started; leave that one be.
           if (this.runners.has(threadId) && this.runners.get(threadId) !== created) return;
@@ -1308,13 +1323,15 @@ export class Backend {
       const stillBusy = this.answered(threadId, answeredUuids(message));
       const error = failed && !wasInterrupted ? resultFailure(message) : null;
       // A queued follow-up is still running even if this turn failed; the failure stays in the timeline.
-      const status = stillBusy ? (this.hasPendingApproval(threadId) ? "awaiting-approval" : "running") : error ? "error" : "idle";
+      // A background sub-agent can still be waiting for an approval once the turn is over.
+      const status = this.hasPendingApproval(threadId) ? "awaiting-approval" : stillBusy ? "running" : error ? "error" : "idle";
       if (!stillBusy) this.endAutoResume(threadId);
       this.update(threadId, { status, costUsd: message.total_cost_usd, error });
     }
+    if (message.type === "system") this.trackTask(threadId, message);
     // Keep the transcript to what the UI renders; skip high-frequency status chatter.
-    if (message.type === "assistant" || message.type === "user" || message.type === "result" || (message.type === "system" && message.subtype === "init")) {
-      this.appendEvent(threadId, { kind: "sdk", message });
+    if (message.type === "assistant" || message.type === "user" || message.type === "result" || (message.type === "system" && STORED_SYSTEM.has(message.subtype))) {
+      this.appendEvent(threadId, { kind: "sdk", message: withoutImageData(message) });
     }
     // Subagents (reviewers, explorers) read plenty of PRs and tickets that aren't the thread's.
     if ((message.type === "assistant" || message.type === "user") && !message.parent_tool_use_id) this.detectInToolCalls(threadId, message);
@@ -1416,6 +1433,37 @@ export class Backend {
     return rest.length > 0;
   }
 
+  /** Keeps track of which of the session's tasks are running, from their start and end messages. */
+  private trackTask(threadId: string, message: Extract<SDKMessage, { type: "system" }>): void {
+    const live = this.tasks.get(threadId) ?? new Set<string>();
+    const size = live.size;
+    if (message.subtype === "task_started") live.add(message.task_id);
+    else if (message.subtype === "task_notification") live.delete(message.task_id);
+    else if (message.subtype === "task_updated" && ["completed", "failed", "killed"].includes(message.patch.status ?? "")) live.delete(message.task_id);
+    else return;
+    if (live.size === size) return;
+    if (live.size) this.tasks.set(threadId, live);
+    else this.tasks.delete(threadId);
+    this.emit({ type: "tasks-changed", threadId, taskIds: [...live] });
+  }
+
+  /** The tasks running in each thread's session, by thread id. */
+  liveTasks(): Record<string, string[]> {
+    return Object.fromEntries([...this.tasks].map(([id, live]) => [id, [...live]]));
+  }
+
+  async stopTask(threadId: string, taskId: string): Promise<void> {
+    const runner = this.runners.get(threadId);
+    if (!runner || !this.tasks.get(threadId)?.has(taskId)) throw new Error("That sub-agent isn't running.");
+    await runner.stopTask(taskId);
+  }
+
+  async backgroundTask(threadId: string, toolUseId: string): Promise<boolean> {
+    const runner = this.runners.get(threadId);
+    if (!runner) throw new Error("The thread's session isn't running.");
+    return runner.backgroundTask(toolUseId);
+  }
+
   private onStreamEvent(threadId: string, event: Extract<SDKMessage, { type: "stream_event" }>["event"]): void {
     if (event.type === "content_block_start") {
       // Each text block streams separately; tool calls and thinking aren't streamed to the UI.
@@ -1446,7 +1494,9 @@ export class Backend {
     // Stop means stop: nothing queued goes by itself afterwards, including a message being sent now.
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
     this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
-    this.interrupted.add(threadId);
+    // Busy with no turn of the user's: a background sub-agent waits for an approval. Stopping ends it,
+    // and there's no result to come that the mark would label.
+    if (this.pending.has(threadId)) this.interrupted.add(threadId);
     // Stopped by hand, the thread isn't done; it shouldn't settle when the turn ends.
     this.cancelSettleAfterTurn(threadId);
     await runner.interrupt();
@@ -1608,6 +1658,7 @@ export class Backend {
     this.update(threadId, { settledAt: this.now(), cleanupBlocked: null, updatedAt: thread.updatedAt });
     this.pauseQueue(threadId, QUEUE_PAUSED.settled);
     await this.stopRunner(threadId);
+    this.options.browser?.close(threadId);
   }
 
   /**
@@ -1771,6 +1822,7 @@ export class Backend {
     this.settleWaiting.delete(threadId);
     this.uncheckedSinceSettled.delete(threadId);
     this.lastTurnStopped.delete(threadId);
+    this.options.browser?.close(threadId);
     this.emit({ type: "thread-deleted", threadId });
     return { keptBranch };
   }
@@ -1788,8 +1840,9 @@ export class Backend {
     toolUseId: string,
     reason: string | undefined,
     signal: AbortSignal,
+    agentId?: string,
   ): Promise<PermissionResult> {
-    const request: ApprovalRequest = { id: randomUUID(), threadId, toolUseId, toolName, input, reason };
+    const request: ApprovalRequest = { id: randomUUID(), threadId, toolUseId, toolName, input, reason, ...(agentId ? { agentId } : {}) };
     return new Promise((resolve) => {
       this.approvals.set(request.id, { request, resolve });
       signal.addEventListener("abort", () => this.settleApproval(request.id, false, "Cancelled.", false), { once: true });
@@ -1811,7 +1864,11 @@ export class Backend {
     if (!allow && byUser) this.appendEvent(threadId, { kind: "denied", toolUseId });
     pending.resolve(allow ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: message || "The user denied this tool call." });
     this.emit({ type: "approval-resolved", id, threadId });
-    if (!this.hasPendingApproval(threadId) && this.store.getThread(threadId)?.status === "awaiting-approval") this.update(threadId, { status: "running" });
+    // A background sub-agent can ask after the turn that started it has ended; then nothing is running.
+    if (!this.hasPendingApproval(threadId) && this.store.getThread(threadId)?.status === "awaiting-approval") {
+      const thread = this.store.getThread(threadId);
+      this.update(threadId, { status: this.pending.has(threadId) ? "running" : thread?.error ? "error" : "idle" });
+    }
   }
 
   private hasPendingApproval(threadId: string): boolean {
@@ -1822,6 +1879,34 @@ export class Backend {
     for (const [id, a] of this.approvals) {
       if (a.request.threadId === threadId) this.settleApproval(id, false, "Session ended.", false);
     }
+  }
+
+  // Browser
+
+  getBrowser(threadId: string): BrowserState | null {
+    return this.options.browser?.state(threadId) ?? null;
+  }
+
+  /** Navigates the thread's page, opening one first if it has none. */
+  async navigateBrowser(threadId: string, navigation: BrowserNavigation): Promise<void> {
+    const thread = this.mustThread(threadId);
+    const browser = this.mustBrowser();
+    browser.open(threadId, browserPartition(thread.projectId));
+    // The user watches it load in the panel, so don't wait for it.
+    await browser.navigate(threadId, navigation, 0);
+  }
+
+  closeBrowser(threadId: string): void {
+    this.options.browser?.close(threadId);
+  }
+
+  placeBrowser(threadId: string, rect: BrowserRect | null): void {
+    this.options.browser?.place(threadId, rect);
+  }
+
+  private mustBrowser(): BrowserHost {
+    if (!this.options.browser) throw new Error("This version of nimis has no browser.");
+    return this.options.browser;
   }
 
   // Lifecycle
@@ -2175,6 +2260,8 @@ export class Backend {
 
   /** Forgets everything about a thread's session: its runner, queued messages, stream and approvals. */
   private endSession(threadId: string): void {
+    // First, while the turn's messages are still pending: a turn cut off waiting for an approval is still busy.
+    this.clearApprovals(threadId);
     // A message being sent now stays queued; whatever ended the session says what the queue does next.
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
     this.runners.delete(threadId);
@@ -2185,7 +2272,8 @@ export class Backend {
     this.interrupted.delete(threadId);
     this.reportingSessions.delete(threadId);
     this.clearPartial(threadId);
-    this.clearApprovals(threadId);
+    // The session's tasks end with it.
+    if (this.tasks.delete(threadId) && this.store.getThread(threadId)) this.emit({ type: "tasks-changed", threadId, taskIds: [] });
   }
 
   private mustThread(id: string): Thread {
@@ -2205,4 +2293,38 @@ export class Backend {
     if (!this.store.hasThread(threadId)) return;
     this.emit({ type: "thread-event", event: this.store.appendEvent(threadId, event) });
   }
+}
+
+/**
+ * An SDK message as stored: image data in tool results (a browser screenshot, a Read of a picture) is
+ * dropped, keeping the blocks and their type, so the timeline still shows there was an image without
+ * the database holding every screenshot. The whole message is walked, since the tool's own output
+ * (`tool_use_result`) repeats the image too.
+ */
+export function withoutImageData(message: SDKMessage): SDKMessage {
+  if (message.type !== "user") return message;
+  let changed = false;
+  const strip = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(strip);
+    if (!value || typeof value !== "object") return value;
+    const v = value as Record<string, unknown> & { source?: Record<string, unknown>; file?: Record<string, unknown> };
+    if (v.type === "image") {
+      // Messages API blocks carry the data in `source`, MCP results directly, Read's output in `file`.
+      if (v.source?.type === "base64" && typeof v.source.data === "string" && v.source.data) {
+        changed = true;
+        return { ...v, source: { ...v.source, data: "" } };
+      }
+      if (typeof v.data === "string" && v.data) {
+        changed = true;
+        return { ...v, data: "" };
+      }
+      if (typeof v.file?.base64 === "string" && v.file.base64) {
+        changed = true;
+        return { ...v, file: { ...v.file, base64: "" } };
+      }
+    }
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, strip(x)]));
+  };
+  const stripped = strip(message);
+  return changed ? (stripped as SDKMessage) : message;
 }

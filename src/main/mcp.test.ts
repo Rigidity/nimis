@@ -124,7 +124,9 @@ describe("reading", () => {
       t.backend.sendMessage(second, text);
       await waitFor(() => t.results(second).length > turns && t.statusOf(second) !== "running", "the turn");
     };
-    // A Task call with no text, and a subagent's own text: neither is a message of the thread's.
+    // The fake's sub-agents' own text and tool calls aren't messages of the thread's; only its two lines around them are.
+    const SPLIT = "I'll split this between two sub-agents: one surveys the repo while the other checks the tests in the background.";
+    const SURVEY = "The survey is done: It's a tiny demo: a README, a package.json and `src/index.ts`, whose `main()` prints a greeting. The test check is still running in the background; I'll report back when it finishes.";
     await turn("agent please");
     await turn("fail now");
     expect(t.statusOf(second)).toBe("error");
@@ -136,15 +138,16 @@ describe("reading", () => {
       { from: "user", text: `${"x".repeat(399)}…` },
       { from: "assistant", text: `You said: ${"x".repeat(389)}…` },
       { from: "user", text: "agent please" },
-      { from: "assistant", text: "The subagent found only a README." },
+      { from: "assistant", text: SPLIT },
+      { from: "assistant", text: SURVEY },
       { from: "user", text: "fail now" },
     ]);
     // Only the last six.
     await turn("one");
     expect((await t.json("get_thread", { threadId: second })).recentMessages.map((m: { text: string }) => m.text)).toEqual([
-      `You said: ${"x".repeat(389)}…`,
       "agent please",
-      "The subagent found only a README.",
+      SPLIT,
+      SURVEY,
       "fail now",
       "one",
       "You said: one",

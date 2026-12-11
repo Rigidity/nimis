@@ -1,5 +1,15 @@
-import { getSessionMessages, query, type PermissionResult, type Query, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
+import {
+  createSdkMcpServer,
+  getSessionMessages,
+  type PermissionResult,
+  query,
+  type Query,
+  type SdkMcpToolDefinition,
+  type SDKMessage,
+  type SDKUserMessage,
+} from "@anthropic-ai/claude-agent-sdk";
+import { BROWSER_SERVER, type EffortLevel, type PermissionMode, type Thread } from "@shared/types";
+import { BROWSER_INSTRUCTIONS } from "./browserTools";
 import type { Transcript } from "./resume";
 import { NIMIS_SERVER, type NimisMcp } from "./mcp";
 
@@ -47,11 +57,15 @@ export interface RunnerHooks {
     toolUseId: string,
     reason: string | undefined,
     signal: AbortSignal,
+    /** Set when a sub-agent made the call: its task id. */
+    agentId?: string,
   ): Promise<PermissionResult>;
   /** The session ended, either because it was stopped or because it failed. */
   onExit(error: Error | null): void;
   /** nimis's own tools for this thread, served to the session as the "nimis" MCP server. */
   nimis: NimisMcp;
+  /** Tools that drive the thread's embedded browser (see browserTools.ts), if the host has one. */
+  browserTools?: SdkMcpToolDefinition<any>[];
 }
 
 /** One live agent session for a thread. ThreadRunner is the real one; the sandbox can swap in a fake. */
@@ -65,6 +79,10 @@ export interface AgentRunner {
   interrupt(): Promise<void>;
   setPermissionMode(mode: PermissionMode): Promise<void>;
   setEffort(effort: EffortLevel): Promise<void>;
+  /** Stops one task (a sub-agent, say) without ending the turn. */
+  stopTask(taskId: string): Promise<void>;
+  /** Moves the foreground task the tool call started to the background; false if there was none. */
+  backgroundTask(toolUseId: string): Promise<boolean>;
   /** Ends the session. Resolves once it has exited, so nothing it ran is still writing. */
   stop(): Promise<void>;
 }
@@ -118,10 +136,17 @@ export class ThreadRunner implements AgentRunner {
         tools: { type: "preset", preset: "claude_code" },
         // Stream text as it is written; the backend relays it without storing it.
         includePartialMessages: true,
-        // nimis's tools; calls to them go through canUseTool like any other tool's.
-        mcpServers: { [NIMIS_SERVER]: hooks.nimis.server() },
-        canUseTool: (toolName, input, { signal, decisionReason, toolUseID }) =>
-          hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal),
+        // nimis's tools, and the browser's when the host has one; calls to them go through canUseTool like any other tool's.
+        mcpServers: {
+          [NIMIS_SERVER]: hooks.nimis.server(),
+          ...(hooks.browserTools && {
+            [BROWSER_SERVER]: createSdkMcpServer({ name: BROWSER_SERVER, version: "1.0.0", instructions: BROWSER_INSTRUCTIONS, tools: hooks.browserTools }),
+          }),
+        },
+        // Sub-agents' text and thinking too, not only their tool calls, so their whole chat can be shown.
+        forwardSubagentText: true,
+        canUseTool: (toolName, input, { signal, decisionReason, toolUseID, agentID }) =>
+          hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID),
       },
     });
     this.q = q;
@@ -157,6 +182,14 @@ export class ThreadRunner implements AgentRunner {
   async setEffort(effort: EffortLevel): Promise<void> {
     // The flag settings layer is the session's own, so this doesn't change the user's Claude Code settings.
     await this.q.applyFlagSettings({ effortLevel: effort });
+  }
+
+  async stopTask(taskId: string): Promise<void> {
+    await this.q.stopTask(taskId);
+  }
+
+  backgroundTask(toolUseId: string): Promise<boolean> {
+    return this.q.backgroundTasks(toolUseId);
   }
 
   stop(): Promise<void> {

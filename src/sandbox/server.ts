@@ -27,6 +27,7 @@ import { Store } from "../main/db";
 import { git } from "../main/git";
 import { FakeGitHub } from "./fakeGitHub";
 import { fakeRelauncher } from "./fakeRelaunch";
+import { DEMO_PAGES, FakeBrowserHost } from "./fakeBrowser";
 import { FakeRunner, readFakeTranscript, useFakeTranscriptFile } from "./fakeRunner";
 import { FakeTitler } from "./fakeTitler";
 
@@ -70,13 +71,16 @@ function emit(event: BackendEvent): void {
 const store = new Store(join(dir, "nimis.db"));
 const github = args.fake ? new FakeGitHub({ seed: true }) : undefined;
 if (args.fake) useFakeTranscriptFile(join(dir, "fake-transcripts.json"));
+// No Electron here to draw pages: the panel shows them in an iframe, and a stand-in answers the tools.
+const browser = new FakeBrowserHost((threadId, state) => emit({ type: "browser-updated", threadId, state }));
+const browseUrl = `http://127.0.0.1:${port}/browser-demo/`;
 const backend = new Backend(
   store,
   emit,
-  args.fake ? (thread, hooks) => new FakeRunner(thread, hooks, { plan: !args["api-key"], github }) : undefined,
+  args.fake ? (thread, hooks) => new FakeRunner(thread, hooks, { plan: !args["api-key"], github, browseUrl }) : undefined,
   args.fake ? new FakeTitler() : undefined,
   github,
-  args.fake ? { githubPollIntervalMs: 10_000, readTranscript: readFakeTranscript } : {},
+  { browser, ...(args.fake ? { githubPollIntervalMs: 10_000, readTranscript: readFakeTranscript } : {}) },
 );
 
 // Keep sandbox worktrees inside the sandbox folder unless the user changed the setting.
@@ -153,6 +157,13 @@ const server = createHttpServer(async (req, res) => {
     return;
   }
 
+  const demo = DEMO_PAGES[url.pathname];
+  if (demo) {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(demo);
+    return;
+  }
+
   const match = url.pathname.match(/^\/api\/call\/(\w+)$/);
   if (match) {
     const fn = calls[match[1]];
@@ -173,6 +184,15 @@ vite = await createViteServer({
   configFile: false,
   root: rendererRoot,
   ...rendererConfig,
+  plugins: [
+    ...rendererConfig.plugins,
+    // The browser panel shows pages in an iframe here (the desktop app draws them natively), so the
+    // sandbox's CSP lets frames load web pages. The app's own CSP is unchanged.
+    {
+      name: "nimis-sandbox-frames",
+      transformIndexHtml: (html: string) => html.replace("default-src 'self';", "default-src 'self'; frame-src 'self' http: https:;"),
+    },
+  ],
   server: { middlewareMode: true, hmr: { server } },
   appType: "spa",
 });
