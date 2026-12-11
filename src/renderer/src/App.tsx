@@ -505,17 +505,20 @@ export function App() {
           </IconButton>
         </div>
 
-        <div className="flex items-center justify-between pt-3 pr-2.5 pb-1 pl-4 text-xs font-medium text-muted-foreground">
+        <div className="flex min-h-10 items-center justify-between pt-3 pr-2.5 pb-1 pl-4 text-xs font-medium text-muted-foreground">
           Projects
-          {/* Labelled, with a folder icon, so it isn't mistaken for the project rows' New thread "+". */}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={addProject}>
-                <FolderPlus /> Add project
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>Add a git repository to run threads in</TooltipContent>
-          </Tooltip>
+          {/* Labelled, with a folder icon, so it isn't mistaken for the project rows' New thread "+". Until there's a
+              project, the empty state below has the same button. */}
+          {projects.length > 0 && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={addProject}>
+                  <FolderPlus /> Add project
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Add a git repository to run threads in</TooltipContent>
+            </Tooltip>
+          )}
         </div>
 
         <nav
