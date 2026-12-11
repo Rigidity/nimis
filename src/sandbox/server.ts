@@ -8,8 +8,13 @@
 //
 // All state (database, demo repo, worktrees) lives in the --dir folder, .sandbox by default.
 // Delete that folder to start over.
+//
+// Several sandboxes can run at once (agents in parallel worktrees each start one). Without --port
+// the sandbox takes the first free port from 4791 up and prints its URL; with --port it insists on
+// that one. Each data folder is locked to one sandbox, since two backends on one database and one
+// set of worktrees would trample each other: a second sandbox needs its own --dir.
 
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
@@ -26,32 +31,89 @@ import { FakeRunner, readFakeTranscript, useFakeTranscriptFile } from "./fakeRun
 import { FakeTitler } from "./fakeTitler";
 
 const root = resolve(import.meta.dirname, "../..");
+const DEFAULT_PORT = 4791;
 const { values: args } = parseArgs({
   options: {
     fake: { type: "boolean", default: process.env.NIMIS_FAKE_AGENT === "1" },
     "api-key": { type: "boolean", default: false },
-    port: { type: "string", default: process.env.NIMIS_SANDBOX_PORT ?? "4791" },
+    port: { type: "string", default: process.env.NIMIS_SANDBOX_PORT },
     dir: { type: "string", default: process.env.NIMIS_SANDBOX_DIR ?? join(root, ".sandbox") },
   },
 });
 const dir = resolve(args.dir);
-const port = Number(args.port);
+// A port that was asked for is used or the sandbox fails; otherwise it looks for a free one.
+const fixedPort = args.port === undefined ? null : Number(args.port);
+if (fixedPort !== null && !(Number.isInteger(fixedPort) && fixedPort > 0 && fixedPort < 65536)) {
+  console.error(`Invalid port ${args.port}.`);
+  process.exit(1);
+}
 mkdirSync(dir, { recursive: true });
 
+// One sandbox per data folder. The lock holds the owner's pid and URL; a lock whose process is gone
+// is stale (a crash or kill -9) and gets taken over. Creating it with "wx" makes two sandboxes
+// starting together race on the file system rather than both winning.
+const lockFile = join(dir, "sandbox.lock");
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM: the process exists but belongs to someone else.
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+function lockDir(): void {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      writeFileSync(lockFile, JSON.stringify({ pid: process.pid }), { flag: "wx" });
+      return;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    }
+    let owner: { pid?: number; url?: string } = {};
+    try {
+      owner = JSON.parse(readFileSync(lockFile, "utf8"));
+    } catch {
+      // Unreadable or half written: the owner may still be writing it, so treat it as held.
+    }
+    if (typeof owner.pid === "number" && !alive(owner.pid)) {
+      unlinkSync(lockFile);
+      continue;
+    }
+    const where = owner.url ? ` at ${owner.url}` : "";
+    console.error(`Another sandbox (pid ${owner.pid ?? "unknown"}) is already using ${dir}${where}.`);
+    console.error("Use that one, or start this one with its own data folder: --dir .sandbox-<name>");
+    if (owner.pid === undefined) console.error(`If no sandbox is running there, delete ${lockFile}.`);
+    process.exit(1);
+  }
+  console.error(`Could not lock ${dir}; delete ${lockFile} if no sandbox is using it.`);
+  process.exit(1);
+}
+lockDir();
+process.on("exit", () => {
+  try {
+    if (JSON.parse(readFileSync(lockFile, "utf8")).pid === process.pid) unlinkSync(lockFile);
+  } catch {
+    // Already gone.
+  }
+});
+
 // "localhost" can resolve to either IPv4 or IPv6, and another server holding the port on the
-// other family would silently shadow the sandbox. Refuse to start if anything answers on either.
-function portInUse(host: string): Promise<boolean> {
+// other family would silently shadow the sandbox. Treat a port as taken if anything answers on either.
+function portInUse(host: string, port: number): Promise<boolean> {
   return new Promise((resolveUse) => {
     const socket = connect({ host, port });
     socket.once("connect", () => (socket.destroy(), resolveUse(true)));
     socket.once("error", () => resolveUse(false));
   });
 }
-for (const host of ["127.0.0.1", "::1"]) {
-  if (await portInUse(host)) {
-    console.error(`Port ${port} is already in use on ${host}. Pick another with --port.`);
-    process.exit(1);
-  }
+async function portFree(port: number): Promise<boolean> {
+  for (const host of ["127.0.0.1", "::1"]) if (await portInUse(host, port)) return false;
+  return true;
+}
+if (fixedPort !== null && !(await portFree(fixedPort))) {
+  console.error(`Port ${fixedPort} is already in use. Pick another with --port, or leave it out to use a free one.`);
+  process.exit(1);
 }
 
 // Backend
@@ -159,16 +221,48 @@ vite = await createViteServer({
   configFile: false,
   root: rendererRoot,
   ...rendererConfig,
+  // Vite's dependency cache would otherwise be shared by every sandbox in this checkout.
+  cacheDir: join(dir, "vite"),
   server: { middlewareMode: true, hmr: { server } },
   appType: "spa",
 });
 
-server.listen(port, "127.0.0.1", () => {
-  console.log(`nimis sandbox: http://127.0.0.1:${port}`);
-  console.log(`  agent: ${args.fake ? "fake (scripted, no tokens)" : "real Claude Code"}`);
-  console.log(`  data:  ${dir}`);
-  void backend.resumeInterrupted();
-});
+// Resolves false when the port was taken between checking it and listening (another sandbox starting
+// at the same moment), so the search can move on.
+function listen(port: number): Promise<boolean> {
+  return new Promise((resolveListen, reject) => {
+    const onError = (err: NodeJS.ErrnoException) => {
+      server.off("listening", onListening);
+      if (err.code === "EADDRINUSE") resolveListen(false);
+      else reject(err);
+    };
+    const onListening = () => {
+      server.off("error", onError);
+      resolveListen(true);
+    };
+    server.once("error", onError);
+    server.once("listening", onListening);
+    server.listen(port, "127.0.0.1");
+  });
+}
+
+let port: number | null = null;
+for (const candidate of fixedPort !== null ? [fixedPort] : Array.from({ length: 100 }, (_, i) => DEFAULT_PORT + i)) {
+  if ((fixedPort !== null || (await portFree(candidate))) && (await listen(candidate))) {
+    port = candidate;
+    break;
+  }
+}
+if (port === null) {
+  console.error(fixedPort !== null ? `Port ${fixedPort} is already in use.` : `No free port from ${DEFAULT_PORT} to ${DEFAULT_PORT + 99}.`);
+  process.exit(1);
+}
+const url = `http://127.0.0.1:${port}`;
+writeFileSync(lockFile, JSON.stringify({ pid: process.pid, url }));
+console.log(`nimis sandbox: ${url}`);
+console.log(`  agent: ${args.fake ? "fake (scripted, no tokens)" : "real Claude Code"}`);
+console.log(`  data:  ${dir}`);
+void backend.resumeInterrupted();
 
 const shutdown = () => {
   backend.shutdown();
