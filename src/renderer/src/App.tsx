@@ -743,6 +743,15 @@ export function App() {
     }
   };
 
+  // A notification the user clicked (desktop app only).
+  useEffect(
+    () =>
+      window.nimis.onEvent((e) => {
+        if (e.type === "open-thread") setView({ kind: "thread", threadId: e.threadId });
+      }),
+    [],
+  );
+
   const currentThread = view.kind === "thread" ? threads.find((t) => t.id === view.threadId) : undefined;
   const focused = useWindowFocused();
   useAttentionAlerts(currentThread, settings, focused);
@@ -2240,6 +2249,13 @@ function SettingsView({
           <Checkbox id="auto-settle-merged" checked={draft.autoSettleMerged} onCheckedChange={(v) => set("autoSettleMerged", v === true)} />
         </SettingRow>
         <SettingRow
+          id="notify-pr-activity"
+          title="Tell threads about failed checks and review comments"
+          description="When checks fail, a reviewer requests changes or new review comments arrive on a PR a thread is implementing (opened from its branch, or marked as implementing by you or an agent), nimis sends the thread a message about it, so it can fix them. Each message starts a turn. Checks and reviews show on linked PRs either way."
+        >
+          <Checkbox id="notify-pr-activity" checked={draft.notifyPrActivity} onCheckedChange={(v) => set("notifyPrActivity", v === true)} />
+        </SettingRow>
+        <SettingRow
           id="jira-site"
           title="Jira site"
           description="Where Jira tickets open, and what lets nimis recognize ticket keys like ABC-123 in your messages. Filled in from the first Atlassian link nimis sees."
@@ -2334,6 +2350,13 @@ function SettingsView({
           description="Once, while you're in another app. On Windows and Linux, the taskbar button flashes instead."
         >
           <Checkbox id="alert-bounce" checked={draft.alertBounce} onCheckedChange={(v) => set("alertBounce", v === true)} />
+        </SettingRow>
+        <SettingRow
+          id="alert-notify"
+          title="Show a notification when a thread needs you"
+          description="While you're in another app. An approval's has Allow and Deny (Deny and Open when it can't show the whole call); the others have Open. Click one to open its thread; it goes once you open the thread in nimis."
+        >
+          <Checkbox id="alert-notify" checked={draft.alertNotify} onCheckedChange={(v) => set("alertNotify", v === true)} />
         </SettingRow>
       </Card>
       <SaveBar saved={saved} onSave={save} />

@@ -56,6 +56,7 @@ describe("buildItems", () => {
       source: "auto" as const,
       title: null,
       state: null,
+      pr: null,
       createdAt: 0,
       updatedAt: 0,
     };

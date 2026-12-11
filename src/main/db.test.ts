@@ -61,7 +61,8 @@ describe("Store", () => {
     const usage = (shares?: Record<string, number>): ThreadEvent => ({ kind: "usage", usage: { windows: [], at: 1 }, ...(shares ? { shares } : {}) });
 
     it("fills in the turns stored before it existed, from their results and usage events", () => {
-      const { file, store: before } = makeStore(MIGRATIONS.slice(0, -1));
+      // Everything before the usage history's migration, wherever later ones put it.
+      const { file, store: before } = makeStore(MIGRATIONS.slice(0, MIGRATIONS.findIndex((m) => m.includes("CREATE TABLE turn_usage"))));
       // On a plan with a recent CLI, which reports each turn's own cost.
       addThread(before, "plan", "On a plan");
       before.appendEvent("plan", { kind: "user", text: "hi" });

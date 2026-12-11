@@ -1,0 +1,254 @@
+import { type ApprovalRequest, type AttentionReason, type BackendEvent, needsAttention, type Settings, type Thread } from "@shared/types";
+import { toolLabel, toolSubject } from "@shared/tools";
+import type { Handlers } from "./api";
+
+/** A notification to show: what it says and the labels of its buttons. */
+export interface NotificationSpec {
+  /** The thread it's about, which groups it with the thread's others in Notification Center. */
+  threadId: string;
+  title: string;
+  subtitle: string;
+  body: string;
+  actions: string[];
+}
+
+/** What the system's notification does when the user clicks it or one of its buttons (by index into `actions`). */
+export interface NotificationHandlers {
+  click(): void;
+  action(index: number): void;
+}
+
+/** A notification on screen (or in Notification Center), which nimis takes away once it's out of date. */
+export interface ShownNotification {
+  close(): void;
+}
+
+/** What the Notifier needs from the desktop app and the backend; Electron's in src/main/index.ts, a fake in tests. */
+export interface NotifierHost {
+  show(spec: NotificationSpec, handlers: NotificationHandlers): ShownNotification;
+  /** Whether nimis is out of the user's sight: no window, or a window without the focus. */
+  inBackground(): boolean;
+  settings(): Settings;
+  thread(threadId: string): Thread | undefined;
+  projectName(projectId: string): string | undefined;
+  pendingApprovals(): ApprovalRequest[];
+  resolveApproval(id: string, allow: boolean): void;
+  /** Brings nimis to the front, showing the thread. */
+  openThread(threadId: string): void;
+}
+
+/** Notifications are short; a long line is cut to this many characters. */
+const MAX_LINE = 180;
+/**
+ * The longest command (or path, URL…) an approval's notification offers Allow for: short enough to
+ * show in full as the first two lines of a banner's text.
+ */
+const MAX_SUBJECT = 80;
+/**
+ * The tools an approval's notification can offer Allow for, since their subject is what the call
+ * does: with the other input fields that change nothing that matters, or "any" for read-only tools.
+ * Anything else (Edit or Write and their new contents, an MCP tool that writes, a question, a plan, a
+ * sub-agent's prompt) has to be seen in nimis first.
+ */
+const WHOLE_TOOLS: Record<string, readonly string[] | "any"> = {
+  Bash: ["command", "description", "timeout", "run_in_background"],
+  Read: "any",
+  Glob: "any",
+  Grep: "any",
+  WebFetch: "any",
+  WebSearch: "any",
+};
+
+function clip(text: string): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > MAX_LINE ? `${line.slice(0, MAX_LINE - 1)}…` : line;
+}
+
+/** Whether a notification showing `subject` whole shows everything the call would do. */
+function isWhole(request: ApprovalRequest, subject: string): boolean {
+  const fields = WHOLE_TOOLS[request.toolName];
+  // Not a control character, which could show as a line break (or hide what follows).
+  if (!fields || subject === "" || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(subject) || subject.length > MAX_SUBJECT) return false;
+  return fields === "any" || Object.keys(request.input).every((key) => fields.includes(key));
+}
+
+/**
+ * What an approval's notification says: who wants to use which tool (its subtitle), and on what and
+ * why it asks (its text), and whether that's the whole call, so it can be allowed from the
+ * notification. A whole call's subject is shown as it is, first, where a banner shows it all; any
+ * other is cut short and says to open nimis.
+ */
+export function describeApproval(request: ApprovalRequest): { subtitle: string; body: string; whole: boolean } {
+  const subject = toolSubject(request.input).trim();
+  const whole = isWhole(request, subject);
+  const who = request.agentId ? "A sub-agent" : "Claude";
+  const [first = "", ...more] = subject.split("\n");
+  const lines = whole ? [subject] : first ? [clip(more.length ? `${first} …` : first)] : [];
+  if (request.reason) lines.push(clip(request.reason));
+  if (!whole) lines.push("Open nimis to see all of it.");
+  return { subtitle: clip(`${who} wants to use ${toolLabel(request.toolName)}`), body: lines.join("\n"), whole };
+}
+
+/**
+ * Shows a system notification when a thread starts needing the user while nimis is in the background,
+ * if the alertNotify setting is on: an approval's has Allow and Deny, which answer it from the
+ * notification (or Deny and Open, when the notification can't show the whole call); the others have
+ * Open. Clicking one opens its thread. A thread has at most one at a time, which goes once the thread
+ * no longer needs the user (it's seen, answered, working again, settled, snoozed or deleted), or is
+ * opened in nimis. Notifications are silent: the alertSound setting's chime plays (or doesn't) in the
+ * window, as before.
+ */
+export class Notifier {
+  /** Each thread's notification, and the approval it asks about, if it's an approval's. */
+  private shown = new Map<string, { notification: ShownNotification; approvalId: string | null }>();
+  /** The approval being answered from its notification right now. */
+  private answering: string | null = null;
+
+  constructor(private host: NotifierHost) {}
+
+  /** Follows the backend's events; call it with every one. */
+  handle(event: BackendEvent): void {
+    switch (event.type) {
+      case "thread-attention":
+        this.notify(event.threadId, event.reason);
+        break;
+      case "approval-resolved":
+        if (this.shown.get(event.threadId)?.approvalId !== event.id) break;
+        this.clear(event.threadId);
+        // Several approvals at once start the thread needing the user only once, so once the user answers
+        // one from its notification, the next one waiting gets a notification of its own. Not when it was
+        // cancelled: a thread that's stopped or deleted declines its approvals one after another.
+        if (event.id === this.answering) this.notify(event.threadId, "approval");
+        break;
+      case "thread-updated":
+        if (!needsAttention(event.thread)) this.clear(event.thread.id);
+        break;
+      case "thread-deleted":
+        this.clear(event.threadId);
+        break;
+    }
+  }
+
+  /** The user opened the thread in nimis, so its notification is no longer news. */
+  seen(threadId: string): void {
+    this.clear(threadId);
+  }
+
+  /** Takes every notification away, as nimis quits: their buttons would do nothing once it's gone. */
+  clearAll(): void {
+    for (const threadId of [...this.shown.keys()]) this.clear(threadId);
+  }
+
+  private answer(approvalId: string, allow: boolean): void {
+    this.answering = approvalId;
+    try {
+      this.host.resolveApproval(approvalId, allow);
+    } finally {
+      this.answering = null;
+    }
+  }
+
+  private notify(threadId: string, reason: AttentionReason): void {
+    if (!this.host.settings().alertNotify || !this.host.inBackground()) return;
+    const thread = this.host.thread(threadId);
+    // Snoozed and settled threads don't call the user over.
+    if (!thread || !needsAttention(thread)) return;
+    const open = { label: "Open", run: () => this.host.openThread(threadId) };
+    let subtitle = this.host.projectName(thread.projectId) ?? "";
+    let body: string;
+    let actions: { label: string; run: () => void }[];
+    let approvalId: string | null = null;
+    if (reason === "approval") {
+      const approval = this.host.pendingApprovals().find((a) => a.threadId === threadId);
+      if (!approval) return;
+      approvalId = approval.id;
+      const described = describeApproval(approval);
+      ({ subtitle, body } = described);
+      const deny = { label: "Deny", run: () => this.answer(approval.id, false) };
+      actions = described.whole ? [{ label: "Allow", run: () => this.answer(approval.id, true) }, deny] : [deny, open];
+    } else {
+      body = attentionBody(reason, thread);
+      actions = [open];
+    }
+    this.clear(threadId);
+    const notification = this.host.show(
+      { threadId, title: thread.title, subtitle, body, actions: actions.map((a) => a.label) },
+      { click: open.run, action: (index) => actions[index]?.run() },
+    );
+    this.shown.set(threadId, { notification, approvalId });
+  }
+
+  private clear(threadId: string): void {
+    const shown = this.shown.get(threadId);
+    if (!shown) return;
+    this.shown.delete(threadId);
+    shown.notification.close();
+  }
+}
+
+function attentionBody(reason: Exclude<AttentionReason, "approval">, thread: Thread): string {
+  switch (reason) {
+    case "finished":
+      return "Finished.";
+    case "failed":
+      return clip(thread.error ? `Failed: ${thread.error}` : "Failed.");
+    case "snooze-ended":
+      return "Back from snooze.";
+    default: {
+      const unhandled: never = reason;
+      return unhandled;
+    }
+  }
+}
+
+/**
+ * Shows the thread a notification opened in the window, once the window can: a window that's just
+ * been made (or is reloading) hasn't loaded its threads or started listening yet, so the thread
+ * waits until the window first asks for the threads, and is sent just after the answer.
+ */
+export class ThreadOpener {
+  private pending: string | null = null;
+  private ready = false;
+
+  constructor(private send: (threadId: string) => void) {}
+
+  /** The window started loading its page, so it's not listening until it asks for the threads. */
+  loading(): void {
+    this.ready = false;
+  }
+
+  /** The window asked for the threads: it's listening, and will know the thread once the answer arrives. */
+  threadsRequested(): void {
+    this.ready = true;
+    const threadId = this.pending;
+    this.pending = null;
+    // After the answer, which goes back before this.
+    if (threadId) setImmediate(() => this.send(threadId));
+  }
+
+  open(threadId: string): void {
+    if (this.ready) this.send(threadId);
+    else this.pending = threadId;
+  }
+}
+
+/**
+ * The desktop app's handlers, with what notifications need: opening a thread in nimis takes its
+ * notification away (approvals' included, which markThreadSeen otherwise leaves alone), and the
+ * first time a window asks for the threads, a thread a notification opened is shown.
+ */
+export function withNotifications(handlers: Handlers, notifier: Notifier, opener: ThreadOpener): Handlers {
+  const { listThreads, markThreadSeen } = handlers;
+  return {
+    ...handlers,
+    markThreadSeen: (threadId) => {
+      notifier.seen(threadId);
+      return markThreadSeen(threadId);
+    },
+    listThreads: (...args) => {
+      const threads = listThreads(...args);
+      opener.threadsRequested();
+      return threads;
+    },
+  };
+}

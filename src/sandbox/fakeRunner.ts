@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import { BROWSER_TOOL_PREFIX, type EffortLevel, type ForkOrigin, type PermissionMode, type Thread } from "@shared/types";
+import { BROWSER_TOOL_PREFIX, type EffortLevel, type ForkOrigin, type PermissionMode, type PrStatus, type Thread } from "@shared/types";
 import type { MessageContent } from "../main/attachments";
+import { NIMIS_NOTE } from "../main/prActivity";
 import { RESUME_NUDGE, type Transcript } from "../main/resume";
 import type { AgentRunner, RunnerHooks, SafetyCheck } from "../main/runner";
 import type { FakeGitHub, FakeItem } from "./fakeGitHub";
@@ -55,6 +56,10 @@ export interface FakeRunnerOptions {
  *              not be linked), opens PR octo/demo#13 (`gh pr create`) and reads Jira ticket DEMO-7
  *              on acme.atlassian.net through the Atlassian MCP, each a tool call needing approval
  *              in "Ask before tools" mode
+ * - "triage"   reads issue octo/demo#15 (`gh issue view`), files two issues (`gh issue create`), edits
+ *              one of them (`gh issue edit`), comments on #15 (`gh issue comment`) and makes a branch
+ *              for octo/demo#31 (`gh issue develop`), each a Bash call needing approval in "Ask before
+ *              tools" mode. nimis links #15 as reviewing and #31 as implementing, and nothing else
  * - "mcp"      calls nimis's own MCP tools through the same handlers a real session's MCP server
  *              uses: links octo/demo#21 to the thread as "reviewing" (`mcp__nimis__link`), then
  *              lists the threads (`mcp__nimis__list_threads`), each needing approval in "Ask
@@ -68,6 +73,11 @@ export interface FakeRunnerOptions {
  *              fake GitHub, then reads it back with `gh pr view <n>`, which shows nimis it's merged;
  *              nimis settles the thread after the turn if all its PRs are done
  * - "closepr"  closes the thread's open PR with `gh pr close`, the same way
+ * - "redci", "greenci", "changesreq", "approvepr"
+ *              play CI or a reviewer on the thread's open PR in the fake GitHub (no tool call): a new
+ *              push fails checks `test` and `lint`, or passes them all; a reviewer requests changes
+ *              with two comments, or approves. nimis shows it on the PR's link after its next look
+ *              at GitHub, and with Settings.notifyPrActivity on, tells the thread about failures and comments
  * - "browse"   drives the thread's browser with nimis's real browser tools: navigate to the demo
  *              page, snapshot it, click its About link and take a screenshot (each needs approval
  *              in "Ask before tools" mode)
@@ -230,6 +240,16 @@ export class FakeRunner implements AgentRunner {
       type: "rate_limit_event",
       rate_limit_info: { status: "allowed", unifiedWindows: { five_hour: window(fakeUsage.fiveHour), seven_day: window(fakeUsage.weekly, burn ? 0.3 : undefined) } },
     });
+  }
+
+  /** Plays CI or a reviewer on the thread's open PR in the fake GitHub; says what changed. */
+  private runCiTrigger(trigger: keyof typeof CI_TRIGGERS): string {
+    const github = this.github;
+    const pr = github?.openPrsFrom(this.branch)[0];
+    if (!github || !pr) return `(The fake ${trigger} needs an open PR from ${this.branch}: send "openpr" first.)`;
+    const { say, change } = CI_TRIGGERS[trigger];
+    github.setStatus(github.repo, pr.number, change);
+    return `(In the fake GitHub, ${say} on ${github.repo}#${pr.number}.)`;
   }
 
   /** What a PR trigger's command does in the fake GitHub, once it's allowed to run. */
@@ -439,7 +459,8 @@ export class FakeRunner implements AgentRunner {
         const t = setTimeout(resolve, ms * this.timeScale);
         abort.signal.addEventListener("abort", () => (clearTimeout(t), reject(new Error("interrupted"))), { once: true });
       });
-    const lower = text.toLowerCase();
+    // nimis's own notes (a PR's checks failed, say) get a plain echo, whatever trigger words they happen to contain.
+    const lower = text.startsWith(NIMIS_NOTE) ? "" : text.toLowerCase();
     let steps = 1;
     const costBefore = this.totalCost;
     const result = (fields: Record<string, unknown>) => {
@@ -515,8 +536,11 @@ export class FakeRunner implements AgentRunner {
         return;
       }
 
+      const ciTrigger = (Object.keys(CI_TRIGGERS) as (keyof typeof CI_TRIGGERS)[]).find((w) => lower.includes(w));
       const prTrigger = (Object.keys(PR_TRIGGERS) as (keyof typeof PR_TRIGGERS)[]).find((w) => lower.includes(w));
-      if (prTrigger) {
+      if (ciTrigger) {
+        this.assistant([{ type: "text", text: this.runCiTrigger(ciTrigger) }]);
+      } else if (prTrigger) {
         steps++;
         const trigger = PR_TRIGGERS[prTrigger];
         const bash = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: trigger.command(this.branch), description: trigger.description } };
@@ -614,6 +638,25 @@ export class FakeRunner implements AgentRunner {
         const allowed = await callTool(id, "Bash", input, "total 8\ndrwxr-xr-x  4 you  staff  128 .\n-rw-r--r--  1 you  staff   12 README.md");
         await wait(300);
         this.assistant([{ type: "text", text: allowed ? "There's a README.md here and nothing else." : "OK, I won't run that." }]);
+      } else if (lower.includes("triage")) {
+        steps++;
+        const commands: [string, string, string][] = [
+          ["gh issue view 15 -R octo/demo --json title,body,state", "Read issue 15", '{"title":"Retry failed uploads","body":"Uploads that fail should retry.","state":"OPEN"}'],
+          ['gh issue create -R octo/demo --title "Retry on timeouts" --body "Split from #15."', "File an issue", "https://github.com/octo/demo/issues/46\n"],
+          ['gh issue create -R octo/demo --title "Back off between retries" --body "Split from #15."', "File an issue", "https://github.com/octo/demo/issues/47\n"],
+          ['gh issue edit 47 -R octo/demo --body "Split from #15 and #46."', "Fix a cross-reference", "https://github.com/octo/demo/issues/47\n"],
+          ['gh issue comment 15 -R octo/demo --body "Split into #46 and #47."', "Note the split", "https://github.com/octo/demo/issues/15#issuecomment-1\n"],
+          ["gh issue develop 31 -R octo/demo --name fake/retries", "Make a branch for issue 31", "github.com/octo/demo/tree/fake/retries\n"],
+        ];
+        this.assistant([{ type: "text", text: "Let me read the issue and split it up." }]);
+        for (const [command, description, output] of commands) {
+          const id = `toolu_${randomUUID().slice(0, 8)}`;
+          const input = { command, description };
+          this.assistant([{ type: "tool_use", id, name: "Bash", input }]);
+          await callTool(id, "Bash", input, output);
+        }
+        await wait(300);
+        this.assistant([{ type: "text", text: "I split octo/demo#15 into #46 and #47, and made a branch for #31." }]);
       } else if (lower.includes("link")) {
         steps++;
         const view = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: "gh pr view 12 -R octo/demo --json title,state,isDraft", description: "Read PR 12" } };
@@ -876,6 +919,28 @@ const PR_TRIGGERS = {
   mergepr: { command: () => "gh pr merge --squash", description: "Merge the PR", state: "merged", done: "Squashed and merged" },
   closepr: { command: () => "gh pr close", description: "Close the PR", state: "closed", done: "Closed" },
 } as const;
+
+/** A commit after `head`, for checks that ran again on a new push. */
+const nextCommit = (head: string | null) => `c${Number(head?.slice(1) || 0) + 1}`;
+
+/** The fake agent's CI and review triggers: what each does to the thread's open PR in the fake GitHub. */
+const CI_TRIGGERS: Record<"redci" | "greenci" | "changesreq" | "approvepr", { say: string; change: (s: PrStatus) => Partial<PrStatus> }> = {
+  redci: {
+    say: "a new push failed the `test` and `lint` checks",
+    change: (s) => ({
+      head: nextCommit(s.head),
+      checks: "failing",
+      running: 0,
+      failed: [
+        { name: "test", url: "https://github.com/octo/demo/actions/runs/1/job/2", summary: "2 tests failed" },
+        { name: "lint", url: null, summary: null },
+      ],
+    }),
+  },
+  greenci: { say: "a new push passed every check", change: (s) => ({ head: nextCommit(s.head), checks: "passing", failed: [], running: 0 }) },
+  changesreq: { say: "a reviewer requested changes, with two comments", change: (s) => ({ review: "changes-requested", unresolved: s.unresolved + 2 }) },
+  approvepr: { say: "a reviewer approved, resolving every comment", change: () => ({ review: "approved", unresolved: 0 }) },
+};
 
 /** What a PR trigger's command printed, and the PR it merged or closed. */
 type PrOutcome = { text: string; failed: boolean; changed?: FakeItem };
