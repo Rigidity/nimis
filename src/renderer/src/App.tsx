@@ -61,7 +61,7 @@ import { Shimmer } from "@/components/ai-elements/shimmer";
 import { PromptInput, PromptInputBody, PromptInputFooter, PromptInputSubmit, PromptInputTextarea, PromptInputTools } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
 import { showError } from "./errors";
-import { LinkChips, LinkIndicator, LinksContext } from "./Links";
+import { LinkChips, LinksContext, RowLinks } from "./Links";
 import { jiraSites, linksLine } from "./linkView";
 import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
 import { activity, waitingOnUser } from "./activity";
@@ -267,9 +267,15 @@ interface RowDrag {
   onDrop: (e: DragEvent<HTMLElement>) => void;
 }
 
-/** A thread in the sidebar: opens it on click, with a right-click menu and an action shown on hover in place of `trailing`. */
+/**
+ * A thread in the sidebar: opens it on click, with a right-click menu and an action shown on hover in
+ * place of `trailing`. Its name has the first line to itself; its changes, links and `trailing` go on a
+ * second line under it, left out when there are none.
+ */
 function SidebarThreadRow(props: {
   thread: Thread;
+  /** The project's GitHub repository, which links are shown relative to. */
+  repo: string | null;
   titling: boolean;
   active: boolean;
   renaming: boolean;
@@ -287,6 +293,7 @@ function SidebarThreadRow(props: {
   drag?: RowDrag;
 }) {
   const { thread, action, drag } = props;
+  const totals = useChangeTotals(thread.id);
   if (props.renaming) {
     return (
       <div className="flex h-7.5 items-center gap-2.5 pr-1 pl-6.5">
@@ -295,15 +302,23 @@ function SidebarThreadRow(props: {
       </div>
     );
   }
+  const hideOnHover = action && "group-hover/row:invisible";
+  const trailing = props.attention ? (
+    <AttentionBadge thread={thread} className={cn("ml-auto shrink-0", hideOnHover)} />
+  ) : (
+    props.trailing && <span className={cn("ml-auto shrink-0 text-[11px] tabular-nums text-muted-foreground/70", hideOnHover)}>{props.trailing}</span>
+  );
+  const changes = totals?.files ? totals : null;
+  const details = Boolean(changes) || thread.links.length > 0 || Boolean(trailing);
   return (
     <div className="group/row relative">
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <button
             className={cn(
-              "relative flex h-7.5 w-full items-center gap-2.5 rounded-md pr-2 pl-6.5 text-left hover:bg-sidebar-accent hover:text-sidebar-foreground group-hover/row:bg-sidebar-accent",
+              "relative flex w-full flex-col gap-px rounded-md py-1 pr-2 pl-6.5 text-left hover:bg-sidebar-accent hover:text-sidebar-foreground group-hover/row:bg-sidebar-accent",
               props.dimmed ? "text-sidebar-foreground/55" : "text-sidebar-foreground/75",
-              props.attention && "font-medium text-sidebar-foreground",
+              props.attention && "text-sidebar-foreground",
               props.active && "bg-sidebar-accent text-sidebar-foreground",
               drag?.dragging && "opacity-50",
             )}
@@ -316,16 +331,16 @@ function SidebarThreadRow(props: {
             title={props.tooltip.filter(Boolean).join("\n")}
           >
             {drag?.dropPlace && <DropLine place={drag.dropPlace} />}
-            {props.icon}
-            <ThreadTitle thread={thread} titling={props.titling} className="min-w-0 flex-1" />
-            <RowChangeCounts threadId={thread.id} />
-            <LinkIndicator links={thread.links} />
-            {props.attention ? (
-              <AttentionBadge thread={thread} className={cn(action && "group-hover/row:invisible")} />
-            ) : (
-              props.trailing && (
-                <span className={cn("shrink-0 text-[11px] tabular-nums text-muted-foreground/60", action && "group-hover/row:invisible")}>{props.trailing}</span>
-              )
+            <span className="flex h-5.5 w-full min-w-0 items-center gap-2.5">
+              {props.icon}
+              <ThreadTitle thread={thread} titling={props.titling} className={cn("min-w-0 flex-1", props.attention && "font-medium")} />
+            </span>
+            {details && (
+              <span className={cn("flex h-4.5 w-full min-w-0 items-center gap-2 pl-5.5", action && !trailing && "pr-5")}>
+                {changes && <ChangeCounts totals={changes} className="gap-0.5 text-[10.5px] opacity-75 dark:opacity-100" />}
+                <RowLinks links={thread.links} repo={props.repo} />
+                {trailing}
+              </span>
             )}
           </button>
         </ContextMenuTrigger>
@@ -337,7 +352,9 @@ function SidebarThreadRow(props: {
       {action && (
         <div
           className={cn(
-            "absolute inset-y-0 right-1 flex items-center opacity-0 transition-opacity group-hover/row:opacity-100 focus-within:opacity-100",
+            "absolute right-1 flex items-center opacity-0 transition-opacity group-hover/row:opacity-100 focus-within:opacity-100",
+            // On the second line, over `trailing` (or the room kept for it), or centred on a one-line row.
+            details ? "bottom-0.5 h-5.5" : "inset-y-0",
             drag?.anyDragging && "pointer-events-none",
           )}
         >
@@ -348,13 +365,6 @@ function SidebarThreadRow(props: {
       )}
     </div>
   );
-}
-
-/** A sidebar row's change totals, when its worktree has any. */
-function RowChangeCounts({ threadId }: { threadId: string }) {
-  const totals = useChangeTotals(threadId);
-  if (!totals?.files) return null;
-  return <ChangeCounts totals={totals} className="gap-0.5 text-[10.5px] opacity-70" />;
 }
 
 /** The fold button over a project's Snoozed or Settled threads. */
@@ -451,6 +461,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   return (
     <SidebarThreadRow
       thread={t}
+      repo={repo}
       titling={titling}
       active={active}
       renaming={renaming}
@@ -517,6 +528,7 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
   return (
     <SidebarThreadRow
       thread={t}
+      repo={repo}
       titling={titling}
       active={active}
       renaming={renaming}
@@ -574,6 +586,7 @@ const SettledThreadRow = memo(function SettledThreadRow({
   return (
     <SidebarThreadRow
       thread={t}
+      repo={repo}
       titling={titling}
       active={active}
       renaming={renaming}

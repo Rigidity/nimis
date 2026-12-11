@@ -53,9 +53,26 @@ export function threadLinkFor(ref: string, links: ThreadLink[]): ThreadLink | un
   return links.find((l) => l.ref.toLowerCase() === ref.toLowerCase());
 }
 
-/** The link a sidebar row shows: the first PR, else the first link. Null when the thread has none. */
-export function leadLink(links: ThreadLink[]): ThreadLink | null {
-  return links.find((l) => l.kind === "github-pr") ?? links[0] ?? null;
+/** The most links a sidebar row shows as pills; with more, or when they don't fit, it counts them by kind (see linkGroups). */
+export const MAX_ROW_PILLS = 3;
+
+/** A thread's links of one kind, for a sidebar row: the first one (whose state its icon shows) and how many. */
+export interface LinkGroup {
+  kind: LinkKind;
+  lead: ThreadLink;
+  count: number;
+}
+
+/** Where each kind comes in a row's counts; a Record, so a new kind can't be left out. */
+const GROUP_RANK: Record<LinkKind, number> = { "github-pr": 0, "github-issue": 1, jira: 2 };
+
+/** A thread's links counted by kind, PRs first, so issues and tickets aren't counted as PRs. */
+export function linkGroups(links: ThreadLink[]): LinkGroup[] {
+  const kinds = (Object.keys(GROUP_RANK) as LinkKind[]).sort((a, b) => GROUP_RANK[a] - GROUP_RANK[b]);
+  return kinds.flatMap((kind) => {
+    const of = links.filter((l) => l.kind === kind);
+    return of.length ? [{ kind, lead: of[0], count: of.length }] : [];
+  });
 }
 
 /** A GitHub issue or PR, or Jira ticket, URL found in text. */
