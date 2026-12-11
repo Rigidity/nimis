@@ -1796,6 +1796,33 @@ describe("reasoning effort", () => {
     await expect(t.backend.setEffort(thread.id, "max")).rejects.toThrow(/refused/);
     expect(t.thread(thread.id)!.effort).toBe("medium");
   });
+
+  it("keeps the thread's permission mode when the live session refuses a change", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "default" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    t.runners[0].setPermissionMode = async () => {
+      throw new Error("refused");
+    };
+    // The stored mode decides whether the bypassAsks setting answers safety checks, so it mustn't claim bypass.
+    await expect(t.backend.setPermissionMode(thread.id, "bypassPermissions")).rejects.toThrow(/refused/);
+    expect(t.thread(thread.id)!.permissionMode).toBe("default");
+  });
+
+  it("leaves bypass in the stored mode before the live session does, and goes back if the session refuses", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    let storedWhileSwitching: string | undefined;
+    t.runners[0].setPermissionMode = async () => {
+      storedWhileSwitching = t.thread(thread.id)!.permissionMode;
+      throw new Error("refused");
+    };
+    await expect(t.backend.setPermissionMode(thread.id, "default")).rejects.toThrow(/refused/);
+    // A safety check arriving mid-switch already sees the less permissive mode.
+    expect(storedWhileSwitching).toBe("default");
+    expect(t.thread(thread.id)!.permissionMode).toBe("bypassPermissions");
+  });
 });
 
 describe("model", () => {
@@ -2407,7 +2434,8 @@ describe("snoozing", () => {
     const dir = tempDir();
     const file = join(dir, "nimis.db");
     const old = new DatabaseSync(file);
-    const before = MIGRATIONS.length - 1;
+    // Every migration before the one that added snoozed_until.
+    const before = 9;
     for (const m of MIGRATIONS.slice(0, before)) old.exec(m);
     old.exec(`PRAGMA user_version = ${before}`);
     old.exec("INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'p', '/p', 0)");

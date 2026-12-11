@@ -10,6 +10,9 @@ import {
   type BackendEvent,
   type CreateThreadInput,
   type EffortLevel,
+  EFFORT_LEVELS,
+  PERMISSION_MODES,
+  WORKSPACES,
   type LinkRole,
   type LinkSource,
   type MessageAttachment,
@@ -29,6 +32,7 @@ import {
   type ThreadLink,
   type ThreadQueue,
   cleanupDueAt,
+  BYPASS_ASKS,
   DEFAULT_SNOOZE_MINUTES,
   MAX_SNOOZE_MINUTES,
   MAX_SNOOZE_OPTIONS,
@@ -84,6 +88,7 @@ import {
 } from "./links";
 import { nimisMcp } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
+import type { PromptTemplate, TemplateInput } from "@shared/templates";
 import type { BrowserNavigation, BrowserRect, BrowserState, BulkTitleResult, LiveTasks } from "@shared/types";
 import { type BrowserHost, browserPartition } from "./browser";
 import { browserTools } from "./browserTools";
@@ -91,7 +96,7 @@ import { ImageFiles } from "./images";
 import { messageContent, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
 import type { ChangeSection, ChangeTotals, ThreadChanges } from "@shared/types";
-import { type AgentRunner, readTranscript, type RunnerFactory, ThreadRunner, type TranscriptReader } from "./runner";
+import { type AgentRunner, readTranscript, type RunnerFactory, type SafetyCheck, ThreadRunner, type TranscriptReader } from "./runner";
 import { answeredUuids, inOwnTurn, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
 
@@ -247,6 +252,7 @@ export const DEFAULT_SETTINGS: Settings = {
   worktreesDir: join(homedir(), ".nimis", "worktrees"),
   defaultModel: "claude-opus-5-5",
   defaultPermissionMode: "default",
+  bypassAsks: "ask",
   defaultEffort: "medium",
   autoTitle: true,
   titleMaxWords: 4,
@@ -916,6 +922,9 @@ export class Backend {
     if (patch.branchPrefix !== undefined && !(await isValidBranchPrefix(patch.branchPrefix))) {
       throw new Error(`"${patch.branchPrefix}" can't start a git branch name. Use something like "nimis/" or "yourname/".`);
     }
+    if (patch.bypassAsks !== undefined && !BYPASS_ASKS.some((o) => o.value === patch.bypassAsks)) {
+      throw new Error(`"${patch.bypassAsks}" isn't one of the choices for calls asked about in bypass mode.`);
+    }
     const merged = { ...this.getSettings(), ...patch };
     for (const key of ["editor", "terminal"] as const) {
       const choice = patch[key];
@@ -934,6 +943,63 @@ export class Backend {
     if (jiraSite) this.fillJiraUrls(jiraSite);
     if (stopAt !== undefined) this.updateUsageStop();
     return this.getSettings();
+  }
+
+  // Templates and snippets
+
+  listTemplates(): PromptTemplate[] {
+    return this.store.listTemplates();
+  }
+
+  createTemplate(input: TemplateInput): PromptTemplate {
+    const now = Date.now();
+    const template = { ...this.checkTemplate(input), id: randomUUID(), createdAt: now, updatedAt: now };
+    this.store.saveTemplate(template);
+    this.emit({ type: "templates-changed" });
+    return template;
+  }
+
+  updateTemplate(id: string, input: TemplateInput): PromptTemplate {
+    const existing = this.store.getTemplate(id);
+    if (!existing) throw new Error("That template no longer exists.");
+    const template = { ...existing, ...this.checkTemplate(input), updatedAt: Date.now() };
+    this.store.saveTemplate(template);
+    this.emit({ type: "templates-changed" });
+    return template;
+  }
+
+  deleteTemplate(id: string): void {
+    this.store.deleteTemplate(id);
+    this.emit({ type: "templates-changed" });
+  }
+
+  /** The input as it's stored, or why it can't be: only the fields the API takes, trimmed, with a snippet's presets cleared. */
+  private checkTemplate(input: TemplateInput): TemplateInput {
+    const what = input?.kind === "snippet" ? "snippet" : "template";
+    if (input?.kind !== "template" && input?.kind !== "snippet") throw new Error(`"${String(input?.kind)}" isn't a kind of template.`);
+    const name = typeof input.name === "string" ? input.name.trim() : "";
+    if (!name) throw new Error(`Give the ${what} a name.`);
+    if (typeof input.text !== "string" || !input.text.trim()) throw new Error(`Write the ${what}'s ${what === "snippet" ? "message" : "prompt"}.`);
+    const projectId = input.projectId ?? null;
+    if (projectId !== null && !(typeof projectId === "string" && this.store.getProject(projectId))) throw new Error("That project no longer exists.");
+    if (what === "snippet") return { kind: "snippet", projectId, name, text: input.text, workspace: null, permissionMode: null, model: null, effort: null };
+    // A preset left out is the same as null: keep the composer's choice.
+    const oneOf = <T>(value: T | null | undefined, allowed: readonly T[], label: string): T | null => {
+      if (value == null || allowed.includes(value)) return value ?? null;
+      throw new Error(`"${String(value)}" isn't a ${label}.`);
+    };
+    const model = input.model ?? null;
+    if (model !== null && !(typeof model === "string" && model.trim())) throw new Error("Choose a model, or leave the default.");
+    return {
+      kind: "template",
+      projectId,
+      name,
+      text: input.text,
+      workspace: oneOf(input.workspace, WORKSPACES.map((w) => w.value), "workspace"),
+      permissionMode: oneOf(input.permissionMode, PERMISSION_MODES.map((m) => m.value), "permission mode"),
+      model,
+      effort: oneOf(input.effort, EFFORT_LEVELS.map((e) => e.value), "reasoning effort"),
+    };
   }
 
   // Projects
@@ -984,6 +1050,8 @@ export class Backend {
     this.emit({ type: "projects-changed" });
     // Its schedules went with it.
     this.scheduler.changed();
+    // Its own templates and snippets went with it.
+    this.emit({ type: "templates-changed" });
   }
 
   // Threads
@@ -1508,8 +1576,8 @@ export class Backend {
       const created: AgentRunner = (runner = this.createRunner(thread, {
         onMessage: (m) => this.onSdkMessage(threadId, m),
         nimis: nimisMcp(this, threadId),
-        requestApproval: (toolName, input, toolUseId, reason, signal, agentId) =>
-          this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId),
+        requestApproval: (toolName, input, toolUseId, reason, signal, agentId, safetyCheck) =>
+          this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck),
         browserTools: this.options.browser && browserTools(threadId, thread.projectId, this.options.browser),
         onExit: (error) => {
           // A session stopped earlier can finish exiting after a new one has started; leave that one be.
@@ -1826,8 +1894,22 @@ export class Backend {
   }
 
   async setPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
+    // The stored mode decides whether bypassAsks answers the session's safety checks, so it moves into
+    // bypass only once the session has, and out of it before the session does.
+    const runner = this.runners.get(threadId);
+    if (mode === "bypassPermissions") {
+      await runner?.setPermissionMode(mode);
+      this.update(threadId, { permissionMode: mode });
+      return;
+    }
+    const before = this.mustThread(threadId).permissionMode;
     this.update(threadId, { permissionMode: mode });
-    await this.runners.get(threadId)?.setPermissionMode(mode);
+    try {
+      await runner?.setPermissionMode(mode);
+    } catch (err) {
+      this.update(threadId, { permissionMode: before });
+      throw err;
+    }
   }
 
   async setEffort(threadId: string, effort: EffortLevel): Promise<void> {
@@ -2314,7 +2396,22 @@ export class Backend {
     reason: string | undefined,
     signal: AbortSignal,
     agentId?: string,
+    safetyCheck: SafetyCheck | null = null,
   ): Promise<PermissionResult> {
+    const answer = safetyCheck ? this.bypassAnswer(threadId) : null;
+    if (answer) {
+      // Removing the home folder, the filesystem root or another top-level path is never approved unseen.
+      const allowed = answer === "approve" && safetyCheck !== "wide-removal";
+      this.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed });
+      if (allowed) return Promise.resolve({ behavior: "allow", updatedInput: input });
+      return Promise.resolve({
+        behavior: "deny",
+        message:
+          answer === "approve"
+            ? "Denied by nimis: it never approves removing the filesystem root, the home folder or another top-level path while the user is away. Don't retry it; tell the user what you needed it for."
+            : "Denied by nimis: its settings reject the calls Claude Code's safety checks ask about in bypass permissions mode. Don't retry it; tell the user what you needed it for.",
+      });
+    }
     const request: ApprovalRequest = { id: randomUUID(), threadId, toolUseId, toolName, input, reason, ...(agentId ? { agentId } : {}) };
     return new Promise((resolve) => {
       // Only the first of several approvals at once starts the thread needing the user.
@@ -2327,6 +2424,16 @@ export class Backend {
       this.emit({ type: "approval-requested", request });
       if (!alreadyWaiting) this.emit({ type: "thread-attention", threadId, reason: "approval" });
     });
+  }
+
+  /**
+   * How nimis answers one of Claude Code's safety checks without the user, or null to ask them: only
+   * in "Bypass permissions", where the bypassAsks setting decides.
+   */
+  private bypassAnswer(threadId: string): "approve" | "reject" | null {
+    if (this.store.getThread(threadId)?.permissionMode !== "bypassPermissions") return null;
+    const setting = this.getSettings().bypassAsks;
+    return setting === "approve" || setting === "reject" ? setting : null;
   }
 
   resolveApproval(id: string, allow: boolean, message?: string): void {

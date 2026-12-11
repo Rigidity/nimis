@@ -4,40 +4,10 @@ import { cn } from "@/lib/utils";
 import { EFFORT_LEVELS, type EffortLevel, modelOptions, PERMISSION_MODES, type PermissionMode } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { OptionSelect } from "./OptionSelect";
 
 // Form pieces and buttons shared by the new-thread page, Settings, the sidebar and Schedules.
-
-export const pillTrigger = "h-7! rounded-full px-2.5 text-xs gap-1.5 shadow-none";
-
-/** A select over a fixed list. As a `pill` it shows `icon` and sits in a composer's toolbar. */
-export function OptionSelect<T extends string>(props: {
-  label: string;
-  icon?: ReactNode;
-  options: { value: T; label: string }[];
-  value: T;
-  onChange: (value: T) => void;
-  pill?: boolean;
-  id?: string;
-  disabled?: boolean;
-}) {
-  return (
-    <Select value={props.value} onValueChange={(v) => props.onChange(v as T)} disabled={props.disabled}>
-      <SelectTrigger id={props.id} size="sm" className={props.pill ? pillTrigger : "w-full"} aria-label={props.label}>
-        {props.pill && props.icon}
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        {props.options.map((m) => (
-          <SelectItem key={m.value} value={m.value}>
-            {m.label}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  );
-}
 
 export function PermissionSelect(props: { value: PermissionMode; onChange: (mode: PermissionMode) => void; pill?: boolean }) {
   return <OptionSelect label="Permission mode" icon={<Shield className="size-3.5" />} options={PERMISSION_MODES} {...props} />;

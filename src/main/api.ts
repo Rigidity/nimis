@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import type { OpenTarget } from "@shared/openIn";
+import type { TemplateInput } from "@shared/templates";
 import type {
   AttachmentUpload,
   BrowserNavigation,
@@ -115,6 +116,11 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
 
     getSettings: () => backend.getSettings(),
     updateSettings: (patch: Partial<Settings>) => backend.updateSettings(patch),
+
+    listTemplates: () => backend.listTemplates(),
+    createTemplate: (input: TemplateInput) => backend.createTemplate(input),
+    updateTemplate: (id: string, input: TemplateInput) => backend.updateTemplate(id, input),
+    deleteTemplate: (id: string) => backend.deleteTemplate(id),
 
     relaunchInfo: () => host.relaunch?.info() ?? Promise.resolve(null),
     buildForRelaunch: (branch: string) => host.relaunch?.build(branch) ?? noRelaunch(),

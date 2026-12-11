@@ -20,7 +20,8 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { showError } from "./errors";
-import { EffortSelect, FormPage, IconButton, ModelSelect, OptionSelect, PermissionSelect, SettingRow } from "./FormParts";
+import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
+import { OptionSelect } from "./OptionSelect";
 import { draftFrom, draftInput, draftNextRun, NEW_THREAD, newDraft, REPEATS, type ScheduleDraft } from "./scheduleDraft";
 import { clockTime, timeAgoPhrase, timeUntil, useMinuteTick } from "./time";
 

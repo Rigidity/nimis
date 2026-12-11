@@ -2,6 +2,7 @@
 
 import type { OpenTarget } from "./openIn";
 import type { ScheduleWhen } from "./schedule";
+import type { PromptTemplate, TemplateInput } from "./templates";
 
 export type PermissionMode = "default" | "acceptEdits" | "auto" | "plan" | "bypassPermissions";
 
@@ -12,6 +13,10 @@ export const PERMISSION_MODES: { value: PermissionMode; label: string }[] = [
   { value: "plan", label: "Plan only" },
   { value: "bypassPermissions", label: "Bypass permissions" },
 ];
+
+export function permissionModeLabel(mode: PermissionMode): string {
+  return PERMISSION_MODES.find((m) => m.value === mode)?.label ?? mode;
+}
 
 /**
  * How much each permission mode lets a session do without asking, least first: "Plan only" runs
@@ -29,6 +34,18 @@ export function permissionWithin(mode: PermissionMode, limit: PermissionMode): b
 export function leastPermissive(a: PermissionMode, b: PermissionMode): PermissionMode {
   return permissionWithin(a, b) ? a : b;
 }
+
+/**
+ * What a thread in "Bypass permissions" does with the calls Claude Code still asks about there: its
+ * safety checks (writes to .git, .claude or shell config files, a dangerous rm and the like).
+ */
+export type BypassAsks = "ask" | "approve" | "reject";
+
+export const BYPASS_ASKS: { value: BypassAsks; label: string }[] = [
+  { value: "ask", label: "Ask me" },
+  { value: "approve", label: "Approve them" },
+  { value: "reject", label: "Reject them" },
+];
 
 export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
@@ -82,6 +99,15 @@ export interface Project {
 export type ThreadStatus = "creating" | "setting-up" | "idle" | "running" | "awaiting-approval" | "error";
 
 export type Workspace = "worktree" | "local";
+
+export const WORKSPACES: { value: Workspace; label: string }[] = [
+  { value: "worktree", label: "Worktree" },
+  { value: "local", label: "Local" },
+];
+
+export function workspaceLabel(workspace: Workspace): string {
+  return WORKSPACES.find((w) => w.value === workspace)?.label ?? workspace;
+}
 
 /**
  * Who wrote a thread's title: "prompt" is the first line of the first message (a placeholder until
@@ -251,6 +277,8 @@ export type ThreadEvent =
   | { kind: "error"; text: string; during?: "setup"; closes?: string[] }
   /** The user denied this tool call (with or without a reason). */
   | { kind: "denied"; toolUseId: string }
+  /** The bypassAsks setting answered this tool call's safety check, without asking the user. */
+  | { kind: "auto-answered"; toolUseId: string; allowed: boolean }
   /** The user stopped the turn; the turn's result that follows is not a failure. */
   | { kind: "interrupted" }
   /**
@@ -393,6 +421,12 @@ export interface Settings {
   worktreesDir: string;
   defaultModel: string;
   defaultPermissionMode: PermissionMode;
+  /**
+   * What threads in "Bypass permissions" do with Claude Code's safety checks. Anything else asked there
+   * (a question for the user, the user's own ask rules) always asks. A removal of the home folder, the
+   * filesystem root or another top-level path is rejected rather than approved.
+   */
+  bypassAsks: BypassAsks;
   defaultEffort: EffortLevel;
   /** Name threads from what they're about, and rename them as the work moves on. */
   autoTitle: boolean;
@@ -731,6 +765,8 @@ export type BackendEvent =
   /** The thread's session's tasks that are running now (not persisted). */
   | ({ type: "tasks-changed"; threadId: string } & LiveTasks)
   | { type: "projects-changed" }
+  /** A template or snippet was added, changed or deleted, or went with its project. */
+  | { type: "templates-changed" }
   | { type: "usage-updated"; usage: PlanUsage }
   /** Building nimis from a branch made progress (desktop app only; not persisted). */
   | { type: "relaunch-updated"; state: RelaunchState }
@@ -957,6 +993,12 @@ export interface NimisApi {
 
   getSettings(): Promise<Settings>;
   updateSettings(patch: Partial<Settings>): Promise<Settings>;
+
+  /** Every template and snippet, global and per project. */
+  listTemplates(): Promise<PromptTemplate[]>;
+  createTemplate(input: TemplateInput): Promise<PromptTemplate>;
+  updateTemplate(id: string, input: TemplateInput): Promise<PromptTemplate>;
+  deleteTemplate(id: string): Promise<void>;
 
   /** Running nimis from a branch; null where it isn't possible (the real-agent sandbox, or an app not run from a git checkout). */
   relaunchInfo(): Promise<RelaunchInfo | null>;

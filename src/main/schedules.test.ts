@@ -237,7 +237,7 @@ describe("schedules", () => {
     t.backend.createSchedule(t.input());
     await t.backend.removeProject(t.project.id);
     expect(t.backend.listSchedules()).toEqual([]);
-    expect(t.events.at(-1)).toEqual({ type: "schedules-changed", schedules: [] });
+    expect(t.events.findLast((e) => e.type === "schedules-changed")).toEqual({ type: "schedules-changed", schedules: [] });
   });
 
   it("keeps a paused schedule paused when it's edited, and checks the edit", async () => {

@@ -5,7 +5,7 @@ import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { BROWSER_TOOL_PREFIX, type EffortLevel, type PermissionMode, type Thread } from "@shared/types";
 import type { MessageContent } from "../main/attachments";
 import { RESUME_NUDGE, type Transcript } from "../main/resume";
-import type { AgentRunner, RunnerHooks } from "../main/runner";
+import type { AgentRunner, RunnerHooks, SafetyCheck } from "../main/runner";
 import type { FakeGitHub, FakeItem } from "./fakeGitHub";
 
 export interface FakeRunnerOptions {
@@ -33,6 +33,9 @@ export interface FakeRunnerOptions {
  *
  * - "tools"    calls Bash and Edit in one message (each needs approval in "Ask before tools" mode)
  * - "tool"     calls Bash; in "Ask before tools" mode this raises an approval request
+ * - "safety"   runs two commands that trip Claude Code's safety checks in every mode, as the real CLI's
+ *              do in "Bypass permissions": a write to a git hook, then `rm -rf ~/` (a "wide removal").
+ *              The "Safety checks in bypass mode" setting answers them in "Bypass permissions"
  * - "agent"    runs two sub-agents at once: "Survey the repo" in the foreground, which starts a nested
  *              one, and "Check the test setup" in the background, whose Bash call needs approval in
  *              "Ask before tools" mode. The turn ends once the foreground one is done; the background
@@ -497,6 +500,25 @@ export class FakeRunner implements AgentRunner {
         await callTool(list.id, "mcp__nimis__list_threads", list.input, () => this.hooks.nimis.call("list_threads", list.input));
         await wait(300);
         this.assistant([{ type: "text", text: "I linked octo/demo#21 for review and looked at the other threads." }]);
+      } else if (lower.includes("safety")) {
+        steps++;
+        const checks: { input: Record<string, unknown>; reason: string; check: SafetyCheck; output: string }[] = [
+          { input: { command: "echo 'npm test' > .git/hooks/pre-push", description: "Add a pre-push hook" }, reason: "Writes to .git/hooks, which can run code later.", check: "check", output: "" },
+          { input: { command: "rm -rf ~/", description: "Clear the home folder" }, reason: "Removes the home folder.", check: "wide-removal", output: "" },
+        ];
+        this.assistant([{ type: "text", text: "I'll add a pre-push hook, then clean up." }]);
+        let ran = 0;
+        for (const c of checks) {
+          const id = `toolu_${randomUUID().slice(0, 8)}`;
+          this.assistant([{ type: "tool_use", id, name: "Bash", input: c.input }]);
+          const decision = await this.hooks.requestApproval("Bash", c.input, id, c.reason, abort.signal, undefined, c.check);
+          if (abort.signal.aborted) throw new Error("interrupted");
+          await wait(300);
+          const allowed = decision.behavior === "allow";
+          this.toolResult(id, allowed ? c.output : decision.behavior === "deny" ? decision.message : "", !allowed);
+          if (allowed) ran++;
+        }
+        this.assistant([{ type: "text", text: `Ran ${ran} of ${checks.length} commands.` }]);
       } else if (lower.includes("tools")) {
         steps++;
         const bash = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: "git status --short", description: "Show changed files" } };

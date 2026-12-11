@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ApprovalRequest, PlanUsage, Project, Settings, StoredEvent, Thread, ThreadQueue } from "@shared/types";
+import type { PromptTemplate } from "@shared/templates";
 import { bySidebarOrder } from "./reorder";
 
 /** Live projects, threads, pending approvals, running subagents and plan usage, kept in sync with backend events. */
@@ -8,6 +9,8 @@ export function useBackendState() {
   const [threads, setThreads] = useState<Thread[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
+  /** Every template and snippet, global and per project. */
+  const [templates, setTemplates] = useState<PromptTemplate[]>([]);
   const [usage, setUsage] = useState<PlanUsage | null>(null);
   /** Threads whose title is being generated right now. */
   const [titling, setTitling] = useState<ReadonlySet<string>>(new Set());
@@ -20,6 +23,7 @@ export function useBackendState() {
     void api.listThreads().then(setThreads);
     void api.pendingApprovals().then(setApprovals);
     void api.getSettings().then(setSettings);
+    void api.listTemplates().then(setTemplates);
     // A report that arrived while this was loading is newer than what it loaded.
     void api.getUsage().then((loaded) => setUsage((live) => live ?? loaded));
     void api.titlingThreads().then((ids) => setTitling(new Set(ids)));
@@ -38,6 +42,9 @@ export function useBackendState() {
         case "projects-changed":
           void api.listProjects().then(setProjects);
           void api.listThreads().then(setThreads);
+          break;
+        case "templates-changed":
+          void api.listTemplates().then(setTemplates);
           break;
         case "thread-updated":
           setThreads((ts) => [...ts.filter((t) => t.id !== e.thread.id), e.thread].sort(bySidebarOrder));
@@ -119,7 +126,7 @@ export function useBackendState() {
     });
   };
 
-  return { projects, threads, approvals, titling, subagents, settings, usage, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads };
+  return { projects, threads, approvals, titling, subagents, settings, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads };
 }
 
 /** A thread's timeline, loaded once and then appended to from live events. */

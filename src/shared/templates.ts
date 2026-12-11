@@ -1,0 +1,81 @@
+// Templates (a prompt with preset settings, to start a thread from) and snippets (a saved message to
+// insert into a composer), and filling in their {{placeholders}}.
+
+import { type EffortLevel, effortLabel, modelLabel, type PermissionMode, permissionModeLabel, type Workspace, workspaceLabel } from "./types";
+
+export type TemplateKind = "template" | "snippet";
+
+export interface PromptTemplate {
+  id: string;
+  kind: TemplateKind;
+  /** The project it's offered in, or null for every project. */
+  projectId: string | null;
+  name: string;
+  /** The prompt, or the snippet's message, with {{placeholders}} the user fills in when it's used. */
+  text: string;
+  /** What a template sets in the new-thread composer; null leaves the composer's choice (the default). Always null for a snippet. */
+  workspace: Workspace | null;
+  permissionMode: PermissionMode | null;
+  model: string | null;
+  effort: EffortLevel | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** What the user edits: everything but the id and timestamps. */
+export type TemplateInput = Pick<PromptTemplate, "kind" | "projectId" | "name" | "text" | "workspace" | "permissionMode" | "model" | "effort">;
+
+/** A placeholder: `{{name}}`, where the name has no braces or line breaks. */
+const PLACEHOLDER = /\{\{([^{}\n]+)\}\}/g;
+
+/** The names of the placeholders in `text`, each once, in the order they first appear. Spaces around a name don't count. */
+export function templateFields(text: string): string[] {
+  const names = [...text.matchAll(PLACEHOLDER)].map((m) => m[1].trim()).filter(Boolean);
+  return [...new Set(names)];
+}
+
+/** `text` with each placeholder replaced by its value. One left empty stays as it was, for the user to fill in by hand. */
+export function fillTemplate(text: string, values: Readonly<Record<string, string>>): string {
+  return text.replace(PLACEHOLDER, (whole, name: string) => {
+    const value = values[name.trim()];
+    return value?.trim() ? value : whole;
+  });
+}
+
+/** The templates or snippets offered in a project: its own and the global ones, in the order given (the store's, by name). */
+export function templatesFor(templates: readonly PromptTemplate[], kind: TemplateKind, projectId: string | null): PromptTemplate[] {
+  return templates.filter((t) => t.kind === kind && (t.projectId === null || t.projectId === projectId));
+}
+
+/** What a template can set on the new thread page. */
+export type TemplatePresets = Pick<PromptTemplate, "workspace" | "permissionMode" | "model" | "effort">;
+
+/** The new thread page's choices once a template is applied: each preset it has replaces that choice; the rest stay as they were. */
+export function applyPresets<C extends { [K in keyof TemplatePresets]: NonNullable<TemplatePresets[K]> }>(current: C, t: TemplatePresets): C {
+  return {
+    ...current,
+    workspace: t.workspace ?? current.workspace,
+    permissionMode: t.permissionMode ?? current.permissionMode,
+    model: t.model ?? current.model,
+    effort: t.effort ?? current.effort,
+  };
+}
+
+/** `text` put into `draft` in place of what's between `start` and `end` (the selection, or the cursor when they're equal), and where the cursor goes after it. */
+export function insertAt(draft: string, start: number, end: number, text: string): { draft: string; cursor: number } {
+  const from = Math.max(0, Math.min(start, end, draft.length));
+  const to = Math.min(draft.length, Math.max(start, end, from));
+  return { draft: draft.slice(0, from) + text + draft.slice(to), cursor: from + text.length };
+}
+
+/** What a template sets besides its prompt, in short, like "Local · Opus 5.5"; "" when it sets nothing. */
+export function presetSummary(t: TemplatePresets): string {
+  return [t.workspace && workspaceLabel(t.workspace), t.permissionMode && permissionModeLabel(t.permissionMode), t.model && modelLabel(t.model), t.effort && effortLabel(t.effort)]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** Templates by name, then oldest first; how the store lists them. */
+export function byName(a: PromptTemplate, b: PromptTemplate): number {
+  return a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.createdAt - b.createdAt;
+}
