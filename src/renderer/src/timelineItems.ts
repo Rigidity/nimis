@@ -27,7 +27,7 @@ export type ToolItem = {
   input: unknown;
   /** `images` are what the tool returned to look at, e.g. a browser screenshot. */
   result?: { text: string; images: ToolImage[]; isError: boolean };
-  /** The user denied this call. */
+  /** The user, or the bypassAsks setting, denied this call. */
   denied: boolean;
   /** The bypassAsks setting answered this call's safety check without asking the user. */
   auto?: "approved" | "rejected";

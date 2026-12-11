@@ -1808,6 +1808,21 @@ describe("reasoning effort", () => {
     await expect(t.backend.setPermissionMode(thread.id, "bypassPermissions")).rejects.toThrow(/refused/);
     expect(t.thread(thread.id)!.permissionMode).toBe("default");
   });
+
+  it("leaves bypass in the stored mode before the live session does, and goes back if the session refuses", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    let storedWhileSwitching: string | undefined;
+    t.runners[0].setPermissionMode = async () => {
+      storedWhileSwitching = t.thread(thread.id)!.permissionMode;
+      throw new Error("refused");
+    };
+    await expect(t.backend.setPermissionMode(thread.id, "default")).rejects.toThrow(/refused/);
+    // A safety check arriving mid-switch already sees the less permissive mode.
+    expect(storedWhileSwitching).toBe("default");
+    expect(t.thread(thread.id)!.permissionMode).toBe("bypassPermissions");
+  });
 });
 
 describe("model", () => {

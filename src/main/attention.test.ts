@@ -270,7 +270,7 @@ describe("attention", () => {
     expect(await ask("toolu_2")).toMatchObject({ behavior: "allow" });
     expect(t.statusOf(thread.id)).toBe("idle");
     // Removing the home folder or the filesystem root is never approved unseen.
-    expect(await ask("toolu_3", "wide-removal")).toMatchObject({ behavior: "deny" });
+    expect(await ask("toolu_3", "wide-removal")).toMatchObject({ behavior: "deny", message: expect.stringMatching(/never approves/) });
     // Not a safety check (an ask rule, a hook, a question for the user): it asks.
     void ask("toolu_4", null);
     expect(pending()).toEqual(["toolu_4"]);
@@ -278,7 +278,8 @@ describe("attention", () => {
 
     await t.backend.updateSettings({ bypassAsks: "reject" });
     const alertsBefore = alerts(t, thread.id).length;
-    expect(await ask("toolu_5")).toMatchObject({ behavior: "deny" });
+    expect(await ask("toolu_5")).toMatchObject({ behavior: "deny", message: expect.stringMatching(/settings reject/) });
+    expect(await ask("toolu_5b", "wide-removal")).toMatchObject({ behavior: "deny", message: expect.stringMatching(/settings reject/) });
     expect(pending()).toEqual([]);
     expect(t.statusOf(thread.id)).toBe("idle");
     expect(alerts(t, thread.id)).toHaveLength(alertsBefore);
@@ -288,7 +289,8 @@ describe("attention", () => {
 
     await t.backend.updateSettings({ bypassAsks: "ask" });
     void ask("toolu_7");
-    expect(pending()).toEqual(["toolu_7"]);
+    void ask("toolu_8", "wide-removal");
+    expect(pending()).toEqual(["toolu_7", "toolu_8"]);
     denyAll();
 
     // Each call the setting answered is marked in the thread; the ones the user answered aren't.
@@ -296,6 +298,7 @@ describe("attention", () => {
       ["toolu_2", true],
       ["toolu_3", false],
       ["toolu_5", false],
+      ["toolu_5b", false],
     ]);
 
     await expect(t.backend.updateSettings({ bypassAsks: "always" as never })).rejects.toThrow();
