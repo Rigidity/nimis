@@ -1,7 +1,7 @@
 import { tmpdir } from "node:os";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import type { StoredEvent, Thread } from "@shared/types";
-import { slugify } from "./git";
+import { wordSlug } from "./git";
 
 /**
  * Thread titles. nimis names a thread from its first message, then again once the first turn shows
@@ -14,7 +14,7 @@ export const TITLE_MODEL = "claude-haiku-5-5";
 
 /** The most words, and characters, of the branch name the title model suggests alongside a title. */
 export const BRANCH_WORDS = 3;
-const BRANCH_CHARS = 30;
+export const BRANCH_CHARS = 30;
 
 /** Everything the title model sees about a thread, distilled from its stored events. */
 export interface TitleContext {
@@ -283,7 +283,7 @@ export function parseBranchReply(reply: string): string | null {
     .find((l) => /^branch\s*:/i.test(l));
   const raw = line?.replace(/^branch\s*:\s*/i, "") ?? "";
   // Slashes become hyphens: the branch prefix is the user's to set.
-  return /[a-z0-9]/i.test(raw) ? slugify(raw, BRANCH_CHARS) : null;
+  return /[a-z0-9]/i.test(raw) ? wordSlug(raw, { maxChars: BRANCH_CHARS }) : null;
 }
 
 /**

@@ -204,9 +204,48 @@ describe("thread titles", () => {
     const t = await makeProject({ titler: s.titler, backend: { branchNameWaitMs: 100 } });
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "fix the flaky test", workspace: "worktree" });
     await waitFor(() => t.thread(thread.id)!.branch !== null, "the worktree");
-    expect(t.thread(thread.id)!.branch).toBe("test/fix-the-flaky-test");
+    expect(t.thread(thread.id)!.branch).toBe("test/fix-flaky-test");
     await t.backend.deleteThread(thread.id, true);
     expect(s.aborted()).toBe(1);
+  });
+
+  it("names the branch and folder with a few whole words of a long first message when the title is late", async () => {
+    // The title arrives after the branch was picked, as when Haiku took over 4 seconds to answer.
+    const s = scriptedTitler(() => "NAME: Swap logo for pixel art\nBRANCH: pixel-art-logo", 3000);
+    const t = await makeProject({ titler: s.titler, backend: { branchNameWaitMs: 50 } });
+    const prompt = "Use retro diffusion to create a pixel art logo and open a PR to swap out the current one with it";
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "worktree" });
+    await waitFor(() => t.thread(thread.id)!.branch !== null, "the worktree");
+    const { branch, worktreePath } = t.thread(thread.id)!;
+    expect(branch).toBe("test/use-retro-diffusion-create");
+    expect(worktreePath!.split("/").pop()).toBe("use-retro-diffusion-create");
+    // The late title doesn't rename a branch that exists.
+    await waitFor(() => t.thread(thread.id)!.title === "Swap logo for pixel art", "the title");
+    expect(t.thread(thread.id)!.branch).toBe("test/use-retro-diffusion-create");
+    await settled(t, thread.id);
+    await t.backend.deleteThread(thread.id, true);
+  });
+
+  it("names the branch after a long title the user set during the wait in whole words, keeping its filler", async () => {
+    const s = scriptedTitler(() => "NAME: Generated\nBRANCH: generated-branch", 300);
+    const t = await makeProject({ titler: s.titler, backend: { branchNameWaitMs: 2000 } });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "do the thing", workspace: "worktree" });
+    await t.backend.renameThread(thread.id, "Move the settings page into a dialog with tabs");
+    await waitFor(() => t.thread(thread.id)!.branch !== null, "the worktree");
+    // Whole words within 40 characters ("move-the-settings-page-into-a-dialog-wit" before), filler kept.
+    expect(t.thread(thread.id)!.branch).toBe("test/move-the-settings-page-into-a-dialog");
+    await settled(t, thread.id);
+  });
+
+  it("names the branch with the title model's branch name for a long first message when the title is on time", async () => {
+    const s = scriptedTitler(() => "NAME: Swap logo for pixel art\nBRANCH: pixel-art-logo", 30);
+    const t = await makeProject({ titler: s.titler, backend: { branchNameWaitMs: 2000 } });
+    const prompt = "Use retro diffusion to create a pixel art logo and open a PR to swap out the current one with it";
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "worktree" });
+    await waitFor(() => t.thread(thread.id)!.branch !== null, "the worktree");
+    expect(t.thread(thread.id)).toMatchObject({ branch: "test/pixel-art-logo", title: "Swap logo for pixel art" });
+    await settled(t, thread.id);
+    await t.backend.deleteThread(thread.id, true);
   });
 
   it("never renames a thread the user named, and a rename cancels naming in progress", async () => {

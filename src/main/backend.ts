@@ -53,6 +53,7 @@ import {
   resolveBaseRef,
   runSetupScript,
   slugify,
+  wordSlug,
   workAtRisk,
 } from "./git";
 import {
@@ -106,6 +107,7 @@ const AUTO_RESUMED_KEY = "autoResumed";
 const PENDING_WORKTREES_KEY = "pendingWorktrees";
 type PendingWorktrees = Record<string, { branch: string; worktreePath: string }>;
 import {
+  BRANCH_CHARS,
   buildTitleContext,
   parseBranchReply,
   parseTitleReply,
@@ -120,10 +122,30 @@ const STOP_TIMEOUT_MS = 5000;
 
 /**
  * How long after a worktree thread is created its branch waits for a generated title to be named
- * after. The fetch before creating the worktree usually covers most of it; past this, the branch is
- * named after the first message instead.
+ * after. The fetch before creating the worktree usually covers most of it, but the title model
+ * sometimes takes over 4 seconds to answer; past this, the branch is named after the first
+ * message instead (see fallbackBranchName).
  */
-const BRANCH_NAME_WAIT_MS = 4000;
+const BRANCH_NAME_WAIT_MS = 6000;
+
+/**
+ * The most words of a branch named after the first message, when the title model hasn't answered in
+ * time: its first few words that aren't filler, whole, rather than the whole message cut off mid-word.
+ */
+const FALLBACK_BRANCH_WORDS = 4;
+
+/** The most characters of a branch named after a generated title or one the user set. */
+const TITLE_BRANCH_CHARS = 40;
+
+/**
+ * The branch name for a thread the title model gave none for: its title, in whole words, or while the
+ * title is still the first message (the model was late), a few of that message's words.
+ */
+function fallbackBranchName(thread: Pick<Thread, "title" | "titleSource">): string {
+  return thread.titleSource === "prompt"
+    ? wordSlug(thread.title, { maxWords: FALLBACK_BRANCH_WORDS, maxChars: BRANCH_CHARS, dropFiller: true })
+    : wordSlug(thread.title, { maxChars: TITLE_BRANCH_CHARS });
+}
 
 /** How long creating a thread waits to learn the project's GitHub repository before going ahead without it. */
 const REPO_LOOKUP_WAIT_MS = 2000;
@@ -1043,7 +1065,8 @@ export class Backend {
   }
 
   /**
-   * Picks the thread's branch and worktree folder, named after its title, and records them (see
+   * Picks the thread's branch and worktree folder, named with the title model's branch name or else a few
+   * words of the title (see fallbackBranchName), and records them (see
    * PENDING_WORKTREES_KEY). When the name is taken by a local or remote branch, a worktree, a folder,
    * another thread, or another setup picking its name, the first free of "-2", "-3"… is added.
    */
@@ -1069,7 +1092,7 @@ export class Backend {
       // A branch "x/y" also rules out "x": git keeps them as a folder and a file.
       return branchSet.has(b) || branches.some((other) => other.startsWith(`${b}/`)) || paths.has(pathKey(path)) || existsSync(path);
     };
-    const base = this.branchNames.get(threadId) ?? slugify(this.store.getThread(threadId)?.title ?? thread.title);
+    const base = this.branchNames.get(threadId) ?? fallbackBranchName(this.store.getThread(threadId) ?? thread);
     this.branchNames.delete(threadId);
     const folder = join(settings.worktreesDir, slugify(project.name));
     for (let n = 1; ; n++) {
