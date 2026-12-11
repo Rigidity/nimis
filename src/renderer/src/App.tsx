@@ -98,7 +98,8 @@ import logoUrl from "../../../assets/icon.png";
 type View =
   | { kind: "empty" }
   | { kind: "thread"; threadId: string }
-  | { kind: "new-thread"; projectId: string; workspace?: Workspace }
+  /** `request` tells one ask for a new thread from the next, so asking again applies `workspace` again. */
+  | { kind: "new-thread"; projectId: string; workspace: Workspace; request: number }
   | { kind: "project-settings"; projectId: string }
   | { kind: "settings" };
 
@@ -652,6 +653,7 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** What the open thread's view lets the palette do; ThreadView fills it in. */
   const threadCommands = useRef<ThreadCommands | null>(null);
+  const newThreadRequests = useRef(0);
   useMinuteTick();
 
   // Leave views whose thread or project was deleted.
@@ -667,7 +669,7 @@ export function App() {
       if (project) {
         // Add it locally first: the view below needs it before the backend's refresh arrives.
         upsertProject(project);
-        setView({ kind: "new-thread", projectId: project.id });
+        newThread(project.id);
       }
     } catch (err) {
       showError(err);
@@ -689,7 +691,8 @@ export function App() {
 
   /** The project a new thread goes in by default: the one on screen, else the first. */
   const defaultProjectId = currentThread?.projectId ?? currentProject?.id ?? projects[0]?.id ?? null;
-  const newThread = (projectId: string, workspace?: Workspace) => setView({ kind: "new-thread", projectId, workspace });
+  const newThread = (projectId: string, workspace: Workspace = "worktree") =>
+    setView({ kind: "new-thread", projectId, workspace, request: ++newThreadRequests.current });
 
   // The app's keyboard shortcuts (see shortcuts.ts), read through a ref so the listener stays put.
   const onShortcut = useRef<(e: KeyboardEvent) => void>(() => {});
@@ -978,9 +981,10 @@ export function App() {
         )}
         {view.kind === "new-thread" && settings && currentProject && (
           <NewThread
-            key={`${view.projectId}:${view.workspace ?? "worktree"}`}
+            key={view.projectId}
             project={currentProject}
             workspace={view.workspace}
+            request={view.request}
             settings={settings}
             onCreated={(t) => {
               upsertThread(t);
@@ -1420,9 +1424,23 @@ function SettledBanner({ thread, settings }: { thread: Thread; settings: Setting
   );
 }
 
-function NewThread({ project, workspace: initialWorkspace, settings, onCreated }: { project: Project; workspace?: Workspace; settings: Settings; onCreated: (t: Thread) => void }) {
+function NewThread({
+  project,
+  workspace: requested,
+  request,
+  settings,
+  onCreated,
+}: {
+  project: Project;
+  /** Where the thread was asked to run; asking again (a new `request`) applies it again, keeping the prompt. */
+  workspace: Workspace;
+  request: number;
+  settings: Settings;
+  onCreated: (t: Thread) => void;
+}) {
   const [prompt, setPrompt] = useState("");
-  const [workspace, setWorkspace] = useState<Workspace>(initialWorkspace ?? "worktree");
+  const [workspace, setWorkspace] = useState<Workspace>(requested);
+  useEffect(() => setWorkspace(requested), [requested, request]);
   const [mode, setMode] = useState<PermissionMode>(settings.defaultPermissionMode);
   const [model, setModel] = useState(settings.defaultModel);
   const [effort, setEffort] = useState<EffortLevel>(settings.defaultEffort);

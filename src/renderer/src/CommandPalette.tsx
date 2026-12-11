@@ -73,7 +73,8 @@ export function CommandPalette(props: {
 
   // What's typed, or a new page, highlights the first item; so does the highlighted one going away.
   // Otherwise the highlight stays put as the list changes underneath it.
-  const first = ids[0] ?? "";
+  // The first that can be picked, as cmdk would choose, so the two agree.
+  const first = groups.flatMap((g) => g.items).find((i) => !i.disabled)?.id ?? "";
   useEffect(() => setSelected(first), [page, search, props.open]);
   useEffect(() => {
     if (!ids.includes(selected)) setSelected(first);
