@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { Settings, Thread } from "@shared/types";
+import { needsAttention, type Settings, type Thread } from "@shared/types";
 
 let audio: AudioContext | null = null;
 
@@ -53,7 +53,7 @@ export function useWindowFocused(): boolean {
  * Lets the user know when a thread needs them. Plays the chime when a thread starts needing them,
  * unless it's the thread they're looking at. The thread that's open while the window has the focus
  * counts as seen, so what it finished doesn't stay highlighted. (The Electron app also bounces the
- * Dock icon while nimis is in the background; see src/main/index.ts.)
+ * Dock icon and shows a notification while nimis is in the background; see src/main/index.ts.)
  */
 export function useAttentionAlerts(openThread: Thread | undefined, settings: Settings | null, focused: boolean): void {
   const latest = useRef({ openThreadId: openThread?.id, settings });
@@ -71,8 +71,9 @@ export function useAttentionAlerts(openThread: Thread | undefined, settings: Set
     [],
   );
 
-  const seenId = focused && openThread?.attentionAt != null ? openThread.id : null;
+  // One waiting for an approval counts too: the desktop app takes its notification away (see src/main/index.ts).
+  const seenId = focused && openThread && needsAttention(openThread) ? openThread.id : null;
   useEffect(() => {
     if (seenId) void window.nimis.markThreadSeen(seenId).catch(() => {});
-  }, [seenId, openThread?.attentionAt]);
+  }, [seenId, openThread?.attentionAt, openThread?.status]);
 }

@@ -438,6 +438,11 @@ export interface Settings {
   alertSound: boolean;
   /** Bounce the Dock icon (flash the taskbar button elsewhere) when a thread needs the user while nimis is in the background. */
   alertBounce: boolean;
+  /**
+   * Show a system notification when a thread needs the user while nimis is in the background (desktop
+   * app only): Allow and Deny on an approval's, Open on the others'.
+   */
+  alertNotify: boolean;
   /** The editor a thread's folder opens in: a preset id from EDITORS (src/shared/openIn.ts), or "custom" for `editorCommand`. */
   editor: string;
   /** The editor command when `editor` is "custom", run in the user's login shell with the folder as its last argument. */
@@ -728,7 +733,9 @@ export type BackendEvent =
    * The thread just started needing the user (see needsAttention): its turn finished or failed, a
    * tool call wants approval, or its snooze ended. For alerts (a sound, a bounce); the thread's state arrives as thread-updated.
    */
-  | { type: "thread-attention"; threadId: string; reason: AttentionReason };
+  | { type: "thread-attention"; threadId: string; reason: AttentionReason }
+  /** Show this thread: the user clicked its notification (desktop app only; not persisted). */
+  | { type: "open-thread"; threadId: string };
 
 /** The tasks a thread's session is running now: their ids, and how many of them are sub-agents (which count as activity). */
 export interface LiveTasks {

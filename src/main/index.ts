@@ -1,15 +1,22 @@
 import { join } from "node:path";
-import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from "electron";
 import type { BackendEvent } from "@shared/types";
 import { createHandlers } from "./api";
-import { Backend } from "./backend";
+import { Backend, DEFAULT_SETTINGS } from "./backend";
 import { Store } from "./db";
 import { ElectronBrowserHost } from "./electronBrowser";
+import { Notifier } from "./notifications";
 import { launch } from "./openIn";
 import { defaultRunRoot, readDatabaseState, Relauncher, removePidFile, writePidFile } from "./relaunch";
 
 let mainWindow: BrowserWindow | null = null;
 let backend: Backend;
+let store: Store;
+/**
+ * A thread whose notification was clicked while nimis had no window: the new window shows it once
+ * its renderer has loaded the threads (see registerIpc).
+ */
+let pendingOpen: string | null = null;
 let quitting = false;
 // Threads' browser pages live in the main window, so they're shown and hidden by the renderer.
 const browser = new ElectronBrowserHost(
@@ -60,7 +67,47 @@ function createWindow(): void {
 function emit(event: BackendEvent): void {
   mainWindow?.webContents.send("nimis:event", event);
   if (event.type === "thread-attention") requestAttention();
+  notifier.handle(event);
 }
+
+/** System notifications for threads that need the user (the alertNotify setting); see notifications.ts. */
+const notifier = new Notifier({
+  show(spec, handlers) {
+    const notification = new Notification({
+      title: spec.title,
+      subtitle: spec.subtitle,
+      body: spec.body,
+      groupId: spec.threadId,
+      // The window plays the chime, if the alertSound setting is on.
+      silent: true,
+      actions: spec.actions.map((text) => ({ type: "button", text })),
+    });
+    notification.on("click", () => handlers.click());
+    notification.on("action", (e) => handlers.action(e.actionIndex));
+    notification.show();
+    // The notifier holds on to it until it's closed, which keeps its click and action handlers alive.
+    return notification;
+  },
+  inBackground: () => !mainWindow || !mainWindow.isFocused(),
+  // The backend can raise alerts while it starts, before it's assigned (DEFAULT_SETTINGS has notifications off).
+  settings: () => backend?.getSettings() ?? DEFAULT_SETTINGS,
+  thread: (threadId) => backend?.getThread(threadId),
+  projectName: (projectId) => store?.getProject(projectId)?.name,
+  pendingApprovals: () => backend?.pendingApprovals() ?? [],
+  resolveApproval: (id, allow) => backend?.resolveApproval(id, allow),
+  openThread(threadId) {
+    if (!mainWindow) {
+      pendingOpen = threadId;
+      createWindow();
+      return;
+    }
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    if (process.platform === "darwin") app.focus({ steal: true });
+    emit({ type: "open-thread", threadId });
+  },
+});
 
 /**
  * Bounces the Dock icon once (flashes the taskbar button elsewhere) when a thread needs the user while
@@ -98,6 +145,21 @@ function registerIpc(): void {
     launch,
     relaunch: relauncher,
   });
+  const { listThreads, markThreadSeen } = handlers;
+  // Opening a thread in nimis takes its notification away, approvals' included (which markThreadSeen leaves alone).
+  handlers.markThreadSeen = (threadId) => {
+    notifier.seen(threadId);
+    return markThreadSeen(threadId);
+  };
+  // A new window asks for the threads as it loads, having started listening for events; the thread a
+  // notification opened follows the answer, so the window knows the thread when it's told to show it.
+  handlers.listThreads = (...args) => {
+    const threads = listThreads(...args);
+    const threadId = pendingOpen;
+    pendingOpen = null;
+    if (threadId) setImmediate(() => emit({ type: "open-thread", threadId }));
+    return threads;
+  };
   for (const [name, fn] of Object.entries(handlers)) {
     ipcMain.handle(`nimis:${name}`, (_e, ...args) => (fn as (...a: unknown[]) => unknown)(...args));
   }
@@ -133,7 +195,7 @@ app.whenReady().then(async () => {
     app.quit();
     return;
   }
-  const store = new Store(databaseFile());
+  store = new Store(databaseFile());
   writePidFile(runRoot, { pid: process.pid, dir: app.getAppPath() });
   if (process.platform === "darwin") app.dock?.setIcon(iconFile());
   backend = new Backend(store, emit, undefined, undefined, undefined, { browser, imagesDir: join(app.getPath("userData"), "images") });

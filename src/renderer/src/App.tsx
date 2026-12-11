@@ -706,6 +706,15 @@ export function App() {
     }
   };
 
+  // A notification the user clicked (desktop app only).
+  useEffect(
+    () =>
+      window.nimis.onEvent((e) => {
+        if (e.type === "open-thread") setView({ kind: "thread", threadId: e.threadId });
+      }),
+    [],
+  );
+
   const currentThread = view.kind === "thread" ? threads.find((t) => t.id === view.threadId) : undefined;
   const focused = useWindowFocused();
   useAttentionAlerts(currentThread, settings, focused);
@@ -1983,6 +1992,13 @@ function SettingsView({ settings, onPlan, onSaved }: { settings: Settings; onPla
           description="Once, while you're in another app. On Windows and Linux, the taskbar button flashes instead."
         >
           <Checkbox id="alert-bounce" checked={draft.alertBounce} onCheckedChange={(v) => set("alertBounce", v === true)} />
+        </SettingRow>
+        <SettingRow
+          id="alert-notify"
+          title="Show a notification when a thread needs you"
+          description="While you're in another app. Allow or Deny an approval right from its notification; click any notification to open its thread. Notifications go once you open the thread in nimis."
+        >
+          <Checkbox id="alert-notify" checked={draft.alertNotify} onCheckedChange={(v) => set("alertNotify", v === true)} />
         </SettingRow>
       </Card>
       <SaveBar saved={saved} onSave={save} />

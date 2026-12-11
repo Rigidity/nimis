@@ -83,6 +83,8 @@ export function useBackendState() {
           break;
         case "thread-attention":
           break; // An alert; handled by useAttentionAlerts.
+        case "open-thread":
+          break; // Handled by App.
         default: {
           const unhandled: never = e;
           void unhandled;
