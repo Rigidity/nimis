@@ -245,7 +245,7 @@ export function slugify(text: string, max = 40): string {
 
 /** Words a branch name can do without: "fix the flaky test" names a branch as well as "fix-flaky-test". */
 const FILLER_WORDS = new Set(
-  "a an the to and or of for in on at by with from into it its is are be this that these those please can could would you i we me my our us let lets want need should".split(" "),
+  "a an the to and or of for in on at by with from into it its is are be this that these those please can could would you i im ive id we me my our us let lets want need should".split(" "),
 );
 
 /**
@@ -254,10 +254,11 @@ const FILLER_WORDS = new Set(
  * `dropFiller`, words like "the" and "to" are left out, unless nothing else is left.
  */
 export function wordSlug(text: string, { maxWords = Infinity, maxChars = 30, dropFiller = false } = {}): string {
-  const all = slugify(text, Infinity).split("-");
+  // "Let's" is one word, "lets", not "let" and "s".
+  const all = slugify(text.replace(/['’]/g, ""), Infinity).split("-");
   const kept = dropFiller ? all.filter((w) => !FILLER_WORDS.has(w)) : all;
   const words = kept.length ? kept : all;
-  let slug = words[0].slice(0, maxChars).replace(/-+$/g, "");
+  let slug = words[0].slice(0, maxChars);
   for (const word of words.slice(1, maxWords)) {
     if (slug.length + 1 + word.length > maxChars) break;
     slug += `-${word}`;

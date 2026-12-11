@@ -211,7 +211,7 @@ describe("thread titles", () => {
 
   it("names the branch and folder with a few whole words of a long first message when the title is late", async () => {
     // The title arrives after the branch was picked, as when Haiku took over 4 seconds to answer.
-    const s = scriptedTitler(() => "NAME: Swap logo for pixel art\nBRANCH: pixel-art-logo", 400);
+    const s = scriptedTitler(() => "NAME: Swap logo for pixel art\nBRANCH: pixel-art-logo", 3000);
     const t = await makeProject({ titler: s.titler, backend: { branchNameWaitMs: 50 } });
     const prompt = "Use retro diffusion to create a pixel art logo and open a PR to swap out the current one with it";
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "worktree" });
@@ -224,6 +224,17 @@ describe("thread titles", () => {
     expect(t.thread(thread.id)!.branch).toBe("test/use-retro-diffusion-create");
     await settled(t, thread.id);
     await t.backend.deleteThread(thread.id, true);
+  });
+
+  it("names the branch after a long title the user set during the wait in whole words, keeping its filler", async () => {
+    const s = scriptedTitler(() => "NAME: Generated\nBRANCH: generated-branch", 300);
+    const t = await makeProject({ titler: s.titler, backend: { branchNameWaitMs: 2000 } });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "do the thing", workspace: "worktree" });
+    await t.backend.renameThread(thread.id, "Move the settings page into a dialog with tabs");
+    await waitFor(() => t.thread(thread.id)!.branch !== null, "the worktree");
+    // Whole words within 40 characters ("move-the-settings-page-into-a-dialog-wit" before), filler kept.
+    expect(t.thread(thread.id)!.branch).toBe("test/move-the-settings-page-into-a-dialog");
+    await settled(t, thread.id);
   });
 
   it("names the branch with the title model's branch name for a long first message when the title is on time", async () => {

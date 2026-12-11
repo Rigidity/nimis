@@ -134,6 +134,9 @@ const BRANCH_NAME_WAIT_MS = 6000;
  */
 const FALLBACK_BRANCH_WORDS = 4;
 
+/** The most characters of a branch named after a generated title or one the user set. */
+const TITLE_BRANCH_CHARS = 40;
+
 /**
  * The branch name for a thread the title model gave none for: its title, in whole words, or while the
  * title is still the first message (the model was late), a few of that message's words.
@@ -141,7 +144,7 @@ const FALLBACK_BRANCH_WORDS = 4;
 function fallbackBranchName(thread: Pick<Thread, "title" | "titleSource">): string {
   return thread.titleSource === "prompt"
     ? wordSlug(thread.title, { maxWords: FALLBACK_BRANCH_WORDS, maxChars: BRANCH_CHARS, dropFiller: true })
-    : wordSlug(thread.title, { maxChars: 40 });
+    : wordSlug(thread.title, { maxChars: TITLE_BRANCH_CHARS });
 }
 
 /** How long creating a thread waits to learn the project's GitHub repository before going ahead without it. */

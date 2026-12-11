@@ -264,5 +264,9 @@ describe("branch names", () => {
     expect(wordSlug("do it", { dropFiller: true })).toBe("do");
     expect(wordSlug("to the", { dropFiller: true })).toBe("to-the");
     expect(wordSlug("!!!")).toBe("thread");
+    // Contractions stay whole words, so they don't leave "s" or "m" behind.
+    expect(wordSlug("Let's add dark mode to the settings page", { maxWords: 4, dropFiller: true })).toBe("add-dark-mode-settings");
+    expect(wordSlug("I'm seeing a crash when I open settings", { maxWords: 4, dropFiller: true })).toBe("seeing-crash-when-open");
+    expect(wordSlug("Don’t break the API", { dropFiller: true })).toBe("dont-break-api");
   });
 });
