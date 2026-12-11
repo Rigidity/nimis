@@ -96,6 +96,7 @@ import { type MessageFocus, Timeline } from "./Timeline";
 import { SearchField, SearchResults, useSearch } from "./Search";
 import { liveResults, resultMessage } from "./searchView";
 import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
+import { UsageHistoryView } from "./UsageHistoryView";
 import { UsageMeter, UsageStopBanner } from "./UsageMeter";
 import { forkPoints } from "@shared/forks";
 import { type ForkRef, replyText, type ThreadFamily, threadFamily } from "./forkView";
@@ -128,7 +129,8 @@ type View =
   | { kind: "project-settings"; projectId: string }
   /** `section` is a part of the page to scroll to. */
   | { kind: "settings"; section?: "templates" }
-  | { kind: "schedules" };
+  | { kind: "schedules" }
+  | { kind: "usage-history" };
 
 /** A length of time, roughly: "12m", "5h", "3d". */
 function shortDuration(ms: number): string {
@@ -1174,7 +1176,13 @@ export function App() {
             projects={projects}
             section={view.section}
             onOpenThread={(threadId) => setView({ kind: "thread", threadId })}
+            onOpenUsageHistory={() => setView({ kind: "usage-history" })}
           />
+        )}
+        {view.kind === "usage-history" && (
+          <FormPage title="Usage history" subtitle="Where usage went: per day, by project and by thread.">
+            <UsageHistoryView onOpenThread={(threadId) => setView({ kind: "thread", threadId })} />
+          </FormPage>
         )}
       </main>
       </ThreadNavContext.Provider>
@@ -1187,7 +1195,7 @@ export function App() {
       */}
       <div className="drag fixed inset-x-0 top-0 z-10 flex h-8 items-center justify-end gap-2 pr-3">
         <ActivitySummary threads={threads} projects={projects} tasks={tasks} isSeen={isSeen} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
-        <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
+        <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={() => setView({ kind: "usage-history" })} />
       </div>
 
       <CommandPalette
@@ -1208,6 +1216,7 @@ export function App() {
         newThreadFromTemplate={newThreadFromTemplate}
         templates={templates}
         openSettings={() => setView({ kind: "settings" })}
+        openUsageHistory={() => setView({ kind: "usage-history" })}
       />
     </div>
   );
@@ -2098,6 +2107,7 @@ function SettingsView({
   projects,
   section,
   onOpenThread,
+  onOpenUsageHistory,
 }: {
   settings: Settings;
   onPlan: boolean;
@@ -2106,6 +2116,7 @@ function SettingsView({
   projects: Project[];
   section?: "templates";
   onOpenThread: (threadId: string) => void;
+  onOpenUsageHistory: () => void;
 }) {
   const [draft, setDraft] = useState(settings);
   /** A snooze length typed but not added yet; Save adds it. */
@@ -2304,6 +2315,11 @@ function SettingsView({
             onChange={(v) => set("usageStopPercent", v === "off" ? null : Number(v))}
             disabled={!onPlan}
           />
+        </SettingRow>
+        <SettingRow title="Usage history" description="What threads have used, per day, by project and by thread, from what nimis recorded as their turns finished.">
+          <Button variant="outline" size="sm" onClick={onOpenUsageHistory}>
+            Open
+          </Button>
         </SettingRow>
         <SettingRow
           id="alert-sound"

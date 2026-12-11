@@ -61,6 +61,7 @@ const api: NimisApi = {
   closeBrowser: call("closeBrowser"),
   placeBrowser: call("placeBrowser"),
   getUsage: call("getUsage"),
+  getUsageHistory: call("getUsageHistory"),
   getSettings: call("getSettings"),
   updateSettings: call("updateSettings"),
   listSchedules: call("listSchedules"),

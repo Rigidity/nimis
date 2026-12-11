@@ -1,0 +1,87 @@
+import { describe, expect, it } from "vitest";
+import type { TurnUsage } from "@shared/types";
+import { dayStart, formatMeasure, summarizeUsage, TOP_THREADS, usageMeasures } from "./usageHistory";
+
+const NOW = new Date(2026, 11, 11, 15, 0).getTime();
+const HOUR = 3_600_000;
+
+function turn(patch: Partial<TurnUsage>): TurnUsage {
+  return { threadId: "t1", projectId: "p1", threadTitle: "Thread", threadExists: true, projectName: "Project", at: NOW, costUsd: 0.1, shares: {}, ...patch };
+}
+
+describe("usageMeasures", () => {
+  it("offers the weekly limits first, then the others, then cost", () => {
+    const turns = [turn({ shares: { five_hour: 0.01, seven_day_opus: 0.01 } }), turn({ shares: { seven_day: 0.01 } }), turn({ shares: null })];
+    expect(usageMeasures(turns)).toEqual([
+      { kind: "share", windowId: "seven_day" },
+      { kind: "share", windowId: "seven_day_opus" },
+      { kind: "share", windowId: "five_hour" },
+      { kind: "cost" },
+    ]);
+  });
+
+  it("offers only cost before any turn has an estimate, or with an API key", () => {
+    expect(usageMeasures([turn({ shares: {} }), turn({ shares: null })])).toEqual([{ kind: "cost" }]);
+    expect(usageMeasures([])).toEqual([{ kind: "cost" }]);
+  });
+});
+
+describe("summarizeUsage", () => {
+  it("adds up each local day of the range, with empty days as zero", () => {
+    const turns = [
+      turn({ at: dayStart(NOW, 7) + HOUR, costUsd: 5 }), // before the range
+      turn({ at: dayStart(NOW, 6), costUsd: 1 }), // the first day's first moment
+      turn({ at: dayStart(NOW, 1) - 1, costUsd: 0.5 }), // the last moment of two days ago
+      turn({ at: dayStart(NOW) + HOUR, costUsd: 0.25 }),
+      turn({ at: NOW, costUsd: 0.25 }),
+    ];
+    const s = summarizeUsage(turns, { kind: "cost" }, 7, NOW);
+    expect(s.days.map((d) => [d.value, d.turns])).toEqual([[1, 1], [0, 0], [0, 0], [0, 0], [0.5, 1], [0, 0], [0.5, 2]]);
+    expect(s.days.map((d) => d.start)).toEqual([6, 5, 4, 3, 2, 1, 0].map((n) => dayStart(NOW, n)));
+    expect(s.total).toEqual({ value: 2, turns: 4 });
+  });
+
+  it("counts only turns with an estimate for the limit, and says how many it left out", () => {
+    const turns = [turn({ shares: { seven_day: 0.02 } }), turn({ shares: {} }), turn({ shares: null })];
+    const s = summarizeUsage(turns, { kind: "share", windowId: "seven_day" }, 7, NOW);
+    expect(s.total).toEqual({ value: 0.02, turns: 1 });
+    expect(s.unestimated).toBe(2);
+  });
+
+  it("ranks projects and threads by what they used", () => {
+    const turns = [
+      turn({ threadId: "a", threadTitle: "A", costUsd: 0.5 }),
+      turn({ threadId: "b", threadTitle: "B", projectId: "p2", projectName: null, threadExists: false, costUsd: 2 }),
+      turn({ threadId: "a", threadTitle: "A", costUsd: 1 }),
+    ];
+    const s = summarizeUsage(turns, { kind: "cost" }, 7, NOW);
+    expect(s.projects.map((p) => [p.projectId, p.name, p.value, p.turns])).toEqual([
+      ["p2", null, 2, 1],
+      ["p1", "Project", 1.5, 2],
+    ]);
+    expect(s.threads.map((t) => [t.threadId, t.title, t.exists, t.value])).toEqual([
+      ["b", "B", false, 2],
+      ["a", "A", true, 1.5],
+    ]);
+  });
+
+  it(`lists only the top ${TOP_THREADS} threads`, () => {
+    const turns = Array.from({ length: TOP_THREADS + 3 }, (_, i) => turn({ threadId: `t${i}`, costUsd: i }));
+    const s = summarizeUsage(turns, { kind: "cost" }, 7, NOW);
+    expect(s.threads).toHaveLength(TOP_THREADS);
+    expect(s.threads[0].threadId).toBe(`t${TOP_THREADS + 2}`);
+  });
+});
+
+describe("formatMeasure", () => {
+  it("shows cost in dollars and shares as estimated percentages", () => {
+    expect(formatMeasure(1.234, { kind: "cost" })).toBe("$1.23");
+    expect(formatMeasure(0.001, { kind: "cost" })).toBe("<$0.01");
+    expect(formatMeasure(0, { kind: "cost" })).toBe("$0.00");
+    const share = { kind: "share", windowId: "seven_day" } as const;
+    expect(formatMeasure(0.006, share)).toBe("~0.6%");
+    expect(formatMeasure(0.234, share)).toBe("~23%");
+    expect(formatMeasure(0.0005, share)).toBe("<0.1%");
+    expect(formatMeasure(0, share)).toBe("0%");
+  });
+});

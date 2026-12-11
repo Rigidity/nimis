@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Gauge, OctagonPause, TimerReset } from "lucide-react";
+import { ChartColumn, Gauge, OctagonPause, TimerReset } from "lucide-react";
 import {
   describeUsageStop,
   formatPercent,
@@ -69,7 +69,7 @@ const PACE_TEXT: Record<Pace["state"], string> = { reserve: "text-success", defi
  * pace, and how long until it resets, with every limit on hover. Hidden until a session has reported
  * usage, which an API key session never does.
  */
-export function UsageMeter({ usage, stopPercent }: { usage: PlanUsage | null; stopPercent: number | null }) {
+export function UsageMeter({ usage, stopPercent, onOpenHistory }: { usage: PlanUsage | null; stopPercent: number | null; onOpenHistory: () => void }) {
   useMinuteTick();
   const [open, setOpen] = useState(false);
   if (!usage) return null;
@@ -139,6 +139,17 @@ export function UsageMeter({ usage, stopPercent }: { usage: PlanUsage | null; st
       <div className="mt-3 border-t pt-2.5 text-[11px] text-muted-foreground">
         The tick in each bar is where usage would be at an even pace. Reported by Claude Code {timeAgoPhrase(usage.at)}. It updates as threads run.
       </div>
+      <button
+        type="button"
+        className="mt-2.5 flex w-full items-center gap-1.5 border-t pt-2.5 text-xs font-medium hover:underline"
+        onClick={() => {
+          setOpen(false);
+          onOpenHistory();
+        }}
+      >
+        <ChartColumn className="size-3.5" />
+        Usage history
+      </button>
     </TopBarHoverCard>
   );
 }

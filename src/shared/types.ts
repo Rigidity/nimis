@@ -591,6 +591,31 @@ export interface PlanUsage {
   at: number;
 }
 
+/**
+ * One finished turn in the usage history (see the turn_usage migration in src/main/db.ts). Kept
+ * after its thread and project are deleted.
+ */
+export interface TurnUsage {
+  threadId: string;
+  projectId: string;
+  /** The thread's title now, or its final title once it's deleted. */
+  threadTitle: string;
+  /** False once the thread is deleted. */
+  threadExists: boolean;
+  /** Null once the project is removed. */
+  projectName: string | null;
+  /** When the turn finished. */
+  at: number;
+  /** What the turn cost at API list prices. On a plan it's spent from the plan's limits instead. */
+  costUsd: number;
+  /**
+   * On a plan (a session that reported plan usage), the turn's estimated share of each limit it could
+   * be estimated for, by window id (empty until nimis has learned enough, see src/main/usage.ts).
+   * Null off a plan, as with an API key.
+   */
+  shares: Record<string, number> | null;
+}
+
 const WINDOW_LABELS: Record<string, string> = {
   five_hour: "5-hour",
   seven_day: "Weekly",
@@ -1067,6 +1092,8 @@ export interface NimisApi {
 
   /** The plan's usage limits as last reported, or null before any session has reported them. */
   getUsage(): Promise<PlanUsage | null>;
+  /** Usage history: the turns that finished at or after `since` (ms since the epoch), oldest first. */
+  getUsageHistory(since: number): Promise<TurnUsage[]>;
 
   /** The thread's browser page, or null if it has none open. */
   getBrowser(threadId: string): Promise<BrowserState | null>;

@@ -112,6 +112,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     placeBrowser: (threadId: string, rect: BrowserRect | null) => backend.placeBrowser(threadId, rect),
 
     getUsage: () => backend.getUsage(),
+    getUsageHistory: (since: number) => backend.getUsageHistory(since),
     listSchedules: () => backend.listSchedules(),
     createSchedule: (input: ScheduleInput) => backend.createSchedule(input),
     updateSchedule: (id: string, input: ScheduleInput) => backend.updateSchedule(id, input),
