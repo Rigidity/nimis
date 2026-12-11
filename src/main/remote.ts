@@ -13,6 +13,7 @@
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import { createReadStream, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { networkInterfaces } from "node:os";
 import { extname, resolve, sep } from "node:path";
 import type { BackendEvent, NimisApi, RemoteAccessPatch, RemoteAccessState, RemoteBind, RemoteDevice } from "@shared/types";
@@ -37,6 +38,8 @@ const MAX_FORM_BODY = 4 * 1024;
 const SEEN_EVERY_MS = 60_000;
 /** Proxies (tailscale serve) and phones drop connections that are silent for long. */
 const KEEPALIVE_MS = 25_000;
+/** How often to look again for a Tailscale address that wasn't there (Tailscale still starting after a reboot). */
+export const TAILNET_RETRY_MS = 15_000;
 const MAX_DEVICE_NAME = 60;
 
 type ApiCall = Exclude<keyof NimisApi, "onEvent">;
@@ -161,6 +164,8 @@ export interface RemoteAccessOptions {
   onChange(state: RemoteAccessState): void;
   /** The Mac's Tailscale addresses; read from its network interfaces unless given (tests). */
   tailnetAddresses?: () => string[];
+  /** How often to look again for a missing Tailscale address (tests shorten it). */
+  tailnetRetryMs?: number;
   now?: () => number;
 }
 
@@ -170,11 +175,18 @@ export function isTailnetAddress(address: string): boolean {
   return m !== null && Number(m[1]) >= 64 && Number(m[1]) <= 127;
 }
 
-function tailnetAddresses(): string[] {
-  return Object.values(networkInterfaces())
-    .flat()
-    .filter((i) => i !== undefined && i.family === "IPv4" && !i.internal && isTailnetAddress(i.address))
-    .map((i) => i!.address);
+/**
+ * The Tailscale addresses among `interfaces`: an IPv4 address in Tailscale's range on Tailscale's own
+ * interface (a utun tunnel on macOS, tailscale0 on Linux). The range alone isn't enough: some
+ * carrier and hotspot networks hand out addresses in it too, and those are shared with strangers.
+ */
+export function tailnetAddresses(interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces()): string[] {
+  const out: string[] = [];
+  for (const [name, addresses] of Object.entries(interfaces)) {
+    if (!/^(utun\d+|tailscale\d*)$/.test(name)) continue;
+    for (const a of addresses ?? []) if (a.family === "IPv4" && !a.internal && isTailnetAddress(a.address)) out.push(a.address);
+  }
+  return out;
 }
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -211,7 +223,7 @@ const isLoopback = (address: string | undefined) => address === "127.0.0.1" || a
 
 /**
  * Whether a browser's request came from a page of this server. Browsers send Origin on POSTs; one from
- * another site is refused even with the device's cookie (which SameSite=Strict keeps back anyway).
+ * another site is refused even with the device's cookie (which SameSite=Lax keeps back from other sites' POSTs anyway).
  */
 function sameOrigin(req: IncomingMessage): boolean {
   const origin = req.headers.origin;
@@ -238,10 +250,10 @@ export class RemoteAccess {
   /** Open event streams, by the device they belong to. */
   private readonly streams = new Map<ServerResponse, string>();
   private keepalive: NodeJS.Timeout | null = null;
+  private tailnetRetry: NodeJS.Timeout | null = null;
   private calls: CallTable = {};
   /** Starting, stopping and restarting the server, one at a time. */
   private applying: Promise<void> = Promise.resolve();
-  private readonly lastSaved = new Map<string, number>();
   private readonly now: () => number;
 
   constructor(private readonly options: RemoteAccessOptions) {
@@ -308,7 +320,10 @@ export class RemoteAccess {
     if (kept.length === devices.length) return this.state();
     this.options.store.setSetting(DEVICES_KEY, kept);
     for (const [res, deviceId] of this.streams) {
-      if (id === null || deviceId === id) res.end();
+      if (id !== null && deviceId !== id) continue;
+      // Out of the map now, not when its close event comes, or the next event would be written after its end.
+      this.streams.delete(res);
+      res.end();
     }
     return this.changed();
   }
@@ -317,8 +332,11 @@ export class RemoteAccess {
   broadcast(event: BackendEvent): void {
     // Remote access is managed only on the Mac, and open-thread is a notification clicked there.
     if (event.type === "remote-access-updated" || event.type === "open-thread" || this.streams.size === 0) return;
-    const data = eventData(event);
-    for (const res of this.streams.keys()) res.write(data);
+    this.write(eventData(event));
+  }
+
+  private write(data: string): void {
+    for (const res of this.streams.keys()) if (!res.writableEnded && !res.destroyed) res.write(data);
   }
 
   private config(): RemoteConfig {
@@ -359,7 +377,12 @@ export class RemoteAccess {
     if (bind === "tailnet") {
       const address = (this.options.tailnetAddresses ?? tailnetAddresses)()[0];
       if (!address) {
-        this.error = "This Mac has no Tailscale address. Connect Tailscale, then turn remote access off and on again.";
+        this.error = "This Mac has no Tailscale address. nimis will start listening once Tailscale connects.";
+        // Tailscale may still be starting (nimis opened at login, before it): keep looking, since nobody may be at the Mac to turn this off and on.
+        this.tailnetRetry = setInterval(() => {
+          if ((this.options.tailnetAddresses ?? tailnetAddresses)().length > 0) void this.apply();
+        }, this.options.tailnetRetryMs ?? TAILNET_RETRY_MS);
+        this.tailnetRetry.unref();
         return;
       }
       host = address;
@@ -385,17 +408,18 @@ export class RemoteAccess {
       return;
     }
     this.server = server;
-    const actual = (server.address() as { port: number }).port;
-    this.url = `http://${host}:${actual}`;
-    this.keepalive = setInterval(() => {
-      for (const res of this.streams.keys()) res.write(": keepalive\n\n");
-    }, KEEPALIVE_MS);
+    // Where it really listens, so the address shown (and tested) can't differ from it.
+    const bound = server.address() as AddressInfo;
+    this.url = `http://${bound.address}:${bound.port}`;
+    this.keepalive = setInterval(() => this.write(": keepalive\n\n"), KEEPALIVE_MS);
     this.keepalive.unref();
   }
 
   private async close(): Promise<void> {
     if (this.keepalive) clearInterval(this.keepalive);
+    if (this.tailnetRetry) clearInterval(this.tailnetRetry);
     this.keepalive = null;
+    this.tailnetRetry = null;
     for (const res of this.streams.keys()) res.end();
     this.streams.clear();
     const server = this.server;
@@ -422,8 +446,7 @@ export class RemoteAccess {
 
   private seen(device: StoredDevice): void {
     const now = this.now();
-    if (now - (this.lastSaved.get(device.id) ?? device.lastSeenAt ?? 0) < SEEN_EVERY_MS) return;
-    this.lastSaved.set(device.id, now);
+    if (now - device.lastSeenAt < SEEN_EVERY_MS) return;
     const devices = this.devices().map((d) => (d.id === device.id ? { ...d, lastSeenAt: now } : d));
     this.options.store.setSetting(DEVICES_KEY, devices);
     this.changed();
@@ -478,8 +501,9 @@ export class RemoteAccess {
     try {
       form = new URLSearchParams(await readBody(req, MAX_FORM_BODY));
     } catch {
-      req.destroy();
-      return;
+      // Too large (or broken off): answer and hang up, without reading the rest.
+      res.shouldKeepAlive = false;
+      return sendPairPage(res, 413, "That request was too large.");
     }
 
     const pairing = this.pairing;
@@ -495,12 +519,13 @@ export class RemoteAccess {
     const name = (form.get("name") ?? "").trim().slice(0, MAX_DEVICE_NAME) || `Device ${this.devices().length + 1}`;
     const device: StoredDevice = { id, name, createdAt: this.now(), lastSeenAt: this.now(), tokenHash: sha256(token) };
     this.options.store.setSetting(DEVICES_KEY, [...this.devices(), device]);
-    this.lastSaved.set(id, this.now());
     this.changed();
 
     // Secure when the browser came through HTTPS (tailscale serve, on this Mac); plain HTTP inside the tailnet otherwise.
     const secure = req.headers["x-forwarded-proto"] === "https" && isLoopback(req.socket.remoteAddress);
-    const cookie = [`${DEVICE_COOKIE}=${id}.${token}`, "Path=/", "HttpOnly", "SameSite=Strict", `Max-Age=${COOKIE_MAX_AGE_S}`, ...(secure ? ["Secure"] : [])];
+    // Lax rather than Strict, so following a link to nimis (from Messages, say) arrives signed in. What changes
+    // anything is a POST, which Lax keeps the cookie from on other sites, and which also needs this origin and a JSON body.
+    const cookie = [`${DEVICE_COOKIE}=${id}.${token}`, "Path=/", "HttpOnly", "SameSite=Lax", `Max-Age=${COOKIE_MAX_AGE_S}`, ...(secure ? ["Secure"] : [])];
     res.writeHead(303, { location: "/", "set-cookie": cookie.join("; "), "cache-control": "no-store" });
     res.end();
   }

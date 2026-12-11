@@ -1,12 +1,13 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { get, type IncomingMessage } from "node:http";
-import { createServer } from "node:net";
+import { createConnection, createServer } from "node:net";
+import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackendEvent, RemoteAccessState } from "@shared/types";
 import { tempDir, waitFor } from "../test/helpers";
 import { Store } from "./db";
-import { DEVICE_COOKIE, isTailnetAddress, normalizeCode, PAIRING_MS, PAIRING_TRIES, REMOTE_CALLS, RemoteAccess, serveStatic } from "./remote";
+import { DEVICE_COOKIE, isTailnetAddress, normalizeCode, PAIRING_MS, PAIRING_TRIES, REMOTE_CALLS, RemoteAccess, serveStatic, tailnetAddresses } from "./remote";
 
 function freePort(): Promise<number> {
   return new Promise((resolve) => {
@@ -23,7 +24,7 @@ afterEach(async () => {
   await Promise.all(running.splice(0).map((r) => r.stop()));
 });
 
-async function setup(options: { tailnetAddresses?: () => string[] } = {}) {
+async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryMs?: number } = {}) {
   const store = new Store(join(tempDir(), "nimis.db"));
   let now = 1_000_000;
   const changes: RemoteAccessState[] = [];
@@ -153,7 +154,7 @@ describe("RemoteAccess", () => {
     const setCookie = res.headers.get("set-cookie")!;
     expect(setCookie).toMatch(new RegExp(`^${DEVICE_COOKIE}=[\\w-]+\\.[\\w-]{43};`));
     expect(setCookie).toContain("HttpOnly");
-    expect(setCookie).toContain("SameSite=Strict");
+    expect(setCookie).toContain("SameSite=Lax");
     // Plain HTTP here, so not Secure, or the browser would drop it.
     expect(setCookie).not.toContain("Secure");
     const cookie = setCookie.split(";")[0];
@@ -265,6 +266,10 @@ describe("RemoteAccess", () => {
 
     const state = env.remote.revoke(phoneId);
     expect(state.devices.map((d) => d.name)).toEqual(["Laptop"]);
+    // Before the phone's stream has finished closing: writing to it now would throw in the main process.
+    env.remote.broadcast({ type: "thread-deleted", threadId: "t1" });
+    await waitFor(() => laptopStream.text().includes("thread-deleted"), "the laptop to get the event");
+    expect(phoneStream.text()).not.toContain("thread-deleted");
     await waitFor(phoneStream.closed, "the phone's stream to close");
     expect(laptopStream.closed()).toBe(false);
     expect((await call(env, "listProjects", [], phone)).status).toBe(401);
@@ -305,6 +310,44 @@ describe("RemoteAccess", () => {
     expect((await call(env, "listProjects", [], cookie)).status).toBe(200);
   });
 
+  it("listens on loopback only, not on this machine's other addresses", async () => {
+    const env = await setup();
+    await env.enable();
+    const lan = Object.values(networkInterfaces())
+      .flat()
+      .find((i) => i && i.family === "IPv4" && !i.internal)?.address;
+    if (!lan) return; // No other address to try on this machine.
+    const reached = await new Promise<boolean>((resolve) => {
+      const socket = createConnection({ host: lan, port: env.port }, () => {
+        socket.destroy();
+        resolve(true);
+      });
+      socket.on("error", () => resolve(false));
+    });
+    expect(reached).toBe(false);
+  });
+
+  it("starts listening once a Tailscale address appears", async () => {
+    let addresses: string[] = [];
+    const env = await setup({ tailnetAddresses: () => addresses, tailnetRetryMs: 20 });
+    const state = await env.remote.update({ enabled: true, bind: "tailnet", port: env.port });
+    expect(state.error).toMatch(/no Tailscale address/);
+    addresses = ["127.0.0.1"];
+    await waitFor(() => env.remote.state().url === env.base, "it to listen");
+    expect(env.remote.state().error).toBeNull();
+  });
+
+  it("refuses an oversized pairing form without reading it all", async () => {
+    const env = await setup();
+    await env.enable();
+    const { pairing } = env.remote.startPairing();
+    const body = new URLSearchParams({ code: pairing!.code, name: "x".repeat(10_000) }).toString();
+    const res = await fetch(`${env.base}/pair`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body }).catch(() => null);
+    // A 413, unless the connection is closed before the answer is read.
+    if (res) expect(res.status).toBe(413);
+    expect(env.remote.state().devices).toEqual([]);
+  });
+
   it("binds to the tailnet address, and says so when there's none", async () => {
     const none = await setup({ tailnetAddresses: () => [] });
     const state = await none.remote.update({ enabled: true, bind: "tailnet", port: none.port });
@@ -338,6 +381,19 @@ describe("remote helpers", () => {
     expect(isTailnetAddress("100.128.0.1")).toBe(false);
     expect(isTailnetAddress("100.63.0.1")).toBe(false);
     expect(isTailnetAddress("192.168.1.5")).toBe(false);
+  });
+
+  it("finds the Tailscale address on Tailscale's interface only", () => {
+    const v4 = (address: string, internal = false) => ({ address, family: "IPv4" as const, internal, netmask: "", mac: "", cidr: null });
+    expect(
+      tailnetAddresses({
+        lo0: [v4("127.0.0.1", true)],
+        en0: [v4("192.168.1.5"), v4("100.70.1.2")], // a carrier or hotspot handing out CGNAT addresses
+        utun4: [v4("100.101.102.103"), { address: "fd7a:115c:a1e0::1", family: "IPv6", internal: false, netmask: "", mac: "", cidr: null, scopeid: 0 }],
+        utun5: [v4("10.0.0.1")],
+        tailscale0: [v4("100.64.0.9")],
+      }),
+    ).toEqual(["100.101.102.103", "100.64.0.9"]);
   });
 
   it("normalizes typed codes", () => {

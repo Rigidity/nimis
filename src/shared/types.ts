@@ -1055,7 +1055,13 @@ export type BackendEvent =
   /** Show this thread: the user clicked its notification (desktop app only; not persisted). */
   | { type: "open-thread"; threadId: string }
   /** Remote access changed: turned on or off, a device paired or was revoked, a pairing code was used up. Never sent to remote devices. */
-  | { type: "remote-access-updated"; state: RemoteAccessState };
+  | { type: "remote-access-updated"; state: RemoteAccessState }
+  /**
+   * Not from the backend: the HTTP bridge (httpBridge.ts) gives this to its own listeners when its event
+   * stream comes back after a drop (a phone waking up), since events sent meanwhile are lost. Anything
+   * kept current from events loads again.
+   */
+  | { type: "resync" };
 
 /**
  * The tasks a thread's session is running now: their ids, and how many of them count as activity,
@@ -1080,8 +1086,8 @@ export interface RemoteDevice {
   id: string;
   name: string;
   createdAt: number;
-  /** When it last made a request, to the minute; null if it hasn't since pairing. */
-  lastSeenAt: number | null;
+  /** When it last made a request, to the minute (pairing counts). */
+  lastSeenAt: number;
 }
 
 export interface RemoteAccessPatch {

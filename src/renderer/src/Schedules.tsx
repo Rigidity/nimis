@@ -34,6 +34,7 @@ function useSchedules(): Schedule[] | null {
       if (!live) setSchedules(loaded);
     });
     return window.nimis.onEvent((e) => {
+      if (e.type === "resync") void window.nimis.listSchedules().then(setSchedules);
       if (e.type !== "schedules-changed") return;
       live = true;
       setSchedules(e.schedules);

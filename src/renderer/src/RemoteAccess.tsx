@@ -143,8 +143,7 @@ export function RemoteAccessCard() {
                 <div className="min-w-0 flex-1">
                   <div className="truncate">{d.name}</div>
                   <div className="text-xs text-muted-foreground">
-                    Paired {timeAgoPhrase(d.createdAt)}
-                    {d.lastSeenAt !== null && `, last used ${timeAgoPhrase(d.lastSeenAt)}`}
+                    Paired {timeAgoPhrase(d.createdAt)}, last used {timeAgoPhrase(d.lastSeenAt)}
                   </div>
                 </div>
                 <Button size="sm" variant="outline" onClick={() => void run(() => window.nimis.revokeRemoteDevice(d.id))} disabled={busy}>

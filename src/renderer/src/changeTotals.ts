@@ -32,6 +32,7 @@ function start() {
   const live = new Set<string>();
   // A deleted thread's totals are cleared by a changes-updated event too.
   window.nimis.onEvent((e) => {
+    if (e.type === "resync") void window.nimis.changeTotals().then(set);
     if (e.type !== "changes-updated") return;
     live.add(e.threadId);
     const { [e.threadId]: _old, ...rest } = totals;

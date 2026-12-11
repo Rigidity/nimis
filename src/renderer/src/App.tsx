@@ -139,10 +139,10 @@ type View =
   | { kind: "schedules" }
   | { kind: "usage-history" };
 
-/** A length of time, roughly: "12m", "5h", "3d". */
 /** Where the open thread is kept for the tab (sessionStorage), to open it again after a reload. */
 const OPEN_THREAD_KEY = "nimis:open-thread";
 
+/** A length of time, roughly: "12m", "5h", "3d". */
 function shortDuration(ms: number): string {
   const m = Math.max(1, Math.round(ms / 60_000));
   if (m < 60) return `${m}m`;
@@ -734,8 +734,8 @@ export function App() {
   const searching = projects.length > 0 && search.trim() !== "";
   useMinuteTick();
 
-  // The open thread is kept for the tab, so a reload (which the HTTP bridge does when its connection
-  // comes back, see httpBridge.ts) opens it again once the threads have loaded.
+  // The open thread is kept for the tab, so a reload (a phone reloading a tab it put away, pairing
+  // again) opens it again once the threads have loaded.
   const [reopen, setReopen] = useState(() => sessionStorage.getItem(OPEN_THREAD_KEY));
   useEffect(() => {
     if (reopen && threads.some((t) => t.id === reopen)) {

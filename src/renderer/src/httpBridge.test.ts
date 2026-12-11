@@ -1,0 +1,98 @@
+import { describe, expect, it, vi } from "vitest";
+import type { BackendEvent } from "@shared/types";
+import { connectEvents, type EventStream, type EventsHost, RECONNECT_MS } from "./httpBridge";
+
+class FakeStream implements EventStream {
+  onmessage: EventStream["onmessage"] = null;
+  onopen: EventStream["onopen"] = null;
+  onerror: EventStream["onerror"] = null;
+  readyState = 0;
+  closed = false;
+  open() {
+    this.readyState = 1;
+    this.onopen?.(new Event("open"));
+  }
+  /** A network error: the browser will reconnect by itself. */
+  drop() {
+    this.readyState = 0;
+    this.onerror?.(new Event("error"));
+  }
+  /** An error answer: the browser gives up. */
+  refuse() {
+    this.readyState = 2;
+    this.onerror?.(new Event("error"));
+  }
+  send(event: BackendEvent) {
+    this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(event) }));
+  }
+  close() {
+    this.closed = true;
+  }
+}
+
+function setup(reach: Awaited<ReturnType<EventsHost["reach"]>>[]) {
+  const streams: FakeStream[] = [];
+  const delivered: BackendEvent[] = [];
+  const timers: { fn: () => void; ms: number }[] = [];
+  const host: EventsHost = {
+    open: () => {
+      const s = new FakeStream();
+      streams.push(s);
+      return s;
+    },
+    deliver: (e) => delivered.push(e),
+    reach: vi.fn(async () => reach.shift() ?? "down"),
+    pair: vi.fn(),
+    later: (fn, ms) => timers.push({ fn, ms }),
+  };
+  connectEvents(host);
+  /** Runs the timers due now, and waits for what they start. */
+  const tick = async () => {
+    for (const t of timers.splice(0)) t.fn();
+    await new Promise((r) => setTimeout(r, 0));
+  };
+  return { host, streams, delivered, timers, tick };
+}
+
+describe("connectEvents", () => {
+  it("delivers events, and asks for a resync only when the stream comes back", () => {
+    const t = setup([]);
+    const [stream] = t.streams;
+    stream.open();
+    stream.send({ type: "thread-deleted", threadId: "a" });
+    expect(t.delivered).toEqual([{ type: "thread-deleted", threadId: "a" }]);
+    stream.drop();
+    stream.open();
+    expect(t.delivered.at(-1)).toEqual({ type: "resync" });
+    expect(t.delivered.filter((e) => e.type === "resync")).toHaveLength(1);
+    // The browser handles a network error by itself.
+    expect(t.timers).toEqual([]);
+    expect(t.streams).toHaveLength(1);
+  });
+
+  it("checks back while nimis is gone, then reconnects and resyncs", async () => {
+    const t = setup(["down", "paired"]);
+    t.streams[0].open();
+    t.streams[0].refuse();
+    expect(t.streams[0].closed).toBe(true);
+    expect(t.timers.map((x) => x.ms)).toEqual([RECONNECT_MS]);
+    await t.tick(); // down: check again later
+    expect(t.streams).toHaveLength(1);
+    expect(t.timers).toHaveLength(1);
+    await t.tick(); // paired: reconnect
+    expect(t.streams).toHaveLength(2);
+    t.streams[1].open();
+    expect(t.delivered).toEqual([{ type: "resync" }]);
+    expect(t.host.pair).not.toHaveBeenCalled();
+  });
+
+  it("goes to pairing when the device was revoked", async () => {
+    const t = setup(["unpaired"]);
+    t.streams[0].open();
+    t.streams[0].refuse();
+    await t.tick();
+    expect(t.host.pair).toHaveBeenCalledOnce();
+    expect(t.streams).toHaveLength(1);
+    expect(t.timers).toEqual([]);
+  });
+});

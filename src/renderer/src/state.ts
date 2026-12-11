@@ -34,25 +34,33 @@ export function useBackendState() {
         setThreads(threads);
         drafts.prune(new Set(threads.map((t) => t.id)), new Set(projects.map((p) => p.id)));
       });
-    loadProjectsAndThreads();
-    void api.pendingApprovals().then(setApprovals);
-    void api.getSettings().then(setSettings);
-    void api.listTemplates().then(setTemplates);
-    // A report that arrived while this was loading is newer than what it loaded.
-    void api.getUsage().then((loaded) => setUsage((live) => live ?? loaded));
-    void api.titlingThreads().then((ids) => setTitling(new Set(ids)));
     // As with usage, a thread's count that arrived while this was loading is newer than what it loaded.
     const tasksLive = new Set<string>();
-    void api.liveTasks().then((loaded) =>
-      setTasks((live) => {
-        const merged: Record<string, TaskCounts> = {};
-        for (const [id, t] of Object.entries(loaded)) if (!tasksLive.has(id) && taskCount(t)) merged[id] = taskCounts(t);
-        for (const id of tasksLive) if (live[id]) merged[id] = live[id];
-        return merged;
-      }),
-    );
+    /** Loads everything; again after a resync, when events may have been missed. */
+    const load = (resync: boolean) => {
+      loadProjectsAndThreads();
+      void api.pendingApprovals().then(setApprovals);
+      void api.getSettings().then(setSettings);
+      void api.listTemplates().then(setTemplates);
+      // A report that arrived while this was loading is newer than what it loaded (but not one from before a resync).
+      void api.getUsage().then((loaded) => setUsage((live) => (resync ? (loaded ?? live) : (live ?? loaded))));
+      void api.titlingThreads().then((ids) => setTitling(new Set(ids)));
+      tasksLive.clear();
+      void api.liveTasks().then((loaded) =>
+        setTasks((live) => {
+          const merged: Record<string, TaskCounts> = {};
+          for (const [id, t] of Object.entries(loaded)) if (!tasksLive.has(id) && taskCount(t)) merged[id] = taskCounts(t);
+          for (const id of tasksLive) if (live[id]) merged[id] = live[id];
+          return merged;
+        }),
+      );
+    };
+    load(false);
     return api.onEvent((e) => {
       switch (e.type) {
+        case "resync":
+          load(true);
+          break;
         case "projects-changed":
           loadProjectsAndThreads();
           break;
@@ -159,6 +167,15 @@ export function useThreadEvents(threadId: string, onError: (err: unknown) => voi
     let live: StoredEvent[] = [];
     let loaded = false;
     const off = window.nimis.onEvent((e) => {
+      // Events missed while the stream was down: load the timeline again, keeping any that arrived since.
+      if (e.type === "resync" && loaded) {
+        void window.nimis.getEvents(threadId).then((all) => {
+          if (cancelled) return;
+          const seen = new Set(all.map((x) => x.seq));
+          setEvents((es) => [...all, ...es.filter((x) => !seen.has(x.seq))]);
+        }, onError);
+        return;
+      }
       if (e.type !== "thread-event" || e.event.threadId !== threadId) return;
       if (loaded) setEvents((es) => (es.some((x) => x.seq === e.event.seq) ? es : [...es, e.event]));
       else live.push(e.event);
@@ -200,6 +217,8 @@ export function useThreadPartial(threadId: string): string | null {
     setPartial(null);
     return window.nimis.onEvent((e) => {
       if (e.type === "thread-partial" && e.threadId === threadId) setPartial(e.text);
+      // The finished message may have arrived while the stream was down; the timeline shows it once loaded again.
+      if (e.type === "resync") setPartial(null);
     });
   }, [threadId]);
   return partial;
@@ -212,6 +231,7 @@ export function useThreadQueue(threadId: string): ThreadQueue | null {
     setQueue(null);
     let live = false;
     const off = window.nimis.onEvent((e) => {
+      if (e.type === "resync") void window.nimis.getQueue(threadId).then(setQueue);
       if (e.type !== "queue-updated" || e.queue.threadId !== threadId) return;
       live = true;
       setQueue(e.queue);
@@ -233,6 +253,7 @@ export function useLiveTasks(threadId: string): ReadonlySet<string> {
     // A change that arrives while the snapshot loads is newer than it.
     let changed = false;
     const off = window.nimis.onEvent((e) => {
+      if (e.type === "resync") void window.nimis.liveTasks().then((all) => setTasks(new Set(all[threadId]?.taskIds ?? [])));
       if (e.type !== "tasks-changed" || e.threadId !== threadId) return;
       changed = true;
       setTasks(new Set(e.taskIds));

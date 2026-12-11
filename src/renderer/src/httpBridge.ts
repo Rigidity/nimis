@@ -5,6 +5,64 @@ import type { BackendEvent, NimisApi } from "@shared/types";
  * device (src/main/remote.ts). The Electron app gets the same API from its preload script over IPC;
  * this one goes over HTTP and server-sent events.
  */
+/** How often to check whether nimis is back, once the event stream has given up. */
+export const RECONNECT_MS = 5_000;
+
+/** The part of an EventSource connectEvents uses. */
+export interface EventStream {
+  onmessage: ((e: MessageEvent<string>) => void) | null;
+  onopen: ((e: Event) => void) | null;
+  onerror: ((e: Event) => void) | null;
+  readonly readyState: number;
+  close(): void;
+}
+
+/** What connectEvents needs from the page; tests stand in for it. */
+export interface EventsHost {
+  open(): EventStream;
+  deliver(event: BackendEvent): void;
+  /** Whether nimis answers this device now: as a paired device, as one that isn't (revoked), or not at all. */
+  reach(): Promise<"paired" | "unpaired" | "down">;
+  /** Goes to the pairing page. */
+  pair(): void;
+  later(fn: () => void, ms: number): void;
+}
+
+/** EventSource.CLOSED, which isn't defined outside a browser. */
+const CLOSED = 2;
+
+/**
+ * Delivers the backend's events. Events sent while the stream was down (a phone asleep, a server
+ * restart) are lost, and with them maybe an approval, so when it comes back a `resync` event tells the
+ * page to load everything again, keeping what's typed in it. The browser reconnects by itself after a
+ * network error; a stream answered with an error (a revoked device, a proxy whose nimis is gone) closes
+ * for good, so this checks every few seconds until nimis answers, then reconnects, or goes to pairing
+ * if this device isn't paired any more.
+ */
+export function connectEvents(host: EventsHost): void {
+  let opened = false;
+  const connect = () => {
+    const source = host.open();
+    source.onmessage = (e) => host.deliver(JSON.parse(e.data) as BackendEvent);
+    source.onopen = () => {
+      if (opened) host.deliver({ type: "resync" });
+      opened = true;
+    };
+    source.onerror = () => {
+      if (source.readyState !== CLOSED) return;
+      source.close();
+      const check = async () => {
+        const reached = await host.reach();
+        if (reached === "paired") connect();
+        else if (reached === "unpaired") host.pair();
+        else host.later(() => void check(), RECONNECT_MS);
+      };
+      host.later(() => void check(), RECONNECT_MS);
+    };
+  };
+  connect();
+}
+
 export function installHttpBridge(): void {
   // The response type is whatever the named handler returns; NimisApi types the callers.
   async function call<T>(name: string, ...args: unknown[]): Promise<T> {
@@ -21,22 +79,22 @@ export function installHttpBridge(): void {
   }
 
   const listeners = new Set<(event: BackendEvent) => void>();
-  const source = new EventSource("/api/events");
-  source.onmessage = (e) => {
-    const event = JSON.parse(e.data) as BackendEvent;
-    for (const listener of listeners) listener(event);
-  };
-  // Events sent while the stream was down (a phone asleep, a server restart) are gone, and with them
-  // maybe an approval, so load everything again once it's back. A stream refused outright (a revoked
-  // device) closes for good; reloading then lands on the pairing page.
-  let opened = false;
-  source.onopen = () => {
-    if (opened) window.location.reload();
-    opened = true;
-  };
-  source.onerror = () => {
-    if (source.readyState === EventSource.CLOSED) setTimeout(() => window.location.reload(), 3000);
-  };
+  connectEvents({
+    open: () => new EventSource("/api/events"),
+    deliver: (event) => {
+      for (const listener of listeners) listener(event);
+    },
+    async reach() {
+      try {
+        const res = await fetch("/api/call/getSettings", { method: "POST", headers: { "content-type": "application/json" }, body: "[]" });
+        return res.ok ? "paired" : res.status === 401 ? "unpaired" : "down";
+      } catch {
+        return "down";
+      }
+    },
+    pair: () => window.location.assign("/pair"),
+    later: (fn, ms) => setTimeout(fn, ms),
+  });
 
   const fn =
     (name: string) =>
