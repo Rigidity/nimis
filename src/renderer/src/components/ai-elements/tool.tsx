@@ -21,7 +21,16 @@ export const Tool = ({ className, ...props }: ToolProps) => (
 
 export const TOOL_STATUS: Record<ToolState, { label: string; icon: ReactNode }> = {
   "input-streaming": { label: "Pending", icon: <CircleIcon className="size-3.5" /> },
-  "input-available": { label: "Running", icon: <ClockIcon className="size-3.5 animate-pulse text-info" /> },
+  // The pulse is on a wrapping span: Chromium can't animate an <svg> on the compositor, so pulsing the
+  // icon itself would repaint the window on every frame while a tool runs.
+  "input-available": {
+    label: "Running",
+    icon: (
+      <span className="inline-flex animate-pulse text-info">
+        <ClockIcon className="size-3.5" />
+      </span>
+    ),
+  },
   "approval-requested": { label: "Needs approval", icon: <ShieldAlertIcon className="size-3.5 text-warning" /> },
   "approval-responded": { label: "Responded", icon: <CheckCircleIcon className="size-3.5 text-info" /> },
   "output-available": { label: "Done", icon: <CheckCircleIcon className="size-3.5 text-success" /> },

@@ -116,15 +116,26 @@
   --color-info: var(--info);
   --color-merged: var(--merged);
 
-  /* The text shimmer (components/ai-elements/shimmer.tsx). A CSS animation, so it runs without any
-     JavaScript each frame; its length comes from the element's --shimmer-duration. */
-  --animate-shimmer: shimmer var(--shimmer-duration, 2s) linear infinite;
-  @keyframes shimmer {
+  /* The text shimmer (components/ai-elements/shimmer.tsx): the band's mask sweeps across while the
+     text inside it holds still. Transforms only, so the compositor runs both without the main thread;
+     their length comes from the element's --shimmer-duration. The band's center travels from a
+     quarter of the text's width before it to a quarter past it. */
+  --animate-shimmer-sweep: shimmer-sweep var(--shimmer-duration, 2s) linear infinite;
+  --animate-shimmer-hold: shimmer-hold var(--shimmer-duration, 2s) linear infinite;
+  @keyframes shimmer-sweep {
     from {
-      background-position: 100% center;
+      transform: translateX(-75%);
     }
     to {
-      background-position: 0% center;
+      transform: translateX(75%);
+    }
+  }
+  @keyframes shimmer-hold {
+    from {
+      transform: translateX(75%);
+    }
+    to {
+      transform: translateX(-75%);
     }
   }
 }

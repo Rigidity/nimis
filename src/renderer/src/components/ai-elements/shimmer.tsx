@@ -12,33 +12,33 @@ export type TextShimmerProps = {
   spread?: number;
 };
 
-// Adapted for nimis: the AI Elements original animated background-position from JavaScript with
+// Adapted for nimis. The AI Elements original animated background-position from JavaScript with
 // motion, and called motion.create() during render, so every re-render made a new component type
-// that remounted the element and restarted its animation. This is the same sweep as a CSS
-// animation (animate-shimmer in styles.css).
-const ShimmerComponent = ({
-  children,
-  as: Component = "p",
-  className,
-  duration = 2,
-  spread = 2,
-}: TextShimmerProps) => (
+// that remounted the element and restarted its animation.
+//
+// The sweep is a band of the background color passing over muted text. Drawing it as a moving
+// background (clipped to the text) repainted the text on the main thread every frame, which with a
+// few threads working left the window dropping frames. So the band is built from transforms alone,
+// which the compositor runs without the main thread: the text is drawn once in the muted color, and
+// over it a copy in the background color shows through a soft-edged mask. The mask's element
+// (`sweep`) slides across while the copy inside it (`hold`) slides back by the same amount, so the
+// copy stays exactly over the text while the band moves.
+const ShimmerComponent = ({ children, as: Component = "p", className, duration = 2, spread = 2 }: TextShimmerProps) => (
   <Component
-    className={cn(
-      "relative inline-block animate-shimmer bg-[length:250%_100%,auto] bg-clip-text text-transparent motion-reduce:animate-none",
-      "[--bg:linear-gradient(90deg,#0000_calc(50%-var(--spread)),var(--color-background),#0000_calc(50%+var(--spread)))] [background-repeat:no-repeat,padding-box]",
-      className
-    )}
+    className={cn("relative inline-block text-muted-foreground", className)}
     style={
       {
         "--spread": `${(children?.length ?? 0) * spread}px`,
         "--shimmer-duration": `${duration}s`,
-        backgroundImage:
-          "var(--bg), linear-gradient(var(--color-muted-foreground), var(--color-muted-foreground))",
       } as CSSProperties
     }
   >
     {children}
+    <span aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden [text-overflow:inherit] motion-reduce:hidden">
+      <span className="absolute inset-0 animate-shimmer-sweep [mask-image:linear-gradient(90deg,#0000_calc(50%-var(--spread)),#000_50%,#0000_calc(50%+var(--spread)))] [text-overflow:inherit]">
+        <span className="absolute inset-0 animate-shimmer-hold overflow-hidden text-background [text-overflow:inherit]">{children}</span>
+      </span>
+    </span>
   </Component>
 );
 
