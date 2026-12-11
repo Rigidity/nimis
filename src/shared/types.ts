@@ -339,8 +339,8 @@ export interface NimisApi {
   relaunchInfo(): Promise<RelaunchInfo | null>;
   /** Starts building `branch` from the remote; progress arrives as relaunch-updated events. */
   buildForRelaunch(branch: string): Promise<void>;
-  /** Quits and starts the build that's ready. Rejects if it has a warning and `confirmed` isn't set. */
-  relaunch(confirmed: boolean): Promise<void>;
+  /** Quits and starts the build that's ready. Rejects if it has a warning other than `confirmed`, the one the user agreed to. */
+  relaunch(confirmed: string | null): Promise<void>;
 
   onEvent(listener: (event: BackendEvent) => void): () => void;
 }

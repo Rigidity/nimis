@@ -191,6 +191,35 @@ export function slotToBuild(root: string, running?: string): string {
  * the last launched build alone; on any failure, nothing else has changed.
  */
 export async function buildBranch(o: BuildOptions): Promise<BuiltApp> {
+  const unlock = lockRunFolder(o.root);
+  try {
+    return await buildUnlocked(o);
+  } finally {
+    unlock();
+  }
+}
+
+/**
+ * Takes the run folder for one build at a time, across processes (the app and `npm run relaunch`
+ * would otherwise pick the same slot). A lock whose process is gone is taken over. Returns the release.
+ */
+export function lockRunFolder(root: string): () => void {
+  mkdirSync(root, { recursive: true });
+  const lock = join(root, "build.lock");
+  for (;;) {
+    try {
+      writeFileSync(lock, String(process.pid), { flag: "wx" });
+      return () => rmSync(lock, { force: true });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      const holder = Number(readFileSync(lock, "utf8"));
+      if (holder && isAlive(holder)) throw new Error(`nimis is already building in ${root} (process ${holder}). Wait for that build to finish.`);
+      rmSync(lock, { force: true });
+    }
+  }
+}
+
+async function buildUnlocked(o: BuildOptions): Promise<BuiltApp> {
   const run = o.run ?? loginShell;
   const step = (s: string) => o.onStep?.(s);
   const line = (l: string) => o.onLine?.(l);
@@ -381,6 +410,9 @@ export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> 
     throw new Error(`Couldn't check whether nimis (pid ${recorded.pid}) is still running (lsof didn't work). Quit nimis, then run this again.`);
   }
   const running = recorded && openers?.includes(recorded.pid) ? recorded : null;
+  if (!openers && existsSync(o.database)) {
+    throw new Error("Couldn't check whether nimis is running (lsof didn't work), so nothing was started. Quit nimis, then start the new build yourself.");
+  }
   const others = (openers ?? []).filter((pid) => pid !== running?.pid);
   if (others.length) {
     throw new Error(
@@ -449,10 +481,15 @@ export class Relauncher {
     if (!branch) throw new Error("Enter a branch to build.");
     if (this.state.status === "building") throw new Error(`nimis is already building ${this.state.branch}.`);
     if (this.state.status === "relaunching") throw new Error("nimis is relaunching.");
-    const running = await describeCheckout(this.o.root, this.o.running);
-    if (!running) throw new Error("This nimis isn't running from a git checkout, so it can't build another branch.");
+    // Building from here on, before anything is awaited, so a second request can't start another.
+    const before = this.state;
     this.ready = null;
     this.set({ status: "building", branch, step: "Starting" });
+    const running = await describeCheckout(this.o.root, this.o.running);
+    if (!running) {
+      this.set(before);
+      throw new Error("This nimis isn't running from a git checkout, so it can't build another branch.");
+    }
     void (this.o.build ?? buildBranch)({
       root: this.o.root,
       source: running.source,
@@ -468,14 +505,14 @@ export class Relauncher {
       .catch((err: unknown) => this.set({ status: "failed", branch, error: err instanceof Error ? err.message : String(err) }));
   }
 
-  /** Quits into the ready build. */
-  async relaunch(confirmed: boolean): Promise<void> {
+  /** Quits into the ready build. `confirmed` is the warning the user agreed to, if it had one. */
+  async relaunch(confirmed: string | null): Promise<void> {
     const built = this.ready;
     if (!built || this.state.status !== "ready") throw new Error("There's no build ready to relaunch into.");
     await (this.o.verify ?? verifyBuild)(built);
     // Read again: the database may have moved on since the build finished. If it has, ask again.
     const warning = migrationWarning(built, this.o.database());
-    if (warning && !confirmed) {
+    if (warning && warning !== confirmed) {
       this.set({ ...this.state, warning });
       throw new Error(warning);
     }

@@ -1229,7 +1229,7 @@ function RelaunchCard() {
   };
   const relaunch = async () => {
     try {
-      await window.nimis.relaunch(state.status === "ready" && state.warning !== null);
+      await window.nimis.relaunch(state.status === "ready" ? state.warning : null);
     } catch (err) {
       showError(err);
     }

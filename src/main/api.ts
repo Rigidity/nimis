@@ -53,6 +53,6 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
 
     relaunchInfo: () => host.relaunch?.info() ?? Promise.resolve(null),
     buildForRelaunch: (branch: string) => host.relaunch?.build(branch) ?? noRelaunch(),
-    relaunch: (confirmed: boolean) => host.relaunch?.relaunch(confirmed) ?? noRelaunch(),
+    relaunch: (confirmed: string | null) => host.relaunch?.relaunch(confirmed) ?? noRelaunch(),
   };
 }

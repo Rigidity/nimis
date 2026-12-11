@@ -160,6 +160,25 @@ describe("building a branch", () => {
     expect((await buildBranch(options(half, source))).dir).toBe(join(half, "a"));
   });
 
+  it("builds one at a time in a run folder, across processes, taking over a lock left by one that's gone", async () => {
+    const source = makeSource();
+    const root = join(tempDir(), "app");
+    const other = spawn("sleep", ["30"]);
+    try {
+      mkdirSync(root, { recursive: true });
+      writeFileSync(join(root, "build.lock"), String(other.pid));
+      await expect(buildBranch(options(root, source))).rejects.toThrow(`nimis is already building in ${root} (process ${other.pid})`);
+    } finally {
+      other.kill();
+    }
+    await new Promise((r) => other.on("exit", r));
+    await buildBranch(options(root, source));
+    // Released afterwards, failed builds included.
+    expect(existsSync(join(root, "build.lock"))).toBe(false);
+    await expect(buildBranch(options(root, source, { branch: "nope" }))).rejects.toThrow();
+    expect(existsSync(join(root, "build.lock"))).toBe(false);
+  });
+
   it("fails when the build fails", async () => {
     const source = makeSource();
     await expect(buildBranch(options(tempDir(), source, { run: fakeNpm([], "npm run build") }))).rejects.toThrow(/npm run build.*failed/);
@@ -197,6 +216,12 @@ describe("running commands", () => {
     const lines: string[] = [];
     await loginShell("echo out; echo err >&2; printf last", tempDir(), (l) => lines.push(l));
     expect(lines.sort()).toEqual(["err", "last", "out"]);
+  });
+
+  it("keeps a character whole when it arrives in two pieces", async () => {
+    const lines: string[] = [];
+    await loginShell("printf '\\303'; sleep 0.2; printf '\\251\\n'", tempDir(), (l) => lines.push(l));
+    expect(lines).toEqual(["é"]);
   });
 
   it("rejects with the exit code and the end of the output when it fails", async () => {
@@ -458,13 +483,10 @@ describe("relaunching from the command line", () => {
     } finally {
       app.kill();
     }
-    // A pid file whose process is gone is no obstacle.
-    const gone = spawn("true");
-    await new Promise((r) => gone.on("exit", r));
+    // Nor start anything, pid file or not, while it can't tell whether a nimis has the database open.
     const t = cli({ processesUsing: async () => null });
-    writePidFile(t.root, { pid: gone.pid!, dir: "/running" });
-    await t.run();
-    expect(t.launches).toEqual([{ dir: "/slot", pid: null }]);
+    await expect(t.run()).rejects.toThrow(/Couldn't check whether nimis is running/);
+    expect(t.launches).toEqual([]);
   });
 
   it("needs --force to relaunch into code that doesn't match the database", async () => {
@@ -539,12 +561,12 @@ describe("the app's relauncher", () => {
     await t.r.build("main");
     await ready(t);
     expect(t.quits()).toBe(0);
-    await t.r.relaunch(false);
+    await t.r.relaunch(null);
     expect(t.launched).toEqual([{ dir: "/slot", pid: process.pid }]);
     expect(t.quits()).toBe(1);
     expect(t.states.at(-1)).toEqual({ status: "relaunching", branch: "main" });
     expect(launchedSlot(t.root)).toEqual({ dir: "/slot", branch: "main", commit: "c0ffee1234" });
-    await expect(t.r.relaunch(true)).rejects.toThrow("There's no build ready to relaunch into.");
+    await expect(t.r.relaunch(null)).rejects.toThrow("There's no build ready to relaunch into.");
     await expect(t.r.build("main")).rejects.toThrow("nimis is relaunching.");
     expect(t.launched).toHaveLength(1);
   });
@@ -553,7 +575,7 @@ describe("the app's relauncher", () => {
     const t = relauncher(async (o) => ({ ...built(o), commit: "changed" }));
     await t.r.build("main");
     await ready(t);
-    await expect(t.r.relaunch(true)).rejects.toThrow(/has changed since it finished/);
+    await expect(t.r.relaunch(null)).rejects.toThrow(/has changed since it finished/);
     expect(t.launched).toEqual([]);
     expect(t.quits()).toBe(0);
   });
@@ -563,7 +585,7 @@ describe("the app's relauncher", () => {
     await t.r.build("main");
     await ready(t);
     t.failLaunch();
-    await expect(t.r.relaunch(false)).rejects.toThrow("no Electron");
+    await expect(t.r.relaunch(null)).rejects.toThrow("no Electron");
     expect(t.quits()).toBe(0);
     expect(launchedSlot(t.root)).toBeNull();
   });
@@ -573,10 +595,23 @@ describe("the app's relauncher", () => {
     await t.r.build("old");
     await ready(t);
     expect(t.states.at(-1)).toMatchObject({ warning: expect.stringMatching(/older than nimis's database/) });
-    await expect(t.r.relaunch(false)).rejects.toThrow(/older than nimis's database/);
+    await expect(t.r.relaunch(null)).rejects.toThrow(/older than nimis's database/);
     expect(t.launched).toEqual([]);
-    await t.r.relaunch(true);
+    const shown = (t.states.at(-1) as { warning: string }).warning;
+    await t.r.relaunch(shown);
     expect(t.launched).toHaveLength(1);
+  });
+
+  it("asks again when the warning changed from the one agreed to", async () => {
+    const database: DatabaseState = { version: 3, applied: HASHES };
+    const t = relauncher(async (o) => built(o, HASHES.slice(0, 1)), database);
+    await t.r.build("old");
+    await ready(t);
+    const shown = (t.states.at(-1) as { warning: string }).warning;
+    database.version = 4;
+    await expect(t.r.relaunch(shown)).rejects.toThrow(/knows 1 of its 4 changes/);
+    expect(t.states.at(-1)).toMatchObject({ warning: expect.stringMatching(/knows 1 of its 4 changes/) });
+    expect(t.launched).toEqual([]);
   });
 
   it("asks again when the database moved on after the build", async () => {
@@ -586,7 +621,7 @@ describe("the app's relauncher", () => {
     await ready(t);
     expect(t.states.at(-1)).toMatchObject({ warning: null });
     database.version = 4;
-    await expect(t.r.relaunch(false)).rejects.toThrow(/older than nimis's database/);
+    await expect(t.r.relaunch(null)).rejects.toThrow(/older than nimis's database/);
     expect(t.states.at(-1)).toMatchObject({ status: "ready", warning: expect.stringMatching(/older than/) });
     expect(t.launched).toEqual([]);
   });
@@ -598,8 +633,32 @@ describe("the app's relauncher", () => {
     await t.r.build("broken");
     await waitFor(() => t.states.at(-1)?.status === "failed", "the build to fail");
     expect(t.states.at(-1)).toEqual({ status: "failed", branch: "broken", error: "`npm run build` failed (exit 2):\nnope" });
-    await expect(t.r.relaunch(true)).rejects.toThrow("There's no build ready to relaunch into.");
+    await expect(t.r.relaunch(null)).rejects.toThrow("There's no build ready to relaunch into.");
     expect(t.quits()).toBe(0);
+  });
+
+  it("starts one build for two requests made together", async () => {
+    let builds = 0;
+    const t = relauncher(async (o) => (builds++, built(o)));
+    const results = await Promise.allSettled([t.r.build("main"), t.r.build("main")]);
+    expect(results.map((r) => r.status)).toEqual(["fulfilled", "rejected"]);
+    await ready(t);
+    expect(builds).toBe(1);
+  });
+
+  it("ends a build whose result can't be checked as failed, so another can start", async () => {
+    let broken = true;
+    const t = relauncher(async (o) => built(o));
+    (t.r as unknown as { o: { database: () => DatabaseState } }).o.database = () => {
+      if (broken) throw new Error("database unreadable");
+      return { version: 3, applied: HASHES };
+    };
+    await t.r.build("main");
+    await waitFor(() => t.states.at(-1)?.status === "failed", "the build to fail");
+    expect(t.states.at(-1)).toMatchObject({ error: "database unreadable" });
+    broken = false;
+    await t.r.build("main");
+    await ready(t);
   });
 
   it("builds one branch at a time, and forgets a ready build once another starts", async () => {
@@ -609,11 +668,11 @@ describe("the app's relauncher", () => {
     await ready(t);
     await t.r.build("slow");
     await expect(t.r.build("main")).rejects.toThrow("nimis is already building slow.");
-    await expect(t.r.relaunch(true)).rejects.toThrow("There's no build ready to relaunch into.");
+    await expect(t.r.relaunch(null)).rejects.toThrow("There's no build ready to relaunch into.");
     await expect(t.r.build("  ")).rejects.toThrow("Enter a branch to build.");
     finish({ dir: "/slow", branch: "slow", commit: "5101", subject: "Slow", migrations: HASHES });
     await ready(t);
-    await t.r.relaunch(false);
+    await t.r.relaunch(null);
     expect(t.launched).toEqual([{ dir: "/slow", pid: process.pid }]);
   });
 });
