@@ -215,6 +215,10 @@ const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace"
   cleanupBlocked: "cleanup_blocked",
 };
 
+function storedEvent(threadId: string, row: Row): StoredEvent {
+  return { threadId, seq: row.seq as number, at: row.at as number, event: JSON.parse(row.json as string) };
+}
+
 export class Store {
   private db: DatabaseSync;
 
@@ -440,10 +444,26 @@ export class Store {
     return this.db
       .prepare("SELECT seq, at, json FROM events WHERE thread_id = ? ORDER BY seq")
       .all(threadId)
-      .map((r) => {
-        const row = r as Row;
-        return { threadId, seq: row.seq as number, at: row.at as number, event: JSON.parse(row.json as string) };
-      });
+      .map((r) => storedEvent(threadId, r as Row));
+  }
+
+  /**
+   * The last `limit` events that can hold a message to read: the user's messages, nimis's errors, and
+   * the agent's own messages with text (not a subagent's), oldest first.
+   */
+  listMessageEvents(threadId: string, limit: number): StoredEvent[] {
+    return this.db
+      .prepare(
+        `SELECT seq, at, json FROM events WHERE thread_id = ? AND (
+          json_extract(json, '$.kind') IN ('user', 'error')
+          OR (json_extract(json, '$.kind') = 'sdk' AND json_extract(json, '$.message.type') = 'assistant'
+            AND json_extract(json, '$.message.parent_tool_use_id') IS NULL
+            AND EXISTS (SELECT 1 FROM json_each(events.json, '$.message.message.content') WHERE json_extract(value, '$.type') = 'text'))
+        ) ORDER BY seq DESC LIMIT ?`,
+      )
+      .all(threadId, limit)
+      .reverse()
+      .map((r) => storedEvent(threadId, r as Row));
   }
 
   // Queued messages

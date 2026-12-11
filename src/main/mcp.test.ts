@@ -4,7 +4,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { StoredEvent } from "@shared/types";
 import { makeProject, sh, waitFor } from "../test/helpers";
-import { nimisMcp, recentMessages } from "./mcp";
+import { MAX_AGENT_HOPS } from "./backend";
+import { nimisMcp, type NimisToolName, recentMessages } from "./mcp";
 
 /** A project whose origin is acme/app on GitHub, with one local thread that has finished its first turn. */
 async function setUp(prompt = "hello") {
@@ -14,14 +15,14 @@ async function setUp(prompt = "hello") {
   await waitFor(() => t.statusOf(self.id) === "idle", "the first turn");
   const tools = nimisMcp(t.backend, self.id);
   /** Calls a tool as the thread's session would, and returns its text. Fails the test if the tool reported an error. */
-  const call = async (name: string, input: Record<string, unknown> = {}) => {
+  const call = async (name: NimisToolName, input: Record<string, unknown> = {}) => {
     const result = await tools.call(name, input);
     if (result.isError) throw new Error(`${name} failed: ${result.content[0].text}`);
     return result.content[0].text;
   };
-  const json = async (name: string, input: Record<string, unknown> = {}) => JSON.parse(await call(name, input));
+  const json = async (name: NimisToolName, input: Record<string, unknown> = {}) => JSON.parse(await call(name, input));
   /** Calls a tool expecting it to fail, and returns its error text. */
-  const fails = async (name: string, input: Record<string, unknown> = {}) => {
+  const fails = async (name: NimisToolName, input: Record<string, unknown> = {}) => {
     const result = await tools.call(name, input);
     expect(result.isError).toBe(true);
     return result.content[0].text;
@@ -81,7 +82,6 @@ describe("nimis MCP server", () => {
     const t = await setUp();
     expect(await t.fails("link", {})).toMatch(/target/);
     expect(await t.fails("set_link_role", { link: "#1", role: "watching" })).toMatch(/role/);
-    expect(await t.fails("delete_thread", { threadId: t.self })).toMatch(/Unknown tool/);
     expect(await t.fails("get_thread", { threadId: "nope" })).toMatch(/No thread has the id "nope"/);
   });
 });
@@ -114,11 +114,18 @@ describe("reading", () => {
     expect(await t.fails("list_threads", { project: "nope" })).toMatch(/No project is "nope"/);
   });
 
-  it("shows another thread's last few messages, shortened", async () => {
+  it("shows another thread's last few messages, shortened, without tool-only and subagent messages", async () => {
     const t = await setUp();
     const second = await t.other("x".repeat(500));
-    t.backend.sendMessage(second, "fail now");
-    await waitFor(() => t.statusOf(second) === "error", "the failed turn");
+    const turn = async (text: string) => {
+      const turns = t.results(second).length;
+      t.backend.sendMessage(second, text);
+      await waitFor(() => t.results(second).length > turns && t.statusOf(second) !== "running", "the turn");
+    };
+    // A Task call with no text, and a subagent's own text: neither is a message of the thread's.
+    await turn("agent please");
+    await turn("fail now");
+    expect(t.statusOf(second)).toBe("error");
 
     const thread = await t.json("get_thread", { threadId: second });
     expect(thread).toMatchObject({ id: second, status: "error", error: "error during execution", model: "fake-agent", permissionMode: "bypassPermissions" });
@@ -126,7 +133,19 @@ describe("reading", () => {
     expect(thread.recentMessages).toEqual([
       { from: "user", text: `${"x".repeat(400)}…` },
       { from: "assistant", text: `You said: ${"x".repeat(390)}…` },
+      { from: "user", text: "agent please" },
+      { from: "assistant", text: "The subagent found only a README." },
       { from: "user", text: "fail now" },
+    ]);
+    // Only the last six.
+    await turn("one");
+    expect((await t.json("get_thread", { threadId: second })).recentMessages.map((m: { text: string }) => m.text)).toEqual([
+      `You said: ${"x".repeat(390)}…`,
+      "agent please",
+      "The subagent found only a README.",
+      "fail now",
+      "one",
+      "You said: one",
     ]);
   });
 
@@ -147,7 +166,8 @@ describe("reading", () => {
       { from: "assistant", text: "a reply" },
       { from: "nimis", text: "Error: The session ended." },
     ]);
-    expect(recentMessages(events).map((m) => m.text)).toEqual(["a reply", "Error: The session ended.", "later 0", "later 1", "later 2", "later 3", "later 4"].slice(1));
+    // At most six, the latest.
+    expect(recentMessages(events).map((m) => m.text)).toEqual(["Error: The session ended.", "later 0", "later 1", "later 2", "later 3", "later 4"]);
   });
 
   it("shows plan usage and the thread's cost", async () => {
@@ -166,16 +186,21 @@ describe("steering threads", () => {
     const t = await setUp();
     // Creating the worktree fetches from origin, which here is a made-up GitHub repository.
     sh(t.repo, "remote", "remove", "origin");
-    const created = await t.json("create_thread", { prompt: "Fix the flaky test", title: "Flaky test", effort: "low" });
+    const created = await t.json("create_thread", { prompt: "Fix the flaky test", title: "Flaky test", effort: "low", model: "claude-sonnet-5-5" });
     expect(created).toMatchObject({ title: "Flaky test", project: t.project.name, status: "creating" });
     await waitFor(() => t.statusOf(created.id) === "idle", "the new thread's first turn");
     const thread = t.thread(created.id)!;
+    // The fake agent reports its own model once it starts, so check the one it was started with.
+    expect(t.runnerThreads.at(-1)).toMatchObject({ id: created.id, model: "claude-sonnet-5-5" });
     expect(thread).toMatchObject({ workspace: "worktree", permissionMode: "default", effort: "low", titleSource: "user" });
     expect(thread.worktreePath).toBeTruthy();
     // It says who sent it, so the new thread (and the user) can tell it isn't the user's.
     expect(t.userTexts(created.id)).toEqual([`Fix the flaky test\n\n(Sent by another nimis thread, id ${t.self}.)`]);
 
     expect(await t.fails("create_thread", { prompt: "x", project: "nope" })).toMatch(/No project/);
+    // Without a model or effort, the user's defaults.
+    const plain = await t.json("create_thread", { prompt: "Another", workspace: "local" });
+    expect(t.runnerThreads.find((r) => r.id === plain.id)).toMatchObject({ model: "claude-opus-5-5", effort: "medium", cwd: t.repo });
     // Empty before the note saying who sent it, so not sent.
     expect(await t.fails("create_thread", { prompt: "  " })).toMatch(/empty/);
   });
@@ -249,10 +274,39 @@ describe("steering threads", () => {
     await settleDuring("slow", () => t.backend.sendMessage(t.self, "one more thing"));
     await waitFor(() => t.statusOf(t.self) === "idle", "the follow-up");
     await settleDuring("slow", () => t.backend.unsettleThread(t.self));
+    // A message already waiting when the agent settles: the agent hasn't seen it yet.
+    {
+      const turns = t.results(t.self).length;
+      t.backend.sendMessage(t.self, "slow");
+      t.backend.sendMessage(t.self, "and this");
+      await t.call("settle_thread");
+      await waitFor(() => t.results(t.self).length === turns + 2 && t.statusOf(t.self) === "idle", "both turns");
+      await new Promise((r) => setTimeout(r, 50));
+      expect(t.thread(t.self)!.settledAt).toBeNull();
+    }
     // Asked again in a later turn, it does.
     t.backend.sendMessage(t.self, "slow");
     await t.call("settle_thread");
     await waitFor(() => t.thread(t.self)!.settledAt !== null, "the thread to settle");
+  });
+
+  it("stops threads passing messages back and forth without the user", async () => {
+    const t = await setUp();
+    const second = await t.other();
+    const tools = { [t.self]: t.tools, [second]: nimisMcp(t.backend, second) };
+    // Each thread answers the other, as two agents talking among themselves would.
+    let from = t.self;
+    for (let hop = 1; hop <= MAX_AGENT_HOPS; hop++) {
+      const to = from === t.self ? second : t.self;
+      expect((await tools[from].call("send_message", { threadId: to, text: `hop ${hop}` })).isError).toBeUndefined();
+      from = to;
+    }
+    const refused = await tools[from].call("send_message", { threadId: from === t.self ? second : t.self, text: "one more" });
+    expect(refused).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/Ask the user/) }] });
+    expect((await tools[from].call("create_thread", { prompt: "go on elsewhere", workspace: "local" })).isError).toBe(true);
+    // Once the user writes to it, it may again.
+    t.backend.sendMessage(from, "carry on");
+    expect((await tools[from].call("send_message", { threadId: from === t.self ? second : t.self, text: "one more" })).isError).toBeUndefined();
   });
 
   it("renames threads, and hands naming back with an empty title", async () => {
@@ -280,10 +334,11 @@ describe("linking", () => {
     expect(await t.call("set_link_role", { link: "#21", role: "implementing" })).toBe("acme/app#21 is now implementing.");
     expect(t.thread(t.self)!.links.map((l) => `${l.role} ${l.source}`)).toEqual(["implementing agent"]);
 
+    // Named as link takes it: "#21" is in the project's repository, and URLs work.
     await t.call("link", { target: "other/lib#21" });
-    expect(await t.fails("unlink", { link: "#21" })).toMatch(/Several links are #21: acme\/app#21, other\/lib#21/);
+    expect(await t.call("set_link_role", { link: "https://github.com/other/lib/pull/21", role: "reviewing" })).toBe("other/lib#21 is now reviewing.");
     expect(await t.fails("unlink", { link: "#5" })).toMatch(/no link #5/);
-    expect(await t.call("unlink", { link: "ACME/app#21" })).toBe("Removed acme/app#21.");
+    expect(await t.call("unlink", { link: "#21" })).toBe("Removed acme/app#21.");
     expect(t.thread(t.self)!.links.map((l) => l.ref)).toEqual(["other/lib#21"]);
     // Removed by the agent, so detection leaves it out.
     t.backend.sendMessage(t.self, "look at #21");
@@ -291,6 +346,18 @@ describe("linking", () => {
     expect(t.thread(t.self)!.links.map((l) => l.ref)).toEqual(["other/lib#21"]);
 
     expect(await t.fails("link", { target: "not a link" })).toMatch(/isn't a GitHub issue or PR/);
+  });
+
+  it("finds a link by its number alone in a project without a GitHub repository, if just one has it", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    const tools = nimisMcp(t.backend, thread.id);
+    await tools.call("link", { target: "a/b#3" });
+    await tools.call("link", { target: "c/d#4" });
+    expect((await tools.call("unlink", { link: "#4" })).content[0].text).toBe("Removed c/d#4.");
+    await tools.call("link", { target: "c/d#3" });
+    expect(await tools.call("unlink", { link: "#3" })).toMatchObject({ isError: true, content: [{ text: "Several links are #3: a/b#3, c/d#3. Use the full ref." }] });
   });
 });
 
@@ -313,5 +380,22 @@ describe("the fake agent's mcp trigger", () => {
     expect(results.map((r) => r.is_error)).toEqual([false, false]);
     const listed = JSON.parse((results[1].content as { text: string }[])[0].text);
     expect(listed).toEqual([expect.objectContaining({ id: thread.id, you: true, links: ["octo/demo#21: issue, reviewing"] })]);
+  });
+
+  it("runs nothing for a denied call", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "mcp", workspace: "local", permissionMode: "default" });
+    for (const allow of [false, true]) {
+      await waitFor(() => t.backend.pendingApprovals().length === 1, "an approval");
+      t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, allow);
+    }
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
+    expect(t.thread(thread.id)!.links).toEqual([]);
+    const results = t.backend.getEvents(thread.id).flatMap((e) => {
+      const m = e.event.kind === "sdk" ? (e.event.message as { type: string; message?: { content?: { type: string; content?: unknown; is_error?: boolean }[] } }) : null;
+      return m?.type === "user" ? (m.message?.content ?? []).filter((b) => b.type === "tool_result") : [];
+    });
+    expect(results.map((r) => r.is_error)).toEqual([true, false]);
+    expect(JSON.parse((results[1].content as { text: string }[])[0].text)).toEqual([expect.not.objectContaining({ links: expect.anything() })]);
   });
 });

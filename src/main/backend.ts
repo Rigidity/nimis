@@ -102,6 +102,12 @@ const BRANCH_NAME_WAIT_MS = 4000;
 /** How long creating a thread waits to learn the project's GitHub repository before going ahead without it. */
 const REPO_LOOKUP_WAIT_MS = 2000;
 
+/**
+ * How many messages in a row threads may pass to each other (through nimis's tools) before a user
+ * writes in between, so two agents can't keep each other running, and spending, on their own.
+ */
+export const MAX_AGENT_HOPS = 10;
+
 /** How often settled threads are checked for cleanup. */
 const SWEEP_INTERVAL_MS = 60_000;
 
@@ -276,6 +282,11 @@ export class Backend {
   private linkCalls = new Map<string, Map<string, ToolCall>>();
   /** Threads whose agent settled them through nimis's tools: they're settled once their turn ends (see settleWhenTurnEnds). */
   private settleAfterTurn = new Set<string>();
+  /**
+   * How many messages in a row, each sent by a thread's agent, led to each thread's latest message:
+   * 0 when the user wrote it. See MAX_AGENT_HOPS.
+   */
+  private agentHops = new Map<string, number>();
 
   constructor(
     private store: Store,
@@ -662,12 +673,14 @@ export class Backend {
     return this.store.listEvents(threadId);
   }
 
-  async createThread(input: CreateThreadInput): Promise<Thread> {
+  /** `fromThread` is the thread whose agent started this one through nimis's tools. */
+  async createThread(input: CreateThreadInput, fromThread?: string): Promise<Thread> {
     const project = this.store.getProject(input.projectId);
     if (!project) throw new Error("Unknown project.");
     const settings = this.getSettings();
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A thread needs a first message.");
+    const hops = this.hopsFrom(fromThread);
     // Up to date before the thread's first links are found, so they land where they were found. A
     // stuck filesystem mustn't hold up the thread, though; detection waits for it then.
     await Promise.race([this.lookUpGitHubRepo(project.path), sleep(REPO_LOOKUP_WAIT_MS, undefined, { ref: false })]);
@@ -697,6 +710,7 @@ export class Backend {
       createdAt: now,
       updatedAt: now,
     });
+    this.agentHops.set(id, hops);
     this.emit({ type: "thread-updated", thread });
     const uuid = randomUUID();
     this.appendEvent(id, { kind: "user", text: prompt, uuid });
@@ -892,12 +906,15 @@ export class Backend {
   /**
    * Sends a message, or queues it while the thread is busy. It's also queued behind messages already
    * waiting (one held for editing, say), unless the queue is paused: then it goes straight away.
+   * `fromThread` is the thread whose agent sent it through nimis's tools; the user's own messages have none.
    */
-  sendMessage(threadId: string, text: string): void {
+  sendMessage(threadId: string, text: string, fromThread?: string): void {
     const thread = this.mustThread(threadId);
     this.checkCanSend(thread);
     const trimmed = text.trim();
     if (!trimmed) return;
+    // Counted as it's sent, queued or not, so a message waiting in a queue still counts toward the limit.
+    this.agentHops.set(threadId, this.hopsFrom(fromThread));
     // Writing to a settled thread means you're back on it, and to one about to settle, that it isn't
     // done, even if the message waits in the queue.
     this.settleAfterTurn.delete(threadId);
@@ -1101,6 +1118,16 @@ export class Backend {
     this.forcing.delete(threadId);
   }
 
+  /** The hop count of a message sent by `fromThread`'s agent (0 for the user's); throws past MAX_AGENT_HOPS. */
+  private hopsFrom(fromThread: string | undefined): number {
+    if (fromThread === undefined) return 0;
+    const hops = (this.agentHops.get(fromThread) ?? 0) + 1;
+    if (hops > MAX_AGENT_HOPS) {
+      throw new Error(`Threads have passed ${MAX_AGENT_HOPS} messages in a row to each other without the user writing in between. Ask the user before going on.`);
+    }
+    return hops;
+  }
+
   /**
    * Sends a message to the thread's session, starting the session if it isn't running.
    * `userMessages` is how many of the user's messages it stands for (see `pending`).
@@ -1186,6 +1213,8 @@ export class Backend {
     }
     // Subagents (reviewers, explorers) read plenty of PRs and tickets that aren't the thread's.
     if ((message.type === "assistant" || message.type === "user") && !message.parent_tool_use_id) this.detectInToolCalls(threadId, message);
+    // A message waiting for the next turn means the thread isn't done, even if its agent settled it.
+    if (message.type === "result" && this.pending.has(threadId)) this.settleAfterTurn.delete(threadId);
     if (message.type === "result" && !this.pending.has(threadId)) {
       // The agent settled its own thread during this turn; a failed turn leaves it for the user to see,
       // and messages still queued for it mean it isn't done.
@@ -1613,6 +1642,7 @@ export class Backend {
     this.forgetQueue(threadId);
     this.store.deleteThread(threadId);
     this.cleanupTried.delete(threadId);
+    this.agentHops.delete(threadId);
     this.emit({ type: "thread-deleted", threadId });
     return { keptBranch };
   }
@@ -1723,6 +1753,29 @@ export class Backend {
     if (link.role === role && link.source === source) return;
     this.store.saveLink({ ...link, role, source, updatedAt: Date.now() });
     this.emitThread(threadId);
+  }
+
+  /**
+   * Finds one of a thread's links by its id, or by what `addLink` takes (a URL, "owner/repo#12", "#12"
+   * in the project's GitHub repository, a Jira key). Without a GitHub repository, "#12" matches the
+   * one link numbered 12, if just one is.
+   */
+  async findLink(threadId: string, target: string): Promise<ThreadLink> {
+    const thread = this.mustThread(threadId);
+    const byId = thread.links.find((l) => l.id === target);
+    if (byId) return byId;
+    const ref = parseLinkTarget(target, await this.linkContext(thread.projectId))?.ref.toLowerCase();
+    const byRef = ref ? thread.links.filter((l) => l.ref.toLowerCase() === ref) : [];
+    const wanted = target.trim();
+    const matches = byRef.length || !/^#\d+$/.test(wanted) ? byRef : thread.links.filter((l) => l.kind !== "jira" && l.ref.endsWith(wanted));
+    if (matches.length === 1) return matches[0];
+    const refs = thread.links.map((l) => l.ref).join(", ") || "none";
+    throw new Error(matches.length ? `Several links are ${wanted}: ${refs}. Use the full ref.` : `The thread has no link ${wanted}. Its links: ${refs}.`);
+  }
+
+  /** A thread's recent events that can hold a message (see Store.listMessageEvents), oldest first. */
+  recentMessageEvents(threadId: string, limit: number): StoredEvent[] {
+    return this.store.listMessageEvents(threadId, limit);
   }
 
   private mustLink(threadId: string, linkId: string) {

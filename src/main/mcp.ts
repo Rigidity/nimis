@@ -23,13 +23,13 @@ export interface NimisMcp {
   /** A new in-process MCP server for the session; each session gets its own. */
   server(): McpSdkServerConfigWithInstance;
   /** Calls a tool by its short name ("list_threads"), validating the input as the server does. */
-  call(name: string, input: Record<string, unknown>): Promise<NimisToolResult>;
+  call(name: NimisToolName, input: Record<string, unknown>): Promise<NimisToolResult>;
 }
 
-/** What a tool's handler gets: the backend, and the thread whose session called it. */
+/** What a tool's handler gets: the backend, and the id of the thread whose session called it. */
 interface Caller {
   backend: Backend;
-  threadId: string;
+  self: string;
 }
 
 interface ToolDef<S extends z.ZodRawShape> {
@@ -50,11 +50,9 @@ function def<S extends z.ZodRawShape>(d: ToolDef<S>): ToolDef<S> {
 const RECENT_MESSAGES = 6;
 const RECENT_CHARS = 400;
 
-const threadId = z.string().describe("The thread's id, from list_threads or current_thread.");
-const optionalThreadId = z.string().optional().describe("The thread's id. Defaults to the calling thread.");
-const linkName = z
-  .string()
-  .describe('The link, by its ref as get_thread shows it ("owner/repo#12", "ABC-123", or "#12" when only one link has that number).');
+const threadIdArg = z.string().describe("The thread's id, from list_threads or current_thread.");
+const optionalThreadIdArg = z.string().optional().describe("The thread's id. Defaults to the calling thread.");
+const linkArg = z.string().describe('The link: its ref as get_thread shows it ("owner/repo#12", "ABC-123"), or anything link takes (a URL, "#12").');
 const role = z.enum(["implementing", "reviewing"]);
 
 const TOOLS = {
@@ -62,7 +60,7 @@ const TOOLS = {
     description: "Shows the thread you are running in: its id, title, project, status, branch and links.",
     shape: {},
     readOnly: true,
-    run: ({ backend, threadId }) => threadDetails(backend, mustThread(backend, threadId), threadId, false),
+    run: ({ backend, self }) => threadDetails(backend, mustThread(backend, self), self),
   }),
 
   list_projects: def({
@@ -88,22 +86,26 @@ const TOOLS = {
       includeSettled: z.boolean().optional().describe("Include settled threads too."),
     },
     readOnly: true,
-    run: ({ backend, threadId }, args) => {
+    run: ({ backend, self }, args) => {
       const projectId = args.project === undefined ? undefined : mustProject(backend, args.project).id;
+      const names = projectNames(backend);
       return backend
         .listThreads(projectId)
         .filter((t) => args.includeSettled || t.settledAt === null)
         .sort((a, b) => b.updatedAt - a.updatedAt)
-        .map((t) => threadSummary(backend, t, threadId));
+        .map((t) => ({ ...threadSummary(t, self, names), ...(t.links.length ? { links: t.links.map(linkLine) } : {}) }));
     },
   }),
 
   get_thread: def({
     description:
       "Shows one thread in detail: its status, model, links (with titles, states and URLs) and its last few messages, shortened. Use it to see what another thread is doing or has found.",
-    shape: { threadId },
+    shape: { threadId: threadIdArg },
     readOnly: true,
-    run: ({ backend, threadId: self }, args) => threadDetails(backend, mustThread(backend, args.threadId), self, true),
+    run: ({ backend, self }, args) => {
+      const thread = mustThread(backend, args.threadId);
+      return { ...threadDetails(backend, thread, self), recentMessages: recentMessages(backend.recentMessageEvents(thread.id, RECENT_MESSAGES)) };
+    },
   }),
 
   create_thread: def({
@@ -120,18 +122,19 @@ const TOOLS = {
       model: z.string().optional().describe("A Claude model id, like claude-sonnet-5-5. Defaults to the user's default model."),
       effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional().describe("Reasoning effort. Defaults to the user's default."),
     },
-    run: async ({ backend, threadId }, args) => {
-      const self = mustThread(backend, threadId);
-      const project = args.project === undefined ? backend.listProjects().find((p) => p.id === self.projectId) : mustProject(backend, args.project);
-      if (!project) throw new Error("This thread's project is gone; name a project.");
-      const thread = await backend.createThread({
-        projectId: project.id,
-        prompt: withSender(args.prompt, self.id),
-        title: args.title,
-        workspace: args.workspace ?? "worktree",
-        model: args.model,
-        effort: args.effort,
-      });
+    run: async ({ backend, self }, args) => {
+      const project = mustProject(backend, args.project ?? mustThread(backend, self).projectId);
+      const thread = await backend.createThread(
+        {
+          projectId: project.id,
+          prompt: withSender(args.prompt, self),
+          title: args.title,
+          workspace: args.workspace ?? "worktree",
+          model: args.model,
+          effort: args.effort,
+        },
+        self,
+      );
       return { id: thread.id, title: thread.title, project: project.name, status: thread.status };
     },
   }),
@@ -139,21 +142,21 @@ const TOOLS = {
   send_message: def({
     description:
       "Sends a message to another thread, as if the user wrote it (it notes which thread sent it). A thread that's working gets it after its current turn; a settled one is taken back. Not for replying just to acknowledge a message.",
-    shape: { threadId, text: z.string().describe("The message.") },
-    run: ({ backend, threadId: self }, args) => {
+    shape: { threadId: threadIdArg, text: z.string().describe("The message.") },
+    run: ({ backend, self }, args) => {
       if (args.threadId === self) throw new Error("A thread can't send a message to itself.");
       const target = mustThread(backend, args.threadId);
       const wasBusy = isBusy(target.status);
-      backend.sendMessage(target.id, withSender(args.text, self));
+      backend.sendMessage(target.id, withSender(args.text, self), self);
       return wasBusy ? "Queued: the thread gets it when its current turn ends." : "Sent.";
     },
   }),
 
   interrupt_thread: def({
     description: "Stops another thread's current turn, like the user pressing Stop. Its session stays open for further messages.",
-    shape: { threadId },
+    shape: { threadId: threadIdArg },
     destructive: true,
-    run: async ({ backend, threadId: self }, args) => {
+    run: async ({ backend, self }, args) => {
       if (args.threadId === self) throw new Error("A thread can't interrupt itself; end your turn instead.");
       const target = mustThread(backend, args.threadId);
       if (!isBusy(target.status)) return `Nothing to stop: the thread is ${target.status}.`;
@@ -165,9 +168,9 @@ const TOOLS = {
   settle_thread: def({
     description:
       "Settles a thread the work is done with: its session stops (cutting off a turn in progress) and it moves to its project's settled threads, which nimis may clean up later. Settling the calling thread takes effect once its current turn ends.",
-    shape: { threadId: optionalThreadId },
+    shape: { threadId: optionalThreadIdArg },
     destructive: true,
-    run: async ({ backend, threadId: self }, args) => {
+    run: async ({ backend, self }, args) => {
       const target = mustThread(backend, args.threadId ?? self);
       if (target.settledAt !== null) return "Already settled.";
       if (target.id === self) {
@@ -181,7 +184,7 @@ const TOOLS = {
 
   unsettle_thread: def({
     description: "Takes a settled thread back into its project's active threads. It doesn't send it anything.",
-    shape: { threadId },
+    shape: { threadId: threadIdArg },
     run: ({ backend }, args) => {
       const target = mustThread(backend, args.threadId);
       if (target.settledAt === null) return "It isn't settled.";
@@ -192,8 +195,8 @@ const TOOLS = {
 
   rename_thread: def({
     description: "Renames a thread. nimis then stops naming it automatically. An empty title hands naming back to nimis.",
-    shape: { threadId: optionalThreadId, title: z.string().describe("The new title.") },
-    run: async ({ backend, threadId: self }, args) => {
+    shape: { threadId: optionalThreadIdArg, title: z.string().describe("The new title.") },
+    run: async ({ backend, self }, args) => {
       const target = mustThread(backend, args.threadId ?? self);
       await backend.renameThread(target.id, args.title);
       return args.title.trim() ? "Renamed." : "nimis will name it again.";
@@ -206,9 +209,9 @@ const TOOLS = {
     shape: {
       target: z.string().describe("A GitHub issue or PR URL, owner/repo#12, #12, a Jira URL or a Jira key like ABC-123."),
       role: role.optional().describe("What the thread does with it. A new link defaults to implementing; an existing one keeps its role."),
-      threadId: optionalThreadId,
+      threadId: optionalThreadIdArg,
     },
-    run: async ({ backend, threadId: self }, args) => {
+    run: async ({ backend, self }, args) => {
       const link = await backend.addLink(args.threadId ?? self, args.target, args.role, "agent");
       return linkDetails(link);
     },
@@ -216,22 +219,22 @@ const TOOLS = {
 
   unlink: def({
     description: "Removes a link from a thread. nimis won't link it again on its own.",
-    shape: { link: linkName, threadId: optionalThreadId },
-    run: ({ backend, threadId: self }, args) => {
-      const thread = mustThread(backend, args.threadId ?? self);
-      const link = findLink(thread, args.link);
-      backend.removeLink(thread.id, link.id, "agent");
+    shape: { link: linkArg, threadId: optionalThreadIdArg },
+    run: async ({ backend, self }, args) => {
+      const threadId = args.threadId ?? self;
+      const link = await backend.findLink(threadId, args.link);
+      backend.removeLink(threadId, link.id, "agent");
       return `Removed ${link.ref}.`;
     },
   }),
 
   set_link_role: def({
     description: "Changes whether a thread is implementing or reviewing one of its links. nimis's own detection then leaves that link alone.",
-    shape: { link: linkName, role, threadId: optionalThreadId },
-    run: ({ backend, threadId: self }, args) => {
-      const thread = mustThread(backend, args.threadId ?? self);
-      const link = findLink(thread, args.link);
-      backend.setLinkRole(thread.id, link.id, args.role, "agent");
+    shape: { link: linkArg, role, threadId: optionalThreadIdArg },
+    run: async ({ backend, self }, args) => {
+      const threadId = args.threadId ?? self;
+      const link = await backend.findLink(threadId, args.link);
+      backend.setLinkRole(threadId, link.id, args.role, "agent");
       return `${link.ref} is now ${args.role}.`;
     },
   }),
@@ -241,7 +244,7 @@ const TOOLS = {
       "Shows the Claude plan's usage limits (how much of each is used and when it resets) as last reported, and what the calling thread has cost so far. With an API key there are no plan limits, only cost.",
     shape: {},
     readOnly: true,
-    run: ({ backend, threadId }) => {
+    run: ({ backend, self }) => {
       const usage = backend.getUsage();
       const now = Date.now();
       return {
@@ -254,7 +257,7 @@ const TOOLS = {
             }))
           : "None reported yet (an API key login has none).",
         ...(usage ? { reportedAt: new Date(usage.at).toISOString() } : {}),
-        thisThreadCostUsd: Math.round(mustThread(backend, threadId).costUsd * 100) / 100,
+        thisThreadCostUsd: Math.round(mustThread(backend, self).costUsd * 100) / 100,
       };
     },
   }),
@@ -267,7 +270,7 @@ const INSTRUCTIONS =
 
 /** nimis's tools for the thread `threadId`'s session. */
 export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
-  const caller: Caller = { backend, threadId };
+  const caller: Caller = { backend, self: threadId };
   const entries = Object.entries(TOOLS) as [NimisToolName, ToolDef<z.ZodRawShape>][];
   return {
     server: () =>
@@ -281,8 +284,7 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
         ),
       }),
     call: async (name, input) => {
-      const d = (TOOLS as Record<string, ToolDef<z.ZodRawShape>>)[name];
-      if (!d) return errorResult(`Unknown tool ${name}.`);
+      const d: ToolDef<z.ZodRawShape> = TOOLS[name];
       const parsed = z.object(d.shape).safeParse(input);
       if (!parsed.success) return errorResult(z.prettifyError(parsed.error));
       return runTool(d, caller, parsed.data);
@@ -318,17 +320,6 @@ function mustProject(backend: Backend, idOrName: string) {
   throw new Error(byName.length ? `Several projects are named "${idOrName}"; use its id.` : `No project is "${idOrName}". list_projects shows them.`);
 }
 
-/** A thread's link by id or ref, ignoring case; "#12" matches the one link numbered 12. */
-function findLink(thread: Thread, name: string): ThreadLink {
-  const wanted = name.trim().toLowerCase();
-  const exact = thread.links.find((l) => l.id === name || l.ref.toLowerCase() === wanted);
-  if (exact) return exact;
-  const byNumber = /^#\d+$/.test(wanted) ? thread.links.filter((l) => l.ref.toLowerCase().endsWith(wanted)) : [];
-  if (byNumber.length === 1) return byNumber[0];
-  const refs = thread.links.map((l) => l.ref).join(", ");
-  throw new Error(byNumber.length ? `Several links are ${name}: ${refs}. Use the full ref.` : `The thread has no link ${name}. Its links: ${refs || "none"}.`);
-}
-
 /**
  * Adds the note that tells a thread (and the user reading it) that another thread wrote a message.
  * Only the sender's id: its title would go through link detection in the recipient, and get_thread
@@ -350,22 +341,28 @@ function linkDetails(l: ThreadLink) {
   return { ref: l.ref, kind: KIND_LABELS[l.kind], role: l.role, ...(l.state ? { state: l.state } : {}), ...(l.title ? { title: l.title } : {}), url: l.url };
 }
 
-function threadSummary(backend: Backend, t: Thread, self: string) {
+/** Each project's name, by id. */
+function projectNames(backend: Backend): Map<string, string> {
+  return new Map(backend.listProjects().map((p) => [p.id, p.name]));
+}
+
+/** What list_threads shows of a thread, less its links. */
+function threadSummary(t: Thread, self: string, names: Map<string, string>) {
   return {
     id: t.id,
     title: t.title,
-    project: backend.listProjects().find((p) => p.id === t.projectId)?.name ?? t.projectId,
+    project: names.get(t.projectId) ?? t.projectId,
     status: t.status,
     ...(t.id === self ? { you: true } : {}),
     ...(t.settledAt !== null ? { settled: true } : {}),
     ...(t.branch ? { branch: t.branch } : {}),
-    ...(t.links.length ? { links: t.links.map(linkLine) } : {}),
   };
 }
 
-function threadDetails(backend: Backend, t: Thread, self: string, withMessages: boolean) {
+/** What current_thread and get_thread show of a thread, less its messages. */
+function threadDetails(backend: Backend, t: Thread, self: string) {
   return {
-    ...threadSummary(backend, t, self),
+    ...threadSummary(t, self, projectNames(backend)),
     ...(t.error ? { error: t.error } : {}),
     cwd: t.cwd,
     model: t.model,
@@ -373,11 +370,10 @@ function threadDetails(backend: Backend, t: Thread, self: string, withMessages: 
     costUsd: Math.round(t.costUsd * 100) / 100,
     lastActivity: new Date(t.updatedAt).toISOString(),
     links: t.links.map(linkDetails),
-    ...(withMessages ? { recentMessages: recentMessages(backend.getEvents(t.id)) } : {}),
   };
 }
 
-/** The thread's last few messages (the user's, the agent's text, and nimis's errors), shortened. */
+/** The last few messages among `events` (the user's, the agent's text, and nimis's errors), shortened. */
 export function recentMessages(events: StoredEvent[]): { from: "user" | "assistant" | "nimis"; text: string }[] {
   const messages: { from: "user" | "assistant" | "nimis"; text: string }[] = [];
   for (let i = events.length - 1; i >= 0 && messages.length < RECENT_MESSAGES; i--) {
