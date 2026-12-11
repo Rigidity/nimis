@@ -212,8 +212,20 @@ export function lockRunFolder(root: string): () => void {
       return () => rmSync(lock, { force: true });
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      const holder = Number(readFileSync(lock, "utf8"));
-      if (holder && isAlive(holder)) throw new Error(`nimis is already building in ${root} (process ${holder}). Wait for that build to finish.`);
+      let text: string;
+      try {
+        text = readFileSync(lock, "utf8");
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "ENOENT") continue; // released meanwhile
+        throw e;
+      }
+      const holder = Number(text);
+      // An empty lock is one another process has just created and not yet written to.
+      if (!text || isAlive(holder)) {
+        throw new Error(
+          `nimis is already building in ${root}${holder ? ` (process ${holder})` : ""}. Wait for that build to finish, or delete ${lock} if no build is running.`,
+        );
+      }
       rmSync(lock, { force: true });
     }
   }
@@ -388,6 +400,11 @@ export interface RelaunchFromCliOptions {
  * existed, say) has to be quit by hand first, or two would share the database.
  */
 export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> {
+  const findOpeners = o.processesUsing ?? processesUsing;
+  // Checked before building as well, so a missing lsof doesn't cost a whole build first.
+  if (!(await findOpeners(o.database)) && existsSync(o.database)) {
+    throw new Error("Couldn't check whether nimis is running (lsof didn't work), so nothing was built. Install lsof, or quit nimis and start a build by hand.");
+  }
   const built = await (o.build ?? buildBranch)({
     root: o.root,
     source: o.source,
@@ -403,16 +420,14 @@ export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> 
 
   // Checked now, after the build, since nimis may have been started or quit meanwhile.
   const recorded = readPidFile(o.root);
-  const openers = await (o.processesUsing ?? processesUsing)(o.database);
-  // The recorded nimis is the one only if it has the database open: a pid file left by a crash may
-  // name some other process by now. Without lsof that can't be told, so don't signal anything.
-  if (!openers && recorded && isAlive(recorded.pid)) {
-    throw new Error(`Couldn't check whether nimis (pid ${recorded.pid}) is still running (lsof didn't work). Quit nimis, then run this again.`);
-  }
-  const running = recorded && openers?.includes(recorded.pid) ? recorded : null;
+  const openers = await findOpeners(o.database);
+  // Without lsof, nothing can be told about who has the database open, so nothing is signalled or started.
   if (!openers && existsSync(o.database)) {
-    throw new Error("Couldn't check whether nimis is running (lsof didn't work), so nothing was started. Quit nimis, then start the new build yourself.");
+    throw new Error(`Couldn't check whether nimis is running (lsof didn't work), so nothing was started. Quit nimis, then start ${built.dir} by hand.`);
   }
+  // The recorded nimis is the one only if it has the database open: a pid file left by a crash may
+  // name some other process by now.
+  const running = recorded && openers?.includes(recorded.pid) ? recorded : null;
   const others = (openers ?? []).filter((pid) => pid !== running?.pid);
   if (others.length) {
     throw new Error(
@@ -483,10 +498,12 @@ export class Relauncher {
     if (this.state.status === "relaunching") throw new Error("nimis is relaunching.");
     // Building from here on, before anything is awaited, so a second request can't start another.
     const before = this.state;
+    const readyBefore = this.ready;
     this.ready = null;
     this.set({ status: "building", branch, step: "Starting" });
     const running = await describeCheckout(this.o.root, this.o.running);
     if (!running) {
+      this.ready = readyBefore;
       this.set(before);
       throw new Error("This nimis isn't running from a git checkout, so it can't build another branch.");
     }

@@ -168,6 +168,7 @@ describe("building a branch", () => {
       mkdirSync(root, { recursive: true });
       writeFileSync(join(root, "build.lock"), String(other.pid));
       await expect(buildBranch(options(root, source))).rejects.toThrow(`nimis is already building in ${root} (process ${other.pid})`);
+      await expect(buildBranch(options(root, source))).rejects.toThrow(`delete ${join(root, "build.lock")} if no build is running`);
     } finally {
       other.kill();
     }
@@ -471,21 +472,24 @@ describe("relaunching from the command line", () => {
     expect(launchedSlot(t.root)).toBeNull();
   });
 
-  it("without lsof, won't signal a pid file's process it can't tell is nimis", async () => {
+  it("without lsof, refuses before building, and signals nothing", async () => {
     const app = spawn("sleep", ["30"]);
     try {
-      const t = cli({ processesUsing: async () => null });
+      let builds = 0;
+      const t = cli({ processesUsing: async () => null, build: async () => (builds++, Promise.reject(new Error("built"))) });
       writePidFile(t.root, { pid: app.pid!, dir: "/running" });
-      await expect(t.run()).rejects.toThrow(/Couldn't check whether nimis \(pid \d+\) is still running/);
+      await expect(t.run()).rejects.toThrow(/Couldn't check whether nimis is running \(lsof didn't work\), so nothing was built/);
+      expect(builds).toBe(0);
       expect(t.launches).toEqual([]);
       expect(app.exitCode).toBeNull();
       expect(app.signalCode).toBeNull();
     } finally {
       app.kill();
     }
-    // Nor start anything, pid file or not, while it can't tell whether a nimis has the database open.
-    const t = cli({ processesUsing: async () => null });
-    await expect(t.run()).rejects.toThrow(/Couldn't check whether nimis is running/);
+    // lsof stopping working during the build still starts nothing.
+    let calls = 0;
+    const t = cli({ processesUsing: async () => (calls++ ? null : []) });
+    await expect(t.run()).rejects.toThrow(/so nothing was started/);
     expect(t.launches).toEqual([]);
   });
 
@@ -537,6 +541,17 @@ describe("the app's relauncher", () => {
     const r = new Relauncher({ root: tempDir(), running: tempDir(), database: () => ({ version: 0, applied: [] }), emit: () => {}, quit: () => {} });
     expect(await r.info()).toBeNull();
     await expect(r.build("main")).rejects.toThrow(/isn't running from a git checkout/);
+  });
+
+  it("keeps a finished build ready when another build can't start", async () => {
+    const t = relauncher(async (o) => built(o));
+    await t.r.build("main");
+    await ready(t);
+    sh(t.source, "remote", "remove", "origin");
+    await expect(t.r.build("other")).rejects.toThrow(/isn't running from a git checkout/);
+    expect(t.states.at(-1)?.status).toBe("ready");
+    await t.r.relaunch(null);
+    expect(t.launched).toHaveLength(1);
   });
 
   it("builds from where the app's code came from, never over the app, and reports progress", async () => {
