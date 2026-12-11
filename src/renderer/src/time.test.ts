@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { timeAgo, timeAgoPhrase, timeUntil } from "./time";
+import { clockTime, timeAgo, timeAgoPhrase, timeUntil } from "./time";
 
 const now = new Date(2026, 11, 10, 12, 0).getTime();
 const minute = 60_000;
@@ -37,5 +37,25 @@ describe("timeUntil", () => {
     expect(timeUntil(now + 2 * hour + 30 * minute)).toBe("2h 30m");
     expect(timeUntil(now + 3 * day + 4 * hour)).toBe("3d 4h");
     expect(timeUntil(now - hour)).toBe("0m");
+  });
+});
+
+describe("clockTime", () => {
+  const time = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+
+  it("gives just the time later today", () => {
+    expect(clockTime(now + 3 * hour)).toBe(time(now + 3 * hour));
+  });
+
+  it("says tomorrow for the next calendar day, even under 24 hours away", () => {
+    // 12:00 today plus 13 hours is 1:00 tomorrow.
+    expect(clockTime(now + 13 * hour)).toBe(`tomorrow ${time(now + 13 * hour)}`);
+  });
+
+  it("names the weekday within a week and the date after that", () => {
+    const fri = now + 3 * day; // Dec 10, 2026 is a Thursday
+    expect(clockTime(fri)).toBe(`${new Date(fri).toLocaleDateString(undefined, { weekday: "short" })} ${time(fri)}`);
+    const later = now + 8 * day;
+    expect(clockTime(later)).toBe(`${new Date(later).toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${time(later)}`);
   });
 });

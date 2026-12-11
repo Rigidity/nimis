@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { AttentionReason, BackendEvent } from "@shared/types";
+import { type AttentionReason, type BackendEvent, needsAttention } from "@shared/types";
 import { MIGRATIONS, Store } from "./db";
 import { makeBackend, makeProject, tempDir, waitFor } from "../test/helpers";
 
@@ -37,6 +37,39 @@ async function local(t: Project, prompt: string, extra: { permissionMode?: "defa
 }
 
 describe("attention", () => {
+  it("a snoozed thread finishes quietly, and calls the user over when its snooze ends, not when they unsnooze it", async () => {
+    let clock = Date.now();
+    const t = await makeProject({ backend: { sweepIntervalMs: 0, snoozeTimer: false, now: () => clock } });
+    const thread = await local(t, "slow one");
+    await waitFor(() => t.statusOf(thread.id) === "running", "the turn");
+    t.backend.snoozeThread(thread.id, 60);
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn to finish");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(alerts(t, thread.id)).toEqual([]);
+    expect(t.thread(thread.id)!.attentionAt).toBeNull();
+
+    clock += 3_600_000;
+    t.backend.wakeSnoozed();
+    expect(alerts(t, thread.id)).toEqual(["snooze-ended"]);
+    expect(t.thread(thread.id)).toMatchObject({ snoozedUntil: null, attentionAt: clock });
+
+    // Brought back by hand, it's in front of the user already.
+    t.backend.markThreadSeen(thread.id);
+    t.backend.snoozeThread(thread.id, 60);
+    t.backend.unsnoozeThread(thread.id);
+    expect(alerts(t, thread.id)).toEqual(["snooze-ended"]);
+    expect(t.thread(thread.id)!.attentionAt).toBeNull();
+  });
+
+  it("a snoozed thread doesn't count as waiting on the user, even with something unseen", async () => {
+    const t = await makeProject({ backend: { sweepIntervalMs: 0, snoozeTimer: false } });
+    const thread = await local(t, "hello");
+    await waitFor(() => alerts(t, thread.id).length === 1, "the alert");
+    expect(needsAttention(t.thread(thread.id)!)).toBe(true);
+    t.backend.snoozeThread(thread.id, 60);
+    expect(needsAttention(t.thread(thread.id)!)).toBe(false);
+  });
+
   it("a finished turn needs the user until they look at it, and a new turn clears it", async () => {
     const t = await makeProject();
     const thread = await local(t, "hello");

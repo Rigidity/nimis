@@ -367,6 +367,7 @@ function threadSummary(t: Thread, self: string, names: Map<string, string>) {
     status: t.status,
     ...(t.id === self ? { you: true } : {}),
     ...(t.settledAt !== null ? { settled: true } : {}),
+    ...(t.snoozedUntil !== null ? { snoozedUntil: new Date(t.snoozedUntil).toISOString() } : {}),
     ...(t.branch ? { branch: t.branch } : {}),
   };
 }

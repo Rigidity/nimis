@@ -1,4 +1,4 @@
-import { ArrowUp, Brain, ChevronDown, ChevronRight, CircleCheck, Cpu, FolderOpen, FolderPlus, GitBranch, Globe, HardDrive, Pencil, Plus, Settings as SettingsIcon, Shield, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2 } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowUp, Brain, ChevronDown, ChevronRight, CircleCheck, Cpu, FolderOpen, FolderPlus, GitBranch, Globe, HardDrive, Pencil, Plus, Settings as SettingsIcon, Shield, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { type DragEvent, memo, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -6,7 +6,9 @@ import {
   CLEANUP_DELAYS,
   TITLE_LENGTHS,
   cleanupDueAt,
+  DEFAULT_SNOOZE_MINUTES,
   EFFORT_LEVELS,
+  snoozeLabel,
   type EffortLevel,
   effortLabel,
   MODELS,
@@ -37,6 +39,7 @@ import { Card } from "@/components/ui/card";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
@@ -44,7 +47,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Checkbox } from "@/components/ui/checkbox";
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -65,9 +68,10 @@ import { Badge } from "@/components/ui/badge";
 import { AttentionBadge, STATUS, StatusDot, TONE } from "./status";
 import { type DropPlace, moveId } from "./reorder";
 import { QueuePanel } from "./QueuePanel";
+import { addSnoozeLength } from "./snoozeLengths";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { useBackendState, useThreadEvents } from "./state";
-import { timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
+import { clockTime, timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
 import { Timeline } from "./Timeline";
 import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
 import { UsageMeter } from "./UsageMeter";
@@ -100,6 +104,21 @@ function cleanupText(thread: Thread, settings: Settings | null, long = false): s
 function cleanupBlocked(thread: Thread, settings: Settings | null): string | null {
   return thread.cleanupBlocked && settings && cleanupDueAt(thread, settings) !== null ? thread.cleanupBlocked : null;
 }
+
+/** The lengths a thread can be snoozed for, in minutes, from Settings (the defaults until they've loaded). */
+function snoozeChoices(settings: Settings | null): readonly number[] {
+  return settings?.snoozeMinutes ?? DEFAULT_SNOOZE_MINUTES;
+}
+
+/** When a snoozed thread comes back, in a few words: "in 2h", "soon". */
+function wakeText(thread: Thread, long = false): string {
+  const left = thread.snoozedUntil! - Date.now();
+  if (long) return `Back ${clockTime(thread.snoozedUntil!)}${left > 0 ? ` (in ${shortDuration(left)})` : ""}`;
+  return left <= 0 ? "soon" : `in ${shortDuration(left)}`;
+}
+
+const snoozeThread = (threadId: string, minutes: number) => window.nimis.snoozeThread(threadId, minutes).catch(showError);
+const unsnoozeThread = (threadId: string) => window.nimis.unsnoozeThread(threadId).catch(showError);
 
 const settleThread = (threadId: string) => window.nimis.settleThread(threadId).catch(showError);
 const unsettleThread = (threadId: string) => window.nimis.unsettleThread(threadId).catch(showError);
@@ -370,6 +389,41 @@ function SidebarThreadRow(props: {
   );
 }
 
+/** The fold button over a project's Snoozed or Settled threads. */
+function SidebarGroupToggle({ label, count, open, onToggle }: { label: string; count: number; open: boolean; onToggle: () => void }) {
+  return (
+    <button
+      className="flex h-6.5 w-full items-center gap-1.5 rounded-md pl-6.5 text-left text-xs text-muted-foreground/80 hover:text-sidebar-foreground"
+      onClick={onToggle}
+      aria-expanded={open}
+    >
+      <ChevronRight className={cn("size-3 shrink-0 transition-transform", open && "rotate-90")} />
+      {label}
+      <span className="tabular-nums text-muted-foreground/60">{count}</span>
+    </button>
+  );
+}
+
+/** A sidebar row's Snooze submenu: the lengths from Settings (see snoozeChoices). */
+function SnoozeSubmenu({ thread, choices, label }: { thread: Thread; choices: readonly number[]; label: string }) {
+  const threadId = thread.id;
+  return (
+    <ContextMenuSub>
+      {/* A thread waiting for an approval can't go on without you, so it can't be snoozed. */}
+      <ContextMenuSubTrigger className="gap-2 data-[disabled]:pointer-events-none data-[disabled]:opacity-50" disabled={thread.status === "awaiting-approval"}>
+        <AlarmClock /> {label}
+      </ContextMenuSubTrigger>
+      <ContextMenuSubContent className="w-36">
+        {choices.map((m) => (
+          <ContextMenuItem key={m} onSelect={() => void snoozeThread(threadId, m)}>
+            {snoozeLabel(m)}
+          </ContextMenuItem>
+        ))}
+      </ContextMenuSubContent>
+    </ContextMenuSub>
+  );
+}
+
 /** What the sidebar's thread rows do, as one object that keeps its identity so the rows can be memoized. */
 interface RowActions {
   open: (threadId: string) => void;
@@ -397,6 +451,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   anyDragging,
   acceptsDrop,
   dropPlace,
+  snoozeChoices: choices,
   actions,
 }: {
   thread: Thread;
@@ -414,6 +469,8 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   /** What's being dragged can be dropped on this row. */
   acceptsDrop: boolean;
   dropPlace: DropPlace | null;
+  /** The lengths its Snooze menu offers. */
+  snoozeChoices: readonly number[];
   actions: RowActions;
 }) {
   return (
@@ -435,6 +492,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
           <ContextMenuItem disabled={titling} onSelect={() => void regenerateTitle(t.id)}>
             <Sparkles /> Regenerate name
           </ContextMenuItem>
+          <SnoozeSubmenu thread={t} choices={choices} label="Snooze" />
           <ContextMenuItem disabled={isSettingUp(t.status)} onSelect={() => void settleThread(t.id)}>
             <CircleCheck /> Settle
           </ContextMenuItem>
@@ -451,6 +509,59 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
         onDragOver: (e) => actions.dragOver(e, t.id, acceptsDrop),
         onDrop: (e) => actions.drop(e, t.id, acceptsDrop),
       }}
+    />
+  );
+});
+
+/** A snoozed thread in the sidebar, memoized like ActiveThreadRow. */
+const SnoozedThreadRow = memo(function SnoozedThreadRow({
+  thread: t,
+  repo,
+  titling,
+  active,
+  renaming,
+  wake,
+  wakeLong,
+  snoozeChoices: choices,
+  actions,
+}: {
+  thread: Thread;
+  repo: string | null;
+  titling: boolean;
+  active: boolean;
+  renaming: boolean;
+  /** When it comes back, briefly and in full (see wakeText). */
+  wake: string;
+  wakeLong: string;
+  snoozeChoices: readonly number[];
+  actions: RowActions;
+}) {
+  return (
+    <SidebarThreadRow
+      thread={t}
+      titling={titling}
+      active={active}
+      renaming={renaming}
+      actions={actions}
+      dimmed
+      icon={<AlarmClock className="size-3 shrink-0 text-muted-foreground/60" />}
+      trailing={wake}
+      tooltip={[t.title, `${STATUS[t.status].label} · ${wakeLong}`, linksLine(t.links, repo)]}
+      menu={
+        <>
+          <ContextMenuItem onSelect={() => void unsnoozeThread(t.id)}>
+            <AlarmClockOff /> Unsnooze
+          </ContextMenuItem>
+          <SnoozeSubmenu thread={t} choices={choices} label="Snooze again" />
+          <ContextMenuItem onSelect={() => actions.rename(t.id)}>
+            <Pencil /> Rename
+          </ContextMenuItem>
+          <ContextMenuItem disabled={isSettingUp(t.status)} onSelect={() => void settleThread(t.id)}>
+            <CircleCheck /> Settle
+          </ContextMenuItem>
+        </>
+      }
+      action={{ label: "Unsnooze", icon: <AlarmClockOff />, onClick: () => void unsnoozeThread(t.id) }}
     />
   );
 });
@@ -522,6 +633,8 @@ export function App() {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   /** Projects whose settled threads are shown; they're folded away by default. */
   const [settledOpen, setSettledOpen] = useState<Set<string>>(new Set());
+  /** Projects whose snoozed threads are shown; they're folded away by default. */
+  const [snoozedOpen, setSnoozedOpen] = useState<Set<string>>(new Set());
   const [dragging, setDragging] = useState<Dragging | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   useMinuteTick();
@@ -568,6 +681,7 @@ export function App() {
     });
   const toggle = toggleIn(setCollapsed);
   const toggleSettled = toggleIn(setSettledOpen);
+  const toggleSnoozed = toggleIn(setSnoozedOpen);
 
   const startDrag = (e: DragEvent<HTMLElement>, item: Dragging) => {
     e.dataTransfer.effectAllowed = "move";
@@ -581,9 +695,11 @@ export function App() {
     setDropTarget(null);
   };
 
-  /** The ids `item` is reordered among: every project, or its project's active (unsettled) threads. */
+  /** The ids `item` is reordered among: every project, or its project's active (unsettled, unsnoozed) threads. */
   const siblingIds = (item: Dragging) =>
-    item.kind === "project" ? projects.map((p) => p.id) : threads.filter((t) => t.projectId === item.projectId && t.settledAt === null).map((t) => t.id);
+    item.kind === "project"
+      ? projects.map((p) => p.id)
+      : threads.filter((t) => t.projectId === item.projectId && t.settledAt === null && t.snoozedUntil === null).map((t) => t.id);
 
   /** Accepts the drag over `targetId` if `accepts`, marking where it would land when that moves anything. */
   const dragOver = (e: DragEvent<HTMLElement>, targetId: string, accepts: boolean) => {
@@ -672,7 +788,10 @@ export function App() {
           )}
           {projects.map((p) => {
             const projectThreads = threads.filter((t) => t.projectId === p.id);
-            const activeThreads = projectThreads.filter((t) => t.settledAt === null);
+            const activeThreads = projectThreads.filter((t) => t.settledAt === null && t.snoozedUntil === null);
+            // Soonest back first.
+            const snoozedThreads = projectThreads.filter((t) => t.settledAt === null && t.snoozedUntil !== null).sort((a, b) => a.snoozedUntil! - b.snoozedUntil!);
+            const showSnoozed = snoozedOpen.has(p.id);
             // Most recently settled first.
             const settledThreads = projectThreads.filter((t) => t.settledAt !== null).sort((a, b) => b.settledAt! - a.settledAt!);
             const open = !collapsed.has(p.id);
@@ -725,21 +844,34 @@ export function App() {
                         anyDragging={dragging !== null}
                         acceptsDrop={acceptsDrop}
                         dropPlace={acceptsDrop && dropTarget?.id === t.id ? dropTarget.place : null}
+                        snoozeChoices={snoozeChoices(settings)}
                         actions={rowActions}
                       />
                     );
                   })}
+                {open && snoozedThreads.length > 0 && (
+                  <>
+                    <SidebarGroupToggle label="Snoozed" count={snoozedThreads.length} open={showSnoozed} onToggle={() => toggleSnoozed(p.id)} />
+                    {showSnoozed &&
+                      snoozedThreads.map((t) => (
+                        <SnoozedThreadRow
+                          key={t.id}
+                          thread={t}
+                          repo={p.githubRepo}
+                          titling={titling.has(t.id)}
+                          active={openThreadId === t.id}
+                          renaming={renamingId === t.id}
+                          wake={wakeText(t)}
+                          wakeLong={wakeText(t, true)}
+                          snoozeChoices={snoozeChoices(settings)}
+                          actions={rowActions}
+                        />
+                      ))}
+                  </>
+                )}
                 {open && settledThreads.length > 0 && (
                   <>
-                    <button
-                      className="flex h-6.5 w-full items-center gap-1.5 rounded-md pl-6.5 text-left text-xs text-muted-foreground/80 hover:text-sidebar-foreground"
-                      onClick={() => toggleSettled(p.id)}
-                      aria-expanded={showSettled}
-                    >
-                      <ChevronRight className={cn("size-3 shrink-0 transition-transform", showSettled && "rotate-90")} />
-                      Settled
-                      <span className="tabular-nums text-muted-foreground/60">{settledThreads.length}</span>
-                    </button>
+                    <SidebarGroupToggle label="Settled" count={settledThreads.length} open={showSettled} onToggle={() => toggleSettled(p.id)} />
                     {showSettled &&
                       settledThreads.map((t) => (
                         <SettledThreadRow
@@ -965,6 +1097,7 @@ const ThreadView = memo(function ThreadView({
     if (settingUp) return "Setting up the worktree…";
     if (stranded) return "This thread has no worktree to run in. Delete it and start a new thread.";
     if (thread.settledAt !== null) return "Reply to take this thread back from settled…";
+    if (thread.snoozedUntil !== null && !busy) return "Reply to bring this thread back from snoozed…";
     return busy ? "Queue a follow-up (sent once this turn ends)…" : "Reply to Claude…";
   };
 
@@ -1051,6 +1184,14 @@ const ThreadView = memo(function ThreadView({
         >
           <Globe />
         </IconButton>
+        {thread.settledAt === null &&
+          (thread.snoozedUntil === null ? (
+            <SnoozeMenu thread={thread} settings={settings} disabled={removing || thread.status === "awaiting-approval"} />
+          ) : (
+            <IconButton label="Unsnooze thread" onClick={() => void unsnoozeThread(thread.id)} disabled={removing}>
+              <AlarmClockOff />
+            </IconButton>
+          ))}
         {thread.settledAt === null ? (
           <IconButton label="Settle thread" onClick={() => void settleThread(thread.id)} disabled={settingUp || removing}>
             <CircleCheck />
@@ -1072,6 +1213,7 @@ const ThreadView = memo(function ThreadView({
       <div className="col-start-1 px-6 pb-5">
         <div className="mx-auto max-w-3xl">
           {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
+          {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
           <QueuePanel key={thread.id} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
           <Composer
             threadId={thread.id}
@@ -1118,6 +1260,45 @@ const ThreadView = memo(function ThreadView({
     </div>
   );
 });
+
+/** The header's Snooze button: a menu of the lengths from Settings. */
+function SnoozeMenu({ thread, settings, disabled }: { thread: Thread; settings: Settings | null; disabled: boolean }) {
+  return (
+    <DropdownMenu>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="icon-sm" aria-label="Snooze thread" className="text-muted-foreground" disabled={disabled}>
+              <AlarmClock />
+            </Button>
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent>Snooze thread</TooltipContent>
+      </Tooltip>
+      <DropdownMenuContent align="end" className="w-40">
+        <DropdownMenuLabel className="text-xs text-muted-foreground">Snooze for</DropdownMenuLabel>
+        {snoozeChoices(settings).map((m) => (
+          <DropdownMenuItem key={m} onSelect={() => void snoozeThread(thread.id, m)}>
+            {snoozeLabel(m)}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** Above a snoozed thread's composer: when it comes back. */
+function SnoozedBanner({ thread }: { thread: Thread }) {
+  return (
+    <div className="mb-2 flex items-center gap-2 px-1 text-xs text-muted-foreground">
+      <AlarmClock className="size-3.5 shrink-0" />
+      <span className="min-w-0 flex-1">Snoozed · {wakeText(thread, true)}</span>
+      <Button size="sm" variant="ghost" className="h-6 px-2 text-xs" onClick={() => void unsnoozeThread(thread.id)}>
+        <AlarmClockOff /> Unsnooze
+      </Button>
+    </div>
+  );
+}
 
 /** Above a settled thread's composer: when it was settled and what cleanup will do. */
 function SettledBanner({ thread, settings }: { thread: Thread; settings: Settings | null }) {
@@ -1380,6 +1561,8 @@ function ProjectSettings({ project }: { project: Project }) {
 
 function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: Settings) => void }) {
   const [draft, setDraft] = useState(settings);
+  /** A snooze length typed but not added yet; Save adds it. */
+  const [snoozeText, setSnoozeText] = useState("");
   const [saved, flash] = useFlash();
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setDraft((d) => ({ ...d, [key]: value }));
 
@@ -1393,9 +1576,17 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
   }, []);
 
   const save = async () => {
+    let toSave = draft;
+    // A length typed and not added is meant to be saved too; one that won't do stops the save.
+    if (snoozeText.trim()) {
+      const added = addSnoozeLength(draft.snoozeMinutes, snoozeText);
+      if ("problem" in added && !/already there/.test(added.problem)) return showError(added.problem);
+      if ("lengths" in added) toSave = { ...draft, snoozeMinutes: added.lengths };
+      setSnoozeText("");
+    }
     try {
       // Only what was changed here, so a setting nimis filled in meanwhile (the Jira site) isn't put back.
-      const changed = Object.fromEntries(Object.entries(draft).filter(([key, value]) => value !== settings[key as keyof Settings]));
+      const changed = Object.fromEntries(Object.entries(toSave).filter(([key, value]) => value !== settings[key as keyof Settings]));
       const latest = await window.nimis.updateSettings(changed);
       onSaved(latest);
       // Shows what was stored, such as the Jira site as nimis normalized it.
@@ -1497,6 +1688,14 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
           </div>
         </SettingRow>
         <SettingRow
+          id="snooze-length"
+          title="Snooze lengths"
+          description="The choices Snooze offers. A snoozed thread keeps working, out of the way in its project's Snoozed section, and comes back to the top when the time is up, when it needs an approval, or when you write to it."
+          stacked
+        >
+          <SnoozeLengths value={draft.snoozeMinutes} onChange={(v) => set("snoozeMinutes", v)} text={snoozeText} onTextChange={setSnoozeText} />
+        </SettingRow>
+        <SettingRow
           id="resume-on-launch"
           title="Resume interrupted threads"
           description="When nimis starts, threads that were working when it quit carry on where they left off, without waiting for a message. Turns they finish use your plan or API credit as usual."
@@ -1521,6 +1720,67 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
       <SaveBar saved={saved} onSave={save} />
       <RelaunchCard />
     </FormPage>
+  );
+}
+
+/** Editing the snooze lengths: one chip each, removable, and a field to add one like "45m" or "2d". */
+function SnoozeLengths(props: { value: number[]; onChange: (minutes: number[]) => void; text: string; onTextChange: (text: string) => void }) {
+  const { value, onChange, text, onTextChange: setText } = props;
+  const [problem, setProblem] = useState<string | null>(null);
+  const add = () => {
+    const added = addSnoozeLength(value, text);
+    if ("problem" in added) return setProblem(added.problem);
+    onChange(added.lengths);
+    setText("");
+    setProblem(null);
+  };
+  const isDefault = value.length === DEFAULT_SNOOZE_MINUTES.length && value.every((m, i) => m === DEFAULT_SNOOZE_MINUTES[i]);
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-1.5">
+        {value.map((m) => (
+          <span key={m} className="flex h-6.5 items-center gap-0.5 rounded-full border bg-muted/40 pr-0.5 pl-2.5 text-xs">
+            {snoozeLabel(m)}
+            <button
+              className="grid size-5 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+              aria-label={`Remove ${snoozeLabel(m)}`}
+              title={value.length === 1 ? "Keep at least one length" : `Remove ${snoozeLabel(m)}`}
+              disabled={value.length === 1}
+              onClick={() => onChange(value.filter((x) => x !== m))}
+            >
+              <X className="size-3" />
+            </button>
+          </span>
+        ))}
+      </div>
+      <div className="flex items-center gap-2">
+        <Input
+          id="snooze-length"
+          className="h-8 max-w-40 text-xs"
+          placeholder="Add, e.g. 30m or 2d"
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value);
+            setProblem(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              add();
+            }
+          }}
+        />
+        <Button size="sm" variant="outline" disabled={!text.trim()} onClick={add}>
+          <Plus /> Add
+        </Button>
+        {!isDefault && (
+          <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => onChange([...DEFAULT_SNOOZE_MINUTES])}>
+            Reset to defaults
+          </Button>
+        )}
+      </div>
+      {problem && <p className="text-xs text-destructive">{problem}</p>}
+    </div>
   );
 }
 

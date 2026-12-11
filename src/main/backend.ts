@@ -23,6 +23,9 @@ import {
   type ThreadLink,
   type ThreadQueue,
   cleanupDueAt,
+  DEFAULT_SNOOZE_MINUTES,
+  MAX_SNOOZE_MINUTES,
+  MAX_SNOOZE_OPTIONS,
   TITLE_WORDS_RANGE,
   isBusy,
   isSettingUp,
@@ -146,6 +149,9 @@ const SWEEP_INTERVAL_MS = 60_000;
 /** How long after a settled thread's cleanup was refused (it has uncommitted work, say) it's tried again. */
 const CLEANUP_RETRY_MS = 3_600_000;
 
+/** The longest delay setTimeout takes; a snooze ending later is waited for in steps. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
 /** How long after resuming one thread at launch the next one waits, so sessions don't all start at once. */
 const RESUME_GAP_MS = 750;
 
@@ -179,6 +185,8 @@ export interface BackendOptions {
   branchNameWaitMs?: number;
   /** Overrides SWEEP_INTERVAL_MS. 0 turns off the timer (and the sweep at startup); tests call sweepSettled() themselves. */
   sweepIntervalMs?: number;
+  /** False turns off the timer that wakes snoozed threads; tests call wakeSnoozed() themselves. */
+  snoozeTimer?: boolean;
   /** Overrides GITHUB_POLL_MS. 0 turns off the timer (and the check at startup); tests call refreshLinks() themselves. */
   githubPollIntervalMs?: number;
   /** The clock settling, cleanup and GitHub's back-off go by; tests move it forward. */
@@ -195,6 +203,17 @@ export interface BackendOptions {
   imagesDir?: string;
 }
 
+/** The snooze lengths to save from Settings, shortest first without repeats. Throws if they won't do. */
+function checkSnoozeMinutes(value: unknown): number[] {
+  if (!Array.isArray(value) || !value.every((m) => Number.isInteger(m) && m >= 1 && m <= MAX_SNOOZE_MINUTES)) {
+    throw new Error("Snooze lengths must be whole numbers of minutes, up to a year.");
+  }
+  const minutes = [...new Set(value as number[])].sort((a, b) => a - b);
+  if (minutes.length === 0) throw new Error("Keep at least one snooze length.");
+  if (minutes.length > MAX_SNOOZE_OPTIONS) throw new Error(`Keep at most ${MAX_SNOOZE_OPTIONS} snooze lengths.`);
+  return minutes;
+}
+
 export const DEFAULT_SETTINGS: Settings = {
   branchPrefix: "nimis/",
   worktreesDir: join(homedir(), ".nimis", "worktrees"),
@@ -209,6 +228,7 @@ export const DEFAULT_SETTINGS: Settings = {
   jiraSite: "",
   autoLink: true,
   autoSettleMerged: true,
+  snoozeMinutes: [...DEFAULT_SNOOZE_MINUTES],
   alertSound: true,
   alertBounce: true,
 };
@@ -346,6 +366,8 @@ export class Backend {
   /** The sweep in progress, if any; sweeps never overlap. */
   private sweeping: Promise<void> | null = null;
   private sweepTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Fires when the next snoozed thread is due back (see scheduleWake). */
+  private wakeTimer: ReturnType<typeof setTimeout> | null = null;
   /**
    * Threads cut off mid-turn by the last quit that are waiting to be resumed, or being resumed, with
    * the messages sent to each meanwhile, which the resume sends. Stop or a delete takes a thread out.
@@ -468,6 +490,8 @@ export class Backend {
         else this.setupCutOff(t.id, QUIT_MID_SETUP);
       }
     }
+    // Bring back threads whose snooze ended while nimis was closed, and wait for the rest.
+    this.wakeSnoozed();
     // Catch up on cleanups that came due while nimis was closed, then keep checking.
     const interval = options.sweepIntervalMs ?? SWEEP_INTERVAL_MS;
     if (interval > 0) this.scheduleSweep(0, interval);
@@ -744,6 +768,7 @@ export class Backend {
     if (hours !== undefined && !(typeof hours === "number" && Number.isFinite(hours) && hours > 0)) {
       throw new Error("The cleanup delay must be a positive number of hours.");
     }
+    if (patch.snoozeMinutes !== undefined) patch = { ...patch, snoozeMinutes: checkSnoozeMinutes(patch.snoozeMinutes) };
     const words = patch.titleMaxWords;
     if (words !== undefined && !(Number.isInteger(words) && words >= TITLE_WORDS_RANGE.min && words <= TITLE_WORDS_RANGE.max)) {
       throw new Error(`The name length must be a whole number of words from ${TITLE_WORDS_RANGE.min} to ${TITLE_WORDS_RANGE.max}.`);
@@ -1096,6 +1121,8 @@ export class Backend {
     // done, even if the message waits in the queue.
     this.cancelSettleAfterTurn(threadId);
     if (thread.settledAt !== null) this.unsettleThread(threadId);
+    // Writing to a snoozed thread yourself means you're back on it; another thread's agent doesn't.
+    if (thread.snoozedUntil !== null && fromThread === undefined) this.unsnoozeThread(threadId);
     const waiting = this.store.listQueue(threadId).length > 0 && !this.queuePaused.has(threadId);
     if (!this.resumes.has(threadId) && (isBusy(thread.status) || waiting)) {
       this.store.enqueue({ id: randomUUID(), threadId, text: trimmed, createdAt: Date.now() });
@@ -1211,6 +1238,7 @@ export class Backend {
     if (!this.queuePaused.has(threadId)) return;
     this.checkCanSend(thread);
     if (thread.settledAt !== null) this.unsettleThread(threadId);
+    if (thread.snoozedUntil !== null) this.unsnoozeThread(threadId);
     this.queuePaused.delete(threadId);
     this.emitQueue(threadId);
     this.drainQueue(threadId);
@@ -1231,6 +1259,7 @@ export class Backend {
     if (forcing === id) return;
     if (forcing) throw new Error("Another message is already being sent now.");
     if (thread.settledAt !== null) this.unsettleThread(threadId);
+    if (thread.snoozedUntil !== null) this.unsnoozeThread(threadId);
     if (how === "now" && this.resumes.has(threadId)) {
       // Waiting to be resumed: there's no turn to stop, only the cut-off one to close. Messages held
       // for the resume go then, and this one right after them rather than cutting them off.
@@ -1849,8 +1878,9 @@ export class Backend {
       this.resumes.delete(threadId);
       this.cutOff(threadId, `${QUIT_MID_TURN} It was settled before it resumed.`);
     }
-    // Settling isn't activity, so the thread keeps its age.
-    this.update(threadId, { settledAt: this.now(), cleanupBlocked: null, attentionAt: null, updatedAt: thread.updatedAt });
+    // Settling isn't activity, so the thread keeps its age. A settled thread isn't snoozed: it stays settled.
+    this.update(threadId, { settledAt: this.now(), cleanupBlocked: null, snoozedUntil: null, attentionAt: null, updatedAt: thread.updatedAt });
+    if (thread.snoozedUntil !== null) this.scheduleWake();
     this.pauseQueue(threadId, QUEUE_PAUSED.settled);
     await this.stopRunner(threadId);
     this.options.browser?.close(threadId);
@@ -1893,8 +1923,77 @@ export class Backend {
     }
   }
 
+  // Snoozing
+
+  /**
+   * Hides a thread from its project's threads for `minutes`, in its Snoozed section. It keeps running
+   * meanwhile; when the time is up (or it asks for an approval, or you write to it), it comes back to
+   * the top of its project.
+   */
+  snoozeThread(threadId: string, minutes: number): void {
+    if (!(typeof minutes === "number" && Number.isFinite(minutes) && minutes > 0 && minutes <= MAX_SNOOZE_MINUTES)) {
+      throw new Error("A snooze must last a positive number of minutes, up to a year.");
+    }
+    const thread = this.mustThread(threadId);
+    if (thread.settledAt !== null) throw new Error("A settled thread can't be snoozed. Unsettle it first.");
+    if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
+    // It can't go on without you, so it isn't hidden (an approval asked for later wakes it the same way).
+    if (thread.status === "awaiting-approval") throw new Error("This thread is waiting for your approval. Answer it before snoozing the thread.");
+    // Snoozing isn't activity, so the thread keeps its age.
+    this.update(threadId, { snoozedUntil: this.now() + Math.round(minutes * 60_000), updatedAt: thread.updatedAt });
+    this.scheduleWake();
+  }
+
+  /** Brings a snoozed thread back now, to the top of its project. */
+  unsnoozeThread(threadId: string): void {
+    const thread = this.mustThread(threadId);
+    if (thread.snoozedUntil === null) return;
+    this.wake(thread, false);
+    this.scheduleWake();
+  }
+
+  /** Brings back every snoozed thread whose time is up, then waits for the next one. */
+  wakeSnoozed(): void {
+    const now = this.now();
+    for (const { id, snoozedUntil } of this.store.snoozedThreads()) {
+      const thread = snoozedUntil <= now && !this.deleting.has(id) ? this.store.getThread(id) : undefined;
+      if (thread) this.wake(thread, true);
+    }
+    this.scheduleWake();
+  }
+
+  /**
+   * Takes a thread out of its project's Snoozed group, to the top of its threads. Waking isn't
+   * activity, so it keeps its age. One whose time ran out (`timeUp`, rather than the user or an
+   * approval bringing it back) needs the user, the way one that finished does.
+   */
+  private wake(thread: Thread, timeUp: boolean): void {
+    this.store.moveThreadToTop(thread.id);
+    this.update(thread.id, { snoozedUntil: null, ...(timeUp ? { attentionAt: thread.attentionAt ?? this.now() } : {}), updatedAt: thread.updatedAt });
+    if (timeUp) this.emit({ type: "thread-attention", threadId: thread.id, reason: "snooze-ended" });
+  }
+
+  /**
+   * Sets the timer for the next snoozed thread due back, replacing the one set before. Threads being
+   * deleted are left out (wakeSnoozed skips them, so a due one would fire the timer again at once);
+   * the delete re-arms it when it ends, in case it was refused.
+   */
+  private scheduleWake(): void {
+    if (this.wakeTimer) clearTimeout(this.wakeTimer);
+    this.wakeTimer = null;
+    if (this.quitting || this.options.snoozeTimer === false) return;
+    let next = Infinity;
+    for (const { id, snoozedUntil } of this.store.snoozedThreads()) if (snoozedUntil < next && !this.deleting.has(id)) next = snoozedUntil;
+    if (next === Infinity) return;
+    this.wakeTimer = setTimeout(() => this.wakeSnoozed(), Math.min(Math.max(0, next - this.now()), MAX_TIMER_MS));
+    // A pending wake shouldn't keep the process (the sandbox, a test run) alive.
+    this.wakeTimer.unref?.();
+  }
+
   private scheduleSweep(delay: number, interval: number): void {
     this.sweepTimer = setTimeout(() => {
+      // A backstop for the wake timer, which runs late when the computer has been asleep.
+      this.wakeSnoozed();
       void this.sweepSettled().finally(() => {
         if (!this.quitting) this.scheduleSweep(interval, interval);
       });
@@ -1956,7 +2055,11 @@ export class Backend {
     }
     if (inProgress) return inProgress;
     if (!this.store.hasThread(threadId)) return Promise.reject(new Error("Unknown thread."));
-    const deletion = this.deleteThreadNow(threadId, removeWorktreeToo).finally(() => this.deleting.delete(threadId));
+    const deletion = this.deleteThreadNow(threadId, removeWorktreeToo).finally(() => {
+      this.deleting.delete(threadId);
+      // A snoozed thread due back while it was being deleted, and kept after all, comes back now.
+      if (!this.quitting) this.wakeSnoozed();
+    });
     this.deleting.set(threadId, deletion);
     return deletion;
   }
@@ -2045,6 +2148,8 @@ export class Backend {
       this.approvals.set(request.id, { request, resolve });
       signal.addEventListener("abort", () => this.settleApproval(request.id, false, "Cancelled.", false), { once: true });
       this.update(threadId, { status: "awaiting-approval" });
+      // It can't go on without you, so it doesn't wait out its snooze.
+      this.unsnoozeThread(threadId);
       this.emit({ type: "approval-requested", request });
       if (!alreadyWaiting) this.emit({ type: "thread-attention", threadId, reason: "approval" });
     });
@@ -2113,6 +2218,7 @@ export class Backend {
   shutdown(): void {
     this.quitting = true;
     if (this.sweepTimer) clearTimeout(this.sweepTimer);
+    if (this.wakeTimer) clearTimeout(this.wakeTimer);
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
     for (const timer of this.partialTimers.values()) clearTimeout(timer);
     this.partialTimers.clear();
@@ -2498,7 +2604,7 @@ export class Backend {
   /**
    * A thread just stopped working. Once whatever stopped it has finished (a result moves the queue on
    * straight after, which starts the next turn), it needs the user if it's still stopped: unless it was
-   * settled, is being deleted, or nimis is quitting.
+   * settled or snoozed, is being deleted, or nimis is quitting.
    */
   private checkAttention(threadId: string): void {
     if (this.attentionChecks.has(threadId)) return;
@@ -2509,7 +2615,8 @@ export class Backend {
       // look at its links, and so doesn't call the user over first.
       this.autoSettle(threadId);
       const thread = this.store.getThread(threadId);
-      if (!thread || this.quitting || this.deleting.has(threadId) || thread.settledAt !== null) return;
+      // A snoozed one is left alone until it wakes, which calls the user over then.
+      if (!thread || this.quitting || this.deleting.has(threadId) || thread.settledAt !== null || thread.snoozedUntil !== null) return;
       if (thread.status !== "idle" && thread.status !== "error") return;
       if (thread.attentionAt === null) this.update(threadId, { attentionAt: this.now(), updatedAt: thread.updatedAt });
       this.emit({ type: "thread-attention", threadId, reason: thread.status === "error" ? "failed" : "finished" });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { toolResultParts, toolResultText, usageAt } from "./types";
+import { DEFAULT_SNOOZE_MINUTES, parseSnoozeLength, snoozeLabel, toolResultParts, toolResultText, usageAt } from "./types";
 
 describe("usageAt", () => {
   it("counts a window whose reset time has passed as empty, and leaves the others", () => {
@@ -54,5 +54,30 @@ describe("toolResultParts", () => {
 
   it("passes plain text through", () => {
     expect(toolResultParts("ok", "t")).toEqual({ text: "ok", images: [] });
+  });
+});
+
+describe("snooze lengths", () => {
+  it("reads lengths typed in Settings as minutes", () => {
+    expect(parseSnoozeLength("45m")).toBe(45);
+    expect(parseSnoozeLength("90")).toBe(90);
+    expect(parseSnoozeLength(" 2h ")).toBe(120);
+    expect(parseSnoozeLength("1.5 hours")).toBe(90);
+    expect(parseSnoozeLength("3 Days")).toBe(4320);
+    expect(parseSnoozeLength("1w")).toBe(10080);
+    expect(parseSnoozeLength("30 min")).toBe(30);
+  });
+
+  it("refuses what isn't a length, or is out of range", () => {
+    for (const text of ["", "soon", "2x", "-1h", "0m", "2 years", "53w", "1h30m"]) expect(parseSnoozeLength(text)).toBeNull();
+  });
+
+  it("names a length in its largest whole unit", () => {
+    expect(snoozeLabel(1)).toBe("1 minute");
+    expect(snoozeLabel(90)).toBe("90 minutes");
+    expect(snoozeLabel(60)).toBe("1 hour");
+    expect(snoozeLabel(4320)).toBe("3 days");
+    expect(snoozeLabel(10080)).toBe("1 week");
+    expect(snoozeLabel(DEFAULT_SNOOZE_MINUTES[0])).toBe("1 hour");
   });
 });

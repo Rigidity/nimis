@@ -121,6 +121,8 @@ export const MIGRATIONS = [
    );`,
   // When a thread last finished something the user hasn't looked at yet.
   `ALTER TABLE threads ADD COLUMN attention_at INTEGER;`,
+  // Snoozing: when a snoozed thread comes back to its project's threads.
+  `ALTER TABLE threads ADD COLUMN snoozed_until INTEGER;`,
 ];
 
 /** A queued message as stored, without what the backend tracks in memory. */
@@ -186,6 +188,7 @@ function toThread(r: Row, links: ThreadLink[]): Thread {
     updatedAt: r.updated_at as number,
     settledAt: (r.settled_at as number | null) ?? null,
     cleanupBlocked: (r.cleanup_blocked as string | null) ?? null,
+    snoozedUntil: (r.snoozed_until as number | null) ?? null,
     links,
     attentionAt: (r.attention_at as number | null) ?? null,
   };
@@ -218,6 +221,7 @@ const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace"
   updatedAt: "updated_at",
   settledAt: "settled_at",
   cleanupBlocked: "cleanup_blocked",
+  snoozedUntil: "snoozed_until",
   attentionAt: "attention_at",
 };
 
@@ -336,7 +340,7 @@ export class Store {
   }
 
   /** Adds the thread above its project's other threads, not settled. Returns it as stored. */
-  insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked" | "links" | "attentionAt">): Thread {
+  insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked" | "snoozedUntil" | "links" | "attentionAt">): Thread {
     this.db
       .prepare(
         `INSERT INTO threads (id, project_id, title, title_source, titled_at_turn, status, workspace, cwd, worktree_path, branch, session_id, model,
@@ -371,6 +375,14 @@ export class Store {
     this.db
       .prepare("UPDATE threads SET position = (SELECT COALESCE(MIN(position), 1) - 1 FROM threads t WHERE t.project_id = threads.project_id) WHERE id = ?")
       .run(id);
+  }
+
+  /** The snoozed threads and when each comes back, without loading the threads themselves. */
+  snoozedThreads(): { id: string; snoozedUntil: number }[] {
+    return this.db
+      .prepare("SELECT id, snoozed_until FROM threads WHERE snoozed_until IS NOT NULL")
+      .all()
+      .map((r) => ({ id: (r as Row).id as string, snoozedUntil: (r as Row).snoozed_until as number }));
   }
 
   deleteThread(id: string): void {

@@ -40,3 +40,18 @@ export function useMinuteTick(): void {
     return () => clearInterval(id);
   }, []);
 }
+
+/**
+ * A moment coming up, as a clock time that reads after "until": "3:00 PM" today, "tomorrow 9:30 AM",
+ * "Fri 3:00 PM" within a week, "Dec 18, 3:00 PM" after that. `now` is for tests.
+ */
+export function clockTime(ms: number, now = Date.now()): string {
+  const at = new Date(ms);
+  const time = at.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((startOfDay(at) - startOfDay(new Date(now))) / 86_400_000);
+  if (days <= 0) return time;
+  if (days === 1) return `tomorrow ${time}`;
+  if (days < 7) return `${at.toLocaleDateString(undefined, { weekday: "short" })} ${time}`;
+  return `${at.toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${time}`;
+}

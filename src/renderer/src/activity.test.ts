@@ -4,7 +4,7 @@ import { activity, count } from "./activity";
 
 function thread(id: string, status: ThreadStatus, extra: Partial<Thread> = {}): Thread {
   // Only the fields activity() reads.
-  return { id, status, settledAt: null, attentionAt: null, updatedAt: 0, ...extra } as Thread;
+  return { id, status, settledAt: null, snoozedUntil: null, attentionAt: null, updatedAt: 0, ...extra } as Thread;
 }
 
 describe("activity", () => {
@@ -24,13 +24,14 @@ describe("activity", () => {
     expect(a.subagents).toBe(4);
   });
 
-  it("lists threads waiting on the user, longest waiting first, leaving settled ones out", () => {
+  it("lists threads waiting on the user, longest waiting first, leaving settled and snoozed ones out", () => {
     const threads = [
       thread("finished-late", "idle", { attentionAt: 30 }),
       thread("failed-early", "error", { attentionAt: 10 }),
       thread("approval", "awaiting-approval", { updatedAt: 20 }),
       thread("seen", "idle"),
       thread("settled", "idle", { attentionAt: 5, settledAt: 6 }),
+      thread("snoozed", "idle", { attentionAt: 4, snoozedUntil: 100 }),
     ];
     expect(activity(threads, {}).attention.map((t) => t.id)).toEqual(["failed-early", "approval", "finished-late"]);
     // Nor the one in front of the user.
