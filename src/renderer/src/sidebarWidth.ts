@@ -8,10 +8,10 @@ export function clampSidebarWidth(width: number): number {
   return Math.round(Math.min(SIDEBAR_WIDTH.max, Math.max(SIDEBAR_WIDTH.min, width)));
 }
 
-/** The saved width, or the default when there's none or it can't be read. */
-export function loadSidebarWidth(storage: Pick<Storage, "getItem"> | undefined): number {
+/** The saved width, or the default when there's none or storage can't be read. */
+export function loadSidebarWidth(storage: Pick<Storage, "getItem">): number {
   try {
-    const saved = Number.parseFloat(storage?.getItem(SIDEBAR_WIDTH_KEY) ?? "");
+    const saved = Number.parseFloat(storage.getItem(SIDEBAR_WIDTH_KEY) ?? "");
     return Number.isFinite(saved) ? clampSidebarWidth(saved) : SIDEBAR_WIDTH.default;
   } catch {
     return SIDEBAR_WIDTH.default;
@@ -19,10 +19,10 @@ export function loadSidebarWidth(storage: Pick<Storage, "getItem"> | undefined):
 }
 
 /** Saves the width; the default is stored as no value, so a later change of default applies to it. */
-export function saveSidebarWidth(storage: Pick<Storage, "setItem" | "removeItem"> | undefined, width: number): void {
+export function saveSidebarWidth(storage: Pick<Storage, "setItem" | "removeItem">, width: number): void {
   try {
-    if (width === SIDEBAR_WIDTH.default) storage?.removeItem(SIDEBAR_WIDTH_KEY);
-    else storage?.setItem(SIDEBAR_WIDTH_KEY, String(width));
+    if (width === SIDEBAR_WIDTH.default) storage.removeItem(SIDEBAR_WIDTH_KEY);
+    else storage.setItem(SIDEBAR_WIDTH_KEY, String(width));
   } catch {
     // Storage can be full or disabled; the width just won't survive a restart.
   }

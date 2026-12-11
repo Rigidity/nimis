@@ -20,9 +20,8 @@ describe("clampSidebarWidth", () => {
 });
 
 describe("loadSidebarWidth", () => {
-  it("falls back to the default with nothing saved, no storage, or a value that isn't a number", () => {
+  it("falls back to the default with nothing saved or a value that isn't a number", () => {
     expect(loadSidebarWidth(memoryStorage())).toBe(SIDEBAR_WIDTH.default);
-    expect(loadSidebarWidth(undefined)).toBe(SIDEBAR_WIDTH.default);
     expect(loadSidebarWidth(memoryStorage({ [SIDEBAR_WIDTH_KEY]: "wide" }))).toBe(SIDEBAR_WIDTH.default);
     expect(loadSidebarWidth(memoryStorage({ [SIDEBAR_WIDTH_KEY]: "" }))).toBe(SIDEBAR_WIDTH.default);
   });

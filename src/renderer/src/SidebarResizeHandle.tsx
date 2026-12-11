@@ -2,11 +2,9 @@ import { type KeyboardEvent, type PointerEvent, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { clampSidebarWidth, loadSidebarWidth, SIDEBAR_WIDTH, saveSidebarWidth } from "./sidebarWidth";
 
-const storage = typeof localStorage === "undefined" ? undefined : localStorage;
-
 /** The sidebar's width, read once at startup and saved whenever a resize finishes. */
 export function useSidebarWidth() {
-  const [width, setWidth] = useState(() => loadSidebarWidth(storage));
+  const [width, setWidth] = useState(() => loadSidebarWidth(localStorage));
   return {
     width,
     /** Shows a width while dragging, without saving it. */
@@ -15,7 +13,7 @@ export function useSidebarWidth() {
     commit: (w: number) => {
       const next = clampSidebarWidth(w);
       setWidth(next);
-      saveSidebarWidth(storage, next);
+      saveSidebarWidth(localStorage, next);
     },
   };
 }
@@ -29,24 +27,29 @@ const KEY_STEP = 16;
  */
 export function SidebarResizeHandle({ sidebar }: { sidebar: ReturnType<typeof useSidebarWidth> }) {
   const { width, preview, commit } = sidebar;
-  const start = useRef<{ x: number; width: number } | null>(null);
+  /** Where the drag began, and the width it last showed. A ref, so a release in the same task as a move sees that move. */
+  const drag = useRef<{ x: number; startWidth: number; width: number } | null>(null);
   const [dragging, setDragging] = useState(false);
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
-    start.current = { x: e.clientX, width };
+    drag.current = { x: e.clientX, startWidth: width, width };
     setDragging(true);
   };
   const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
-    if (start.current) preview(start.current.width + e.clientX - start.current.x);
+    if (!drag.current) return;
+    drag.current.width = clampSidebarWidth(drag.current.startWidth + e.clientX - drag.current.x);
+    preview(drag.current.width);
   };
-  // Ends a drag at the width the last move showed (a cancelled pointer has no useful position).
-  const finish = () => {
-    if (!start.current) return;
-    commit(width);
-    start.current = null;
+  // A release ends the drag where the pointer is; a cancel or lost capture (which follows a release too) has no useful
+  // position, so it keeps the width the last move showed.
+  const finish = (e: PointerEvent<HTMLDivElement>) => {
+    if (!drag.current) return;
+    if (e.type === "pointerup") onPointerMove(e);
+    commit(drag.current.width);
+    drag.current = null;
     setDragging(false);
   };
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -77,7 +80,6 @@ export function SidebarResizeHandle({ sidebar }: { sidebar: ReturnType<typeof us
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={finish}
-      onPointerCancel={finish}
       onLostPointerCapture={finish}
       onDoubleClick={() => commit(SIDEBAR_WIDTH.default)}
       onKeyDown={onKeyDown}
