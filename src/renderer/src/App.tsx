@@ -311,11 +311,11 @@ function SidebarThreadRow(props: {
   titling: boolean;
   active: boolean;
   renaming: boolean;
-  onRenameDone: () => void;
-  onOpen: () => void;
+  actions: RowActions;
   icon: ReactNode;
   trailing: string | null;
-  tooltip: string;
+  /** Lines of the row's tooltip; empty ones are left out. */
+  tooltip: (string | null)[];
   menu: ReactNode;
   action?: { label: string; icon: ReactNode; onClick: () => void };
   /** Settled threads are shown fainter. */
@@ -327,7 +327,7 @@ function SidebarThreadRow(props: {
     return (
       <div className="flex h-7.5 items-center gap-2.5 pr-1 pl-6.5">
         {props.icon}
-        <TitleInput thread={thread} onDone={props.onRenameDone} className="h-6.5 px-1.5 text-sm" />
+        <TitleInput thread={thread} onDone={props.actions.renameDone} className="h-6.5 px-1.5 text-sm" />
       </div>
     );
   }
@@ -347,8 +347,8 @@ function SidebarThreadRow(props: {
             onDragEnd={drag?.onDragEnd}
             onDragOver={drag?.onDragOver}
             onDrop={drag?.onDrop}
-            onClick={props.onOpen}
-            title={props.tooltip}
+            onClick={() => props.actions.open(thread.id)}
+            title={props.tooltip.filter(Boolean).join("\n")}
           >
             {drag?.dropPlace && <DropLine place={drag.dropPlace} />}
             {props.icon}
@@ -391,9 +391,6 @@ interface RowActions {
   drop: (e: DragEvent<HTMLElement>, targetId: string, accepts: boolean) => void;
 }
 
-/** A row's tooltip: its non-empty lines. */
-const tooltipText = (lines: (string | null)[]) => lines.filter(Boolean).join("\n");
-
 /**
  * An active thread in the sidebar. Memoized, and given only plain values and the stable `actions`,
  * so an update to one thread re-renders its own row, not every row in the sidebar.
@@ -432,11 +429,10 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
       titling={titling}
       active={active}
       renaming={renaming}
-      onRenameDone={actions.renameDone}
-      onOpen={() => actions.open(t.id)}
+      actions={actions}
       icon={<StatusDot status={t.status} />}
       trailing={trailing}
-      tooltip={tooltipText([t.title, STATUS[t.status].label, t.status === "error" ? t.error : null, linksLine(t.links, repo)])}
+      tooltip={[t.title, STATUS[t.status].label, t.status === "error" ? t.error : null, linksLine(t.links, repo)]}
       menu={
         <>
           <ContextMenuItem onSelect={() => actions.rename(t.id)}>
@@ -495,12 +491,11 @@ const SettledThreadRow = memo(function SettledThreadRow({
       titling={titling}
       active={active}
       renaming={renaming}
-      onRenameDone={actions.renameDone}
-      onOpen={() => actions.open(t.id)}
+      actions={actions}
       dimmed
       icon={blocked ? <TriangleAlert className="size-3 shrink-0 text-warning" /> : <CircleCheck className="size-3 shrink-0 text-muted-foreground/60" />}
       trailing={blocked ? null : cleanup}
-      tooltip={tooltipText([t.title, blocked ? `Not cleaned up: ${blocked}` : cleanupLong, linksLine(t.links, repo)])}
+      tooltip={[t.title, blocked ? `Not cleaned up: ${blocked}` : cleanupLong, linksLine(t.links, repo)]}
       menu={
         <>
           <ContextMenuItem onSelect={() => void unsettleThread(t.id)}>
