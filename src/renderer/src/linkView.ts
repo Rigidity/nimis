@@ -38,6 +38,8 @@ export const CHECKS_LABEL: Record<ChecksState, string> = { passing: "Checks pass
 
 export const REVIEW_LABEL: Record<ReviewState, string> = { approved: "Approved", "changes-requested": "Changes requested", "review-required": "Review required" };
 
+export const CONFLICTS_LABEL = "Conflicts with the base branch";
+
 /** "2 unresolved comments", or null for none. */
 export function unresolvedLabel(n: number): string | null {
   return n ? `${n} unresolved ${n === 1 ? "comment" : "comments"}` : null;
@@ -46,6 +48,7 @@ export function unresolvedLabel(n: number): string | null {
 /** A PR's checks and reviews as tooltip lines: "Checks failed: test, lint", "Changes requested · 2 unresolved comments". */
 export function prStatusLines(pr: PrStatus): string[] {
   const lines: string[] = [];
+  if (pr.conflicts) lines.push(CONFLICTS_LABEL);
   const failed = pr.failed.map((c) => c.name).join(", ");
   if (pr.checks === "failing" && failed) lines.push(`${CHECKS_LABEL.failing}: ${failed}`);
   else if (pr.checks === "pending" && failed) lines.push(`${CHECKS_LABEL.pending}, failed so far: ${failed}`);

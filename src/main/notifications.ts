@@ -194,6 +194,12 @@ function attentionBody(reason: Exclude<AttentionReason, "approval">, thread: Thr
       return clip(thread.error ? `Failed: ${thread.error}` : "Failed.");
     case "snooze-ended":
       return "Back from snooze.";
+    case "pr-conflict": {
+      // The thread's own PR is the one it was called over for; one it only reviews may conflict too.
+      const conflicting = (thread.links ?? []).filter((l) => l.kind === "github-pr" && l.pr?.conflicts);
+      const pr = conflicting.find((l) => l.role === "implementing") ?? conflicting[0];
+      return pr ? `${pr.ref} conflicts with its base branch.` : "Its PR conflicts with its base branch.";
+    }
     default: {
       const unhandled: never = reason;
       return unhandled;

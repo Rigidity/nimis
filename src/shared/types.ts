@@ -226,6 +226,11 @@ export interface PrStatus {
   review: ReviewState | null;
   /** Review threads not resolved yet (of the first 100). */
   unresolved: number;
+  /**
+   * Whether it conflicts with its base branch: true or false once GitHub has worked it out, null while
+   * it hasn't (it does so lazily, after the base or head moves). Missing in statuses stored before nimis asked.
+   */
+  conflicts?: boolean | null;
 }
 
 /** What the thread is doing with the linked item. */
@@ -535,8 +540,9 @@ export interface Settings {
   /** Settle a thread once every PR linked to it has been merged or closed (seen happen, not already so when linked). */
   autoSettleMerged: boolean;
   /**
-   * Send a thread a message when checks fail, or new review comments arrive, on a PR it's
-   * implementing, so it can fix them. Off by default, since each message starts a turn.
+   * Send a thread a message when checks fail, new review comments arrive, or it starts to conflict
+   * with its base branch, on a PR it's implementing, so it can fix them. Off by default, since each
+   * message starts a turn.
    */
   notifyPrActivity: boolean;
   /** The lengths a thread can be snoozed for, in minutes, shortest first. */
@@ -962,7 +968,7 @@ export interface TaskCounts {
   otherTasks: number;
 }
 
-export type AttentionReason = "finished" | "failed" | "approval" | "snooze-ended";
+export type AttentionReason = "finished" | "failed" | "approval" | "snooze-ended" | "pr-conflict";
 
 /** Building nimis from a branch to relaunch into it (see src/main/relaunch.ts). */
 export type RelaunchState =

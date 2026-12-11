@@ -1,5 +1,5 @@
 // What's new on a PR a thread is implementing, between two looks at GitHub (failed checks, review
-// comments, a request for changes), and the message nimis sends the thread about it, when
+// comments, a request for changes, a conflict with its base branch), and the message nimis sends the thread about it, when
 // Settings.notifyPrActivity is on. Pure functions, so they're tested on their own.
 
 import type { FailedCheck, PrStatus } from "@shared/types";
@@ -12,6 +12,8 @@ export interface PrActivity {
   newThreads: number;
   /** A reviewer asked for changes, and hadn't before. */
   changesRequested: boolean;
+  /** It started to conflict with its base branch. */
+  conflicts: boolean;
 }
 
 /** Whether a status's failed checks are ready to tell: they failed, and nothing is still running. */
@@ -30,7 +32,17 @@ export function prActivity(before: PrStatus | null, after: PrStatus | null): PrA
   const failed = settledFailures(after) ? after.failed.filter((c) => !told.has(c.name)) : [];
   const newThreads = Math.max(0, after.unresolved - before.unresolved);
   const changesRequested = after.review === "changes-requested" && before.review !== "changes-requested";
-  return failed.length || newThreads || changesRequested ? { failed, newThreads, changesRequested } : null;
+  // Only a change nimis saw: from known to be clear of conflicts to conflicting.
+  const conflicts = before.conflicts === false && after.conflicts === true;
+  return failed.length || newThreads || changesRequested || conflicts ? { failed, newThreads, changesRequested, conflicts } : null;
+}
+
+/**
+ * `after`, keeping what `before` knew about conflicts while GitHub is still working them out (it
+ * answers UNKNOWN for a while after the base or head moves), so an UNKNOWN in between isn't a change.
+ */
+export function withKnownConflicts(before: PrStatus | null | undefined, after: PrStatus): PrStatus {
+  return after.conflicts == null && before?.conflicts != null ? { ...after, conflicts: before.conflicts } : after;
 }
 
 /** How nimis's own messages to a thread start, so it's clear the user didn't write them. */
@@ -55,6 +67,13 @@ export function prActivityMessage(repo: string, number: number, activity: PrActi
     parts.push(
       `New review comments on ${pr}: ${what.join("; ")}. ` +
         `Read them (\`gh pr view ${number} -R ${repo} --comments\` for reviews, \`gh api repos/${repo}/pulls/${number}/comments\` for comments on the code), address them and push.`,
+    );
+  }
+  if (activity.conflicts) {
+    parts.push(
+      `${pr} now conflicts with its base branch (\`gh pr view ${number} -R ${repo} --json baseRefName\` names it). ` +
+        `Fetch, then merge the base into the branch, or rebase onto it if the branch has been kept rebased (\`gh stack rebase\` for a gh stack; ` +
+        `push a rebase with \`--force-with-lease\`). Resolve each conflict keeping what both sides meant, run the project's checks again and push.`,
     );
   }
   return `${NIMIS_NOTE} ${parts.join("\n\n")}\n\nIf you can't sort this out yourself, say why and stop, so the user can step in.`;
