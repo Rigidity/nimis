@@ -259,6 +259,8 @@ describe("steering threads", () => {
 
     t.backend.sendMessage(second, "slow");
     expect(await t.call("send_message", { threadId: second, text: "then this" })).toMatch(/Queued/);
+    // It waits in the thread's queue like the user's own would, until the turn ends.
+    expect(t.queued(second)).toEqual([`then this\n\n(Sent by another nimis thread, id ${t.self}.)`]);
 
     await waitFor(() => t.statusOf(second) === "idle", "the queued turn");
     await t.backend.settleThread(second);
@@ -295,16 +297,29 @@ describe("steering threads", () => {
   });
 
   it("doesn't settle its own thread if the turn that ends answered a message sent after the settle", async () => {
-    const t = await makeProject({ fake: { foldQueued: true } });
+    const t = await makeProject();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local", permissionMode: "bypassPermissions" });
     await waitFor(() => t.statusOf(thread.id) === "running", "the turn");
     expect((await nimisMcp(t.backend, thread.id).call("settle_thread", {})).isError).toBeUndefined();
-    t.backend.sendMessage(thread.id, "one more thing");
+    // Queued, then steered into the running turn, which answers it too.
+    await t.steer(thread.id, "one more thing");
     await waitFor(() => t.statusOf(thread.id) === "idle", "the turn, which answers both");
     expect(t.results(thread.id)).toHaveLength(1);
     expect(t.results(thread.id)[0].user_message_uuids).toHaveLength(2);
     await new Promise((r) => setTimeout(r, 50));
     expect(t.thread(thread.id)!.settledAt).toBeNull();
+  });
+
+  it("doesn't settle its own thread while a message waits in its queue", async () => {
+    const t = await setUp();
+    const second = await t.other();
+    t.backend.sendMessage(t.self, "slow");
+    // Another agent's message, queued behind the running turn before this thread's agent settles it.
+    expect(await nimisMcp(t.backend, second).call("send_message", { threadId: t.self, text: "one more thing" })).toMatchObject({ content: [{ text: expect.stringMatching(/Queued/) }] });
+    expect(await t.call("settle_thread")).toMatch(/when its current turn ends/);
+    await waitFor(() => t.statusOf(t.self) === "idle" && t.results(t.self).length === 3 && t.queued(t.self).length === 0, "the queued turn");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(t.thread(t.self)!.settledAt).toBeNull();
   });
 
   it("settles its own thread once the turn it asked in ends", async () => {
