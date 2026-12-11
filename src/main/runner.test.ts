@@ -57,6 +57,7 @@ const thread: Thread = {
   cleanupBlocked: null,
   snoozedUntil: null,
   attentionAt: null,
+  forkedFrom: null,
 };
 
 describe("ThreadRunner", () => {
@@ -72,6 +73,21 @@ describe("ThreadRunner", () => {
     await runner.setEffort("low");
     expect(session.applyFlagSettings).toHaveBeenCalledWith({ effortLevel: "low" });
     await runner.stop();
+  });
+
+  it("forks a fork's first session from its parent's, cut off after the reply, and resumes its own after that", async () => {
+    const nimis: NimisMcp = { server: vi.fn(() => ({}) as unknown as ReturnType<NimisMcp["server"]>), call: async () => ({ content: [] }) };
+    const hooks = { onMessage: () => {}, requestApproval: async () => ({ behavior: "deny" as const, message: "" }), onExit: () => {}, nimis };
+    const forkedFrom = { threadId: "parent", seq: 7, sessionId: "parent-session", messageUuid: "reply-uuid", commit: "abc" };
+    const first = new ThreadRunner({ ...thread, forkedFrom }, hooks);
+    expect(session.options).toMatchObject({ resume: "parent-session", forkSession: true, resumeSessionAt: "reply-uuid" });
+    await first.stop();
+
+    const later = new ThreadRunner({ ...thread, forkedFrom, sessionId: "own-session" }, hooks);
+    expect(session.options?.resume).toBe("own-session");
+    expect(session.options).not.toHaveProperty("forkSession");
+    expect(session.options).not.toHaveProperty("resumeSessionAt");
+    await later.stop();
   });
 
   it("forwards sub-agents' whole chat, their controls, and which sub-agent asks for approval", async () => {

@@ -320,6 +320,25 @@ export async function fileDiff(cwd: string, base: string | null, section: Change
   return privateIndex(cwd, (env) => gitOutput(cwd, [...DIFF, "HEAD", "--", ...paths], { env, maxChars }));
 }
 
+/** The commit a checkout is on, or null if it has none (no commits yet, or it isn't a checkout). */
+export async function headCommit(cwd: string): Promise<string | null> {
+  try {
+    return await git(cwd, "rev-parse", "--verify", "--quiet", "HEAD^{commit}");
+  } catch {
+    return null;
+  }
+}
+
+/** Whether the repository has this commit. */
+export async function hasCommit(repo: string, commit: string): Promise<boolean> {
+  try {
+    await git(repo, "cat-file", "-e", `${commit}^{commit}`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function addWorktree(repo: string, path: string, branch: string, baseRef: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   await git(repo, "worktree", "add", "--no-track", "-b", branch, path, baseRef);

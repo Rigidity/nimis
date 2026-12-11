@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import { BROWSER_TOOL_PREFIX, type EffortLevel, type PermissionMode, type Thread } from "@shared/types";
+import { BROWSER_TOOL_PREFIX, type EffortLevel, type ForkOrigin, type PermissionMode, type Thread } from "@shared/types";
 import type { MessageContent } from "../main/attachments";
 import { RESUME_NUDGE, type Transcript } from "../main/resume";
 import type { AgentRunner, RunnerHooks, SafetyCheck } from "../main/runner";
@@ -98,6 +98,8 @@ export class FakeRunner implements AgentRunner {
   private browseUrl: string;
   /** Sub-agents running now, by task id. */
   private tasks = new Map<string, FakeTask>();
+  /** Where this session was forked from, for a fork's first session; the echo says so. */
+  private forkedFrom: ForkOrigin | null;
 
   /** The thread's worktree, if it has one: the fake Edit really changes README.md there, so the changes panel has something to show. */
   private worktree: string | null;
@@ -108,6 +110,7 @@ export class FakeRunner implements AgentRunner {
     options: FakeRunnerOptions = {},
   ) {
     this.sessionId = thread.sessionId ?? randomUUID();
+    this.forkedFrom = thread.sessionId ? null : thread.forkedFrom;
     this.worktree = thread.worktreePath;
     this.mode = thread.permissionMode;
     this.effort = thread.effort;
@@ -624,7 +627,9 @@ export class FakeRunner implements AgentRunner {
         }
         this.assistant([{ type: "text", text: reply }]);
       } else if (!lower.includes("fail") && !lower.includes("apierror")) {
-        this.assistant([{ type: "text", text: `You said: ${text}` }]);
+        // A fork's first reply says what it carries on from, as a real session would know it.
+        const fork = this.forkedFrom ? ` (carrying on from session ${this.forkedFrom.sessionId}, after message ${this.forkedFrom.messageUuid})` : "";
+        this.assistant([{ type: "text", text: `You said: ${text}${fork}` }]);
       }
 
       // Steering messages sent during the turn are read before it ends, as Claude Code folds them in,

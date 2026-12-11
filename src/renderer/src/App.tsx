@@ -1,5 +1,5 @@
-import { AlarmClock, AlarmClockOff, ArrowUp, Brain, ChevronDown, ChevronRight, CircleCheck, Cpu, FileDiff, FolderPlus, GitBranch, Globe, HardDrive, Pencil, Plus, Search, Settings as SettingsIcon, Shield, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
-import { type DragEvent, memo, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { AlarmClock, AlarmClockOff, ArrowUp, Brain, ChevronDown, ChevronRight, CircleCheck, Cpu, FileDiff, FolderPlus, GitBranch, GitFork, Globe, HardDrive, Pencil, Plus, Search, Settings as SettingsIcon, Shield, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { type DragEvent, memo, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { FileUIPart } from "ai";
 import {
@@ -89,6 +89,8 @@ import { SearchField, SearchResults, useSearch } from "./Search";
 import { liveResults, resultMessage } from "./searchView";
 import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
 import { UsageMeter, UsageStopBanner } from "./UsageMeter";
+import { forkPoints } from "@shared/forks";
+import { replyText, type ThreadFamily, threadFamily } from "./forkView";
 import {
   interruptThread,
   regenerateTitle,
@@ -106,8 +108,11 @@ type View =
   | { kind: "empty" }
   /** `at` is a message to show, from a search result; a new object each time, so choosing it again shows it again. */
   | { kind: "thread"; threadId: string; at?: MessageFocus }
-  /** `request` tells one ask for a new thread from the next, so asking again applies `workspace` again. */
-  | { kind: "new-thread"; projectId: string; workspace: Workspace; request: number }
+  /**
+   * `request` tells one ask for a new thread from the next, so asking again applies `workspace` again.
+   * With `fork`, the new thread is a fork of that thread after the reply at `seq`.
+   */
+  | { kind: "new-thread"; projectId: string; workspace: Workspace; request: number; fork?: { threadId: string; seq: number } }
   | { kind: "project-settings"; projectId: string }
   | { kind: "settings" };
 
@@ -723,6 +728,17 @@ export function App() {
   const defaultProjectId = currentThread?.projectId ?? currentProject?.id ?? projects[0]?.id ?? null;
   const newThread = (projectId: string, workspace: Workspace = "worktree") =>
     setView({ kind: "new-thread", projectId, workspace, request: ++newThreadRequests.current });
+  // Kept for the app's lifetime, so the memoized thread view and timeline don't re-render for them.
+  const forkThread = useCallback(
+    (thread: Thread, seq: number) =>
+      setView({ kind: "new-thread", projectId: thread.projectId, workspace: "worktree", request: ++newThreadRequests.current, fork: { threadId: thread.id, seq } }),
+    [],
+  );
+  const openThreadAt = useCallback((threadId: string, seq?: number) => setView({ kind: "thread", threadId, ...(seq === undefined ? {} : { at: { seq } }) }), []);
+  // The open thread's parent and forks, as an object that only changes when they do (see threadApprovals).
+  const familyKey = currentThread ? JSON.stringify(threadFamily(threads, currentThread)) : "";
+  const family = useMemo((): ThreadFamily | null => (familyKey ? JSON.parse(familyKey) : null), [familyKey]);
+  const forkParent = view.kind === "new-thread" && view.fork ? threads.find((t) => t.id === view.fork!.threadId) : undefined;
 
   // The app's keyboard shortcuts (see shortcuts.ts), read through a ref so the listener stays put.
   const onShortcut = useRef<(e: KeyboardEvent) => void>(() => {});
@@ -1030,14 +1046,18 @@ export function App() {
             settings={settings}
             commands={threadCommands}
             focus={view.at}
+            family={family}
+            onFork={forkThread}
+            onOpenThread={openThreadAt}
           />
         )}
         {view.kind === "new-thread" && settings && currentProject && (
           <NewThread
-            key={view.projectId}
+            key={view.fork ? `fork:${view.fork.threadId}:${view.fork.seq}` : view.projectId}
             project={currentProject}
             workspace={view.workspace}
             request={view.request}
+            fork={view.fork && { thread: forkParent, seq: view.fork.seq }}
             settings={settings}
             usage={usage}
             onCreated={(t) => {
@@ -1189,6 +1209,9 @@ const ThreadView = memo(function ThreadView({
   settings,
   commands,
   focus,
+  family,
+  onFork,
+  onOpenThread,
 }: {
   thread: Thread;
   /** The project's GitHub repository, which links' refs are shown relative to. */
@@ -1204,8 +1227,20 @@ const ThreadView = memo(function ThreadView({
   commands: RefObject<ThreadCommands | null>;
   /** A message to scroll to, from a search result. */
   focus?: MessageFocus;
+  /** The thread it was forked from, and its forks. */
+  family: ThreadFamily | null;
+  /** Starts a fork of the thread after the reply at `seq`. */
+  onFork: (thread: Thread, seq: number) => void;
+  /** Opens a thread, at a message if `seq` is given. */
+  onOpenThread: (threadId: string, seq?: number) => void;
 }) {
   const { events, loaded } = useThreadEvents(thread.id, showError);
+  // Where it can be forked from: the latest is what the header's Fork forks from.
+  const latestForkPoint = useMemo(() => forkPoints(events).at(-1)?.seq ?? null, [events]);
+  // Read through a ref, so the timeline (which gets this) doesn't re-render whenever the thread updates.
+  const latestThread = useRef(thread);
+  latestThread.current = thread;
+  const forkAt = useCallback((seq: number) => onFork(latestThread.current, seq), [onFork]);
   const browser = useBrowserPanel(thread.id);
   const [changesOpen, setChangesOpen] = useChangesPanel(thread.id);
   const changeTotals = useChangeTotals(thread.id);
@@ -1353,9 +1388,17 @@ const ThreadView = memo(function ThreadView({
             )}
             {/* On a claude.ai plan, usage is measured against limits rather than in dollars. */}
             {usage === null && thread.costUsd > 0 && <span className="tabular-nums">${thread.costUsd.toFixed(2)}</span>}
+            {family && <ForkLinks family={family} onOpenThread={onOpenThread} />}
             <LinkChips threadId={thread.id} links={thread.links} repo={repo} />
           </div>
         </div>
+        <IconButton
+          label={latestForkPoint === null ? "Fork (once a turn has finished)" : "Fork from the latest reply"}
+          onClick={() => latestForkPoint !== null && forkAt(latestForkPoint)}
+          disabled={latestForkPoint === null || removing}
+        >
+          <GitFork />
+        </IconButton>
         <IconButton
           label={changesOpen ? "Hide changes" : "Show changes"}
           onClick={() => showChanges(!changesOpen)}
@@ -1393,7 +1436,19 @@ const ThreadView = memo(function ThreadView({
       </header>
 
       <LinksContext.Provider value={linksContext}>
-        <Timeline threadId={thread.id} loaded={loaded} onError={showError} events={events} approvals={approvals} running={busy} settingUp={settingUp} focus={focus} />
+        <Timeline
+          threadId={thread.id}
+          loaded={loaded}
+          onError={showError}
+          events={events}
+          approvals={approvals}
+          running={busy}
+          settingUp={settingUp}
+          focus={focus}
+          forks={family?.forks}
+          onFork={forkAt}
+          onOpenThread={onOpenThread}
+        />
       </LinksContext.Provider>
 
       <div className="col-start-1 px-6 pb-5">
@@ -1448,6 +1503,47 @@ const ThreadView = memo(function ThreadView({
     </div>
   );
 });
+
+/** In a thread's header: the thread it was forked from, and its forks. */
+function ForkLinks({ family, onOpenThread }: { family: ThreadFamily; onOpenThread: (threadId: string, seq?: number) => void }) {
+  const { parent, forks } = family;
+  return (
+    <>
+      {parent === "deleted" && (
+        <span className="flex items-center gap-1.5" title="The thread this one was forked from has been deleted">
+          <GitFork />
+          Forked from a deleted thread
+        </span>
+      )}
+      {parent && parent !== "deleted" && (
+        <button className="no-drag flex min-w-0 items-center gap-1.5 hover:text-foreground" title="Open the reply this thread was forked from" onClick={() => onOpenThread(parent.id, parent.seq)}>
+          <GitFork />
+          <span className="truncate">Forked from {parent.title}</span>
+        </button>
+      )}
+      {forks.length > 0 && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button className="no-drag flex items-center gap-1.5 hover:text-foreground" title="Threads forked from this one">
+              <GitFork />
+              {forks.length} {forks.length === 1 ? "fork" : "forks"}
+              <ChevronDown className="size-3!" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="max-w-80">
+            <DropdownMenuLabel className="text-xs text-muted-foreground">Forked from this thread</DropdownMenuLabel>
+            {forks.map((f) => (
+              <DropdownMenuItem key={f.id} onSelect={() => onOpenThread(f.id)}>
+                <GitFork />
+                <span className="truncate">{f.title}</span>
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </>
+  );
+}
 
 /** The header's Snooze button: a menu of the lengths from Settings. */
 function SnoozeMenu({ thread, settings, disabled }: { thread: Thread; settings: Settings | null; disabled: boolean }) {
@@ -1516,6 +1612,7 @@ function NewThread({
   project,
   workspace: requested,
   request,
+  fork,
   settings,
   usage,
   onCreated,
@@ -1524,16 +1621,21 @@ function NewThread({
   /** Where the thread was asked to run; asking again (a new `request`) applies it again, keeping the prompt. */
   workspace: Workspace;
   request: number;
+  /** Makes the thread a fork of `thread` (undefined once it's deleted) after the reply at `seq`. */
+  fork?: { thread: Thread | undefined; seq: number };
   settings: Settings;
   usage: PlanUsage | null;
   onCreated: (t: Thread) => void;
 }) {
+  // A fork starts out like the thread it's forked from.
+  const parent = fork?.thread;
   const [prompt, setPrompt] = useState("");
   const [workspace, setWorkspace] = useState<Workspace>(requested);
   useEffect(() => setWorkspace(requested), [requested, request]);
-  const [mode, setMode] = useState<PermissionMode>(settings.defaultPermissionMode);
-  const [model, setModel] = useState(settings.defaultModel);
-  const [effort, setEffort] = useState<EffortLevel>(settings.defaultEffort);
+  const [mode, setMode] = useState<PermissionMode>(parent?.permissionMode ?? settings.defaultPermissionMode);
+  const [model, setModel] = useState(parent?.model ?? settings.defaultModel);
+  const [effort, setEffort] = useState<EffortLevel>(parent?.effort ?? settings.defaultEffort);
+  const reply = useForkReply(parent?.id, fork?.seq);
   // Set from the submit on, while the files are read and the thread is made.
   const { sending: submitting, ...guard } = useSendGuard();
 
@@ -1541,7 +1643,19 @@ function NewThread({
   const submit = async (files: FileUIPart[]) => {
     try {
       if (!prompt.trim()) return;
-      onCreated(await window.nimis.createThread({ projectId: project.id, prompt, attachments: composerUploads(files), workspace, permissionMode: mode, model, effort }));
+      if (fork && !parent) throw new Error("The thread to fork has been deleted.");
+      onCreated(
+        await window.nimis.createThread({
+          projectId: project.id,
+          prompt,
+          attachments: composerUploads(files),
+          workspace,
+          permissionMode: mode,
+          model,
+          effort,
+          ...(fork && parent && { fork: { threadId: parent.id, seq: fork.seq } }),
+        }),
+      );
     } catch (err) {
       showError(err);
       throw err;
@@ -1552,45 +1666,84 @@ function NewThread({
 
   return (
     <div className="m-auto flex w-full max-w-180 flex-col gap-4.5 px-6 py-10">
-      <h1 className="text-center text-[22px] font-semibold tracking-tight">
-        What should Claude work on in <span className="text-muted-foreground">{project.name}</span>?
-      </h1>
+      {fork ? (
+        <div className="flex flex-col items-center gap-2 text-center">
+          <h1 className="text-[22px] font-semibold tracking-tight">
+            {parent ? (
+              <>
+                What should the fork of <span className="text-muted-foreground">{parent.title}</span> try?
+              </>
+            ) : (
+              "The thread to fork has been deleted"
+            )}
+          </h1>
+          {parent && (
+            <p className="flex max-w-full items-start gap-1.5 text-xs text-muted-foreground">
+              <GitFork className="mt-px size-3.5 shrink-0" />
+              <span className="line-clamp-2 text-left">Carries on from Claude's reply{reply ? <>: “{reply}”</> : "."}</span>
+            </p>
+          )}
+        </div>
+      ) : (
+        <h1 className="text-center text-[22px] font-semibold tracking-tight">
+          What should Claude work on in <span className="text-muted-foreground">{project.name}</span>?
+        </h1>
+      )}
       <UsageStopBanner usage={usage} stopPercent={settings.usageStopPercent} />
       <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
         <ComposerAttachments />
         <PromptInputBody>
-          <PromptInputTextarea autoFocus className="min-h-30" placeholder="Describe the task…" value={prompt} readOnly={submitting} onChange={(e) => setPrompt(e.target.value)} />
+          <PromptInputTextarea
+            autoFocus
+            className="min-h-30"
+            placeholder={fork ? "What to do differently from here…" : "Describe the task…"}
+            value={prompt}
+            readOnly={submitting}
+            onChange={(e) => setPrompt(e.target.value)}
+          />
         </PromptInputBody>
         <PromptInputFooter>
           <PromptInputTools className="min-w-0 flex-wrap gap-2">
-            <ToggleGroup
-              type="single"
-              variant="outline"
-              size="sm"
-              value={workspace}
-              onValueChange={(v) => v && setWorkspace(v as Workspace)}
-              aria-label="Where the thread runs"
-            >
-              <ToggleGroupItem value="worktree" className="h-7 gap-1.5 px-2.5 text-xs">
-                <GitBranch className="size-3.5" /> Worktree
-              </ToggleGroupItem>
-              <ToggleGroupItem value="local" className="h-7 gap-1.5 px-2.5 text-xs">
-                <HardDrive className="size-3.5" /> Local
-              </ToggleGroupItem>
-            </ToggleGroup>
+            {/* A fork always gets a worktree of its own, so it can't change the original's files. */}
+            {!fork && (
+              <ToggleGroup
+                type="single"
+                variant="outline"
+                size="sm"
+                value={workspace}
+                onValueChange={(v) => v && setWorkspace(v as Workspace)}
+                aria-label="Where the thread runs"
+              >
+                <ToggleGroupItem value="worktree" className="h-7 gap-1.5 px-2.5 text-xs">
+                  <GitBranch className="size-3.5" /> Worktree
+                </ToggleGroupItem>
+                <ToggleGroupItem value="local" className="h-7 gap-1.5 px-2.5 text-xs">
+                  <HardDrive className="size-3.5" /> Local
+                </ToggleGroupItem>
+              </ToggleGroup>
+            )}
             <PermissionSelect pill value={mode} onChange={setMode} />
             <ModelEffortMenu model={model} onModelChange={setModel} effort={effort} onEffortChange={setEffort} />
           </PromptInputTools>
           <div className="flex items-center gap-1">
             <AttachButton disabled={submitting} />
-            <PromptInputSubmit className="rounded-full" disabled={!prompt.trim() || submitting} status={submitting ? "submitted" : undefined} aria-label="Start thread">
+            <PromptInputSubmit
+              className="rounded-full"
+              disabled={!prompt.trim() || submitting || (fork && !parent)}
+              status={submitting ? "submitted" : undefined}
+              aria-label={fork ? "Start fork" : "Start thread"}
+            >
               {submitting ? undefined : <ArrowUp />}
             </PromptInputSubmit>
           </div>
         </PromptInputFooter>
       </PromptInput>
       <p className="text-center text-xs text-muted-foreground/80">
-        {workspace === "worktree" ? (
+        {fork ? (
+          <>
+            Creates a <code className="font-mono">{settings.branchPrefix}…</code> branch from the commit the original was on at that reply. The original thread is left as it is.{" "}
+          </>
+        ) : workspace === "worktree" ? (
           <>
             Creates a <code className="font-mono">{settings.branchPrefix}…</code> branch from the latest default branch.{" "}
           </>
@@ -1601,6 +1754,20 @@ function NewThread({
       </p>
     </div>
   );
+}
+
+/** The text of the reply a fork carries on from, once the thread's events have loaded. */
+function useForkReply(threadId: string | undefined, seq: number | undefined): string | null {
+  const [reply, setReply] = useState<string | null>(null);
+  useEffect(() => {
+    if (!threadId || seq === undefined) return;
+    let live = true;
+    window.nimis.getEvents(threadId).then((events) => live && setReply(replyText(events, seq)), showError);
+    return () => {
+      live = false;
+    };
+  }, [threadId, seq]);
+  return reply;
 }
 
 function Kbd({ children }: { children: ReactNode }) {

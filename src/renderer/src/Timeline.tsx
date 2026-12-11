@@ -1,6 +1,7 @@
-import { AlertCircle, Bot, CircleStop, PanelRightOpen, FilePen, FileText, FolderGit2, Globe, ListTodo, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, type LucideIcon } from "lucide-react";
+import { AlertCircle, Bot, CircleStop, PanelRightOpen, FilePen, FileText, FolderGit2, GitFork, Globe, ListTodo, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, type LucideIcon } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
+import { forkPoints } from "@shared/forks";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, type StoredEvent } from "@shared/types";
 import { Conversation, ConversationContent, ConversationScrollButton } from "@/components/ai-elements/conversation";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
@@ -32,6 +33,7 @@ import {
   turnSpend,
 } from "./timelineItems";
 import { ToolImages } from "./ToolImages";
+import { type ForkRef, forksByReply } from "./forkView";
 
 const TOOL_ICONS: Record<string, LucideIcon> = {
   Bash: SquareTerminal,
@@ -250,8 +252,8 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
     // Again once the markdown inside it and above it has had a frame to lay out.
     const frame = requestAnimationFrame(place);
     // The bubble, not the row: a user's message is narrower than the row it's in, and its text comes
-    // after any attachments.
-    const ringed = el.lastElementChild ?? el;
+    // after any attachments. Not a reply's forks, which come after its text.
+    const ringed = [...el.children].findLast((child) => !child.hasAttribute("data-unringed")) ?? el;
     ringed.classList.add(...FOCUS_RING);
     const timer = setTimeout(() => ringed.classList.remove(...FOCUS_RING), 2000);
     return () => {
@@ -308,6 +310,9 @@ export const Timeline = memo(function Timeline({
   settingUp,
   onError,
   focus,
+  forks,
+  onFork,
+  onOpenThread,
 }: {
   threadId: string;
   /** Whether the thread's stored events have arrived yet. */
@@ -320,18 +325,33 @@ export const Timeline = memo(function Timeline({
   settingUp: boolean;
   /** A message to scroll to and point out (see MessageFocus). */
   focus?: MessageFocus;
+  /** The thread's forks, shown under the replies they were forked after. */
+  forks?: ForkRef[];
+  /** Starts a fork after the reply at `seq`. */
+  onFork?: (seq: number) => void;
+  onOpenThread?: (threadId: string) => void;
 }) {
   const liveTasks = useLiveTasks(threadId);
   const [openAgent, setOpenAgent] = useState<string | null>(null);
   // Derived once per change of events or approvals, not on every streamed chunk.
-  const { timeline, lastSetupKey, turnStart, turnStartSeq } = useMemo(() => {
+  const { timeline, lastSetupKey, turnStart, turnStartSeq, forkAnchors } = useMemo(() => {
     const timeline = buildTimeline(events);
     const turnStart = currentTurnStart(timeline.items);
+    // Each reply a fork can start from shows Fork under its last block.
+    const points = new Set(forkPoints(events).map((p) => p.seq));
+    const forkAnchors = new Map<string, number>();
+    for (const item of timeline.items) {
+      const seq = Number.parseInt(item.key, 10);
+      if (item.kind === "assistant-text" && points.has(seq)) forkAnchors.set(item.key, seq);
+    }
+    const lastKeys = new Map([...forkAnchors].map(([key, seq]) => [seq, key]));
+    for (const [key, seq] of forkAnchors) if (lastKeys.get(seq) !== key) forkAnchors.delete(key);
     return {
       timeline,
       lastSetupKey: timeline.items.findLast((i) => i.kind === "setup")?.key,
       turnStart,
       turnStartSeq: turnStart < 0 ? -1 : Number.parseInt(timeline.items[turnStart].key, 10),
+      forkAnchors,
     };
   }, [events]);
 
@@ -353,8 +373,12 @@ export const Timeline = memo(function Timeline({
       statusOf: (agent) => statuses.get(agent) ?? "interrupted",
       open: setOpenAgent,
       orphanApprovals: placed.orphans,
+      forkAnchors,
+      forksAt: forksByReply(forks ?? []),
+      onFork,
+      onOpenThread,
     };
-  }, [threadId, onError, timeline, approvals, liveTasks, running, turnStartSeq]);
+  }, [threadId, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, forks, onFork, onOpenThread]);
 
   // The first row mounted. Opening a long thread used to build every message and tool call in it at
   // once, freezing the window for a second or more; only the latest rows go in at first, and the
@@ -420,6 +444,37 @@ export const Timeline = memo(function Timeline({
 });
 
 /**
+ * Under a turn's last reply: Fork from here (shown on hover), and the forks already started from it,
+ * which open them.
+ */
+function ReplyForks({ seq, ctx }: { seq: number; ctx: Ctx }) {
+  const forks = ctx.forksAt.get(seq) ?? [];
+  const { onFork, onOpenThread } = ctx;
+  if (!onFork && !forks.length) return null;
+  return (
+    <div data-unringed className="-mt-1 -ml-2 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+      {forks.map((f) => (
+        <Button key={f.id} variant="ghost" size="xs" className="max-w-60 text-muted-foreground" title="Open this fork" onClick={() => onOpenThread?.(f.id)}>
+          <GitFork />
+          <span className="truncate">{f.title}</span>
+        </Button>
+      ))}
+      {onFork && (
+        <Button
+          variant="ghost"
+          size="xs"
+          className="text-muted-foreground opacity-0 transition-opacity group-hover/reply:opacity-100 focus-visible:opacity-100"
+          title="Start a new thread that carries on from this reply, in a worktree of its own"
+          onClick={() => onFork(seq)}
+        >
+          <GitFork /> Fork from here
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/**
  * The reply Claude is streaming, or "Working…" while a turn runs with nothing to stream. It follows
  * the stream itself, so each streamed update re-renders only this, not the whole timeline.
  */
@@ -453,6 +508,12 @@ type Ctx = {
   open: (toolUseId: string) => void;
   /** Approvals with nowhere else to show: their tool call isn't in the timeline (yet), and no sub-agent made it. */
   orphanApprovals: ApprovalRequest[];
+  /** The rows a fork can start after (the last block of a turn's last reply), with the reply's seq. */
+  forkAnchors: Map<string, number>;
+  /** The forks started after each reply, by its seq. */
+  forksAt: Map<number, ForkRef[]>;
+  onFork?: (seq: number) => void;
+  onOpenThread?: (threadId: string) => void;
 };
 
 /**
@@ -489,14 +550,17 @@ const ItemList = memo(function ItemList({
             )}
           </Message>
         );
-      case "assistant-text":
+      case "assistant-text": {
+        const forkSeq = ctx.forkAnchors.get(item.key);
         return (
-          <Message key={item.key} from="assistant" className="max-w-full" data-seq={Number.parseInt(item.key, 10)}>
+          <Message key={item.key} from="assistant" className="group/reply max-w-full" data-seq={Number.parseInt(item.key, 10)}>
             <MessageContent className="w-full">
               <MessageResponse components={RESPONSE_COMPONENTS}>{item.text}</MessageResponse>
             </MessageContent>
+            {forkSeq !== undefined && <ReplyForks seq={forkSeq} ctx={ctx} />}
           </Message>
         );
+      }
       case "tools":
         return (
           <div key={item.key} className="overflow-hidden rounded-lg border bg-card">

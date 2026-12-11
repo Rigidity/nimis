@@ -142,6 +142,24 @@ export interface Thread {
   attentionAt: number | null;
   /** The issues, PRs and tickets linked to the thread (not ones removed from it), oldest first. */
   links: ThreadLink[];
+  /** Where the thread was forked from, if it's a fork (see NimisApi.createThread's `fork`). */
+  forkedFrom: ForkOrigin | null;
+}
+
+/**
+ * Where a fork came from: its parent thread (which may have been deleted since) and the reply it
+ * continues from, with what its session and branch start from.
+ */
+export interface ForkOrigin {
+  threadId: string;
+  /** The seq of the parent's reply the fork continues after. */
+  seq: number;
+  /** The parent's session, which the fork's session is forked from on its first message. */
+  sessionId: string;
+  /** The reply's message uuid in that session, where the fork's session cuts it off. */
+  messageUuid: string;
+  /** The commit the fork's branch started from. */
+  commit: string;
 }
 
 export type LinkKind = "github-issue" | "github-pr" | "jira";
@@ -464,6 +482,11 @@ export interface CreateThreadInput {
   model?: string;
   permissionMode?: PermissionMode;
   effort?: EffortLevel;
+  /**
+   * Forks this thread from the end of one of its turns: `seq` is the turn's last reply (see
+   * forkPoints). The fork runs in a new worktree whatever `workspace` says, in the same project.
+   */
+  fork?: { threadId: string; seq: number };
 }
 
 /** One of a claude.ai plan's usage limits, such as the 5-hour or the weekly one. */
