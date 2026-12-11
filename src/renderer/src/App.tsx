@@ -58,8 +58,9 @@ import { cn } from "@/lib/utils";
 import { showError } from "./errors";
 import { LinkChips, LinkIndicator, LinksContext } from "./Links";
 import { jiraSites, linksLine } from "./linkView";
-import { ActivitySummary, attentionBadge } from "./ActivitySummary";
+import { ActivitySummary } from "./ActivitySummary";
 import { useAttentionAlerts, useWindowFocused } from "./alerts";
+import { AttentionBadge, STATUS, StatusDot, TONE } from "./status";
 import { type DropPlace, moveId } from "./reorder";
 import { QueuePanel } from "./QueuePanel";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
@@ -77,25 +78,6 @@ type View =
   | { kind: "settings" };
 
 
-const TONE = {
-  info: { dot: "bg-info animate-pulse ring-3 ring-info/20", text: "text-info" },
-  success: { dot: "bg-success", text: "text-success" },
-  warning: { dot: "bg-warning ring-3 ring-warning/20", text: "text-warning" },
-  destructive: { dot: "bg-destructive", text: "text-destructive" },
-};
-
-const STATUS: Record<ThreadStatus, { label: string; tone: keyof typeof TONE }> = {
-  creating: { label: "Creating worktree", tone: "info" },
-  "setting-up": { label: "Running setup", tone: "info" },
-  idle: { label: "Ready", tone: "success" },
-  running: { label: "Working", tone: "info" },
-  "awaiting-approval": { label: "Needs approval", tone: "warning" },
-  error: { label: "Error", tone: "destructive" },
-};
-
-function StatusDot({ status }: { status: ThreadStatus }) {
-  return <span className={cn("size-1.75 shrink-0 rounded-full", TONE[STATUS[status].tone].dot)} />;
-}
 
 /** A length of time, roughly: "12m", "5h", "3d". */
 function shortDuration(ms: number): string {
@@ -323,7 +305,7 @@ function SidebarThreadRow(props: {
   /** Settled threads are shown fainter. */
   dimmed?: boolean;
   /** The thread is waiting on the user: it stands out, with why in place of `trailing`. */
-  attention?: { label: string; className: string } | null;
+  attention?: boolean;
   drag?: RowDrag;
 }) {
   const { thread, action, drag } = props;
@@ -360,9 +342,7 @@ function SidebarThreadRow(props: {
             <ThreadTitle thread={thread} titling={props.titling} className="min-w-0 flex-1" />
             <LinkIndicator links={thread.links} />
             {props.attention ? (
-              <span className={cn("shrink-0 rounded px-1.5 py-px text-[10px] font-medium", props.attention.className, action && "group-hover/row:invisible")}>
-                {props.attention.label}
-              </span>
+              <AttentionBadge thread={thread} className={cn(action && "group-hover/row:invisible")} />
             ) : (
               props.trailing && (
                 <span className={cn("shrink-0 text-[11px] tabular-nums text-muted-foreground/60", action && "group-hover/row:invisible")}>{props.trailing}</span>
@@ -433,10 +413,11 @@ export function App() {
   };
 
   const currentThread = view.kind === "thread" ? threads.find((t) => t.id === view.threadId) : undefined;
-  useAttentionAlerts(currentThread, settings);
   const focused = useWindowFocused();
-  /** How a thread waiting on the user stands out in the sidebar; not the one in front of them. */
-  const attentionOf = (t: Thread) => (needsAttention(t) && !(focused && currentThread?.id === t.id) ? attentionBadge(t) : null);
+  useAttentionAlerts(currentThread, settings, focused);
+  /** The thread in front of the user: it doesn't wait on them, whatever it last did. */
+  const isSeen = (t: Thread) => focused && currentThread?.id === t.id;
+  const waitingOnUser = (t: Thread) => needsAttention(t) && !isSeen(t);
 
   /** What every sidebar thread row needs, active or settled. */
   const rowProps = (t: Thread) => ({
@@ -552,7 +533,7 @@ export function App() {
             const open = !collapsed.has(p.id);
             const showSettled = settledOpen.has(p.id);
             // Folded away, the project shows how many of its threads are waiting on the user.
-            const waiting = open ? 0 : activeThreads.filter((t) => attentionOf(t)).length;
+            const waiting = open ? 0 : activeThreads.filter(waitingOnUser).length;
             const acceptsProject = dragging?.kind === "project";
             return (
               <div
@@ -591,7 +572,7 @@ export function App() {
                         {...rowProps(t)}
                         icon={<StatusDot status={t.status} />}
                         trailing={timeAgo(t.updatedAt)}
-                        attention={attentionOf(t)}
+                        attention={waitingOnUser(t)}
                         tooltip={[t.title, STATUS[t.status].label, t.status === "error" ? t.error : null, linksLine(t.links, p.githubRepo)]}
                         menu={
                           <>
@@ -723,7 +704,7 @@ export function App() {
         below, which reach up under the strip, would otherwise mark the usage meter a drag area again.
       */}
       <div className="drag fixed inset-x-0 top-0 z-10 flex h-8 items-center justify-end gap-2 pr-3">
-        <ActivitySummary threads={threads} projects={projects} subagents={subagents} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
+        <ActivitySummary threads={threads} projects={projects} subagents={subagents} isSeen={isSeen} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
         <UsageMeter usage={usage} />
       </div>
     </div>

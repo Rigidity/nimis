@@ -33,6 +33,8 @@ describe("activity", () => {
       thread("settled", "idle", { attentionAt: 5, settledAt: 6 }),
     ];
     expect(activity(threads, {}).attention.map((t) => t.id)).toEqual(["failed-early", "approval", "finished-late"]);
+    // Nor the one in front of the user.
+    expect(activity(threads, {}, (t) => t.id === "approval").attention.map((t) => t.id)).toEqual(["failed-early", "finished-late"]);
   });
 });
 

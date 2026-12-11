@@ -1,6 +1,9 @@
+import { DatabaseSync } from "node:sqlite";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AttentionReason, BackendEvent } from "@shared/types";
-import { makeProject, waitFor } from "../test/helpers";
+import { MIGRATIONS, Store } from "./db";
+import { makeBackend, makeProject, tempDir, waitFor } from "../test/helpers";
 
 type Project = Awaited<ReturnType<typeof makeProject>>;
 
@@ -11,6 +14,12 @@ const alerts = (t: Project, threadId: string): AttentionReason[] =>
 /** Every subagent count reported for a thread, in order. */
 const subagentCounts = (t: Project, threadId: string): number[] =>
   t.events.flatMap((e: BackendEvent) => (e.type === "subagents-updated" && e.threadId === threadId ? [e.count] : []));
+
+/** Feeds the backend a result that lists no message, like one ending a turn Claude Code started by itself. */
+function ownResult(t: Project, threadId: string): void {
+  const backend = t.backend as unknown as { onSdkMessage(id: string, m: unknown): void };
+  backend.onSdkMessage(threadId, { type: "result", subtype: "success", is_error: false, result: "", total_cost_usd: 0, uuid: "own", session_id: "s" });
+}
 
 async function local(t: Project, prompt: string, extra: { permissionMode?: "default" | "bypassPermissions" } = {}) {
   return t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local", permissionMode: extra.permissionMode ?? "bypassPermissions" });
@@ -70,8 +79,92 @@ describe("attention", () => {
     expect(alerts(t, thread.id)).toEqual(["approval", "approval", "finished"]);
   });
 
-  it("doesn't alert for a thread that was settled or deleted while it worked", async () => {
+  it("alerts when the user denies a tool call too, once the turn ends", async () => {
     const t = await makeProject();
+    const thread = await local(t, "tool", { permissionMode: "default" });
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval");
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
+    await waitFor(() => alerts(t, thread.id).length === 2, "the turn to finish");
+    expect(alerts(t, thread.id)).toEqual(["approval", "finished"]);
+  });
+
+  it("a stopped turn needs a look (the open thread is marked seen by the window straight away)", async () => {
+    const t = await makeProject();
+    const thread = await local(t, "slow");
+    await waitFor(() => t.statusOf(thread.id) === "running", "the turn to start");
+    await t.backend.interruptThread(thread.id);
+    await waitFor(() => alerts(t, thread.id).length === 1, "the alert");
+    expect(alerts(t, thread.id)).toEqual(["finished"]);
+  });
+
+  it("says a crashed session or a failed setup failed", async () => {
+    const t = await makeProject();
+    const crashed = await local(t, "crash");
+    await waitFor(() => alerts(t, crashed.id).length === 1, "the crash");
+    expect(alerts(t, crashed.id)).toEqual(["failed"]);
+
+    t.backend.updateProject(t.project.id, { setupScript: "exit 1" });
+    const setup = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => t.statusOf(setup.id) === "error", "setup to fail");
+    await waitFor(() => alerts(t, setup.id).length === 1, "the alert");
+    expect(alerts(t, setup.id)).toEqual(["failed"]);
+    expect(t.thread(setup.id)!.attentionAt).not.toBeNull();
+  });
+
+  it("is kept across a restart, without alerting again", async () => {
+    const first = await makeProject();
+    const thread = await local(first, "hello");
+    await waitFor(() => first.thread(thread.id)?.attentionAt != null, "the turn to finish");
+    const at = first.thread(thread.id)!.attentionAt;
+    first.backend.shutdown();
+
+    const second = await makeBackend(first.dir); // same database
+    expect(second.thread(thread.id)!.attentionAt).toBe(at);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(second.events.some((e) => e.type === "thread-attention")).toBe(false);
+  });
+
+  it("follows a turn Claude Code starts by itself, and alerts when it ends", async () => {
+    const t = await makeProject();
+    const thread = await local(t, "agent background");
+    await waitFor(() => alerts(t, thread.id).length === 1, "the first turn");
+    const before = t.events.length;
+    // The background subagent finishes, and the session reports it in a turn of its own.
+    await waitFor(() => alerts(t, thread.id).length === 2, "its own turn to end");
+    const updates = t.events.slice(before).flatMap((e) => (e.type === "thread-updated" && e.thread.id === thread.id ? [e.thread] : []));
+    // Working (and no longer waiting on the user) while it ran, then waiting on the user again.
+    expect(updates.find((u) => u.status === "running")).toMatchObject({ attentionAt: null });
+    expect(t.statusOf(thread.id)).toBe("idle");
+    expect(t.thread(thread.id)!.attentionAt).not.toBeNull();
+  });
+
+  it("a result from a turn the session started by itself doesn't answer the user's message", async () => {
+    const t = await makeProject();
+    const thread = await local(t, "hello");
+    await waitFor(() => alerts(t, thread.id).length === 1, "the first turn");
+    t.backend.sendMessage(thread.id, "slow");
+    expect(t.statusOf(thread.id)).toBe("running");
+    // As Claude Code does when a background task reports in just as a message arrives: a turn of its
+    // own first, whose result lists no message, then the turn answering the message.
+    ownResult(t, thread.id);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(t.statusOf(thread.id)).toBe("running");
+    expect(alerts(t, thread.id)).toHaveLength(1);
+    await waitFor(() => alerts(t, thread.id).length === 2, "the message's turn");
+    expect(t.results(thread.id).at(-1)!.user_message_uuids).toHaveLength(1);
+  });
+
+  it("still takes a result without uuids as the answer to the oldest message from a CLI that never sends them", async () => {
+    const t = await makeProject();
+    const thread = await local(t, "slow");
+    expect(t.statusOf(thread.id)).toBe("running");
+    ownResult(t, thread.id);
+    expect(t.statusOf(thread.id)).toBe("idle");
+  });
+
+  it("doesn't alert for a thread that was settled or deleted while it worked", async () => {
+    // A slower agent, so both turns are still running once both have started.
+    const t = await makeProject({ fake: { timeScale: 0.2 } });
     const settled = await local(t, "slow");
     const deleted = await local(t, "slow");
     await waitFor(() => t.statusOf(settled.id) === "running" && t.statusOf(deleted.id) === "running", "the turns to start");
@@ -102,12 +195,23 @@ describe("subagents", () => {
     expect(subagentCounts(t, thread.id)).toEqual([1, 2, 1, 0]);
   });
 
-  it("keeps counting a background subagent after its turn, until it ends", async () => {
+  it("keeps counting a subagent moved to the background after its turn, until it ends", async () => {
     const t = await makeProject();
     const thread = await local(t, "agent background");
-    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn to finish");
+    await waitFor(() => alerts(t, thread.id).length === 1, "the turn to finish");
     expect(t.backend.runningSubagents()).toEqual({ [thread.id]: 1 });
     await waitFor(() => t.backend.runningSubagents()[thread.id] === undefined, "the background subagent to end");
+    expect(subagentCounts(t, thread.id)).toEqual([1, 2, 1, 0]);
+  });
+
+  it("drops the turn's subagents when the user stops it, though their ends go unreported", async () => {
+    const t = await makeProject();
+    const thread = await local(t, "agent");
+    await waitFor(() => t.backend.runningSubagents()[thread.id] === 2, "the subagents to start");
+    await t.backend.interruptThread(thread.id);
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn to stop");
+    expect(t.backend.runningSubagents()).toEqual({});
+    expect(subagentCounts(t, thread.id).at(-1)).toBe(0);
   });
 
   it("forgets a session's subagents when it ends", async () => {
@@ -117,5 +221,21 @@ describe("subagents", () => {
     await t.backend.settleThread(thread.id);
     expect(t.backend.runningSubagents()).toEqual({});
     expect(subagentCounts(t, thread.id).at(-1)).toBe(0);
+  });
+});
+
+describe("migration", () => {
+  it("adds attention_at to an existing database", () => {
+    const file = join(tempDir(), "nimis.db");
+    const old = new DatabaseSync(file);
+    for (const m of MIGRATIONS.slice(0, -1)) old.exec(m);
+    old.exec(`PRAGMA user_version = ${MIGRATIONS.length - 1}`);
+    old.exec("INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'p', '/p', 0)");
+    old.exec("INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at) VALUES ('t', 'p', 't', 'idle', '/tmp', 'default', 0, 0)");
+    old.close();
+    const store = new Store(file);
+    expect(store.getThread("t")!.attentionAt).toBeNull();
+    store.updateThread("t", { attentionAt: 5 });
+    expect(store.getThread("t")!.attentionAt).toBe(5);
   });
 });

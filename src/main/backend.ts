@@ -177,6 +177,12 @@ export const DEFAULT_SETTINGS: Settings = {
   alertBounce: true,
 };
 
+/** A subagent a session is running: whether it's in the background, and the subagent that started it, if one did. */
+interface Subagent {
+  backgrounded: boolean;
+  parent: string | null;
+}
+
 interface PendingApproval {
   request: ApprovalRequest;
   resolve: (result: PermissionResult) => void;
@@ -356,7 +362,13 @@ export class Backend {
    * The subagents each thread's session is running, by task id, each with whether it runs in the
    * background (and so can outlive the turn that started it). In memory only, like the sessions.
    */
-  private subagents = new Map<string, Map<string, { backgrounded: boolean }>>();
+  private subagents = new Map<string, Map<string, Subagent>>();
+  /**
+   * Threads whose session stamps the user's message uuids on what it sends (any recent Claude Code
+   * does). For them, a result without uuids answered none of the user's messages: it ends a turn the
+   * session started by itself, such as one reporting a background task. Older CLIs never stamp them.
+   */
+  private stampsUuids = new Set<string>();
   /** Threads that just stopped working, to check once whatever stopped them has finished (see update). */
   private attentionChecks = new Set<string>();
 
@@ -1289,6 +1301,8 @@ export class Backend {
   }
 
   private onSdkMessage(threadId: string, message: SDKMessage): void {
+    if ((message as { user_message_uuids?: unknown }).user_message_uuids !== undefined) this.stampsUuids.add(threadId);
+    if ((message.type === "stream_event" || message.type === "assistant") && !message.parent_tool_use_id) this.noticeOwnTurn(threadId);
     if (message.type === "stream_event") {
       if (!message.parent_tool_use_id) this.onStreamEvent(threadId, message.event);
       return;
@@ -1417,11 +1431,12 @@ export class Backend {
 
   /**
    * Marks the messages a result answered and returns whether any sent message is still unanswered.
-   * Without uuids in the result (older CLIs), assume it answered the oldest one.
+   * A result without uuids answered nothing if the session stamps them (it ended a turn the session
+   * started by itself); from an older CLI that never does, assume it answered the oldest one.
    */
   private answered(threadId: string, uuids: string[] | undefined): boolean {
     const queue = this.pending.get(threadId) ?? [];
-    const rest = uuids ? queue.filter((m) => !uuids.includes(m.uuid)) : queue.slice(1);
+    const rest = uuids ? queue.filter((m) => !uuids.includes(m.uuid)) : this.stampsUuids.has(threadId) ? queue : queue.slice(1);
     if (rest.length) this.pending.set(threadId, rest);
     else this.pending.delete(threadId);
     return rest.length > 0;
@@ -2198,6 +2213,7 @@ export class Backend {
     this.cancelSettleAfterTurn(threadId);
     this.interrupted.delete(threadId);
     this.reportingSessions.delete(threadId);
+    this.stampsUuids.delete(threadId);
     this.clearPartial(threadId);
     this.clearApprovals(threadId);
     // A session's subagents run inside its process, so they end with it.
@@ -2254,34 +2270,50 @@ export class Backend {
    * (local_agent tasks) count, not shell commands or monitors, and not housekeeping ("ambient") tasks.
    */
   private trackSubagents(threadId: string, message: Extract<SDKMessage, { type: "system" }>): void {
+    if (message.subtype !== "task_started" && message.subtype !== "task_updated" && message.subtype !== "task_notification") return;
     const tasks = new Map(this.subagents.get(threadId));
     if (message.subtype === "task_started") {
       if (message.task_type !== "local_agent" || message.ambient) return;
-      tasks.set(message.task_id, { backgrounded: message.is_backgrounded ?? false });
+      tasks.set(message.task_id, { backgrounded: message.is_backgrounded ?? false, parent: message.parent_task_id ?? null });
     } else if (message.subtype === "task_updated") {
       const task = tasks.get(message.task_id);
       if (!task) return;
       const { status, is_backgrounded } = message.patch;
-      if (status === "completed" || status === "failed" || status === "killed") tasks.delete(message.task_id);
-      else if (is_backgrounded !== undefined) tasks.set(message.task_id, { backgrounded: is_backgrounded });
+      // A paused subagent isn't running; resuming it starts it again with a new task_started.
+      if (status === "completed" || status === "failed" || status === "killed" || status === "paused") tasks.delete(message.task_id);
+      else if (is_backgrounded !== undefined) tasks.set(message.task_id, { ...task, backgrounded: is_backgrounded });
       else return;
-    } else if (message.subtype === "task_notification") {
-      if (!tasks.delete(message.task_id)) return;
-    } else {
+    } else if (!tasks.delete(message.task_id)) {
       return;
     }
     this.setSubagents(threadId, tasks);
   }
 
-  /** A turn has ended, so the subagents it was waiting on have too, even if their end went unreported. */
+  /**
+   * A turn has ended, so the subagents it was waiting on have too, even if their end went unreported.
+   * Not those in the background, nor ones those started: they wait on their parent, not the turn.
+   */
   private endForegroundSubagents(threadId: string): void {
     const tasks = this.subagents.get(threadId);
-    if (tasks && [...tasks.values()].some((t) => !t.backgrounded)) {
-      this.setSubagents(threadId, new Map([...tasks].filter(([, t]) => t.backgrounded)));
+    if (!tasks) return;
+    const kept = new Map([...tasks].filter(([, t]) => t.backgrounded || (t.parent !== null && tasks.has(t.parent))));
+    if (kept.size !== tasks.size) this.setSubagents(threadId, kept);
+  }
+
+  /**
+   * Claude Code starts some turns by itself, answering no message (to report a background subagent
+   * that finished, say). Output from the session while the thread is neither working nor waiting
+   * for one of the user's messages is such a turn: the thread is working again until its result.
+   */
+  private noticeOwnTurn(threadId: string): void {
+    if (this.pending.has(threadId) || !this.runners.has(threadId)) return;
+    const thread = this.store.getThread(threadId);
+    if (thread && (thread.status === "idle" || thread.status === "error") && thread.settledAt === null) {
+      this.update(threadId, { status: "running", error: null, attentionAt: null });
     }
   }
 
-  private setSubagents(threadId: string, tasks: Map<string, { backgrounded: boolean }> | null): void {
+  private setSubagents(threadId: string, tasks: Map<string, Subagent> | null): void {
     const before = this.subagents.get(threadId)?.size ?? 0;
     if (tasks?.size) this.subagents.set(threadId, tasks);
     else this.subagents.delete(threadId);

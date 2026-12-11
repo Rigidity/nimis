@@ -16,21 +16,27 @@ export interface Activity {
 }
 
 /** When a thread started needing the user; one waiting on an approval has no stored time, so its last update stands in. */
-export function attentionSince(thread: Thread): number {
+function attentionSince(thread: Thread): number {
   return thread.attentionAt ?? thread.updatedAt;
 }
 
-export function activity(threads: Thread[], subagents: Readonly<Record<string, number>>): Activity {
+/** `isSeen` picks out the thread in front of the user, which doesn't wait on them whatever it last did. */
+export function activity(threads: Thread[], subagents: Readonly<Record<string, number>>, isSeen: (t: Thread) => boolean = () => false): Activity {
   const running = threads.filter((t) => t.status === "running" || isSettingUp(t.status) || (subagents[t.id] ?? 0) > 0);
   return {
     running,
     agents: threads.filter((t) => t.status === "running").length,
     subagents: threads.reduce((n, t) => n + (subagents[t.id] ?? 0), 0),
-    attention: threads.filter(needsAttention).sort((a, b) => attentionSince(a) - attentionSince(b)),
+    attention: threads.filter((t) => needsAttention(t) && !isSeen(t)).sort((a, b) => attentionSince(a) - attentionSince(b)),
   };
+}
+
+/** "thread", "threads". */
+export function plural(n: number, noun: string): string {
+  return n === 1 ? noun : `${noun}s`;
 }
 
 /** "1 thread", "3 threads". */
 export function count(n: number, noun: string): string {
-  return `${n} ${noun}${n === 1 ? "" : "s"}`;
+  return `${n} ${plural(n, noun)}`;
 }

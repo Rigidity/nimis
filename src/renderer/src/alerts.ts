@@ -4,7 +4,7 @@ import type { Settings, Thread } from "@shared/types";
 let audio: AudioContext | null = null;
 
 /** A short, soft two-note chime, made on the spot so there's no sound file to ship. */
-export function playChime(): void {
+function playChime(): void {
   try {
     audio ??= new AudioContext();
     // A context made before the user did anything on the page starts suspended in a browser (not in Electron).
@@ -55,8 +55,7 @@ export function useWindowFocused(): boolean {
  * counts as seen, so what it finished doesn't stay highlighted. (The Electron app also bounces the
  * Dock icon while nimis is in the background; see src/main/index.ts.)
  */
-export function useAttentionAlerts(openThread: Thread | undefined, settings: Settings | null): void {
-  const focused = useWindowFocused();
+export function useAttentionAlerts(openThread: Thread | undefined, settings: Settings | null, focused: boolean): void {
   const latest = useRef({ openThreadId: openThread?.id, settings });
   latest.current = { openThreadId: openThread?.id, settings };
 
@@ -65,6 +64,7 @@ export function useAttentionAlerts(openThread: Thread | undefined, settings: Set
       window.nimis.onEvent((e) => {
         if (e.type !== "thread-attention") return;
         const { openThreadId, settings } = latest.current;
+        // Asked now rather than from state: the focus may have changed since the last render.
         if (e.threadId === openThreadId && document.hasFocus()) return;
         if (settings?.alertSound ?? true) playChime();
       }),

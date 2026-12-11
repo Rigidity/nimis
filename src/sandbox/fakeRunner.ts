@@ -32,7 +32,9 @@ export interface FakeRunnerOptions {
  * - "tool"     calls Bash; in "Ask before tools" mode this raises an approval request
  * - "agent"    runs two subagents (Task) side by side for a few seconds, reporting them as tasks like
  *              Claude Code does; their own messages must stay out of the main timeline
- * - "background" (with "agent") runs one of them in the background, so it outlives the turn by a few seconds
+ * - "background" (with "agent") moves one of them to the background mid-run (as Ctrl+B does), so it outlives
+ *              the turn by a few seconds; when it ends, the session runs a turn of its own to report it, as
+ *              Claude Code does with a task notification
  * - "slow"     takes about 8 seconds, so Stop can be tested
  * - "fail"     ends the turn with an error result
  * - "apierror" ends the turn with an API error (subtype "success" with is_error, like a rate limit)
@@ -194,6 +196,23 @@ export class FakeRunner implements AgentRunner {
     });
   }
 
+  /**
+   * A turn the session starts by itself, answering no message (Claude Code does this for a background
+   * task's notification), so its result lists no message uuids. Waits for a running turn to end first.
+   */
+  private async ownTurn(text: string): Promise<void> {
+    while (this.busy && !this.stopped) await new Promise((r) => setTimeout(r, 50 * this.timeScale));
+    if (this.stopped) return;
+    this.busy = true;
+    const startedAt = Date.now();
+    await new Promise((r) => setTimeout(r, 300 * this.timeScale));
+    this.assistant([{ type: "text", text }]);
+    await new Promise((r) => setTimeout(r, 300 * this.timeScale));
+    this.emit({ type: "result", subtype: "success", is_error: false, result: text, duration_ms: Date.now() - startedAt, num_turns: 1, total_cost_usd: this.totalCost });
+    this.busy = false;
+    void this.drain();
+  }
+
   private async turn(batch: { text: string; uuid: string }[]): Promise<void> {
     const text = batch.map((m) => m.text).join("\n");
     // Grows as steering messages are folded in.
@@ -349,12 +368,12 @@ export class FakeRunner implements AgentRunner {
           { id: `toolu_${randomUUID().slice(0, 8)}`, taskId: `task_${randomUUID().slice(0, 8)}`, description: "Read the README" },
         ];
         this.assistant(tasks.map((t) => ({ type: "tool_use", id: t.id, name: "Task", input: { description: t.description, prompt: "List the files" } })));
-        for (const [i, t] of tasks.entries()) {
-          const inBackground = background && i === 1;
-          this.emit({ type: "system", subtype: "task_started", task_id: t.taskId, tool_use_id: t.id, description: t.description, task_type: "local_agent", subagent_type: "general-purpose", is_backgrounded: inBackground });
+        for (const t of tasks) {
+          this.emit({ type: "system", subtype: "task_started", task_id: t.taskId, tool_use_id: t.id, description: t.description, task_type: "local_agent", subagent_type: "general-purpose", is_backgrounded: false });
         }
         // The subagents' own traffic carries parent_tool_use_id and belongs to the Task, not the thread.
         await wait(1000);
+        if (background) this.emit({ type: "system", subtype: "task_updated", task_id: tasks[1].taskId, patch: { is_backgrounded: true } });
         for (const t of tasks) {
           const childId = `toolu_${randomUUID().slice(0, 8)}`;
           this.assistant([{ type: "text", text: "Subagent: looking around." }, { type: "tool_use", id: childId, name: "Glob", input: { pattern: "*" } }], t.id);
@@ -368,9 +387,10 @@ export class FakeRunner implements AgentRunner {
         }
         if (second) {
           this.toolResult(second.id, "Async agent launched successfully; it is running in the background.", false);
-          // Ends a few seconds after the turn, unless the session stops first.
+          // Ends a few seconds after the turn, unless the session stops first, and reports in a turn of its own.
           setTimeout(() => {
             this.emit({ type: "system", subtype: "task_notification", task_id: second.taskId, tool_use_id: second.id, status: "completed", output_file: "", summary: second.description });
+            void this.ownTurn("The background subagent finished: the README is the only file.");
           }, 4000 * this.timeScale);
         }
         this.assistant([{ type: "text", text: second ? "One subagent found only a README; the other is still looking." : "The subagents found only a README." }]);
