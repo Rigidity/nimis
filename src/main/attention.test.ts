@@ -212,6 +212,24 @@ describe("attention", () => {
     for (const a of t.backend.pendingApprovals()) t.backend.resolveApproval(a.id, false);
   });
 
+  it("an approval answered in a turn Claude Code started by itself leaves that turn running", async () => {
+    const t = await makeProject();
+    const thread = await local(t, "hello");
+    await waitFor(() => alerts(t, thread.id).length === 1, "the first turn");
+    feed(t, thread.id, { type: "assistant", parent_tool_use_id: null, message: { role: "assistant", content: [{ type: "text", text: "A background task finished." }] } });
+    const backend = t.backend as unknown as {
+      requestApproval(id: string, tool: string, input: Record<string, unknown>, toolUseId: string, reason: string | undefined, signal: AbortSignal): Promise<unknown>;
+    };
+    void backend.requestApproval(thread.id, "Bash", {}, "toolu_1", undefined, new AbortController().signal);
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(t.thread(thread.id)).toMatchObject({ status: "running", attentionAt: null });
+    expect(alerts(t, thread.id)).toEqual(["finished", "approval"]);
+    ownResult(t, thread.id);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(alerts(t, thread.id)).toEqual(["finished", "approval", "finished"]);
+  });
+
   it("doesn't alert for a thread that was settled or deleted while it worked", async () => {
     // A slower agent, so both turns are still running once both have started.
     const t = await makeProject({ fake: { timeScale: 0.2 } });

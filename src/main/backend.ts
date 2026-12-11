@@ -1639,7 +1639,7 @@ export class Backend {
     // A turn of the user's, or one the session started by itself, ends with a result the mark labels.
     // Busy with neither: a background sub-agent waits for an approval. Stopping ends it, and there's
     // no result to come.
-    if (this.pending.has(threadId) || this.ownTurns.has(threadId)) this.interrupted.add(threadId);
+    if (this.inTurn(threadId)) this.interrupted.add(threadId);
     // Stopped by hand, the thread isn't done; it shouldn't settle when the turn ends.
     this.cancelSettleAfterTurn(threadId);
     await runner.interrupt();
@@ -2066,7 +2066,7 @@ export class Backend {
     // A background sub-agent can ask after the turn that started it has ended; then nothing is running.
     if (!this.hasPendingApproval(threadId) && this.store.getThread(threadId)?.status === "awaiting-approval") {
       const thread = this.store.getThread(threadId);
-      this.update(threadId, { status: this.pending.has(threadId) ? "running" : thread?.error ? "error" : "idle" });
+      this.update(threadId, { status: this.inTurn(threadId) ? "running" : thread?.error ? "error" : "idle" });
     }
   }
 
@@ -2527,6 +2527,11 @@ export class Backend {
    * that finished, say). Output from the session while the thread is neither working nor waiting
    * for one of the user's messages is such a turn: the thread is working again until its result.
    */
+  /** Whether the thread's session is working on a turn: one of the user's, or one it started by itself. */
+  private inTurn(threadId: string): boolean {
+    return this.pending.has(threadId) || this.ownTurns.has(threadId);
+  }
+
   private noticeOwnTurn(threadId: string): void {
     if (this.pending.has(threadId) || !this.runners.has(threadId)) return;
     const thread = this.store.getThread(threadId);
