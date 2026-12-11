@@ -55,10 +55,14 @@ const BARE_JIRA_KEY = /(?<![\w/.#-])([A-Z][A-Z0-9_]+-\d+)(?![\w-]|\.\d)/g;
  */
 const OWNER_REPO_REF = /(?<![\w./-])([A-Za-z0-9-]+\/[\w.-]+)#([1-9]\d{0,6})\b/g;
 const FILE_EXTENSION = /\.(?:[cm]?[jt]sx?|md|mdx|json|ya?ml|toml|txt|html?|css|scss|py|rb|rs|go|java|kt|swift|c|h|cc|cpp|hpp|cs|sh|sql|lock)$/i;
-/** "#12" in text; never "#0", "#012" or a long number, and not in "a#1", "/#2" or "&#123;". */
-const SHORT_REF = /(?<![\w/&#])#([1-9]\d{0,6})\b/g;
-/** Words that make "#333" or "#000000" next to them a colour, not an issue. */
-const COLOUR_WORDS = /\b(colou?rs?|background|border|fill|stroke|hex|rgb|css|theme)\b/i;
+/**
+ * "#12" in text, only right after a word that says it's an issue or PR ("issue #12", "PRs #3 and #4",
+ * "fixes #7"). A bare "#2" is too often an item in a numbered list ("do #2 from your list"), a step or
+ * a colour. Never "#0", "#012" or a long number. Group 1 holds the "#n" list, read with SHORT_REF_NUMBER.
+ */
+const SHORT_REFS =
+  /\b(?:issues?|prs?|pull\s+requests?|pulls?|fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s+(#[1-9]\d{0,6}\b(?:\s*(?:,|&|\band\b|\bor\b|,\s*and\b)\s*#[1-9]\d{0,6}\b)*)/gi;
+const SHORT_REF_NUMBER = /#(\d+)/g;
 /**
  * Prefixes that look like Jira keys but are standards and versions ("UTF-8", "SHA-256"). Only matters
  * for keys found in text; a key typed as a link target, or read through Jira's tools, is always one.
@@ -150,16 +154,9 @@ function unique(links: FoundLink[]): FoundLink[] {
   });
 }
 
-/** Whether "#n" at `index` in `text` reads as a colour ("#333", "#000000" near "color" or before ";"). */
-function looksLikeColour(text: string, index: number, digits: string): boolean {
-  if (digits.length !== 3 && digits.length !== 6 && digits.length !== 8) return false;
-  const line = text.slice(text.lastIndexOf("\n", index) + 1, index);
-  return COLOUR_WORDS.test(line) || /^\s*;/.test(text.slice(index + 1 + digits.length));
-}
-
 /**
  * Links in a message the user wrote: GitHub issue and PR URLs, Jira URLs, "owner/repo#12", "#12" in
- * the project's repository, and Jira keys once a Jira site is known. PRs are "reviewing" if the
+ * the project's repository when a word like "issue", "PR" or "fixes" comes right before it, and Jira keys once a Jira site is known. PRs are "reviewing" if the
  * message says "review", otherwise "implementing"; so are "#12" references, whose kind isn't known
  * yet (GitHub numbers issues and PRs together), since only a PR is reviewed. Issues and tickets are
  * "implementing". A mention never upgrades a link that's already there.
@@ -180,8 +177,8 @@ export function linksInUserText(text: string, ctx: LinkContext): Detection {
     if (!FILE_EXTENSION.test(m[1])) links.push({ ...githubLink(m[1], "github-issue", m[2]), role: prRole });
   }
   if (ctx.repo) {
-    for (const m of rest.matchAll(SHORT_REF)) {
-      if (!looksLikeColour(rest, m.index, m[1])) links.push({ ...githubLink(ctx.repo, "github-issue", m[1]), role: prRole });
+    for (const m of rest.matchAll(SHORT_REFS)) {
+      for (const n of m[1].matchAll(SHORT_REF_NUMBER)) links.push({ ...githubLink(ctx.repo, "github-issue", n[1]), role: prRole });
     }
   }
   if (site) {

@@ -2194,8 +2194,8 @@ describe("links", () => {
     await waitFor(() => t.results(t.thread).length > turns && t.statusOf(t.thread) === "idle", "the turn");
   };
 
-  it("links what the user's message names, resolving #12 against the project's GitHub origin", async () => {
-    const t = await linked("Please review #12 and https://github.com/other/lib/issues/3");
+  it("links what the user's message names, resolving PR #12 against the project's GitHub origin", async () => {
+    const t = await linked("Please review PR #12 and https://github.com/other/lib/issues/3");
     await waitFor(() => t.links().length === 2, "the links");
     expect(t.refs()).toEqual(["other/lib#3 implementing auto", "acme/app#12 reviewing auto"]);
     expect(t.linkedEvents()).toEqual(["other/lib#3", "acme/app#12"]);
@@ -2203,7 +2203,7 @@ describe("links", () => {
     const last = t.events.findLast((e) => e.type === "thread-updated" && e.thread.id === t.thread);
     expect(last?.type === "thread-updated" && last.thread.links).toHaveLength(2);
     // Saying it again, in any case, changes nothing and records nothing.
-    await send(t, "review #12 again, and Other/Lib#3");
+    await send(t, "review PR #12 again, and Other/Lib#3");
     expect(t.linkedEvents()).toEqual(["other/lib#3", "acme/app#12"]);
     expect((await t.backend.addLink(t.thread, "ACME/app#12")).id).toBe(t.links()[1].id);
     expect(t.links()).toHaveLength(2);
@@ -2277,7 +2277,7 @@ describe("links", () => {
   });
 
   it("leaves links the user removed or set alone, and brings a removed one back when added by hand", async () => {
-    const t = await linked("Review #12 and #13");
+    const t = await linked("Review PRs #12 and #13");
     await waitFor(() => t.links().length === 2, "the links");
     const [pr12, pr13] = t.links();
     const { updatedAt } = t.thread_();
@@ -2298,7 +2298,7 @@ describe("links", () => {
     expect(t.events.length).toBe(sent);
 
     // Working on both now: detection doesn't revive #12 or upgrade the user's #13.
-    await send(t, "Implement #12 and #13");
+    await send(t, "Implement issues #12 and #13");
     expect(t.refs()).toEqual(["acme/app#13 reviewing user"]);
 
     const back = await t.backend.addLink(t.thread, "#12");
@@ -2379,7 +2379,7 @@ describe("links", () => {
     const t = await makeProject();
     sh(t.repo, "remote", "add", "origin", "git@github.com:acme/app.git");
     await t.backend.updateSettings({ autoLink: false });
-    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "link #12", workspace: "local", permissionMode: "bypassPermissions" });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "link issue #12", workspace: "local", permissionMode: "bypassPermissions" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
     expect(t.thread(thread.id)!.links).toEqual([]);
     expect(t.backend.getSettings().jiraSite).toBe("");

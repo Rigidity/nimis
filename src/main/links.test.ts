@@ -63,10 +63,27 @@ describe("linksInUserText", () => {
     expect(refs("preview https://github.com/acme/app/pull/4")).toEqual(["github-pr acme/app#4 implementing"]);
   });
 
-  it("resolves #12 against the project's repository, as an issue until something says PR", () => {
-    expect(refs("Work on #12 and other/lib#7")).toEqual(["github-issue other/lib#7 implementing", "github-issue acme/app#12 implementing"]);
-    expect(refs("Can you review #12?")).toEqual(["github-issue acme/app#12 reviewing"]);
-    expect(refs("Work on #12", { repo: null, jiraSite: "" })).toEqual([]);
+  it("resolves #12 after an issue or PR word against the project's repository, as an issue until something says PR", () => {
+    expect(refs("Work on issue #12 and other/lib#7")).toEqual(["github-issue other/lib#7 implementing", "github-issue acme/app#12 implementing"]);
+    expect(refs("Can you review PR #12?")).toEqual(["github-issue acme/app#12 reviewing"]);
+    expect(refs("This fixes #5, closes #6 and resolves #7")).toEqual([
+      "github-issue acme/app#5 implementing",
+      "github-issue acme/app#6 implementing",
+      "github-issue acme/app#7 implementing",
+    ]);
+    expect(refs("Look at PRs #3, #4 and #5, and pull request #6")).toEqual([
+      "github-issue acme/app#3 implementing",
+      "github-issue acme/app#4 implementing",
+      "github-issue acme/app#5 implementing",
+      "github-issue acme/app#6 implementing",
+    ]);
+    expect(refs("Work on issue #12", { repo: null, jiraSite: "" })).toEqual([]);
+  });
+
+  it("doesn't take a bare #n for a reference, since it's usually an item in a list", () => {
+    expect(refs("Do #2 and #4 from your list, skip #3")).toEqual([]);
+    expect(refs("1. Rename things\n2. Fix tests\n\nGo with #2, then review #1")).toEqual([]);
+    expect(refs("#12")).toEqual([]);
   });
 
   it("doesn't take anchors, entities or URL fragments for references", () => {
@@ -78,12 +95,12 @@ describe("linksInUserText", () => {
     expect(refs("set it to #123456;")).toEqual([]);
     expect(refs("the #0 thing and #012")).toEqual([]);
     expect(refs("see src/app.ts#42 and docs/guide.md#3 and my.org/repo#4")).toEqual([]);
-    // A three-digit issue number outside any talk of colours is still an issue.
+    // A three-digit issue number after an issue word is still an issue.
     expect(refs("Fix #333 please")).toEqual(["github-issue acme/app#333 implementing"]);
   });
 
   it("counts each item once", () => {
-    expect(refs("#12 https://github.com/acme/app/issues/12 #12")).toEqual(["github-issue acme/app#12 implementing"]);
+    expect(refs("issue #12 https://github.com/acme/app/issues/12 fixes #12")).toEqual(["github-issue acme/app#12 implementing"]);
   });
 
   it("finds Jira URLs on any site, and learns an Atlassian site from them", () => {
