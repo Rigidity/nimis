@@ -339,8 +339,9 @@ export class Backend {
    */
   private settleWaiting = new Set<string>();
   /**
-   * Threads whose last finished turn the user stopped. Like one that failed (its status is "error"),
-   * such a thread needs a look, so it isn't settled on its own until a turn ends well.
+   * Threads whose last turn the user stopped, or nimis quitting cut off. Like one that failed (its
+   * status is "error"), such a thread needs a look, so it isn't settled on its own until a turn ends
+   * well. Only kept in memory: a stop before a restart is forgotten.
    */
   private lastTurnStopped = new Set<string>();
   /**
@@ -408,6 +409,9 @@ export class Backend {
    */
   private cutOff(threadId: string, text: string, keep: string[] = []): void {
     this.endTurnWithError(threadId, text, keep);
+    // A turn a quit cut off, and that wasn't resumed, never finished: like a stopped one, it needs a
+    // look before the thread settles on its own (see autoSettle).
+    this.lastTurnStopped.add(threadId);
     // A thread already in error (a delete that went partway, say) says so rather than looking ready.
     if (this.store.getThread(threadId)?.status !== "error") this.update(threadId, { status: "idle" });
   }
@@ -1318,7 +1322,7 @@ export class Backend {
       // The agent settled its own thread during this turn. A failed turn, or a message waiting for the
       // next one (sent to the session or still queued), means it isn't done after all.
       if (this.settleAfterTurn.delete(threadId) && !waiting && !resultFailed(message)) {
-        this.settleThread(threadId).catch((err) => console.warn(`[nimis] Couldn't settle thread ${threadId}: ${errorMessage(err)}`));
+        this.settleQuietly(threadId);
         return;
       }
       if (!waiting) {
@@ -1482,6 +1486,10 @@ export class Backend {
   }
 
   /** Names the thread again if it's due (see titleDue) and automatic naming is on. Never rejects. */
+  private settleQuietly(threadId: string): void {
+    this.settleThread(threadId).catch((err) => console.warn(`[nimis] Couldn't settle thread ${threadId}: ${errorMessage(err)}`));
+  }
+
   private autoRetitle(threadId: string): Promise<void> {
     const thread = this.store.getThread(threadId);
     // Settling cancels naming and stops the session; this guards a result that arrives anyway.
@@ -2133,7 +2141,7 @@ export class Backend {
     // A failed or stopped turn needs a look, whatever happened to the PRs meanwhile.
     if (thread.status === "error" || this.lastTurnStopped.has(threadId)) return;
     this.appendEvent(threadId, { kind: "auto-settled", links: prs });
-    this.settleThread(threadId).catch((err) => console.warn(`[nimis] Couldn't settle thread ${threadId}: ${errorMessage(err)}`));
+    this.settleQuietly(threadId);
   }
 
   /** Saves the Jira site nimis came across, if none is set yet, and gives links waiting for it their URLs. */
