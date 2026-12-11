@@ -444,11 +444,12 @@ export class Backend {
         ? w.branch === pending.branch && realPath(w.path) === realPath(pending.worktreePath)
         : // The folder is named after the branch, less its prefix.
           w.branch === settings.branchPrefix + basename(w.path) && ours(w.branch) && realPath(dirname(w.path)) === folder;
-    // Never touch what another thread uses, should its id start the same way.
+    // Never touch what another thread uses or is creating, should its name end the same way.
     const others = new Set(
-      this.store
-        .listThreads()
-        .filter((t) => t.id !== thread.id)
+      [
+        ...this.store.listThreads().filter((t) => t.id !== thread.id),
+        ...Object.entries(this.pendingWorktrees()).flatMap(([id, p]) => (id === thread.id ? [] : [{ branch: p.branch, worktreePath: p.worktreePath }])),
+      ]
         .flatMap((t) => [t.branch, t.worktreePath && realPath(t.worktreePath)])
         .filter((x): x is string => !!x),
     );
@@ -726,6 +727,7 @@ export class Backend {
     }
     const { worktreePath, branch } = await this.reserveWorktreeName(thread, project, settings);
     try {
+      signal.throwIfAborted();
       this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Creating worktree ${worktreePath} on ${branch} from ${base}` });
       await addWorktree(project.path, worktreePath, branch, base);
       if (signal.aborted) {
@@ -774,25 +776,23 @@ export class Backend {
       const slug = n === 1 ? base : `${base}-${n}`;
       const name = { branch: `${settings.branchPrefix}${slug}`, worktreePath: join(folder, slug) };
       if (taken(name.branch, name.worktreePath)) continue;
-      this.setPendingWorktrees({ ...pending, [threadId]: name });
+      this.store.setSetting(PENDING_WORKTREES_KEY, { ...pending, [threadId]: name });
       return name;
     }
   }
 
-  /** The names picked for worktrees still being created, by thread id; see PENDING_WORKTREES_KEY. */
+  /**
+   * The names picked for worktrees still being created, by thread id; see PENDING_WORKTREES_KEY.
+   * Leaves out threads no longer being created (deleted, or whose setup recovery gave up).
+   */
   private pendingWorktrees(): PendingWorktrees {
-    return this.store.getValue<PendingWorktrees>(PENDING_WORKTREES_KEY) ?? {};
-  }
-
-  /** Records `pending`, less threads no longer being created, so nothing stale is kept. */
-  private setPendingWorktrees(pending: PendingWorktrees): void {
-    const creating = (id: string) => this.store.getThread(id)?.status === "creating";
-    this.store.setSetting(PENDING_WORKTREES_KEY, Object.fromEntries(Object.entries(pending).filter(([id]) => creating(id))));
+    const pending = this.store.getValue<PendingWorktrees>(PENDING_WORKTREES_KEY) ?? {};
+    return Object.fromEntries(Object.entries(pending).filter(([id]) => this.store.getThread(id)?.status === "creating"));
   }
 
   private releaseWorktreeName(threadId: string): void {
     const { [threadId]: _, ...rest } = this.pendingWorktrees();
-    this.setPendingWorktrees(rest);
+    this.store.setSetting(PENDING_WORKTREES_KEY, rest);
   }
 
   /** Stops a thread's worktree setup, if it's still running, and waits for it to wind down. */

@@ -2140,6 +2140,31 @@ describe("worktree names", () => {
     expect(names.map((n) => n.folder).sort()).toEqual(["hello", "hello-2", "hello-3"]);
   });
 
+  it("forgets the name when creating the worktree fails, so the next thread can have it", async () => {
+    const t = await makeProject();
+    // A file where the project's worktrees folder goes, so the worktree can't be created.
+    mkdirSync(join(t.dir, "worktrees"), { recursive: true });
+    writeFileSync(join(t.dir, "worktrees", "repo"), "");
+    const first = await create(t);
+    await waitFor(() => t.statusOf(first.id) === "error", "creating the worktree to fail");
+    expect(t.store.getValue("pendingWorktrees")).toEqual({});
+    rmSync(join(t.dir, "worktrees", "repo"));
+    const second = await create(t);
+    expect((await named(t, second.id)).branch).toBe("test/hello");
+  });
+
+  it("ignores names recorded for threads that are no longer being created", async () => {
+    const t = await makeProject();
+    t.store.insertThread({ ...threadBase(t.dir), id: "gone-idle", projectId: t.project.id, workspace: "worktree", status: "idle" });
+    t.store.setSetting("pendingWorktrees", {
+      "gone-idle": { branch: "test/hello", worktreePath: join(t.dir, "worktrees", "repo", "hello") },
+      "gone-deleted": { branch: "test/hello-2", worktreePath: join(t.dir, "worktrees", "repo", "hello-2") },
+    });
+    const thread = await create(t);
+    expect((await named(t, thread.id)).branch).toBe("test/hello");
+    expect(t.store.getValue("pendingWorktrees")).toEqual({});
+  });
+
   it("keeps the branch when the thread is renamed", async () => {
     const t = await makeProject();
     const thread = await create(t);
