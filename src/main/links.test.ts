@@ -99,19 +99,34 @@ describe("linksInUserText", () => {
     expect(refs("Fix #333 please")).toEqual(["github-issue acme/app#333 implementing"]);
   });
 
-  it("ignores what's in code: an example URL, a log, a command", () => {
+  it("ignores code blocks and URLs in inline code: an example URL, a log, a command", () => {
     const withJira = { repo: "acme/app", jiraSite: "https://acme.atlassian.net" };
-    expect(refs("Make chips for URLs like `https://github.com/acme/app/issues/3` and `other/lib#7`, and fix https://github.com/acme/app/issues/9")).toEqual([
+    expect(refs("Make chips for URLs like `https://github.com/acme/app/issues/3`, and fix https://github.com/acme/app/issues/9")).toEqual([
       "github-issue acme/app#9 implementing",
     ]);
     expect(refs("The log says:\n```\nfetching https://github.com/acme/app/pull/4\nCLD-12 failed\n```\nWork on CLD-5", withJira)).toEqual([
       "jira CLD-5 implementing",
     ]);
     expect(refs("~~~ts\nconst url = 'https://github.com/acme/app/issues/3';\n~~~\nand issue #4")).toEqual(["github-issue acme/app#4 implementing"]);
-    // An unclosed fence runs to the end; a lone backtick isn't code.
+    // An unclosed fence runs to the end; a fence line with an info string doesn't close one.
     expect(refs("Fix issue #4:\n```\nhttps://github.com/acme/app/issues/3")).toEqual(["github-issue acme/app#4 implementing"]);
+    expect(refs("```\nhttps://github.com/acme/app/issues/3\n```js\nx\n```\nFix https://github.com/acme/app/issues/5")).toEqual([
+      "github-issue acme/app#5 implementing",
+    ]);
+    // "review" in a log doesn't make the message a review.
+    expect(refs("Fix https://github.com/acme/app/pull/4. Log:\n```\nreview failed\n```")).toEqual(["github-pr acme/app#4 implementing"]);
+  });
+
+  it("keeps refs written as inline code, and doesn't take stray backticks for code", () => {
+    const withJira = { repo: "acme/app", jiraSite: "https://acme.atlassian.net" };
+    // Agents write refs this way in the prompts they send other threads.
+    expect(refs("Implement `acme/app#61`, see `CLD-12`", withJira)).toEqual(["github-issue acme/app#61 implementing", "jira CLD-12 implementing"]);
     expect(refs("Type a ` then fix https://github.com/acme/app/issues/3")).toEqual(["github-issue acme/app#3 implementing"]);
     expect(refs("Use ``a ` b`` for https://github.com/acme/app/issues/3")).toEqual(["github-issue acme/app#3 implementing"]);
+    // A code span doesn't run across a blank line.
+    expect(refs("Don't add a ` to names.\n\nFix https://github.com/acme/app/issues/3 and then run `npm test`")).toEqual([
+      "github-issue acme/app#3 implementing",
+    ]);
   });
 
   it("counts each item once", () => {
@@ -221,6 +236,7 @@ describe("gh commands", () => {
     expect(bash("gh issue view 15 --json body -q .body")).toMatchObject([{ ref: "acme/app#15", role: "reviewing" }]);
     expect(bash("gh issue develop 7 --checkout")).toMatchObject([{ kind: "github-issue", ref: "acme/app#7", role: "implementing", upgrades: true }]);
     expect(bash("gh issue develop --name rigidity/x -R other/lib 7")).toMatchObject([{ ref: "other/lib#7", role: "implementing" }]);
+    expect(bash("gh issue develop --branch-repo me/fork 7")).toMatchObject([{ ref: "acme/app#7", role: "implementing" }]);
     // Listing an issue's branches only reads it; there -l is --list, not --label.
     expect(bash("gh issue develop -l 7")).toMatchObject([{ ref: "acme/app#7", role: "reviewing", upgrades: false }]);
     expect(bash("gh issue develop 7 --list")).toMatchObject([{ ref: "acme/app#7", role: "reviewing" }]);

@@ -157,8 +157,11 @@ function unique(links: FoundLink[]): FoundLink[] {
   });
 }
 
-/** Fenced code blocks (to their closing fence, or the end) and inline code spans, in Markdown. */
-const CODE = /^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[^\n]*$|(?![\s\S]))|(`+)(?!`)[\s\S]*?[^`]\2(?!`)/gm;
+/** Fenced code blocks in Markdown, to their closing fence (one with nothing after it) or the end. */
+const CODE_BLOCK = /^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|(?![\s\S]))/gm;
+/** Inline code spans in Markdown, which don't run across a blank line. */
+const CODE_SPAN = /(`+)(?!`)(?:(?!\n[ \t]*\n)[\s\S])*?[^`]\1(?!`)/g;
+const URLS = /\bhttps?:\/\/\S+/g;
 
 /** The text with what the pattern matches replaced by spaces, so nothing found spans the gap. */
 function blank(text: string, pattern: RegExp): string {
@@ -166,8 +169,17 @@ function blank(text: string, pattern: RegExp): string {
 }
 
 /**
+ * The text with what's quoted as code left out: code blocks (a log, a command, an example), and URLs
+ * in inline code (an example URL). A ref that's inline code on its own ("`owner/repo#12`", "`CLD-7`")
+ * stays, since agents write refs that way in the prompts they send other threads.
+ */
+function withoutCode(text: string): string {
+  return blank(text, CODE_BLOCK).replace(CODE_SPAN, (span) => blank(span, URLS));
+}
+
+/**
  * Links in a message the user wrote: GitHub issue and PR URLs, Jira URLs, "owner/repo#12", "#12" in
- * the project's repository when a word like "issue", "PR" or "fixes" comes right before it, and Jira keys once a Jira site is known, outside code (see CODE). PRs are "reviewing" if the
+ * the project's repository when a word like "issue", "PR" or "fixes" comes right before it, and Jira keys once a Jira site is known, leaving out code (see withoutCode). PRs are "reviewing" if the
  * message says "review", otherwise "implementing"; so are "#12" references, whose kind isn't known
  * yet (GitHub numbers issues and PRs together), since only a PR is reviewed. Issues and tickets are
  * "implementing". A mention never upgrades a link that's already there.
@@ -175,17 +187,17 @@ function blank(text: string, pattern: RegExp): string {
 export function linksInUserText(text: string, ctx: LinkContext): Detection {
   const jiraSite = findJiraSite(text);
   const site = ctx.jiraSite || jiraSite || "";
-  const prRole: LinkRole = REVIEW_WORD.test(text) ? "reviewing" : "implementing";
-  const links: FoundLink[] = [];
   // Code is quoted material (an example URL, a log, a command), not what the message asks for.
-  const prose = blank(text, CODE);
+  const prose = withoutCode(text);
+  const prRole: LinkRole = REVIEW_WORD.test(prose) ? "reviewing" : "implementing";
+  const links: FoundLink[] = [];
   for (const m of prose.matchAll(GITHUB_URLS)) {
     const link = githubUrlLink(m);
     links.push({ ...link, role: link.kind === "github-pr" ? prRole : "implementing" });
   }
   for (const m of prose.matchAll(JIRA_URLS)) links.push({ ...jiraUrlLink(m), role: "implementing" });
   // References inside URLs (a "#L12" anchor, say) aren't references.
-  const rest = blank(prose, /\bhttps?:\/\/\S+/g);
+  const rest = blank(prose, URLS);
   for (const m of rest.matchAll(OWNER_REPO_REF)) {
     if (!FILE_EXTENSION.test(m[1])) links.push({ ...githubLink(m[1], "github-issue", m[2]), role: prRole });
   }
@@ -302,7 +314,7 @@ const GH_ISSUE_ROLES: Record<string, LinkRole> = {
 };
 /** gh flags that take a value, so the value isn't read as the PR or issue. */
 const GH_VALUE_FLAGS = new Set(
-  "-R --repo -b --body -F --body-file -t --title --json -q --jq -T --template -B --base -H --head -a --assignee -l --label -m --milestone -p --project -r --reviewer -A --author --add-label --remove-label --add-assignee --remove-assignee --add-reviewer --remove-reviewer --add-project --remove-project --subject --match-head-commit --branch -n --name --issue-repo --base-branch".split(
+  "-R --repo -b --body -F --body-file -t --title --json -q --jq -T --template -B --base -H --head -a --assignee -l --label -m --milestone -p --project -r --reviewer -A --author --add-label --remove-label --add-assignee --remove-assignee --add-reviewer --remove-reviewer --add-project --remove-project --subject --match-head-commit --branch -n --name --issue-repo --base-branch --branch-repo".split(
     " ",
   ),
 );
