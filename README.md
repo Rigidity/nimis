@@ -80,7 +80,7 @@ With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTi
 | --- | --- |
 | `tools` | Calls Bash and Edit in one message, each needing approval in "Ask before tools" mode. |
 | `tool` | Calls Bash. In "Ask before tools" mode this raises an approval card. |
-| `agent` | Runs two sub-agents at once: one in the foreground that starts a nested one, and one in the background whose Bash call needs approval in "Ask before tools" mode. The turn ends when the foreground one is done; the background one reports back in a turn of its own. Add `slow` to give yourself time to stop one or move it to the background. |
+| `agent` | Runs two sub-agents at once: one in the foreground that starts a nested one, and one in the background whose Bash call needs approval in "Ask before tools" mode. The turn ends when the foreground one is done; the background one reports back in a turn of its own. Add `slow` to give yourself time to stop one or move it to the background, or `broken` to make the background one fail. |
 | `slow` | Takes about 8 seconds, so you can test Stop, the queue and steering (and, with `agent`, stopping a sub-agent or moving it to the background). A message steered into the turn is answered at its end with "Noted while working: …". |
 | `fail` | Ends the turn with an error result. |
 | `apierror` | Ends the turn with an API error, the way a rate limit or overload does. |

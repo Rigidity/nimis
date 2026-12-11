@@ -2,7 +2,9 @@
 // controls, and approvals a sub-agent asks for.
 
 import { describe, expect, it } from "vitest";
-import { buildTimeline, type Subagent, subagentStatus } from "../renderer/src/timelineItems";
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { buildItems, buildTimeline, type Subagent, subagentStatus } from "../renderer/src/timelineItems";
+import type { RunnerHooks } from "./runner";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
 
 type T = Awaited<ReturnType<typeof makeProject>>;
@@ -83,6 +85,49 @@ describe("sub-agents", () => {
     expect(t.statusOf(thread.id)).toBe("awaiting-approval");
     t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
     expect(t.statusOf(thread.id)).toBe("error");
+  });
+
+  it("Stop while only a background agent's approval is open ends it, and leaves no mark on the next turn", async () => {
+    const t = await project();
+    const thread = await start(t, "run an agent", "default");
+    await waitFor(() => t.backend.pendingApprovals().length === 1 && t.results(thread.id).length === 1, "the background agent's approval");
+    expect(t.statusOf(thread.id)).toBe("awaiting-approval");
+
+    await t.backend.interruptThread(thread.id);
+    await waitFor(() => t.backend.pendingApprovals().length === 0, "the approval to be cleared");
+    expect(t.statusOf(thread.id)).toBe("idle");
+    await waitFor(() => statusOf(t, thread.id, "Check the test setup") === "stopped", "the agent to stop");
+    expect(t.eventKinds(thread.id)).not.toContain("interrupted");
+    expect(t.eventKinds(thread.id)).not.toContain("denied");
+
+    // A stale Stop mark would label the next failure "Stopped" and hide the error.
+    t.backend.sendMessage(thread.id, "this one will fail");
+    await waitFor(() => t.results(thread.id).length === 2, "the next turn");
+    expect(t.statusOf(thread.id)).toBe("error");
+    expect(buildItems(t.backend.getEvents(thread.id)).filter((i) => i.kind === "result").map((i) => i.kind === "result" && i.label)).toEqual(["Done", "Failed (error during execution)"]);
+  });
+
+  it("a task that ends with a terminal task_updated is no longer live", async () => {
+    const t = await project();
+    const thread = await start(t, "hello");
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    const { hooks } = t.runners[0] as unknown as { hooks: RunnerHooks };
+    const send = (m: Record<string, unknown>) => hooks.onMessage({ uuid: "u", session_id: "s", type: "system", ...m } as unknown as SDKMessage);
+    send({ subtype: "task_started", task_id: "k", tool_use_id: "toolu_k", description: "d" });
+    send({ subtype: "task_started", task_id: "f", tool_use_id: "toolu_f", description: "d" });
+    expect(t.backend.liveTasks()[thread.id]?.sort()).toEqual(["f", "k"]);
+    send({ subtype: "task_updated", task_id: "k", patch: { status: "killed" } });
+    send({ subtype: "task_updated", task_id: "f", patch: { status: "failed", error: "boom" } });
+    expect(t.backend.liveTasks()[thread.id]).toBeUndefined();
+    expect(t.events.flatMap((e) => (e.type === "tasks-changed" ? [e.taskIds] : [])).slice(-2)).toEqual([["f"], []]);
+  });
+
+  it("shows a background agent that fails as failed, with its error", async () => {
+    const t = await project();
+    const thread = await start(t, "run a broken agent");
+    await waitFor(() => t.results(thread.id).length === 2, "the background agent's turn");
+    expect(statusOf(t, thread.id, "Check the test setup")).toBe("failed");
+    expect(agent(t, thread.id, "Check the test setup")!.error).toMatch(/test runner crashed/);
   });
 
   it("stops one sub-agent and the turn goes on", async () => {

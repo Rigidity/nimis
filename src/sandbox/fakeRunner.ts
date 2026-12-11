@@ -35,7 +35,7 @@ export interface FakeRunnerOptions {
  *              one, and "Check the test setup" in the background, whose Bash call needs approval in
  *              "Ask before tools" mode. The turn ends once the foreground one is done; the background
  *              one reports in a turn of its own when it finishes, as Claude Code does. With "slow",
- *              each of their steps takes five times as long.
+ *              each of their steps takes five times as long; with "broken", the background one fails.
  * - "slow"     takes about 8 seconds, so Stop can be tested
  * - "fail"     ends the turn with an error result
  * - "apierror" ends the turn with an API error (subtype "success" with is_error, like a rate limit)
@@ -306,6 +306,10 @@ export class FakeRunner implements AgentRunner {
           progress("Agent");
         }
       }
+      if (spec.failure) {
+        await wait(600);
+        throw new AgentFailed(spec.failure);
+      }
       if (!text) {
         await wait(600);
         text = spec.report;
@@ -314,9 +318,11 @@ export class FakeRunner implements AgentRunner {
       this.assistant([{ type: "text", text }], spec.id, meta);
       this.emit({ type: "system", subtype: "task_notification", task_id: taskId, tool_use_id: spec.id, status: "completed", output_file: "", summary: spec.description, usage: tick() });
       return { status: "completed", text, usage, agentId: taskId, background: task.background };
-    } catch {
-      this.emit({ type: "system", subtype: "task_notification", task_id: taskId, tool_use_id: spec.id, status: "stopped", output_file: "", summary: spec.description, usage: tick() });
-      return { status: "stopped", text: "", usage, agentId: taskId, background: task.background };
+    } catch (err) {
+      const failed = err instanceof AgentFailed;
+      const summary = failed ? err.message : spec.description;
+      this.emit({ type: "system", subtype: "task_notification", task_id: taskId, tool_use_id: spec.id, status: failed ? "failed" : "stopped", output_file: "", summary, usage: tick() });
+      return { status: failed ? "failed" : "stopped", text: failed ? err.message : "", usage, agentId: taskId, background: task.background };
     } finally {
       this.tasks.delete(taskId);
     }
@@ -340,13 +346,14 @@ export class FakeRunner implements AgentRunner {
    * once any turn in progress is over. It answers none of the user's messages.
    */
   private async backgroundAgentEnded(spec: AgentScript, outcome: AgentOutcome): Promise<void> {
-    if (outcome.status !== "completed" || this.stopped) return;
+    if (outcome.status === "stopped" || this.stopped) return;
     while (this.busy) await delay(100 * this.timeScale);
     if (this.stopped) return;
     this.busy = true;
     const startedAt = Date.now();
     await delay(300 * this.timeScale);
-    this.assistant([{ type: "text", text: `The background agent "${spec.description}" finished: ${outcome.text}` }]);
+    const ended = outcome.status === "failed" ? "failed" : "finished";
+    this.assistant([{ type: "text", text: `The background agent "${spec.description}" ${ended}: ${outcome.text}` }]);
     this.totalCost += 0.005;
     this.emit({ type: "result", subtype: "success", is_error: false, result: "", duration_ms: Date.now() - startedAt, num_turns: 1, total_cost_usd: this.totalCost, user_message_uuids: [] });
     this.busy = false;
@@ -538,7 +545,7 @@ export class FakeRunner implements AgentRunner {
         steps += 2;
         const scale = lower.includes("slow") ? 5 : 1;
         const survey = surveyAgent();
-        const tests = testsAgent();
+        const tests = testsAgent(lower.includes("broken"));
         const agentInput = (a: AgentScript) => ({ description: a.description, prompt: a.prompt, subagent_type: a.type, ...(a.background ? { run_in_background: true } : {}) });
         this.assistant([
           { type: "text", text: "I'll split this between two sub-agents: one surveys the repo while the other checks the tests in the background." },
@@ -615,7 +622,7 @@ interface FakeTask {
 }
 
 interface AgentOutcome {
-  status: "completed" | "stopped";
+  status: "completed" | "stopped" | "failed";
   text: string;
   usage: { total_tokens: number; tool_uses: number; duration_ms: number };
   agentId: string;
@@ -635,7 +642,12 @@ interface AgentScript {
   report: string;
   /** What it reports instead when one of its commands is denied. */
   deniedReport?: string;
+  /** Makes it fail at the end with this error, instead of reporting. */
+  failure?: string;
 }
+
+/** How a scripted sub-agent fails. */
+class AgentFailed extends Error {}
 
 const toolId = () => `toolu_${randomUUID().slice(0, 8)}`;
 
@@ -667,8 +679,9 @@ function surveyAgent(): AgentScript {
   };
 }
 
-function testsAgent(): AgentScript {
+function testsAgent(broken = false): AgentScript {
   return {
+    ...(broken ? { failure: "The test runner crashed: Cannot find module 'node:test'." } : {}),
     id: toolId(),
     type: "general-purpose",
     description: "Check the test setup",

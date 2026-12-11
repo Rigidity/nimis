@@ -1866,7 +1866,8 @@ export class Backend {
     this.emit({ type: "approval-resolved", id, threadId });
     // A background sub-agent can ask after the turn that started it has ended; then nothing is running.
     if (!this.hasPendingApproval(threadId) && this.store.getThread(threadId)?.status === "awaiting-approval") {
-      this.update(threadId, { status: this.pending.has(threadId) ? "running" : "idle" });
+      const thread = this.store.getThread(threadId);
+      this.update(threadId, { status: this.pending.has(threadId) ? "running" : thread?.error ? "error" : "idle" });
     }
   }
 
