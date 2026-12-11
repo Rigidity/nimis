@@ -83,6 +83,8 @@ import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, composerU
 import { addSnoozeLength } from "./snoozeLengths";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { useBackendState, useThreadEvents } from "./state";
+import { type PromptTemplate, templatesFor } from "@shared/templates";
+import { SnippetMenu, TemplateMenu, TemplatesSettings, useTemplateFill } from "./Templates";
 import { clockTime, timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
 import { type MessageFocus, Timeline } from "./Timeline";
 import { SearchField, SearchResults, useSearch } from "./Search";
@@ -107,9 +109,11 @@ type View =
   /** `at` is a message to show, from a search result; a new object each time, so choosing it again shows it again. */
   | { kind: "thread"; threadId: string; at?: MessageFocus }
   /** `request` tells one ask for a new thread from the next, so asking again applies `workspace` again. */
-  | { kind: "new-thread"; projectId: string; workspace: Workspace; request: number }
+  /** `templateId` is a template to fill the composer with, picked from the command palette. */
+  | { kind: "new-thread"; projectId: string; workspace: Workspace; request: number; templateId?: string }
   | { kind: "project-settings"; projectId: string }
-  | { kind: "settings" };
+  /** `section` is a part of the page to scroll to. */
+  | { kind: "settings"; section?: "templates" };
 
 /** A length of time, roughly: "12m", "5h", "3d". */
 function shortDuration(ms: number): string {
@@ -662,7 +666,7 @@ function Logo({ className }: { className?: string }) {
 }
 
 export function App() {
-  const { projects, threads, approvals, titling, subagents, settings, usage, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
+  const { projects, threads, approvals, titling, subagents, settings, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
   const sidebar = useSidebarWidth();
   const [view, setView] = useState<View>({ kind: "empty" });
   /** The sidebar thread whose name is being edited. */
@@ -721,8 +725,11 @@ export function App() {
 
   /** The project a new thread goes in by default: the one on screen, else the first. */
   const defaultProjectId = currentThread?.projectId ?? currentProject?.id ?? projects[0]?.id ?? null;
-  const newThread = (projectId: string, workspace: Workspace = "worktree") =>
-    setView({ kind: "new-thread", projectId, workspace, request: ++newThreadRequests.current });
+  const newThread = (projectId: string, workspace: Workspace = "worktree", templateId?: string) =>
+    setView({ kind: "new-thread", projectId, workspace, request: ++newThreadRequests.current, templateId });
+  const openTemplateSettings = () => setView({ kind: "settings", section: "templates" });
+  // Memoized, so the open thread's view only re-renders when they change.
+  const threadSnippets = useMemo(() => templatesFor(templates, "snippet", currentThread?.projectId ?? null), [templates, currentThread?.projectId]);
 
   // The app's keyboard shortcuts (see shortcuts.ts), read through a ref so the listener stays put.
   const onShortcut = useRef<(e: KeyboardEvent) => void>(() => {});
@@ -1030,6 +1037,7 @@ export function App() {
             settings={settings}
             commands={threadCommands}
             focus={view.at}
+            snippets={threadSnippets}
           />
         )}
         {view.kind === "new-thread" && settings && currentProject && (
@@ -1038,6 +1046,9 @@ export function App() {
             project={currentProject}
             workspace={view.workspace}
             request={view.request}
+            template={view.templateId ? templates.find((t) => t.id === view.templateId) : undefined}
+            templates={templates}
+            onManageTemplates={openTemplateSettings}
             settings={settings}
             usage={usage}
             onCreated={(t) => {
@@ -1047,7 +1058,9 @@ export function App() {
           />
         )}
         {view.kind === "project-settings" && currentProject && <ProjectSettings key={view.projectId} project={currentProject} />}
-        {view.kind === "settings" && settings && <SettingsView settings={settings} onPlan={usage !== null} onSaved={setSettings} />}
+        {view.kind === "settings" && settings && (
+          <SettingsView settings={settings} onPlan={usage !== null} onSaved={setSettings} templates={templates} projects={projects} section={view.section} />
+        )}
       </main>
 
       {/*
@@ -1075,6 +1088,7 @@ export function App() {
         defaultProjectId={defaultProjectId}
         openThread={(threadId) => setView({ kind: "thread", threadId })}
         newThread={newThread}
+        templates={templates}
         openSettings={() => setView({ kind: "settings" })}
       />
     </div>
@@ -1117,6 +1131,7 @@ const Composer = memo(function Composer({
   canSend,
   placeholder,
   textareaRef,
+  snippets,
 }: {
   threadId: string;
   permissionMode: PermissionMode;
@@ -1125,9 +1140,29 @@ const Composer = memo(function Composer({
   canSend: boolean;
   placeholder: string;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
+  /** The snippets offered in the thread's project. */
+  snippets: PromptTemplate[];
 }) {
   const [draft, setDraft] = useState("");
   const guard = useSendGuard();
+  const { fill, dialog: fillDialog } = useTemplateFill(() => textareaRef.current?.focus({ preventScroll: true }));
+
+  // Puts a snippet where the cursor was (replacing what was selected), and the cursor after it.
+  const insertSnippet = (snippet: PromptTemplate) => {
+    // Read now: the fill dialog, if the snippet has blanks, takes the focus but leaves the selection.
+    const el = textareaRef.current;
+    const start = el?.selectionStart ?? draft.length;
+    const end = el?.selectionEnd ?? draft.length;
+    fill(snippet, (text) => {
+      setDraft((d) => d.slice(0, start) + text + d.slice(end));
+      // Once the menu or dialog has handed the focus back, and React has put the text in.
+      setTimeout(() => {
+        if (!el) return;
+        el.focus({ preventScroll: true });
+        el.setSelectionRange(start + text.length, start + text.length);
+      }, 0);
+    });
+  };
 
   // Rejects when it fails, so the composer keeps the attachments to try again.
   const send = async (files: FileUIPart[]) => {
@@ -1147,7 +1182,11 @@ const Composer = memo(function Composer({
     }
   };
 
+  // The fill dialog sits outside the composer's form: React events bubble through portals, so
+  // submitting it from inside would send the message too.
   return (
+    <>
+    {fillDialog}
     <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => send(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
       <ComposerAttachments />
       <PromptInputBody>
@@ -1156,11 +1195,13 @@ const Composer = memo(function Composer({
       <PromptInputFooter>
         <ComposerOptions threadId={threadId} permissionMode={permissionMode} effort={effort} />
         <div className="flex items-center gap-1">
+          <SnippetMenu snippets={snippets} onPick={insertSnippet} disabled={!canSend || guard.sending} />
           <AttachButton disabled={!canSend || guard.sending} />
           <ComposerSend threadId={threadId} busy={busy} canSend={canSend && !guard.sending} hasText={!!draft.trim()} />
         </div>
       </PromptInputFooter>
     </PromptInput>
+    </>
   );
 });
 
@@ -1189,6 +1230,7 @@ const ThreadView = memo(function ThreadView({
   settings,
   commands,
   focus,
+  snippets,
 }: {
   thread: Thread;
   /** The project's GitHub repository, which links' refs are shown relative to. */
@@ -1204,6 +1246,8 @@ const ThreadView = memo(function ThreadView({
   commands: RefObject<ThreadCommands | null>;
   /** A message to scroll to, from a search result. */
   focus?: MessageFocus;
+  /** The snippets offered in the thread's project. */
+  snippets: PromptTemplate[];
 }) {
   const { events, loaded } = useThreadEvents(thread.id, showError);
   const browser = useBrowserPanel(thread.id);
@@ -1410,6 +1454,7 @@ const ThreadView = memo(function ThreadView({
             canSend={canSend}
             placeholder={composerPlaceholder()}
             textareaRef={composer}
+            snippets={snippets}
           />
         </div>
       </div>
@@ -1516,6 +1561,9 @@ function NewThread({
   project,
   workspace: requested,
   request,
+  template,
+  templates,
+  onManageTemplates,
   settings,
   usage,
   onCreated,
@@ -1524,6 +1572,10 @@ function NewThread({
   /** Where the thread was asked to run; asking again (a new `request`) applies it again, keeping the prompt. */
   workspace: Workspace;
   request: number;
+  /** A template to fill the composer with, applied again with each new `request`. */
+  template: PromptTemplate | undefined;
+  templates: PromptTemplate[];
+  onManageTemplates: () => void;
   settings: Settings;
   usage: PlanUsage | null;
   onCreated: (t: Thread) => void;
@@ -1536,6 +1588,25 @@ function NewThread({
   const [effort, setEffort] = useState<EffortLevel>(settings.defaultEffort);
   // Set from the submit on, while the files are read and the thread is made.
   const { sending: submitting, ...guard } = useSendGuard();
+  const promptRef = useRef<HTMLTextAreaElement>(null);
+  const { fill, dialog: fillDialog } = useTemplateFill(() => promptRef.current?.focus({ preventScroll: true }));
+  const offered = useMemo(() => templatesFor(templates, "template", project.id), [templates, project.id]);
+
+  // Fills in the prompt (replacing what's there) and whatever settings the template sets.
+  const applyTemplate = (t: PromptTemplate) =>
+    fill(t, (text) => {
+      setPrompt(text);
+      if (t.workspace) setWorkspace(t.workspace);
+      if (t.permissionMode) setMode(t.permissionMode);
+      if (t.model) setModel(t.model);
+      if (t.effort) setEffort(t.effort);
+      setTimeout(() => promptRef.current && focusAtEnd(promptRef.current), 0);
+    });
+  // One picked in the command palette. After the workspace effect above, so a template's own workspace wins.
+  useEffect(() => {
+    if (template) applyTemplate(template);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per request
+  }, [request]);
 
   // Rejects when it fails, so the composer keeps the attachments to try again.
   const submit = async (files: FileUIPart[]) => {
@@ -1559,7 +1630,7 @@ function NewThread({
       <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
         <ComposerAttachments />
         <PromptInputBody>
-          <PromptInputTextarea autoFocus className="min-h-30" placeholder="Describe the task…" value={prompt} readOnly={submitting} onChange={(e) => setPrompt(e.target.value)} />
+          <PromptInputTextarea ref={promptRef} autoFocus className="min-h-30" placeholder="Describe the task…" value={prompt} readOnly={submitting} onChange={(e) => setPrompt(e.target.value)} />
         </PromptInputBody>
         <PromptInputFooter>
           <PromptInputTools className="min-w-0 flex-wrap gap-2">
@@ -1582,6 +1653,7 @@ function NewThread({
             <ModelEffortMenu model={model} onModelChange={setModel} effort={effort} onEffortChange={setEffort} />
           </PromptInputTools>
           <div className="flex items-center gap-1">
+            <TemplateMenu templates={offered} onPick={applyTemplate} onManage={onManageTemplates} disabled={submitting} />
             <AttachButton disabled={submitting} />
             <PromptInputSubmit className="rounded-full" disabled={!prompt.trim() || submitting} status={submitting ? "submitted" : undefined} aria-label="Start thread">
               {submitting ? undefined : <ArrowUp />}
@@ -1589,6 +1661,8 @@ function NewThread({
           </div>
         </PromptInputFooter>
       </PromptInput>
+      {/* Outside the form: see Composer. */}
+      {fillDialog}
       <p className="text-center text-xs text-muted-foreground/80">
         {workspace === "worktree" ? (
           <>
@@ -1775,12 +1849,30 @@ function ProjectSettings({ project }: { project: Project }) {
  * `onPlan`: a session has reported plan usage. Without it (an API key login, or none reported yet)
  * there's nothing to stop work at.
  */
-function SettingsView({ settings, onPlan, onSaved }: { settings: Settings; onPlan: boolean; onSaved: (s: Settings) => void }) {
+function SettingsView({
+  settings,
+  onPlan,
+  onSaved,
+  templates,
+  projects,
+  section,
+}: {
+  settings: Settings;
+  onPlan: boolean;
+  onSaved: (s: Settings) => void;
+  templates: PromptTemplate[];
+  projects: Project[];
+  section?: "templates";
+}) {
   const [draft, setDraft] = useState(settings);
   /** A snooze length typed but not added yet; Save adds it. */
   const [snoozeText, setSnoozeText] = useState("");
   const [saved, flash] = useFlash();
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setDraft((d) => ({ ...d, [key]: value }));
+
+  useEffect(() => {
+    if (section) document.getElementById(section)?.scrollIntoView({ block: "start" });
+  }, [section]);
 
   // nimis may have filled in a setting since the app loaded them (the Jira site, say).
   useEffect(() => {
@@ -1986,6 +2078,7 @@ function SettingsView({ settings, onPlan, onSaved }: { settings: Settings; onPla
         </SettingRow>
       </Card>
       <SaveBar saved={saved} onSave={save} />
+      <TemplatesSettings templates={templates} projects={projects} />
       <RelaunchCard />
     </FormPage>
   );

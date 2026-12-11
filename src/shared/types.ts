@@ -1,6 +1,7 @@
 // Types shared by the main process, the preload bridge and the renderer.
 
 import type { OpenTarget } from "./openIn";
+import type { PromptTemplate, TemplateInput } from "./templates";
 
 export type PermissionMode = "default" | "acceptEdits" | "auto" | "plan" | "bypassPermissions";
 
@@ -716,6 +717,8 @@ export type BackendEvent =
   /** The thread's session's tasks that are running now (not persisted). */
   | ({ type: "tasks-changed"; threadId: string } & LiveTasks)
   | { type: "projects-changed" }
+  /** A template or snippet was added, changed or deleted, or went with its project. */
+  | { type: "templates-changed" }
   | { type: "usage-updated"; usage: PlanUsage }
   /** Building nimis from a branch made progress (desktop app only; not persisted). */
   | { type: "relaunch-updated"; state: RelaunchState }
@@ -929,6 +932,12 @@ export interface NimisApi {
 
   getSettings(): Promise<Settings>;
   updateSettings(patch: Partial<Settings>): Promise<Settings>;
+
+  /** Every template and snippet, global and per project. */
+  listTemplates(): Promise<PromptTemplate[]>;
+  createTemplate(input: TemplateInput): Promise<PromptTemplate>;
+  updateTemplate(id: string, input: TemplateInput): Promise<PromptTemplate>;
+  deleteTemplate(id: string): Promise<void>;
 
   /** Running nimis from a branch; null where it isn't possible (the real-agent sandbox, or an app not run from a git checkout). */
   relaunchInfo(): Promise<RelaunchInfo | null>;

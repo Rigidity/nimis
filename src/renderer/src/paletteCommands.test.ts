@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { PromptTemplate } from "@shared/templates";
 import type { Project, Thread } from "@shared/types";
 import { type PaletteInput, paletteGroups, shortcutCommand, type ThreadCommands } from "./paletteCommands";
 
@@ -39,6 +40,7 @@ function input(patch: Partial<PaletteInput> = {}): PaletteInput {
     defaultProjectId: "p1",
     openThread: vi.fn(),
     newThread: vi.fn(),
+    templates: [],
     openSettings: vi.fn(),
     ...patch,
   };
@@ -171,5 +173,40 @@ describe("shortcutCommand", () => {
     expect(shortcutCommand(i, "settings")?.id).toBe("settings");
     expect(shortcutCommand(i, "new-thread")?.id).toBe("new:p1");
     expect(shortcutCommand(input({ defaultProjectId: null }), "new-thread")).toBeUndefined();
+  });
+});
+
+function template(id: string, patch: Partial<PromptTemplate> = {}): PromptTemplate {
+  return { id, kind: "template", projectId: null, name: `Template ${id}`, text: "Do it", workspace: null, permissionMode: null, model: null, effort: null, createdAt: 0, updatedAt: 0, ...patch };
+}
+
+describe("templates", () => {
+  it("start a project's own template in its project, with its workspace", () => {
+    const i = input({ templates: [template("t", { projectId: "p2", workspace: "local" })] });
+    const t = item(i, "template:t")!;
+    expect(t).toMatchObject({ label: "Template t", hint: "api" });
+    t.run!();
+    expect(i.newThread).toHaveBeenCalledWith("p2", "local", "t");
+  });
+
+  it("ask which project a global template starts in, the default project first", () => {
+    const i = input({ defaultProjectId: "p2", templates: [template("g")] });
+    expect(item(i, "template:g")).toMatchObject({ page: "template:g", hint: "Choose a project" });
+    const page = { ...i, page: "template:g" as const };
+    expect(ids(page, "Projects")).toEqual(["template-in:p2", "template-in:p1"]);
+    item(page, "template-in:p1")!.run!();
+    expect(i.newThread).toHaveBeenCalledWith("p1", "worktree", "g");
+  });
+
+  it("start a global template straight away when there's only one project", () => {
+    const i = input({ projects: [projects[0]], templates: [template("g")] });
+    item(i, "template:g")!.run!();
+    expect(i.newThread).toHaveBeenCalledWith("p1", "worktree", "g");
+  });
+
+  it("leave out snippets, and are found by name", () => {
+    const i = input({ templates: [template("a", { name: "Review a PR" }), template("b", { name: "Fix flaky test" }), template("s", { kind: "snippet", name: "Review notes" })] });
+    expect(ids(i, "Templates")).toEqual(["template:b", "template:a"]);
+    expect(ids({ ...i, search: "review" }, "Templates")).toEqual(["template:a"]);
   });
 });

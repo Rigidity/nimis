@@ -1,0 +1,74 @@
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import type { TemplateInput } from "@shared/templates";
+import { makeProject, makeRepo } from "../test/helpers";
+import { Store } from "./db";
+
+const input = (patch: Partial<TemplateInput> = {}): TemplateInput => ({
+  kind: "template",
+  projectId: null,
+  name: "Review a PR",
+  text: "Review PR #{{pr}}",
+  workspace: null,
+  permissionMode: null,
+  model: null,
+  effort: null,
+  ...patch,
+});
+
+describe("templates and snippets", () => {
+  it("are stored with their presets, survive a restart, and announce each change", async () => {
+    const t = await makeProject();
+    const changes = () => t.events.filter((e) => e.type === "templates-changed").length;
+
+    const made = t.backend.createTemplate(input({ projectId: t.project.id, name: "  Review a PR  ", workspace: "local", permissionMode: "acceptEdits", model: "claude-haiku-5-5", effort: "high" }));
+    expect(made).toMatchObject({ name: "Review a PR", projectId: t.project.id, workspace: "local", permissionMode: "acceptEdits", model: "claude-haiku-5-5", effort: "high" });
+    expect(changes()).toBe(1);
+
+    const updated = t.backend.updateTemplate(made.id, input({ name: "Review", text: "Look at {{pr}}" }));
+    expect(updated).toMatchObject({ id: made.id, name: "Review", text: "Look at {{pr}}", projectId: null, workspace: null, createdAt: made.createdAt });
+    expect(changes()).toBe(2);
+
+    // A fresh store on the same database (as after a restart) reads it back.
+    expect(new Store(join(t.dir, "nimis.db")).listTemplates()).toEqual([updated]);
+
+    t.backend.deleteTemplate(made.id);
+    expect(t.backend.listTemplates()).toEqual([]);
+    expect(changes()).toBe(3);
+  });
+
+  it("keep no presets on a snippet", async () => {
+    const t = await makeProject();
+    const s = t.backend.createTemplate(input({ kind: "snippet", name: "Tests", text: "Run the tests", workspace: "local", effort: "max" }));
+    expect(s).toMatchObject({ kind: "snippet", workspace: null, permissionMode: null, model: null, effort: null });
+  });
+
+  it("refuse what can't be used, and store nothing", async () => {
+    const t = await makeProject();
+    expect(() => t.backend.createTemplate(input({ name: "  " }))).toThrow(/name/);
+    expect(() => t.backend.createTemplate(input({ text: "\n" }))).toThrow(/prompt/);
+    expect(() => t.backend.createTemplate(input({ kind: "snippet", text: "" }))).toThrow(/message/);
+    expect(() => t.backend.createTemplate(input({ kind: "other" as "template" }))).toThrow(/kind/);
+    expect(() => t.backend.createTemplate(input({ projectId: "gone" }))).toThrow(/project/);
+    expect(() => t.backend.createTemplate(input({ permissionMode: "yolo" as "default" }))).toThrow(/permission mode/);
+    expect(() => t.backend.createTemplate(input({ effort: "huge" as "max" }))).toThrow(/effort/);
+    expect(() => t.backend.createTemplate(input({ workspace: "cloud" as "local" }))).toThrow(/workspace/);
+    expect(() => t.backend.createTemplate(input({ model: " " }))).toThrow(/model/);
+    expect(() => t.backend.updateTemplate("missing", input())).toThrow(/no longer exists/);
+    expect(t.backend.listTemplates()).toEqual([]);
+  });
+
+  it("go with their project, leaving global ones and other projects' alone", async () => {
+    const t = await makeProject();
+    const other = await t.backend.addProject(makeRepo(join(t.dir, "other")));
+    const own = t.backend.createTemplate(input({ projectId: t.project.id, name: "own" }));
+    const global = t.backend.createTemplate(input({ name: "global" }));
+    const others = t.backend.createTemplate(input({ projectId: other.id, name: "others" }));
+    t.events.length = 0;
+
+    await t.backend.removeProject(t.project.id);
+    expect(t.backend.listTemplates().map((x) => x.id)).toEqual([global.id, others.id]);
+    expect(t.events).toContainEqual({ type: "templates-changed" });
+    expect(t.backend.listTemplates().some((x) => x.id === own.id)).toBe(false);
+  });
+});
