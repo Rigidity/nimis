@@ -20,7 +20,13 @@ describe("buildItems", () => {
       { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0K" } },
     ];
     const items = buildItems(stored(toolUse("a", "mcp__playwright__browser_take_screenshot"), toolResult("a", content)));
-    expect(items[0]).toMatchObject({ kind: "tools", tools: [{ result: { text: "Took a screenshot", images: ["data:image/png;base64,iVBORw0K"], isError: false } }] });
+    expect(items[0]).toMatchObject({ kind: "tools", tools: [{ result: { text: "Took a screenshot", images: [{ kind: "inline", url: "data:image/png;base64,iVBORw0K" }], isError: false } }] });
+  });
+
+  it("points a stored image at the file of the thread it was saved for", () => {
+    const content = [{ type: "image", source: { type: "base64", media_type: "image/png", data: "" }, nimisImage: "abc.png" }];
+    const items = buildItems(stored(toolUse("a", "mcp__nimis-browser__screenshot"), toolResult("a", content)));
+    expect(items[0]).toMatchObject({ kind: "tools", tools: [{ result: { text: "", images: [{ kind: "file", threadId: "t", name: "abc.png" }] } }] });
   });
 
   it("keeps the images of a failed tool call too", () => {
@@ -29,7 +35,7 @@ describe("buildItems", () => {
       { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0K" } },
     ];
     const items = buildItems(stored(toolUse("a", "mcp__playwright__browser_click"), toolResult("a", content, true)));
-    expect(items[0]).toMatchObject({ kind: "tools", tools: [{ result: { text: "Timed out waiting for the page", images: ["data:image/png;base64,iVBORw0K"], isError: true } }] });
+    expect(items[0]).toMatchObject({ kind: "tools", tools: [{ result: { text: "Timed out waiting for the page", images: [{ kind: "inline", url: "data:image/png;base64,iVBORw0K" }], isError: true } }] });
   });
 
   it("shows a row where something was linked, as it was then", () => {

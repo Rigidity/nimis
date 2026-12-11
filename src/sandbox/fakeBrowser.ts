@@ -1,8 +1,9 @@
 // The browser sandbox's BrowserHost. There's no Electron there to draw a real page, so the panel
 // shows the page's URL in an iframe (display "frame"), and this stand-in answers the agent's tools
 // from the page's HTML, fetched on the server: snapshots list its headings, text, links, buttons and
-// fields; clicking a link follows it; screenshots are a placeholder image. Tests use it too.
+// fields; clicking a link follows it; screenshots are a placeholder image of a page. Tests use it too.
 
+import { crc32, deflateSync } from "node:zlib";
 import type { BrowserNavigation, BrowserRect, BrowserState } from "@shared/types";
 import {
   assertAllowedUrl,
@@ -44,8 +45,42 @@ export interface FakeBrowserOptions {
   fetch?: (url: string) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
 }
 
-/** A gray 1×1 PNG, standing in for screenshots. */
-const PLACEHOLDER_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGO4c+cOAAWAAr+nwcFpAAAAAElFTkSuQmCC";
+/**
+ * A base64 PNG that looks roughly like a web page (a header bar and three cards), standing in for
+ * screenshots. Drawn here rather than checked in, so there's no binary in the repository.
+ */
+function placeholderPng(width: number, height: number): string {
+  const pixel = (x: number, y: number): [number, number, number] => {
+    if (y < 48) return x > 16 && x < 120 && y > 18 && y < 30 ? [255, 255, 255] : [37, 99, 235];
+    const card = Math.floor((x - 24) / 200);
+    const inCard = card >= 0 && card < 3 && (x - 24) % 200 < 184 && y > 72 && y < 300;
+    if (!inCard) return [243, 244, 246];
+    const top = y - 72;
+    const line = top > 20 && top < 30 ? (x - 24) % 200 < 140 : top > 44 && top < 52 ? (x - 24) % 200 < 110 : false;
+    return line ? [156, 163, 175] : [255, 255, 255];
+  };
+  const raw = Buffer.alloc((width * 3 + 1) * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) raw.set(pixel(x, y), y * (width * 3 + 1) + 1 + x * 3);
+  }
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const out = Buffer.alloc(body.length + 8);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc32(body), body.length + 4);
+    return out;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 2, 0, 0, 0], 8); // 8-bit RGB
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+  return png.toString("base64");
+}
+
+const SCREENSHOT_SIZE = { width: 640, height: 400 };
+const PLACEHOLDER_PNG = placeholderPng(SCREENSHOT_SIZE.width, SCREENSHOT_SIZE.height);
 
 const decode = (s: string) =>
   s
@@ -195,7 +230,7 @@ export class FakeBrowserHost implements BrowserHost {
 
   async screenshot(threadId: string): Promise<BrowserScreenshot> {
     this.page(threadId);
-    return { data: PLACEHOLDER_PNG, mimeType: "image/png", width: 1, height: 1 };
+    return { data: PLACEHOLDER_PNG, mimeType: "image/png", ...SCREENSHOT_SIZE };
   }
 
   async click(threadId: string, target: BrowserTarget): Promise<string> {

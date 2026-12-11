@@ -71,6 +71,7 @@ import { nimisMcp } from "./mcp";
 import type { BrowserNavigation, BrowserRect, BrowserState } from "@shared/types";
 import { type BrowserHost, browserPartition } from "./browser";
 import { browserTools } from "./browserTools";
+import { ImageFiles } from "./images";
 import { type AgentRunner, readTranscript, type RunnerFactory, ThreadRunner, type TranscriptReader } from "./runner";
 import { answeredUuids, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost } from "./usage";
@@ -178,6 +179,8 @@ export interface BackendOptions {
   readTranscript?: TranscriptReader;
   /** The host's embedded browser. Without one, sessions get no browser tools and the browser calls fail. */
   browser?: BrowserHost;
+  /** Where images from tool results are saved, a folder per thread. Without it they're dropped. */
+  imagesDir?: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -380,6 +383,8 @@ export class Backend {
    */
   private uncheckedSinceSettled = new Map<string, Set<string>>();
 
+  private images: ImageFiles | null;
+
   constructor(
     private store: Store,
     private emit: (event: BackendEvent) => void,
@@ -389,6 +394,7 @@ export class Backend {
     private options: BackendOptions = {},
   ) {
     this.githubAsker = new GitHubAsker(github, () => this.now());
+    this.images = options.imagesDir ? new ImageFiles(options.imagesDir) : null;
     this.usage = store.getValue<PlanUsage>(USAGE_KEY);
     this.calibration = store.getValue<Calibration>(CALIBRATION_KEY) ?? {};
     // Threads resumed after the last start whose resumed turn never ended: nimis didn't quit cleanly
@@ -759,6 +765,7 @@ export class Backend {
       this.options.browser?.close(t.id);
     }
     this.store.deleteProject(id);
+    for (const t of threads) this.images?.removeThread(t.id);
     this.emit({ type: "projects-changed" });
   }
 
@@ -780,6 +787,11 @@ export class Backend {
 
   getEvents(threadId: string): StoredEvent[] {
     return this.store.listEvents(threadId);
+  }
+
+  /** An image saved from one of a thread's tool results, as a data: URL; null if there's none. */
+  toolImage(threadId: string, name: string): string | null {
+    return this.images?.read(threadId, name) ?? null;
   }
 
   /** `fromThread` is the thread whose agent started this one through nimis's tools. */
@@ -1352,7 +1364,7 @@ export class Backend {
     if (message.type === "system") this.trackTask(threadId, message);
     // Keep the transcript to what the UI renders; skip high-frequency status chatter.
     if (message.type === "assistant" || message.type === "user" || message.type === "result" || (message.type === "system" && STORED_SYSTEM.has(message.subtype))) {
-      this.appendEvent(threadId, { kind: "sdk", message: withoutImageData(message) });
+      this.appendEvent(threadId, { kind: "sdk", message: withoutImageData(message, this.images ? (type, data) => this.images!.save(threadId, type, data) : undefined) });
     }
     // Subagents (reviewers, explorers) read plenty of PRs and tickets that aren't the thread's.
     if ((message.type === "assistant" || message.type === "user") && !message.parent_tool_use_id) this.detectInToolCalls(threadId, message);
@@ -1854,6 +1866,7 @@ export class Backend {
     this.uncheckedSinceSettled.delete(threadId);
     this.lastTurnStopped.delete(threadId);
     this.options.browser?.close(threadId);
+    this.images?.removeThread(threadId);
     this.emit({ type: "thread-deleted", threadId });
     return { keptBranch };
   }
@@ -2329,12 +2342,17 @@ export class Backend {
 /**
  * An SDK message as stored: image data in tool results (a browser screenshot, a Read of a picture) is
  * dropped, keeping the blocks and their type, so the timeline still shows there was an image without
- * the database holding every screenshot. The whole message is walked, since the tool's own output
- * (`tool_use_result`) repeats the image too.
+ * the database holding every screenshot. With `save`, each image is handed to it first, and the
+ * file name it returns is kept on the block as `nimisImage`, for the timeline to show. The whole
+ * message is walked, since the tool's own output (`tool_use_result`) repeats the image too.
  */
-export function withoutImageData(message: SDKMessage): SDKMessage {
+export function withoutImageData(message: SDKMessage, save?: (mediaType: string, data: string) => string | null): SDKMessage {
   if (message.type !== "user") return message;
   let changed = false;
+  const saved = (mediaType: unknown, data: string) => {
+    const name = save && typeof mediaType === "string" ? save(mediaType, data) : null;
+    return name ? { nimisImage: name } : {};
+  };
   const strip = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(strip);
     if (!value || typeof value !== "object") return value;
@@ -2343,11 +2361,11 @@ export function withoutImageData(message: SDKMessage): SDKMessage {
       // Messages API blocks carry the data in `source`, MCP results directly, Read's output in `file`.
       if (v.source?.type === "base64" && typeof v.source.data === "string" && v.source.data) {
         changed = true;
-        return { ...v, source: { ...v.source, data: "" } };
+        return { ...v, source: { ...v.source, data: "" }, ...saved(v.source.media_type, v.source.data) };
       }
       if (typeof v.data === "string" && v.data) {
         changed = true;
-        return { ...v, data: "" };
+        return { ...v, data: "", ...saved(v.mimeType, v.data) };
       }
       if (typeof v.file?.base64 === "string" && v.file.base64) {
         changed = true;

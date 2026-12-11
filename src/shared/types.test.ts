@@ -26,12 +26,33 @@ describe("toolResultParts", () => {
       { type: "image", source: { type: "base64", media_type: "image/svg+xml", data: "CCC" } },
       { type: "image", source: { type: "url", url: "https://example.com/a.png" } },
     ];
-    expect(toolResultParts(content)).toEqual({ text: "Saved page.png\n[image]\n[image]", images: ["data:image/png;base64,AAA", "data:image/jpeg;base64,BBB"] });
+    expect(toolResultParts(content, "t")).toEqual({
+      text: "Saved page.png\n[image]\n[image]",
+      images: [
+        { kind: "inline", url: "data:image/png;base64,AAA" },
+        { kind: "inline", url: "data:image/jpeg;base64,BBB" },
+      ],
+    });
     // The backend's link detection still sees a placeholder.
     expect(toolResultText(content.slice(0, 2))).toBe("Saved page.png\n[image]");
   });
 
+  it("shows a stored image from the file nimis saved it to, and a placeholder for one stored without", () => {
+    const content = [
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "" }, nimisImage: "abc.png" },
+      { type: "image", data: "", mimeType: "image/webp", nimisImage: "def.webp" },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "" } },
+    ];
+    expect(toolResultParts(content, "t")).toEqual({
+      text: "[image]",
+      images: [
+        { kind: "file", threadId: "t", name: "abc.png" },
+        { kind: "file", threadId: "t", name: "def.webp" },
+      ],
+    });
+  });
+
   it("passes plain text through", () => {
-    expect(toolResultParts("ok")).toEqual({ text: "ok", images: [] });
+    expect(toolResultParts("ok", "t")).toEqual({ text: "ok", images: [] });
   });
 });

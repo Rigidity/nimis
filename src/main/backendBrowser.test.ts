@@ -87,6 +87,12 @@ describe("the embedded browser", () => {
     });
     expect(images).toHaveLength(1);
     expect(images[0].source?.data).toBe("");
+    // But saved to a file the timeline shows it from, which goes with the thread.
+    const name = (images[0] as { nimisImage?: string }).nimisImage!;
+    expect(name).toMatch(/^[0-9a-f]{64}\.png$/);
+    expect(t.backend.toolImage(thread.id, name)).toMatch(/^data:image\/png;base64,iVBORw0KGgo/);
+    await t.backend.deleteThread(thread.id, false);
+    expect(t.backend.toolImage(thread.id, name)).toBeNull();
   });
 
   it("closes the thread's page when the thread is settled or deleted", async () => {
@@ -171,6 +177,35 @@ describe("withoutImageData", () => {
     expect(JSON.stringify(message)).toContain("AAAA");
     const plain = { type: "user", message: { role: "user", content: "text" } } as never;
     expect(withoutImageData(plain)).toBe(plain);
+  });
+
+  it("hands each image to `save` first and keeps the name it gives", () => {
+    const message = {
+      type: "user",
+      message: {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "x",
+            content: [
+              { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } },
+              { type: "image", data: "BBBB", mimeType: "image/svg+xml" },
+            ],
+          },
+        ],
+      },
+    } as never;
+    const saved: string[] = [];
+    const stored = withoutImageData(message, (type, data) => {
+      saved.push(`${type} ${data}`);
+      return type === "image/png" ? "a.png" : null;
+    }) as unknown as { message: { content: { content: unknown[] }[] } };
+    expect(saved).toEqual(["image/png AAAA", "image/svg+xml BBBB"]);
+    expect(stored.message.content[0].content).toEqual([
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "" }, nimisImage: "a.png" },
+      { type: "image", data: "", mimeType: "image/svg+xml" },
+    ]);
   });
 
   it("drops image data from the tool's own output too, which for MCP tools repeats the content", () => {

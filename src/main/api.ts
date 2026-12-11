@@ -49,6 +49,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     unsettleThread: (threadId: string) => backend.unsettleThread(threadId),
     deleteThread: (threadId: string, removeWorktree: boolean) => backend.deleteThread(threadId, removeWorktree),
     getEvents: (threadId: string) => backend.getEvents(threadId),
+    toolImage: (threadId: string, name: string) => backend.toolImage(threadId, name),
     addLink: (threadId: string, target: string, role?: LinkRole) => backend.addLink(threadId, target, role, "user"),
     removeLink: (threadId: string, linkId: string) => backend.removeLink(threadId, linkId, "user"),
     setLinkRole: (threadId: string, linkId: string, role: LinkRole) => backend.setLinkRole(threadId, linkId, role, "user"),

@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { crc32, deflateSync } from "node:zlib";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { BROWSER_TOOL_PREFIX, type EffortLevel, type PermissionMode, type Thread } from "@shared/types";
 import { RESUME_NUDGE, type Transcript } from "../main/resume";
@@ -42,8 +41,6 @@ export interface FakeRunnerOptions {
  * - "apierror" ends the turn with an API error (subtype "success" with is_error, like a rate limit)
  * - "crash"    ends the whole session with an error, like a CLI that dies
  * - "long"     streams a long markdown reply, to test streaming and scrolling
- * - "screenshot" takes a browser screenshot through a Playwright-style MCP tool, whose result is
- *              text and a PNG, as a real browser tool's is
  * - "link"     reviews PR octo/demo#12 (`gh pr view`), has a subagent view octo/other#99 (which must
  *              not be linked), opens PR octo/demo#13 (`gh pr create`) and reads Jira ticket DEMO-7
  *              on acme.atlassian.net through the Atlassian MCP, each a tool call needing approval
@@ -481,16 +478,6 @@ export class FakeRunner implements AgentRunner {
         await callTool(list.id, "mcp__nimis__list_threads", list.input, () => this.hooks.nimis.call("list_threads", list.input));
         await wait(300);
         this.assistant([{ type: "text", text: "I linked octo/demo#21 for review and looked at the other threads." }]);
-      } else if (lower.includes("screenshot")) {
-        steps++;
-        const shot = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { type: "png" } };
-        this.assistant([{ type: "text", text: "Let me look at the page." }, { type: "tool_use", id: shot.id, name: "mcp__playwright__browser_take_screenshot", input: shot.input }]);
-        const took = await callTool(shot.id, "mcp__playwright__browser_take_screenshot", shot.input, [
-          { type: "text", text: "Took the viewport screenshot and saved it as page-1.png" },
-          { type: "image", source: { type: "base64", media_type: "image/png", data: fakeScreenshot() } },
-        ]);
-        await wait(300);
-        this.assistant([{ type: "text", text: took ? "The page has a header and three cards." : "OK, I won't take one." }]);
       } else if (lower.includes("tools")) {
         steps++;
         const bash = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: "git status --short", description: "Show changed files" } };
@@ -766,40 +753,6 @@ const PR_TRIGGERS = {
 
 /** What a PR trigger's command printed, and the PR it merged or closed. */
 type PrOutcome = { text: string; failed: boolean; changed?: FakeItem };
-
-/**
- * A base64 PNG that looks roughly like a web page (a header bar and three cards), for the
- * "screenshot" trigger. Made here rather than checked in, so there's no binary in the repository.
- */
-function fakeScreenshot(width = 640, height = 400): string {
-  const pixel = (x: number, y: number): [number, number, number] => {
-    if (y < 48) return x > 16 && x < 120 && y > 18 && y < 30 ? [255, 255, 255] : [37, 99, 235];
-    const card = Math.floor((x - 24) / 200);
-    const inCard = card >= 0 && card < 3 && (x - 24) % 200 < 184 && y > 72 && y < 300;
-    if (!inCard) return [243, 244, 246];
-    const top = y - 72;
-    const line = top > 20 && top < 30 ? (x - 24) % 200 < 140 : top > 44 && top < 52 ? (x - 24) % 200 < 110 : false;
-    return line ? [156, 163, 175] : [255, 255, 255];
-  };
-  const raw = Buffer.alloc((width * 3 + 1) * height);
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) raw.set(pixel(x, y), y * (width * 3 + 1) + 1 + x * 3);
-  }
-  const chunk = (type: string, data: Buffer) => {
-    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
-    const out = Buffer.alloc(body.length + 8);
-    out.writeUInt32BE(data.length, 0);
-    body.copy(out, 4);
-    out.writeUInt32BE(crc32(body), body.length + 4);
-    return out;
-  };
-  const header = Buffer.alloc(13);
-  header.writeUInt32BE(width, 0);
-  header.writeUInt32BE(height, 4);
-  header.set([8, 2, 0, 0, 0], 8); // 8-bit RGB
-  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
-  return png.toString("base64");
-}
 
 /** A tool result's content: plain text, or content blocks as MCP tools return. */
 type ToolOutput = string | Record<string, unknown>[];
