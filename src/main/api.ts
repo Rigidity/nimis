@@ -1,4 +1,4 @@
-import type { CreateThreadInput, EffortLevel, NimisApi, PermissionMode, Project, QueueSend, Settings } from "@shared/types";
+import type { CreateThreadInput, EffortLevel, LinkRole, NimisApi, PermissionMode, Project, QueueSend, Settings } from "@shared/types";
 import type { Backend } from "./backend";
 import type { Relauncher } from "./relaunch";
 
@@ -49,6 +49,9 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     unsettleThread: (threadId: string) => backend.unsettleThread(threadId),
     deleteThread: (threadId: string, removeWorktree: boolean) => backend.deleteThread(threadId, removeWorktree),
     getEvents: (threadId: string) => backend.getEvents(threadId),
+    addLink: (threadId: string, target: string, role?: LinkRole) => backend.addLink(threadId, target, role, "user"),
+    removeLink: (threadId: string, linkId: string) => backend.removeLink(threadId, linkId, "user"),
+    setLinkRole: (threadId: string, linkId: string, role: LinkRole) => backend.setLinkRole(threadId, linkId, role, "user"),
     pendingApprovals: () => backend.pendingApprovals(),
     resolveApproval: (id: string, allow: boolean, message?: string) => backend.resolveApproval(id, allow, message),
     openPath: (path: string) => host.openPath(path),

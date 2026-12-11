@@ -2,8 +2,10 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
+import type { NimisToolResult } from "../main/mcp";
 import { RESUME_NUDGE, type Transcript } from "../main/resume";
 import type { AgentRunner, RunnerHooks } from "../main/runner";
+import type { FakeGitHub, FakeItem } from "./fakeGitHub";
 
 export interface FakeRunnerOptions {
   /** Multiplies every delay; tests use a small value to run quickly. Default 1. */
@@ -18,6 +20,8 @@ export interface FakeRunnerOptions {
    * do. False leaves only the session's running total, as older ones do. Default true.
    */
   turnCost?: boolean;
+  /** The fake GitHub the "openpr", "mergepr" and "closepr" triggers work in. Without one, they fail. */
+  github?: FakeGitHub;
 }
 
 /**
@@ -32,6 +36,19 @@ export interface FakeRunnerOptions {
  * - "apierror" ends the turn with an API error (subtype "success" with is_error, like a rate limit)
  * - "crash"    ends the whole session with an error, like a CLI that dies
  * - "long"     streams a long markdown reply, to test streaming and scrolling
+ * - "link"     reviews PR octo/demo#12 (`gh pr view`), has a subagent view octo/other#99 (which must
+ *              not be linked), opens PR octo/demo#13 (`gh pr create`) and reads Jira ticket DEMO-7
+ *              on acme.atlassian.net through the Atlassian MCP, each a tool call needing approval
+ *              in "Ask before tools" mode
+ * - "mcp"      calls nimis's own MCP tools through the same handlers a real session's MCP server
+ *              uses: links octo/demo#21 to the thread as "reviewing" (`mcp__nimis__link`), then
+ *              lists the threads (`mcp__nimis__list_threads`), each needing approval in "Ask
+ *              before tools" mode
+ * - "openpr"   opens a PR from the thread's branch with `gh pr create`, in the fake GitHub
+ * - "mergepr"  merges the thread's open PR with `gh pr merge` (no number: the branch's PR), in the
+ *              fake GitHub, then reads it back with `gh pr view <n>`, which shows nimis it's merged;
+ *              nimis settles the thread after the turn if all its PRs are done
+ * - "closepr"  closes the thread's open PR with `gh pr close`, the same way
  * - "quiet"    moves no usage limit by a whole point, so no usage report is sent (on a plan, every
  *              other completed turn moves the 5-hour limit 4 points and the weekly one 1 point)
  * - nimis's resume note (after a restart) calls Bash again, like "tool"
@@ -57,6 +74,8 @@ export class FakeRunner implements AgentRunner {
   private timeScale: number;
   private plan: boolean;
   private reportsTurnCost: boolean;
+  private github: FakeGitHub | undefined;
+  private branch: string;
 
   constructor(
     thread: Thread,
@@ -69,6 +88,8 @@ export class FakeRunner implements AgentRunner {
     this.timeScale = options.timeScale ?? 1;
     this.plan = options.plan ?? true;
     this.reportsTurnCost = options.turnCost ?? true;
+    this.github = options.github;
+    this.branch = thread.branch ?? "main";
   }
 
   send(text: string, uuid: string, priority?: "next"): void {
@@ -151,7 +172,19 @@ export class FakeRunner implements AgentRunner {
     });
   }
 
-  private toolResult(toolUseId: string, content: string, isError: boolean, parentToolUseId: string | null = null): void {
+  /** What a PR trigger's command does in the fake GitHub, once it's allowed to run. */
+  private runPrTrigger(trigger: keyof typeof PR_TRIGGERS): PrOutcome {
+    const github = this.github;
+    if (!github) return { text: "gh: the fake agent has no fake GitHub to work in.", failed: true };
+    if (trigger === "openpr") return { text: `https://github.com/${github.repo}/pull/${github.openPr(this.branch, `Work from ${this.branch}`).number}\n`, failed: false };
+    const { state, done } = PR_TRIGGERS[trigger];
+    const pr = github.openPrsFrom(this.branch)[0];
+    if (!pr) return { text: `no open pull requests found for branch "${this.branch}"`, failed: true };
+    github.setState(github.repo, pr.number, state);
+    return { text: `✓ ${done} pull request ${github.repo}#${pr.number} (${pr.title})`, failed: false, changed: pr };
+  }
+
+  private toolResult(toolUseId: string, content: ToolOutput, isError: boolean, parentToolUseId: string | null = null): void {
     this.emit({
       type: "user",
       parent_tool_use_id: parentToolUseId,
@@ -174,7 +207,7 @@ export class FakeRunner implements AgentRunner {
     const lower = text.toLowerCase();
     let steps = 1;
     const costBefore = this.totalCost;
-    const result = (fields: Record<string, unknown>) =>
+    const result = (fields: Record<string, unknown>) => {
       this.emit({
         type: "result",
         duration_ms: Date.now() - startedAt,
@@ -185,9 +218,18 @@ export class FakeRunner implements AgentRunner {
         user_message_uuids: uuids,
         ...fields,
       });
+    };
 
-    /** Calls a tool, asking for approval first when the permission mode requires it. Returns whether it ran. */
-    const callTool = async (id: string, name: string, input: Record<string, unknown>, output: string): Promise<boolean> => {
+    /**
+     * Calls a tool, asking for approval first when the permission mode requires it. Returns whether it
+     * ran. `output` may be a function that runs the tool once it's allowed, as an MCP server would.
+     */
+    const callTool = async (
+      id: string,
+      name: string,
+      input: Record<string, unknown>,
+      output: ToolOutput | (() => Promise<NimisToolResult>),
+    ): Promise<boolean> => {
       let allowed = true;
       let denial = "";
       if (this.needsApproval(name)) {
@@ -197,7 +239,12 @@ export class FakeRunner implements AgentRunner {
       }
       if (abort.signal.aborted) throw new Error("interrupted");
       await wait(300);
-      this.toolResult(id, allowed ? output : denial, !allowed);
+      if (!allowed) this.toolResult(id, denial, true);
+      else if (typeof output === "function") {
+        const ran = await output();
+        if (abort.signal.aborted) throw new Error("interrupted");
+        this.toolResult(id, ran.content, !!ran.isError);
+      } else this.toolResult(id, output, false);
       return allowed;
     };
 
@@ -213,7 +260,37 @@ export class FakeRunner implements AgentRunner {
         return;
       }
 
-      if (lower.includes("tools")) {
+      const prTrigger = (Object.keys(PR_TRIGGERS) as (keyof typeof PR_TRIGGERS)[]).find((w) => lower.includes(w));
+      if (prTrigger) {
+        steps++;
+        const trigger = PR_TRIGGERS[prTrigger];
+        const bash = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: trigger.command(this.branch), description: trigger.description } };
+        this.assistant([{ type: "tool_use", id: bash.id, name: "Bash", input: bash.input }]);
+        let outcome: PrOutcome = { text: "", failed: false };
+        const ran = await callTool(bash.id, "Bash", bash.input, async () => {
+          outcome = this.runPrTrigger(prTrigger);
+          return { content: [{ type: "text", text: outcome.text }], isError: outcome.failed };
+        });
+        if (outcome.changed) {
+          // Then checks it took, which shows nimis the new state in the thread's own tool output.
+          const { number, state, title } = outcome.changed;
+          const view = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: `gh pr view ${number} --json state,title`, description: "Check the PR" } };
+          this.assistant([{ type: "tool_use", id: view.id, name: "Bash", input: view.input }]);
+          await callTool(view.id, "Bash", view.input, JSON.stringify({ state: state.toUpperCase(), title }));
+        }
+        await wait(300);
+        this.assistant([{ type: "text", text: !ran ? "OK, I won't." : outcome.failed ? `That didn't work: ${outcome.text.trim()}` : `Done: ${outcome.text.trim()}` }]);
+      } else if (lower.includes("mcp")) {
+        steps++;
+        const link = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { target: "octo/demo#21", role: "reviewing" } };
+        const list = { id: `toolu_${randomUUID().slice(0, 8)}`, input: {} };
+        this.assistant([{ type: "text", text: "I'll link the PR I'm reviewing." }, { type: "tool_use", id: link.id, name: "mcp__nimis__link", input: link.input }]);
+        await callTool(link.id, "mcp__nimis__link", link.input, () => this.hooks.nimis.call("link", link.input));
+        this.assistant([{ type: "tool_use", id: list.id, name: "mcp__nimis__list_threads", input: list.input }]);
+        await callTool(list.id, "mcp__nimis__list_threads", list.input, () => this.hooks.nimis.call("list_threads", list.input));
+        await wait(300);
+        this.assistant([{ type: "text", text: "I linked octo/demo#21 for review and looked at the other threads." }]);
+      } else if (lower.includes("tools")) {
         steps++;
         const bash = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: "git status --short", description: "Show changed files" } };
         const edit = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { file_path: "README.md", old_string: "hi", new_string: "hello" } };
@@ -235,6 +312,33 @@ export class FakeRunner implements AgentRunner {
         const allowed = await callTool(id, "Bash", input, "total 8\ndrwxr-xr-x  4 you  staff  128 .\n-rw-r--r--  1 you  staff   12 README.md");
         await wait(300);
         this.assistant([{ type: "text", text: allowed ? "There's a README.md here and nothing else." : "OK, I won't run that." }]);
+      } else if (lower.includes("link")) {
+        steps++;
+        const view = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: "gh pr view 12 -R octo/demo --json title,state,isDraft", description: "Read PR 12" } };
+        this.assistant([{ type: "text", text: "Let me read the PR first." }, { type: "tool_use", id: view.id, name: "Bash", input: view.input }]);
+        await callTool(view.id, "Bash", view.input, '{"isDraft":false,"state":"OPEN","title":"Fix the parser"}');
+        // A subagent reading another PR: that one isn't the thread's.
+        const taskId = `toolu_${randomUUID().slice(0, 8)}`;
+        const childId = `toolu_${randomUUID().slice(0, 8)}`;
+        this.assistant([{ type: "tool_use", id: taskId, name: "Task", input: { description: "Compare with PR 99", prompt: "Read octo/other#99" } }]);
+        await wait(300);
+        this.assistant([{ type: "tool_use", id: childId, name: "Bash", input: { command: "gh pr view 99 -R octo/other" } }], taskId);
+        this.toolResult(childId, "title:\tSomething else\nstate:\tOPEN", false, taskId);
+        this.toolResult(taskId, "PR 99 is unrelated.", false);
+        const create = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: 'gh pr create --title "Add retries" --body "Retries failed uploads."', description: "Open a PR" } };
+        this.assistant([{ type: "tool_use", id: create.id, name: "Bash", input: create.input }]);
+        await callTool(create.id, "Bash", create.input, "https://github.com/octo/demo/pull/13\n");
+        const jira = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { cloudId: "https://acme.atlassian.net", issueIdOrKey: "DEMO-7" } };
+        this.assistant([{ type: "tool_use", id: jira.id, name: "mcp__claude_ai_Atlassian__getJiraIssue", input: jira.input }]);
+        await callTool(
+          jira.id,
+          "mcp__claude_ai_Atlassian__getJiraIssue",
+          jira.input,
+          // MCP results come as content blocks, unlike Bash's plain text.
+          [{ type: "text", text: JSON.stringify({ key: "DEMO-7", fields: { summary: "Retry failed uploads", status: { name: "In Progress" } } }) }],
+        );
+        await wait(300);
+        this.assistant([{ type: "text", text: "I reviewed octo/demo#12, opened octo/demo#13 for DEMO-7." }]);
       } else if (lower.includes("agent")) {
         steps++;
         const taskId = `toolu_${randomUUID().slice(0, 8)}`;
@@ -314,6 +418,19 @@ export function useFakeTranscriptFile(file: string): void {
   if (!existsSync(file)) return;
   for (const [id, uuids] of Object.entries(JSON.parse(readFileSync(file, "utf8")) as Record<string, string[]>)) transcripts.set(id, uuids);
 }
+
+/** The fake agent's PR triggers: what each runs, and for merging and closing, what it does to the thread's PR in the fake GitHub. */
+const PR_TRIGGERS = {
+  openpr: { command: (branch: string) => `git push -u origin ${branch} && gh pr create --fill`, description: "Open a PR" },
+  mergepr: { command: () => "gh pr merge --squash", description: "Merge the PR", state: "merged", done: "Squashed and merged" },
+  closepr: { command: () => "gh pr close", description: "Close the PR", state: "closed", done: "Closed" },
+} as const;
+
+/** What a PR trigger's command printed, and the PR it merged or closed. */
+type PrOutcome = { text: string; failed: boolean; changed?: FakeItem };
+
+/** A tool result's content: plain text, or content blocks as MCP tools return. */
+type ToolOutput = string | Record<string, unknown>[];
 
 /** The fake account's plan usage, shared by every fake session like a real account's is. */
 interface FakeWindow {

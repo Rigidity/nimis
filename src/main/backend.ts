@@ -9,6 +9,8 @@ import {
   type BackendEvent,
   type CreateThreadInput,
   type EffortLevel,
+  type LinkRole,
+  type LinkSource,
   type PermissionMode,
   type PlanUsage,
   type Project,
@@ -18,15 +20,18 @@ import {
   type Thread,
   type SetupEnv,
   type ThreadEvent,
+  type ThreadLink,
   type ThreadQueue,
   cleanupDueAt,
   isBusy,
   isSettingUp,
   resultFailed,
   resultFailure,
+  toolResultText,
   usageAt,
 } from "@shared/types";
-import type { StoredQueuedMessage, Store } from "./db";
+import { publicLink, type StoredQueuedMessage, type Store } from "./db";
+import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
 import {
   addWorktree,
   deleteBranch,
@@ -36,6 +41,7 @@ import {
   isValidBranchPrefix,
   listBranches,
   listRemoteBranches,
+  listRemotes,
   listWorktrees,
   realPath,
   removeWorktree,
@@ -44,6 +50,23 @@ import {
   slugify,
   workAtRisk,
 } from "./git";
+import {
+  type Detection,
+  type FoundLink,
+  githubLink,
+  type LinkContext,
+  linksInBranch,
+  linksInToolCall,
+  linksInUserText,
+  mayLink,
+  mergeLink,
+  normalizeJiraSite,
+  parseGitHubRef,
+  parseLinkTarget,
+  pickGitHubRepo,
+  type ToolCall,
+} from "./links";
+import { nimisMcp } from "./mcp";
 import { type AgentRunner, readTranscript, type RunnerFactory, ThreadRunner, type TranscriptReader } from "./runner";
 import { answeredUuids, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost } from "./usage";
@@ -79,6 +102,21 @@ const STOP_TIMEOUT_MS = 5000;
  */
 const BRANCH_NAME_WAIT_MS = 4000;
 
+/** How long creating a thread waits to learn the project's GitHub repository before going ahead without it. */
+const REPO_LOOKUP_WAIT_MS = 2000;
+
+/**
+ * How many messages in a row threads may pass to each other (through nimis's tools) before a user
+ * writes in between, so two agents can't keep each other running, and spending, on their own.
+ */
+export const MAX_AGENT_HOPS = 10;
+
+/**
+ * How many threads agents may start, between them, from one message of the user's (a thread's agent
+ * starting threads whose agents start threads...), so a fan-out can't run away either.
+ */
+export const MAX_AGENT_THREADS = 10;
+
 /** How often settled threads are checked for cleanup. */
 const SWEEP_INTERVAL_MS = 60_000;
 
@@ -100,13 +138,21 @@ const QUEUE_PAUSED = {
   ended: "The session ended before the turn finished.",
   settled: "The thread was settled.",
 };
+/** How often unsettled threads' GitHub links are checked (they're checked after each turn too). */
+const GITHUB_POLL_MS = 180_000;
+
+/** A PR's states before and after it's done with: auto-settle watches for the move from one to the other. */
+const OPEN_STATES = new Set<string | null>(["open", "draft"]);
+const DONE_STATES = new Set<string | null>(["merged", "closed"]);
 
 export interface BackendOptions {
   /** Overrides BRANCH_NAME_WAIT_MS; tests use a short wait. */
   branchNameWaitMs?: number;
   /** Overrides SWEEP_INTERVAL_MS. 0 turns off the timer (and the sweep at startup); tests call sweepSettled() themselves. */
   sweepIntervalMs?: number;
-  /** The clock settling and cleanup go by; tests move it forward. */
+  /** Overrides GITHUB_POLL_MS. 0 turns off the timer (and the check at startup); tests call refreshLinks() themselves. */
+  githubPollIntervalMs?: number;
+  /** The clock settling, cleanup and GitHub's back-off go by; tests move it forward. */
   now?: () => number;
   /** Overrides RESUME_GAP_MS; tests use a short gap. */
   resumeGapMs?: number;
@@ -124,6 +170,9 @@ export const DEFAULT_SETTINGS: Settings = {
   cleanUpSettled: true,
   cleanUpSettledAfterHours: 72,
   resumeOnLaunch: true,
+  jiraSite: "",
+  autoLink: true,
+  autoSettleMerged: true,
 };
 
 interface PendingApproval {
@@ -140,6 +189,16 @@ type SetupStart =
   | { kind: "new"; naming: Promise<void>; since: number }
   /** The worktree was created before nimis quit during the setup script: run the script again in it. */
   | { kind: "rerun"; worktreePath: string; branch: string };
+
+/**
+ * A run of messages and threads agents started among themselves, begun by one of the user's messages:
+ * how many agent-sent messages led to a thread's latest one (0 for the user's own), and how many
+ * threads agents have started in the run so far (shared by every thread in it).
+ */
+interface AgentChain {
+  hops: number;
+  budget: { threads: number };
+}
 
 /** A worktree thread that's still being created and set up. */
 interface Setup {
@@ -158,6 +217,15 @@ class ThreadKeptError extends Error {
     super(`${reason} The thread was kept.${detail ? `\n${detail}` : ""}`);
     this.reason = detail ? `${reason}\n${detail}` : reason;
   }
+}
+
+/**
+ * The repository and number of a GitHub link worth asking GitHub about: one not yet merged or closed,
+ * with a number GitHub could have (one it can't would fail the whole repository's query). Else null.
+ */
+function pollable(link: ThreadLink): { repo: string; number: number } | null {
+  const item = parseGitHubRef(link.ref);
+  return item && isIssueNumber(item.number) && !DONE_STATES.has(link.state) ? item : null;
 }
 
 function errorMessage(err: unknown): string {
@@ -244,14 +312,54 @@ export class Backend {
    * sent once that turn's result arrives, so it comes after the stopped turn in the timeline.
    */
   private forcing = new Map<string, string>();
+  /** Each project's GitHub repository (the one gh uses, see pickGitHubRepo, or null), by project path, once looked up. */
+  private githubRepos = new Map<string, string | null>();
+  private githubRepoLookups = new Map<string, Promise<string | null>>();
+  /** Tool calls that may show a link once their result arrives (see mayLink), by thread and tool-use id. */
+  private linkCalls = new Map<string, Map<string, ToolCall>>();
+  /** Threads whose agent settled them through nimis's tools: they're settled once their turn ends (see settleWhenTurnEnds). */
+  private settleAfterTurn = new Set<string>();
+  /** The chain each thread's latest message belongs to, for the limits on agents working among themselves. */
+  private agentChains = new Map<string, AgentChain>();
+  /** The GitHub check in progress, if any (see refreshLinks), and what's been asked for since it started. */
+  private refreshing: Promise<void> | null = null;
+  private refreshAll = false;
+  private refreshWanted = new Set<string>();
+  private refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Asks GitHub, backing off when it can't. */
+  private githubAsker: GitHubAsker;
+  /**
+   * While GitHub is being asked, the links ("threadId lowercase-ref") changed meanwhile (detection saw
+   * one merged, say): they know better than the answer, which is from before.
+   */
+  private changedDuringCheck: Set<string> | null = null;
+  /**
+   * Threads one of whose PRs was seen being merged or closed, waiting to be settled (see autoSettle):
+   * usually just until their turn ends.
+   */
+  private settleWaiting = new Set<string>();
+  /**
+   * Threads whose last turn the user stopped, or that was cut off (by nimis quitting, say). Like one that failed (its
+   * status is "error"), such a thread needs a look, so it isn't settled on its own until a turn ends
+   * well. Only kept in memory: a stop before a restart is forgotten.
+   */
+  private lastTurnStopped = new Set<string>();
+  /**
+   * The open (or unknown) GitHub links, by lowercase ref, of threads taken back from settled, until
+   * GitHub has been asked about them. They went unchecked while settled, so a merge seen before then
+   * may have happened then, and doesn't settle the thread again.
+   */
+  private uncheckedSinceSettled = new Map<string, Set<string>>();
 
   constructor(
     private store: Store,
     private emit: (event: BackendEvent) => void,
     private createRunner: RunnerFactory = (thread, hooks) => new ThreadRunner(thread, hooks),
     private titler: Titler = new SdkTitler(),
+    github: GitHub = new GhCli(),
     private options: BackendOptions = {},
   ) {
+    this.githubAsker = new GitHubAsker(github, () => this.now());
     this.usage = store.getValue<PlanUsage>(USAGE_KEY);
     this.calibration = store.getValue<Calibration>(CALIBRATION_KEY) ?? {};
     // Threads resumed after the last start whose resumed turn never ended: nimis didn't quit cleanly
@@ -285,6 +393,10 @@ export class Backend {
     // Catch up on cleanups that came due while nimis was closed, then keep checking.
     const interval = options.sweepIntervalMs ?? SWEEP_INTERVAL_MS;
     if (interval > 0) this.scheduleSweep(0, interval);
+    for (const project of store.listProjects()) void this.lookUpGitHubRepo(project.path);
+    // Catch up on PRs merged while nimis was closed, then keep checking.
+    const poll = options.githubPollIntervalMs ?? GITHUB_POLL_MS;
+    if (poll > 0) this.scheduleRefresh(0, poll);
   }
 
   private now(): number {
@@ -297,6 +409,9 @@ export class Backend {
    */
   private cutOff(threadId: string, text: string, keep: string[] = []): void {
     this.endTurnWithError(threadId, text, keep);
+    // A turn a quit cut off, and that wasn't resumed, never finished: like a stopped one, it needs a
+    // look before the thread settles on its own (see autoSettle).
+    this.lastTurnStopped.add(threadId);
     // A thread already in error (a delete that went partway, say) says so rather than looking ready.
     if (this.store.getThread(threadId)?.status !== "error") this.update(threadId, { status: "idle" });
   }
@@ -554,31 +669,43 @@ export class Backend {
     if (patch.branchPrefix !== undefined && !(await isValidBranchPrefix(patch.branchPrefix))) {
       throw new Error(`"${patch.branchPrefix}" can't start a git branch name. Use something like "nimis/" or "yourname/".`);
     }
+    let jiraSite: string | null = null;
+    if (patch.jiraSite !== undefined) {
+      jiraSite = normalizeJiraSite(patch.jiraSite);
+      if (jiraSite === null) throw new Error(`"${patch.jiraSite}" isn't a Jira site. Use its address, like "https://acme.atlassian.net".`);
+      patch = { ...patch, jiraSite };
+    }
     for (const [key, value] of Object.entries(patch)) {
       if (key in DEFAULT_SETTINGS) this.store.setSetting(key, value);
     }
+    if (jiraSite) this.fillJiraUrls(jiraSite);
     return this.getSettings();
   }
 
   // Projects
 
   listProjects(): Project[] {
-    return this.store.listProjects();
+    return this.store.listProjects().map((p) => this.withGitHubRepo(p));
+  }
+
+  private withGitHubRepo(project: Project): Project {
+    return { ...project, githubRepo: this.githubRepos.get(project.path) ?? null };
   }
 
   async addProject(path: string): Promise<Project> {
     const existing = this.store.findProjectByPath(path);
-    if (existing) return existing;
+    if (existing) return this.withGitHubRepo(existing);
     if (!(await isGitRepo(path))) throw new Error(`${path} is not a git repository.`);
     const project = this.store.insertProject({ id: randomUUID(), name: basename(path), path, setupScript: "", createdAt: Date.now() });
     this.emit({ type: "projects-changed" });
+    void this.lookUpGitHubRepo(path);
     return project;
   }
 
   updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript">>): Project {
     this.store.updateProject(id, patch);
     this.emit({ type: "projects-changed" });
-    return this.store.getProject(id)!;
+    return this.withGitHubRepo(this.store.getProject(id)!);
   }
 
   reorderProjects(ids: string[]): void {
@@ -607,6 +734,10 @@ export class Backend {
     return this.store.listThreads(projectId);
   }
 
+  getThread(threadId: string): Thread | undefined {
+    return this.store.getThread(threadId);
+  }
+
   /** Reorders without touching `updatedAt`: moving a thread isn't activity in it. */
   reorderThreads(projectId: string, ids: string[]): void {
     this.store.reorderThreads(projectId, ids);
@@ -617,12 +748,28 @@ export class Backend {
     return this.store.listEvents(threadId);
   }
 
-  async createThread(input: CreateThreadInput): Promise<Thread> {
+  /** `fromThread` is the thread whose agent started this one through nimis's tools. */
+  async createThread(input: CreateThreadInput, fromThread?: string): Promise<Thread> {
     const project = this.store.getProject(input.projectId);
     if (!project) throw new Error("Unknown project.");
     const settings = this.getSettings();
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A thread needs a first message.");
+    const chain = this.chainFrom(fromThread, true);
+    try {
+      // Up to date before the thread's first links are found, so they land where they were found. A
+      // stuck filesystem mustn't hold up the thread, though; detection waits for it then.
+      await Promise.race([this.lookUpGitHubRepo(project.path), sleep(REPO_LOOKUP_WAIT_MS, undefined, { ref: false })]);
+      if (!this.store.getProject(project.id)) throw new Error("Unknown project.");
+      // The thread that asked was deleted or settled meanwhile, so nothing wants this one any more.
+      if (fromThread !== undefined && (!this.runners.has(fromThread) || this.deleting.has(fromThread))) {
+        throw new Error("The thread that asked for this one has stopped.");
+      }
+    } catch (err) {
+      // Give back the place chainFrom kept for it.
+      if (fromThread !== undefined) chain.budget.threads--;
+      throw err;
+    }
 
     const now = Date.now();
     const id = randomUUID();
@@ -648,9 +795,11 @@ export class Backend {
       createdAt: now,
       updatedAt: now,
     });
+    this.agentChains.set(id, chain);
     this.emit({ type: "thread-updated", thread });
     const uuid = randomUUID();
     this.appendEvent(id, { kind: "user", text: prompt, uuid });
+    this.detectLinks(id, (ctx) => linksInUserText(prompt, ctx));
 
     if (thread.workspace === "worktree") {
       // Name it alongside the fetch, so the branch can be named after the title (see setUpWorktree).
@@ -728,7 +877,7 @@ export class Backend {
    * what happened instead of leaving it "setting up".
    */
   private setupAborted(threadId: string): void {
-    if (this.quitting || !this.store.getThread(threadId)) return;
+    if (this.quitting || !this.store.hasThread(threadId)) return;
     this.appendEvent(threadId, { kind: "error", text: "Setup was cancelled.", during: "setup" });
     this.update(threadId, { status: "error", error: "Setup was cancelled." });
   }
@@ -771,6 +920,7 @@ export class Backend {
         return null;
       }
       this.update(thread.id, { worktreePath, branch, cwd: worktreePath, status: "setting-up" });
+      this.detectLinks(thread.id, (ctx) => linksInBranch(branch, this.store.jiraProjects(), ctx));
       return { worktreePath, branch };
     } finally {
       // Recorded on the thread, removed, or never created. Only a crash or a kill leaves it for the next start.
@@ -841,13 +991,20 @@ export class Backend {
   /**
    * Sends a message, or queues it while the thread is busy. It's also queued behind messages already
    * waiting (one held for editing, say), unless the queue is paused: then it goes straight away.
+   * `fromThread` is the thread whose agent sent it through nimis's tools; the user's own messages have none.
    */
-  sendMessage(threadId: string, text: string): void {
+  sendMessage(threadId: string, text: string, fromThread?: string): void {
     const thread = this.mustThread(threadId);
     this.checkCanSend(thread);
     const trimmed = text.trim();
     if (!trimmed) return;
-    // Writing to a settled thread means you're back on it.
+    // The latest message's chain counts, even while the thread works on earlier ones (or the message
+    // waits in its queue): keeping theirs would let two busy threads pass messages back and forth
+    // without ever reaching the limit.
+    this.agentChains.set(threadId, this.chainFrom(fromThread, false));
+    // Writing to a settled thread means you're back on it, and to one about to settle, that it isn't
+    // done, even if the message waits in the queue.
+    this.cancelSettleAfterTurn(threadId);
     if (thread.settledAt !== null) this.unsettleThread(threadId);
     const waiting = this.store.listQueue(threadId).length > 0 && !this.queuePaused.has(threadId);
     if (!this.resumes.has(threadId) && (isBusy(thread.status) || waiting)) {
@@ -878,6 +1035,7 @@ export class Backend {
   private sendNow(threadId: string, text: string, steer = false): void {
     const uuid = randomUUID();
     this.appendEvent(threadId, { kind: "user", text, uuid });
+    this.detectLinks(threadId, (ctx) => linksInUserText(text, ctx));
     // Waiting to be resumed after a restart: the resume sends it along with the rest.
     const held = this.resumes.get(threadId);
     if (held) held.push({ text, uuid });
@@ -1048,6 +1206,31 @@ export class Backend {
   }
 
   /**
+   * The chain a message (or a new thread's prompt) sent by `fromThread`'s agent belongs to; a new one
+   * for the user's own. Throws past MAX_AGENT_HOPS, or for a new thread past MAX_AGENT_THREADS, and
+   * otherwise counts the new thread at once, so calls made together can't all slip under the limit.
+   */
+  private chainFrom(fromThread: string | undefined, newThread: boolean): AgentChain {
+    if (fromThread === undefined) return { hops: 0, budget: { threads: 0 } };
+    let parent = this.agentChains.get(fromThread);
+    if (!parent) {
+      // It has had no message since nimis started, so it's as if the user had written to it.
+      parent = { hops: 0, budget: { threads: 0 } };
+      this.agentChains.set(fromThread, parent);
+    }
+    if (parent.hops >= MAX_AGENT_HOPS) {
+      throw new Error(`Threads have passed ${MAX_AGENT_HOPS} messages in a row to each other without the user writing in between. Ask the user before going on.`);
+    }
+    if (newThread) {
+      if (parent.budget.threads >= MAX_AGENT_THREADS) {
+        throw new Error(`Agents have started ${MAX_AGENT_THREADS} threads since the user last wrote. Ask the user before starting more.`);
+      }
+      parent.budget.threads++;
+    }
+    return { hops: parent.hops + 1, budget: parent.budget };
+  }
+
+  /**
    * Sends a message to the thread's session, starting the session if it isn't running.
    * `userMessages` is how many of the user's messages it stands for (see `pending`).
    */
@@ -1057,6 +1240,7 @@ export class Backend {
       const thread = this.mustThread(threadId);
       const created: AgentRunner = (runner = this.createRunner(thread, {
         onMessage: (m) => this.onSdkMessage(threadId, m),
+        nimis: nimisMcp(this, threadId),
         requestApproval: (toolName, input, toolUseId, reason, signal) =>
           this.requestApproval(threadId, toolName, input, toolUseId, reason, signal),
         onExit: (error) => {
@@ -1079,6 +1263,7 @@ export class Backend {
           if (isBusy(current.status)) {
             this.endTurnWithError(threadId, "The session ended before this turn finished.");
             this.pauseQueue(threadId, QUEUE_PAUSED.ended);
+            this.lastTurnStopped.add(threadId);
           }
           // An idle session ending (a settle, say) isn't activity in the thread.
           if (current.status !== "error" && current.status !== "idle") {
@@ -1118,6 +1303,8 @@ export class Backend {
       const wasInterrupted = this.interrupted.delete(threadId);
       const failed = resultFailed(message);
       if (wasInterrupted && failed) this.appendEvent(threadId, { kind: "interrupted" });
+      if (wasInterrupted) this.lastTurnStopped.add(threadId);
+      else this.lastTurnStopped.delete(threadId);
       const stillBusy = this.answered(threadId, answeredUuids(message));
       const error = failed && !wasInterrupted ? resultFailure(message) : null;
       // A queued follow-up is still running even if this turn failed; the failure stays in the timeline.
@@ -1129,8 +1316,22 @@ export class Backend {
     if (message.type === "assistant" || message.type === "user" || message.type === "result" || (message.type === "system" && message.subtype === "init")) {
       this.appendEvent(threadId, { kind: "sdk", message });
     }
-    // A finished turn may have shown what the thread is really about.
-    if (message.type === "result" && !this.pending.has(threadId)) void this.autoRetitle(threadId);
+    // Subagents (reviewers, explorers) read plenty of PRs and tickets that aren't the thread's.
+    if ((message.type === "assistant" || message.type === "user") && !message.parent_tool_use_id) this.detectInToolCalls(threadId, message);
+    if (message.type === "result") {
+      const waiting = this.pending.has(threadId) || this.store.listQueue(threadId).length > 0;
+      // The agent settled its own thread during this turn. A failed turn, or a message waiting for the
+      // next one (sent to the session or still queued), means it isn't done after all.
+      if (this.settleAfterTurn.delete(threadId) && !waiting && !resultFailed(message)) {
+        this.settleQuietly(threadId);
+        return;
+      }
+      if (!waiting) {
+        // A finished turn may have shown what the thread is really about, and opened or merged a PR.
+        void this.autoRetitle(threadId);
+        void this.refreshLinks(threadId);
+      }
+    }
     if (message.type === "result") this.afterResult(threadId, resultFailed(message));
   }
 
@@ -1228,7 +1429,7 @@ export class Backend {
   }
 
   private clearPartial(threadId: string): void {
-    if (this.partials.delete(threadId) && this.store.getThread(threadId)) this.emit({ type: "thread-partial", threadId, text: null });
+    if (this.partials.delete(threadId) && this.store.hasThread(threadId)) this.emit({ type: "thread-partial", threadId, text: null });
   }
 
   async interruptThread(threadId: string): Promise<void> {
@@ -1246,6 +1447,8 @@ export class Backend {
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
     this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
     this.interrupted.add(threadId);
+    // Stopped by hand, the thread isn't done; it shouldn't settle when the turn ends.
+    this.cancelSettleAfterTurn(threadId);
     await runner.interrupt();
   }
 
@@ -1379,6 +1582,11 @@ export class Backend {
 
   // Settling
 
+  /** Settles a thread, logging a failure rather than rejecting. */
+  private settleQuietly(threadId: string): void {
+    this.settleThread(threadId).catch((err) => console.warn(`[nimis] Couldn't settle thread ${threadId}: ${errorMessage(err)}`));
+  }
+
   /**
    * Marks a thread as done for now. Its session stops (cutting off a running turn and cancelling any
    * approval), it isn't named again, and automatic cleanup may delete it once it's due.
@@ -1390,6 +1598,7 @@ export class Backend {
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
     this.cancelTitling(threadId);
     this.cleanupTried.delete(threadId);
+    this.settleWaiting.delete(threadId);
     if (this.resumes.has(threadId)) {
       // Settled before its session was resumed: it's done, so it isn't resumed, nor are messages held for it sent.
       this.resumes.delete(threadId);
@@ -1401,15 +1610,41 @@ export class Backend {
     await this.stopRunner(threadId);
   }
 
+  /**
+   * Settles a thread once its current turn ends, for an agent settling its own thread: settling now
+   * would stop the session in the middle of the tool call. A thread that isn't working settles now.
+   * It doesn't settle if the turn fails or is stopped, the session ends, or a message or an unsettle
+   * arrives first.
+   */
+  settleWhenTurnEnds(threadId: string): Promise<void> {
+    const thread = this.mustThread(threadId);
+    if (!isBusy(thread.status) || !this.runners.has(threadId)) return this.settleThread(threadId);
+    this.settleAfterTurn.add(threadId);
+    return Promise.resolve();
+  }
+
+  /** Forgets that a thread was to be settled once its turn ends, by its agent or for its merged PRs: it isn't done after all. */
+  private cancelSettleAfterTurn(threadId: string): void {
+    this.settleAfterTurn.delete(threadId);
+    this.settleWaiting.delete(threadId);
+  }
+
   /** Takes a thread back from the settled threads, to the top of its project. */
   unsettleThread(threadId: string): void {
     const thread = this.mustThread(threadId);
+    this.cancelSettleAfterTurn(threadId);
     if (thread.settledAt === null) return;
     // Cleanup may be deleting it right now; taking it back must not leave you a thread about to vanish.
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
     this.cleanupTried.delete(threadId);
     this.store.moveThreadToTop(threadId);
     this.update(threadId, { settledAt: null, cleanupBlocked: null, updatedAt: thread.updatedAt });
+    // Catch up at once, so a PR merged from here on (by the turn a reply starts, say) counts again.
+    const unchecked = thread.links.filter((l) => pollable(l)).map((l) => l.ref.toLowerCase());
+    if (unchecked.length) {
+      this.uncheckedSinceSettled.set(threadId, new Set(unchecked));
+      void this.refreshLinks(threadId);
+    }
   }
 
   private scheduleSweep(delay: number, interval: number): void {
@@ -1474,7 +1709,7 @@ export class Backend {
       return Promise.reject(new Error("Cleanup is removing this thread and its worktree right now. Try again in a moment if it's still here."));
     }
     if (inProgress) return inProgress;
-    if (!this.store.getThread(threadId)) return Promise.reject(new Error("Unknown thread."));
+    if (!this.store.hasThread(threadId)) return Promise.reject(new Error("Unknown thread."));
     const deletion = this.deleteThreadNow(threadId, removeWorktreeToo).finally(() => this.deleting.delete(threadId));
     this.deleting.set(threadId, deletion);
     return deletion;
@@ -1532,6 +1767,10 @@ export class Backend {
     this.forgetQueue(threadId);
     this.store.deleteThread(threadId);
     this.cleanupTried.delete(threadId);
+    this.agentChains.delete(threadId);
+    this.settleWaiting.delete(threadId);
+    this.uncheckedSinceSettled.delete(threadId);
+    this.lastTurnStopped.delete(threadId);
     this.emit({ type: "thread-deleted", threadId });
     return { keptBranch };
   }
@@ -1590,6 +1829,8 @@ export class Backend {
   shutdown(): void {
     this.quitting = true;
     if (this.sweepTimer) clearTimeout(this.sweepTimer);
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.githubAsker.stop();
     // Nothing will wait for setup scripts, so kill them outright, including ones already being cancelled.
     for (const setup of this.setups.values()) {
       setup.kill.abort();
@@ -1603,6 +1844,324 @@ export class Backend {
     // A clean quit: whatever was resumed automatically can be resumed again at the next start.
     this.autoResumed.clear();
     this.store.setSetting(AUTO_RESUMED_KEY, []);
+  }
+
+  // Links
+
+  /**
+   * Links an issue, PR or ticket to a thread by hand (see NimisApi.addLink). `source` is "agent" when
+   * a thread's agent asks through nimis's tools.
+   */
+  async addLink(threadId: string, target: string, role?: LinkRole, source: Exclude<LinkSource, "auto"> = "user"): Promise<ThreadLink> {
+    const thread = this.mustThread(threadId);
+    const ctx = await this.linkContext(thread.projectId);
+    const found = parseLinkTarget(target, ctx);
+    if (!found) {
+      if (!ctx.repo && /^#\d+$/.test(target.trim())) {
+        throw new Error(`This project has no GitHub remote to look up ${target.trim()} in. Use owner/repo${target.trim()} or the URL.`);
+      }
+      throw new Error(`"${target.trim()}" isn't a GitHub issue or PR, or a Jira ticket. Use a URL, owner/repo#12, #12 or a key like ABC-123.`);
+    }
+    if (found.kind === "jira" && found.url) this.learnJiraSite(normalizeJiraSite(found.url));
+    const link = this.saveLinks(threadId, [{ ...found, role }], source)[0];
+    if (!link) throw new Error("Unknown thread.");
+    return link;
+  }
+
+  /** Removes a link from a thread. It's kept, dismissed, so detection doesn't link it again. */
+  removeLink(threadId: string, linkId: string, source: Exclude<LinkSource, "auto"> = "user"): void {
+    const link = this.mustLink(threadId, linkId);
+    if (link.dismissed) return;
+    this.store.saveLink({ ...link, dismissed: true, source, updatedAt: Date.now() });
+    this.emitThread(threadId);
+  }
+
+  /** Changes what the thread is doing with a link. The link becomes the user's (or agent's), so detection leaves it be. */
+  setLinkRole(threadId: string, linkId: string, role: LinkRole, source: Exclude<LinkSource, "auto"> = "user"): void {
+    const link = this.mustLink(threadId, linkId);
+    if (link.dismissed) throw new Error("That link was removed from the thread.");
+    if (link.role === role && link.source === source) return;
+    this.store.saveLink({ ...link, role, source, updatedAt: Date.now() });
+    this.emitThread(threadId);
+  }
+
+  /**
+   * Finds one of a thread's links by what `addLink` takes (a URL, "owner/repo#12", "#12" in the
+   * project's GitHub repository, a Jira key). Without a GitHub repository, "#12" matches the one link
+   * numbered 12, if just one is.
+   */
+  async findLink(threadId: string, target: string): Promise<ThreadLink> {
+    const thread = this.mustThread(threadId);
+    const ref = parseLinkTarget(target, await this.linkContext(thread.projectId))?.ref.toLowerCase();
+    const byRef = ref ? thread.links.filter((l) => l.ref.toLowerCase() === ref) : [];
+    const wanted = target.trim();
+    const matches = byRef.length || !/^#\d+$/.test(wanted) ? byRef : thread.links.filter((l) => l.kind !== "jira" && l.ref.endsWith(wanted));
+    if (matches.length === 1) return matches[0];
+    const refs = thread.links.map((l) => l.ref).join(", ") || "none";
+    throw new Error(matches.length ? `Several links are ${wanted}: ${refs}. Use the full ref.` : `The thread has no link ${wanted}. Its links: ${refs}.`);
+  }
+
+  /** A thread's recent events that can hold a message (see Store.listMessageEvents), oldest first. */
+  recentMessageEvents(threadId: string, limit: number): StoredEvent[] {
+    return this.store.listMessageEvents(threadId, limit);
+  }
+
+  private mustLink(threadId: string, linkId: string) {
+    if (!this.store.hasThread(threadId)) throw new Error("Unknown thread.");
+    const link = this.store.getLink(linkId);
+    if (!link || link.threadId !== threadId) throw new Error("Unknown link.");
+    return link;
+  }
+
+  /**
+   * Stores links found for a thread, merged with what it has (see mergeLink). A new one is recorded
+   * in the timeline where it was found. Returns each link as stored, in order; empty if the thread is gone.
+   */
+  private saveLinks(threadId: string, found: FoundLink[], source: LinkSource): ThreadLink[] {
+    if (!this.store.hasThread(threadId)) return [];
+    const now = Date.now();
+    let changed = false;
+    let done = false;
+    const saved = found.map((f) => {
+      const existing = this.store.findLink(threadId, f.ref);
+      const { record, change } = mergeLink(existing, f, source, { id: randomUUID(), threadId, now });
+      if (change) {
+        this.store.saveLink(record);
+        changed = true;
+        this.changedDuringCheck?.add(`${threadId} ${record.ref.toLowerCase()}`);
+      }
+      if (change === "added") this.appendEvent(threadId, { kind: "linked", link: publicLink(record) });
+      // Seen being merged or closed just now, not linked that way: that's what auto-settle waits for.
+      if (change === "updated" && record.kind === "github-pr" && OPEN_STATES.has(existing!.state) && DONE_STATES.has(record.state) && !this.uncheckedSinceSettled.get(threadId)?.has(record.ref.toLowerCase())) {
+        done = true;
+      }
+      return publicLink(record);
+    });
+    if (changed) this.emitThread(threadId);
+    if (done) {
+      this.settleWaiting.add(threadId);
+      this.autoSettle(threadId);
+    }
+    return saved;
+  }
+
+  /**
+   * Runs automatic detection for a thread, if it's on, and stores what it finds. Runs at once when
+   * the project's GitHub repository is known, otherwise once it has been looked up. Never throws.
+   */
+  private detectLinks(threadId: string, detect: (ctx: LinkContext) => Detection): void {
+    const projectId = this.store.getThread(threadId)?.projectId;
+    if (!projectId || !this.getSettings().autoLink) return;
+    const run = (ctx: LinkContext) => {
+      const { links, jiraSite } = detect(ctx);
+      this.learnJiraSite(jiraSite);
+      if (links.length) this.saveLinks(threadId, links, "auto");
+    };
+    const report = (err: unknown) => console.warn(`[nimis] Couldn't link thread ${threadId}: ${errorMessage(err)}`);
+    const ctx = this.linkContext(projectId);
+    try {
+      if (ctx instanceof Promise) ctx.then(run).catch(report);
+      else run(ctx);
+    } catch (err) {
+      report(err);
+    }
+  }
+
+  /** Remembers this message's tool calls that may link something, and checks the results of earlier ones. */
+  private detectInToolCalls(threadId: string, message: Extract<SDKMessage, { type: "assistant" | "user" }>): void {
+    const content = message.message.content;
+    if (!Array.isArray(content)) return;
+    // Whether automatic linking is on is checked when a result arrives (see detectLinks).
+    for (const block of content as unknown as { type: string; [key: string]: unknown }[]) {
+      if (block.type === "tool_use" && typeof block.name === "string" && mayLink(block.name)) {
+        const calls = this.linkCalls.get(threadId) ?? new Map<string, ToolCall>();
+        calls.set(String(block.id), { name: block.name, input: (block.input ?? {}) as Record<string, unknown> });
+        this.linkCalls.set(threadId, calls);
+      } else if (block.type === "tool_result") {
+        const calls = this.linkCalls.get(threadId);
+        const call = calls?.get(String(block.tool_use_id));
+        if (!call) continue;
+        calls!.delete(String(block.tool_use_id));
+        // A call that failed (or was denied) didn't show anything about what it named.
+        if (block.is_error) continue;
+        const result = toolResultText(block.content);
+        this.detectLinks(threadId, (ctx) => linksInToolCall(call, result, ctx));
+      }
+    }
+  }
+
+  /** What links in a project's threads resolve against; a promise until its GitHub repository has been looked up. */
+  private linkContext(projectId: string): LinkContext | Promise<LinkContext> {
+    const path = this.store.getProject(projectId)?.path;
+    const withRepo = (repo: string | null): LinkContext => ({ repo, jiraSite: this.getSettings().jiraSite });
+    if (!path) return withRepo(null);
+    if (this.githubRepos.has(path)) return withRepo(this.githubRepos.get(path)!);
+    return (this.githubRepoLookups.get(path) ?? this.lookUpGitHubRepo(path)).then(withRepo);
+  }
+
+  /**
+   * Looks up a project's GitHub repository (again, so a remote added since counts); detection uses
+   * the last answer meanwhile. Done when nimis starts, when a project is added and when a thread is
+   * created, so detection rarely waits for it and a thread's links land where they were found.
+   */
+  private lookUpGitHubRepo(path: string): Promise<string | null> {
+    const lookup: Promise<string | null> = listRemotes(path)
+      .then(pickGitHubRepo)
+      .then((repo) => {
+        const changed = (this.githubRepos.get(path) ?? null) !== repo;
+        this.githubRepos.set(path, repo);
+        // Projects show their links' refs relative to their repository.
+        if (changed) this.emit({ type: "projects-changed" });
+        if (this.githubRepoLookups.get(path) === lookup) this.githubRepoLookups.delete(path);
+        return repo;
+      });
+    this.githubRepoLookups.set(path, lookup);
+    return lookup;
+  }
+
+  // Link status
+
+  private scheduleRefresh(delay: number, interval: number): void {
+    this.refreshTimer = setTimeout(() => {
+      void this.refreshLinks().finally(() => {
+        if (!this.quitting) this.scheduleRefresh(interval, interval);
+      });
+    }, delay);
+    this.refreshTimer.unref?.();
+  }
+
+  /**
+   * Asks GitHub about the GitHub links of every unsettled thread, or just `threadId`'s: their state,
+   * title and kind (a "#12" linked as an issue may be a PR), skipping ones already merged or closed.
+   * Links the PRs opened from each thread's branch too, if automatic linking is on. Then settles
+   * threads whose PRs were seen being merged or closed, once they're idle (see autoSettle). Checks
+   * never overlap; one asked for meanwhile runs after. Never rejects.
+   */
+  refreshLinks(threadId?: string): Promise<void> {
+    if (this.quitting) return Promise.resolve();
+    if (threadId === undefined) this.refreshAll = true;
+    else this.refreshWanted.add(threadId);
+    this.refreshing ??= this.refreshLoop();
+    return this.refreshing;
+  }
+
+  private async refreshLoop(): Promise<void> {
+    while (!this.quitting && (this.refreshAll || this.refreshWanted.size)) {
+      const only = this.refreshAll ? undefined : new Set(this.refreshWanted);
+      this.refreshAll = false;
+      this.refreshWanted.clear();
+      try {
+        await this.refreshNow(only);
+      } catch (err) {
+        console.warn(`[nimis] Couldn't check linked issues and PRs: ${errorMessage(err)}`);
+      }
+      // Threads that were busy when their PRs were merged may be idle by now.
+      for (const id of [...this.settleWaiting]) this.autoSettle(id);
+    }
+    // In the same step as the last look, so a check asked for from now on starts a new loop.
+    this.refreshing = null;
+  }
+
+  private async refreshNow(only: Set<string> | undefined): Promise<void> {
+    if (this.githubAsker.unavailable) return;
+    const autoLink = this.getSettings().autoLink;
+    const threads = this.store.listThreads().filter((t) => t.settledAt === null && !this.deleting.has(t.id) && (!only || only.has(t.id)));
+    // What to ask about each repository, by lowercase "owner/repo".
+    const asks = new Map<string, { repo: string; cwd: string; numbers: Set<number>; heads: Set<string> }>();
+    const ask = (repo: string, cwd: string) => {
+      const key = repo.toLowerCase();
+      if (!asks.has(key)) asks.set(key, { repo, cwd, numbers: new Set(), heads: new Set() });
+      return asks.get(key)!;
+    };
+    /** The threads asked about, with the repository their branch's PRs are in. */
+    const asked = new Map<string, { branchRepo: string | null }>();
+    for (const thread of threads) {
+      const project = this.store.getProject(thread.projectId);
+      if (!project) continue;
+      for (const link of thread.links) {
+        const item = pollable(link);
+        if (item) ask(item.repo, project.path).numbers.add(item.number);
+      }
+      const branchRepo = autoLink && thread.branch ? (await this.linkContext(project.id)).repo : null;
+      if (branchRepo) ask(branchRepo, project.path).heads.add(thread.branch!);
+      asked.set(thread.id, { branchRepo });
+    }
+
+    const answers = new Map<string, GitHubAnswer>();
+    const changed = (this.changedDuringCheck = new Set());
+    try {
+      for (const [key, { repo, cwd, numbers, heads }] of asks) {
+        if (this.quitting) return;
+        const answer = await this.githubAsker.ask(repo, cwd, [...numbers], [...heads]);
+        if (answer) answers.set(key, answer);
+      }
+    } finally {
+      this.changedDuringCheck = null;
+    }
+    if (this.quitting) return;
+
+    for (const [threadId, { branchRepo }] of asked) {
+      const thread = this.store.getThread(threadId);
+      if (!thread) continue;
+      const found: FoundLink[] = [];
+      for (const link of thread.links) {
+        const ref = parseGitHubRef(link.ref);
+        const item = ref && answers.get(ref.repo.toLowerCase())?.items[ref.number];
+        if (item) found.push({ ...githubLink(ref.repo, item.kind, item.number), title: item.title, state: item.state });
+      }
+      for (const pr of (branchRepo && answers.get(branchRepo.toLowerCase())?.heads[thread.branch!]) || []) {
+        // Opened from the thread's own branch: the thread is working on it.
+        found.push({ ...githubLink(branchRepo!, "github-pr", pr.number), role: "implementing", upgrades: true, title: pr.title, state: pr.state });
+      }
+      const fresh = found.filter((f) => !changed.has(`${threadId} ${f.ref.toLowerCase()}`));
+      if (fresh.length) this.saveLinks(threadId, fresh, "auto");
+      // What GitHub has now answered about counts again, if it was waiting for that after an unsettle.
+      const unchecked = this.uncheckedSinceSettled.get(threadId);
+      for (const ref of unchecked ?? []) {
+        if (answers.has(parseGitHubRef(ref)?.repo ?? "")) unchecked!.delete(ref);
+      }
+      if (unchecked?.size === 0) this.uncheckedSinceSettled.delete(threadId);
+    }
+  }
+
+  /**
+   * Settles a thread one of whose PRs was seen being merged or closed (see saveLinks), if every PR
+   * linked to it is now merged or closed, automatic settling is on, and it's idle, with a last turn
+   * that neither failed nor was stopped. A busy thread, or one with messages still queued for it,
+   * waits for that work to end; anything else drops it, so a PR still open settles it when it's merged
+   * in turn.
+   */
+  private autoSettle(threadId: string): void {
+    if (!this.settleWaiting.has(threadId)) return;
+    const thread = this.store.getThread(threadId);
+    const prs = thread?.links.filter((l) => l.kind === "github-pr") ?? [];
+    if (!thread || thread.settledAt !== null || this.deleting.has(threadId) || !this.getSettings().autoSettleMerged || !prs.length || !prs.every((l) => DONE_STATES.has(l.state))) {
+      this.settleWaiting.delete(threadId);
+      return;
+    }
+    // Queued messages are work the user still wants done, even while the queue waits (paused, or held in an editor).
+    if (isBusy(thread.status) || isSettingUp(thread.status) || this.pending.has(threadId) || this.hasPendingApproval(threadId) || this.store.listQueue(threadId).length) return;
+    this.settleWaiting.delete(threadId);
+    // A failed or stopped turn needs a look, whatever happened to the PRs meanwhile.
+    if (thread.status === "error" || this.lastTurnStopped.has(threadId)) return;
+    this.appendEvent(threadId, { kind: "auto-settled", links: prs });
+    this.settleQuietly(threadId);
+  }
+
+  /** Saves the Jira site nimis came across, if none is set yet, and gives links waiting for it their URLs. */
+  private learnJiraSite(site: string | null): void {
+    if (!site || this.getSettings().jiraSite) return;
+    this.store.setSetting("jiraSite", site);
+    this.fillJiraUrls(site);
+  }
+
+  private fillJiraUrls(site: string): void {
+    for (const threadId of this.store.fillJiraUrls(site)) this.emitThread(threadId);
+  }
+
+  private emitThread(threadId: string): void {
+    const thread = this.store.getThread(threadId);
+    if (thread) this.emit({ type: "thread-updated", thread });
   }
 
   /** Stops a thread's session; resolves once it has exited. */
@@ -1620,6 +2179,9 @@ export class Backend {
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
     this.runners.delete(threadId);
     this.pending.delete(threadId);
+    this.linkCalls.delete(threadId);
+    // A session that ended (crashed, say) mid-turn needs a look, not settling.
+    this.cancelSettleAfterTurn(threadId);
     this.interrupted.delete(threadId);
     this.reportingSessions.delete(threadId);
     this.clearPartial(threadId);
@@ -1640,7 +2202,7 @@ export class Backend {
 
   private appendEvent(threadId: string, event: ThreadEvent): void {
     // Late output (a runner or setup script winding down) can arrive after the thread is deleted.
-    if (!this.store.getThread(threadId)) return;
+    if (!this.store.hasThread(threadId)) return;
     this.emit({ type: "thread-event", event: this.store.appendEvent(threadId, event) });
   }
 }

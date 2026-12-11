@@ -1,7 +1,18 @@
 // Turns a thread's stored events into the rows the timeline renders. Kept free of React so it
 // can be unit tested; Timeline.tsx renders the result.
 
-import { formatPercent, formatShare, type PlanUsage, resultFailed, resultFailure, type StoredEvent, tightestWindow, usageWindowLabel } from "@shared/types";
+import {
+  formatPercent,
+  formatShare,
+  type PlanUsage,
+  resultFailed,
+  resultFailure,
+  type StoredEvent,
+  type ThreadLink,
+  tightestWindow,
+  toolResultText,
+  usageWindowLabel,
+} from "@shared/types";
 
 type Block = { type: string; [key: string]: unknown };
 type SdkMessage = { type: string; subtype?: string; message?: { content?: string | Block[] }; [key: string]: unknown };
@@ -22,6 +33,10 @@ export type Item =
   | { kind: "assistant-text"; key: string; text: string }
   | { kind: "tools"; key: string; tools: ToolItem[] }
   | { kind: "setup"; key: string; lines: { stream: string; text: string }[]; failed: boolean }
+  /** An issue, PR or ticket was linked to the thread here; `link` is how it was then. */
+  | { kind: "linked"; key: string; link: ThreadLink }
+  /** nimis settled the thread because its PRs were merged or closed; `links` are its PR links then. */
+  | { kind: "auto-settled"; key: string; links: ThreadLink[] }
   /** `setup` is true for a failure to create or set up the worktree. */
   | { kind: "error"; key: string; text: string; setup: boolean }
   /** nimis restarted during the turn and picked it up again. */
@@ -42,16 +57,6 @@ export type Item =
       usage: PlanUsage | null;
       shares: Record<string, number>;
     };
-
-function resultText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    return content
-      .map((c: Block) => (c.type === "text" ? String(c.text) : c.type === "image" ? "[image]" : JSON.stringify(c)))
-      .join("\n");
-  }
-  return content == null ? "" : JSON.stringify(content, null, 2);
-}
 
 /**
  * What a turn's summary says it spent. On a plan: the turn's estimated share of the limit closest
@@ -91,6 +96,12 @@ export function buildItems(events: StoredEvent[]): Item[] {
         break;
       case "resumed":
         items.push({ kind: "resumed", key });
+        break;
+      case "linked":
+        items.push({ kind: "linked", key, link: event.link });
+        break;
+      case "auto-settled":
+        items.push({ kind: "auto-settled", key, links: event.links });
         break;
       case "usage":
         usage = event.usage;
@@ -136,7 +147,7 @@ export function buildItems(events: StoredEvent[]): Item[] {
           for (const block of m.message.content) {
             if (block.type !== "tool_result") continue;
             const tool = tools.get(String(block.tool_use_id));
-            if (tool) tool.result = { text: resultText(block.content), isError: Boolean(block.is_error) };
+            if (tool) tool.result = { text: toolResultText(block.content), isError: Boolean(block.is_error) };
           }
         } else if (m.type === "result") {
           const ok = !resultFailed(m);

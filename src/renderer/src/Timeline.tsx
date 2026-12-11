@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
+import { AutoSettledRow, LinkedRow, RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
 import { buildItems, currentTurnStart, type ToolItem, toolCallState, turnSpend } from "./timelineItems";
 
 const TOOL_ICONS: Record<string, LucideIcon> = {
@@ -155,14 +156,16 @@ export function Timeline({
             case "user":
               return (
                 <Message key={item.key} from="user" className="max-w-[82%]">
-                  <MessageContent className="whitespace-pre-wrap break-words">{item.text}</MessageContent>
+                  <MessageContent className="whitespace-pre-wrap break-words">
+                    <TextWithLinks text={item.text} />
+                  </MessageContent>
                 </Message>
               );
             case "assistant-text":
               return (
                 <Message key={item.key} from="assistant" className="max-w-full">
                   <MessageContent className="w-full">
-                    <MessageResponse>{item.text}</MessageResponse>
+                    <MessageResponse components={RESPONSE_COMPONENTS}>{item.text}</MessageResponse>
                   </MessageContent>
                 </Message>
               );
@@ -176,6 +179,10 @@ export function Timeline({
               );
             case "setup":
               return <SetupCard key={item.key} lines={item.lines} failed={item.failed} active={settingUp && item.key === lastSetupKey} />;
+            case "linked":
+              return <LinkedRow key={item.key} link={item.link} />;
+            case "auto-settled":
+              return <AutoSettledRow key={item.key} links={item.links} />;
             case "error":
               return (
                 <div key={item.key} className="flex items-start gap-2.5 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-sm whitespace-pre-wrap break-words">
@@ -223,7 +230,7 @@ export function Timeline({
         {partial && (
           <Message from="assistant" className="max-w-full">
             <MessageContent className="w-full">
-              <MessageResponse>{partial}</MessageResponse>
+              <MessageResponse components={RESPONSE_COMPONENTS}>{partial}</MessageResponse>
             </MessageContent>
           </Message>
         )}

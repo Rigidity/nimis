@@ -10,6 +10,23 @@ export const PERMISSION_MODES: { value: PermissionMode; label: string }[] = [
   { value: "bypassPermissions", label: "Bypass permissions" },
 ];
 
+/**
+ * How much each permission mode lets a session do without asking, least first: "Plan only" runs
+ * nothing, "Ask before tools" asks for everything, "Accept edits" only for what isn't a file edit,
+ * "Auto" lets a classifier decide, and "Bypass permissions" never asks.
+ */
+const PERMISSION_RANK: Record<PermissionMode, number> = { plan: 0, default: 1, acceptEdits: 2, auto: 3, bypassPermissions: 4 };
+
+/** Whether `mode` allows no more than `limit` does. */
+export function permissionWithin(mode: PermissionMode, limit: PermissionMode): boolean {
+  return PERMISSION_RANK[mode] <= PERMISSION_RANK[limit];
+}
+
+/** The less permissive of two modes. */
+export function leastPermissive(a: PermissionMode, b: PermissionMode): PermissionMode {
+  return permissionWithin(a, b) ? a : b;
+}
+
 export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
 /** How much Claude thinks before answering. A model without a level runs at the nearest one it has. */
@@ -47,6 +64,11 @@ export interface Project {
   /** Place in the sidebar, ascending. */
   position: number;
   createdAt: number;
+  /**
+   * The GitHub repository gh uses for the project ("owner/repo"), or null if it has none or nimis
+   * hasn't looked yet. Not stored: the backend looks it up from the project's remotes.
+   */
+  githubRepo: string | null;
 }
 
 export type ThreadStatus = "creating" | "setting-up" | "idle" | "running" | "awaiting-approval" | "error";
@@ -89,6 +111,41 @@ export interface Thread {
   settledAt: number | null;
   /** Why automatic cleanup last refused to delete this settled thread, or null. */
   cleanupBlocked: string | null;
+  /** The issues, PRs and tickets linked to the thread (not ones removed from it), oldest first. */
+  links: ThreadLink[];
+}
+
+export type LinkKind = "github-issue" | "github-pr" | "jira";
+
+/** A GitHub issue's or PR's state, as nimis stores it on a link. */
+export type GitHubState = "open" | "draft" | "merged" | "closed";
+
+/** What the thread is doing with the linked item. */
+export type LinkRole = "implementing" | "reviewing";
+
+/**
+ * Who linked it: nimis's own detection ("auto"), an agent through nimis's tools, or the user.
+ * Detection never changes the role of, or re-adds, a link the user or an agent set or removed.
+ */
+export type LinkSource = "auto" | "agent" | "user";
+
+/** A GitHub issue or PR, or a Jira ticket, linked to a thread. */
+export interface ThreadLink {
+  id: string;
+  threadId: string;
+  kind: LinkKind;
+  /** "owner/repo#12" for GitHub (issues and PRs share numbering), "CLD-1234" for Jira. Unique per thread, ignoring case. */
+  ref: string;
+  /** Where it opens. Null for a Jira key while no Jira site is known. */
+  url: string | null;
+  role: LinkRole;
+  source: LinkSource;
+  /** Filled in when known, from a tool result or GitHub. */
+  title: string | null;
+  /** GitHub: "open", "draft", "merged" or "closed"; Jira: its status name. Null until known. */
+  state: string | null;
+  createdAt: number;
+  updatedAt: number;
 }
 
 /**
@@ -142,7 +199,14 @@ export type ThreadEvent =
    * the windows nimis has learned enough about (see src/main/usage.ts). Events stored by the first
    * version of this left it out when there was no estimate.
    */
-  | { kind: "usage"; usage: PlanUsage; shares?: Record<string, number> };
+  | { kind: "usage"; usage: PlanUsage; shares?: Record<string, number> }
+  /** An issue, PR or ticket was linked to the thread here (as it was then). Not recorded for role changes or removals. */
+  | { kind: "linked"; link: ThreadLink }
+  /**
+   * nimis settled the thread on its own because every PR linked to it was merged or closed (see
+   * Settings.autoSettleMerged). `links` are the thread's PR links as they were then.
+   */
+  | { kind: "auto-settled"; links: ThreadLink[] };
 
 export interface StoredEvent {
   seq: number;
@@ -212,6 +276,15 @@ export interface Settings {
   cleanUpSettledAfterHours: number;
   /** Pick up threads that were working when nimis quit, without waiting for a message. */
   resumeOnLaunch: boolean;
+  /**
+   * The Jira site tickets open on, like "https://acme.atlassian.net", or "" while unknown. nimis
+   * fills it in from the first Atlassian URL it sees.
+   */
+  jiraSite: string;
+  /** Link the issues, PRs and tickets a thread works on or reviews automatically. Linking by hand works either way. */
+  autoLink: boolean;
+  /** Settle a thread once every PR linked to it has been merged or closed (seen happen, not already so when linked). */
+  autoSettleMerged: boolean;
 }
 
 export interface CreateThreadInput {
@@ -375,6 +448,15 @@ export interface NimisApi {
   /** Resolves with the branch it kept, if removing the worktree left a branch with unmerged commits. */
   deleteThread(threadId: string, removeWorktree: boolean): Promise<{ keptBranch: string | null }>;
   getEvents(threadId: string): Promise<StoredEvent[]>;
+  /**
+   * Links an issue, PR or ticket to a thread: a GitHub URL, "owner/repo#12", "#12" (in the project's
+   * GitHub repository), a Jira URL or a Jira key. Linking one that was removed brings it back.
+   * Without a role, a new link is "implementing" and an existing one keeps its role.
+   */
+  addLink(threadId: string, target: string, role?: LinkRole): Promise<ThreadLink>;
+  /** Removes a link. nimis won't link it again on its own; adding it by hand does. */
+  removeLink(threadId: string, linkId: string): Promise<void>;
+  setLinkRole(threadId: string, linkId: string, role: LinkRole): Promise<void>;
   pendingApprovals(): Promise<ApprovalRequest[]>;
   resolveApproval(id: string, allow: boolean, message?: string): Promise<void>;
   openPath(path: string): Promise<void>;
@@ -407,6 +489,17 @@ export function resultFailed(result: { subtype?: unknown; is_error?: unknown }):
 export function resultFailure(result: { subtype?: unknown; result?: unknown }): string {
   if (result.subtype === "success") return `API error${typeof result.result === "string" && result.result ? `: ${result.result.replace(/^API Error:\s*/i, "")}` : ""}`;
   return String(result.subtype).replaceAll("_", " ");
+}
+
+/** The text of a tool_result block's content: its text blocks, "[image]" for images, JSON for anything else. */
+export function toolResultText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((c: { type?: unknown; text?: unknown }) => (c?.type === "text" ? String(c.text) : c?.type === "image" ? "[image]" : JSON.stringify(c)))
+      .join("\n");
+  }
+  return content == null ? "" : JSON.stringify(content, null, 2);
 }
 
 /** A thread whose session is working on a turn (including waiting for an approval). */

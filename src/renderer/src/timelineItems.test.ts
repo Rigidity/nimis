@@ -14,6 +14,29 @@ const toolResult = (id: string, content: string, isError = false) =>
 const result = (fields: Record<string, unknown>) => sdk({ type: "result", duration_ms: 1000, num_turns: 1, total_cost_usd: 0.01, ...fields });
 
 describe("buildItems", () => {
+  it("shows a row where something was linked, as it was then", () => {
+    const link = {
+      id: "l",
+      threadId: "t",
+      kind: "github-pr" as const,
+      ref: "acme/app#12",
+      url: "https://github.com/acme/app/pull/12",
+      role: "reviewing" as const,
+      source: "auto" as const,
+      title: null,
+      state: null,
+      createdAt: 0,
+      updatedAt: 0,
+    };
+    const items = buildItems(stored(toolUse("a"), toolResult("a", "ok"), { kind: "linked", link }, toolUse("b")));
+    expect(items.map((i) => i.kind)).toEqual(["tools", "linked", "tools"]);
+    expect(items[1]).toEqual({ kind: "linked", key: "3", link });
+    // And where nimis settled the thread because its PRs were done.
+    const merged = { ...link, state: "merged" };
+    const settled = buildItems(stored(toolUse("a"), { kind: "auto-settled", links: [merged] }));
+    expect(settled.at(-1)).toEqual({ kind: "auto-settled", key: "2", links: [merged] });
+  });
+
   it("gives a turn's summary the usage recorded for it, and no later turn's", () => {
     const usage = { windows: [{ id: "five_hour", utilization: 0.42, resetsAt: null, status: "allowed" }], at: 1 };
     const items = buildItems(stored({ kind: "usage", usage, shares: { five_hour: 0.01 } }, result({ subtype: "success" }), result({ subtype: "success" })));

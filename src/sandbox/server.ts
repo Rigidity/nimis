@@ -8,6 +8,10 @@
 //
 // All state (database, demo repo, worktrees) lives in the --dir folder, .sandbox by default.
 // Delete that folder to start over.
+//
+// With --fake, GitHub is a fake too (see fakeGitHub.ts): the demo repo's origin is a local bare
+// repository that nimis takes for octo/demo, octo/demo#12 and #21 are open PRs, the fake agent opens,
+// merges and closes PRs in it, and nimis checks linked PRs every 10 seconds rather than minutes.
 
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
@@ -21,6 +25,7 @@ import { createHandlers } from "../main/api";
 import { Backend, DEFAULT_SETTINGS } from "../main/backend";
 import { Store } from "../main/db";
 import { git } from "../main/git";
+import { FakeGitHub } from "./fakeGitHub";
 import { fakeRelauncher } from "./fakeRelaunch";
 import { FakeRunner, readFakeTranscript, useFakeTranscriptFile } from "./fakeRunner";
 import { FakeTitler } from "./fakeTitler";
@@ -63,13 +68,15 @@ function emit(event: BackendEvent): void {
 }
 
 const store = new Store(join(dir, "nimis.db"));
+const github = args.fake ? new FakeGitHub({ seed: true }) : undefined;
 if (args.fake) useFakeTranscriptFile(join(dir, "fake-transcripts.json"));
 const backend = new Backend(
   store,
   emit,
-  args.fake ? (thread, hooks) => new FakeRunner(thread, hooks, { plan: !args["api-key"] }) : undefined,
+  args.fake ? (thread, hooks) => new FakeRunner(thread, hooks, { plan: !args["api-key"], github }) : undefined,
   args.fake ? new FakeTitler() : undefined,
-  args.fake ? { readTranscript: readFakeTranscript } : {},
+  github,
+  args.fake ? { githubPollIntervalMs: 10_000, readTranscript: readFakeTranscript } : {},
 );
 
 // Keep sandbox worktrees inside the sandbox folder unless the user changed the setting.
@@ -92,6 +99,13 @@ if (backend.listProjects().length === 0) {
     await git(repo, "init", "-q", "-b", "main");
     await git(repo, "add", ".");
     await git(repo, "-c", "user.name=nimis sandbox", "-c", "user.email=sandbox@localhost", "commit", "-qm", "Initial commit");
+    if (args.fake) {
+      // An origin to fetch from that gh (here, the fake GitHub) would take for octo/demo.
+      const origin = join(dir, "repos", "demo-origin.git");
+      await git(dir, "clone", "-q", "--bare", repo, origin);
+      await git(repo, "remote", "add", "origin", origin);
+      await git(repo, "config", "remote.origin.gh-resolved", "octo/demo");
+    }
   }
   const project = await backend.addProject(repo);
   backend.updateProject(project.id, { setupScript: 'echo "Setting up $NIMIS_BRANCH"' });

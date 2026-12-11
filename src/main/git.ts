@@ -13,6 +13,35 @@ export async function git(cwd: string, ...args: [{ signal?: AbortSignal }, ...st
   return stdout.trim();
 }
 
+/** A remote's fetch URL (with `insteadOf` rewrites applied), and gh's mark if `gh repo set-default` chose it. */
+export interface Remote {
+  name: string;
+  url: string;
+  /** `remote.<name>.gh-resolved`: "base", or the "owner/repo" gh was set to. */
+  ghResolved?: string;
+}
+
+/** The repository's remotes, or none if it has none or isn't a repository. */
+export async function listRemotes(repo: string): Promise<Remote[]> {
+  const remotes = new Map<string, Remote>();
+  try {
+    // `remote -v` applies the user's url.<base>.insteadOf rewrites, as git and gh do.
+    for (const line of (await git(repo, "remote", "-v")).split("\n")) {
+      const m = /^(\S+)\t(\S+) \(fetch\)$/.exec(line);
+      if (m) remotes.set(m[1], { name: m[1], url: m[2] });
+    }
+  } catch {
+    return [];
+  }
+  const marks = await git(repo, "config", "--get-regexp", String.raw`^remote\..*\.gh-resolved$`).catch(() => ""); // Exits 1 when there are none.
+  for (const line of marks.split("\n")) {
+    const m = /^remote\.(.+)\.gh-resolved (.*)$/.exec(line);
+    const remote = m && remotes.get(m[1]);
+    if (remote) remote.ghResolved = m[2];
+  }
+  return [...remotes.values()];
+}
+
 export async function isGitRepo(path: string): Promise<boolean> {
   try {
     return (await git(path, "rev-parse", "--is-inside-work-tree")) === "true";

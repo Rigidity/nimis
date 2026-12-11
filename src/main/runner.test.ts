@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Thread } from "@shared/types";
+import type { NimisMcp } from "./mcp";
 
 // ThreadRunner is the only code that hands a thread's settings to Claude Code, so pin what it
 // passes to the SDK. A stand-in session records the options and the calls it gets.
@@ -33,6 +34,7 @@ const thread: Thread = {
   status: "idle",
   workspace: "local",
   cwd: "/tmp",
+  links: [],
   worktreePath: null,
   branch: null,
   sessionId: null,
@@ -50,8 +52,13 @@ const thread: Thread = {
 
 describe("ThreadRunner", () => {
   it("starts the session at the thread's model and effort, and changes a live session's effort", async () => {
-    const runner = new ThreadRunner(thread, { onMessage: () => {}, requestApproval: async () => ({ behavior: "deny", message: "" }), onExit: () => {} });
+    const server = { type: "sdk", name: "nimis" } as unknown as ReturnType<NimisMcp["server"]>;
+    const nimis: NimisMcp = { server: vi.fn(() => server), call: async () => ({ content: [] }) };
+    const runner = new ThreadRunner(thread, { onMessage: () => {}, requestApproval: async () => ({ behavior: "deny", message: "" }), onExit: () => {}, nimis });
     expect(session.options).toMatchObject({ model: "claude-opus-5-5", effort: "high", permissionMode: "default" });
+    // nimis's own tools are served to the session, from a server made for it.
+    expect(session.options?.mcpServers).toEqual({ nimis: server });
+    expect(nimis.server).toHaveBeenCalledTimes(1);
 
     await runner.setEffort("low");
     expect(session.applyFlagSettings).toHaveBeenCalledWith({ effortLevel: "low" });
