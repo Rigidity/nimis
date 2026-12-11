@@ -153,6 +153,9 @@ describe("sub-agents", () => {
 
     await waitFor(() => t.results(thread.id).length === 1, "the turn's result");
     expect(agent(t, thread.id, "Survey the repo")).toMatchObject({ background: true, ended: null });
+    // Moved to the background, it outlives the turn: still running, and still counted with the other one.
+    expect(statusOf(t, thread.id, "Survey the repo")).toBe("running");
+    expect(t.backend.liveTasks()[thread.id]?.subagents).toBe(2);
     // Each background agent reports in a turn of its own.
     await waitFor(() => t.results(thread.id).length === 3, "both agents' turns");
     expect(statusOf(t, thread.id, "Survey the repo")).toBe("completed");
