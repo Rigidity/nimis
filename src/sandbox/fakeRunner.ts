@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { BROWSER_TOOL_PREFIX, type EffortLevel, type PermissionMode, type Thread } from "@shared/types";
+import type { MessageContent } from "../main/attachments";
 import { RESUME_NUDGE, type Transcript } from "../main/resume";
 import type { AgentRunner, RunnerHooks } from "../main/runner";
 import type { FakeGitHub, FakeItem } from "./fakeGitHub";
@@ -106,7 +107,9 @@ export class FakeRunner implements AgentRunner {
     this.browseUrl = options.browseUrl ?? "http://127.0.0.1:4791/browser-demo/";
   }
 
-  send(text: string, uuid: string, priority?: "next"): void {
+  send(content: MessageContent, uuid: string, priority?: "next"): void {
+    // Attached images read as "[image]", so the echo shows they arrived.
+    const text = typeof content === "string" ? content : content.map((b) => (b.type === "text" ? b.text : "[image]")).join("\n");
     this.queue.push({ text, uuid, priority });
     void this.drain();
   }

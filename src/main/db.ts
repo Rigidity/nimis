@@ -5,6 +5,7 @@ import type {
   LinkKind,
   LinkRole,
   LinkSource,
+  MessageAttachment,
   PermissionMode,
   Project,
   QueuedMessage,
@@ -123,6 +124,8 @@ export const MIGRATIONS = [
   `ALTER TABLE threads ADD COLUMN attention_at INTEGER;`,
   // Snoozing: when a snoozed thread comes back to its project's threads.
   `ALTER TABLE threads ADD COLUMN snoozed_until INTEGER;`,
+  // Images and files attached to queued messages, as JSON (MessageAttachment[]).
+  `ALTER TABLE queued_messages ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]';`,
 ];
 
 /** A queued message as stored, without what the backend tracks in memory. */
@@ -194,11 +197,21 @@ function toThread(r: Row, links: ThreadLink[]): Thread {
   };
 }
 
+function parseAttachments(json: unknown): MessageAttachment[] {
+  try {
+    const parsed: unknown = typeof json === "string" ? JSON.parse(json) : [];
+    return Array.isArray(parsed) ? (parsed as MessageAttachment[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 function toQueued(r: Row): StoredQueuedMessage {
   return {
     id: r.id as string,
     threadId: r.thread_id as string,
     text: r.text as string,
+    attachments: parseAttachments(r.attachments),
     position: r.position as number,
     createdAt: r.created_at as number,
   };
@@ -506,14 +519,14 @@ export class Store {
   enqueue(m: Omit<StoredQueuedMessage, "position">): void {
     this.db
       .prepare(
-        `INSERT INTO queued_messages (id, thread_id, text, position, created_at)
-         VALUES (?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM queued_messages WHERE thread_id = ?), ?)`,
+        `INSERT INTO queued_messages (id, thread_id, text, attachments, position, created_at)
+         VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM queued_messages WHERE thread_id = ?), ?)`,
       )
-      .run(m.id, m.threadId, m.text, m.threadId, m.createdAt);
+      .run(m.id, m.threadId, m.text, JSON.stringify(m.attachments), m.threadId, m.createdAt);
   }
 
-  updateQueuedText(id: string, text: string): void {
-    this.db.prepare("UPDATE queued_messages SET text = ? WHERE id = ?").run(text, id);
+  updateQueuedMessage(id: string, text: string, attachments: MessageAttachment[]): void {
+    this.db.prepare("UPDATE queued_messages SET text = ?, attachments = ? WHERE id = ?").run(text, JSON.stringify(attachments), id);
   }
 
   dequeue(id: string): void {

@@ -1,6 +1,19 @@
 import { existsSync } from "node:fs";
 import type { OpenTarget } from "@shared/openIn";
-import type { BrowserNavigation, BrowserRect, CreateThreadInput, EffortLevel, LinkRole, NimisApi, PermissionMode, Project, QueueSend, Settings } from "@shared/types";
+import type {
+  AttachmentUpload,
+  BrowserNavigation,
+  BrowserRect,
+  CreateThreadInput,
+  EffortLevel,
+  LinkRole,
+  NimisApi,
+  PermissionMode,
+  Project,
+  QueuedMessagePatch,
+  QueueSend,
+  Settings,
+} from "@shared/types";
 import type { Backend } from "./backend";
 import { openCommand, type OpenCommand } from "./openIn";
 import type { Relauncher } from "./relaunch";
@@ -37,9 +50,9 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     listThreads: (projectId?: string) => backend.listThreads(projectId),
     reorderThreads: (projectId: string, ids: string[]) => backend.reorderThreads(projectId, ids),
     createThread: (input: CreateThreadInput) => backend.createThread(input),
-    sendMessage: (threadId: string, text: string) => backend.sendMessage(threadId, text),
+    sendMessage: (threadId: string, text: string, attachments?: AttachmentUpload[]) => backend.sendMessage(threadId, text, undefined, attachments),
     getQueue: (threadId: string) => backend.getQueue(threadId),
-    updateQueuedMessage: (id: string, patch: { editor: string; text?: string; editing?: boolean }) => backend.updateQueuedMessage(id, patch),
+    updateQueuedMessage: (id: string, patch: QueuedMessagePatch) => backend.updateQueuedMessage(id, patch),
     removeQueuedMessage: (id: string) => backend.removeQueuedMessage(id),
     reorderQueue: (threadId: string, ids: string[]) => backend.reorderQueue(threadId, ids),
     sendQueuedMessage: (id: string, how: QueueSend) => backend.sendQueuedMessage(id, how),

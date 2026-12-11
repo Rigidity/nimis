@@ -19,7 +19,7 @@ function load(threadId: string, name: string): Promise<string | null> {
 }
 
 /** The image's URL: undefined while a saved one loads, null if it's gone. */
-function useImageUrl(image: ToolImage): string | null | undefined {
+export function useImageUrl(image: ToolImage): string | null | undefined {
   const inline = image.kind === "inline" ? image.url : undefined;
   const threadId = image.kind === "file" ? image.threadId : "";
   const name = image.kind === "file" ? image.name : "";
@@ -67,12 +67,19 @@ export function ToolImages({ images, label }: { images: ToolImage[]; label: stri
           <Thumbnail key={i} image={image} alt={alt} onOpen={setOpen} />
         ))}
       </div>
-      <Dialog open={open !== null} onOpenChange={(o) => !o && setOpen(null)}>
-        <DialogContent showCloseButton={false} className="max-h-[90vh] w-auto max-w-[90vw] p-2 sm:max-w-[90vw]">
-          <DialogTitle className="sr-only">{alt}</DialogTitle>
-          {open && <img src={open} alt={alt} className="max-h-[calc(90vh-1rem)] max-w-full cursor-zoom-out rounded object-contain" onClick={() => setOpen(null)} />}
-        </DialogContent>
-      </Dialog>
+      <ImageLightbox url={open} alt={alt} onClose={() => setOpen(null)} />
     </>
+  );
+}
+
+/** An image full size, over the window, while `url` is set. Clicking it or outside closes it. */
+export function ImageLightbox({ url, alt, onClose }: { url: string | null; alt: string; onClose: () => void }) {
+  return (
+    <Dialog open={url !== null} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent showCloseButton={false} className="max-h-[90vh] w-auto max-w-[90vw] p-2 sm:max-w-[90vw]">
+        <DialogTitle className="sr-only">{alt}</DialogTitle>
+        {url && <img src={url} alt={alt} className="max-h-[calc(90vh-1rem)] max-w-full cursor-zoom-out rounded object-contain" onClick={onClose} />}
+      </DialogContent>
+    </Dialog>
   );
 }
