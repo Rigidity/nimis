@@ -1796,6 +1796,18 @@ describe("reasoning effort", () => {
     await expect(t.backend.setEffort(thread.id, "max")).rejects.toThrow(/refused/);
     expect(t.thread(thread.id)!.effort).toBe("medium");
   });
+
+  it("keeps the thread's permission mode when the live session refuses a change", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "default" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    t.runners[0].setPermissionMode = async () => {
+      throw new Error("refused");
+    };
+    // The stored mode decides whether the bypassAsks setting answers safety checks, so it mustn't claim bypass.
+    await expect(t.backend.setPermissionMode(thread.id, "bypassPermissions")).rejects.toThrow(/refused/);
+    expect(t.thread(thread.id)!.permissionMode).toBe("default");
+  });
 });
 
 describe("model", () => {

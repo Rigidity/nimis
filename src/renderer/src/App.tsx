@@ -1834,13 +1834,13 @@ function SettingsView({ settings, onPlan, onSaved }: { settings: Settings; onPla
             <>
               Even in Bypass permissions, Claude Code still asks before some risky calls: writing to <code>.git</code>, <code>.claude</code> or shell
               config files, a dangerous <code>rm</code>, and the like. Choose whether nimis asks you, approves them or rejects them. Everything else
-              still asks: questions Claude asks you, your own <code>permissions.ask</code> rules and hooks, and commands chained with <code>&&</code>{" "}
-              or <code>;</code> that trip a check.
+              still asks: questions Claude asks you, your own <code>permissions.ask</code> rules and hooks, and compound commands (joined with{" "}
+              <code>&&</code>, <code>;</code>, <code>|</code> and the like) that trip a check.
               {draft.bypassAsks === "approve" && (
                 <span className="mt-1.5 flex gap-1.5 text-warning">
                   <TriangleAlert className="mt-px size-3.5 shrink-0" />
-                  Nothing will stop a thread in Bypass permissions any more: a mistaken or prompt-injected command can delete files outside the worktree,
-                  rewrite git history or change your shell and Claude Code settings without you seeing it first.
+                  Claude Code's own safety checks will no longer stop a thread in Bypass permissions: a mistaken or prompt-injected command can delete files
+                  outside the worktree, rewrite git history or change your shell and Claude Code settings without you seeing it first.
                 </span>
               )}
               {draft.bypassAsks === "reject" && (

@@ -1780,8 +1780,9 @@ export class Backend {
   }
 
   async setPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
-    this.update(threadId, { permissionMode: mode });
+    // Apply it to a live session first: the stored mode decides whether bypassAsks answers its safety checks.
     await this.runners.get(threadId)?.setPermissionMode(mode);
+    this.update(threadId, { permissionMode: mode });
   }
 
   async setEffort(threadId: string, effort: EffortLevel): Promise<void> {

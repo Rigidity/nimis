@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { type AttentionReason, type BackendEvent, needsAttention } from "@shared/types";
+import type { Backend } from "./backend";
 import { MIGRATIONS, Store } from "./db";
 import { makeBackend, makeProject, tempDir, waitFor } from "../test/helpers";
 
@@ -249,9 +250,8 @@ describe("attention", () => {
     const t = await makeProject();
     const thread = await local(t, "hello", { permissionMode: "default" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
-    const backend = t.backend as unknown as {
-      requestApproval(id: string, tool: string, input: Record<string, unknown>, toolUseId: string, reason: string | undefined, signal: AbortSignal, agentId?: string, safetyCheck?: boolean): Promise<{ behavior: string }>;
-    };
+    // Typed from the real method, so a change to its parameters breaks this test rather than fooling it.
+    const backend = t.backend as unknown as { requestApproval(...args: Parameters<Backend["requestApproval"]>): ReturnType<Backend["requestApproval"]> };
     const ask = (toolUseId: string, safetyCheck = true) => backend.requestApproval(thread.id, "Bash", { command: "rm -rf x" }, toolUseId, "safety", new AbortController().signal, undefined, safetyCheck);
     const pending = () => t.backend.pendingApprovals().map((a) => a.toolUseId);
     const denyAll = () => {
@@ -273,8 +273,11 @@ describe("attention", () => {
     denyAll();
 
     await t.backend.updateSettings({ bypassAsks: "reject" });
+    const alertsBefore = alerts(t, thread.id).length;
     expect(await ask("toolu_4")).toMatchObject({ behavior: "deny" });
     expect(pending()).toEqual([]);
+    expect(t.statusOf(thread.id)).toBe("idle");
+    expect(alerts(t, thread.id)).toHaveLength(alertsBefore);
     expect(t.backend.getEvents(thread.id).some((e) => e.event.kind === "denied" && e.event.toolUseId === "toolu_4")).toBe(true);
     void ask("toolu_5", false);
     expect(pending()).toEqual(["toolu_5"]);
