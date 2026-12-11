@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
 import { AutoSettledRow, LinkedRow, RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
-import { useLiveTasks } from "./state";
+import { useLiveTasks, useThreadPartial } from "./state";
 import { SubagentControls, SubagentList, SubagentSheet, SubagentStats, SubagentStatusBadge, subagentName } from "./Subagents";
 import {
   type AgentApproval,
@@ -195,7 +195,6 @@ export function Timeline({
   threadId,
   loaded,
   events,
-  partial,
   approvals,
   running,
   settingUp,
@@ -207,8 +206,6 @@ export function Timeline({
   /** Shows an error from a sub-agent control. */
   onError: (err: unknown) => void;
   events: StoredEvent[];
-  /** Text Claude is streaming right now. */
-  partial: string | null;
   approvals: ApprovalRequest[];
   running: boolean;
   settingUp: boolean;
@@ -273,18 +270,7 @@ export function Timeline({
                 <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false }} approval={a} live />
               </div>
             ))}
-            {partial && (
-              <Message from="assistant" className="max-w-full">
-                <MessageContent className="w-full">
-                  <MessageResponse components={RESPONSE_COMPONENTS}>{partial}</MessageResponse>
-                </MessageContent>
-              </Message>
-            )}
-            {running && !partial && approvals.length === 0 && (
-              <Shimmer className="text-sm" duration={1.6}>
-                Working…
-              </Shimmer>
-            )}
+            <StreamingReply threadId={threadId} working={running && approvals.length === 0} />
           </ConversationContent>
           <ScrollMemory threadId={threadId} />
           <ConversationScrollButton />
@@ -302,6 +288,28 @@ export function Timeline({
         {shown && <SubagentChat agent={shown} ctx={ctx} />}
       </SubagentSheet>
     </div>
+  );
+}
+
+/**
+ * The reply Claude is streaming, or "Working…" while a turn runs with nothing to stream. It follows
+ * the stream itself, so each streamed update re-renders only this, not the whole timeline.
+ */
+function StreamingReply({ threadId, working }: { threadId: string; working: boolean }) {
+  const partial = useThreadPartial(threadId);
+  if (partial)
+    return (
+      <Message from="assistant" className="max-w-full">
+        <MessageContent className="w-full">
+          <MessageResponse components={RESPONSE_COMPONENTS}>{partial}</MessageResponse>
+        </MessageContent>
+      </Message>
+    );
+  if (!working) return null;
+  return (
+    <Shimmer className="text-sm" duration={1.6}>
+      Working…
+    </Shimmer>
   );
 }
 

@@ -149,6 +149,12 @@ const CLEANUP_RETRY_MS = 3_600_000;
 /** How long after resuming one thread at launch the next one waits, so sessions don't all start at once. */
 const RESUME_GAP_MS = 750;
 
+/**
+ * How often, at most, a thread's streaming text is sent to the UI. Tokens that arrive in between are
+ * sent together, so a fast stream (or several at once) doesn't make the window re-render for every one.
+ */
+const PARTIAL_INTERVAL_MS = 50;
+
 const QUIT_MID_TURN = "nimis quit during this turn.";
 const QUIT_MID_SETUP = "nimis quit while this thread was being set up.";
 
@@ -179,6 +185,8 @@ export interface BackendOptions {
   now?: () => number;
   /** Overrides RESUME_GAP_MS; tests use a short gap. */
   resumeGapMs?: number;
+  /** Overrides PARTIAL_INTERVAL_MS. */
+  partialIntervalMs?: number;
   /** Reads a session's transcript; the sandbox and tests read the fake agent's. */
   readTranscript?: TranscriptReader;
   /** The host's embedded browser. Without one, sessions get no browser tools and the browser calls fail. */
@@ -264,8 +272,10 @@ export class Backend {
   private runners = new Map<string, AgentRunner>();
   private approvals = new Map<string, PendingApproval>();
   private setups = new Map<string, Setup>();
-  /** Text of the content block each thread is currently streaming. */
-  private partials = new Map<string, string>();
+  /** Text of the content block each thread is currently streaming, and how much of it the UI was sent. */
+  private partials = new Map<string, { text: string; sent: string }>();
+  /** Threads that sent streaming text recently, until PARTIAL_INTERVAL_MS is up and they may send again. */
+  private partialTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** The tasks (sub-agents, background commands) running in each thread's session, by task id. */
   private tasks = new Map<string, Set<string>>();
   /**
@@ -1509,16 +1519,35 @@ export class Backend {
   private onStreamEvent(threadId: string, event: Extract<SDKMessage, { type: "stream_event" }>["event"]): void {
     if (event.type === "content_block_start") {
       // Each text block streams separately; tool calls and thinking aren't streamed to the UI.
-      if (event.content_block.type === "text") this.partials.set(threadId, "");
+      if (event.content_block.type === "text") this.partials.set(threadId, { text: "", sent: "" });
       else this.clearPartial(threadId);
-    } else if (event.type === "content_block_delta" && event.delta.type === "text_delta" && this.partials.has(threadId)) {
-      const text = this.partials.get(threadId)! + event.delta.text;
-      this.partials.set(threadId, text);
-      this.emit({ type: "thread-partial", threadId, text });
+    } else if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
+      const partial = this.partials.get(threadId);
+      if (!partial) return;
+      partial.text += event.delta.text;
+      // The first text goes out right away; what follows within the interval waits for its end.
+      if (!this.partialTimers.has(threadId)) this.sendPartial(threadId);
     }
   }
 
+  /** Sends a thread's streaming text if there's more than it last sent, then holds off for PARTIAL_INTERVAL_MS. */
+  private sendPartial(threadId: string): void {
+    const partial = this.partials.get(threadId);
+    // A thread deleted while its session winds down shows nothing more.
+    if (!partial || partial.text === partial.sent || !this.store.hasThread(threadId)) return;
+    partial.sent = partial.text;
+    this.emit({ type: "thread-partial", threadId, text: partial.text });
+    const timer = setTimeout(() => {
+      this.partialTimers.delete(threadId);
+      this.sendPartial(threadId);
+    }, this.options.partialIntervalMs ?? PARTIAL_INTERVAL_MS);
+    timer.unref?.();
+    this.partialTimers.set(threadId, timer);
+  }
+
   private clearPartial(threadId: string): void {
+    clearTimeout(this.partialTimers.get(threadId));
+    this.partialTimers.delete(threadId);
     if (this.partials.delete(threadId) && this.store.hasThread(threadId)) this.emit({ type: "thread-partial", threadId, text: null });
   }
 
@@ -2010,6 +2039,8 @@ export class Backend {
     this.quitting = true;
     if (this.sweepTimer) clearTimeout(this.sweepTimer);
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    for (const timer of this.partialTimers.values()) clearTimeout(timer);
+    this.partialTimers.clear();
     this.githubAsker.stop();
     // Nothing will wait for setup scripts, so kill them outright, including ones already being cancelled.
     for (const setup of this.setups.values()) {
