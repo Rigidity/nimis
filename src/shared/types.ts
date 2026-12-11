@@ -605,6 +605,29 @@ export function toolResultText(content: unknown): string {
   return content == null ? "" : JSON.stringify(content, null, 2);
 }
 
+/** Raster formats a tool result's image may be shown in; anything else (SVG, say) is left out. */
+const SHOWN_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+
+/**
+ * A tool_result block's content split for display: the text without "[image]" placeholders, and
+ * each image as a data: URL. Images come as Anthropic content blocks (`source: { type: "base64",
+ * media_type, data }`), or in MCP's shape (`data`, `mimeType`) from some servers.
+ */
+export function toolResultParts(content: unknown): { text: string; images: string[] } {
+  if (!Array.isArray(content)) return { text: toolResultText(content), images: [] };
+  const images: string[] = [];
+  const rest: unknown[] = [];
+  for (const block of content as { type?: unknown; source?: { type?: unknown; media_type?: unknown; data?: unknown }; data?: unknown; mimeType?: unknown }[]) {
+    if (block?.type !== "image") {
+      rest.push(block);
+      continue;
+    }
+    const [mediaType, data] = block.source?.type === "base64" ? [block.source.media_type, block.source.data] : [block.mimeType, block.data];
+    if (typeof mediaType === "string" && SHOWN_IMAGE_TYPES.has(mediaType) && typeof data === "string" && data) images.push(`data:${mediaType};base64,${data}`);
+  }
+  return { text: toolResultText(rest), images };
+}
+
 /** A thread whose session is working on a turn (including waiting for an approval). */
 export function isBusy(status: ThreadStatus): boolean {
   return status === "running" || status === "awaiting-approval";

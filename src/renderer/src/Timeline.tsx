@@ -6,6 +6,7 @@ import { Message, MessageContent, MessageResponse } from "@/components/ai-elemen
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { StatusBadge, Tool, TOOL_STATUS, ToolContent, ToolHeader, ToolInput, ToolOutput, type ToolState } from "@/components/ai-elements/tool";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
@@ -98,18 +99,47 @@ function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?:
   );
 }
 
+/**
+ * Images a tool returned, such as a browser screenshot, as thumbnails that show even while the call
+ * is collapsed. Clicking one opens it full size.
+ */
+function ToolImages({ images, label }: { images: string[]; label: string }) {
+  const [open, setOpen] = useState<string | null>(null);
+  return (
+    <>
+      <div className="flex flex-wrap gap-2 px-3 pb-3 pt-1">
+        {images.map((src, i) => (
+          <button key={i} type="button" className="overflow-hidden rounded-md border bg-muted/40 hover:border-ring" onClick={() => setOpen(src)}>
+            <img src={src} alt={`Image from ${label}`} className="block max-h-56 max-w-full object-contain" />
+          </button>
+        ))}
+      </div>
+      <Dialog open={open !== null} onOpenChange={(o) => !o && setOpen(null)}>
+        <DialogContent showCloseButton={false} className="max-h-[90vh] w-auto max-w-[90vw] p-2 sm:max-w-[90vw]">
+          <DialogTitle className="sr-only">Image from {label}</DialogTitle>
+          {open && <img src={open} alt={`Image from ${label}`} className="max-h-[calc(90vh-1rem)] max-w-full cursor-zoom-out rounded object-contain" onClick={() => setOpen(null)} />}
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
 function ToolCall({ item, approval, live }: { item: ToolItem; approval?: ApprovalRequest; live: boolean }) {
   const state = toolCallState(item, !!approval, live);
   const command = bashCommand(item.name, item.input);
+  const label = toolLabel(item.name);
+  const images = item.result?.images ?? [];
+  const output = item.result && !item.result.isError ? item.result.text.slice(0, 20000) || (images.length ? undefined : "(no output)") : undefined;
   return (
     // Open while waiting for approval so the full input is visible before deciding.
     <Tool defaultOpen={!!approval} className="rounded-none border-0 not-first:border-t">
-      <ToolHeader title={toolLabel(item.name)} summary={toolSummary(item.input)} state={state} icon={toolIcon(item.name)} />
+      <ToolHeader title={label} summary={toolSummary(item.input)} state={state} icon={toolIcon(item.name)} />
       <ToolContent>
         <ToolInput input={item.input} code={command} language="bash" />
-        <ToolOutput output={item.result && !item.result.isError ? item.result.text.slice(0, 20000) || "(no output)" : undefined} errorText={item.result?.isError ? item.result.text : undefined} />
-        {!item.result && <div className="h-3" />}
+        <ToolOutput output={output} errorText={item.result?.isError ? item.result.text : undefined} />
+        {(!item.result || (!output && !item.result.isError)) && <div className="h-3" />}
       </ToolContent>
+      {images.length > 0 && <ToolImages images={images} label={label} />}
       {approval && <Approval request={approval} />}
     </Tool>
   );

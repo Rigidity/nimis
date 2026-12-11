@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { usageAt } from "./types";
+import { toolResultParts, toolResultText, usageAt } from "./types";
 
 describe("usageAt", () => {
   it("counts a window whose reset time has passed as empty, and leaves the others", () => {
@@ -14,5 +14,24 @@ describe("usageAt", () => {
       { id: "five_hour", utilization: 0, resetsAt: 1000, status: "allowed" },
       { id: "seven_day", utilization: 0.4, resetsAt: 5000, status: "allowed" },
     ]);
+  });
+});
+
+describe("toolResultParts", () => {
+  it("splits images out of the text, in either content shape, and leaves out formats it won't show", () => {
+    const content = [
+      { type: "text", text: "Saved page.png" },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "AAA" } },
+      { type: "image", data: "BBB", mimeType: "image/jpeg" },
+      { type: "image", source: { type: "base64", media_type: "image/svg+xml", data: "CCC" } },
+      { type: "image", source: { type: "url", url: "https://example.com/a.png" } },
+    ];
+    expect(toolResultParts(content)).toEqual({ text: "Saved page.png", images: ["data:image/png;base64,AAA", "data:image/jpeg;base64,BBB"] });
+    // The backend's link detection still sees a placeholder.
+    expect(toolResultText(content.slice(0, 2))).toBe("Saved page.png\n[image]");
+  });
+
+  it("passes plain text through", () => {
+    expect(toolResultParts("ok")).toEqual({ text: "ok", images: [] });
   });
 });

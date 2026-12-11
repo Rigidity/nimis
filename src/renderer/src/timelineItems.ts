@@ -11,7 +11,7 @@ import {
   type StoredEvent,
   type ThreadLink,
   tightestWindow,
-  toolResultText,
+  toolResultParts,
   usageWindowLabel,
 } from "@shared/types";
 
@@ -23,7 +23,8 @@ export type ToolItem = {
   id: string;
   name: string;
   input: unknown;
-  result?: { text: string; isError: boolean };
+  /** `images` are data: URLs, e.g. a screenshot a browser tool took. */
+  result?: { text: string; images: string[]; isError: boolean };
   /** The user denied this call. */
   denied: boolean;
 };
@@ -273,7 +274,7 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
             if (block.type !== "tool_result") continue;
             const id = String(block.tool_use_id);
             const tool = tools.get(id);
-            if (tool) tool.result = { text: toolResultText(block.content), isError: Boolean(block.is_error) };
+            if (tool) tool.result = { ...toolResultParts(block.content), isError: Boolean(block.is_error) };
             const started = agents.get(id);
             if (!started) continue;
             const output = (m.tool_use_result ?? {}) as { status?: unknown; totalTokens?: unknown };

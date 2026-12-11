@@ -9,11 +9,20 @@ function stored(...events: ThreadEvent[]): StoredEvent[] {
 const sdk = (message: Record<string, unknown>): ThreadEvent => ({ kind: "sdk", message: { parent_tool_use_id: null, ...message } });
 const toolUse = (id: string, name = "Bash", parent: string | null = null) =>
   sdk({ type: "assistant", parent_tool_use_id: parent, message: { content: [{ type: "tool_use", id, name, input: { command: "ls" } }] } });
-const toolResult = (id: string, content: string, isError = false) =>
+const toolResult = (id: string, content: unknown, isError = false) =>
   sdk({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content, is_error: isError }] } });
 const result = (fields: Record<string, unknown>) => sdk({ type: "result", duration_ms: 1000, num_turns: 1, total_cost_usd: 0.01, ...fields });
 
 describe("buildItems", () => {
+  it("shows the images a tool returned, such as a screenshot, apart from its text", () => {
+    const content = [
+      { type: "text", text: "Took a screenshot" },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0K" } },
+    ];
+    const items = buildItems(stored(toolUse("a", "mcp__playwright__browser_take_screenshot"), toolResult("a", content)));
+    expect(items[0]).toMatchObject({ kind: "tools", tools: [{ result: { text: "Took a screenshot", images: ["data:image/png;base64,iVBORw0K"], isError: false } }] });
+  });
+
   it("shows a row where something was linked, as it was then", () => {
     const link = {
       id: "l",
