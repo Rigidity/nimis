@@ -125,7 +125,7 @@ function StateIcon({ thread }: { thread: Thread }) {
   const state = threadState(thread);
   if (state === "settled") return <CircleCheck className="size-3 shrink-0 text-muted-foreground/60" />;
   if (state === "snoozed") return <AlarmClock className="size-3 shrink-0 text-muted-foreground/60" />;
-  return <ThreadStatusIcon indicator={threadIndicator(thread.status, false, 0)} />;
+  return <ThreadStatusIcon indicator={threadIndicator(thread.status, false, undefined)} />;
 }
 
 function ResultCard({

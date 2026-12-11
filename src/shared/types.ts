@@ -1,6 +1,8 @@
 // Types shared by the main process, the preload bridge and the renderer.
 
 import type { OpenTarget } from "./openIn";
+import type { ScheduleWhen } from "./schedule";
+import type { PromptTemplate, TemplateInput } from "./templates";
 
 export type PermissionMode = "default" | "acceptEdits" | "auto" | "plan" | "bypassPermissions";
 
@@ -11,6 +13,10 @@ export const PERMISSION_MODES: { value: PermissionMode; label: string }[] = [
   { value: "plan", label: "Plan only" },
   { value: "bypassPermissions", label: "Bypass permissions" },
 ];
+
+export function permissionModeLabel(mode: PermissionMode): string {
+  return PERMISSION_MODES.find((m) => m.value === mode)?.label ?? mode;
+}
 
 /**
  * How much each permission mode lets a session do without asking, least first: "Plan only" runs
@@ -93,6 +99,15 @@ export interface Project {
 export type ThreadStatus = "creating" | "setting-up" | "idle" | "running" | "awaiting-approval" | "error";
 
 export type Workspace = "worktree" | "local";
+
+export const WORKSPACES: { value: Workspace; label: string }[] = [
+  { value: "worktree", label: "Worktree" },
+  { value: "local", label: "Local" },
+];
+
+export function workspaceLabel(workspace: Workspace): string {
+  return WORKSPACES.find((w) => w.value === workspace)?.label ?? workspace;
+}
 
 /**
  * Who wrote a thread's title: "prompt" is the first line of the first message (a placeholder until
@@ -499,6 +514,40 @@ export interface CreateThreadInput {
   fork?: { threadId: string; seq: number };
 }
 
+/**
+ * Work that starts by itself: a prompt that nimis sends when the schedule comes due, as the first
+ * message of a new thread or as a message to an existing one.
+ */
+export interface Schedule {
+  id: string;
+  projectId: string;
+  /** What the list calls it. */
+  name: string;
+  prompt: string;
+  when: ScheduleWhen;
+  /** The thread the prompt is sent to, or null to start a new thread each time. */
+  threadId: string | null;
+  /** For a new thread: where it runs, and its model, permission mode and effort. */
+  workspace: Workspace;
+  model: string;
+  permissionMode: PermissionMode;
+  effort: EffortLevel;
+  /** A paused schedule doesn't run until it's resumed; runs it misses meanwhile are skipped. */
+  paused: boolean;
+  /** When it runs next, or null while paused or once a one-off schedule has run. */
+  nextRunAt: number | null;
+  lastRunAt: number | null;
+  /** The thread its last run started or wrote to. */
+  lastThreadId: string | null;
+  /** Why its last run didn't happen (work was stopped at the usage limit, the thread was gone…), or null. */
+  lastError: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** What the user sets on a schedule. An empty name is filled in from the prompt. */
+export type ScheduleInput = Pick<Schedule, "projectId" | "name" | "prompt" | "when" | "threadId" | "workspace" | "model" | "permissionMode" | "effort">;
+
 /** One of a claude.ai plan's usage limits, such as the 5-hour or the weekly one. */
 export interface UsageWindow {
   /** Claude Code's name for the window: "five_hour", "seven_day", "seven_day_opus" and so on. */
@@ -749,10 +798,14 @@ export type BackendEvent =
   /** The thread's session's tasks that are running now (not persisted). */
   | ({ type: "tasks-changed"; threadId: string } & LiveTasks)
   | { type: "projects-changed" }
+  /** A template or snippet was added, changed or deleted, or went with its project. */
+  | { type: "templates-changed" }
   | { type: "usage-updated"; usage: PlanUsage }
   /** Building nimis from a branch made progress (desktop app only; not persisted). */
   | { type: "relaunch-updated"; state: RelaunchState }
   | { type: "queue-updated"; queue: ThreadQueue }
+  /** A schedule was added, changed, run or removed: every schedule, as listSchedules gives them. */
+  | { type: "schedules-changed"; schedules: Schedule[] }
   /** A thread's browser page changed, opened (it had none) or closed (null). Not persisted. */
   | { type: "browser-updated"; threadId: string; state: BrowserState | null }
   /** A thread's change totals were counted again (and differ), or it no longer has any to show (null). Not persisted. */
@@ -763,10 +816,19 @@ export type BackendEvent =
    */
   | { type: "thread-attention"; threadId: string; reason: AttentionReason };
 
-/** The tasks a thread's session is running now: their ids, and how many of them are sub-agents (which count as activity). */
-export interface LiveTasks {
+/**
+ * The tasks a thread's session is running now: their ids, and how many of them count as activity,
+ * split into sub-agents and the rest (background commands, workflows…). Housekeeping tasks, such as
+ * watchers, don't count.
+ */
+export interface LiveTasks extends TaskCounts {
   taskIds: string[];
+}
+
+/** How many of a session's tasks count as activity: sub-agents, and other tasks such as background commands. */
+export interface TaskCounts {
   subagents: number;
+  otherTasks: number;
 }
 
 export type AttentionReason = "finished" | "failed" | "approval" | "snooze-ended";
@@ -960,8 +1022,25 @@ export interface NimisApi {
    */
   placeBrowser(threadId: string, rect: BrowserRect | null): Promise<void>;
 
+  /** Every schedule, soonest next run first; paused and finished ones last. */
+  listSchedules(): Promise<Schedule[]>;
+  createSchedule(input: ScheduleInput): Promise<Schedule>;
+  /** Changes what a schedule does or when; works out its next run again from now. */
+  updateSchedule(id: string, input: ScheduleInput): Promise<Schedule>;
+  /** Pausing skips its runs until it's resumed, which works out its next run from now. */
+  setSchedulePaused(id: string, paused: boolean): Promise<Schedule>;
+  deleteSchedule(id: string): Promise<void>;
+  /** Runs it now, as if it had come due, leaving its next run as it was. Resolves with the thread it started or wrote to. */
+  runScheduleNow(id: string): Promise<Thread>;
+
   getSettings(): Promise<Settings>;
   updateSettings(patch: Partial<Settings>): Promise<Settings>;
+
+  /** Every template and snippet, global and per project. */
+  listTemplates(): Promise<PromptTemplate[]>;
+  createTemplate(input: TemplateInput): Promise<PromptTemplate>;
+  updateTemplate(id: string, input: TemplateInput): Promise<PromptTemplate>;
+  deleteTemplate(id: string): Promise<void>;
 
   /** Running nimis from a branch; null where it isn't possible (the real-agent sandbox, or an app not run from a git checkout). */
   relaunchInfo(): Promise<RelaunchInfo | null>;

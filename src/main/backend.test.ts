@@ -2435,7 +2435,8 @@ describe("snoozing", () => {
     const dir = tempDir();
     const file = join(dir, "nimis.db");
     const old = new DatabaseSync(file);
-    const before = 9; // before threads could be snoozed
+    // Every migration before the one that added snoozed_until.
+    const before = 9;
     for (const m of MIGRATIONS.slice(0, before)) old.exec(m);
     old.exec(`PRAGMA user_version = ${before}`);
     old.exec("INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'p', '/p', 0)");
@@ -3034,6 +3035,21 @@ describe("link status and auto-settle", () => {
     expect(t.link(id, ref)?.state).toBe("merged");
     expect(t.thread(id)!.settledAt).toBeNull();
     warn.mockRestore();
+    t.backend.shutdown();
+  });
+
+  it("waits for a thread's background command to end before settling it for a merged PR", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    // "slow" keeps the command running well past the check below.
+    await t.send(id, "run a slow command in the background");
+    expect(t.backend.liveTasks()[id]?.otherTasks).toBe(1);
+    t.github.setState("acme/app", t.pr(id).number, "merged");
+    await t.backend.refreshLinks(id);
+    // Settling would stop the session, and the command with it.
+    expect(t.thread(id)!.settledAt).toBeNull();
+    await waitFor(() => t.thread(id)!.settledAt !== null, "the thread to settle once the command is reported");
+    expect(t.results(id)).toHaveLength(3);
     t.backend.shutdown();
   });
 

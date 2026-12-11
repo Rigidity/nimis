@@ -41,6 +41,9 @@ export interface FakeRunnerOptions {
  *              "Ask before tools" mode. The turn ends once the foreground one is done; the background
  *              one reports in a turn of its own when it finishes, as Claude Code does. With "slow",
  *              each of their steps takes five times as long; with "broken", the background one fails.
+ * - "background" starts a Bash command in the background (`run_in_background`), as a task of its
+ *              own, and ends the turn while it runs. About 6 seconds later (30 with "slow") the
+ *              command finishes and the session reports it in a turn of its own, as Claude Code does
  * - "slow"     takes about 8 seconds, so Stop can be tested
  * - "fail"     ends the turn with an error result
  * - "apierror" ends the turn with an API error (subtype "success" with is_error, like a rate limit)
@@ -96,7 +99,7 @@ export class FakeRunner implements AgentRunner {
   private github: FakeGitHub | undefined;
   private branch: string;
   private browseUrl: string;
-  /** Sub-agents running now, by task id. */
+  /** Sub-agents and background commands running now, by task id. */
   private tasks = new Map<string, FakeTask>();
   /** Where this session was forked from, for a fork's first session; the echo says so. */
   private forkedFrom: ForkOrigin | null;
@@ -367,18 +370,53 @@ export class FakeRunner implements AgentRunner {
   }
 
   /**
-   * A background agent ended: like Claude Code, the session takes a turn of its own to tell Claude,
-   * once any turn in progress is over. Its result carries no user_message_uuids, as with the real CLI.
+   * A background agent ended: unless it was stopped, the session reports it in a turn of its own.
    */
   private async backgroundAgentEnded(spec: AgentScript, outcome: AgentOutcome): Promise<void> {
-    if (outcome.status === "stopped" || this.stopped) return;
+    if (outcome.status === "stopped") return;
+    const ended = outcome.status === "failed" ? "failed" : "finished";
+    await this.reportInOwnTurn(`The background agent "${spec.description}" ${ended}: ${outcome.text}`);
+  }
+
+  /**
+   * Starts a Bash command in the background, like Claude Code's `run_in_background`: a local_bash
+   * task that ends `ms` later (or when it's stopped) with a task_notification, and, unless it was
+   * stopped, a turn of the session's own to report it. Returns the call's immediate output.
+   */
+  private backgroundCommand(toolUseId: string, description: string, ms: number): string {
+    const taskId = `b${randomUUID().slice(0, 8)}`;
+    const abort = new AbortController();
+    this.tasks.set(taskId, { taskId, toolUseId, abort, background: true });
+    this.emit({ type: "system", subtype: "task_started", task_id: taskId, tool_use_id: toolUseId, description, task_type: "local_bash", is_backgrounded: true });
+    const startedAt = Date.now();
+    void delay(ms * this.timeScale, abort.signal)
+      .then(
+        () => "completed" as const,
+        () => "stopped" as const,
+      )
+      .then(async (status) => {
+        this.tasks.delete(taskId);
+        // Like Claude Code: the task's own update first, then the notification.
+        this.emit({ type: "system", subtype: "task_updated", task_id: taskId, patch: { status: status === "completed" ? "completed" : "killed", end_time: Date.now() } });
+        const summary = status === "completed" ? `Background command "${description}" completed (exit code 0)` : `Background command "${description}" was stopped`;
+        this.emit({ type: "system", subtype: "task_notification", task_id: taskId, tool_use_id: toolUseId, status, output_file: `/tmp/fake/${taskId}.output`, summary, duration_ms: Date.now() - startedAt });
+        if (status === "completed") await this.reportInOwnTurn(`The background command "${description}" finished: every benchmark ran within 2% of the last run.`);
+      });
+    return `Command running in background with ID: ${taskId}. Output is being written to: /tmp/fake/${taskId}.output`;
+  }
+
+  /**
+   * Like Claude Code reporting a background task's end to Claude: once any turn in progress is over,
+   * the session takes a turn of its own. Its result carries no user_message_uuids, as with the real CLI.
+   */
+  private async reportInOwnTurn(text: string): Promise<void> {
+    if (this.stopped) return;
     while (this.busy) await delay(100 * this.timeScale);
     if (this.stopped) return;
     this.busy = true;
     const startedAt = Date.now();
     await delay(300 * this.timeScale);
-    const ended = outcome.status === "failed" ? "failed" : "finished";
-    this.assistant([{ type: "text", text: `The background agent "${spec.description}" ${ended}: ${outcome.text}` }]);
+    this.assistant([{ type: "text", text }]);
     this.totalCost += 0.005;
     this.emit({ type: "result", subtype: "success", is_error: false, result: "", duration_ms: Date.now() - startedAt, num_turns: 1, total_cost_usd: this.totalCost });
     this.busy = false;
@@ -616,6 +654,15 @@ export class FakeRunner implements AgentRunner {
           this.toolResult(survey.id, "The user stopped this agent.", true);
           this.assistant([{ type: "text", text: "The survey agent was stopped, so I'll leave the survey for now. The test check is still running in the background." }]);
         }
+      } else if (lower.includes("background")) {
+        steps++;
+        const id = toolId();
+        const input = { command: "sleep 5 && npm run bench", description: "Run the benchmarks", run_in_background: true };
+        this.assistant([{ type: "text", text: "I'll run the benchmarks in the background." }, { type: "tool_use", id, name: "Bash", input }]);
+        const ms = lower.includes("slow") ? 30_000 : 6000;
+        const allowed = await callTool(id, "Bash", input, async () => ({ content: this.backgroundCommand(id, input.description, ms) }));
+        await wait(300);
+        this.assistant([{ type: "text", text: allowed ? "The benchmarks are running in the background. I'll report back when they finish." : "OK, I won't run them." }]);
       } else if (lower.includes("long") || lower.includes("essay")) {
         const reply = lower.includes("essay") ? ESSAY_REPLY : LONG_REPLY;
         // Stream it in chunks like the real SDK's partial messages, then send the finished block.
