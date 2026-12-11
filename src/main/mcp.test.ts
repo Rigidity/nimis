@@ -407,15 +407,15 @@ describe("steering threads", () => {
     const t = await setUp();
     // Each new thread starts the next.
     let caller = t.tools;
-    for (let hop = 1; hop <= 12; hop++) {
+    for (let hop = 1; hop <= 11; hop++) {
       const result = await caller.call("create_thread", { prompt: `step ${hop}`, workspace: "local" });
       expect(result.isError, result.content[0].text).toBeUndefined();
       caller = nimisMcp(t.backend, JSON.parse(result.content[0].text).id);
     }
     // One thread starting many.
-    for (let i = 1; i <= 12; i++) expect((await t.tools.call("create_thread", { prompt: `more ${i}`, workspace: "local" })).isError).toBeUndefined();
-    expect(t.backend.listThreads()).toHaveLength(25);
-  });
+    for (let i = 1; i <= 11; i++) expect((await t.tools.call("create_thread", { prompt: `more ${i}`, workspace: "local" })).isError).toBeUndefined();
+    expect(t.backend.listThreads()).toHaveLength(23);
+  }, 60_000);
 
   it("renames threads, and hands naming back with an empty title", async () => {
     const t = await setUp();

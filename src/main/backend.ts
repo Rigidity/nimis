@@ -1802,8 +1802,13 @@ export class Backend {
    * as are threads already being named. Resolves once they're all done, with how many got a new title, how
    * many failed and the first failure's message. A call while a run is going joins that run.
    */
-  async regenerateOpenTitles(): Promise<BulkTitleResult> {
-    this.checkUsageStop();
+  regenerateOpenTitles(): Promise<BulkTitleResult> {
+    // Not async: a call while a run is going returns that run's own promise.
+    try {
+      this.checkUsageStop();
+    } catch (err) {
+      return Promise.reject(err);
+    }
     this.bulkTitling ??= this.runBulkTitling().finally(() => (this.bulkTitling = null));
     return this.bulkTitling;
   }
