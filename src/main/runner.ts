@@ -9,6 +9,7 @@ import {
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { BROWSER_SERVER, type EffortLevel, type PermissionMode, type Thread } from "@shared/types";
+import type { MessageContent } from "./attachments";
 import { BROWSER_INSTRUCTIONS } from "./browserTools";
 import type { Transcript } from "./resume";
 import { NIMIS_SERVER, type NimisMcp } from "./mcp";
@@ -73,9 +74,10 @@ export interface AgentRunner {
   /**
    * Queues a user message; `uuid` comes back in the `user_message_uuids` of the result that consumed it.
    * Priority "next" asks Claude Code to fold it into the running turn after the current step (steering),
-   * as it does for a message typed mid-turn.
+   * as it does for a message typed mid-turn. `content` is the text, or content blocks when the
+   * message has images or files attached (see messageContent).
    */
-  send(text: string, uuid: string, priority?: "next"): void;
+  send(content: MessageContent, uuid: string, priority?: "next"): void;
   interrupt(): Promise<void>;
   setPermissionMode(mode: PermissionMode): Promise<void>;
   setEffort(effort: EffortLevel): Promise<void>;
@@ -161,10 +163,10 @@ export class ThreadRunner implements AgentRunner {
     })();
   }
 
-  send(text: string, uuid: string, priority?: "next"): void {
+  send(content: MessageContent, uuid: string, priority?: "next"): void {
     this.queue.push({
       type: "user",
-      message: { role: "user", content: text },
+      message: { role: "user", content },
       parent_tool_use_id: null,
       uuid: uuid as SDKUserMessage["uuid"],
       ...(priority ? { priority } : {}),

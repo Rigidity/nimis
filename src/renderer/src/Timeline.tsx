@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
+import { AttachmentList } from "./Attachments";
 import { AutoSettledRow, LinkedRow, RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
 import { useLiveTasks, useThreadPartial } from "./state";
 import { SubagentControls, SubagentList, SubagentSheet, SubagentStats, SubagentStatusBadge, subagentName } from "./Subagents";
@@ -357,9 +358,12 @@ const ItemList = memo(function ItemList({
       case "user":
         return (
           <Message key={item.key} from="user" className="max-w-[82%]">
-            <MessageContent className="whitespace-pre-wrap break-words">
-              <TextWithLinks text={item.text} />
-            </MessageContent>
+            {item.attachments && <AttachmentList threadId={ctx.threadId} attachments={item.attachments} large className="ml-auto justify-end" />}
+            {item.text && (
+              <MessageContent className="whitespace-pre-wrap break-words">
+                <TextWithLinks text={item.text} />
+              </MessageContent>
+            )}
           </Message>
         );
       case "assistant-text":

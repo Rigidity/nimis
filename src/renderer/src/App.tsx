@@ -1,6 +1,7 @@
 import { AlarmClock, AlarmClockOff, ArrowUp, Brain, ChevronDown, ChevronRight, CircleCheck, Cpu, FolderPlus, GitBranch, Globe, HardDrive, Pencil, Plus, Settings as SettingsIcon, Shield, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { type DragEvent, memo, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import type { FileUIPart } from "ai";
 import {
   type ApprovalRequest,
   CLEANUP_DELAYS,
@@ -71,6 +72,7 @@ import { type DropPlace, moveId } from "./reorder";
 import { CUSTOM_APP, openPresets } from "@shared/openIn";
 import { type OpenApps, OpenInButtons, OpenInMenuItems } from "./OpenIn";
 import { QueuePanel } from "./QueuePanel";
+import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, composerUploads, useHasAttachments, useSendGuard } from "./ComposerAttachments";
 import { addSnoozeLength } from "./snoozeLengths";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { useBackendState, useThreadEvents } from "./state";
@@ -1023,37 +1025,54 @@ const Composer = memo(function Composer({
   textareaRef: RefObject<HTMLTextAreaElement | null>;
 }) {
   const [draft, setDraft] = useState("");
+  const guard = useSendGuard();
 
-  const send = async () => {
-    const text = draft.trim();
-    if (!text) return;
-    setDraft("");
+  // Rejects when it fails, so the composer keeps the attachments to try again.
+  const send = async (files: FileUIPart[]) => {
     try {
-      await window.nimis.sendMessage(threadId, text);
-    } catch (err) {
-      setDraft(text);
-      showError(err);
+      const text = draft.trim();
+      if (!text && !files.length) return;
+      setDraft("");
+      try {
+        await window.nimis.sendMessage(threadId, text, composerUploads(files));
+      } catch (err) {
+        setDraft(text);
+        showError(err);
+        throw err;
+      }
+    } finally {
+      guard.done();
     }
   };
 
   return (
-    <PromptInput className={composerClass} onSubmit={() => void send()}>
+    <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => send(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
+      <ComposerAttachments />
       <PromptInputBody>
-        <PromptInputTextarea ref={textareaRef} className="min-h-13" placeholder={placeholder} value={draft} disabled={!canSend} onChange={(e) => setDraft(e.target.value)} />
+        <PromptInputTextarea ref={textareaRef} className="min-h-13" placeholder={placeholder} value={draft} disabled={!canSend} readOnly={guard.sending} onChange={(e) => setDraft(e.target.value)} />
       </PromptInputBody>
       <PromptInputFooter>
         <ComposerOptions threadId={threadId} permissionMode={permissionMode} effort={effort} />
-        {busy && !draft.trim() ? (
-          <StopButton onClick={() => window.nimis.interruptThread(threadId).catch(showError)} />
-        ) : (
-          <PromptInputSubmit className="rounded-full" disabled={!canSend || !draft.trim()} aria-label="Send">
-            <ArrowUp />
-          </PromptInputSubmit>
-        )}
+        <div className="flex items-center gap-1">
+          <AttachButton disabled={!canSend || guard.sending} />
+          <ComposerSend threadId={threadId} busy={busy} canSend={canSend && !guard.sending} hasText={!!draft.trim()} />
+        </div>
       </PromptInputFooter>
     </PromptInput>
   );
 });
+
+/** Sends the draft, or stops the running turn while there's nothing to send. */
+function ComposerSend({ threadId, busy, canSend, hasText }: { threadId: string; busy: boolean; canSend: boolean; hasText: boolean }) {
+  const hasAttachments = useHasAttachments();
+  const hasDraft = hasText || hasAttachments;
+  if (busy && !hasDraft) return <StopButton onClick={() => window.nimis.interruptThread(threadId).catch(showError)} />;
+  return (
+    <PromptInputSubmit className="rounded-full" disabled={!canSend || !hasDraft} aria-label="Send">
+      <ArrowUp />
+    </PromptInputSubmit>
+  );
+}
 
 /**
  * `onPlan`: the account is on a claude.ai plan, where usage is measured against limits rather than in dollars.
@@ -1349,16 +1368,19 @@ function NewThread({ project, settings, onCreated }: { project: Project; setting
   const [mode, setMode] = useState<PermissionMode>(settings.defaultPermissionMode);
   const [model, setModel] = useState(settings.defaultModel);
   const [effort, setEffort] = useState<EffortLevel>(settings.defaultEffort);
-  const [submitting, setSubmitting] = useState(false);
+  // Set from the submit on, while the files are read and the thread is made.
+  const { sending: submitting, ...guard } = useSendGuard();
 
-  const submit = async () => {
-    if (!prompt.trim() || submitting) return;
-    setSubmitting(true);
+  // Rejects when it fails, so the composer keeps the attachments to try again.
+  const submit = async (files: FileUIPart[]) => {
     try {
-      onCreated(await window.nimis.createThread({ projectId: project.id, prompt, workspace, permissionMode: mode, model, effort }));
+      if (!prompt.trim()) return;
+      onCreated(await window.nimis.createThread({ projectId: project.id, prompt, attachments: composerUploads(files), workspace, permissionMode: mode, model, effort }));
     } catch (err) {
       showError(err);
-      setSubmitting(false);
+      throw err;
+    } finally {
+      guard.done();
     }
   };
 
@@ -1367,9 +1389,10 @@ function NewThread({ project, settings, onCreated }: { project: Project; setting
       <h1 className="text-center text-[22px] font-semibold tracking-tight">
         What should Claude work on in <span className="text-muted-foreground">{project.name}</span>?
       </h1>
-      <PromptInput className={composerClass} onSubmit={() => void submit()}>
+      <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
+        <ComposerAttachments />
         <PromptInputBody>
-          <PromptInputTextarea autoFocus className="min-h-30" placeholder="Describe the task…" value={prompt} onChange={(e) => setPrompt(e.target.value)} />
+          <PromptInputTextarea autoFocus className="min-h-30" placeholder="Describe the task…" value={prompt} readOnly={submitting} onChange={(e) => setPrompt(e.target.value)} />
         </PromptInputBody>
         <PromptInputFooter>
           <PromptInputTools className="min-w-0 flex-wrap gap-2">
@@ -1391,9 +1414,12 @@ function NewThread({ project, settings, onCreated }: { project: Project; setting
             <PermissionSelect pill value={mode} onChange={setMode} />
             <ModelEffortMenu model={model} onModelChange={setModel} effort={effort} onEffortChange={setEffort} />
           </PromptInputTools>
-          <PromptInputSubmit className="rounded-full" disabled={!prompt.trim() || submitting} status={submitting ? "submitted" : undefined} aria-label="Start thread">
-            {submitting ? undefined : <ArrowUp />}
-          </PromptInputSubmit>
+          <div className="flex items-center gap-1">
+            <AttachButton disabled={submitting} />
+            <PromptInputSubmit className="rounded-full" disabled={!prompt.trim() || submitting} status={submitting ? "submitted" : undefined} aria-label="Start thread">
+              {submitting ? undefined : <ArrowUp />}
+            </PromptInputSubmit>
+          </div>
         </PromptInputFooter>
       </PromptInput>
       <p className="text-center text-xs text-muted-foreground/80">

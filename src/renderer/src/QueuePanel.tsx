@@ -1,13 +1,15 @@
-import { ChevronDown, ChevronUp, CornerDownRight, GripVertical, ListOrdered, Pencil, Play, SendHorizontal, TriangleAlert, X, Zap } from "lucide-react";
-import { type DragEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { ChevronDown, ChevronUp, CornerDownRight, GripVertical, ListOrdered, Paperclip, Pencil, Play, SendHorizontal, TriangleAlert, X, Zap } from "lucide-react";
+import { type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import type { QueuedMessage, QueueSend, ThreadQueue } from "@shared/types";
+import { ATTACHMENT_LIMIT_TEXT, type AttachmentInput, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, type QueuedMessage, type QueueSend, type ThreadQueue } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { cn } from "@/lib/utils";
+import { readUpload } from "./attachmentFiles";
+import { AttachmentList } from "./Attachments";
 import { queueHint } from "./queueView";
 import { type DropPlace, moveId } from "./reorder";
 import { useThreadQueue } from "./state";
@@ -25,7 +27,7 @@ export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: str
    * The message open in this panel's editor, its draft, whether the backend has shown it held by this
    * editor yet, and the queue as it was when it opened (an older hold of this editor's may still show there).
    */
-  const [editing, setEditing] = useState<{ id: string; text: string; claimed: boolean; openedWith: ThreadQueue | null } | null>(null);
+  const [editing, setEditing] = useState<{ id: string; text: string; attachments: AttachmentInput[]; claimed: boolean; openedWith: ThreadQueue | null } | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
   const [drop, setDrop] = useState<{ id: string; place: DropPlace } | null>(null);
   const items = queue?.items ?? [];
@@ -62,7 +64,7 @@ export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: str
   const startEditing = (m: QueuedMessage) => {
     // One editor at a time: opening another lets the first go as it was.
     if (editing && editing.id !== m.id) run(release(editing.id));
-    setEditing({ id: m.id, text: m.text, claimed: false, openedWith: queue });
+    setEditing({ id: m.id, text: m.text, attachments: m.attachments, claimed: false, openedWith: queue });
     window.nimis.updateQueuedMessage(m.id, { editor, editing: true }).catch((err: unknown) => {
       setEditing((e) => (e?.id === m.id ? null : e));
       onError(err);
@@ -73,10 +75,14 @@ export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: str
     run(release(editing.id));
     setEditing(null);
   };
+  // Closes once saved; if the save fails (an attachment couldn't be written), the edit stays open to retry or cancel.
   const saveEditing = () => {
-    if (!editing?.text.trim()) return;
-    run(window.nimis.updateQueuedMessage(editing.id, { editor, text: editing.text }));
-    setEditing(null);
+    if (!editing || (!editing.text.trim() && !editing.attachments.length)) return;
+    const { id } = editing;
+    window.nimis.updateQueuedMessage(id, { editor, text: editing.text, attachments: editing.attachments }).then(
+      () => setEditing((e) => (e?.id === id ? null : e)),
+      onError,
+    );
   };
   const reorder = (ids: string[]) => run(window.nimis.reorderQueue(threadId, ids));
   const ids = items.map((m) => m.id);
@@ -153,11 +159,20 @@ export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: str
               <GripVertical className="size-3.5" />
             </span>
             {editing?.id === m.id ? (
-              <QueueEditor text={editing.text} onChange={(text) => setEditing({ ...editing, text })} onSave={saveEditing} onCancel={cancelEditing} />
+              <QueueEditor
+                threadId={threadId}
+                text={editing.text}
+                attachments={editing.attachments}
+                onChange={(text) => setEditing((e) => e && { ...e, text })}
+                onAttachmentsChange={(update) => setEditing((e) => (e?.id === editing.id ? { ...e, attachments: update(e.attachments) } : e))}
+                onSave={saveEditing}
+                onCancel={cancelEditing}
+              />
             ) : (
               <>
                 <div className="min-w-0 flex-1 py-0.5">
-                  <p className="line-clamp-3 break-words whitespace-pre-wrap">{m.text}</p>
+                  {m.text && <p className="line-clamp-3 break-words whitespace-pre-wrap">{m.text}</p>}
+                  <AttachmentList threadId={threadId} attachments={m.attachments} className={cn(m.text && "mt-1")} />
                   {m.sending && <Shimmer className="text-xs">Stopping the turn to send this…</Shimmer>}
                   {m.editor !== null && m.editor !== editor && !m.sending && (
                     <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -247,34 +262,105 @@ function SendMenu({ busy, disabled, onSend }: { busy: boolean; disabled: boolean
   );
 }
 
-/** Edits a queued message in place. Enter saves, Shift+Enter adds a line, Escape cancels. */
-function QueueEditor({ text, onChange, onSave, onCancel }: { text: string; onChange: (text: string) => void; onSave: () => void; onCancel: () => void }) {
+/**
+ * Edits a queued message in place: its text, and its attachments, which can be taken off or added
+ * (with the button, or by pasting or dropping files in). Enter saves, Shift+Enter adds a line, Escape cancels.
+ */
+function QueueEditor({
+  threadId,
+  text,
+  attachments,
+  onChange,
+  onAttachmentsChange,
+  onSave,
+  onCancel,
+}: {
+  threadId: string;
+  text: string;
+  attachments: AttachmentInput[];
+  onChange: (text: string) => void;
+  onAttachmentsChange: (update: (attachments: AttachmentInput[]) => AttachmentInput[]) => void;
+  onSave: () => void;
+  onCancel: () => void;
+}) {
+  const fileInput = useRef<HTMLInputElement>(null);
+  /** Files still being read; saving waits for them, so none is left out. */
+  const [reading, setReading] = useState(0);
+  const canSave = reading === 0 && (!!text.trim() || attachments.length > 0);
+  const add = (files: File[]) => {
+    if (!files.length) return;
+    const fitting = files.filter((f) => f.size <= MAX_ATTACHMENT_BYTES);
+    if (fitting.length < files.length) toast.error(ATTACHMENT_LIMIT_TEXT.size);
+    setReading((n) => n + 1);
+    void Promise.all(fitting.map(readUpload)).finally(() => setReading((n) => n - 1)).then(
+      (uploads) =>
+        onAttachmentsChange((current) => {
+          if (current.length + uploads.length > MAX_ATTACHMENTS) toast.error(ATTACHMENT_LIMIT_TEXT.count);
+          return [...current, ...uploads].slice(0, MAX_ATTACHMENTS);
+        }),
+      (err: unknown) => toast.error(err instanceof Error ? err.message : String(err)),
+    );
+  };
+  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(e.clipboardData.files);
+    if (!files.length) return;
+    e.preventDefault();
+    add(files);
+  };
+  const onDragOver = (e: DragEvent<HTMLElement>) => {
+    if (!e.dataTransfer.types.includes("Files")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "copy";
+  };
+  const onDrop = (e: DragEvent<HTMLElement>) => {
+    if (!e.dataTransfer.types.includes("Files")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    add(Array.from(e.dataTransfer.files));
+  };
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Escape") {
       e.preventDefault();
       onCancel();
     } else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      onSave();
+      if (canSave) onSave();
     }
   };
   return (
-    <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+    <div className="flex min-w-0 flex-1 flex-col gap-1.5" onDragOver={onDragOver} onDrop={onDrop}>
+      <AttachmentList threadId={threadId} attachments={attachments} className="pt-1.5" onRemove={(i) => onAttachmentsChange((current) => current.filter((_, j) => j !== i))} />
       <Textarea
         autoFocus
         className="max-h-60 min-h-14 bg-background text-sm"
         value={text}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={onKeyDown}
+        onPaste={onPaste}
         onFocus={(e) => e.currentTarget.setSelectionRange(e.currentTarget.value.length, e.currentTarget.value.length)}
         aria-label="Edit queued message"
       />
       <div className="flex items-center justify-end gap-1.5">
+        <input
+          ref={fileInput}
+          type="file"
+          multiple
+          className="hidden"
+          aria-label="Attach images or files"
+          onChange={(e) => {
+            add(Array.from(e.currentTarget.files ?? []));
+            e.currentTarget.value = "";
+          }}
+        />
+        <Button size="xs" variant="ghost" className="text-muted-foreground" onClick={() => fileInput.current?.click()}>
+          <Paperclip /> Attach
+        </Button>
         <span className="mr-auto text-xs text-muted-foreground">Held until you save or cancel.</span>
         <Button size="xs" variant="ghost" onClick={onCancel}>
           Cancel
         </Button>
-        <Button size="xs" disabled={!text.trim()} onClick={onSave}>
+        <Button size="xs" disabled={!canSave} onClick={onSave}>
           Save
         </Button>
       </div>

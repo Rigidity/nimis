@@ -6,14 +6,17 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { PermissionResult, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import {
   type ApprovalRequest,
+  type AttachmentUpload,
   type BackendEvent,
   type CreateThreadInput,
   type EffortLevel,
   type LinkRole,
   type LinkSource,
+  type MessageAttachment,
   type PermissionMode,
   type PlanUsage,
   type Project,
+  type QueuedMessagePatch,
   type QueueSend,
   type Settings,
   type StoredEvent,
@@ -78,6 +81,7 @@ import type { BrowserNavigation, BrowserRect, BrowserState, BulkTitleResult, Liv
 import { type BrowserHost, browserPartition } from "./browser";
 import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
+import { messageContent, saveAttachments, withAttachments } from "./attachments";
 import { type AgentRunner, readTranscript, type RunnerFactory, ThreadRunner, type TranscriptReader } from "./runner";
 import { answeredUuids, inOwnTurn, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
@@ -399,7 +403,7 @@ export class Backend {
    * Threads cut off mid-turn by the last quit that are waiting to be resumed, or being resumed, with
    * the messages sent to each meanwhile, which the resume sends. Stop or a delete takes a thread out.
    */
-  private resumes = new Map<string, { text: string; uuid: string }[]>();
+  private resumes = new Map<string, { text: string; uuid: string; attachments?: MessageAttachment[] }[]>();
   /**
    * Worktree threads whose setup the last quit cut off, waiting for resumeInterrupted() to set them
    * up again. A delete takes a thread out once it goes through.
@@ -646,7 +650,7 @@ export class Backend {
     const resends = plan.resend.map((m) => m.uuid);
     this.appendEvent(threadId, { kind: "resumed", ...(nudge ? { uuid: nudge } : {}), covers: plan.covers, ...(resends.length ? { resends } : {}) });
     if (nudge) this.startTurn(threadId, RESUME_NUDGE, nudge, plan.coveredUserMessages);
-    for (const m of plan.resend) this.startTurn(threadId, m.text, m.uuid);
+    for (const m of plan.resend) this.startTurn(threadId, m.text, m.uuid, 1, false, m.attachments);
   }
 
   /**
@@ -668,7 +672,7 @@ export class Backend {
     this.setupResumes.delete(threadId);
     const project = this.store.getProject(thread.projectId);
     const first = this.store.listEvents(threadId).find((e) => e.event.kind === "user")?.event;
-    const prompt = first?.kind === "user" && first.uuid ? { text: first.text, uuid: first.uuid } : null;
+    const prompt = first?.kind === "user" && first.uuid ? { text: first.text, uuid: first.uuid, attachments: first.attachments } : null;
     if (!project || !prompt) {
       const reason = !project ? "its project is gone" : "it was started by an older version of nimis";
       this.setupCutOff(threadId, `${QUIT_MID_SETUP} It wasn't set up again because ${reason}. Delete the thread and start a new one.`);
@@ -764,7 +768,7 @@ export class Backend {
     const held = this.resumes.get(threadId) ?? [];
     this.resumes.delete(threadId);
     this.cutOff(threadId, text, held.map((m) => m.uuid));
-    for (const m of held) this.startTurn(threadId, m.text, m.uuid);
+    for (const m of held) this.startTurn(threadId, m.text, m.uuid, 1, false, m.attachments);
     // Free again (if nothing was held) with no result to move the queue on.
     if (drain) this.drainQueue(threadId);
   }
@@ -899,6 +903,13 @@ export class Backend {
     return this.images?.read(threadId, name) ?? null;
   }
 
+  /** The path of a file attached to one of the thread's messages; throws for any other path. */
+  attachmentPath(threadId: string, path: string): string {
+    const file = this.images?.attachedFile(threadId, path);
+    if (!file) throw new Error("That file isn't attached to this thread, or is gone.");
+    return file;
+  }
+
   /** `fromThread` is the thread whose agent started this one through nimis's tools. */
   async createThread(input: CreateThreadInput, fromThread?: string): Promise<Thread> {
     const project = this.store.getProject(input.projectId);
@@ -924,6 +935,14 @@ export class Backend {
 
     const now = Date.now();
     const id = randomUUID();
+    let attachments: MessageAttachment[];
+    try {
+      attachments = saveAttachments(this.images, id, input.attachments);
+    } catch (err) {
+      this.images?.removeThread(id);
+      if (fromThread !== undefined) chain.budget.threads--;
+      throw err;
+    }
     const customTitle = input.title?.trim();
     const thread = this.store.insertThread({
       id,
@@ -949,7 +968,7 @@ export class Backend {
     this.agentChains.set(id, chain);
     this.emit({ type: "thread-updated", thread });
     const uuid = randomUUID();
-    this.appendEvent(id, { kind: "user", text: prompt, uuid });
+    this.appendEvent(id, { kind: "user", text: prompt, uuid, ...withAttachments(attachments) });
     this.detectLinks(id, (ctx) => linksInUserText(prompt, ctx));
 
     if (thread.workspace === "worktree") {
@@ -957,9 +976,9 @@ export class Backend {
       const naming = this.autoRetitle(id);
       // Worktree setup can take a while (fetch, install scripts); return now and report progress as events.
       const start: SetupStart = { kind: "new", naming, since: thread.createdAt };
-      this.trackSetup(id, (signal, killSignal) => this.setUpWorktree(thread, project, settings, { text: prompt, uuid }, start, signal, killSignal));
+      this.trackSetup(id, (signal, killSignal) => this.setUpWorktree(thread, project, settings, { text: prompt, uuid, attachments }, start, signal, killSignal));
     } else {
-      this.startTurn(id, prompt, uuid);
+      this.startTurn(id, prompt, uuid, 1, false, attachments);
       void this.autoRetitle(id);
     }
     return thread;
@@ -981,7 +1000,7 @@ export class Backend {
     thread: Thread,
     project: Project,
     settings: Settings,
-    prompt: { text: string; uuid: string },
+    prompt: { text: string; uuid: string; attachments?: MessageAttachment[] },
     start: SetupStart,
     signal: AbortSignal,
     killSignal: AbortSignal,
@@ -1010,7 +1029,7 @@ export class Backend {
         this.appendEvent(thread.id, { kind: "setup", stream: "info", text: "Setup script finished." });
       }
       signal.throwIfAborted();
-      this.startTurn(thread.id, prompt.text, prompt.uuid);
+      this.startTurn(thread.id, prompt.text, prompt.uuid, 1, false, prompt.attachments);
     } catch (err) {
       if (signal.aborted) {
         this.setupAborted(thread.id);
@@ -1146,11 +1165,12 @@ export class Backend {
    * waiting (one held for editing, say), unless the queue is paused: then it goes straight away.
    * `fromThread` is the thread whose agent sent it through nimis's tools; the user's own messages have none.
    */
-  sendMessage(threadId: string, text: string, fromThread?: string): void {
+  sendMessage(threadId: string, text: string, fromThread?: string, uploads?: AttachmentUpload[]): void {
     const thread = this.mustThread(threadId);
     this.checkCanSend(thread);
     const trimmed = text.trim();
-    if (!trimmed) return;
+    if (!trimmed && !uploads?.length) return;
+    const attachments = saveAttachments(this.images, threadId, uploads);
     // The latest message's chain counts, even while the thread works on earlier ones (or the message
     // waits in its queue): keeping theirs would let two busy threads pass messages back and forth
     // without ever reaching the limit.
@@ -1163,13 +1183,13 @@ export class Backend {
     if (thread.snoozedUntil !== null && fromThread === undefined) this.unsnoozeThread(threadId);
     const waiting = this.store.listQueue(threadId).length > 0 && !this.queuePaused.has(threadId);
     if (!this.resumes.has(threadId) && (isBusy(thread.status) || waiting)) {
-      this.store.enqueue({ id: randomUUID(), threadId, text: trimmed, createdAt: Date.now() });
+      this.store.enqueue({ id: randomUUID(), threadId, text: trimmed, attachments, createdAt: Date.now() });
       this.emitQueue(threadId);
       // An idle thread whose queue is waiting on nothing (it was cut off, say) starts on it now.
       this.drainQueue(threadId);
       return;
     }
-    this.sendNow(threadId, trimmed);
+    this.sendNow(threadId, trimmed, attachments);
   }
 
   /** Throws if a message can't be sent to the thread now. */
@@ -1187,14 +1207,14 @@ export class Backend {
    * Records the message and sends it to the session: as a new turn if the thread is free, or into the
    * running turn (steering it) if not. `steer` asks Claude Code to fold it into the running turn.
    */
-  private sendNow(threadId: string, text: string, steer = false): void {
+  private sendNow(threadId: string, text: string, attachments: MessageAttachment[], steer = false): void {
     const uuid = randomUUID();
-    this.appendEvent(threadId, { kind: "user", text, uuid });
+    this.appendEvent(threadId, { kind: "user", text, uuid, ...withAttachments(attachments) });
     this.detectLinks(threadId, (ctx) => linksInUserText(text, ctx));
     // Waiting to be resumed after a restart: the resume sends it along with the rest.
     const held = this.resumes.get(threadId);
-    if (held) held.push({ text, uuid });
-    else this.startTurn(threadId, text, uuid, 1, steer);
+    if (held) held.push({ text, uuid, ...withAttachments(attachments) });
+    else this.startTurn(threadId, text, uuid, 1, steer, attachments);
   }
 
   // Queue
@@ -1223,22 +1243,24 @@ export class Backend {
    * closes it, or saves new text, which closes it. `editor` names the editor; only the one holding the
    * message can close it or save, so an editor that was taken over can't let the message go.
    */
-  updateQueuedMessage(id: string, patch: { editor: string; text?: string; editing?: boolean }): void {
+  updateQueuedMessage(id: string, patch: QueuedMessagePatch): void {
     const item = this.mustQueued(id);
     const holder = this.queueEditing.get(id);
     if (patch.editing === true) {
       if (this.forcing.get(item.threadId) === id) throw new Error("This message is being sent now.");
       this.queueEditing.set(id, patch.editor);
     } else if (holder !== undefined && holder !== patch.editor) {
-      if (patch.text !== undefined) throw new Error("This message is being edited in another window.");
+      if (patch.text !== undefined || patch.attachments !== undefined) throw new Error("This message is being edited in another window.");
       return;
     } else {
-      if (patch.text !== undefined) {
-        const text = patch.text.trim();
-        if (!text) throw new Error("A queued message can't be empty. Remove it instead.");
-        this.store.updateQueuedText(id, text);
+      const saving = patch.text !== undefined || patch.attachments !== undefined;
+      if (saving) {
+        const text = patch.text?.trim() ?? item.text;
+        const attachments = patch.attachments === undefined ? item.attachments : saveAttachments(this.images, item.threadId, patch.attachments, item.attachments);
+        if (!text && !attachments.length) throw new Error("A queued message can't be empty. Remove it instead.");
+        this.store.updateQueuedMessage(id, text, attachments);
       }
-      if (patch.editing === false || patch.text !== undefined) this.queueEditing.delete(id);
+      if (patch.editing === false || saving) this.queueEditing.delete(id);
     }
     this.emitQueue(item.threadId);
     this.drainQueue(item.threadId);
@@ -1328,7 +1350,7 @@ export class Backend {
   private dispatchQueued(item: StoredQueuedMessage, steer = false): void {
     this.takeOffQueue(item);
     this.emitQueue(item.threadId);
-    this.sendNow(item.threadId, item.text, steer);
+    this.sendNow(item.threadId, item.text, item.attachments, steer);
   }
 
   /** Sends the first queued message if the thread is free, the queue isn't paused and it isn't being edited. */
@@ -1391,7 +1413,7 @@ export class Backend {
    * Sends a message to the thread's session, starting the session if it isn't running.
    * `userMessages` is how many of the user's messages it stands for (see `pending`).
    */
-  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false): void {
+  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[]): void {
     let runner = this.runners.get(threadId);
     if (!runner) {
       const thread = this.mustThread(threadId);
@@ -1434,7 +1456,7 @@ export class Backend {
     this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages }]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
-    runner.send(text, uuid, steer ? "next" : undefined);
+    runner.send(messageContent(text, attachments, this.images, threadId), uuid, steer ? "next" : undefined);
   }
 
   private onSdkMessage(threadId: string, message: SDKMessage): void {

@@ -16,6 +16,16 @@ const applyTheme = () => document.documentElement.classList.toggle("dark", darkQ
 applyTheme();
 darkQuery.addEventListener("change", applyTheme);
 
+// A file dropped anywhere but a composer would otherwise open in place of the app. The composers
+// take drops themselves, and say so by handling the event first.
+for (const type of ["dragover", "drop"] as const) {
+  document.addEventListener(type, (e) => {
+    if (e.defaultPrevented || !e.dataTransfer?.types.includes("Files")) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "none";
+  });
+}
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ErrorBoundary>

@@ -230,8 +230,11 @@ export function parseSnoozeLength(text: string): number | null {
  * the others are produced by nimis itself.
  */
 export type ThreadEvent =
-  /** `uuid` is the one sent to the session with it, which comes back in the result that answers it. */
-  | { kind: "user"; text: string; uuid?: string }
+  /**
+   * `uuid` is the one sent to the session with it, which comes back in the result that answers it.
+   * `attachments` are the images and files sent with it; `text` can be empty when there are some.
+   */
+  | { kind: "user"; text: string; uuid?: string; attachments?: MessageAttachment[] }
   | { kind: "sdk"; message: unknown }
   | { kind: "setup"; stream: "stdout" | "stderr" | "info"; text: string }
   /**
@@ -293,7 +296,9 @@ export interface ApprovalRequest {
 export interface QueuedMessage {
   id: string;
   threadId: string;
+  /** Can be empty when it has attachments. */
   text: string;
+  attachments: MessageAttachment[];
   /** Place in the thread's queue, ascending; the first is sent next. */
   position: number;
   createdAt: number;
@@ -315,6 +320,52 @@ export interface ThreadQueue {
    * or null while it sends each message once the thread is free.
    */
   paused: string | null;
+}
+
+/**
+ * An image or file as the composer sends it, before nimis has saved it: its file name, media type
+ * (empty if unknown) and contents in base64.
+ */
+export interface AttachmentUpload {
+  kind: "upload";
+  name: string;
+  mediaType: string;
+  data: string;
+}
+
+/**
+ * An image or file attached to a message, as nimis keeps it: saved beside the database in the
+ * thread's folder, and deleted with the thread. An image goes to the session as an image (`file` is
+ * the name `NimisApi.toolImage` reads it by); any other file goes as its path, for Claude to read.
+ */
+export type MessageAttachment =
+  | { kind: "image"; name: string; mediaType: string; file: string }
+  | { kind: "file"; name: string; size: number; path: string };
+
+/** A queued message's attachments as an edit leaves them: the ones it keeps, and new uploads. */
+export type AttachmentInput = MessageAttachment | AttachmentUpload;
+
+export interface QueuedMessagePatch {
+  editor: string;
+  text?: string;
+  editing?: boolean;
+  attachments?: AttachmentInput[];
+}
+
+/** The most files one message can carry. */
+export const MAX_ATTACHMENTS = 20;
+/** The largest file that can be attached, in bytes. */
+export const MAX_ATTACHMENT_BYTES = 32 * 1024 * 1024;
+
+/** What the composers say when files go past the limits above. */
+export const ATTACHMENT_LIMIT_TEXT = {
+  size: `Files can be up to ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB.`,
+  count: `A message can have up to ${MAX_ATTACHMENTS} attachments. Some weren't added.`,
+};
+
+/** How many bytes base64 data decodes to. */
+export function base64Bytes(data: string): number {
+  return Math.floor((data.length * 3) / 4) - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
 }
 
 /** How to send a queued message before its turn: into the running turn, or by stopping it. */
@@ -375,6 +426,8 @@ export interface Settings {
 export interface CreateThreadInput {
   projectId: string;
   prompt: string;
+  /** Images and files to send with the first message. */
+  attachments?: AttachmentUpload[];
   title?: string;
   /** "worktree" creates a new branch and worktree; "local" runs in the project root. */
   workspace: Workspace;
@@ -605,14 +658,18 @@ export interface NimisApi {
   /** Puts one project's threads in the sidebar in this order. */
   reorderThreads(projectId: string, ids: string[]): Promise<void>;
   createThread(input: CreateThreadInput): Promise<Thread>;
-  /** Sends the message, or queues it if the thread is busy (or other messages are waiting their turn). */
-  sendMessage(threadId: string, text: string): Promise<void>;
+  /**
+   * Sends the message, or queues it if the thread is busy (or other messages are waiting their turn).
+   * The text can be empty when there are attachments.
+   */
+  sendMessage(threadId: string, text: string, attachments?: AttachmentUpload[]): Promise<void>;
   getQueue(threadId: string): Promise<ThreadQueue>;
   /**
    * Opens a queued message in the editor named `editor` (`editing: true`, taking it over from any
-   * other), closes it, or saves its text, which closes it. Only the editor holding it can close or save.
+   * other), closes it, or saves its text and attachments, which closes it. Only the editor holding it
+   * can close or save. `attachments` replaces the message's: ones it already has, and new uploads.
    */
-  updateQueuedMessage(id: string, patch: { editor: string; text?: string; editing?: boolean }): Promise<void>;
+  updateQueuedMessage(id: string, patch: QueuedMessagePatch): Promise<void>;
   removeQueuedMessage(id: string): Promise<void>;
   /** Puts one thread's queued messages in this order. */
   reorderQueue(threadId: string, ids: string[]): Promise<void>;
@@ -649,7 +706,10 @@ export interface NimisApi {
   /** Resolves with the branch it kept, if removing the worktree left a branch with unmerged commits. */
   deleteThread(threadId: string, removeWorktree: boolean): Promise<{ keptBranch: string | null }>;
   getEvents(threadId: string): Promise<StoredEvent[]>;
-  /** An image a thread's tool call returned (a `ToolImage` of kind "file") as a data: URL; null if it's gone. */
+  /**
+   * An image saved for a thread, as a data: URL: one a tool call returned (a `ToolImage` of kind
+   * "file") or one attached to a message. Null if it's gone.
+   */
   toolImage(threadId: string, name: string): Promise<string | null>;
   /**
    * Links an issue, PR or ticket to a thread: a GitHub URL, "owner/repo#12", "#12" (in the project's
@@ -678,6 +738,8 @@ export interface NimisApi {
    * in Settings, or in Finder. Rejects if the folder is gone or the app couldn't be started.
    */
   openThreadIn(threadId: string, target: OpenTarget): Promise<void>;
+  /** Opens a file attached to one of the thread's messages (its `path`) in its app. Refuses any other path. */
+  openAttachment(threadId: string, path: string): Promise<void>;
 
   /** The plan's usage limits as last reported, or null before any session has reported them. */
   getUsage(): Promise<PlanUsage | null>;

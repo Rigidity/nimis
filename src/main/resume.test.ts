@@ -97,6 +97,19 @@ describe("inOwnTurn", () => {
   });
 });
 
+describe("attachments", () => {
+  const image = { kind: "image" as const, name: "shot.png", mediaType: "image/png", file: "abc.png" };
+  it("carries a message's attachments to its resend, including one a resume already sent again", () => {
+    const withImage: ThreadEvent = { kind: "user", text: "look", uuid: "b", attachments: [image] };
+    const first = unansweredMessages(stored(user("a"), result("a"), withImage))!;
+    expect(first).toEqual([{ uuid: "b", text: "look", attachments: [image], userMessages: 1, sentAt: 3 }]);
+    expect(planResume(first, { received: new Set(), compactedAt: null }).resend).toEqual([{ uuid: "b", text: "look", attachments: [image] }]);
+    // Cut off again after a resume sent it again.
+    const again = unansweredMessages(stored(user("a"), result("a"), withImage, { kind: "resumed", covers: [], resends: ["b"] }))!;
+    expect(again).toEqual([{ uuid: "b", text: "look", attachments: [image], userMessages: 1, sentAt: 4 }]);
+  });
+});
+
 describe("planResume", () => {
   it("covers what the session received with a note and sends the rest again", () => {
     expect(planResume([message("a"), message("b")], transcript(["a"]))).toEqual({ covers: ["a"], coveredUserMessages: 1, resend: [{ uuid: "b", text: "b" }] });
