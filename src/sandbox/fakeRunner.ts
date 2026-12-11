@@ -155,7 +155,7 @@ export class FakeRunner implements AgentRunner {
     });
   }
 
-  private toolResult(toolUseId: string, content: string, isError: boolean, parentToolUseId: string | null = null): void {
+  private toolResult(toolUseId: string, content: string | Record<string, unknown>[], isError: boolean, parentToolUseId: string | null = null): void {
     this.emit({
       type: "user",
       parent_tool_use_id: parentToolUseId,
@@ -191,7 +191,7 @@ export class FakeRunner implements AgentRunner {
       });
 
     /** Calls a tool, asking for approval first when the permission mode requires it. Returns whether it ran. */
-    const callTool = async (id: string, name: string, input: Record<string, unknown>, output: string): Promise<boolean> => {
+    const callTool = async (id: string, name: string, input: Record<string, unknown>, output: string | Record<string, unknown>[]): Promise<boolean> => {
       let allowed = true;
       let denial = "";
       if (this.needsApproval(name)) {
@@ -261,7 +261,8 @@ export class FakeRunner implements AgentRunner {
           jira.id,
           "mcp__claude_ai_Atlassian__getJiraIssue",
           jira.input,
-          JSON.stringify({ key: "DEMO-7", fields: { summary: "Retry failed uploads", status: { name: "In Progress" } } }),
+          // MCP results come as content blocks, unlike Bash's plain text.
+          [{ type: "text", text: JSON.stringify({ key: "DEMO-7", fields: { summary: "Retry failed uploads", status: { name: "In Progress" } } }) }],
         );
         await wait(300);
         this.assistant([{ type: "text", text: "I reviewed octo/demo#12, opened octo/demo#13 for DEMO-7." }]);

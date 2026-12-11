@@ -236,6 +236,14 @@ describe("MCP calls", () => {
       { kind: "github-issue", ref: "o/r#9", role: "implementing" },
     ]);
     expect(mcp("mcp__github__list_pull_requests", { owner: "o", repo: "r" }).links).toEqual([]);
+    // Reviewing a PR, or bringing its branch up to date, isn't making or editing it.
+    const review = JSON.stringify({ html_url: "https://github.com/o/r/pull/4#pullrequestreview-9" });
+    expect(mcp("mcp__github__create_pull_request_review", { owner: "o", repo: "r", pull_number: 4, event: "APPROVE" }, review).links).toMatchObject([
+      { kind: "github-pr", ref: "o/r#4", role: "reviewing", upgrades: false },
+    ]);
+    expect(mcp("mcp__github__update_pull_request_branch", { owner: "o", repo: "r", pullNumber: 4 }).links).toMatchObject([
+      { role: "reviewing", upgrades: false },
+    ]);
   });
 
   it("links the PR create_pull_request opened", () => {
@@ -247,11 +255,21 @@ describe("MCP calls", () => {
 
   it("links the Jira ticket an Atlassian MCP call names, and learns the site", () => {
     const result = JSON.stringify({ key: "CLD-7", self: "https://acme.atlassian.net/rest/api/3/issue/1", fields: { summary: "Do it", status: { name: "In Progress" } } });
-    const found = mcp("mcp__claude_ai_Atlassian__executeRead", { name: "getJiraIssue", cloudId: "x", inputs: { issueIdOrKey: "cld-7" } }, result);
+    const found = mcp("mcp__claude_ai_Atlassian__executeRead", { name: "getJiraIssue", cloudId: "Acme.atlassian.net", inputs: { issueIdOrKey: "cld-7" } }, result);
     expect(found.jiraSite).toBe("https://acme.atlassian.net");
     expect(found.links).toEqual([
       { kind: "jira", ref: "CLD-7", url: "https://acme.atlassian.net/browse/CLD-7", role: "implementing", title: "Do it", state: "In Progress" },
     ]);
+    // A cloud id that isn't a site teaches nothing, and neither does a link in the ticket itself.
+    const partner = JSON.stringify({ fields: { description: "See https://partner.atlassian.net/browse/X-1" } });
+    expect(mcp("mcp__atlassian__getJiraIssue", { cloudId: "1a2b-3c", issueIdOrKey: "CLD-7" }, partner)).toEqual({
+      links: [{ kind: "jira", ref: "CLD-7", url: null, role: "implementing" }],
+      jiraSite: null,
+    });
+    // Listing the user's sites does.
+    expect(mcp("mcp__claude_ai_Atlassian__getAccessibleAtlassianResources", {}, '[{"url":"https://acme.atlassian.net"}]').jiraSite).toBe(
+      "https://acme.atlassian.net",
+    );
     // A numeric id isn't a key.
     expect(mcp("mcp__atlassian__getJiraIssue", { issueIdOrKey: "10023" }).links).toEqual([]);
   });

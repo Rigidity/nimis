@@ -2213,12 +2213,27 @@ describe("links", () => {
   });
 
   it("resolves #12 against the repository gh uses, such as a fork's upstream", async () => {
-    const t = await makeProject();
-    sh(t.repo, "remote", "add", "origin", "git@github.com:me/app.git");
-    sh(t.repo, "remote", "add", "upstream", "https://github.com/acme/app.git");
-    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "Fix #12", workspace: "local" });
-    await waitFor(() => t.thread(thread.id)!.links.length === 1, "the link");
-    expect(t.thread(thread.id)!.links[0].ref).toBe("acme/app#12");
+    const repoOf = async (setUp: (repo: string) => void) => {
+      const t = await makeProject();
+      setUp(t.repo);
+      const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "Fix #12", workspace: "local" });
+      await waitFor(() => t.thread(thread.id)!.links.length === 1, "the link");
+      return t.thread(thread.id)!.links[0].ref;
+    };
+    const fork = (repo: string) => {
+      sh(repo, "remote", "add", "origin", "git@github.com:me/app.git");
+      sh(repo, "remote", "add", "upstream", "https://github.com/acme/app.git");
+    };
+    expect(await repoOf(fork)).toBe("acme/app#12");
+    // `gh repo set-default` picked the fork itself.
+    expect(await repoOf((repo) => (fork(repo), sh(repo, "config", "remote.origin.gh-resolved", "base")))).toBe("me/app#12");
+    // A URL alias the user's git config expands, as gh sees it.
+    expect(
+      await repoOf((repo) => {
+        sh(repo, "config", "url.git@github.com:.insteadOf", "gh:");
+        sh(repo, "remote", "add", "origin", "gh:octo/demo");
+      }),
+    ).toBe("octo/demo#12");
   });
 
   it("links from the thread's gh and Atlassian calls, not its subagents', and learns the Jira site", async () => {
@@ -2266,8 +2281,11 @@ describe("links", () => {
     await waitFor(() => t.links().length === 2, "the links");
     const [pr12, pr13] = t.links();
     const { updatedAt } = t.thread_();
+    const lastSent = () => t.events.findLast((e) => e.type === "thread-updated" && e.thread.id === t.thread);
     t.backend.removeLink(t.thread, pr12.id);
+    expect(lastSent()?.type === "thread-updated" && lastSent()!.type === "thread-updated" && (lastSent() as { thread: { links: { ref: string }[] } }).thread.links.map((l) => l.ref)).toEqual(["acme/app#13"]);
     t.backend.setLinkRole(t.thread, pr13.id, "reviewing");
+    expect((lastSent() as { thread: { links: { source: string }[] } }).thread.links[0].source).toBe("user");
     expect(t.refs()).toEqual(["acme/app#13 reviewing user"]);
     // Link changes aren't activity in the thread.
     expect(t.thread_().updatedAt).toBe(updatedAt);
@@ -2308,10 +2326,24 @@ describe("links", () => {
     expect(() => t.backend.setLinkRole(other.id, t.links()[0].id, "implementing")).toThrow(/Unknown link/);
   });
 
-  it("explains a #12 in a project with no GitHub origin", async () => {
+  it("explains a #12 in a project with no GitHub remote", async () => {
     const t = await makeProject();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local" });
-    await expect(t.backend.addLink(thread.id, "#12")).rejects.toThrow(/no GitHub origin/);
+    await expect(t.backend.addLink(thread.id, "#12")).rejects.toThrow(/no GitHub remote/);
+  });
+
+  it("never replaces a Jira site that's already set with one it comes across", async () => {
+    const t = await linked();
+    await t.backend.updateSettings({ jiraSite: "https://mine.atlassian.net" });
+    await send(t, "Look at https://other.atlassian.net/browse/XX-1");
+    await send(t, "link"); // Reads DEMO-7 on acme.atlassian.net.
+    await t.backend.addLink(t.thread, "https://third.atlassian.net/browse/YY-2");
+    expect(t.backend.getSettings().jiraSite).toBe("https://mine.atlassian.net");
+    expect(Object.fromEntries(t.links().filter((l) => l.kind === "jira").map((l) => [l.ref, l.url]))).toEqual({
+      "XX-1": "https://other.atlassian.net/browse/XX-1",
+      "DEMO-7": "https://mine.atlassian.net/browse/DEMO-7",
+      "YY-2": "https://third.atlassian.net/browse/YY-2",
+    });
   });
 
   it("finds bare Jira keys once a site is known, and gives keyless links their URL when it is", async () => {

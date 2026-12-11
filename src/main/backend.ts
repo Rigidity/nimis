@@ -265,7 +265,7 @@ export class Backend {
    * sent once that turn's result arrives, so it comes after the stopped turn in the timeline.
    */
   private forcing = new Map<string, string>();
-  /** Each project's GitHub repository ("owner/repo" from its origin remote, or null), by project path, once looked up. */
+  /** Each project's GitHub repository (the one gh uses, see pickGitHubRepo, or null), by project path, once looked up. */
   private githubRepos = new Map<string, string | null>();
   private githubRepoLookups = new Map<string, Promise<string | null>>();
   /** Tool calls that may show a link once their result arrives (see mayLink), by thread and tool-use id. */
@@ -311,6 +311,7 @@ export class Backend {
     // Catch up on cleanups that came due while nimis was closed, then keep checking.
     const interval = options.sweepIntervalMs ?? SWEEP_INTERVAL_MS;
     if (interval > 0) this.scheduleSweep(0, interval);
+    for (const project of store.listProjects()) void this.lookUpGitHubRepo(project.path);
   }
 
   private now(): number {
@@ -605,6 +606,7 @@ export class Backend {
     if (!(await isGitRepo(path))) throw new Error(`${path} is not a git repository.`);
     const project = this.store.insertProject({ id: randomUUID(), name: basename(path), path, setupScript: "", createdAt: Date.now() });
     this.emit({ type: "projects-changed" });
+    void this.lookUpGitHubRepo(path);
     return project;
   }
 
@@ -656,6 +658,7 @@ export class Backend {
     const settings = this.getSettings();
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A thread needs a first message.");
+    await this.lookUpGitHubRepo(project.path);
 
     const now = Date.now();
     const id = randomUUID();
@@ -1655,7 +1658,7 @@ export class Backend {
     const found = parseLinkTarget(target, ctx);
     if (!found) {
       if (/^\s*#\d+\s*$/.test(target)) {
-        throw new Error(`This project has no GitHub origin remote to look up ${target.trim()} in. Use owner/repo${target.trim()} or the URL.`);
+        throw new Error(`This project has no GitHub remote to look up ${target.trim()} in. Use owner/repo${target.trim()} or the URL.`);
       }
       throw new Error(`"${target.trim()}" isn't a GitHub issue or PR, or a Jira ticket. Use a URL, owner/repo#12, #12 or a key like ABC-123.`);
     }
@@ -1736,11 +1739,9 @@ export class Backend {
   private detectInToolCalls(threadId: string, message: Extract<SDKMessage, { type: "assistant" | "user" }>): void {
     const content = message.message.content;
     if (!Array.isArray(content)) return;
-    // Read the setting only for a message that has a call worth checking; most have none.
-    let autoLink: boolean | undefined;
-    const on = () => (autoLink ??= this.getSettings().autoLink);
+    // Whether automatic linking is on is checked when a result arrives (see detectLinks).
     for (const block of content as unknown as { type: string; [key: string]: unknown }[]) {
-      if (block.type === "tool_use" && typeof block.name === "string" && mayLink(block.name) && on()) {
+      if (block.type === "tool_use" && typeof block.name === "string" && mayLink(block.name)) {
         const calls = this.linkCalls.get(threadId) ?? new Map<string, ToolCall>();
         calls.set(String(block.id), { name: block.name, input: (block.input ?? {}) as Record<string, unknown> });
         this.linkCalls.set(threadId, calls);
@@ -1763,18 +1764,24 @@ export class Backend {
     const withRepo = (repo: string | null): LinkContext => ({ repo, jiraSite: this.getSettings().jiraSite });
     if (!path) return withRepo(null);
     if (this.githubRepos.has(path)) return withRepo(this.githubRepos.get(path)!);
-    let lookup = this.githubRepoLookups.get(path);
-    if (!lookup) {
-      lookup = listRemotes(path)
-        .then(pickGitHubRepo)
-        .then((repo) => {
-          this.githubRepos.set(path, repo);
-          this.githubRepoLookups.delete(path);
-          return repo;
-        });
-      this.githubRepoLookups.set(path, lookup);
-    }
-    return lookup.then(withRepo);
+    return (this.githubRepoLookups.get(path) ?? this.lookUpGitHubRepo(path)).then(withRepo);
+  }
+
+  /**
+   * Looks up a project's GitHub repository (again, so a remote added since counts); detection uses
+   * the last answer meanwhile. Done when nimis starts, when a project is added and when a thread is
+   * created, so detection rarely waits for it and a thread's links land where they were found.
+   */
+  private lookUpGitHubRepo(path: string): Promise<string | null> {
+    const lookup: Promise<string | null> = listRemotes(path)
+      .then(pickGitHubRepo)
+      .then((repo) => {
+        this.githubRepos.set(path, repo);
+        if (this.githubRepoLookups.get(path) === lookup) this.githubRepoLookups.delete(path);
+        return repo;
+      });
+    this.githubRepoLookups.set(path, lookup);
+    return lookup;
   }
 
   /** Saves the Jira site nimis came across, if none is set yet, and gives links waiting for it their URLs. */

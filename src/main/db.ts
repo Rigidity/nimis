@@ -323,7 +323,7 @@ export class Store {
 
   getThread(id: string): Thread | undefined {
     const r = this.db.prepare("SELECT * FROM threads WHERE id = ?").get(id);
-    return r ? toThread(r as Row, this.listLinks(id).map(publicLink)) : undefined;
+    return r ? toThread(r as Row, this.listLinks(id)) : undefined;
   }
 
   hasThread(id: string): boolean {
@@ -375,11 +375,11 @@ export class Store {
   // Links
 
   /** A thread's links, oldest first, without the removed ones. */
-  listLinks(threadId: string): LinkRecord[] {
+  listLinks(threadId: string): ThreadLink[] {
     return this.db
       .prepare("SELECT * FROM thread_links WHERE thread_id = ? AND dismissed = 0 ORDER BY created_at, rowid")
       .all(threadId)
-      .map((r) => toLink(r as Row));
+      .map((r) => publicLink(toLink(r as Row)));
   }
 
   getLink(id: string): LinkRecord | undefined {

@@ -3,7 +3,6 @@ import { existsSync, realpathSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { promisify } from "node:util";
-import type { Remote } from "./links";
 
 const run = promisify(execFile);
 
@@ -14,24 +13,33 @@ export async function git(cwd: string, ...args: [{ signal?: AbortSignal }, ...st
   return stdout.trim();
 }
 
-/** The repository's remotes with their URLs, and the mark `gh repo set-default` leaves on one. */
+/** A remote's fetch URL (with `insteadOf` rewrites applied), and gh's mark if `gh repo set-default` chose it. */
+export interface Remote {
+  name: string;
+  url: string;
+  /** `remote.<name>.gh-resolved`: "base", or the "owner/repo" gh was set to. */
+  ghResolved?: string;
+}
+
+/** The repository's remotes, or none if it has none or isn't a repository. */
 export async function listRemotes(repo: string): Promise<Remote[]> {
-  let out: string;
-  try {
-    out = await git(repo, "config", "--get-regexp", String.raw`^remote\..*\.(url|gh-resolved)$`);
-  } catch {
-    return []; // No remotes (git config exits 1), or not a repository.
-  }
   const remotes = new Map<string, Remote>();
-  for (const line of out.split("\n")) {
-    const m = /^remote\.(.+)\.(url|gh-resolved) (.*)$/.exec(line);
-    if (!m) continue;
-    const remote = remotes.get(m[1]) ?? { name: m[1], url: "" };
-    if (m[2] === "url") remote.url = m[3];
-    else remote.ghResolved = m[3];
-    remotes.set(m[1], remote);
+  try {
+    // `remote -v` applies the user's url.<base>.insteadOf rewrites, as git and gh do.
+    for (const line of (await git(repo, "remote", "-v")).split("\n")) {
+      const m = /^(\S+)\t(\S+) \(fetch\)$/.exec(line);
+      if (m) remotes.set(m[1], { name: m[1], url: m[2] });
+    }
+  } catch {
+    return [];
   }
-  return [...remotes.values()].filter((r) => r.url);
+  const marks = await git(repo, "config", "--get-regexp", String.raw`^remote\..*\.gh-resolved$`).catch(() => ""); // Exits 1 when there are none.
+  for (const line of marks.split("\n")) {
+    const m = /^remote\.(.+)\.gh-resolved (.*)$/.exec(line);
+    const remote = m && remotes.get(m[1]);
+    if (remote) remote.ghResolved = m[2];
+  }
+  return [...remotes.values()];
 }
 
 export async function isGitRepo(path: string): Promise<boolean> {

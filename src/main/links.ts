@@ -3,6 +3,7 @@
 // the backend feeds them user messages, tool calls with their results, and branch names.
 
 import type { LinkKind, LinkRole, LinkSource, ThreadLink } from "@shared/types";
+import type { Remote } from "./git";
 
 /** A link as found in a message, tool call or target typed by hand, before it's stored. */
 export interface FoundLink {
@@ -71,14 +72,6 @@ export function parseGitHubRemote(url: string): string | null {
   return m ? `${m[1]}/${m[2]}` : null;
 }
 
-/** A remote as `git config` describes it: its URL, and gh's mark if `gh repo set-default` chose it. */
-export interface Remote {
-  name: string;
-  url: string;
-  /** `remote.<name>.gh-resolved`: "base", or the "owner/repo" gh was set to. */
-  ghResolved?: string;
-}
-
 /**
  * The GitHub repository gh uses for a checkout: the one `gh repo set-default` chose, otherwise the
  * first GitHub remote among "upstream", "github" and "origin" (gh's own order, so a fork's PR
@@ -102,7 +95,7 @@ export function pickGitHubRepo(remotes: Remote[]): string | null {
   return null;
 }
 
-export function githubLink(repo: string, kind: "github-issue" | "github-pr", n: number | string): FoundLink {
+function githubLink(repo: string, kind: "github-issue" | "github-pr", n: number | string): FoundLink {
   return { kind, ref: `${repo}#${n}`, url: `https://github.com/${repo}/${kind === "github-pr" ? "pull" : "issues"}/${n}` };
 }
 
@@ -259,9 +252,13 @@ export function linksInToolCall(call: ToolCall, result: string, ctx: LinkContext
   }
   const github = GITHUB_MCP.exec(call.name);
   if (github) return { links: githubMcpLinks(github[1].toLowerCase(), call.input, result), jiraSite: null };
-  if (!ATLASSIAN_MCP.test(call.name)) return { links: [], jiraSite: null };
-  const jiraSite = findJiraSite(JSON.stringify(call.input)) ?? findJiraSite(result);
+  const atlassian = ATLASSIAN_MCP.exec(call.name);
+  if (!atlassian) return { links: [], jiraSite: null };
   const inputs = call.input.inputs && typeof call.input.inputs === "object" ? (call.input.inputs as Record<string, unknown>) : {};
+  // The site the call went to (its cloudId, when that's a site rather than an id), or the sites a
+  // getAccessibleAtlassianResources call listed. Not from a ticket's content, which can link anywhere.
+  const cloudId = [call.input.cloudId, inputs.cloudId].find((c): c is string => typeof c === "string" && /^(https:\/\/)?[a-z0-9-]+\.atlassian\.net\/?$/i.test(c.trim()));
+  const jiraSite = cloudId ? normalizeJiraSite(cloudId) || null : /AccessibleAtlassianResources/i.test(atlassian[1]) ? findJiraSite(result) : null;
   const key = [call.input.issueIdOrKey, inputs.issueIdOrKey, call.input.issueKey, inputs.issueKey].find((k) => typeof k === "string");
   const links: FoundLink[] =
     typeof key === "string" && JIRA_KEY.test(key.trim().toUpperCase())
@@ -450,7 +447,8 @@ function jiraDetails(output: string): { title?: string; state?: string } {
 
 /** GitHub MCP calls on one PR or issue (owner, repo and a number in the input), and the PR create_pull_request made. */
 function githubMcpLinks(tool: string, input: Record<string, unknown>, result: string): FoundLink[] {
-  if (tool.includes("create_pull_request")) {
+  // Exact names: create_pull_request_review and update_pull_request_branch are review work.
+  if (tool === "create_pull_request") {
     const pr = createdPr(result);
     return pr ? [{ ...pr, ...githubDetails(result) }] : [];
   }
@@ -460,9 +458,9 @@ function githubMcpLinks(tool: string, input: Record<string, unknown>, result: st
   const n = pr ?? issue;
   if (typeof owner !== "string" || typeof repo !== "string" || !/^\d+$/.test(String(n ?? ""))) return [];
   const isPr = pr !== undefined || tool.includes("pull");
-  // Reading or reviewing a PR is review; merging or updating it is working on it. An issue tool
+  // Reading or reviewing a PR is review; merging or editing it is working on it. An issue tool
   // (add_issue_comment works on PRs too) says nothing about which.
-  const changesPr = isPr && /merge|update/.test(tool);
+  const changesPr = isPr && (tool === "merge_pull_request" || tool === "update_pull_request");
   const role: LinkRole = isPr && !changesPr ? "reviewing" : "implementing";
   return [{ ...githubLink(`${owner}/${repo}`, isPr ? "github-pr" : "github-issue", String(n)), role, upgrades: changesPr, ...githubDetails(result) }];
 }
