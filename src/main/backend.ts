@@ -512,13 +512,13 @@ export class Backend {
   }
 
   /** Gives up on resuming a thread: closes the cut-off turn, then sends what was sent to it meanwhile. */
-  private abandonResume(threadId: string, text: string): void {
+  private abandonResume(threadId: string, text: string, drain = true): void {
     const held = this.resumes.get(threadId) ?? [];
     this.resumes.delete(threadId);
     this.cutOff(threadId, text, held.map((m) => m.uuid));
     for (const m of held) this.startTurn(threadId, m.text, m.uuid);
     // Free again (if nothing was held) with no result to move the queue on.
-    this.drainQueue(threadId);
+    if (drain) this.drainQueue(threadId);
   }
 
   /** The resumed turn has ended, one way or another; a later restart may resume the thread again. */
@@ -986,12 +986,9 @@ export class Backend {
     if (how === "now" && this.resumes.has(threadId)) {
       // Waiting to be resumed: there's no turn to stop, only the cut-off one to close. Messages held
       // for the resume go then, and this one right after them rather than cutting them off.
-      const held = this.resumes.get(threadId)!.length > 0;
-      this.abandonResume(threadId, `${QUIT_MID_TURN} It was stopped before it resumed.`);
-      if (held) {
-        this.dispatchQueued(item);
-        return;
-      }
+      this.abandonResume(threadId, `${QUIT_MID_TURN} It was stopped before it resumed.`, false);
+      this.dispatchQueued(item);
+      return;
     }
     const runner = this.runners.get(threadId);
     const status = this.store.getThread(threadId)!.status;

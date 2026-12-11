@@ -374,6 +374,24 @@ describe("message queue around a resume after a restart", () => {
     expect(events().flatMap((e) => (e.kind === "user" ? [e.text] : []))).toEqual(["use a tool", "queued"]);
   });
 
+  it("sending now before the resume, with the queue resumed first, sends that message and stops nothing", async () => {
+    const first = await busyThread("use a tool");
+    await waitFor(() => first.backend.pendingApprovals().length === 1, "the approval request");
+    first.backend.sendMessage(first.id, "other");
+    first.backend.sendMessage(first.id, "urgent");
+    first.backend.shutdown();
+    await new Promise((r) => setTimeout(r, 20));
+    const second = await makeBackend(first.dir);
+    second.backend.resumeQueue(first.id);
+    const urgent = second.backend.getQueue(first.id).items[1];
+    await second.backend.sendQueuedMessage(urgent.id, "now");
+    await second.backend.resumeInterrupted();
+    await waitFor(() => second.statusOf(first.id) === "idle" && second.queued(first.id).length === 0, "both messages");
+    const events = second.backend.getEvents(first.id).map((e) => e.event);
+    expect(events.some((e) => e.kind === "interrupted")).toBe(false);
+    expect(events.flatMap((e) => (e.kind === "user" ? [e.text] : []))).toEqual(["use a tool", "urgent", "other"]);
+  });
+
   it("steering before the resume sends the message along with it", async () => {
     const { second, id, item, events } = await quitWithQueue();
     await second.backend.sendQueuedMessage(item.id, "steer");

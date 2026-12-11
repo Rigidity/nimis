@@ -21,8 +21,8 @@ export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: str
   const queue = useThreadQueue(threadId);
   /** Names this panel's editor to the backend, so only it can let go of a message it holds. */
   const [editor] = useState(() => crypto.randomUUID());
-  /** The message open in this panel's editor, and its draft. */
-  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  /** The message open in this panel's editor, its draft, and whether the backend has shown it held by this editor yet. */
+  const [editing, setEditing] = useState<{ id: string; text: string; claimed: boolean } | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
   const [drop, setDrop] = useState<{ id: string; place: DropPlace } | null>(null);
   const items = queue?.items ?? [];
@@ -40,13 +40,18 @@ export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: str
     };
   }, []);
   // Closed here when the message is gone (removed in another window) or another window took it over.
-  const lost = editing && queue ? queue.items.find((m) => m.id === editing.id) : undefined;
-  const takenOver = !!editing && !!queue && (!lost || (lost.editor !== null && lost.editor !== editor));
+  // Until its own hold shows up, another window's (the one being taken over) is expected.
+  const open = editing && queue ? queue.items.find((m) => m.id === editing.id) : undefined;
+  const claimed = !!editing && (editing.claimed || open?.editor === editor);
+  const takenOver = !!editing && !!queue && (!open || (claimed && open.editor !== editor));
+  useEffect(() => {
+    if (claimed && editing && !editing.claimed) setEditing({ ...editing, claimed: true });
+  }, [claimed, editing]);
   useEffect(() => {
     if (!takenOver) return;
-    if (lost) toast.info("That message is being edited in another window now.");
+    if (open) toast.info("That message is being edited in another window now.");
     setEditing(null);
-  }, [takenOver, lost]);
+  }, [takenOver, open]);
 
   if (!queue || !items.length) return null;
 
@@ -54,8 +59,11 @@ export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: str
   const startEditing = (m: QueuedMessage) => {
     // One editor at a time: opening another lets the first go as it was.
     if (editing && editing.id !== m.id) run(release(editing.id));
-    setEditing({ id: m.id, text: m.text });
-    run(window.nimis.updateQueuedMessage(m.id, { editor, editing: true }));
+    setEditing({ id: m.id, text: m.text, claimed: false });
+    window.nimis.updateQueuedMessage(m.id, { editor, editing: true }).catch((err: unknown) => {
+      setEditing((e) => (e?.id === m.id ? null : e));
+      onError(err);
+    });
   };
   const cancelEditing = () => {
     if (!editing) return;
@@ -142,7 +150,7 @@ export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: str
               <GripVertical className="size-3.5" />
             </span>
             {editing?.id === m.id ? (
-              <QueueEditor text={editing.text} onChange={(text) => setEditing({ id: m.id, text })} onSave={saveEditing} onCancel={cancelEditing} />
+              <QueueEditor text={editing.text} onChange={(text) => setEditing({ ...editing, text })} onSave={saveEditing} onCancel={cancelEditing} />
             ) : (
               <>
                 <div className="min-w-0 flex-1 py-0.5">
