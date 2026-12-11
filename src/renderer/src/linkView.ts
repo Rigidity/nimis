@@ -90,12 +90,19 @@ export function urlItem(href: string | undefined, sites: string[]): UrlItem | nu
 }
 
 /**
- * The text a link written in markdown shows besides its ref: null for a bare URL (autolinked, so its
- * text is the URL), which shows as just its ref.
+ * The text a link written in markdown shows besides its ref: null when the text is the URL (a bare,
+ * autolinked URL) or just the item's own ref ("#12", "app#12", "acme/app#12", "CLD-1234", ignoring
+ * case, spaces and backticks), since the chip shows the ref anyway.
  */
-export function writtenText(text: string | null, url: string): string | null {
+export function writtenText(text: string | null, item: Pick<UrlItem, "url" | "ref">): string | null {
+  if (text === null) return null;
   const bare = (u: string) => u.replace(/^https?:\/\//i, "").replace(/\/$/, "");
-  return text !== null && bare(text) === bare(url) ? null : text;
+  if (bare(text) === bare(item.url)) return null;
+  const written = text.replace(/^[\s`]+|[\s`]+$/g, "").toLowerCase();
+  const ref = item.ref.toLowerCase();
+  const hash = ref.lastIndexOf("#");
+  const refs = hash > 0 ? [ref, ref.slice(ref.lastIndexOf("/") + 1), ref.slice(hash)] : [ref];
+  return refs.includes(written) ? null : text;
 }
 
 /**

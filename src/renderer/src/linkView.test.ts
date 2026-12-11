@@ -140,10 +140,27 @@ describe("urlItem", () => {
 
 describe("writtenText", () => {
   it("is nothing for a bare URL and the text for a link written with some", () => {
-    expect(writtenText("https://github.com/acme/app/pull/12", "https://github.com/acme/app/pull/12")).toBeNull();
-    expect(writtenText("github.com/acme/app/pull/12/", "https://github.com/acme/app/pull/12")).toBeNull();
-    expect(writtenText("the fix", "https://github.com/acme/app/pull/12")).toBe("the fix");
-    expect(writtenText(null, "https://github.com/acme/app/pull/12")).toBeNull();
+    const pr = { url: "https://github.com/acme/app/pull/12", ref: "acme/app#12" };
+    expect(writtenText("https://github.com/acme/app/pull/12", pr)).toBeNull();
+    expect(writtenText("github.com/acme/app/pull/12/", pr)).toBeNull();
+    expect(writtenText("the fix", pr)).toBe("the fix");
+    expect(writtenText(null, pr)).toBeNull();
+  });
+
+  it("is nothing when the text is just the item's own ref, in any of its forms", () => {
+    const pr = { url: "https://github.com/acme/app/pull/12", ref: "acme/app#12" };
+    for (const text of ["#12", "app#12", "acme/app#12", "ACME/App#12", " #12 ", "`#12`", "` acme/app#12 `"]) expect(writtenText(text, pr)).toBeNull();
+    const ticket = { url: "https://acme.atlassian.net/browse/CLD-1234", ref: "CLD-1234" };
+    expect(writtenText("CLD-1234", ticket)).toBeNull();
+    expect(writtenText("cld-1234", ticket)).toBeNull();
+  });
+
+  it("keeps text that says anything else, including a different ref", () => {
+    const pr = { url: "https://github.com/acme/app/pull/12", ref: "acme/app#12" };
+    for (const text of ["#11", "#120", "#1", "12", "other/app#12", "acme/other#12", "pp#12", "the fix in #12", "#12 (the fix)"]) expect(writtenText(text, pr)).toBe(text);
+    const ticket = { url: "https://acme.atlassian.net/browse/CLD-1234", ref: "CLD-1234" };
+    expect(writtenText("CLD-123", ticket)).toBe("CLD-123");
+    expect(writtenText("#1234", ticket)).toBe("#1234");
   });
 });
 

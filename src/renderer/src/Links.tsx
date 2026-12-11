@@ -276,7 +276,7 @@ function ResponseLink(props: ComponentProps<"a"> & ExtraProps) {
   const { jiraSites } = useContext(LinksContext);
   const item = urlItem(props.href, jiraSites);
   if (!item) return <DefaultLink {...props} />;
-  const text = typeof props.children === "string" ? writtenText(props.children, item.url) : props.children;
+  const text = typeof props.children === "string" ? writtenText(props.children, item) : props.children;
   return <UrlChip item={item} text={text} />;
 }
 
