@@ -6,12 +6,24 @@ import { cn } from "@/lib/utils";
 import { timeAgoPhrase, timeUntil, useMinuteTick } from "./time";
 import { describePace, type Pace, windowPace } from "./usagePace";
 
-/** Colors for a window: amber from 75%, red from 90% or once the limit is hit. */
-function tone(w: UsageWindow): { bar: string; text: string } {
-  if (w.status === "rejected" || w.utilization >= 0.9) return { bar: "bg-destructive", text: "text-destructive" };
-  if (w.utilization >= 0.75) return { bar: "bg-warning", text: "text-warning" };
-  return { bar: "bg-foreground/55", text: "" };
+type Level = "normal" | "warning" | "danger";
+
+/** How close a window is to its limit: a warning from 75%, danger from 90% or once the limit is hit. */
+function level(w: UsageWindow): Level {
+  if (w.status === "rejected" || w.utilization >= 0.9) return "danger";
+  return w.utilization >= 0.75 ? "warning" : "normal";
 }
+
+/**
+ * Colors for each level: the bar, the percentage, and, when over pace, the bar up to where usage
+ * would be at an even pace and the part used past it.
+ */
+const TONES: Record<Level, { bar: string; text: string; onPace: string; overPace: string }> = {
+  normal: { bar: "bg-foreground/55", text: "", onPace: "bg-foreground/55", overPace: "bg-warning" },
+  warning: { bar: "bg-warning", text: "text-warning", onPace: "bg-warning", overPace: "bg-destructive" },
+  danger: { bar: "bg-destructive", text: "text-destructive", onPace: "bg-destructive/45", overPace: "bg-destructive" },
+};
+const tone = (w: UsageWindow) => TONES[level(w)];
 
 const percent = (share: number) => `${Math.min(100, Math.max(0, share * 100))}%`;
 
@@ -22,19 +34,16 @@ const percent = (share: number) => `${Math.min(100, Math.max(0, share * 100))}%`
  */
 function Bar({ window, pace, className }: { window: UsageWindow; pace: Pace | null; className?: string }) {
   const used = Math.min(1, window.utilization);
-  const base = tone(window).bar;
+  const colors = tone(window);
   const elapsed = pace?.elapsed ?? 0;
   const ahead = pace?.state === "deficit";
   return (
     <div className={cn("relative h-1.5 rounded-full bg-muted", className)}>
       <div className="absolute inset-0 overflow-hidden rounded-full">
         {pace?.state === "reserve" && <div className="absolute inset-y-0 bg-success/35" style={{ left: percent(used), width: percent(elapsed - used) }} />}
-        <div className={cn("absolute inset-y-0 left-0", base)} style={{ width: percent(ahead ? elapsed : used) }} />
+        <div className={cn("absolute inset-y-0 left-0", ahead ? colors.onPace : colors.bar)} style={{ width: percent(ahead ? elapsed : used) }} />
         {ahead && (
-          <div
-            className={cn("absolute inset-y-0", base === "bg-foreground/55" ? "bg-warning" : "bg-destructive")}
-            style={{ left: percent(elapsed), width: percent(used - elapsed) }}
-          />
+<div className={cn("absolute inset-y-0", colors.overPace)} style={{ left: percent(elapsed), width: percent(used - elapsed) }} />
         )}
       </div>
       {pace && <div className="absolute -inset-y-0.5 w-0.5 -translate-x-1/2 rounded-full bg-foreground" style={{ left: percent(elapsed) }} />}
@@ -42,7 +51,7 @@ function Bar({ window, pace, className }: { window: UsageWindow; pace: Pace | nu
   );
 }
 
-const PACE_TEXT: Record<Pace["state"], string> = { reserve: "text-success", deficit: "text-warning", even: "text-muted-foreground" };
+const PACE_TEXT: Record<Pace["state"], string> = { reserve: "text-success", deficit: "text-warning", even: "text-muted-foreground", early: "text-muted-foreground" };
 
 /**
  * The plan's usage at a glance, in the top right corner: the limit closest to running out, its
@@ -62,7 +71,7 @@ export function UsageMeter({ usage }: { usage: PlanUsage | null }) {
   const resets = tightest.resetsAt !== null && !windowHasReset(tightest, now) ? timeUntil(tightest.resetsAt) : null;
   const label = [
     `Plan usage: ${formatPercent(tightest.utilization)} of the ${usageWindowLabel(tightest.id).toLowerCase()} limit.`,
-    pace && describePace(pace, tightest.status === "rejected"),
+    pace && describePace(pace),
     resets && `Resets in ${resets}.`,
   ]
     .filter(Boolean)
@@ -101,7 +110,7 @@ export function UsageMeter({ usage }: { usage: PlanUsage | null }) {
                     <span className={cn("tabular-nums", tone(w).text)}>{formatPercent(w.utilization)} used</span>
                   </div>
                   <Bar window={w} pace={p} />
-                  {p && <div className={cn("text-[11px]", PACE_TEXT[p.state])}>{describePace(p, w.status === "rejected")}</div>}
+                  {p && <div className={cn("text-[11px]", PACE_TEXT[p.state])}>{describePace(p)}</div>}
                   {w.resetsAt !== null && (
                     <div className="text-[11px] text-muted-foreground">{windowHasReset(w, now) ? "Reset since the last report" : `Resets in ${timeUntil(w.resetsAt)}`}</div>
                   )}

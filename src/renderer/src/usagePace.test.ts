@@ -32,7 +32,7 @@ describe("windowPace", () => {
     expect(pace).toMatchObject({ state: "reserve", elapsed: 0.5, used: 0.39, untilLimitMs: null });
     expect(pace.gap).toBeCloseTo(0.11);
     expect(pace.projected).toBeCloseTo(0.78);
-    expect(describePace(pace, false)).toBe("11% in reserve — at this pace you'll use ~78% by reset.");
+    expect(describePace(pace)).toBe("11% in reserve — at this pace you'll use ~78% by reset.");
   });
 
   it("is over pace when more is used than has gone by, with when the limit will be hit", () => {
@@ -41,31 +41,36 @@ describe("windowPace", () => {
     expect(pace.gap).toBeCloseTo(0.09);
     // 69% in 3 hours: the remaining 31% takes 31/69 of 3 hours, about 1h 21m.
     expect(pace.untilLimitMs).toBeCloseTo((0.31 / 0.69) * 3 * hour, -3);
-    expect(describePace(pace, false)).toBe("9% over pace — at this pace you'll hit the limit in ~1h 21m.");
+    expect(describePace(pace)).toBe("9% over pace — at this pace you'll hit the limit in ~1h 21m.");
   });
 
   it("is on pace within two points of the elapsed share", () => {
     const pace = windowPace(fiveHour(0.51, 0.5), now)!;
     expect(pace.state).toBe("even");
-    expect(describePace(pace, false)).toMatch(/^On pace — at this pace you'll hit the limit in ~/);
-    expect(describePace(windowPace(fiveHour(0.49, 0.5), now)!, false)).toBe("On pace — at this pace you'll use ~98% by reset.");
+    expect(describePace(pace)).toMatch(/^On pace — at this pace you'll hit the limit in ~/);
+    expect(describePace(windowPace(fiveHour(0.49, 0.5), now)!)).toBe("On pace — at this pace you'll use ~98% by reset.");
   });
 
-  it("doesn't project in the first minutes of a window", () => {
-    const pace = windowPace(fiveHour(0.05, 0.01), now)!;
-    expect(pace).toMatchObject({ state: "deficit", projected: null, untilLimitMs: null });
-    expect(describePace(pace, false)).toBe("4% over pace. Too early in the window to project.");
+  it("doesn't tell the pace in the first tenth of a window", () => {
+    const pace = windowPace(fiveHour(0.05, 0.09), now)!;
+    expect(pace).toMatchObject({ state: "early", projected: null, untilLimitMs: null });
+    expect(describePace(pace)).toBe("Too early in the window to tell the pace.");
+    // One session early in the week isn't read as far over pace.
+    const week = windowPace({ id: "seven_day", utilization: 0.03, resetsAt: now + 7 * day - 20 * minute, status: "allowed" }, now)!;
+    expect(week.state).toBe("early");
+    expect(windowPace(fiveHour(0.15, 0.11), now)!.state).toBe("deficit");
   });
 
-  it("says when the limit is reached", () => {
-    expect(describePace(windowPace(fiveHour(1, 0.5), now)!, false)).toBe("Limit reached.");
-    expect(describePace(windowPace(fiveHour(0.97, 0.5, { status: "rejected" }), now)!, true)).toBe("Limit reached.");
+  it("says when the limit is reached, used up or refused", () => {
+    expect(describePace(windowPace(fiveHour(1, 0.5), now)!)).toBe("Limit reached.");
+    expect(describePace(windowPace(fiveHour(0.97, 0.5, { status: "rejected" }), now)!)).toBe("Limit reached.");
+    expect(windowPace(fiveHour(0.97, 0.5), now)!.limitReached).toBe(false);
   });
 
   it("projects nothing for an unused window", () => {
     const pace = windowPace(fiveHour(0, 0.5), now)!;
     expect(pace).toMatchObject({ state: "reserve", projected: 0, untilLimitMs: null });
-    expect(describePace(pace, false)).toBe("50% in reserve — at this pace you'll use ~0% by reset.");
+    expect(describePace(pace)).toBe("50% in reserve — at this pace you'll use ~0% by reset.");
   });
 
   it("has no pace without a known length or reset time, or once the window has reset", () => {
@@ -76,7 +81,7 @@ describe("windowPace", () => {
 
   it("keeps a reset time further off than the window's length at the window's start", () => {
     const pace = windowPace(fiveHour(0.1, 0, { resetsAt: now + 6 * hour }), now)!;
-    expect(pace).toMatchObject({ elapsed: 0, projected: null });
+    expect(pace).toMatchObject({ elapsed: 0, state: "early", projected: null });
   });
 
   it("works for weekly windows", () => {

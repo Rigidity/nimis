@@ -15,20 +15,28 @@ export function windowLength(id: string): number | null {
 
 /** Within this much of the elapsed share, usage counts as on pace rather than ahead or behind. */
 const ON_PACE = 0.02;
-/** Before this much of a window has gone by, its pace says too little to project from. */
-const TOO_EARLY_MS = 10 * 60_000;
+/**
+ * Before this share of a window has gone by, its pace says too little: one session early in the
+ * week would otherwise read as far over pace. A tenth is 30 minutes of a 5-hour window, 17 hours of a week.
+ */
+const TOO_EARLY = 0.1;
 
 export interface Pace {
   /** How much of the window has gone by, from 0 to 1: where usage would be at an even pace. */
   elapsed: number;
   /** How much of the limit is used, from 0 to 1. */
   used: number;
-  /** "reserve" when usage is behind the elapsed share, "deficit" when ahead, "even" within ON_PACE. */
-  state: "reserve" | "deficit" | "even";
+  /**
+   * "reserve" when usage is behind the elapsed share, "deficit" when ahead, "even" within ON_PACE,
+   * and "early" while too little of the window has gone by to tell.
+   */
+  state: "reserve" | "deficit" | "even" | "early";
   /** How far usage is from the elapsed share, as a share of the limit (always positive). */
   gap: number;
   /** Usage at the reset if it carries on at the window's average rate so far; null too early in it. */
   projected: number | null;
+  /** The limit has been hit. */
+  limitReached: boolean;
   /** How long until the limit is hit at that rate, if before the reset; null otherwise. */
   untilLimitMs: number | null;
 }
@@ -44,21 +52,22 @@ export function windowPace(w: UsageWindow, now: number): Pace | null {
   const elapsed = elapsedMs / length;
   const used = Math.min(1, Math.max(0, w.utilization));
   const diff = elapsed - used;
-  const state = Math.abs(diff) < ON_PACE ? "even" : diff > 0 ? "reserve" : "deficit";
-  const early = elapsedMs < TOO_EARLY_MS;
+  const early = elapsed < TOO_EARLY;
+  const state = early ? "early" : Math.abs(diff) < ON_PACE ? "even" : diff > 0 ? "reserve" : "deficit";
   const projected = early ? null : used / elapsed;
   // Time from now until the limit at the average rate so far, if that comes before the reset.
   const untilLimit = early || used <= 0 ? null : ((1 - used) / used) * elapsedMs;
   const untilLimitMs = untilLimit !== null && untilLimit < w.resetsAt - now ? untilLimit : null;
-  return { elapsed, used, state, gap: Math.abs(diff), projected, untilLimitMs };
+  const limitReached = w.status === "rejected" || used >= 1;
+  return { elapsed, used, state, gap: Math.abs(diff), projected, limitReached, untilLimitMs };
 }
 
 /** The pace in a sentence, for the hover card. */
-export function describePace(pace: Pace, limitReached: boolean): string {
-  if (limitReached || pace.used >= 1) return "Limit reached.";
+export function describePace(pace: Pace): string {
+  if (pace.limitReached) return "Limit reached.";
+  if (pace.state === "early" || pace.projected === null) return "Too early in the window to tell the pace.";
   const head =
     pace.state === "even" ? "On pace" : pace.state === "reserve" ? `${formatPercent(pace.gap)} in reserve` : `${formatPercent(pace.gap)} over pace`;
-  if (pace.projected === null) return `${head}. Too early in the window to project.`;
   if (pace.untilLimitMs !== null) return `${head} — at this pace you'll hit the limit in ~${formatDuration(pace.untilLimitMs)}.`;
   return `${head} — at this pace you'll use ~${formatPercent(Math.min(1, pace.projected))} by reset.`;
 }
