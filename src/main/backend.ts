@@ -334,6 +334,21 @@ function diskPathKey(path: string): string {
   return join(realPath(dirname(path)), basename(path));
 }
 
+/** A folder in use (see Backend.usedPaths): its diskPathKey, and the thread using it (null for a project's own). */
+interface UsedPath {
+  key: string;
+  threadId: string | null;
+}
+
+/**
+ * Whether a folder in `used` that isn't `owner`'s is this worktree or inside it, so removing the worktree
+ * would pull that folder out from under its project or thread.
+ */
+function usedByOthers(worktreePath: string, owner: Thread | null, used: UsedPath[]): boolean {
+  const key = diskPathKey(worktreePath);
+  return used.some((u) => u.threadId !== owner?.id && (u.key === key || u.key.startsWith(key + sep)));
+}
+
 /** A worktree disk cleanup looks after: its project, what git lists for it, its thread, and whether its folder is gone. */
 interface DiskEntry {
   project: Project;
@@ -2440,6 +2455,7 @@ export class Backend {
       const t = threads.find((th) => th.id === id);
       if (t && !byPath.has(diskPathKey(p.worktreePath))) byPath.set(diskPathKey(p.worktreePath), t);
     }
+    const used = this.usedPaths();
     const seen = new Set<string>();
     const found: DiskEntry[] = [];
     for (const project of projects) {
@@ -2451,7 +2467,7 @@ export class Backend {
         seen.add(path);
         const thread = byPath.get(path) ?? null;
         // A folder a project or a local thread uses (a project added from the worktrees folder, say) is theirs.
-        if (!thread && this.usedByOthers(entry.path, null)) continue;
+        if (!thread && usedByOthers(entry.path, null, used)) continue;
         if (thread || path.startsWith(root + sep)) found.push({ project, entry, thread, missing: entry.prunable || !existsSync(entry.path) });
       }
     }
@@ -2461,6 +2477,7 @@ export class Backend {
   /** See NimisApi.listDiskWorktrees. */
   async listDiskWorktrees(): Promise<DiskWorktree[]> {
     const entries = await this.diskWorktreeEntries();
+    const used = this.usedPaths();
     return mapLimit(entries, 6, async ({ project, entry, thread, missing }) => {
       const [atRisk, unpushed] = missing
         ? [null, null]
@@ -2477,16 +2494,16 @@ export class Backend {
         locked: entry.locked,
         atRisk,
         unpushed,
-        notRemovable: this.whyNotRemovable(entry, thread, missing),
+        notRemovable: this.whyNotRemovable(entry, thread, missing, used),
       };
     });
   }
 
   /** Why disk cleanup won't remove this worktree, or null if it will (when nothing would be lost). */
-  private whyNotRemovable(entry: WorktreeEntry, thread: Thread | null, missing: boolean): string | null {
+  private whyNotRemovable(entry: WorktreeEntry, thread: Thread | null, missing: boolean, used: UsedPath[]): string | null {
     if (missing) return "Its folder is already gone. Prune to have git forget it.";
     if (entry.locked) return "It's locked with git worktree lock.";
-    if (this.usedByOthers(entry.path, thread)) return "A project, or another thread, uses this folder or one inside it.";
+    if (usedByOthers(entry.path, thread, used)) return "A project, or another thread, uses this folder or one inside it.";
     if (thread) {
       if (this.freeing.has(thread.id)) return "It's being removed.";
       if (this.deleting.has(thread.id)) return "Its thread is being deleted.";
@@ -2500,16 +2517,17 @@ export class Backend {
   }
 
   /**
-   * Whether a project's folder, or the folder any thread but `owner` runs in, is this worktree or inside
-   * it, so removing it would pull the folder out from under them. Reads the store as it is now.
+   * The folders in use, as disk cleanup compares them: every project's, and every thread's worktree (or,
+   * for a local thread, the folder it runs in), with the thread it's for.
    */
-  private usedByOthers(worktreePath: string, owner: Thread | null): boolean {
-    const key = diskPathKey(worktreePath);
-    const inside = (path: string) => {
-      const other = diskPathKey(path);
-      return other === key || other.startsWith(key + sep);
-    };
-    return this.store.listProjects().some((p) => inside(p.path)) || this.store.listThreads().some((t) => t.id !== owner?.id && inside(t.cwd));
+  private usedPaths(): UsedPath[] {
+    return [
+      ...this.store.listProjects().map((p) => ({ key: diskPathKey(p.path), threadId: null })),
+      ...this.store.listThreads().flatMap((t) => {
+        const folder = t.worktreePath ?? (t.workspace === "local" ? t.cwd : null);
+        return folder ? [{ key: diskPathKey(folder), threadId: t.id }] : [];
+      }),
+    ];
   }
 
   /** The entry for `path` among the worktrees disk cleanup looks after; throws if it isn't one. */
@@ -2534,7 +2552,7 @@ export class Backend {
     // From here to removeSettledWorktree nothing awaits, so the check holds until the thread is guarded.
     const thread = listed && (this.store.getThread(listed.id) ?? null);
     if (listed && !thread) throw new Error("Its thread was just deleted.");
-    const reason = this.whyNotRemovable(entry, thread, missing);
+    const reason = this.whyNotRemovable(entry, thread, missing, this.usedPaths());
     if (reason) throw new Error(reason);
     if (thread) return this.removeSettledWorktree(thread.id, project);
     const key = diskPathKey(entry.path);

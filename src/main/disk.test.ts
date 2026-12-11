@@ -271,6 +271,36 @@ describe("disk cleanup", () => {
     expect(existsSync(orphan)).toBe(true);
   });
 
+  it("never offers a worktree that another thread's worktree is inside", async () => {
+    const t = await setup();
+    const orphan = t.addOrphan("outer");
+    const nested = join(orphan, "nested");
+    sh(t.repo, "worktree", "add", "-q", "-b", "test/nested", nested);
+    t.store.insertThread({
+      id: "c0ffee00-nested",
+      projectId: t.project.id,
+      title: "nested",
+      titleSource: "user",
+      titledAtTurn: 0,
+      status: "idle",
+      workspace: "worktree",
+      cwd: nested,
+      worktreePath: nested,
+      branch: "test/nested",
+      sessionId: null,
+      model: null,
+      permissionMode: "default",
+      effort: "medium",
+      costUsd: 0,
+      error: null,
+      createdAt: 0,
+      updatedAt: 0,
+    });
+    expect(await t.listed(orphan)).toBeUndefined();
+    await expect(t.backend.removeDiskWorktree(orphan)).rejects.toThrow(/isn't one of the worktrees/);
+    expect(existsSync(nested)).toBe(true);
+  });
+
   it("won't remove a settled thread's worktree that a project, or another thread, also runs in", async () => {
     const t = await setup();
     const thread = await t.worktreeThread();
