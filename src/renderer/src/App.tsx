@@ -90,7 +90,7 @@ import { liveResults, resultMessage } from "./searchView";
 import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
 import { UsageMeter, UsageStopBanner } from "./UsageMeter";
 import { forkPoints } from "@shared/forks";
-import { replyText, type ThreadFamily, threadFamily } from "./forkView";
+import { type ForkRef, replyText, type ThreadFamily, threadFamily } from "./forkView";
 import {
   interruptThread,
   regenerateTitle,
@@ -735,7 +735,8 @@ export function App() {
     [],
   );
   const openThreadAt = useCallback((threadId: string, seq?: number) => setView({ kind: "thread", threadId, ...(seq === undefined ? {} : { at: { seq } }) }), []);
-  // The open thread's parent and forks, as an object that only changes when they do (see threadApprovals).
+  // The open thread's parent and forks. Keyed by their JSON, so it stays the same object while other
+  // threads update, and the memoized thread view and timeline don't re-render for them.
   const familyKey = currentThread ? JSON.stringify(threadFamily(threads, currentThread)) : "";
   const family = useMemo((): ThreadFamily | null => (familyKey ? JSON.parse(familyKey) : null), [familyKey]);
   const forkParent = view.kind === "new-thread" && view.fork ? threads.find((t) => t.id === view.fork!.threadId) : undefined;
@@ -1235,8 +1236,9 @@ const ThreadView = memo(function ThreadView({
   onOpenThread: (threadId: string, seq?: number) => void;
 }) {
   const { events, loaded } = useThreadEvents(thread.id, showError);
-  // Where it can be forked from: the latest is what the header's Fork forks from.
-  const latestForkPoint = useMemo(() => forkPoints(events).at(-1)?.seq ?? null, [events]);
+  // The replies it can be forked after; the latest is what the header's Fork forks from.
+  const forkSeqs = useMemo(() => new Set(forkPoints(events).map((p) => p.seq)), [events]);
+  const latestForkPoint = forkSeqs.size ? [...forkSeqs].at(-1)! : null;
   // Read through a ref, so the timeline (which gets this) doesn't re-render whenever the thread updates.
   const latestThread = useRef(thread);
   latestThread.current = thread;
@@ -1445,7 +1447,8 @@ const ThreadView = memo(function ThreadView({
           running={busy}
           settingUp={settingUp}
           focus={focus}
-          forks={family?.forks}
+          forkSeqs={forkSeqs}
+          forks={family?.forks ?? NO_FORKS}
           onFork={forkAt}
           onOpenThread={onOpenThread}
         />
@@ -1503,6 +1506,8 @@ const ThreadView = memo(function ThreadView({
     </div>
   );
 });
+
+const NO_FORKS: ForkRef[] = [];
 
 /** In a thread's header: the thread it was forked from, and its forks. */
 function ForkLinks({ family, onOpenThread }: { family: ThreadFamily; onOpenThread: (threadId: string, seq?: number) => void }) {

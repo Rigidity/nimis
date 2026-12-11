@@ -1,7 +1,7 @@
 // How a thread's forks and the thread it was forked from are shown. Kept free of React so it can be
 // unit tested.
 
-import type { StoredEvent, Thread } from "@shared/types";
+import { assistantText, type StoredEvent, type Thread } from "@shared/types";
 
 /** A fork of the thread on screen: `seq` is the reply it was forked after. */
 export type ForkRef = { id: string; title: string; seq: number };
@@ -36,11 +36,19 @@ export function forksByReply(forks: readonly ForkRef[]): Map<number, ForkRef[]> 
 /** The text of the reply stored at `seq`, or null if there's none there. */
 export function replyText(events: readonly StoredEvent[], seq: number): string | null {
   const event = events.find((e) => e.seq === seq)?.event;
-  const content = event?.kind === "sdk" ? (event.message as { message?: { content?: unknown } }).message?.content : undefined;
-  if (!Array.isArray(content)) return null;
-  const text = content
-    .flatMap((b: { type?: unknown; text?: unknown }) => (b?.type === "text" && typeof b.text === "string" ? [b.text.trim()] : []))
-    .filter(Boolean)
-    .join("\n\n");
-  return text || null;
+  return (event?.kind === "sdk" && assistantText(event.message, "\n\n").trim()) || null;
+}
+
+/**
+ * Where the timeline shows Fork and a reply's forks: the last text row of each reply a fork can start
+ * from (a reply with several text blocks has a row for each, keyed "<seq>.<block>"). By row key, the
+ * reply's seq.
+ */
+export function forkAnchors(items: readonly { kind: string; key: string }[], forkSeqs: ReadonlySet<number>): Map<string, number> {
+  const last = new Map<number, string>();
+  for (const item of items) {
+    const seq = Number.parseInt(item.key, 10);
+    if (item.kind === "assistant-text" && forkSeqs.has(seq)) last.set(seq, item.key);
+  }
+  return new Map([...last].map(([seq, key]) => [key, seq]));
 }

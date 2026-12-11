@@ -328,9 +328,9 @@ function pollable(link: ThreadLink): { repo: string; number: number } | null {
   return item && isIssueNumber(item.number) && !DONE_STATES.has(link.state) ? item : null;
 }
 
-/** A commit's short form, as setup shows it. */
+/** A commit's short form, as the rest of nimis shows them. */
 function shortCommit(commit: string): string {
-  return commit.slice(0, 10);
+  return commit.slice(0, 7);
 }
 
 function errorMessage(err: unknown): string {
@@ -754,9 +754,9 @@ export class Backend {
       if (existsSync(w.path)) {
         const risk = await workAtRisk(w.path);
         if (risk) throw new Error(`the worktree ${w.path} it had started creating wasn't removed because ${risk}.`);
-        ({ branchKept } = await removeWorktree(project.path, w.path, w.branch));
+        ({ branchKept } = await removeWorktree(project.path, w.path, w.branch, thread.forkedFrom?.commit));
       } else {
-        ({ branchKept } = await forgetMissingWorktree(project.path, w.branch));
+        ({ branchKept } = await forgetMissingWorktree(project.path, w.branch, thread.forkedFrom?.commit));
       }
       // Say what was removed even when the branch was kept, so the folder going isn't a surprise.
       this.appendEvent(thread.id, { kind: "setup", stream: "info", text: branchKept ? `Removed the unfinished worktree ${w.path}.` : `Removed the unfinished worktree ${w.path} and its branch ${w.branch}.` });
@@ -766,7 +766,7 @@ export class Backend {
     const checkedOut = new Set(worktrees.map((w) => w.branch));
     for (const branch of await listBranches(project.path)) {
       if (!ours(branch) || others.has(branch) || checkedOut.has(branch)) continue;
-      if ((await deleteBranch(project.path, branch)).branchKept) throw kept(branch);
+      if ((await deleteBranch(project.path, branch, thread.forkedFrom?.commit)).branchKept) throw kept(branch);
       this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Removed the unfinished branch ${branch}.` });
     }
     this.releaseWorktreeName(thread.id);
@@ -1072,6 +1072,12 @@ export class Backend {
     if (!project) throw new Error("Unknown project.");
     const point = forkPoints(this.store.listEvents(threadId)).find((p) => p.seq === seq);
     if (!point) throw new Error("A thread can only be forked from Claude's last reply in a turn that finished.");
+    // Claude Code deletes old sessions' transcripts (after cleanupPeriodDays), and a fork can't carry
+    // on from one that's gone; say so before making anything.
+    const transcript = await this.readTranscript(point.sessionId, parent.cwd).catch(() => null);
+    if (!transcript || (!transcript.received.size && transcript.compactedAt === null)) {
+      throw new Error("Claude Code no longer has this thread's session (it deletes old ones after a while), so there's nothing for a fork to carry on from.");
+    }
     const from = `Forked from “${parent.title}”.`;
     const recorded = this.store.turnCommit(threadId, point.resultSeq);
     let commit: string;
@@ -1196,7 +1202,7 @@ export class Backend {
       await addWorktree(project.path, worktreePath, branch, base);
       if (signal.aborted) {
         // Deleted while the worktree was being created: it's brand new and nothing has run in it.
-        await removeWorktree(project.path, worktreePath, branch).catch(() => {});
+        await removeWorktree(project.path, worktreePath, branch, thread.forkedFrom?.commit).catch(() => {});
         return null;
       }
       this.update(thread.id, { worktreePath, branch, cwd: worktreePath, status: "setting-up" });
@@ -2287,7 +2293,7 @@ export class Backend {
       // The session may have written something between the first check and exiting.
       await refuseIfAtRisk();
       try {
-        const { branchKept } = await removeWorktree(project.path, worktreePath, thread.branch);
+        const { branchKept } = await removeWorktree(project.path, worktreePath, thread.branch, thread.forkedFrom?.commit);
         if (branchKept) keptBranch = thread.branch;
       } catch (err) {
         if (!(await isRegisteredWorktree(project.path, worktreePath).catch(() => true))) {
@@ -2304,7 +2310,7 @@ export class Backend {
     if (removeWorktreeToo && project && thread.worktreePath && !worktreePath) {
       // The folder was deleted outside nimis: there are no files to lose, but the branch is still there.
       try {
-        const { branchKept } = await forgetMissingWorktree(project.path, thread.branch);
+        const { branchKept } = await forgetMissingWorktree(project.path, thread.branch, thread.forkedFrom?.commit);
         if (branchKept) keptBranch = thread.branch;
       } catch (err) {
         throw new ThreadKeptError("Couldn't delete the thread's branch.", errorMessage(err));

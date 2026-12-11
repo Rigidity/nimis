@@ -977,6 +977,15 @@ export function resultFailure(result: { subtype?: unknown; result?: unknown }): 
   return String(result.subtype).replaceAll("_", " ");
 }
 
+/** The text blocks of an Agent SDK assistant message, joined by `separator`. */
+export function assistantText(message: unknown, separator = "\n"): string {
+  const content = (message as { message?: { content?: unknown } } | null)?.message?.content;
+  if (!Array.isArray(content)) return "";
+  return (content as { type?: unknown; text?: unknown }[])
+    .flatMap((b) => (b?.type === "text" && typeof b.text === "string" && b.text ? [b.text] : []))
+    .join(separator);
+}
+
 /** The text of a tool_result block's content: its text blocks, "[image]" for images, JSON for anything else. */
 export function toolResultText(content: unknown): string {
   if (typeof content === "string") return content;

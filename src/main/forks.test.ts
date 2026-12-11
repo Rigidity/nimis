@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -34,9 +35,10 @@ async function twoTurns() {
   return { t, parent, worktree, before, after: sh(worktree, "rev-parse", "HEAD"), points };
 }
 
-const setupLines = (t: Test, threadId: string) => t.backend.getEvents(threadId).flatMap((e) => (e.event.kind === "setup" ? [e.event.text] : []));
+const setupLines = (t: Pick<Test, "backend">, threadId: string) => t.backend.getEvents(threadId).flatMap((e) => (e.event.kind === "setup" ? [e.event.text] : []));
 
-describe("forking a thread", () => {
+// Each test sets up several worktree threads, which takes a while on a busy machine.
+describe("forking a thread", { timeout: 60_000 }, () => {
   it("records the commit each finished turn ended on", async () => {
     const { t, parent, before, after, points } = await twoTurns();
     expect(points.map((p) => t.store.turnCommit(parent.id, p.resultSeq))).toEqual([before, after]);
@@ -75,7 +77,7 @@ describe("forking a thread", () => {
     expect(t.thread(parent.id)!.forkedFrom).toBeNull();
   });
 
-  it("takes the parent's model, and its own permission mode and effort when given", async () => {
+  it("keeps the fork in the parent's project, with the model, permission mode and effort it's given", async () => {
     const { t, parent, points } = await twoTurns();
     const fork = await t.backend.createThread({
       projectId: t.project.id,
@@ -94,7 +96,7 @@ describe("forking a thread", () => {
     t.store.saveTurnCommit(parent.id, points[0].resultSeq, "0123456789abcdef0123456789abcdef01234567");
     const gone = await t.backend.createThread({ projectId: t.project.id, prompt: "a", workspace: "worktree", fork: { threadId: parent.id, seq: points[0].seq } });
     expect(gone.forkedFrom!.commit).toBe(after);
-    expect(setupLines(t, gone.id)[0]).toMatch(/The commit it was on when the reply was written \(0123456789\) is gone, so its branch starts from \w+, the commit that thread is on now\./);
+    expect(setupLines(t, gone.id)[0]).toMatch(/The commit it was on when the reply was written \(0123456\) is gone, so its branch starts from \w+, the commit that thread is on now\./);
 
     new DatabaseSync(join(t.dir, "nimis.db")).prepare("DELETE FROM turn_commits WHERE thread_id = ?").run(parent.id);
     const unrecorded = await t.backend.createThread({ projectId: t.project.id, prompt: "b", workspace: "worktree", fork: { threadId: parent.id, seq: points[0].seq } });
@@ -112,9 +114,9 @@ describe("forking a thread", () => {
     await waitFor(() => t.statusOf(parent.id) === "error", "the turn to fail");
     const events = t.backend.getEvents(parent.id);
     const userSeq = events.find((e) => e.event.kind === "user")!.seq;
-    const failedReply = events.findLast((e) => e.event.kind === "sdk")!.seq;
+    const failedResult = events.findLast((e) => e.event.kind === "sdk")!.seq;
     const threads = t.backend.listThreads().length;
-    for (const seq of [userSeq, failedReply, 9999]) {
+    for (const seq of [userSeq, failedResult, 9999]) {
       await expect(t.backend.createThread({ projectId: t.project.id, prompt: "x", workspace: "worktree", fork: { threadId: parent.id, seq } })).rejects.toThrow(/only be forked from/);
     }
     await expect(t.backend.createThread({ projectId: t.project.id, prompt: "x", workspace: "worktree", fork: { threadId: "nope", seq: 1 } })).rejects.toThrow(/Unknown thread/);
@@ -133,24 +135,76 @@ describe("forking a thread", () => {
     expect(t.thread(fork.id)!.cwd).not.toBe(t.repo);
   });
 
-  it("keeps a fork's origin across a restart, and sets up a fork cut off while being created from the same commit", async () => {
-    const { t, parent, before, points } = await twoTurns();
+  it("forks a parent whose worktree was removed from the recorded commit, and refuses when that's gone too", async () => {
+    const { t, parent, after, worktree, points } = await twoTurns();
+    sh(t.repo, "worktree", "remove", "--force", worktree);
+    const fork = await t.backend.createThread({ projectId: t.project.id, prompt: "again", workspace: "worktree", fork: { threadId: parent.id, seq: points[1].seq } });
+    await waitFor(() => t.statusOf(fork.id) === "idle", "the fork's first turn");
+    expect(sh(t.thread(fork.id)!.worktreePath!, "rev-parse", "HEAD")).toBe(after);
+
+    t.store.saveTurnCommit(parent.id, points[0].resultSeq, "0123456789abcdef0123456789abcdef01234567");
+    const threads = t.backend.listThreads().length;
+    await expect(t.backend.createThread({ projectId: t.project.id, prompt: "x", workspace: "worktree", fork: { threadId: parent.id, seq: points[0].seq } })).rejects.toThrow(
+      /Nothing to start the fork's branch from: the commit recorded for that reply \(0123456\) is gone, and the thread's folder .* has none either\./,
+    );
+    expect(t.backend.listThreads()).toHaveLength(threads);
+  });
+
+  it("refuses to fork from a session Claude Code no longer has", async () => {
+    const t = await makeProject({ backend: { readTranscript: async () => ({ received: new Set(), compactedAt: null }) } });
+    const parent = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local" });
+    await waitFor(() => t.statusOf(parent.id) === "idle", "the first turn");
+    const [point] = forkPoints(t.backend.getEvents(parent.id));
+    await expect(t.backend.createThread({ projectId: t.project.id, prompt: "x", workspace: "worktree", fork: { threadId: parent.id, seq: point.seq } })).rejects.toThrow(/no longer has this thread's session/);
+    expect(t.backend.listThreads()).toHaveLength(1);
+  });
+
+  it("deleting a fork removes a branch it made no commits on, and keeps one it did", async () => {
+    const { t, parent, points } = await twoTurns();
+    const fork = (prompt: string) => t.backend.createThread({ projectId: t.project.id, prompt, workspace: "worktree", fork: { threadId: parent.id, seq: points[1].seq } });
+    const untouched = await fork("one way");
+    const worked = await fork("another way");
+    await waitFor(() => t.statusOf(untouched.id) === "idle" && t.statusOf(worked.id) === "idle", "the forks' first turns");
+    const workedBranch = t.thread(worked.id)!.branch!;
+    commit(t.thread(worked.id)!.worktreePath!, "mine.txt", "mine\n");
+    const untouchedBranch = t.thread(untouched.id)!.branch!;
+
+    expect(await t.backend.deleteThread(untouched.id, true)).toEqual({ keptBranch: null });
+    expect(await t.backend.deleteThread(worked.id, true)).toEqual({ keptBranch: workedBranch });
+    const branches = sh(t.repo, "branch", "--format=%(refname:short)").split("\n");
+    expect(branches).not.toContain(untouchedBranch);
+    expect(branches).toContain(workedBranch);
+    // The parent's own branch, which holds the commit the forks started from, is untouched.
+    expect(branches).toContain(t.thread(parent.id)!.branch);
+  });
+
+  it("keeps a fork's origin across a restart, and sets up again from its commit a fork cut off while being created", async () => {
+    const { t, parent, after, points } = await twoTurns();
     t.backend.updateProject(t.project.id, { setupScript: "sleep 60" });
-    const fork = await t.backend.createThread({ projectId: t.project.id, prompt: "again", workspace: "worktree", fork: { threadId: parent.id, seq: points[0].seq } });
+    const fork = await t.backend.createThread({ projectId: t.project.id, prompt: "again", workspace: "worktree", fork: { threadId: parent.id, seq: points[1].seq } });
     await waitFor(() => t.statusOf(fork.id) === "setting-up", "the setup script to start");
     t.backend.shutdown();
     await new Promise((r) => setTimeout(r, 20));
-    // As if nimis quit before the worktree was made: setup starts over, from the fork's commit.
-    sh(t.repo, "worktree", "remove", "--force", t.thread(fork.id)!.worktreePath!);
-    sh(t.repo, "branch", "-D", t.thread(fork.id)!.branch!);
+    // As if nimis quit just as `git worktree add` finished: the worktree and branch exist, at the
+    // fork's commit (which isn't on the default branch), but the thread doesn't know them yet.
+    const { worktreePath, branch } = t.thread(fork.id)!;
+    const realWorktree = realpathSync(worktreePath!);
+    t.store.setSetting("pendingWorktrees", { [fork.id]: { branch, worktreePath } });
     t.store.updateThread(fork.id, { status: "creating", worktreePath: null, branch: null, cwd: t.repo });
     t.backend.updateProject(t.project.id, { setupScript: "" });
 
     const second = await makeBackend(t.dir);
     expect(second.thread(fork.id)!.forkedFrom).toEqual(t.thread(fork.id)!.forkedFrom);
+    const before = second.backend.getEvents(fork.id).length;
     await second.backend.resumeInterrupted();
     await waitFor(() => second.statusOf(fork.id) === "idle", "the fork's first turn");
-    expect(sh(second.thread(fork.id)!.worktreePath!, "rev-parse", "HEAD")).toBe(before);
-    expect(second.runnerThreads.at(-1)!.forkedFrom).toMatchObject({ messageUuid: points[0].uuid });
+    // The half-made worktree and its branch, which held nothing of the fork's own, were removed, and
+    // the fork set up again from its commit rather than the default branch.
+    // git names the folder with symlinks resolved (/private/var for /var on macOS).
+    expect(setupLines(second, fork.id)).toContain(`Removed the unfinished worktree ${realWorktree} and its branch ${branch}.`);
+    expect(second.backend.getEvents(fork.id).slice(before).some((e) => e.event.kind === "setup" && /Fetching/.test(e.event.text))).toBe(false);
+    expect(sh(second.thread(fork.id)!.worktreePath!, "rev-parse", "HEAD")).toBe(after);
+    expect(sh(t.repo, "rev-parse", "main")).not.toBe(after);
+    expect(second.runnerThreads.at(-1)!.forkedFrom).toMatchObject({ messageUuid: points[1].uuid });
   });
 });

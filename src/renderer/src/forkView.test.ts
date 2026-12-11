@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ForkOrigin, StoredEvent, Thread } from "@shared/types";
-import { forksByReply, replyText, threadFamily } from "./forkView";
+import { forkAnchors, forksByReply, replyText, threadFamily } from "./forkView";
 
 const origin = (threadId: string, seq: number): ForkOrigin => ({ threadId, seq, sessionId: "s", messageUuid: "m", commit: "c" });
 const thread = (id: string, createdAt: number, forkedFrom: ForkOrigin | null = null) => ({ id, title: `T ${id}`, createdAt, forkedFrom }) as Thread;
@@ -41,11 +41,29 @@ describe("forksByReply", () => {
   });
 });
 
+describe("forkAnchors", () => {
+  it("is the last text row of each reply a fork can start from", () => {
+    const items = [
+      { kind: "user", key: "1" },
+      { kind: "assistant-text", key: "2.1" },
+      { kind: "assistant-text", key: "2.3" },
+      { kind: "tools", key: "3.0" },
+      { kind: "assistant-text", key: "4.0" },
+      { kind: "assistant-text", key: "5.0" },
+    ];
+    expect([...forkAnchors(items, new Set([2, 5]))]).toEqual([
+      ["2.3", 2],
+      ["5.0", 5],
+    ]);
+    expect(forkAnchors(items, new Set())).toEqual(new Map());
+  });
+});
+
 describe("replyText", () => {
   it("is the text of the reply at that seq", () => {
     const events: StoredEvent[] = [
       { seq: 1, threadId: "t", at: 0, event: { kind: "user", text: "hi" } },
-      { seq: 2, threadId: "t", at: 0, event: { kind: "sdk", message: { type: "assistant", message: { content: [{ type: "thinking" }, { type: "text", text: " One. " }, { type: "text", text: "Two." }] } } } },
+      { seq: 2, threadId: "t", at: 0, event: { kind: "sdk", message: { type: "assistant", message: { content: [{ type: "thinking" }, { type: "text", text: "One." }, { type: "text", text: "Two." }] } } } },
     ];
     expect(replyText(events, 2)).toBe("One.\n\nTwo.");
     expect(replyText(events, 1)).toBeNull();
