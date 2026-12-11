@@ -1,5 +1,6 @@
-import { query, type PermissionResult, type Query, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { getSessionMessages, query, type PermissionResult, type Query, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
+import type { Transcript } from "./resume";
 
 /** A push-based async iterable used as the streaming prompt for a Claude Code session. */
 class MessageQueue implements AsyncIterable<SDKUserMessage> {
@@ -62,6 +63,27 @@ export interface AgentRunner {
 }
 
 export type RunnerFactory = (thread: Thread, hooks: RunnerHooks) => AgentRunner;
+
+/** Reads what a session's transcript shows it received; nothing if the transcript can't be found. */
+export type TranscriptReader = (sessionId: string, cwd: string) => Promise<Transcript>;
+
+/**
+ * The transcript keeps the uuid nimis sent with each user message. It's read as a chain from the
+ * latest message back, which stops at a compaction: the summary that starts the chain stands in for
+ * everything before it.
+ */
+export const readTranscript: TranscriptReader = async (sessionId, cwd) => {
+  const received = new Set<string>();
+  let compactedAt: number | null = null;
+  for (const m of await getSessionMessages(sessionId, { dir: cwd })) {
+    if (m.type !== "user") continue;
+    const row = m as { isCompactSummary?: boolean; timestamp?: string };
+    // The chain starts at the latest compaction's summary. Without a time, count it as recent.
+    if (row.isCompactSummary) compactedAt = row.timestamp ? Date.parse(row.timestamp) : Date.now();
+    else received.add(m.uuid);
+  }
+  return { received, compactedAt };
+};
 
 /**
  * Owns one live Claude Code session for a thread. The session stays open between turns,

@@ -73,6 +73,14 @@ describe("buildItems", () => {
     expect(index).toBeLessThan(currentTurnStart(items));
   });
 
+  it("ends the part of a turn before a restart at the resume, while keeping later tool calls live", () => {
+    const items = buildItems(stored({ kind: "user", text: "go" }, toolUse("a"), { kind: "resumed", uuid: "n", covers: ["u"] }, toolUse("b")));
+    const tools = items.flatMap((item, i) => (item.kind === "tools" ? [i] : []));
+    expect(items.map((i) => i.kind)).toEqual(["user", "tools", "resumed", "tools"]);
+    expect(tools[0]).toBeLessThan(currentTurnStart(items));
+    expect(tools[1]).toBeGreaterThan(currentTurnStart(items));
+  });
+
   it("doesn't end a turn at a setup failure", () => {
     const items = buildItems(stored({ kind: "error", text: "Setup script exited with code 1.", during: "setup" }));
     expect(currentTurnStart(items)).toBe(-1);

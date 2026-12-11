@@ -21,7 +21,7 @@ import { createHandlers } from "../main/api";
 import { Backend, DEFAULT_SETTINGS } from "../main/backend";
 import { Store } from "../main/db";
 import { git } from "../main/git";
-import { FakeRunner } from "./fakeRunner";
+import { FakeRunner, readFakeTranscript, useFakeTranscriptFile } from "./fakeRunner";
 import { FakeTitler } from "./fakeTitler";
 
 const root = resolve(import.meta.dirname, "../..");
@@ -62,11 +62,13 @@ function emit(event: BackendEvent): void {
 }
 
 const store = new Store(join(dir, "nimis.db"));
+if (args.fake) useFakeTranscriptFile(join(dir, "fake-transcripts.json"));
 const backend = new Backend(
   store,
   emit,
   args.fake ? (thread, hooks) => new FakeRunner(thread, hooks, { plan: !args["api-key"] }) : undefined,
   args.fake ? new FakeTitler() : undefined,
+  args.fake ? { readTranscript: readFakeTranscript } : {},
 );
 
 // Keep sandbox worktrees inside the sandbox folder unless the user changed the setting.
@@ -161,6 +163,7 @@ server.listen(port, "127.0.0.1", () => {
   console.log(`nimis sandbox: http://127.0.0.1:${port}`);
   console.log(`  agent: ${args.fake ? "fake (scripted, no tokens)" : "real Claude Code"}`);
   console.log(`  data:  ${dir}`);
+  void backend.resumeInterrupted();
 });
 
 const shutdown = () => {

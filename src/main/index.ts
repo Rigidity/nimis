@@ -63,6 +63,7 @@ app.whenReady().then(() => {
   backend = new Backend(store, emit);
   registerIpc();
   createWindow();
+  void backend.resumeInterrupted();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });

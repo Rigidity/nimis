@@ -1,0 +1,119 @@
+import { describe, expect, it } from "vitest";
+import type { StoredEvent, ThreadEvent } from "@shared/types";
+import { planResume, type Unanswered, unansweredMessages } from "./resume";
+
+/** Events stored one millisecond apart, starting at 1. */
+function stored(...events: ThreadEvent[]): StoredEvent[] {
+  return events.map((event, i) => ({ seq: i + 1, threadId: "t", at: i + 1, event }));
+}
+
+const user = (uuid: string | undefined, text = uuid ?? "text"): ThreadEvent => ({ kind: "user", text, ...(uuid ? { uuid } : {}) });
+const result = (...uuids: string[]): ThreadEvent => ({ kind: "sdk", message: { type: "result", subtype: "success", user_message_uuids: uuids } });
+const uuids = (events: StoredEvent[]) => unansweredMessages(events)?.map((m) => m.uuid);
+
+describe("unansweredMessages", () => {
+  it("lists the messages no result answered, oldest first, with when each was sent", () => {
+    expect(unansweredMessages(stored(user("a"), result("a"), user("b"), user("c")))).toEqual([
+      { uuid: "b", text: "b", userMessages: 1, sentAt: 3 },
+      { uuid: "c", text: "c", userMessages: 1, sentAt: 4 },
+    ]);
+  });
+
+  it("counts a message queued during a turn as unanswered when that turn's result doesn't list it", () => {
+    expect(uuids(stored(user("a"), user("b"), result("a")))).toEqual(["b"]);
+  });
+
+  it("reads results from older CLIs that only report the last message", () => {
+    expect(unansweredMessages(stored(user("a"), { kind: "sdk", message: { type: "result", user_message_uuid: "a" } }))).toEqual([]);
+  });
+
+  it("can't tell for a message stored without a uuid that no result followed", () => {
+    expect(uuids(stored(user(undefined), result(), user("b")))).toEqual(["b"]);
+    expect(unansweredMessages(stored(user(undefined)))).toBeNull();
+  });
+
+  it("lets a resume note stand for the messages it covers", () => {
+    const events = stored(user("a"), user("b"), { kind: "resumed", uuid: "n1", covers: ["a"] }, user("c"));
+    expect(unansweredMessages(events)).toEqual([
+      { uuid: "b", text: "b", userMessages: 1, sentAt: 2 },
+      { uuid: "n1", text: null, userMessages: 1, sentAt: 3 },
+      { uuid: "c", text: "c", userMessages: 1, sentAt: 4 },
+    ]);
+    // Once the note is answered, so are the messages it covers.
+    expect(unansweredMessages([...events, ...stored(result("n1", "b", "c"))])).toEqual([]);
+  });
+
+  it("lists a message a resume sent again where it was sent: after that resume's note", () => {
+    const events = stored(user("a"), user("b"), { kind: "resumed", uuid: "n1", covers: ["a"], resends: ["b"] });
+    expect(unansweredMessages(events)).toEqual([
+      { uuid: "n1", text: null, userMessages: 1, sentAt: 3 },
+      { uuid: "b", text: "b", userMessages: 1, sentAt: 3 },
+    ]);
+    // Sent again by a later resume, it moves there.
+    expect(uuids([...events, ...stored(user("c"), { kind: "resumed", uuid: "n2", covers: ["n1"], resends: ["b"] })])).toEqual(["c", "n2", "b"]);
+  });
+
+  it("follows a chain of notes from restarts during resumed turns", () => {
+    const events = stored(user("a"), user("b"), { kind: "resumed", uuid: "n1", covers: ["a", "b"] }, { kind: "resumed", uuid: "n2", covers: ["n1"] });
+    expect(unansweredMessages(events)).toEqual([{ uuid: "n2", text: null, userMessages: 2, sentAt: 4 }]);
+    expect(unansweredMessages([...events, ...stored(result("n2"))])).toEqual([]);
+  });
+
+  it("treats the messages a turn ended by an error gave up on as answered", () => {
+    expect(uuids(stored(user("a"), user("b"), { kind: "error", text: "quit", closes: ["a", "b"] }, user("c")))).toEqual(["c"]);
+  });
+
+  it("treats the first message of a thread whose setup failed as never to be sent", () => {
+    expect(uuids(stored(user("p"), { kind: "error", text: "Setup script exited with code 1.", during: "setup" }, user("m")))).toEqual(["m"]);
+  });
+
+  it("ignores a resume that sent no note", () => {
+    expect(uuids(stored(user("a"), { kind: "resumed", covers: [] }))).toEqual(["a"]);
+  });
+});
+
+const transcript = (received: string[], compactedAt: number | null = null) => ({ received: new Set(received), compactedAt });
+const message = (uuid: string, sentAt = 10): Unanswered => ({ uuid, text: uuid, userMessages: 1, sentAt });
+
+describe("planResume", () => {
+  it("covers what the session received with a note and sends the rest again", () => {
+    expect(planResume([message("a"), message("b")], transcript(["a"]))).toEqual({ covers: ["a"], coveredUserMessages: 1, resend: [{ uuid: "b", text: "b" }] });
+  });
+
+  it("sends everything again when the session received nothing", () => {
+    expect(planResume([message("a")], transcript([]))).toEqual({ covers: [], coveredUserMessages: 0, resend: [{ uuid: "a", text: "a" }] });
+  });
+
+  it("keeps covering what an earlier note stood for, even if the session never received that note", () => {
+    expect(planResume([{ uuid: "n1", text: null, userMessages: 2, sentAt: 10 }], transcript(["a", "b"]))).toEqual({ covers: ["n1"], coveredUserMessages: 2, resend: [] });
+  });
+
+  it("covers every message up to the newest one the session took", () => {
+    expect(planResume([message("a"), message("b"), message("c")], transcript(["a", "b"]))).toMatchObject({ covers: ["a", "b"], resend: [{ uuid: "c" }] });
+  });
+
+  it("counts everything older than a message the session received as received, since it takes them in order", () => {
+    expect(planResume([message("a"), message("b"), message("c")], transcript(["b"]))).toMatchObject({ covers: ["a", "b"], resend: [{ uuid: "c" }] });
+  });
+
+  it("counts the turn's message as received when a compaction after it hid it from the transcript", () => {
+    expect(planResume([message("a"), message("b")], transcript([], 20))).toMatchObject({ covers: ["a"], resend: [{ uuid: "b" }] });
+    expect(planResume([message("a"), message("b")], transcript(["b"], 20))).toMatchObject({ covers: ["a", "b"], resend: [] });
+  });
+
+  it("doesn't count a queued message as received because of a compaction in the turn before it", () => {
+    // The compaction (20) came after the message was sent (10), but before the last turn ended (25).
+    expect(planResume([message("a")], transcript([], 20), 25)).toMatchObject({ covers: [], resend: [{ uuid: "a" }] });
+    expect(planResume([message("a")], transcript([], 30), 25)).toMatchObject({ covers: ["a"], resend: [] });
+  });
+
+  it("doesn't count a message as received because of a compaction from before it was sent", () => {
+    expect(planResume([message("a", 30)], transcript([], 20))).toEqual({ covers: [], coveredUserMessages: 0, resend: [{ uuid: "a", text: "a" }] });
+  });
+
+  it("sends again a message re-sent after a note when the session took the note but not the message", () => {
+    // Restarted twice: the first resume sent note n1 and then b again; the session took only n1.
+    const events = stored(user("a"), user("b"), { kind: "resumed", uuid: "n1", covers: ["a"], resends: ["b"] });
+    expect(planResume(unansweredMessages(events)!, transcript(["a", "n1"]))).toEqual({ covers: ["n1"], coveredUserMessages: 1, resend: [{ uuid: "b", text: "b" }] });
+  });
+});

@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
+import { RESUME_NUDGE, type Transcript } from "../main/resume";
 import type { AgentRunner, RunnerHooks } from "../main/runner";
 
 export interface FakeRunnerOptions {
@@ -32,6 +34,7 @@ export interface FakeRunnerOptions {
  * - "long"     streams a long markdown reply, to test streaming and scrolling
  * - "quiet"    moves no usage limit by a whole point, so no usage report is sent (on a plan, every
  *              other completed turn moves the 5-hour limit 4 points and the weekly one 1 point)
+ * - nimis's resume note (after a restart) calls Bash again, like "tool"
  * - anything else gets a short echo reply
  *
  * Like the real SDK, each result lists the uuids of the messages it answered, and messages queued
@@ -108,8 +111,13 @@ export class FakeRunner implements AgentRunner {
   private async drain(): Promise<void> {
     if (this.busy) return;
     this.busy = true;
-    // Everything queued by the time a turn starts runs as that one turn.
-    while (this.queue.length && !this.stopped) await this.turn(this.queue.splice(0));
+    // Everything queued by the time a turn starts runs as that one turn, and is written to the
+    // transcript as it starts, like Claude Code does.
+    while (this.queue.length && !this.stopped) {
+      const batch = this.queue.splice(0);
+      recordTranscript(this.sessionId, batch.map((m) => m.uuid));
+      await this.turn(batch);
+    }
     this.busy = false;
   }
 
@@ -216,7 +224,8 @@ export class FakeRunner implements AgentRunner {
         const ranEdit = await callTool(edit.id, "Edit", edit.input, "The file README.md has been updated.");
         await wait(300);
         this.assistant([{ type: "text", text: ranBash && ranEdit ? "Done: the README is updated." : "OK, I skipped what you denied." }]);
-      } else if (lower.includes("tool")) {
+      } else if (lower.includes("tool") || text.includes(RESUME_NUDGE)) {
+        // A resume note picks the cut-off turn back up by running its tool call again, as Claude would.
         steps++;
         const id = `toolu_${randomUUID().slice(0, 8)}`;
         const input = { command: "ls -la", description: "List files in the working directory" };
@@ -265,6 +274,31 @@ export class FakeRunner implements AgentRunner {
       this.cancelTurn = null;
     }
   }
+}
+
+/**
+ * The uuids of the user messages each fake session has started on, by session id: the fake's
+ * session transcripts. Kept in memory, and in `transcriptFile` too once the sandbox sets one, so a
+ * restarted sandbox can resume a fake session.
+ */
+const transcripts = new Map<string, string[]>();
+let transcriptFile: string | null = null;
+
+function recordTranscript(sessionId: string, uuids: string[]): void {
+  transcripts.set(sessionId, [...(transcripts.get(sessionId) ?? []), ...uuids]);
+  if (transcriptFile) writeFileSync(transcriptFile, JSON.stringify(Object.fromEntries(transcripts)));
+}
+
+/** Reads a fake session's transcript, like readTranscript in src/main/runner.ts does a real one's. */
+export async function readFakeTranscript(sessionId: string): Promise<Transcript> {
+  return { received: new Set(transcripts.get(sessionId) ?? []), compactedAt: null };
+}
+
+/** Keeps the fake sessions' transcripts in this file, loading what's there. */
+export function useFakeTranscriptFile(file: string): void {
+  transcriptFile = file;
+  if (!existsSync(file)) return;
+  for (const [id, uuids] of Object.entries(JSON.parse(readFileSync(file, "utf8")) as Record<string, string[]>)) transcripts.set(id, uuids);
 }
 
 /** The fake account's plan usage, shared by every fake session like a real account's is. */

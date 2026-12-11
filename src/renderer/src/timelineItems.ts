@@ -24,6 +24,8 @@ export type Item =
   | { kind: "setup"; key: string; lines: { stream: string; text: string }[]; failed: boolean }
   /** `setup` is true for a failure to create or set up the worktree. */
   | { kind: "error"; key: string; text: string; setup: boolean }
+  /** nimis restarted during the turn and picked it up again. */
+  | { kind: "resumed"; key: string }
   /**
    * `usage` is the plan's usage as the turn ended; null for API key sessions, which report cost
    * instead. `shares` is the turn's own estimated share of each limit, by window id.
@@ -86,6 +88,9 @@ export function buildItems(events: StoredEvent[]): Item[] {
         break;
       case "interrupted":
         stopped = true;
+        break;
+      case "resumed":
+        items.push({ kind: "resumed", key });
         break;
       case "usage":
         usage = event.usage;
@@ -165,11 +170,12 @@ export function buildItems(events: StoredEvent[]): Item[] {
 
 /**
  * Where the turn in progress starts: just after the last turn's end. A turn ends with its result,
- * or with an error when the session crashed or nimis quit mid-turn. Tool calls after that can still
- * be running while the thread is busy, even if the user has sent a follow-up since.
+ * or with an error when the session crashed or nimis quit mid-turn; when nimis resumes a turn after a
+ * restart, the part before the restart has ended too. Tool calls after that can still be running
+ * while the thread is busy, even if the user has sent a follow-up since.
  */
 export function currentTurnStart(items: Item[]): number {
-  return items.findLastIndex((i) => i.kind === "result" || (i.kind === "error" && !i.setup));
+  return items.findLastIndex((i) => i.kind === "result" || i.kind === "resumed" || (i.kind === "error" && !i.setup));
 }
 
 /**

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import type { BackendEvent, Thread } from "@shared/types";
 import { Backend, type BackendOptions } from "../main/backend";
 import { Store } from "../main/db";
-import { FakeRunner, type FakeRunnerOptions } from "../sandbox/fakeRunner";
+import { FakeRunner, type FakeRunnerOptions, readFakeTranscript } from "../sandbox/fakeRunner";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import type { Titler } from "../main/titler";
 
@@ -133,7 +133,7 @@ export async function makeBackend(dir: string, options: BackendTestOptions = {})
     const runner = new FakeRunner(thread, hooks, { timeScale: 0.02, ...options.fake });
     runners.push(runner);
     return runner;
-  }, titler, options.backend);
+  }, titler, { readTranscript: readFakeTranscript, resumeGapMs: 10, ...options.backend });
   await backend.updateSettings({ worktreesDir: join(dir, "worktrees"), branchPrefix: "test/" });
   return {
     store,
