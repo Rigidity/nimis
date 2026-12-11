@@ -63,7 +63,7 @@ export function saveAttachments(images: ImageFiles | null, threadId: string, inp
     return input;
   });
   // Images the message keeps count against what it can send as images, then new ones in order.
-  let imageBudget = MAX_MESSAGE_IMAGES_BASE64 - uploads.reduce((n, a) => n + (a.kind === "image" ? (images.readBase64(threadId, a.file)?.data.length ?? 0) : 0), 0);
+  let imageBudget = MAX_MESSAGE_IMAGES_BASE64 - uploads.reduce((n, a) => n + (a.kind === "image" ? images.base64Length(threadId, a.file) : 0), 0);
   return uploads.map((input): MessageAttachment => {
     if (input.kind !== "upload") return input;
     const name = input.name.trim() || "file";

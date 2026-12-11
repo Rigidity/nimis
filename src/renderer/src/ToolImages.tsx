@@ -20,7 +20,7 @@ function load(threadId: string, name: string): Promise<string | null> {
 }
 
 /** The image's URL: undefined while a saved one loads, null if it's gone. */
-export function useImageUrl(image: ToolImage): string | null | undefined {
+function useImageUrl(image: ToolImage): string | null | undefined {
   const inline = image.kind === "inline" ? image.url : undefined;
   const threadId = image.kind === "file" ? image.threadId : "";
   const name = image.kind === "file" ? image.name : "";

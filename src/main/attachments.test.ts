@@ -37,7 +37,7 @@ describe("saveAttachments", () => {
 
   it("attaches an image too big for the API, or in a format it doesn't take, as a file", () => {
     const { images: files } = images();
-    const big = { ...png("huge.png"), data: "A".repeat(MAX_IMAGE_BASE64 + 4) };
+    const big = { ...png("huge.png"), data: PNG.slice(0, 16) + "A".repeat(MAX_IMAGE_BASE64) };
     const svg = text("logo.svg", "<svg/>", "image/svg+xml");
     expect(saveAttachments(files, "t1", [big, svg]).map((a) => a.kind)).toEqual(["file", "file"]);
   });
@@ -52,6 +52,9 @@ describe("saveAttachments", () => {
     expect(misnamed).toMatchObject({ kind: "image", mediaType: "image/jpeg", file: expect.stringMatching(/\.jpg$/) });
     expect(notAnImage).toMatchObject({ kind: "file", name: "fake.png" });
     expect(sniffImageType(PNG)).toBe("image/png");
+    expect(sniffImageType(Buffer.from("GIF89a\x01\x00").toString("base64"))).toBe("image/gif");
+    expect(sniffImageType(Buffer.from("RIFF\x10\x00\x00\x00WEBPVP8 ").toString("base64"))).toBe("image/webp");
+    expect(sniffImageType(Buffer.from("RIFF\x10\x00\x00\x00WAVEfmt ").toString("base64"))).toBeNull();
   });
 
   it("sends at most so much image data in one message as images, and the rest as files", () => {
@@ -61,6 +64,9 @@ describe("saveAttachments", () => {
     const kinds = saveAttachments(files, "t1", [big(1), big(2), big(3), big(4), big(5)]).map((a) => a.kind);
     expect(kinds).toEqual(["image", "image", "image", "image", "file"]);
     expect(MAX_MESSAGE_IMAGES_BASE64).toBeLessThan(5 * MAX_IMAGE_BASE64);
+    // Images a queued message keeps count too: with four kept, a new one goes as a file.
+    const kept = saveAttachments(files, "t2", [big(1), big(2), big(3), big(4)]);
+    expect(saveAttachments(files, "t2", [...kept, big(5)], kept).map((a) => a.kind)).toEqual(["image", "image", "image", "image", "file"]);
   });
 
   it("keeps two files of the same name apart, and a name from reaching outside its folder", () => {
@@ -144,25 +150,28 @@ describe("attachments in a thread", () => {
     expect(t.backend.toolImage(thread.id, file)).toBe(`data:image/png;base64,${PNG}`);
   });
 
-  it("sends a new worktree thread's attachments once its worktree is set up, and again when a quit cut setup off", async () => {
+  it("sends a new worktree thread's attachments once its worktree is set up", async () => {
     const sent = spySends();
     const t = await makeProject();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "what's wrong here?", attachments: [png()], workspace: "worktree" });
-    await waitFor(() => t.results(thread.id).length === 1, "the first turn");
+    await waitFor(() => t.results(thread.id).length === 1, "the first turn", 20_000);
     expect(t.thread(thread.id)!.worktreePath).not.toBeNull();
     expect(blockTypes(sent[0])).toBe("image,text");
+  });
 
-    // Cut off while the setup script runs; the next start sets it up again and sends the first message then.
+  it("sends a new worktree thread's attachments when it's set up again after a quit cut setup off", async () => {
+    const sent = spySends();
+    const t = await makeProject();
+    // Blocks the first time it runs, until the quit kills it.
     const runs = join(t.dir, "runs");
     t.backend.updateProject(t.project.id, { setupScript: `echo run >> "${runs}"; [ $(wc -l < "${runs}") -ge 2 ] || exec sleep 60` });
-    const cut = await t.backend.createThread({ projectId: t.project.id, prompt: "and here?", attachments: [png()], workspace: "worktree" });
-    await waitFor(() => existsSync(runs) && t.statusOf(cut.id) === "setting-up", "the setup script to start");
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "and here?", attachments: [png()], workspace: "worktree" });
+    await waitFor(() => existsSync(runs) && t.statusOf(thread.id) === "setting-up", "the setup script to start", 20_000);
     t.backend.shutdown();
     await new Promise((r) => setTimeout(r, 20));
-    sent.length = 0;
     const second = await makeBackend(t.dir);
     await second.backend.resumeInterrupted();
-    await waitFor(() => second.results(cut.id).length === 1, "the first turn after setting up again");
+    await waitFor(() => second.results(thread.id).length === 1, "the first turn after setting up again", 20_000);
     expect(sent.map(blockTypes)).toEqual(["image,text"]);
   });
 

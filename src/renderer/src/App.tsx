@@ -1049,12 +1049,12 @@ const Composer = memo(function Composer({
     <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => send(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
       <ComposerAttachments />
       <PromptInputBody>
-        <PromptInputTextarea ref={textareaRef} className="min-h-13" placeholder={placeholder} value={draft} disabled={!canSend} onChange={(e) => setDraft(e.target.value)} />
+        <PromptInputTextarea ref={textareaRef} className="min-h-13" placeholder={placeholder} value={draft} disabled={!canSend} readOnly={guard.sending} onChange={(e) => setDraft(e.target.value)} />
       </PromptInputBody>
       <PromptInputFooter>
         <ComposerOptions threadId={threadId} permissionMode={permissionMode} effort={effort} />
         <div className="flex items-center gap-1">
-          <AttachButton disabled={!canSend} />
+          <AttachButton disabled={!canSend || guard.sending} />
           <ComposerSend threadId={threadId} busy={busy} canSend={canSend && !guard.sending} hasText={!!draft.trim()} />
         </div>
       </PromptInputFooter>
@@ -1392,7 +1392,7 @@ function NewThread({ project, settings, onCreated }: { project: Project; setting
       <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
         <ComposerAttachments />
         <PromptInputBody>
-          <PromptInputTextarea autoFocus className="min-h-30" placeholder="Describe the task…" value={prompt} onChange={(e) => setPrompt(e.target.value)} />
+          <PromptInputTextarea autoFocus className="min-h-30" placeholder="Describe the task…" value={prompt} readOnly={submitting} onChange={(e) => setPrompt(e.target.value)} />
         </PromptInputBody>
         <PromptInputFooter>
           <PromptInputTools className="min-w-0 flex-wrap gap-2">

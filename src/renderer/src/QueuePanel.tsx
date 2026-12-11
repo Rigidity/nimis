@@ -75,10 +75,14 @@ export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: str
     run(release(editing.id));
     setEditing(null);
   };
+  // Closes once saved; if the save fails (an attachment couldn't be written), the edit stays open to retry or cancel.
   const saveEditing = () => {
     if (!editing || (!editing.text.trim() && !editing.attachments.length)) return;
-    run(window.nimis.updateQueuedMessage(editing.id, { editor, text: editing.text, attachments: editing.attachments }));
-    setEditing(null);
+    const { id } = editing;
+    window.nimis.updateQueuedMessage(id, { editor, text: editing.text, attachments: editing.attachments }).then(
+      () => setEditing((e) => (e?.id === id ? null : e)),
+      onError,
+    );
   };
   const reorder = (ids: string[]) => run(window.nimis.reorderQueue(threadId, ids));
   const ids = items.map((m) => m.id);
@@ -159,7 +163,7 @@ export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: str
                 threadId={threadId}
                 text={editing.text}
                 attachments={editing.attachments}
-                onChange={(text) => setEditing({ ...editing, text })}
+                onChange={(text) => setEditing((e) => e && { ...e, text })}
                 onAttachmentsChange={(update) => setEditing((e) => (e?.id === editing.id ? { ...e, attachments: update(e.attachments) } : e))}
                 onSave={saveEditing}
                 onCancel={cancelEditing}
@@ -280,11 +284,15 @@ function QueueEditor({
   onCancel: () => void;
 }) {
   const fileInput = useRef<HTMLInputElement>(null);
+  /** Files still being read; saving waits for them, so none is left out. */
+  const [reading, setReading] = useState(0);
+  const canSave = reading === 0 && (!!text.trim() || attachments.length > 0);
   const add = (files: File[]) => {
     if (!files.length) return;
     const fitting = files.filter((f) => f.size <= MAX_ATTACHMENT_BYTES);
     if (fitting.length < files.length) toast.error(ATTACHMENT_LIMIT_TEXT.size);
-    void Promise.all(fitting.map(readUpload)).then(
+    setReading((n) => n + 1);
+    void Promise.all(fitting.map(readUpload)).finally(() => setReading((n) => n - 1)).then(
       (uploads) =>
         onAttachmentsChange((current) => {
           if (current.length + uploads.length > MAX_ATTACHMENTS) toast.error(ATTACHMENT_LIMIT_TEXT.count);
@@ -317,7 +325,7 @@ function QueueEditor({
       onCancel();
     } else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      onSave();
+      if (canSave) onSave();
     }
   };
   return (
@@ -352,7 +360,7 @@ function QueueEditor({
         <Button size="xs" variant="ghost" onClick={onCancel}>
           Cancel
         </Button>
-        <Button size="xs" disabled={!text.trim() && !attachments.length} onClick={onSave}>
+        <Button size="xs" disabled={!canSave} onClick={onSave}>
           Save
         </Button>
       </div>

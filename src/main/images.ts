@@ -3,7 +3,7 @@
 // the database holding every one. Each thread has a folder, deleted with it.
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { IMAGE_EXTENSIONS, isShownImageType } from "@shared/types";
 
@@ -52,6 +52,16 @@ export class ImageFiles {
       return { mediaType: MEDIA_TYPES.get(name.split(".")[1])!, data: data.toString("base64") };
     } catch {
       return null;
+    }
+  }
+
+  /** How long a saved image is as base64, or 0 if there's no such image. */
+  base64Length(threadId: string, name: string): number {
+    if (!THREAD_ID.test(threadId) || !NAME.test(name)) return 0;
+    try {
+      return 4 * Math.ceil(statSync(join(this.dir, threadId, name)).size / 3);
+    } catch {
+      return 0;
     }
   }
 
