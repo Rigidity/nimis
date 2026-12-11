@@ -115,6 +115,18 @@
   --color-warning: var(--warning);
   --color-info: var(--info);
   --color-merged: var(--merged);
+
+  /* The text shimmer (components/ai-elements/shimmer.tsx). A CSS animation, so it runs without any
+     JavaScript each frame; its length comes from the element's --shimmer-duration. */
+  --animate-shimmer: shimmer var(--shimmer-duration, 2s) linear infinite;
+  @keyframes shimmer {
+    from {
+      background-position: 100% center;
+    }
+    to {
+      background-position: 0% center;
+    }
+  }
 }
 
 @layer base {
