@@ -2434,7 +2434,8 @@ describe("snoozing", () => {
     const dir = tempDir();
     const file = join(dir, "nimis.db");
     const old = new DatabaseSync(file);
-    const before = MIGRATIONS.length - 1;
+    // Every migration before the one that added snoozed_until.
+    const before = 9;
     for (const m of MIGRATIONS.slice(0, before)) old.exec(m);
     old.exec(`PRAGMA user_version = ${before}`);
     old.exec("INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'p', '/p', 0)");

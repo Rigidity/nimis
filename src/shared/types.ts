@@ -1,6 +1,7 @@
 // Types shared by the main process, the preload bridge and the renderer.
 
 import type { OpenTarget } from "./openIn";
+import type { PromptTemplate, TemplateInput } from "./templates";
 
 export type PermissionMode = "default" | "acceptEdits" | "auto" | "plan" | "bypassPermissions";
 
@@ -11,6 +12,10 @@ export const PERMISSION_MODES: { value: PermissionMode; label: string }[] = [
   { value: "plan", label: "Plan only" },
   { value: "bypassPermissions", label: "Bypass permissions" },
 ];
+
+export function permissionModeLabel(mode: PermissionMode): string {
+  return PERMISSION_MODES.find((m) => m.value === mode)?.label ?? mode;
+}
 
 /**
  * How much each permission mode lets a session do without asking, least first: "Plan only" runs
@@ -93,6 +98,15 @@ export interface Project {
 export type ThreadStatus = "creating" | "setting-up" | "idle" | "running" | "awaiting-approval" | "error";
 
 export type Workspace = "worktree" | "local";
+
+export const WORKSPACES: { value: Workspace; label: string }[] = [
+  { value: "worktree", label: "Worktree" },
+  { value: "local", label: "Local" },
+];
+
+export function workspaceLabel(workspace: Workspace): string {
+  return WORKSPACES.find((w) => w.value === workspace)?.label ?? workspace;
+}
 
 /**
  * Who wrote a thread's title: "prompt" is the first line of the first message (a placeholder until
@@ -716,6 +730,8 @@ export type BackendEvent =
   /** The thread's session's tasks that are running now (not persisted). */
   | ({ type: "tasks-changed"; threadId: string } & LiveTasks)
   | { type: "projects-changed" }
+  /** A template or snippet was added, changed or deleted, or went with its project. */
+  | { type: "templates-changed" }
   | { type: "usage-updated"; usage: PlanUsage }
   /** Building nimis from a branch made progress (desktop app only; not persisted). */
   | { type: "relaunch-updated"; state: RelaunchState }
@@ -938,6 +954,12 @@ export interface NimisApi {
 
   getSettings(): Promise<Settings>;
   updateSettings(patch: Partial<Settings>): Promise<Settings>;
+
+  /** Every template and snippet, global and per project. */
+  listTemplates(): Promise<PromptTemplate[]>;
+  createTemplate(input: TemplateInput): Promise<PromptTemplate>;
+  updateTemplate(id: string, input: TemplateInput): Promise<PromptTemplate>;
+  deleteTemplate(id: string): Promise<void>;
 
   /** Running nimis from a branch; null where it isn't possible (the real-agent sandbox, or an app not run from a git checkout). */
   relaunchInfo(): Promise<RelaunchInfo | null>;

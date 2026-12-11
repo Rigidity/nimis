@@ -10,6 +10,9 @@ import {
   type BackendEvent,
   type CreateThreadInput,
   type EffortLevel,
+  EFFORT_LEVELS,
+  PERMISSION_MODES,
+  WORKSPACES,
   type LinkRole,
   type LinkSource,
   type MessageAttachment,
@@ -82,6 +85,7 @@ import {
 } from "./links";
 import { nimisMcp } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
+import type { PromptTemplate, TemplateInput } from "@shared/templates";
 import type { BrowserNavigation, BrowserRect, BrowserState, BulkTitleResult, LiveTasks } from "@shared/types";
 import { type BrowserHost, browserPartition } from "./browser";
 import { browserTools } from "./browserTools";
@@ -932,6 +936,63 @@ export class Backend {
     return this.getSettings();
   }
 
+  // Templates and snippets
+
+  listTemplates(): PromptTemplate[] {
+    return this.store.listTemplates();
+  }
+
+  createTemplate(input: TemplateInput): PromptTemplate {
+    const now = Date.now();
+    const template = { ...this.checkTemplate(input), id: randomUUID(), createdAt: now, updatedAt: now };
+    this.store.saveTemplate(template);
+    this.emit({ type: "templates-changed" });
+    return template;
+  }
+
+  updateTemplate(id: string, input: TemplateInput): PromptTemplate {
+    const existing = this.store.getTemplate(id);
+    if (!existing) throw new Error("That template no longer exists.");
+    const template = { ...existing, ...this.checkTemplate(input), updatedAt: Date.now() };
+    this.store.saveTemplate(template);
+    this.emit({ type: "templates-changed" });
+    return template;
+  }
+
+  deleteTemplate(id: string): void {
+    this.store.deleteTemplate(id);
+    this.emit({ type: "templates-changed" });
+  }
+
+  /** The input as it's stored, or why it can't be: only the fields the API takes, trimmed, with a snippet's presets cleared. */
+  private checkTemplate(input: TemplateInput): TemplateInput {
+    const what = input?.kind === "snippet" ? "snippet" : "template";
+    if (input?.kind !== "template" && input?.kind !== "snippet") throw new Error(`"${String(input?.kind)}" isn't a kind of template.`);
+    const name = typeof input.name === "string" ? input.name.trim() : "";
+    if (!name) throw new Error(`Give the ${what} a name.`);
+    if (typeof input.text !== "string" || !input.text.trim()) throw new Error(`Write the ${what}'s ${what === "snippet" ? "message" : "prompt"}.`);
+    const projectId = input.projectId ?? null;
+    if (projectId !== null && !(typeof projectId === "string" && this.store.getProject(projectId))) throw new Error("That project no longer exists.");
+    if (what === "snippet") return { kind: "snippet", projectId, name, text: input.text, workspace: null, permissionMode: null, model: null, effort: null };
+    // A preset left out is the same as null: keep the composer's choice.
+    const oneOf = <T>(value: T | null | undefined, allowed: readonly T[], label: string): T | null => {
+      if (value == null || allowed.includes(value)) return value ?? null;
+      throw new Error(`"${String(value)}" isn't a ${label}.`);
+    };
+    const model = input.model ?? null;
+    if (model !== null && !(typeof model === "string" && model.trim())) throw new Error("Choose a model, or leave the default.");
+    return {
+      kind: "template",
+      projectId,
+      name,
+      text: input.text,
+      workspace: oneOf(input.workspace, WORKSPACES.map((w) => w.value), "workspace"),
+      permissionMode: oneOf(input.permissionMode, PERMISSION_MODES.map((m) => m.value), "permission mode"),
+      model,
+      effort: oneOf(input.effort, EFFORT_LEVELS.map((e) => e.value), "reasoning effort"),
+    };
+  }
+
   // Projects
 
   listProjects(): Project[] {
@@ -978,6 +1039,8 @@ export class Backend {
     this.store.deleteProject(id);
     for (const t of threads) this.images?.removeThread(t.id);
     this.emit({ type: "projects-changed" });
+    // Its own templates and snippets went with it.
+    this.emit({ type: "templates-changed" });
   }
 
   // Threads

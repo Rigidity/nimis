@@ -3,11 +3,12 @@
 
 import { AlarmClock, Check, CircleCheck } from "lucide-react";
 import { type KeyboardEvent, type RefObject, useEffect, useRef, useState } from "react";
+import type { PromptTemplate } from "@shared/templates";
 import type { Project, Settings, TaskCounts, Thread, Workspace } from "@shared/types";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { waitingOnUser } from "./activity";
-import { PAGE_TITLES, type Page, type PaletteInput, type PaletteItem, paletteGroups, shortcutCommand, type ThreadCommands } from "./paletteCommands";
+import { type Page, pageTitle, type PaletteInput, type PaletteItem, paletteGroups, shortcutCommand, type ThreadCommands } from "./paletteCommands";
 import { shortcutFor, shortcutLabel } from "./shortcuts";
 import { ThreadStatusIcon, threadIndicator } from "./ThreadStatusIcon";
 
@@ -33,6 +34,10 @@ export function CommandPalette(props: {
   defaultProjectId: string | null;
   openThread: (threadId: string) => void;
   newThread: (projectId: string, workspace: Workspace) => void;
+  /** Opens the new thread page filled in from a template. */
+  newThreadFromTemplate: (projectId: string, templateId: string) => void;
+  /** Every template and snippet. */
+  templates: readonly PromptTemplate[];
   openSettings: () => void;
 }) {
   const [search, setSearch] = useState("");
@@ -67,6 +72,8 @@ export function CommandPalette(props: {
     defaultProjectId: props.defaultProjectId,
     openThread: props.openThread,
     newThread: props.newThread,
+    newThreadFromTemplate: props.newThreadFromTemplate,
+    templates: props.templates,
     openSettings: props.openSettings,
   };
   const groups = props.open ? paletteGroups(input) : [];
@@ -142,7 +149,7 @@ export function CommandPalette(props: {
           <CommandInput
             value={search}
             onValueChange={setSearch}
-            placeholder={page ? PAGE_TITLES[page] : "Search threads and commands…"}
+            placeholder={page ? pageTitle(page, props.templates) : "Search threads and commands…"}
             onKeyDown={(e) => {
               if (e.key === "Backspace" && !search && page) {
                 e.preventDefault();
