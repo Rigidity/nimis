@@ -1206,6 +1206,9 @@ describe("setting up again after a restart", () => {
     sh(t.repo, "worktree", "add", "-q", "-b", "test/mine-c0ffee", join(t.worktrees, "mine-c0ffee"));
     t.store.insertThread({ ...threadBase(t.dir), id: "c0ffee00-other", projectId: t.project.id, workspace: "worktree", status: "idle", branch: "test/mine-c0ffee", worktreePath: join(t.worktrees, "mine-c0ffee") });
     sh(t.repo, "worktree", "add", "-q", "-b", "elsewhere", join(t.dir, "elsewhere"));
+    // Names that end the same way, but outside the project's worktrees folder or the branch prefix.
+    sh(t.repo, "worktree", "add", "-q", "-b", "test/away-c0ffee", join(t.dir, "away-c0ffee"));
+    sh(t.repo, "branch", "other/x-c0ffee");
 
     const second = await makeBackend(t.dir);
     expect(second.statusOf(ID)).toBe("creating");
@@ -1223,6 +1226,8 @@ describe("setting up again after a restart", () => {
     );
     expect(existsSync(join(t.worktrees, "mine-c0ffee"))).toBe(true);
     expect(existsSync(join(t.dir, "elsewhere"))).toBe(true);
+    expect(existsSync(join(t.dir, "away-c0ffee"))).toBe(true);
+    expect(sh(t.repo, "branch", "--list", "other/x-c0ffee")).toContain("other/x-c0ffee");
     expect(second.store.getValue("autoResumed")).toEqual([]);
   });
 

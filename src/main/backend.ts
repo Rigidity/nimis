@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { PermissionResult, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import {
@@ -398,7 +398,7 @@ export class Backend {
           start = { kind: "rerun", worktreePath, branch };
         } else {
           this.appendEvent(threadId, { kind: "setup", stream: "info", text: "nimis restarted while the worktree was being created, so setup is starting again." });
-          await this.removeLeftoverWorktree(thread, project);
+          await this.removeLeftoverWorktree(thread, project, settings);
           start = { kind: "new", naming: this.autoRetitle(threadId), since: Date.now() };
         }
         signal.throwIfAborted();
@@ -417,10 +417,13 @@ export class Backend {
   /**
    * Removes the worktree and branch that a setup cut off while creating them left behind, if any.
    * They're found by the start of the thread's id, which ends the branch and folder names setup
-   * makes (see createWorktree). Throws rather than remove anything that holds work.
+   * makes (see createWorktree), and only in the project's worktrees folder and under the branch
+   * prefix. Throws rather than remove anything that holds work.
    */
-  private async removeLeftoverWorktree(thread: Thread, project: Project): Promise<void> {
+  private async removeLeftoverWorktree(thread: Thread, project: Project, settings: Settings): Promise<void> {
     const suffix = `-${thread.id.slice(0, 6)}`;
+    const folder = realPath(join(settings.worktreesDir, slugify(project.name)));
+    const ours = (branch: string) => branch.startsWith(settings.branchPrefix) && branch.endsWith(suffix);
     // Never touch what another thread uses, should its id start the same way.
     const others = new Set(
       this.store
@@ -432,7 +435,7 @@ export class Backend {
     const worktrees = await listWorktrees(project.path);
     // The folder is named after the branch, less its prefix.
     const leftovers = worktrees.flatMap((w) =>
-      w.branch && basename(w.path).endsWith(suffix) && w.branch.endsWith(basename(w.path)) && !others.has(w.branch) && !others.has(realPath(w.path))
+      w.branch && ours(w.branch) && realPath(dirname(w.path)) === folder && basename(w.path).endsWith(suffix) && w.branch.endsWith(basename(w.path)) && !others.has(w.branch) && !others.has(realPath(w.path))
         ? [{ path: w.path, branch: w.branch }]
         : [],
     );
@@ -452,7 +455,7 @@ export class Backend {
     // A branch whose worktree was never added. Deleted only if it has nothing of its own.
     const checkedOut = new Set(worktrees.map((w) => w.branch));
     for (const branch of await listBranches(project.path)) {
-      if (!branch.endsWith(suffix) || others.has(branch) || checkedOut.has(branch)) continue;
+      if (!ours(branch) || others.has(branch) || checkedOut.has(branch)) continue;
       if ((await deleteBranch(project.path, branch)).branchKept) throw kept(branch);
       this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Removed the unfinished branch ${branch}.` });
     }
