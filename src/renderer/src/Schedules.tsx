@@ -30,11 +30,16 @@ function useSchedules(): Schedule[] | null {
   const [schedules, setSchedules] = useState<Schedule[] | null>(null);
   useEffect(() => {
     let live = false;
-    void window.nimis.listSchedules().then((loaded) => {
-      if (!live) setSchedules(loaded);
-    });
+    // Again after a resync, when an update may have been missed.
+    const load = () => {
+      live = false;
+      void window.nimis.listSchedules().then((loaded) => {
+        if (!live) setSchedules(loaded);
+      });
+    };
+    load();
     return window.nimis.onEvent((e) => {
-      if (e.type === "resync") void window.nimis.listSchedules().then(setSchedules);
+      if (e.type === "resync") return load();
       if (e.type !== "schedules-changed") return;
       live = true;
       setSchedules(e.schedules);

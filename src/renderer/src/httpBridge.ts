@@ -40,15 +40,18 @@ const CLOSED = 2;
  * if this device isn't paired any more.
  */
 export function connectEvents(host: EventsHost): void {
-  let opened = false;
+  // Whether the stream failed since it was last open, so events (or, before it ever opened, the
+  // page's first loads) may have been missed.
+  let missed = false;
   const connect = () => {
     const source = host.open();
     source.onmessage = (e) => host.deliver(JSON.parse(e.data) as BackendEvent);
     source.onopen = () => {
-      if (opened) host.deliver({ type: "resync" });
-      opened = true;
+      if (missed) host.deliver({ type: "resync" });
+      missed = false;
     };
     source.onerror = () => {
+      missed = true;
       if (source.readyState !== CLOSED) return;
       source.close();
       const check = async () => {

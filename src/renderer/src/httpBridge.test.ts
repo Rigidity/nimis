@@ -86,6 +86,13 @@ describe("connectEvents", () => {
     expect(t.host.pair).not.toHaveBeenCalled();
   });
 
+  it("resyncs when the stream failed before it first opened, since the first loads may have failed too", () => {
+    const t = setup([]);
+    t.streams[0].drop();
+    t.streams[0].open();
+    expect(t.delivered).toEqual([{ type: "resync" }]);
+  });
+
   it("goes to pairing when the device was revoked", async () => {
     const t = setup(["unpaired"]);
     t.streams[0].open();

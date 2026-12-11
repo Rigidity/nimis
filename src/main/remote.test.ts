@@ -252,7 +252,10 @@ describe("RemoteAccess", () => {
     await waitFor(() => stream.text().includes("thread-deleted"), "the event");
     expect(stream.text()).not.toContain("remote-access-updated");
     expect(stream.text()).not.toContain("open-thread");
+    // A phone going away leaves nothing behind.
+    expect(env.remote.streamCount).toBe(1);
     stream.res.destroy();
+    await waitFor(() => env.remote.streamCount === 0, "the stream to be forgotten");
   });
 
   it("cuts a revoked device off at once, open streams included", async () => {
@@ -335,6 +338,44 @@ describe("RemoteAccess", () => {
     addresses = ["127.0.0.1"];
     await waitFor(() => env.remote.state().url === env.base, "it to listen");
     expect(env.remote.state().error).toBeNull();
+  });
+
+  it("stops looking for a Tailscale address once it no longer listens there", async () => {
+    let addresses: string[] = [];
+    const env = await setup({ tailnetAddresses: () => addresses, tailnetRetryMs: 20 });
+    await env.remote.update({ enabled: true, bind: "tailnet", port: env.port });
+    await env.remote.update({ bind: "localhost" });
+    const cookie = await paired(env);
+    const stream = await events(env, cookie);
+    const changes = env.changes.length;
+    addresses = ["127.0.0.1"];
+    await new Promise((r) => setTimeout(r, 150));
+    // A retry left running would restart the server, dropping the stream.
+    expect(stream.closed()).toBe(false);
+    expect(env.changes.length).toBe(changes);
+    stream.res.destroy();
+  });
+
+  it("won't guess between several addresses that look like Tailscale's", async () => {
+    const env = await setup({ tailnetAddresses: () => ["100.101.1.1", "100.96.0.2"] });
+    const state = await env.remote.update({ enabled: true, bind: "tailnet", port: env.port });
+    expect(state.url).toBeNull();
+    expect(state.error).toMatch(/More than one address.*100\.101\.1\.1, 100\.96\.0\.2/);
+  });
+
+  it("records when a device was last used, at most once a minute", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    const pairedAt = env.remote.state().devices[0].lastSeenAt;
+    env.advance(30_000);
+    await call(env, "listProjects", [], cookie);
+    expect(env.remote.state().devices[0].lastSeenAt).toBe(pairedAt);
+    const changes = env.changes.length;
+    env.advance(31_000);
+    await call(env, "listProjects", [], cookie);
+    expect(env.remote.state().devices[0].lastSeenAt).toBe(pairedAt + 61_000);
+    expect(env.changes.length).toBe(changes + 1);
   });
 
   it("refuses an oversized pairing form without reading it all", async () => {

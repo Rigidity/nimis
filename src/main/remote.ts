@@ -255,9 +255,16 @@ export class RemoteAccess {
   /** Starting, stopping and restarting the server, one at a time. */
   private applying: Promise<void> = Promise.resolve();
   private readonly now: () => number;
+  private readonly tailnetAddresses: () => string[];
 
   constructor(private readonly options: RemoteAccessOptions) {
     this.now = options.now ?? Date.now;
+    this.tailnetAddresses = options.tailnetAddresses ?? tailnetAddresses;
+  }
+
+  /** How many event streams are open (for tests). */
+  get streamCount(): number {
+    return this.streams.size;
   }
 
   /** Serves `calls` (the handlers behind window.nimis), listening now if remote access is on. */
@@ -375,12 +382,19 @@ export class RemoteAccess {
   private async listen(bind: RemoteBind, port: number): Promise<void> {
     let host = "127.0.0.1";
     if (bind === "tailnet") {
-      const address = (this.options.tailnetAddresses ?? tailnetAddresses)()[0];
+      const addresses = this.tailnetAddresses();
+      // Other VPNs (Cloudflare WARP, NetBird) use the same range on the same kind of interface. Rather than guess, which
+      // could open the pairing page to that network's peers, refuse.
+      if (addresses.length > 1) {
+        this.error = `More than one address looks like Tailscale's (${addresses.join(", ")}), so nimis won't guess. Choose This Mac only and use tailscale serve instead.`;
+        return;
+      }
+      const address = addresses[0];
       if (!address) {
         this.error = "This Mac has no Tailscale address. nimis will start listening once Tailscale connects.";
         // Tailscale may still be starting (nimis opened at login, before it): keep looking, since nobody may be at the Mac to turn this off and on.
         this.tailnetRetry = setInterval(() => {
-          if ((this.options.tailnetAddresses ?? tailnetAddresses)().length > 0) void this.apply();
+          if (this.tailnetAddresses().length > 0) void this.apply();
         }, this.options.tailnetRetryMs ?? TAILNET_RETRY_MS);
         this.tailnetRetry.unref();
         return;
