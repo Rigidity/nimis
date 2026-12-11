@@ -11,9 +11,15 @@ type Project = Awaited<ReturnType<typeof makeProject>>;
 const alerts = (t: Project, threadId: string): AttentionReason[] =>
   t.events.flatMap((e) => (e.type === "thread-attention" && e.threadId === threadId ? [e.reason] : []));
 
-/** Every subagent count reported for a thread, in order. */
+/** Every change in the subagent count reported for a thread, in order. */
 const subagentCounts = (t: Project, threadId: string): number[] =>
-  t.events.flatMap((e: BackendEvent) => (e.type === "subagents-updated" && e.threadId === threadId ? [e.count] : []));
+  t.events
+    .flatMap((e: BackendEvent) => (e.type === "tasks-changed" && e.threadId === threadId ? [e.subagents] : []))
+    .filter((n, i, all) => i === 0 || n !== all[i - 1]);
+
+/** How many subagents each thread is running, leaving out those running none, as the top bar sees it. */
+const running = (t: Project): Record<string, number> =>
+  Object.fromEntries(Object.entries(t.backend.liveTasks()).flatMap(([id, tasks]) => (tasks.subagents ? [[id, tasks.subagents]] : [])));
 
 /** Hands the backend a message as if the thread's session had sent it. */
 function feed(t: Project, threadId: string, message: Record<string, unknown>): void {
@@ -143,6 +149,21 @@ describe("attention", () => {
     expect(t.thread(thread.id)!.attentionAt).not.toBeNull();
   });
 
+  it("stopping a turn Claude Code started by itself ends it like a stopped turn of the user's", async () => {
+    const t = await makeProject();
+    const thread = await local(t, "hello");
+    await waitFor(() => alerts(t, thread.id).length === 1, "the first turn");
+    feed(t, thread.id, { type: "assistant", parent_tool_use_id: null, message: { role: "assistant", content: [{ type: "text", text: "A background task finished." }] } });
+    expect(t.statusOf(thread.id)).toBe("running");
+    await t.backend.interruptThread(thread.id);
+    // The CLI's result for an interrupted turn.
+    feed(t, thread.id, { type: "result", subtype: "error_during_execution", is_error: true, errors: [], total_cost_usd: 0 });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(t.thread(thread.id)).toMatchObject({ status: "idle", error: null });
+    expect(alerts(t, thread.id)).toEqual(["finished", "finished"]);
+    expect(t.store.listEvents(thread.id).some((e) => e.event.kind === "interrupted")).toBe(true);
+  });
+
   it("a result from a turn the session started by itself doesn't answer the user's message", async () => {
     const t = await makeProject();
     const thread = await local(t, "hello");
@@ -219,20 +240,20 @@ describe("subagents", () => {
     const t = await makeProject();
     // The fake's "agent": a foreground subagent that starts a nested one, and one in the background.
     const thread = await local(t, "agent");
-    await waitFor(() => t.backend.runningSubagents()[thread.id] === 3, "the subagents to start");
+    await waitFor(() => running(t)[thread.id] === 3, "the subagents to start");
     await waitFor(() => alerts(t, thread.id).length === 1, "the turn to finish");
-    expect(t.backend.runningSubagents()).toEqual({ [thread.id]: 1 });
-    await waitFor(() => t.backend.runningSubagents()[thread.id] === undefined, "the background subagent to end");
+    expect(running(t)).toEqual({ [thread.id]: 1 });
+    await waitFor(() => running(t)[thread.id] === undefined, "the background subagent to end");
     expect(subagentCounts(t, thread.id)).toEqual([1, 2, 3, 2, 1, 0]);
   });
 
   it("drops the turn's subagents when the user stops it, though their ends go unreported", async () => {
     const t = await makeProject();
     const thread = await local(t, "agent");
-    await waitFor(() => t.backend.runningSubagents()[thread.id] === 2, "the subagents to start");
+    await waitFor(() => running(t)[thread.id] === 2, "the subagents to start");
     await t.backend.interruptThread(thread.id);
     await waitFor(() => t.statusOf(thread.id) === "idle", "the turn to stop");
-    expect(t.backend.runningSubagents()).toEqual({});
+    expect(running(t)).toEqual({});
     expect(subagentCounts(t, thread.id).at(-1)).toBe(0);
   });
 
@@ -248,10 +269,10 @@ describe("subagents", () => {
     started("bg", undefined, true);
     started("bg-child", "bg");
     started("bg-grandchild", "bg-child");
-    expect(t.backend.runningSubagents()).toEqual({ [thread.id]: 6 });
+    expect(running(t)).toEqual({ [thread.id]: 6 });
     // The turn ends without any of their ends reported.
     ownResult(t, thread.id);
-    expect(t.backend.runningSubagents()).toEqual({ [thread.id]: 3 });
+    expect(running(t)).toEqual({ [thread.id]: 3 });
   });
 
   it("counts only subagents, and stops counting one that ends or pauses", async () => {
@@ -261,24 +282,24 @@ describe("subagents", () => {
     const task = (subtype: string, fields: Record<string, unknown>) => feed(t, thread.id, { type: "system", subtype, ...fields });
     task("task_started", { task_id: "shell", description: "", task_type: "local_bash" });
     task("task_started", { task_id: "housekeeping", description: "", task_type: "local_agent", ambient: true });
-    expect(t.backend.runningSubagents()).toEqual({});
+    expect(running(t)).toEqual({});
     for (const id of ["a", "b", "c"]) task("task_started", { task_id: id, description: "", task_type: "local_agent", is_backgrounded: true });
-    expect(t.backend.runningSubagents()).toEqual({ [thread.id]: 3 });
+    expect(running(t)).toEqual({ [thread.id]: 3 });
     const before = subagentCounts(t, thread.id).length;
     task("task_notification", { task_id: "unknown", status: "completed", output_file: "", summary: "" });
     expect(subagentCounts(t, thread.id)).toHaveLength(before);
     task("task_updated", { task_id: "a", patch: { status: "paused" } });
     task("task_updated", { task_id: "b", patch: { status: "completed" } });
-    expect(t.backend.runningSubagents()).toEqual({ [thread.id]: 1 });
+    expect(running(t)).toEqual({ [thread.id]: 1 });
   });
 
   it("forgets a session's subagents when it ends", async () => {
     const t = await makeProject();
     const thread = await local(t, "agent");
     await waitFor(() => alerts(t, thread.id).length === 1, "the turn to finish");
-    expect(t.backend.runningSubagents()).toEqual({ [thread.id]: 1 });
+    expect(running(t)).toEqual({ [thread.id]: 1 });
     await t.backend.settleThread(thread.id);
-    expect(t.backend.runningSubagents()).toEqual({});
+    expect(running(t)).toEqual({});
     expect(subagentCounts(t, thread.id).at(-1)).toBe(0);
   });
 });

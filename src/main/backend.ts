@@ -69,7 +69,7 @@ import {
   type ToolCall,
 } from "./links";
 import { nimisMcp } from "./mcp";
-import type { BrowserNavigation, BrowserRect, BrowserState, BulkTitleResult } from "@shared/types";
+import type { BrowserNavigation, BrowserRect, BrowserState, BulkTitleResult, LiveTasks } from "@shared/types";
 import { type BrowserHost, browserPartition } from "./browser";
 import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
@@ -223,8 +223,9 @@ interface Task {
   parent: string | null;
 }
 
-function subagentCount(tasks: Map<string, Task> | null | undefined): number {
-  return [...(tasks?.values() ?? [])].filter((t) => t.subagent).length;
+function liveTasks(tasks: Map<string, Task> | null): LiveTasks {
+  const all = [...(tasks ?? [])];
+  return { taskIds: all.map(([id]) => id), subagents: all.filter(([, t]) => t.subagent).length };
 }
 
 interface PendingApproval {
@@ -420,6 +421,8 @@ export class Backend {
    * session started by itself, such as one reporting a background task. Older CLIs never stamp them.
    */
   private stampsUuids = new Set<string>();
+  /** Threads working on a turn their session started by itself (see noticeOwnTurn), until its result. */
+  private ownTurns = new Set<string>();
   /** Threads that just stopped working, to check once whatever stopped them has finished (see update). */
   private attentionChecks = new Set<string>();
 
@@ -1392,6 +1395,7 @@ export class Backend {
     }
     if (message.type === "result") {
       this.endForegroundTasks(threadId);
+      this.ownTurns.delete(threadId);
       this.recordTurnUsage(threadId, message);
       const wasInterrupted = this.interrupted.delete(threadId);
       const failed = resultFailed(message);
@@ -1556,21 +1560,19 @@ export class Backend {
     if (kept.size !== tasks.size) this.setTasks(threadId, kept);
   }
 
-  /** Replaces a thread's running tasks (null: none), announcing what changed: the tasks, and how many sub-agents. */
+  /** Replaces a thread's running tasks (null: none), announcing them if they changed. */
   private setTasks(threadId: string, tasks: Map<string, Task> | null): void {
     const before = this.tasks.get(threadId);
     if (tasks?.size) this.tasks.set(threadId, tasks);
     else this.tasks.delete(threadId);
     if (!this.store.getThread(threadId)) return;
     const ids = [...(tasks?.keys() ?? [])];
-    if (ids.length !== (before?.size ?? 0) || ids.some((id) => !before?.has(id))) this.emit({ type: "tasks-changed", threadId, taskIds: ids });
-    const count = subagentCount(tasks);
-    if (count !== subagentCount(before)) this.emit({ type: "subagents-updated", threadId, count });
+    if (ids.length !== (before?.size ?? 0) || ids.some((id) => !before?.has(id))) this.emit({ type: "tasks-changed", threadId, ...liveTasks(tasks) });
   }
 
-  /** The tasks running in each thread's session, by thread id. */
-  liveTasks(): Record<string, string[]> {
-    return Object.fromEntries([...this.tasks].map(([id, live]) => [id, [...live.keys()]]));
+  /** The tasks running in each thread's session, by thread id; threads running none are left out. */
+  liveTasks(): Record<string, LiveTasks> {
+    return Object.fromEntries([...this.tasks].map(([id, tasks]) => [id, liveTasks(tasks)]));
   }
 
   async stopTask(threadId: string, taskId: string): Promise<void> {
@@ -1634,9 +1636,10 @@ export class Backend {
     // Stop means stop: nothing queued goes by itself afterwards, including a message being sent now.
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
     this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
-    // Busy with no turn of the user's: a background sub-agent waits for an approval. Stopping ends it,
-    // and there's no result to come that the mark would label.
-    if (this.pending.has(threadId)) this.interrupted.add(threadId);
+    // A turn of the user's, or one the session started by itself, ends with a result the mark labels.
+    // Busy with neither: a background sub-agent waits for an approval. Stopping ends it, and there's
+    // no result to come.
+    if (this.pending.has(threadId) || this.ownTurns.has(threadId)) this.interrupted.add(threadId);
     // Stopped by hand, the thread isn't done; it shouldn't settle when the turn ends.
     this.cancelSettleAfterTurn(threadId);
     await runner.interrupt();
@@ -2470,6 +2473,7 @@ export class Backend {
     this.interrupted.delete(threadId);
     this.reportingSessions.delete(threadId);
     this.stampsUuids.delete(threadId);
+    this.ownTurns.delete(threadId);
     this.clearPartial(threadId);
     // The session's tasks, subagents among them, end with it.
     this.setTasks(threadId, null);
@@ -2501,6 +2505,9 @@ export class Backend {
     this.attentionChecks.add(threadId);
     queueMicrotask(() => {
       this.attentionChecks.delete(threadId);
+      // One whose PRs were merged while it worked settles now it's idle, rather than after the next
+      // look at its links, and so doesn't call the user over first.
+      this.autoSettle(threadId);
       const thread = this.store.getThread(threadId);
       if (!thread || this.quitting || this.deleting.has(threadId) || thread.settledAt !== null) return;
       if (thread.status !== "idle" && thread.status !== "error") return;
@@ -2515,11 +2522,6 @@ export class Backend {
     if (thread?.attentionAt != null) this.update(threadId, { attentionAt: null, updatedAt: thread.updatedAt });
   }
 
-  /** How many sub-agents each thread's session is running, by thread id; threads running none are left out. */
-  runningSubagents(): Record<string, number> {
-    return Object.fromEntries([...this.tasks].map(([id, tasks]) => [id, subagentCount(tasks)]).filter(([, n]) => n));
-  }
-
   /**
    * Claude Code starts some turns by itself, answering no message (to report a background subagent
    * that finished, say). Output from the session while the thread is neither working nor waiting
@@ -2529,6 +2531,7 @@ export class Backend {
     if (this.pending.has(threadId) || !this.runners.has(threadId)) return;
     const thread = this.store.getThread(threadId);
     if (thread && (thread.status === "idle" || thread.status === "error") && thread.settledAt === null) {
+      this.ownTurns.add(threadId);
       this.update(threadId, { status: "running", error: null, attentionAt: null });
     }
   }

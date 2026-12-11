@@ -61,6 +61,7 @@ import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
 import { waitingOnUser } from "./activity";
 import { ActivitySummary } from "./ActivitySummary";
 import { useAttentionAlerts, useWindowFocused } from "./alerts";
+import { Badge } from "@/components/ui/badge";
 import { AttentionBadge, STATUS, StatusDot, TONE } from "./status";
 import { type DropPlace, moveId } from "./reorder";
 import { QueuePanel } from "./QueuePanel";
@@ -546,9 +547,9 @@ export function App() {
                     <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground/60 transition-transform", open && "rotate-90")} />
                     <span className="truncate">{p.name}</span>
                     {waiting > 0 && (
-                      <span className={cn("ml-auto shrink-0 rounded-full px-1.5 text-[10px] font-medium tabular-nums", TONE.info.badge)} title={`${waiting} waiting on you`}>
+                      <Badge className={cn("ml-auto rounded-full px-1.5 py-px text-[10px] tabular-nums", TONE.info.badge)} title={`${waiting} waiting on you`}>
                         {waiting}
-                      </span>
+                      </Badge>
                     )}
                   </button>
                   <div className="flex pr-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">

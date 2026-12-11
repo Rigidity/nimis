@@ -55,7 +55,6 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     removeLink: (threadId: string, linkId: string) => backend.removeLink(threadId, linkId, "user"),
     setLinkRole: (threadId: string, linkId: string, role: LinkRole) => backend.setLinkRole(threadId, linkId, role, "user"),
     markThreadSeen: (threadId: string) => backend.markThreadSeen(threadId),
-    runningSubagents: () => backend.runningSubagents(),
     pendingApprovals: () => backend.pendingApprovals(),
     resolveApproval: (id: string, allow: boolean, message?: string) => backend.resolveApproval(id, allow, message),
     liveTasks: () => backend.liveTasks(),

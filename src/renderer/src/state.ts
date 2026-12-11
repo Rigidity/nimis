@@ -25,9 +25,10 @@ export function useBackendState() {
     void api.titlingThreads().then((ids) => setTitling(new Set(ids)));
     // As with usage, a thread's count that arrived while this was loading is newer than what it loaded.
     const subagentsLive = new Set<string>();
-    void api.runningSubagents().then((loaded) =>
+    void api.liveTasks().then((loaded) =>
       setSubagents((live) => {
-        const merged = Object.fromEntries(Object.entries(loaded).filter(([id]) => !subagentsLive.has(id)));
+        const merged: Record<string, number> = {};
+        for (const [id, tasks] of Object.entries(loaded)) if (!subagentsLive.has(id) && tasks.subagents) merged[id] = tasks.subagents;
         for (const id of subagentsLive) if (live[id]) merged[id] = live[id];
         return merged;
       }),
@@ -74,10 +75,9 @@ export function useBackendState() {
         case "browser-updated":
           break; // Per-thread; handled by useBrowserPanel (BrowserPanel.tsx).
         case "tasks-changed":
-          break; // Per-thread; handled by useThreadEvents and useLiveTasks.
-        case "subagents-updated":
+          // The tasks themselves are per-thread, handled by useThreadEvents and useLiveTasks; this keeps the counts.
           subagentsLive.add(e.threadId);
-          setSubagents(({ [e.threadId]: _old, ...rest }) => (e.count ? { ...rest, [e.threadId]: e.count } : rest));
+          setSubagents(({ [e.threadId]: _old, ...rest }) => (e.subagents ? { ...rest, [e.threadId]: e.subagents } : rest));
           break;
         case "thread-attention":
           break; // An alert; handled by useAttentionAlerts.
@@ -207,7 +207,7 @@ export function useLiveTasks(threadId: string): ReadonlySet<string> {
       setTasks(new Set(e.taskIds));
     });
     void window.nimis.liveTasks().then((all) => {
-      if (!changed) setTasks(new Set(all[threadId] ?? []));
+      if (!changed) setTasks(new Set(all[threadId]?.taskIds ?? []));
     });
     return off;
   }, [threadId]);

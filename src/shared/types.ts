@@ -485,8 +485,8 @@ export type BackendEvent =
   | { type: "thread-titling"; threadId: string; titling: boolean }
   | { type: "approval-requested"; request: ApprovalRequest }
   | { type: "approval-resolved"; id: string; threadId: string }
-  /** The thread's session's sub-agent tasks that are running now, by task id (not persisted). */
-  | { type: "tasks-changed"; threadId: string; taskIds: string[] }
+  /** The thread's session's tasks that are running now (not persisted). */
+  | ({ type: "tasks-changed"; threadId: string } & LiveTasks)
   | { type: "projects-changed" }
   | { type: "usage-updated"; usage: PlanUsage }
   /** Building nimis from a branch made progress (desktop app only; not persisted). */
@@ -498,9 +498,13 @@ export type BackendEvent =
    * The thread just started needing the user (see needsAttention): its turn finished or failed, or a
    * tool call wants approval. For alerts (a sound, a bounce); the thread's state arrives as thread-updated.
    */
-  | { type: "thread-attention"; threadId: string; reason: AttentionReason }
-  /** How many subagents the thread's session is running now (not persisted). */
-  | { type: "subagents-updated"; threadId: string; count: number };
+  | { type: "thread-attention"; threadId: string; reason: AttentionReason };
+
+/** The tasks a thread's session is running now: their ids, and how many of them are sub-agents (which count as activity). */
+export interface LiveTasks {
+  taskIds: string[];
+  subagents: number;
+}
 
 export type AttentionReason = "finished" | "failed" | "approval";
 
@@ -597,12 +601,10 @@ export interface NimisApi {
   setLinkRole(threadId: string, linkId: string, role: LinkRole): Promise<void>;
   /** The user has looked at the thread, so it no longer needs their attention for what it last finished. */
   markThreadSeen(threadId: string): Promise<void>;
-  /** How many subagents each thread's session is running now, by thread id; threads running none are left out. */
-  runningSubagents(): Promise<Record<string, number>>;
   pendingApprovals(): Promise<ApprovalRequest[]>;
   resolveApproval(id: string, allow: boolean, message?: string): Promise<void>;
-  /** The sub-agent tasks running right now in each thread's session, by thread id. */
-  liveTasks(): Promise<Record<string, string[]>>;
+  /** The tasks running right now in each thread's session, by thread id; threads running none are left out. */
+  liveTasks(): Promise<Record<string, LiveTasks>>;
   /** Stops one sub-agent (or other task) of the thread's session; the rest of the turn goes on. */
   stopTask(threadId: string, taskId: string): Promise<void>;
   /**

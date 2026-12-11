@@ -3010,6 +3010,22 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
+  it("settles a thread whose PR was merged while it worked as its turn ends, without calling the user over", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    t.backend.sendMessage(id, "slow");
+    await waitFor(() => t.statusOf(id) === "running", "the turn");
+    const before = t.events.length;
+    t.github.setState("acme/app", t.pr(id).number, "merged");
+    await t.backend.refreshLinks();
+    expect(t.thread(id)!.settledAt).toBeNull();
+    await waitFor(() => t.thread(id)!.settledAt !== null, "the thread to settle");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(t.events.slice(before).some((e) => e.type === "thread-attention")).toBe(false);
+    expect(t.thread(id)!.attentionAt).toBeNull();
+    t.backend.shutdown();
+  });
+
   it("doesn't settle a thread while a message waits in its queue, and settles it once that turn ends", async () => {
     const t = await ghProject();
     const id = await t.start("openpr");
