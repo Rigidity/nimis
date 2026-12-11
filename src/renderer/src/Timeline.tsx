@@ -111,7 +111,15 @@ function ToolCall({ item, approval, live }: { item: ToolItem; approval?: Approva
   return (
     // Open while waiting for approval so the full input is visible before deciding.
     <Tool defaultOpen={!!approval} className="rounded-none border-0 not-first:border-t">
-      <ToolHeader title={label} summary={toolSummary(item.input)} state={state} icon={toolIcon(item.name)} badge={item.auto && <AutoAnsweredBadge auto={item.auto} />} />
+      <ToolHeader
+        title={label}
+        summary={toolSummary(item.input)}
+        state={state}
+        icon={toolIcon(item.name)}
+        badge={item.auto === "approved" && <AutoAnsweredBadge auto="approved" />}
+        // An auto-rejected call is denied; its badge says so, and by what.
+        status={item.auto === "rejected" && <AutoAnsweredBadge auto="rejected" />}
+      />
       <ToolContent>
         <ToolInput input={item.input} code={command} language="bash" />
         <ToolOutput output={output} errorText={item.result?.isError ? item.result.text : undefined} />

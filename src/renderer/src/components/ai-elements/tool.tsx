@@ -47,6 +47,8 @@ export type ToolHeaderProps = {
   icon?: LucideIcon;
   /** Shown before the status, e.g. that a setting answered the call's approval. */
   badge?: ReactNode;
+  /** Shown instead of the state's own status, when something says more than it does. */
+  status?: ReactNode;
   className?: string;
 };
 
@@ -58,7 +60,7 @@ export const StatusBadge = ({ label, icon }: { label: string; icon: ReactNode })
   </Badge>
 );
 
-export const ToolHeader = ({ className, title, state, summary, icon: Icon = WrenchIcon, badge }: ToolHeaderProps) => {
+export const ToolHeader = ({ className, title, state, summary, icon: Icon = WrenchIcon, badge, status: statusOverride }: ToolHeaderProps) => {
   const status = TOOL_STATUS[state];
   return (
     <CollapsibleTrigger className={cn("flex min-h-9 w-full items-center gap-2.5 px-3 text-left text-sm hover:bg-accent/50", className)}>
@@ -66,12 +68,13 @@ export const ToolHeader = ({ className, title, state, summary, icon: Icon = Wren
       <span className="shrink-0 font-medium">{title}</span>
       <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">{summary}</span>
       {badge}
-      {state === "output-available" ? (
-        // A finished call only needs a check mark; other states get a labelled badge.
-        <span title={status.label}>{status.icon}</span>
-      ) : (
-        <StatusBadge {...status} />
-      )}
+      {statusOverride ||
+        (state === "output-available" ? (
+          // A finished call only needs a check mark; other states get a labelled badge.
+          <span title={status.label}>{status.icon}</span>
+        ) : (
+          <StatusBadge {...status} />
+        ))}
       <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground/60 transition-transform group-data-[state=open]/tool:rotate-90" />
     </CollapsibleTrigger>
   );
