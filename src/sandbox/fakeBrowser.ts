@@ -4,7 +4,7 @@
 // fields; clicking a link follows it; screenshots are a placeholder image of a page. Tests use it too.
 
 import { crc32, deflateSync } from "node:zlib";
-import type { BrowserNavigation, BrowserRect, BrowserState, BrowserViewport } from "@shared/types";
+import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, DESKTOP_VIEWPORT_WIDTH, viewportLayout } from "@shared/types";
 import {
   assertAllowedUrl,
   awaitLoad,
@@ -206,7 +206,7 @@ export class FakeBrowserHost implements BrowserHost {
     const page = this.page(threadId);
     const url = page.history[page.index];
     page.refs = new Map();
-    const lines = [`Page: ${page.title || "(untitled)"}`, `URL: ${url}`, "Viewport: 1280×800, scrolled to 0 (the sandbox's stand-in browser)", ""];
+    const lines = [`Page: ${page.title || "(untitled)"}`, `URL: ${url}`, `Viewport: ${this.layoutWidth(page)}×800, scrolled to 0 (the sandbox's stand-in browser)`, ""];
     const body = page.html.replace(/<(script|style|head|noscript|template)\b[\s\S]*?<\/\1>/gi, "");
     // Headings, links, buttons, fields and text, in the order they appear.
     const pattern = /<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>|<a\b([^>]*)>([\s\S]*?)<\/a>|<button\b([^>]*)>([\s\S]*?)<\/button>|<(input|textarea|select)\b([^>]*)>|<[^>]*>|([^<]+)/gi;
@@ -223,6 +223,12 @@ export class FakeBrowserHost implements BrowserHost {
     }
     if (lines.length === 4) lines.push(page.error ? `(the page didn't load: ${page.error})` : "(the page shows nothing)");
     return lines.join("\n");
+  }
+
+  /** The width the page lays out at, as the real host would give it: the panel's width for "fit". */
+  private layoutWidth(page: FakePage): number {
+    const { width, zoom } = viewportLayout(page.rect?.width ?? DESKTOP_VIEWPORT_WIDTH, 800, page.viewport);
+    return Math.round(width / zoom);
   }
 
   private addRef(page: FakePage, lines: string[], el: Element): void {

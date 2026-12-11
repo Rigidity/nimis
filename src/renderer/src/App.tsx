@@ -69,7 +69,7 @@ import { activity, count as countOf, waitingOnUser } from "./activity";
 import { CommandPalette, type ThreadCommands } from "./CommandPalette";
 import { shortcutFor, shortcutLabel } from "./shortcuts";
 import { ChangeCounts, ChangesPanel, useChangesPanel } from "./ChangesPanel";
-import { panelLayout, type ThreadTab, usePanelPlacement, useThreadTab } from "./panelLayout";
+import { type PanelChange, type PanelId, type PanelState, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelPlacement, useThreadTab } from "./panelLayout";
 import { useChangeTotals } from "./changeTotals";
 import { ActivitySummary } from "./ActivitySummary";
 import { useAttentionAlerts, useWindowFocused } from "./alerts";
@@ -1355,9 +1355,12 @@ function ComposerSend({ threadId, busy, canSend, hasText }: { threadId: string; 
   );
 }
 
-/**
- * Memoized: the app re-renders on every thread's updates, and this only needs to for its own.
- */
+/** The header's buttons for the panels, in order. */
+const PANEL_BUTTONS: { id: PanelId; name: string; icon: ReactNode }[] = [
+  { id: "changes", name: "changes", icon: <FileDiff /> },
+  { id: "browser", name: "browser", icon: <Globe /> },
+];
+
 const TAB_LABELS: Record<ThreadTab, { label: string; icon: ReactNode }> = {
   chat: { label: "Chat", icon: <MessageSquare /> },
   changes: { label: "Changes", icon: <FileDiff /> },
@@ -1378,6 +1381,9 @@ function ThreadTabs({ tabs, shown, onShow }: { tabs: ThreadTab[]; shown: ThreadT
   );
 }
 
+/**
+ * Memoized: the app re-renders on every thread's updates, and this only needs to for its own.
+ */
 const ThreadView = memo(function ThreadView({
   thread,
   repo,
@@ -1430,32 +1436,31 @@ const ThreadView = memo(function ThreadView({
   const [changesPlacement, setChangesPlacement] = usePanelPlacement("changes");
   const [browserPlacement, setBrowserPlacement] = usePanelPlacement("browser");
   const [tab, setTab] = useThreadTab(thread.id);
-  const panels = panelLayout({ changesOpen, browserOpen: browser.open, changes: changesPlacement, browser: browserPlacement, tab });
+  const panelState: PanelState = { changesOpen, browserOpen: browser.open, changes: changesPlacement, browser: browserPlacement, tab };
+  const apply = (change: PanelChange) => {
+    if (change.changesOpen !== undefined) setChangesOpen(change.changesOpen);
+    if (change.browserOpen !== undefined) browser.setOpen(change.browserOpen);
+    if (change.tab !== undefined) setTab(change.tab);
+  };
+  const showChanges = (open: boolean) => apply(showPanel(panelState, "changes", open));
+  const showBrowser = (open: boolean) => apply(showPanel(panelState, "browser", open));
+  /** Moves a panel beside the chat or into a tab, showing it there. */
+  const place = (id: PanelId, inTab: boolean) => {
+    const placement = inTab ? "tab" : "side";
+    (id === "changes" ? setChangesPlacement : setBrowserPlacement)(placement);
+    apply(showPanel({ ...panelState, [id]: placement }, id, true));
+  };
+  const toggle = (id: PanelId) => apply(togglePanel(panelState, id).change);
+  const panels = panelLayout(panelState);
   /** The panel on screen: beside the chat, or in place of it on its own tab. */
   const panel = panels.shown === "chat" ? panels.side : panels.shown;
-  // One panel beside the chat at a time, so the chat keeps its room: opening one there hides the
-  // other, and the browser opening there by itself (a page Claude opened) takes the place of the
-  // changes. Opening one goes to where it shows: its tab, or the chat beside it.
-  const showChanges = (open: boolean, placement = changesPlacement) => {
-    if (open && placement === "side" && browserPlacement === "side") browser.setOpen(false);
-    if (open) setTab(placement === "tab" ? "changes" : "chat");
-    setChangesOpen(open);
-  };
-  const showBrowser = (open: boolean, placement = browserPlacement) => {
-    if (open && placement === "side" && changesPlacement === "side") setChangesOpen(false);
-    if (open) setTab(placement === "tab" ? "browser" : "chat");
-    browser.setOpen(open);
-  };
-  const placeChanges = (inTab: boolean) => {
-    setChangesPlacement(inTab ? "tab" : "side");
-    showChanges(true, inTab ? "tab" : "side");
-  };
-  const placeBrowser = (inTab: boolean) => {
-    setBrowserPlacement(inTab ? "tab" : "side");
-    showBrowser(true, inTab ? "tab" : "side");
-  };
+  // The browser opening by itself (a page Claude opened) beside the chat takes the place of the
+  // changes there; and closing by itself (the page closed) takes its tab with it, as closing it does.
+  const browserWasOpen = useRef(browser.open);
   useEffect(() => {
     if (browser.open && browserPlacement === "side" && changesPlacement === "side") setChangesOpen(false);
+    if (browserWasOpen.current && !browser.open && tab === "browser") setTab("chat");
+    browserWasOpen.current = browser.open;
   }, [browser.open]);
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -1499,7 +1504,7 @@ const ThreadView = memo(function ThreadView({
   }, []);
   // What the command palette can do here, kept current as the browser panel opens and closes.
   useEffect(() => {
-    commands.current = { threadId: thread.id, rename: () => setRenaming(true), browserOpen: browser.open, setBrowserOpen: showBrowser };
+    commands.current = { threadId: thread.id, rename: () => setRenaming(true), browserAction: togglePanel(panelState, "browser").action, toggleBrowser: () => toggle("browser") };
   });
   useEffect(
     () => () => {
@@ -1606,20 +1611,19 @@ const ThreadView = memo(function ThreadView({
         >
           <GitFork />
         </IconButton>
-        <IconButton
-          label={changesOpen ? (panels.tabs.includes("changes") && panels.shown !== "changes" ? "Go to the changes tab" : "Hide changes") : "Show changes"}
-          onClick={() => (panels.tabs.includes("changes") && panels.shown !== "changes" ? setTab("changes") : showChanges(!changesOpen))}
-          className={cn(changesOpen && "bg-accent text-foreground")}
-        >
-          <FileDiff />
-        </IconButton>
-        <IconButton
-          label={browser.open ? (panels.tabs.includes("browser") && panels.shown !== "browser" ? "Go to the browser tab" : "Hide browser") : "Show browser"}
-          onClick={() => (panels.tabs.includes("browser") && panels.shown !== "browser" ? setTab("browser") : showBrowser(!browser.open))}
-          className={cn(browser.open && "bg-accent text-foreground")}
-        >
-          <Globe />
-        </IconButton>
+        {PANEL_BUTTONS.map(({ id, name, icon }) => {
+          const { action } = togglePanel(panelState, id);
+          return (
+            <IconButton
+              key={id}
+              label={action === "go to tab" ? `Go to the ${name} tab` : action === "close" ? `Hide ${name}` : `Show ${name}`}
+              onClick={() => toggle(id)}
+              className={cn(action !== "open" && "bg-accent text-foreground")}
+            >
+              {icon}
+            </IconButton>
+          );
+        })}
         {thread.settledAt === null &&
           (thread.snoozedUntil === null ? (
             <SnoozeMenu thread={thread} settings={settings} disabled={removing || thread.status === "awaiting-approval"} />
@@ -1683,13 +1687,13 @@ const ThreadView = memo(function ThreadView({
       {panel && (
         <div className={cn("row-span-2 row-start-2 flex min-h-0", panels.shown === "chat" ? "col-start-2" : "col-span-2 col-start-1")}>
           {panel === "changes" ? (
-            <ChangesPanel thread={thread} tab={panels.shown === "changes"} onPlacement={placeChanges} onHide={() => showChanges(false)} />
+            <ChangesPanel thread={thread} tab={panels.shown === "changes"} onPlacement={(inTab) => place("changes", inTab)} onHide={() => showChanges(false)} />
           ) : (
             <BrowserPanel
               threadId={thread.id}
               state={browser.state}
               tab={panels.shown === "browser"}
-              onPlacement={placeBrowser}
+              onPlacement={(inTab) => place("browser", inTab)}
               onHide={() => showBrowser(false)}
               onError={showError}
             />

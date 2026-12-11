@@ -61,8 +61,9 @@ import {
 export interface ThreadCommands {
   threadId: string;
   rename: () => void;
-  browserOpen: boolean;
-  setBrowserOpen: (open: boolean) => void;
+  /** What toggling the browser does: open it, close it, or go to its tab (open in one that isn't shown). */
+  browserAction: "open" | "close" | "go to tab";
+  toggleBrowser: () => void;
 }
 
 /** A sub-list for the thread on screen. */
@@ -223,10 +224,10 @@ function threadItems(t: Thread, { view, titling, settings }: PaletteInput): Pale
   if (view) {
     items.push({
       id: "browser",
-      label: view.browserOpen ? "Hide browser" : "Show browser",
+      label: view.browserAction === "go to tab" ? "Go to the browser tab" : view.browserAction === "close" ? "Hide browser" : "Show browser",
       keywords: ["browser panel", "toggle"],
       icon: Globe,
-      run: () => view.setBrowserOpen(!view.browserOpen),
+      run: view.toggleBrowser,
     });
   }
   for (const target of ["editor", "terminal", "finder"] as const) {

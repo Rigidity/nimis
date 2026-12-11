@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type PanelState, panelLayout } from "./panelLayout";
+import { type PanelState, panelLayout, showPanel, togglePanel } from "./panelLayout";
 
 const closed: PanelState = { changesOpen: false, browserOpen: false, changes: "side", browser: "side", tab: "chat" };
 
@@ -27,5 +27,45 @@ describe("panelLayout", () => {
   it("falls back to the chat when the shown tab's panel closes or moves beside the chat", () => {
     expect(panelLayout({ ...closed, browser: "tab", tab: "browser" }).shown).toBe("chat");
     expect(panelLayout({ ...closed, browserOpen: true, tab: "browser" })).toEqual({ tabs: ["chat"], shown: "chat", side: "browser" });
+  });
+});
+
+describe("showPanel", () => {
+  it("opens a panel beside the chat, hiding the other one there and going back to the chat", () => {
+    const s: PanelState = { ...closed, browserOpen: true, tab: "chat" };
+    expect(showPanel(s, "changes", true)).toEqual({ changesOpen: true, browserOpen: false, tab: "chat" });
+  });
+
+  it("leaves the other panel open when either of them is in a tab", () => {
+    expect(showPanel({ ...closed, changesOpen: true, changes: "tab" }, "browser", true)).toEqual({ browserOpen: true, tab: "chat" });
+    expect(showPanel({ ...closed, browserOpen: true, browser: "tab", tab: "browser" }, "changes", true)).toEqual({ changesOpen: true, tab: "chat" });
+  });
+
+  it("goes to a panel's tab when it opens in one", () => {
+    expect(showPanel({ ...closed, browser: "tab" }, "browser", true)).toEqual({ browserOpen: true, tab: "browser" });
+  });
+
+  it("goes back to the chat when the shown tab's panel closes, so it doesn't return when the panel reopens", () => {
+    const s: PanelState = { ...closed, browserOpen: true, browser: "tab", tab: "browser" };
+    const closedTab = { ...s, ...showPanel(s, "browser", false) };
+    expect(closedTab).toMatchObject({ browserOpen: false, tab: "chat" });
+    // Claude opens a page later: its tab comes back, but the chat stays on screen.
+    expect(panelLayout({ ...closedTab, browserOpen: true })).toEqual({ tabs: ["chat", "browser"], shown: "chat", side: null });
+  });
+
+  it("leaves the picked tab alone when another panel closes", () => {
+    expect(showPanel({ ...closed, browserOpen: true, browser: "tab", tab: "browser" }, "changes", false)).toEqual({ changesOpen: false });
+  });
+});
+
+describe("togglePanel", () => {
+  it("goes to a panel's tab when it's open in one that isn't shown, rather than closing it", () => {
+    expect(togglePanel({ ...closed, browserOpen: true, browser: "tab" }, "browser")).toEqual({ action: "go to tab", change: { tab: "browser" } });
+  });
+
+  it("closes a panel that's on screen, and opens one that's closed", () => {
+    expect(togglePanel({ ...closed, browserOpen: true, browser: "tab", tab: "browser" }, "browser")).toEqual({ action: "close", change: { browserOpen: false, tab: "chat" } });
+    expect(togglePanel({ ...closed, changesOpen: true }, "changes")).toEqual({ action: "close", change: { changesOpen: false } });
+    expect(togglePanel(closed, "browser")).toEqual({ action: "open", change: { browserOpen: true, tab: "chat" } });
   });
 });

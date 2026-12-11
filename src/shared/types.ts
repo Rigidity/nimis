@@ -821,6 +821,22 @@ export function viewportLayout(width: number, height: number, viewport: BrowserV
   return { x: Math.floor((width - shown) / 2), y: 0, width: shown, height, zoom };
 }
 
+/**
+ * Where a host that draws the page itself puts it for a panel at `rect` (in the renderer's CSS
+ * pixels), in window pixels, and the page's zoom, given the window's own zoom. The page lays out at
+ * the same size as viewportLayout gives at any window zoom, as an iframe in the panel would.
+ */
+export function placePage(rect: BrowserRect, windowZoom: number, viewport: BrowserViewport): BrowserRect & { zoom: number } {
+  const fit = viewportLayout(rect.width, rect.height, viewport);
+  return {
+    x: Math.round((rect.x + fit.x) * windowZoom),
+    y: Math.round((rect.y + fit.y) * windowZoom),
+    width: Math.max(1, Math.round(fit.width * windowZoom)),
+    height: Math.max(1, Math.round(fit.height * windowZoom)),
+    zoom: Math.max(MIN_PAGE_ZOOM, fit.zoom * windowZoom),
+  };
+}
+
 /** A viewport's name, for menus and the agent ("Desktop", "390 px wide"). */
 export function viewportLabel(viewport: BrowserViewport): string {
   if (viewport === "desktop") return `Desktop (${DESKTOP_VIEWPORT_WIDTH} px or wider)`;

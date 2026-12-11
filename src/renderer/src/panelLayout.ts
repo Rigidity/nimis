@@ -60,3 +60,41 @@ export function panelLayout(s: PanelState): { tabs: ThreadTab[]; shown: ThreadTa
   }
   return { tabs, shown, side };
 }
+
+/** What a change to the panels sets: whether each is open, and the tab to show. */
+export interface PanelChange {
+  changesOpen?: boolean;
+  browserOpen?: boolean;
+  tab?: ThreadTab;
+}
+
+const OPEN_KEY = { changes: "changesOpen", browser: "browserOpen" } as const;
+const OTHER: Record<PanelId, PanelId> = { changes: "browser", browser: "changes" };
+
+/**
+ * Opens or closes a panel. Opening one goes to where it shows (its tab, or the chat beside it) and,
+ * beside the chat, hides the other panel there. Closing one whose tab is the one picked goes back to
+ * the chat, so the tab doesn't come back on screen when the panel reopens by itself.
+ */
+export function showPanel(s: PanelState, panel: PanelId, open: boolean): PanelChange {
+  const change: PanelChange = { [OPEN_KEY[panel]]: open };
+  if (!open) {
+    if (s.tab === panel) change.tab = "chat";
+    return change;
+  }
+  const other = OTHER[panel];
+  if (s[panel] === "side" && s[other] === "side" && s[OPEN_KEY[other]]) change[OPEN_KEY[other]] = false;
+  change.tab = s[panel] === "tab" ? panel : "chat";
+  return change;
+}
+
+/**
+ * What the header's button for a panel (and the command palette's toggle) does: go to the panel's
+ * tab when it's open in one that isn't shown, and otherwise open or close it.
+ */
+export function togglePanel(s: PanelState, panel: PanelId): { action: "go to tab" | "open" | "close"; change: PanelChange } {
+  const open = s[OPEN_KEY[panel]];
+  const { tabs, shown } = panelLayout(s);
+  if (open && tabs.includes(panel) && shown !== panel) return { action: "go to tab", change: { tab: panel } };
+  return { action: open ? "close" : "open", change: showPanel(s, panel, !open) };
+}

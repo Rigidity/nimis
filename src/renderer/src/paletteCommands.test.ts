@@ -22,8 +22,8 @@ function thread(id: string, patch: Partial<Thread> = {}): Thread {
 
 const projects = [{ id: "p1", name: "web" } as Project, { id: "p2", name: "api" } as Project];
 
-function view(threadId: string, browserOpen = false): ThreadCommands {
-  return { threadId, rename: vi.fn(), browserOpen, setBrowserOpen: vi.fn() };
+function view(threadId: string, browserAction: ThreadCommands["browserAction"] = "open"): ThreadCommands {
+  return { threadId, rename: vi.fn(), browserAction, toggleBrowser: vi.fn() };
 }
 
 function input(patch: Partial<PaletteInput> = {}): PaletteInput {
@@ -106,13 +106,14 @@ describe("the thread on screen's commands", () => {
   });
 
   it("show the current settings as hints, and the browser's state", () => {
-    const i = input({ currentThread: thread("a", { permissionMode: "acceptEdits", effort: "high" }), view: view("a", true) });
+    const i = input({ currentThread: thread("a", { permissionMode: "acceptEdits", effort: "high" }), view: view("a", "close") });
     expect(item(i, "mode")?.hint).toBe("Accept edits");
     expect(item(i, "effort")?.hint).toBe("High");
     expect(item(i, "model")?.hint).toBe("Opus 5.5");
     expect(item(i, "browser")?.label).toBe("Hide browser");
     item(i, "browser")!.run!();
-    expect(i.view!.setBrowserOpen).toHaveBeenCalledWith(false);
+    expect(i.view!.toggleBrowser).toHaveBeenCalled();
+    expect(item(input({ currentThread: thread("a"), view: view("a", "go to tab") }), "browser")?.label).toBe("Go to the browser tab");
   });
   it("open the thread's folder in the editor and terminal chosen in Settings, or Finder", () => {
     const settings = { editor: "cursor", terminal: "ghostty" } as PaletteInput["settings"];

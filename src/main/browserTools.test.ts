@@ -144,8 +144,13 @@ describe("browser tools", () => {
     expect(host.state("t1")?.viewport).toBe("desktop");
     expect((await call("set_viewport", { width: 390 })).text).toBe("The page's viewport is now: 390 px wide.");
     expect(host.state("t1")?.viewport).toBe(390);
+    expect((await call("snapshot")).text).toContain("Viewport: 390×800");
     await call("set_viewport", { width: "fit" });
     expect(host.state("t1")?.viewport).toBe("fit");
+    host.place("t1", { x: 0, y: 0, width: 560, height: 700 });
+    expect((await call("snapshot")).text).toContain("Viewport: 560×800");
+    await call("set_viewport", { width: "desktop" });
+    expect((await call("snapshot")).text).toContain("Viewport: 1280×800");
   });
 
   it("turns a host's errors into tool errors rather than throwing", async () => {

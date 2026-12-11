@@ -7,7 +7,7 @@
 // isolation, can't open windows or ask for permissions, and can't navigate outside http(s) and file.
 
 import { type BrowserWindow, session, WebContentsView, type WebContents } from "electron";
-import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, viewportLayout } from "@shared/types";
+import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, placePage } from "@shared/types";
 import {
   acceptsDialog,
   allowsNavigation,
@@ -270,17 +270,10 @@ export class ElectronBrowserHost implements BrowserHost {
    * shown it, the page lays out at DEFAULT_SIZE, which is the desktop viewport at full size.
    */
   private layOut(page: Page, win: BrowserWindow): void {
-    const rect = page.rect ?? { x: 0, y: 0, ...DEFAULT_SIZE };
-    const fit = viewportLayout(rect.width, rect.height, page.viewport);
     // The renderer measures in CSS pixels, which the window's zoom scales.
-    const scale = page.rect ? win.webContents.getZoomFactor() : 1;
-    page.view.setBounds({
-      x: Math.round((rect.x + fit.x) * scale),
-      y: Math.round((rect.y + fit.y) * scale),
-      width: Math.max(1, Math.round(fit.width * scale)),
-      height: Math.max(1, Math.round(fit.height * scale)),
-    });
-    page.zoom = fit.zoom;
+    const placed = page.rect ? placePage(page.rect, win.webContents.getZoomFactor(), page.viewport) : placePage({ x: 0, y: 0, ...DEFAULT_SIZE }, 1, page.viewport);
+    page.view.setBounds({ x: placed.x, y: placed.y, width: placed.width, height: placed.height });
+    page.zoom = placed.zoom;
     this.applyZoom(page);
   }
 

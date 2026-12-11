@@ -7,8 +7,27 @@ import {
   toolResultParts,
   toolResultText,
   usageAt,
+  placePage,
   viewportLayout,
 } from "./types";
+
+describe("placePage", () => {
+  it("lays the page out at its viewport's width whatever the window's zoom", () => {
+    for (const windowZoom of [1, 1.5, 0.8]) {
+      const desktop = placePage({ x: 100, y: 50, width: 640, height: 800 }, windowZoom, "desktop");
+      expect(desktop.width / desktop.zoom).toBeCloseTo(1280, 0);
+      expect(desktop).toMatchObject({ x: Math.round(100 * windowZoom), y: Math.round(50 * windowZoom), width: Math.round(640 * windowZoom) });
+      const phone = placePage({ x: 0, y: 0, width: 1000, height: 800 }, windowZoom, 390);
+      expect(phone.width / phone.zoom).toBeCloseTo(390, 0);
+      const fit = placePage({ x: 0, y: 0, width: 500, height: 800 }, windowZoom, "fit");
+      expect(fit.width / fit.zoom).toBeCloseTo(500, 0);
+    }
+  });
+
+  it("centres a narrower fixed width in window pixels", () => {
+    expect(placePage({ x: 200, y: 40, width: 1000, height: 800 }, 2, 390)).toEqual({ x: 1010, y: 80, width: 780, height: 1600, zoom: 2 });
+  });
+});
 
 describe("viewportLayout", () => {
   it("lays a desktop page out at 1280 or wider, scaled down to fit a narrow panel and filling a wide one", () => {
