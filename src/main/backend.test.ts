@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, w
 import { DatabaseSync } from "node:sqlite";
 import { basename, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { StoredEvent, Thread, ThreadEvent } from "@shared/types";
+import { MAX_SNOOZE_MINUTES, type StoredEvent, type Thread, type ThreadEvent } from "@shared/types";
 import { buildItems, currentTurnStart, toolCallState } from "../renderer/src/timelineItems";
 import { FakeRunner, type FakeRunnerOptions, resetFakeUsage } from "../sandbox/fakeRunner";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
@@ -2352,7 +2352,9 @@ describe("snoozing", () => {
     expect(t.backend.getSettings().snoozeMinutes).toEqual([60, 180, 1440, 4320, 10080]);
     expect((await t.backend.updateSettings({ snoozeMinutes: [1440, 30, 30] })).snoozeMinutes).toEqual([30, 1440]);
     await expect(t.backend.updateSettings({ snoozeMinutes: [] })).rejects.toThrow(/at least one/);
-    await expect(t.backend.updateSettings({ snoozeMinutes: [1.5] })).rejects.toThrow(/whole numbers/);
+    for (const bad of [[1.5], [0], [-5], [MAX_SNOOZE_MINUTES + 1], "60" as unknown as number[]]) {
+      await expect(t.backend.updateSettings({ snoozeMinutes: bad })).rejects.toThrow(/whole numbers/);
+    }
     await expect(t.backend.updateSettings({ snoozeMinutes: Array.from({ length: 13 }, (_, i) => i + 1) })).rejects.toThrow(/at most 12/);
     expect(t.backend.getSettings().snoozeMinutes).toEqual([30, 1440]);
   });

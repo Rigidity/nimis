@@ -8,8 +8,6 @@ import {
   cleanupDueAt,
   DEFAULT_SNOOZE_MINUTES,
   EFFORT_LEVELS,
-  MAX_SNOOZE_OPTIONS,
-  parseSnoozeLength,
   snoozeLabel,
   type EffortLevel,
   effortLabel,
@@ -66,6 +64,7 @@ import { jiraSites, linksLine } from "./linkView";
 import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
 import { type DropPlace, moveId } from "./reorder";
 import { QueuePanel } from "./QueuePanel";
+import { addSnoozeLength } from "./snoozeLengths";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { useBackendState, useThreadEvents } from "./state";
 import { clockTime, timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
@@ -422,7 +421,7 @@ function SnoozeSubmenu({ thread, settings, label }: { thread: Thread; settings: 
   return (
     <ContextMenuSub>
       {/* A thread waiting for an approval can't go on without you, so it can't be snoozed. */}
-      <ContextMenuSubTrigger className="gap-2" disabled={thread.status === "awaiting-approval"}>
+      <ContextMenuSubTrigger className="gap-2 data-[disabled]:pointer-events-none data-[disabled]:opacity-50" disabled={thread.status === "awaiting-approval"}>
         <AlarmClock /> {label}
       </ContextMenuSubTrigger>
       <ContextMenuSubContent className="w-36">
@@ -1359,16 +1358,11 @@ function ProjectSettings({ project }: { project: Project }) {
 }
 
 function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: Settings) => void }) {
-  const [draft, setDraftState] = useState(settings);
-  // The draft as of the latest edit, even one this render hasn't seen: a snooze length added as its
-  // field loses focus to Save lands in the same moment as the click.
-  const latestDraft = useRef(settings);
-  const setDraft = (next: Settings) => {
-    latestDraft.current = next;
-    setDraftState(next);
-  };
+  const [draft, setDraft] = useState(settings);
+  /** A snooze length typed but not added yet; Save adds it. */
+  const [snoozeText, setSnoozeText] = useState("");
   const [saved, flash] = useFlash();
-  const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setDraft({ ...latestDraft.current, [key]: value });
+  const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setDraft((d) => ({ ...d, [key]: value }));
 
   // nimis may have filled in a setting since the app loaded them (the Jira site, say).
   useEffect(() => {
@@ -1380,9 +1374,17 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
   }, []);
 
   const save = async () => {
+    let toSave = draft;
+    // A length typed and not added is meant to be saved too; one that won't do stops the save.
+    if (snoozeText.trim()) {
+      const added = addSnoozeLength(draft.snoozeMinutes, snoozeText);
+      if ("problem" in added && !/already there/.test(added.problem)) return showError(added.problem);
+      if ("lengths" in added) toSave = { ...draft, snoozeMinutes: added.lengths };
+      setSnoozeText("");
+    }
     try {
       // Only what was changed here, so a setting nimis filled in meanwhile (the Jira site) isn't put back.
-      const changed = Object.fromEntries(Object.entries(latestDraft.current).filter(([key, value]) => value !== settings[key as keyof Settings]));
+      const changed = Object.fromEntries(Object.entries(toSave).filter(([key, value]) => value !== settings[key as keyof Settings]));
       const latest = await window.nimis.updateSettings(changed);
       onSaved(latest);
       // Shows what was stored, such as the Jira site as nimis normalized it.
@@ -1489,7 +1491,7 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
           description="The choices Snooze offers. A snoozed thread keeps working, out of the way in its project's Snoozed section, and comes back to the top when the time is up, when it needs an approval, or when you write to it."
           stacked
         >
-          <SnoozeLengths value={draft.snoozeMinutes} onChange={(v) => set("snoozeMinutes", v)} />
+          <SnoozeLengths value={draft.snoozeMinutes} onChange={(v) => set("snoozeMinutes", v)} text={snoozeText} onTextChange={setSnoozeText} />
         </SettingRow>
         <SettingRow
           id="resume-on-launch"
@@ -1506,21 +1508,19 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
 }
 
 /** Editing the snooze lengths: one chip each, removable, and a field to add one like "45m" or "2d". */
-function SnoozeLengths({ value, onChange }: { value: number[]; onChange: (minutes: number[]) => void }) {
-  const [text, setText] = useState("");
+function SnoozeLengths(props: { value: number[]; onChange: (minutes: number[]) => void; text: string; onTextChange: (text: string) => void }) {
+  const { value, onChange, text, onTextChange: setText } = props;
   const [problem, setProblem] = useState<string | null>(null);
   const add = () => {
-    const minutes = parseSnoozeLength(text);
-    if (minutes === null) return setProblem(`"${text.trim()}" isn't a length nimis understands. Try 45m, 2h, 1d or 1w.`);
-    if (value.includes(minutes)) return setProblem(`${snoozeLabel(minutes)} is already there.`);
-    if (value.length >= MAX_SNOOZE_OPTIONS) return setProblem(`Keep at most ${MAX_SNOOZE_OPTIONS} lengths.`);
-    onChange([...value, minutes].sort((a, b) => a - b));
+    const added = addSnoozeLength(value, text);
+    if ("problem" in added) return setProblem(added.problem);
+    onChange(added.lengths);
     setText("");
     setProblem(null);
   };
   const isDefault = value.length === DEFAULT_SNOOZE_MINUTES.length && value.every((m, i) => m === DEFAULT_SNOOZE_MINUTES[i]);
   return (
-    <div className="flex flex-col gap-2" data-snooze-lengths>
+    <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-1.5">
         {value.map((m) => (
           <span key={m} className="flex h-6.5 items-center gap-0.5 rounded-full border bg-muted/40 pr-0.5 pl-2.5 text-xs">
@@ -1552,12 +1552,6 @@ function SnoozeLengths({ value, onChange }: { value: number[]; onChange: (minute
               e.preventDefault();
               add();
             }
-          }}
-          // A length typed and left for Save, or elsewhere on the page, is added rather than lost. Not when
-          // focus moves within the editor (adding would shift the chip being clicked) or leaves the window.
-          onBlur={(e) => {
-            const to = e.relatedTarget;
-            if (text.trim() && to && !e.currentTarget.closest("[data-snooze-lengths]")?.contains(to)) add();
           }}
         />
         <Button size="sm" variant="outline" disabled={!text.trim()} onClick={add}>
