@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync,
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { commit, isAlive, makeClone, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
-import { addWorktree, isRegisteredWorktree, isValidBranchPrefix, listBranches, listWorktrees, removeWorktree, resolveBaseRef, runSetupScript, slugify, workAtRisk } from "./git";
+import { addWorktree, isRegisteredWorktree, isValidBranchPrefix, listBranches, listWorktrees, removeWorktree, resolveBaseRef, runSetupScript, slugify, wordSlug, workAtRisk } from "./git";
 
 /** A worktree on `branch`, created from the freshly fetched remote default branch like nimis does. */
 async function worktreeFromOrigin(dir: string, branch: string) {
@@ -249,5 +249,20 @@ describe("branch names", () => {
     expect(slugify("!!!")).toBe("thread");
     expect(slugify("a".repeat(100))).toHaveLength(40);
     expect(slugify(`${"word ".repeat(20)}`)).not.toMatch(/-$/);
+  });
+
+  it("makes short slugs of whole words for branch names", () => {
+    const message = "Use retro diffusion to create a pixel art logo and open a PR to swap out the current one with it";
+    expect(wordSlug(message, { maxWords: 4, maxChars: 30, dropFiller: true })).toBe("use-retro-diffusion-create");
+    expect(wordSlug("Fix the flaky test", { maxWords: 4, dropFiller: true })).toBe("fix-flaky-test");
+    // Never cut mid-word: stop at the last whole word that fits.
+    expect(wordSlug("internationalisation localisation", { maxChars: 30 })).toBe("internationalisation");
+    expect(wordSlug("add dark mode toggle to settings page", { maxChars: 20 })).toBe("add-dark-mode-toggle");
+    // A first word that's too long on its own is cut, since there's nothing shorter to use.
+    expect(wordSlug("a".repeat(50), { maxChars: 30 })).toHaveLength(30);
+    // Only filler: keep it rather than name the branch "thread".
+    expect(wordSlug("do it", { dropFiller: true })).toBe("do");
+    expect(wordSlug("to the", { dropFiller: true })).toBe("to-the");
+    expect(wordSlug("!!!")).toBe("thread");
   });
 });

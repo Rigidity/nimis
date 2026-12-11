@@ -243,6 +243,28 @@ export function slugify(text: string, max = 40): string {
   return slug || "thread";
 }
 
+/** Words a branch name can do without: "fix the flaky test" names a branch as well as "fix-flaky-test". */
+const FILLER_WORDS = new Set(
+  "a an the to and or of for in on at by with from into it its is are be this that these those please can could would you i we me my our us let lets want need should".split(" "),
+);
+
+/**
+ * A slug of whole words, for branch and worktree names: at most `maxWords` words and `maxChars`
+ * characters, never cutting a word in half (unless the first word alone is too long). With
+ * `dropFiller`, words like "the" and "to" are left out, unless nothing else is left.
+ */
+export function wordSlug(text: string, { maxWords = Infinity, maxChars = 30, dropFiller = false } = {}): string {
+  const all = slugify(text, Infinity).split("-");
+  const kept = dropFiller ? all.filter((w) => !FILLER_WORDS.has(w)) : all;
+  const words = kept.length ? kept : all;
+  let slug = words[0].slice(0, maxChars).replace(/-+$/g, "");
+  for (const word of words.slice(1, maxWords)) {
+    if (slug.length + 1 + word.length > maxChars) break;
+    slug += `-${word}`;
+  }
+  return slug || "thread";
+}
+
 /** How long to wait for a setup script's output after it exits, before giving up on the pipes. */
 const OUTPUT_GRACE_MS = 1000;
 
