@@ -3695,6 +3695,48 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
+  it("calls the user over to a conflict that arrives while a note about failed checks is held back", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ notifyPrActivity: true });
+    const id = await t.start("openpr");
+    const { number } = t.pr(id);
+    await t.backend.refreshLinks(id);
+    // Stopped with a message queued: notes wait for the user.
+    t.backend.sendMessage(id, "slow");
+    await waitFor(() => t.statusOf(id) === "running", "the slow turn");
+    t.backend.sendMessage(id, "queued");
+    await t.backend.interruptThread(id);
+    await waitFor(() => t.statusOf(id) === "idle", "the stop");
+    t.backend.markThreadSeen(id);
+    const calls = () => t.events.filter((e) => e.type === "thread-attention" && e.threadId === id && e.reason === "pr-conflict").length;
+    t.github.setStatus("acme/app", number, { checks: "failing", failed: [{ name: "test", url: null, summary: null }], running: 0 });
+    await t.backend.refreshLinks(id);
+    expect(calls()).toBe(0);
+    t.github.setStatus("acme/app", number, { conflicts: true });
+    await t.backend.refreshLinks(id);
+    expect(calls()).toBe(1);
+    // Held back still, but not news again.
+    await t.backend.refreshLinks(id);
+    expect(calls()).toBe(1);
+    t.backend.shutdown();
+  });
+
+  it("doesn't count a merged PR found by its branch as in flux", async () => {
+    const t = await ghProject({ githubPollIntervalMs: 60_000, githubBusyPollIntervalMs: 20 });
+    await t.backend.updateSettings({ autoSettleMerged: false });
+    const id = await t.start("openpr");
+    const { ref, number } = t.pr(id);
+    t.github.setStatus("acme/app", number, { running: 0, conflicts: null });
+    t.github.setState("acme/app", number, "merged");
+    await t.backend.refreshLinks(id);
+    expect(t.link(id, ref)).toMatchObject({ state: "merged", pr: null });
+    await new Promise((r) => setTimeout(r, 60));
+    const count = t.github.queries.length;
+    await new Promise((r) => setTimeout(r, 120));
+    expect(t.github.queries.length).toBe(count);
+    t.backend.shutdown();
+  });
+
   it("tells the thread how to resolve a new conflict when that's on", async () => {
     const t = await ghProject();
     await t.backend.updateSettings({ notifyPrActivity: true, autoSettleMerged: false });

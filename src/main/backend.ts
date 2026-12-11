@@ -3495,8 +3495,8 @@ export class Backend {
       if (fresh.length) this.saveLinks(threadId, fresh, "auto");
       const notify = this.getSettings().notifyPrActivity;
       const told = notify && notes.length > 0 && this.canTakeNote(thread);
-      // A conflict nobody has heard about yet (one held back for the thread was already called over for).
-      const newConflict = notes.some((n) => n.conflicts && !this.untoldSince.has(n.linkId));
+      // A conflict that's new since the last look: a held-back note may still say it, but it was news then.
+      const newConflict = notes.some((n) => n.conflicts && thread.links.find((l) => l.id === n.linkId)?.pr?.conflicts === false);
       if (told) {
         for (const note of notes) {
           this.untoldSince.delete(note.linkId);
