@@ -119,6 +119,8 @@ export const MIGRATIONS = [
      updated_at INTEGER NOT NULL,
      UNIQUE (thread_id, ref)
    );`,
+  // Snoozing: when a snoozed thread comes back to its project's threads.
+  `ALTER TABLE threads ADD COLUMN snoozed_until INTEGER;`,
 ];
 
 /** A queued message as stored, without what the backend tracks in memory. */
@@ -184,6 +186,7 @@ function toThread(r: Row, links: ThreadLink[]): Thread {
     updatedAt: r.updated_at as number,
     settledAt: (r.settled_at as number | null) ?? null,
     cleanupBlocked: (r.cleanup_blocked as string | null) ?? null,
+    snoozedUntil: (r.snoozed_until as number | null) ?? null,
     links,
   };
 }
@@ -215,6 +218,7 @@ const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace"
   updatedAt: "updated_at",
   settledAt: "settled_at",
   cleanupBlocked: "cleanup_blocked",
+  snoozedUntil: "snoozed_until",
 };
 
 function storedEvent(threadId: string, row: Row): StoredEvent {
@@ -332,7 +336,7 @@ export class Store {
   }
 
   /** Adds the thread above its project's other threads, not settled. Returns it as stored. */
-  insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked" | "links">): Thread {
+  insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked" | "snoozedUntil" | "links">): Thread {
     this.db
       .prepare(
         `INSERT INTO threads (id, project_id, title, title_source, titled_at_turn, status, workspace, cwd, worktree_path, branch, session_id, model,

@@ -48,6 +48,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     titlingThreads: () => backend.titlingThreads(),
     settleThread: (threadId: string) => backend.settleThread(threadId),
     unsettleThread: (threadId: string) => backend.unsettleThread(threadId),
+    snoozeThread: (threadId: string, minutes: number) => backend.snoozeThread(threadId, minutes),
+    unsnoozeThread: (threadId: string) => backend.unsnoozeThread(threadId),
     deleteThread: (threadId: string, removeWorktree: boolean) => backend.deleteThread(threadId, removeWorktree),
     getEvents: (threadId: string) => backend.getEvents(threadId),
     toolImage: (threadId: string, name: string) => backend.toolImage(threadId, name),

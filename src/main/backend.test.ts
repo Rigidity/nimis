@@ -541,7 +541,7 @@ describe("restarts", () => {
     const dir = tempDir();
     const store = new Store(join(dir, "nimis.db"));
     store.insertProject({ id: "p", name: "p", path: dir, setupScript: "", createdAt: 0 });
-    const base: Omit<Thread, "id" | "status" | "position" | "settledAt" | "cleanupBlocked" | "links"> = {
+    const base: Omit<Thread, "id" | "status" | "position" | "settledAt" | "cleanupBlocked" | "snoozedUntil" | "links"> = {
       projectId: "p",
       title: "t",
       titleSource: "user",
@@ -1159,6 +1159,7 @@ function threadBase(dir: string): Omit<Thread, "id" | "status" | "position"> {
     updatedAt: 0,
     settledAt: null,
     cleanupBlocked: null,
+    snoozedUntil: null,
     links: [],
   };
 }
@@ -2098,6 +2099,131 @@ describe("settling", () => {
     old.exec("INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at) VALUES ('t', 'p', 't', 'idle', '/tmp', 'default', 0, 0)");
     old.close();
     expect(new Store(file).getThread("t")).toMatchObject({ settledAt: null, cleanupBlocked: null });
+  });
+});
+
+describe("snoozing", () => {
+  const HOUR = 3_600_000;
+
+  /** A backend that wakes snoozed threads only when the test says, on a clock the test moves. */
+  async function snoozingProject() {
+    let clock = Date.now();
+    const t = await makeProject({ backend: { sweepIntervalMs: 0, snoozeTimer: false, now: () => clock } });
+    const idleThread = async (prompt: string) => {
+      const thread = await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local" });
+      await waitFor(() => t.statusOf(thread.id) === "idle", `${prompt}'s turn`);
+      return t.thread(thread.id)!;
+    };
+    return { ...t, idleThread, advance: (ms: number) => (clock += ms), now: () => clock };
+  }
+
+  it("hides a thread until its time is up, then brings it back to the top", async () => {
+    const t = await snoozingProject();
+    const a = await t.idleThread("a");
+    const b = await t.idleThread("b");
+    const ids = () => t.backend.listThreads(t.project.id).map((th) => th.id);
+    expect(ids()).toEqual([b.id, a.id]);
+
+    t.backend.snoozeThread(b.id, 60);
+    // Snoozing isn't activity, so the thread keeps its age.
+    expect(t.thread(b.id)).toMatchObject({ snoozedUntil: t.now() + HOUR, updatedAt: b.updatedAt, settledAt: null });
+    // Moved below a while it was snoozed.
+    t.backend.reorderThreads(t.project.id, [a.id, b.id]);
+
+    t.advance(HOUR - 1);
+    t.backend.wakeSnoozed();
+    expect(t.thread(b.id)!.snoozedUntil).not.toBeNull();
+
+    t.advance(1);
+    t.backend.wakeSnoozed();
+    expect(t.thread(b.id)).toMatchObject({ snoozedUntil: null, updatedAt: b.updatedAt });
+    expect(ids()).toEqual([b.id, a.id]);
+  });
+
+  it("snoozing again sets a new time, and unsnoozing brings it back now", async () => {
+    const t = await snoozingProject();
+    const a = await t.idleThread("a");
+    t.backend.snoozeThread(a.id, 60);
+    t.backend.snoozeThread(a.id, 180);
+    expect(t.thread(a.id)!.snoozedUntil).toBe(t.now() + 3 * HOUR);
+    t.backend.unsnoozeThread(a.id);
+    expect(t.thread(a.id)!.snoozedUntil).toBeNull();
+  });
+
+  it("your own message wakes a snoozed thread; another thread's doesn't", async () => {
+    const t = await snoozingProject();
+    const a = await t.idleThread("a");
+    const sender = await t.idleThread("sender");
+    t.backend.snoozeThread(a.id, 60);
+    t.backend.sendMessage(a.id, "from another thread", sender.id);
+    await waitFor(() => t.statusOf(a.id) === "idle", "the agent's message's turn");
+    expect(t.thread(a.id)!.snoozedUntil).not.toBeNull();
+    t.backend.sendMessage(a.id, "back to it");
+    expect(t.thread(a.id)!.snoozedUntil).toBeNull();
+    await waitFor(() => t.statusOf(a.id) === "idle", "the next turn");
+  });
+
+  it("a snoozed thread that asks for an approval comes back at once", async () => {
+    const t = await snoozingProject();
+    const a = await t.idleThread("a");
+    const sender = await t.idleThread("sender");
+    t.backend.snoozeThread(a.id, 60);
+    t.backend.sendMessage(a.id, "use a tool", sender.id);
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
+    expect(t.thread(a.id)!.snoozedUntil).toBeNull();
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+    await waitFor(() => t.statusOf(a.id) === "idle", "the turn");
+  });
+
+  it("settling ends a snooze, and a settled thread can't be snoozed", async () => {
+    const t = await snoozingProject();
+    const a = await t.idleThread("a");
+    t.backend.snoozeThread(a.id, 60);
+    await t.backend.settleThread(a.id);
+    expect(t.thread(a.id)).toMatchObject({ snoozedUntil: null });
+    expect(t.thread(a.id)!.settledAt).not.toBeNull();
+    expect(() => t.backend.snoozeThread(a.id, 60)).toThrow(/settled/);
+  });
+
+  it("rejects a snooze that isn't a positive length", async () => {
+    const t = await snoozingProject();
+    const a = await t.idleThread("a");
+    for (const minutes of [0, -5, Number.NaN, Infinity, 10_000_000]) expect(() => t.backend.snoozeThread(a.id, minutes)).toThrow(/positive number of minutes/);
+    expect(t.thread(a.id)!.snoozedUntil).toBeNull();
+  });
+
+  it("wakes threads on its own once their time is up", async () => {
+    const t = await makeProject({ backend: { sweepIntervalMs: 0 } });
+    const a = await t.backend.createThread({ projectId: t.project.id, prompt: "a", workspace: "local" });
+    await waitFor(() => t.statusOf(a.id) === "idle", "a's turn");
+    t.backend.snoozeThread(a.id, 0.002); // 120ms
+    expect(t.thread(a.id)!.snoozedUntil).not.toBeNull();
+    await waitFor(() => t.thread(a.id)!.snoozedUntil === null, "the wake timer", 3000);
+  });
+
+  it("brings back threads whose snooze ended while nimis was closed", async () => {
+    const first = await snoozingProject();
+    const a = await first.idleThread("a");
+    const b = await first.idleThread("b");
+    first.backend.snoozeThread(a.id, 60);
+    first.backend.snoozeThread(b.id, 600);
+    first.backend.shutdown();
+
+    const later = first.now() + 2 * HOUR;
+    const second = await makeBackend(first.dir, { backend: { sweepIntervalMs: 0, now: () => later } });
+    expect(second.thread(a.id)!.snoozedUntil).toBeNull();
+    expect(second.thread(b.id)!.snoozedUntil).toBe(first.now() + 10 * HOUR);
+    second.backend.shutdown();
+  });
+
+  it("keeps the snooze lengths in Settings sorted, without repeats, and refuses ones that won't do", async () => {
+    const t = await makeBackend(tempDir());
+    expect(t.backend.getSettings().snoozeMinutes).toEqual([60, 180, 1440, 4320, 10080]);
+    expect((await t.backend.updateSettings({ snoozeMinutes: [1440, 30, 30] })).snoozeMinutes).toEqual([30, 1440]);
+    await expect(t.backend.updateSettings({ snoozeMinutes: [] })).rejects.toThrow(/at least one/);
+    await expect(t.backend.updateSettings({ snoozeMinutes: [1.5] })).rejects.toThrow(/whole numbers/);
+    await expect(t.backend.updateSettings({ snoozeMinutes: Array.from({ length: 13 }, (_, i) => i + 1) })).rejects.toThrow(/at most 12/);
+    expect(t.backend.getSettings().snoozeMinutes).toEqual([30, 1440]);
   });
 });
 

@@ -111,6 +111,11 @@ export interface Thread {
   settledAt: number | null;
   /** Why automatic cleanup last refused to delete this settled thread, or null. */
   cleanupBlocked: string | null;
+  /**
+   * When a snoozed thread comes back to its project's threads, or null while it isn't snoozed.
+   * A snoozed thread keeps running; it's only out of the way in the sidebar.
+   */
+  snoozedUntil: number | null;
   /** The issues, PRs and tickets linked to the thread (not ones removed from it), oldest first. */
   links: ThreadLink[];
 }
@@ -166,6 +171,43 @@ export const CLEANUP_DELAYS: { value: number; label: string }[] = [
   { value: 336, label: "2 weeks" },
   { value: 720, label: "30 days" },
 ];
+
+/** The snooze lengths Settings starts with, in minutes: 1 hour, 3 hours, 1 day, 3 days, 1 week. */
+export const DEFAULT_SNOOZE_MINUTES: readonly number[] = [60, 180, 1440, 4320, 10080];
+
+/** The most snooze lengths Settings keeps. */
+export const MAX_SNOOZE_OPTIONS = 12;
+
+/** The longest snooze Settings accepts, in minutes: a year. */
+export const MAX_SNOOZE_MINUTES = 525_600;
+
+const SNOOZE_UNITS: { suffix: string; minutes: number; word: string }[] = [
+  { suffix: "w", minutes: 10080, word: "week" },
+  { suffix: "d", minutes: 1440, word: "day" },
+  { suffix: "h", minutes: 60, word: "hour" },
+  { suffix: "m", minutes: 1, word: "minute" },
+];
+
+/** A snooze length in words, in the largest unit it's a whole number of: "1 hour", "3 days", "90 minutes". */
+export function snoozeLabel(minutes: number): string {
+  const unit = SNOOZE_UNITS.find((u) => minutes % u.minutes === 0)!;
+  const n = minutes / unit.minutes;
+  return `${n} ${unit.word}${n === 1 ? "" : "s"}`;
+}
+
+/**
+ * Reads a snooze length typed in Settings, like "45m", "2h", "1d", "1w", "3 days" or "90" (minutes),
+ * as whole minutes. Null if it isn't one, or is outside 1 minute to MAX_SNOOZE_MINUTES.
+ */
+export function parseSnoozeLength(text: string): number | null {
+  const match = /^(\d+(?:\.\d+)?)\s*([a-z]*)$/.exec(text.trim().toLowerCase());
+  if (!match) return null;
+  const [, amount, unitText] = match;
+  const unit = unitText === "" ? SNOOZE_UNITS[3] : SNOOZE_UNITS.find((u) => unitText === u.suffix || unitText === u.word || unitText === `${u.word}s` || (u.suffix === "m" && unitText === "min") || (u.suffix === "h" && unitText === "hr"));
+  if (!unit) return null;
+  const minutes = Math.round(Number(amount) * unit.minutes);
+  return minutes >= 1 && minutes <= MAX_SNOOZE_MINUTES ? minutes : null;
+}
 
 /**
  * One entry in a thread's timeline. `sdk` entries hold a raw Agent SDK message;
@@ -298,6 +340,8 @@ export interface Settings {
   autoLink: boolean;
   /** Settle a thread once every PR linked to it has been merged or closed (seen happen, not already so when linked). */
   autoSettleMerged: boolean;
+  /** The lengths a thread can be snoozed for, in minutes, shortest first. */
+  snoozeMinutes: number[];
 }
 
 export interface CreateThreadInput {
@@ -554,6 +598,13 @@ export interface NimisApi {
   settleThread(threadId: string): Promise<void>;
   /** Takes a thread back from the settled threads, to the top of its project. Sending it a message does too. */
   unsettleThread(threadId: string): Promise<void>;
+  /**
+   * Hides a thread from its project's threads for `minutes`, in the Snoozed section, then brings it
+   * back to the top. It keeps running meanwhile. Snoozing a snoozed thread again sets a new time.
+   */
+  snoozeThread(threadId: string, minutes: number): Promise<void>;
+  /** Brings a snoozed thread back now, to the top of its project. Sending it a message does too. */
+  unsnoozeThread(threadId: string): Promise<void>;
   /** Resolves with the branch it kept, if removing the worktree left a branch with unmerged commits. */
   deleteThread(threadId: string, removeWorktree: boolean): Promise<{ keptBranch: string | null }>;
   getEvents(threadId: string): Promise<StoredEvent[]>;
