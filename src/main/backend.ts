@@ -197,7 +197,9 @@ export class Backend {
         // The turn ended without a result, so its usage was reported but its cost never will be,
         // even if it's resumed: the resumed turn's result only covers what it does.
         this.turnCutOff();
-        if (resumeOnLaunch && !resumedBefore.has(t.id)) this.resumes.set(t.id, []);
+        // Settled as nimis quit, before its session had stopped: it's done, so it isn't resumed.
+        if (t.settledAt !== null) this.cutOff(t.id, QUIT_MID_TURN);
+        else if (resumeOnLaunch && !resumedBefore.has(t.id)) this.resumes.set(t.id, []);
         else if (resumeOnLaunch) this.cutOff(t.id, `${QUIT_MID_TURN} It had already been resumed once after nimis quit, so it wasn't resumed again. Send a message to carry on.`);
         else this.cutOff(t.id, QUIT_MID_TURN);
       }

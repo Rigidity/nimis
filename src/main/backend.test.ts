@@ -871,6 +871,18 @@ describe("resuming after a restart", () => {
     expect(t.backend.getEvents(waiting).some((e) => e.event.kind === "error" && /stopped before it resumed/.test(e.event.text))).toBe(true);
   });
 
+  it("doesn't resume a thread settled as nimis quit", async () => {
+    const { dir, store } = cutOffThreads([{ id: "t" }]);
+    const settledAt = Date.now();
+    store.updateThread("t", { settledAt });
+    const t = await makeBackend(dir);
+    await t.backend.resumeInterrupted();
+    expect(t.statusOf("t")).toBe("idle");
+    expect(t.runnersCreated()).toBe(0);
+    expect(t.thread("t")!.settledAt).toBe(settledAt);
+    expect(t.backend.getEvents("t").at(-1)?.event).toMatchObject({ kind: "error", text: "nimis quit during this turn." });
+  });
+
   it("doesn't resume a thread settled while it waited, nor send what was held for it", async () => {
     const t = await unreadableThreads();
     const resuming = t.backend.resumeInterrupted();
