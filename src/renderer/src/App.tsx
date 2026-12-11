@@ -55,6 +55,7 @@ import { Shimmer } from "@/components/ai-elements/shimmer";
 import { PromptInput, PromptInputBody, PromptInputFooter, PromptInputSubmit, PromptInputTextarea, PromptInputTools } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
 import { type DropPlace, moveId } from "./reorder";
+import { QueuePanel } from "./QueuePanel";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { useBackendState, useThreadEvents } from "./state";
 import { timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
@@ -751,7 +752,7 @@ function ThreadView({
     if (settingUp) return "Setting up the worktree…";
     if (stranded) return "This thread has no worktree to run in. Delete it and start a new thread.";
     if (thread.settledAt !== null) return "Reply to take this thread back from settled…";
-    return busy ? "Send a follow-up (it runs after this turn)…" : "Reply to Claude…";
+    return busy ? "Queue a follow-up (sent once this turn ends)…" : "Reply to Claude…";
   };
 
   const send = async () => {
@@ -859,6 +860,7 @@ function ThreadView({
       <div className="px-6 pb-5">
         <div className="mx-auto max-w-3xl">
           {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
+          <QueuePanel key={thread.id} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
           <PromptInput className={composerClass} onSubmit={() => void send()}>
             <PromptInputBody>
               <PromptInputTextarea

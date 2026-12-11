@@ -12,11 +12,13 @@ import {
   type PermissionMode,
   type PlanUsage,
   type Project,
+  type QueueSend,
   type Settings,
   type StoredEvent,
   type Thread,
   type SetupEnv,
   type ThreadEvent,
+  type ThreadQueue,
   cleanupDueAt,
   isBusy,
   isSettingUp,
@@ -24,7 +26,7 @@ import {
   resultFailure,
   usageAt,
 } from "@shared/types";
-import type { Store } from "./db";
+import type { StoredQueuedMessage, Store } from "./db";
 import {
   addWorktree,
   deleteBranch,
@@ -88,6 +90,16 @@ const RESUME_GAP_MS = 750;
 
 const QUIT_MID_TURN = "nimis quit during this turn.";
 const QUIT_MID_SETUP = "nimis quit while this thread was being set up.";
+
+/** Why a thread's queue stopped sending by itself (see ThreadQueue.paused). */
+const QUEUE_PAUSED = {
+  restarted: "nimis restarted.",
+  stopped: "You stopped the turn.",
+  failed: "The last turn failed.",
+  crashed: "The session ended with an error.",
+  ended: "The session ended before the turn finished.",
+  settled: "The thread was settled.",
+};
 
 export interface BackendOptions {
   /** Overrides BRANCH_NAME_WAIT_MS; tests use a short wait. */
@@ -217,6 +229,21 @@ export class Backend {
    * see AUTO_RESUMED_KEY.
    */
   private autoResumed: Set<string>;
+  /**
+   * Why each thread's queue stopped sending by itself, for threads with queued messages. Cleared when
+   * the user resumes it or the queue empties.
+   */
+  private queuePaused = new Map<string, string>();
+  /**
+   * Queued messages open in an editor, which are held until editing ends. In memory only: a restart
+   * closes every editor.
+   */
+  private queueEditing = new Set<string>();
+  /**
+   * The queued message each thread is sending now: its running turn was interrupted for it, and it's
+   * sent once that turn's result arrives, so it comes after the stopped turn in the timeline.
+   */
+  private forcing = new Map<string, string>();
 
   constructor(
     private store: Store,
@@ -253,6 +280,8 @@ export class Backend {
         else this.setupCutOff(t.id, QUIT_MID_SETUP);
       }
     }
+    // Messages left queued when nimis quit wait for the user to look at them before they're sent.
+    for (const threadId of store.threadsWithQueue()) this.queuePaused.set(threadId, QUEUE_PAUSED.restarted);
     // Catch up on cleanups that came due while nimis was closed, then keep checking.
     const interval = options.sweepIntervalMs ?? SWEEP_INTERVAL_MS;
     if (interval > 0) this.scheduleSweep(0, interval);
@@ -561,6 +590,7 @@ export class Backend {
       this.endAutoResume(t.id);
       this.stopRunner(t.id);
       this.cancelTitling(t.id);
+      this.forgetQueue(t.id);
     }
     this.store.deleteProject(id);
     this.emit({ type: "projects-changed" });
@@ -803,32 +833,199 @@ export class Backend {
     await setup.done;
   }
 
+  /**
+   * Sends a message, or queues it while the thread is busy. It's also queued behind messages already
+   * waiting (one held for editing, say), unless the queue is paused: then it goes straight away.
+   */
   sendMessage(threadId: string, text: string): void {
     const thread = this.mustThread(threadId);
+    this.checkCanSend(thread);
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    // Writing to a settled thread means you're back on it.
+    if (thread.settledAt !== null) this.unsettleThread(threadId);
+    const waiting = this.store.listQueue(threadId).length > 0 && !this.queuePaused.has(threadId);
+    if (!this.resumes.has(threadId) && (isBusy(thread.status) || waiting)) {
+      this.store.enqueue({ id: randomUUID(), threadId, text: trimmed, createdAt: Date.now() });
+      this.emitQueue(threadId);
+      return;
+    }
+    this.sendNow(threadId, trimmed);
+  }
+
+  /** Throws if a message can't be sent to the thread now. */
+  private checkCanSend(thread: Thread): void {
     if (isSettingUp(thread.status)) throw new Error("This thread is still being set up.");
-    if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
+    if (this.deleting.has(thread.id)) throw new Error("This thread is being deleted.");
     if (thread.workspace === "worktree" && !thread.worktreePath) {
       // Running it anyway would put Claude in the project's main checkout, next to the user's own work.
       throw new Error("This thread has no worktree to run in (it was never created, or was removed), so it has nowhere safe to run. Delete it and start a new thread.");
     }
     if (!existsSync(thread.cwd)) throw new Error(`The thread's folder ${thread.cwd} no longer exists.`);
-    const trimmed = text.trim();
-    if (!trimmed) return;
-    // Writing to a settled thread means you're back on it.
-    if (thread.settledAt !== null) this.unsettleThread(threadId);
+  }
+
+  /**
+   * Records the message and sends it to the session: as a new turn if the thread is free, or into the
+   * running turn (steering it) if not. `steer` asks Claude Code to fold it into the running turn.
+   */
+  private sendNow(threadId: string, text: string, steer = false): void {
     const uuid = randomUUID();
-    this.appendEvent(threadId, { kind: "user", text: trimmed, uuid });
+    this.appendEvent(threadId, { kind: "user", text, uuid });
     // Waiting to be resumed after a restart: the resume sends it along with the rest.
     const held = this.resumes.get(threadId);
-    if (held) held.push({ text: trimmed, uuid });
-    else this.startTurn(threadId, trimmed, uuid);
+    if (held) held.push({ text, uuid });
+    else this.startTurn(threadId, text, uuid, 1, steer);
+  }
+
+  // Queue
+
+  getQueue(threadId: string): ThreadQueue {
+    const forcing = this.forcing.get(threadId);
+    return {
+      threadId,
+      items: this.store.listQueue(threadId).map((m) => ({ ...m, editing: this.queueEditing.has(m.id), sending: m.id === forcing })),
+      paused: this.queuePaused.get(threadId) ?? null,
+    };
+  }
+
+  private emitQueue(threadId: string): void {
+    if (this.store.getThread(threadId)) this.emit({ type: "queue-updated", queue: this.getQueue(threadId) });
+  }
+
+  private mustQueued(id: string): StoredQueuedMessage {
+    const item = this.store.getQueued(id);
+    if (!item) throw new Error("That message isn't queued any more; it may have been sent.");
+    return item;
+  }
+
+  /** Changes a queued message's text, or opens or closes its editor. Saving text closes the editor. */
+  updateQueuedMessage(id: string, patch: { text?: string; editing?: boolean }): void {
+    const item = this.mustQueued(id);
+    if (patch.text !== undefined) {
+      const text = patch.text.trim();
+      if (!text) throw new Error("A queued message can't be empty. Remove it instead.");
+      this.store.updateQueuedText(id, text);
+    }
+    const editing = patch.editing ?? (patch.text !== undefined ? false : undefined);
+    if (editing && this.forcing.get(item.threadId) === id) throw new Error("This message is being sent now.");
+    if (editing === true) this.queueEditing.add(id);
+    else if (editing === false) this.queueEditing.delete(id);
+    this.emitQueue(item.threadId);
+    this.drainQueue(item.threadId);
+  }
+
+  removeQueuedMessage(id: string): void {
+    const item = this.store.getQueued(id);
+    if (!item) return;
+    this.store.dequeue(id);
+    this.queueEditing.delete(id);
+    if (this.forcing.get(item.threadId) === id) {
+      // Its turn was stopped for it, which the user then took back: the rest waits, as after a Stop.
+      this.forcing.delete(item.threadId);
+      this.pauseQueue(item.threadId, QUEUE_PAUSED.stopped);
+    }
+    if (!this.store.listQueue(item.threadId).length) this.queuePaused.delete(item.threadId);
+    this.emitQueue(item.threadId);
+    this.drainQueue(item.threadId);
+  }
+
+  reorderQueue(threadId: string, ids: string[]): void {
+    this.store.reorderQueue(threadId, ids);
+    this.emitQueue(threadId);
+    this.drainQueue(threadId);
+  }
+
+  /** Lets a paused queue send by itself again, starting now if the thread is free. */
+  resumeQueue(threadId: string): void {
+    this.mustThread(threadId);
+    if (!this.queuePaused.delete(threadId)) return;
+    this.emitQueue(threadId);
+    this.drainQueue(threadId);
+  }
+
+  /**
+   * Sends a queued message before its turn. If the thread is free, it simply goes now. Otherwise
+   * "steer" sends it into the running turn, which Claude reads after its current step, and "now"
+   * interrupts the turn (and whatever tool it's running) and sends it as soon as the turn has stopped.
+   */
+  async sendQueuedMessage(id: string, how: QueueSend): Promise<void> {
+    const item = this.mustQueued(id);
+    if (this.queueEditing.has(id)) throw new Error("Finish editing this message first.");
+    const threadId = item.threadId;
+    const thread = this.mustThread(threadId);
+    this.checkCanSend(thread);
+    const forcing = this.forcing.get(threadId);
+    if (forcing === id) return;
+    if (forcing) throw new Error("Another message is already being sent now.");
+    if (thread.settledAt !== null) this.unsettleThread(threadId);
+    if (how === "now" && this.resumes.has(threadId)) {
+      // Waiting to be resumed: there's no turn to stop, only the cut-off one to close.
+      this.abandonResume(threadId, `${QUIT_MID_TURN} It was stopped before it resumed.`);
+    }
+    const runner = this.runners.get(threadId);
+    const status = this.store.getThread(threadId)!.status;
+    if (how === "steer" || !runner || !isBusy(status)) {
+      this.dispatchQueued(item, how === "steer");
+      return;
+    }
+    this.forcing.set(threadId, id);
+    this.interrupted.add(threadId);
+    this.emitQueue(threadId);
+    try {
+      await runner.interrupt();
+    } catch (err) {
+      if (this.forcing.get(threadId) === id) this.forcing.delete(threadId);
+      this.interrupted.delete(threadId);
+      this.emitQueue(threadId);
+      throw err;
+    }
+  }
+
+  /** Takes a message off the queue and sends it (see sendNow). */
+  private dispatchQueued(item: StoredQueuedMessage, steer = false): void {
+    this.store.dequeue(item.id);
+    this.queueEditing.delete(item.id);
+    if (!this.store.listQueue(item.threadId).length) this.queuePaused.delete(item.threadId);
+    this.emitQueue(item.threadId);
+    this.sendNow(item.threadId, item.text, steer);
+  }
+
+  /** Sends the first queued message if the thread is free, the queue isn't paused and it isn't being edited. */
+  private drainQueue(threadId: string): void {
+    const thread = this.store.getThread(threadId);
+    if (!thread || this.quitting || this.queuePaused.has(threadId) || this.forcing.has(threadId)) return;
+    if (isBusy(thread.status) || isSettingUp(thread.status) || thread.settledAt !== null || this.resumes.has(threadId) || this.deleting.has(threadId)) return;
+    const head = this.store.listQueue(threadId)[0];
+    if (!head || this.queueEditing.has(head.id)) return;
+    try {
+      this.checkCanSend(thread);
+    } catch (err) {
+      this.pauseQueue(threadId, errorMessage(err));
+      return;
+    }
+    this.dispatchQueued(head);
+  }
+
+  /** Stops a thread's queue sending by itself, if anything is queued, saying why. */
+  private pauseQueue(threadId: string, reason: string): void {
+    // The first reason stands: a Stop, say, is why a session ending after it left the queue paused.
+    if (!this.store.listQueue(threadId).length || this.queuePaused.has(threadId)) return;
+    this.queuePaused.set(threadId, reason);
+    this.emitQueue(threadId);
+  }
+
+  /** Forgets what's kept in memory about a thread's queue, as the thread goes. */
+  private forgetQueue(threadId: string): void {
+    for (const m of this.store.listQueue(threadId)) this.queueEditing.delete(m.id);
+    this.queuePaused.delete(threadId);
+    this.forcing.delete(threadId);
   }
 
   /**
    * Sends a message to the thread's session, starting the session if it isn't running.
    * `userMessages` is how many of the user's messages it stands for (see `pending`).
    */
-  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1): void {
+  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false): void {
     let runner = this.runners.get(threadId);
     if (!runner) {
       const thread = this.mustThread(threadId);
@@ -848,11 +1045,15 @@ export class Backend {
           if (error) {
             this.endTurnWithError(threadId, error.message);
             this.update(threadId, { status: "error", error: error.message });
+            this.pauseQueue(threadId, QUEUE_PAUSED.crashed);
             return;
           }
           // Ended mid-turn without a result (stopped for a delete that then failed, for example):
           // mark where the turn ended, so its unfinished tool calls aren't shown as live later.
-          if (isBusy(current.status)) this.endTurnWithError(threadId, "The session ended before this turn finished.");
+          if (isBusy(current.status)) {
+            this.endTurnWithError(threadId, "The session ended before this turn finished.");
+            this.pauseQueue(threadId, QUEUE_PAUSED.ended);
+          }
           // An idle session ending (a settle, say) isn't activity in the thread.
           if (current.status !== "error" && current.status !== "idle") {
             this.update(threadId, { status: "idle" });
@@ -864,7 +1065,7 @@ export class Backend {
     this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages }]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null });
-    runner.send(text, uuid);
+    runner.send(text, uuid, steer ? "next" : undefined);
   }
 
   private onSdkMessage(threadId: string, message: SDKMessage): void {
@@ -904,6 +1105,24 @@ export class Backend {
     }
     // A finished turn may have shown what the thread is really about.
     if (message.type === "result" && !this.pending.has(threadId)) void this.autoRetitle(threadId);
+    if (message.type === "result") this.afterResult(threadId, resultFailed(message));
+  }
+
+  /**
+   * Moves the queue on after a result: a message being sent now goes, since the turn stopped for it
+   * has ended; otherwise, once the thread is free, the next queued message goes, unless the turn failed.
+   */
+  private afterResult(threadId: string, failed: boolean): void {
+    const forcing = this.forcing.get(threadId);
+    if (forcing) {
+      this.forcing.delete(threadId);
+      const item = this.store.getQueued(forcing);
+      if (item) this.dispatchQueued(item);
+      return;
+    }
+    const status = this.store.getThread(threadId)?.status;
+    if (status === "error" && failed) this.pauseQueue(threadId, QUEUE_PAUSED.failed);
+    else this.drainQueue(threadId);
   }
 
   /**
@@ -989,6 +1208,7 @@ export class Backend {
   async interruptThread(threadId: string): Promise<void> {
     if (this.resumes.has(threadId)) {
       // Stopped before its session was resumed: there's nothing to interrupt, only the cut-off turn to close.
+      this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
       this.abandonResume(threadId, `${QUIT_MID_TURN} It was stopped before it resumed.`);
       return;
     }
@@ -996,6 +1216,9 @@ export class Backend {
     const status = this.store.getThread(threadId)?.status;
     // Only a running turn can be stopped; a stray Stop must not mark the next turn as stopped.
     if (!runner || !status || !isBusy(status)) return;
+    // Stop means stop: nothing queued goes by itself afterwards, including a message being sent now.
+    if (this.forcing.delete(threadId)) this.emitQueue(threadId);
+    this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
     this.interrupted.add(threadId);
     await runner.interrupt();
   }
@@ -1148,6 +1371,7 @@ export class Backend {
     }
     // Settling isn't activity, so the thread keeps its age.
     this.update(threadId, { settledAt: this.now(), cleanupBlocked: null, updatedAt: thread.updatedAt });
+    this.pauseQueue(threadId, QUEUE_PAUSED.settled);
     await this.stopRunner(threadId);
   }
 
@@ -1279,6 +1503,7 @@ export class Backend {
     this.endAutoResume(threadId);
     this.resumes.delete(threadId);
     this.setupResumes.delete(threadId);
+    this.forgetQueue(threadId);
     this.store.deleteThread(threadId);
     this.cleanupTried.delete(threadId);
     this.emit({ type: "thread-deleted", threadId });
@@ -1365,6 +1590,8 @@ export class Backend {
 
   /** Forgets everything about a thread's session: its runner, queued messages, stream and approvals. */
   private endSession(threadId: string): void {
+    // A message being sent now stays queued; whatever ended the session says what the queue does next.
+    if (this.forcing.delete(threadId)) this.emitQueue(threadId);
     this.runners.delete(threadId);
     this.pending.delete(threadId);
     this.interrupted.delete(threadId);

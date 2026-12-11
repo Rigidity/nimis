@@ -404,46 +404,23 @@ describe("turns", () => {
     expect(t.eventKinds(t.created.id).includes("interrupted")).toBe(true);
   });
 
-  it("a follow-up queued during a turn keeps the thread busy until it's answered", async () => {
+  it("steered follow-ups keep the thread busy until a result has answered all of them", async () => {
     const t = await localThread("slow one");
-    t.backend.sendMessage(t.created.id, "two");
-    await waitFor(() => t.results(t.created.id).length === 2, "both results");
-    const statuses = t.statuses(t.created.id);
-    // Once the first turn starts, the thread only goes idle once, after the second answer.
-    const afterStart = statuses.slice(statuses.indexOf("running"));
-    expect(afterStart.filter((s) => s === "idle")).toHaveLength(1);
-    expect(afterStart.at(-1)).toBe("idle");
-  });
-
-  it("several follow-ups answered by one result leave the thread busy until all are answered", async () => {
-    const t = await localThread("slow one");
-    t.backend.sendMessage(t.created.id, "two");
-    t.backend.sendMessage(t.created.id, "three");
-    await waitFor(() => t.results(t.created.id).length === 2, "both results");
-    // The fake answers the two queued follow-ups together, like Claude Code can.
-    expect(t.results(t.created.id)[1].user_message_uuids).toHaveLength(2);
+    await t.steer(t.created.id, "two");
+    await t.steer(t.created.id, "three");
+    await waitFor(() => t.statusOf(t.created.id) === "idle", "the turn to end");
+    // The fake folds both into the running turn, like Claude Code, so one result answers all three.
+    expect(t.results(t.created.id)).toHaveLength(1);
+    expect(t.results(t.created.id)[0].user_message_uuids).toHaveLength(3);
     const statuses = t.statuses(t.created.id);
     const afterStart = statuses.slice(statuses.indexOf("running"));
     expect(afterStart.filter((s) => s === "idle")).toHaveLength(1);
-    expect(afterStart.at(-1)).toBe("idle");
   });
 
-  it("a failed turn with a follow-up queued stays running, and the follow-up can be stopped", async () => {
-    const t = await localThread("apierror");
-    t.backend.sendMessage(t.created.id, "slow");
-    const resultCount = () => t.results(t.created.id).length;
-    await waitFor(() => resultCount() === 1, "the failed turn");
-    expect(t.statusOf(t.created.id)).toBe("running");
-    await t.backend.interruptThread(t.created.id);
-    await waitFor(() => resultCount() === 2, "the stopped turn");
-    expect(t.statusOf(t.created.id)).toBe("idle");
-    expect(t.eventKinds(t.created.id).includes("interrupted")).toBe(true);
-  });
-
-  it("a follow-up sent while an approval is open keeps the thread waiting for the user", async () => {
+  it("a follow-up steered while an approval is open keeps the thread waiting for the user", async () => {
     const t = await localThread("use a tool");
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
-    t.backend.sendMessage(t.created.id, "also this");
+    await t.steer(t.created.id, "also this");
     expect(t.statusOf(t.created.id)).toBe("awaiting-approval");
   });
 
@@ -762,7 +739,7 @@ describe("resuming after a restart", () => {
     const first = await makeProject();
     const thread = await first.backend.createThread({ projectId: first.project.id, prompt: "a slow one", workspace: "local" });
     await waitFor(() => first.thread(thread.id)!.sessionId !== null, "the session to start");
-    first.backend.sendMessage(thread.id, "and then this");
+    await first.steer(thread.id, "and then this");
     first.backend.shutdown();
     await new Promise((r) => setTimeout(r, 20));
 
@@ -970,7 +947,7 @@ describe("resuming after a restart", () => {
     const first = await makeProject();
     const thread = await first.backend.createThread({ projectId: first.project.id, prompt: "use a tool", workspace: "local" });
     await waitFor(() => first.backend.pendingApprovals().length === 1, "the approval request");
-    first.backend.sendMessage(thread.id, "stale follow-up");
+    await first.steer(thread.id, "stale follow-up");
     first.backend.shutdown();
     await new Promise((r) => setTimeout(r, 20));
     const second = await makeBackend(first.dir, { backend: { resumeGapMs: 300 } });

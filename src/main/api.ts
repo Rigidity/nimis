@@ -1,4 +1,4 @@
-import type { CreateThreadInput, EffortLevel, NimisApi, PermissionMode, Project, Settings } from "@shared/types";
+import type { CreateThreadInput, EffortLevel, NimisApi, PermissionMode, Project, QueueSend, Settings } from "@shared/types";
 import type { Backend } from "./backend";
 import type { Relauncher } from "./relaunch";
 
@@ -33,6 +33,12 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     reorderThreads: (projectId: string, ids: string[]) => backend.reorderThreads(projectId, ids),
     createThread: (input: CreateThreadInput) => backend.createThread(input),
     sendMessage: (threadId: string, text: string) => backend.sendMessage(threadId, text),
+    getQueue: (threadId: string) => backend.getQueue(threadId),
+    updateQueuedMessage: (id: string, patch: { text?: string; editing?: boolean }) => backend.updateQueuedMessage(id, patch),
+    removeQueuedMessage: (id: string) => backend.removeQueuedMessage(id),
+    reorderQueue: (threadId: string, ids: string[]) => backend.reorderQueue(threadId, ids),
+    sendQueuedMessage: (id: string, how: QueueSend) => backend.sendQueuedMessage(id, how),
+    resumeQueue: (threadId: string) => backend.resumeQueue(threadId),
     interruptThread: (threadId: string) => backend.interruptThread(threadId),
     setPermissionMode: (threadId: string, mode: PermissionMode) => backend.setPermissionMode(threadId, mode),
     setEffort: (threadId: string, effort: EffortLevel) => backend.setEffort(threadId, effort),

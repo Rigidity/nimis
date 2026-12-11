@@ -53,8 +53,12 @@ export interface RunnerHooks {
 
 /** One live agent session for a thread. ThreadRunner is the real one; the sandbox can swap in a fake. */
 export interface AgentRunner {
-  /** Queues a user message; `uuid` comes back in the `user_message_uuids` of the result that consumed it. */
-  send(text: string, uuid: string): void;
+  /**
+   * Queues a user message; `uuid` comes back in the `user_message_uuids` of the result that consumed it.
+   * Priority "next" asks Claude Code to fold it into the running turn after the current step (steering),
+   * as it does for a message typed mid-turn.
+   */
+  send(text: string, uuid: string, priority?: "next"): void;
   interrupt(): Promise<void>;
   setPermissionMode(mode: PermissionMode): Promise<void>;
   setEffort(effort: EffortLevel): Promise<void>;
@@ -127,12 +131,13 @@ export class ThreadRunner implements AgentRunner {
     })();
   }
 
-  send(text: string, uuid: string): void {
+  send(text: string, uuid: string, priority?: "next"): void {
     this.queue.push({
       type: "user",
       message: { role: "user", content: text },
       parent_tool_use_id: null,
       uuid: uuid as SDKUserMessage["uuid"],
+      ...(priority ? { priority } : {}),
     });
   }
 

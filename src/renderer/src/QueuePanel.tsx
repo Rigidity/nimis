@@ -1,0 +1,283 @@
+import { ChevronDown, ChevronUp, CornerDownRight, GripVertical, ListOrdered, Pencil, Play, SendHorizontal, TriangleAlert, X, Zap } from "lucide-react";
+import { type DragEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import type { QueuedMessage, QueueSend, ThreadQueue } from "@shared/types";
+import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Textarea } from "@/components/ui/textarea";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Shimmer } from "@/components/ai-elements/shimmer";
+import { cn } from "@/lib/utils";
+import { queueHint } from "./queueView";
+import { type DropPlace, moveId } from "./reorder";
+
+/** A thread's queued messages, loaded once and then kept current from queue-updated events. */
+export function useThreadQueue(threadId: string): ThreadQueue | null {
+  const [queue, setQueue] = useState<ThreadQueue | null>(null);
+  useEffect(() => {
+    setQueue(null);
+    let live = false;
+    const off = window.nimis.onEvent((e) => {
+      if (e.type !== "queue-updated" || e.queue.threadId !== threadId) return;
+      live = true;
+      setQueue(e.queue);
+    });
+    // An update that arrived while this loaded is newer than what it loaded.
+    void window.nimis.getQueue(threadId).then((loaded) => {
+      if (!live) setQueue(loaded);
+    });
+    return off;
+  }, [threadId]);
+  return queue;
+}
+
+/**
+ * Messages sent while the thread was busy, above the composer. Each waits its turn, and can be
+ * reordered, edited, removed, steered into the running turn or sent now (stopping the turn).
+ * `busy`: the thread is working on a turn. `canSend`: the thread can take messages at all.
+ */
+export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: string; busy: boolean; canSend: boolean; onError: (err: unknown) => void }) {
+  const queue = useThreadQueue(threadId);
+  /** The message open in this window's editor, and its draft. */
+  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  const [dragging, setDragging] = useState<string | null>(null);
+  const [drop, setDrop] = useState<{ id: string; place: DropPlace } | null>(null);
+  const items = queue?.items ?? [];
+
+  // The editor holds its message back; leaving the thread (or closing the window) lets it go as it was.
+  const editingId = editing?.id;
+  useEffect(() => {
+    if (!editingId) return;
+    const release = () => void window.nimis.updateQueuedMessage(editingId, { editing: false }).catch(() => {});
+    window.addEventListener("beforeunload", release);
+    return () => {
+      window.removeEventListener("beforeunload", release);
+    };
+  }, [editingId]);
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
+  useEffect(() => () => {
+    const open = editingRef.current;
+    if (open) void window.nimis.updateQueuedMessage(open.id, { editing: false }).catch(() => {});
+  }, []);
+  // Removed from another window while open here.
+  useEffect(() => {
+    if (editing && queue && !queue.items.some((m) => m.id === editing.id)) setEditing(null);
+  }, [queue, editing]);
+
+  if (!queue || !items.length) return null;
+
+  const run = (p: Promise<unknown>) => void p.catch(onError);
+  const startEditing = (m: QueuedMessage) => {
+    // One editor at a time: opening another lets the first go as it was.
+    if (editing && editing.id !== m.id) run(window.nimis.updateQueuedMessage(editing.id, { editing: false }));
+    setEditing({ id: m.id, text: m.text });
+    run(window.nimis.updateQueuedMessage(m.id, { editing: true }));
+  };
+  const cancelEditing = () => {
+    if (!editing) return;
+    run(window.nimis.updateQueuedMessage(editing.id, { editing: false }));
+    setEditing(null);
+  };
+  const saveEditing = () => {
+    if (!editing?.text.trim()) return;
+    run(window.nimis.updateQueuedMessage(editing.id, { text: editing.text }));
+    setEditing(null);
+  };
+  const reorder = (ids: string[]) => run(window.nimis.reorderQueue(threadId, ids));
+  const ids = items.map((m) => m.id);
+  const move = (id: string, by: -1 | 1) => {
+    const i = ids.indexOf(id);
+    const target = ids[i + by];
+    if (target) reorder(moveId(ids, id, target, by < 0 ? "before" : "after"));
+  };
+
+  const onDragOver = (e: DragEvent<HTMLElement>, id: string) => {
+    if (!dragging) return;
+    e.preventDefault();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const place: DropPlace = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+    const next = moveId(ids, dragging, id, place) !== ids ? { id, place } : null;
+    if (next?.id !== drop?.id || next?.place !== drop?.place) setDrop(next);
+  };
+  const onDrop = (e: DragEvent<HTMLElement>) => {
+    e.preventDefault();
+    if (dragging && drop) {
+      const next = moveId(ids, dragging, drop.id, drop.place);
+      if (next !== ids) reorder(next);
+    }
+    setDragging(null);
+    setDrop(null);
+  };
+
+  const hint = queueHint(queue, busy);
+  return (
+    <div className="mb-2 rounded-xl border bg-muted/40 p-1.5 shadow-sm" aria-label="Queued messages">
+      <div className="flex items-center gap-2 px-2 pt-0.5 pb-1.5 text-xs">
+        <span className="flex shrink-0 items-center gap-1.5 font-medium text-foreground">
+          <ListOrdered className="size-3.5" />
+          {items.length} queued
+        </span>
+        <span className={cn("flex min-w-0 flex-1 items-center gap-1.5", hint.tone === "warning" ? "text-warning" : "text-muted-foreground")}>
+          {hint.tone === "warning" && <TriangleAlert className="size-3.5 shrink-0" />}
+          <span className="min-w-0">{hint.text}</span>
+        </span>
+        {queue.paused && (
+          <Button size="xs" variant="outline" className="shrink-0" disabled={!canSend} onClick={() => run(window.nimis.resumeQueue(threadId))}>
+            <Play /> Resume
+          </Button>
+        )}
+      </div>
+      <ol className="flex flex-col gap-1">
+        {items.map((m, i) => (
+          <li
+            key={m.id}
+            className={cn("group relative flex items-start gap-1 rounded-lg border bg-card py-1.5 pr-1.5 pl-0.5 text-sm", dragging === m.id && "opacity-50")}
+            onDragOver={(e) => onDragOver(e, m.id)}
+            onDrop={onDrop}
+          >
+            {drop?.id === m.id && <span className={cn("pointer-events-none absolute inset-x-2 z-10 h-0.5 rounded-full bg-primary", drop.place === "before" ? "-top-[3px]" : "-bottom-[3px]")} />}
+            <span
+              className={cn("mt-0.5 flex h-6 w-4 shrink-0 items-center justify-center text-muted-foreground/60", editing?.id !== m.id && "cursor-grab hover:text-foreground")}
+              draggable={editing?.id !== m.id}
+              onDragStart={(e) => {
+                e.dataTransfer.effectAllowed = "move";
+                const row = e.currentTarget.parentElement;
+                if (row) e.dataTransfer.setDragImage(row, 16, 16);
+                setDragging(m.id);
+              }}
+              onDragEnd={() => {
+                setDragging(null);
+                setDrop(null);
+              }}
+              aria-hidden
+            >
+              <GripVertical className="size-3.5" />
+            </span>
+            {editing?.id === m.id ? (
+              <QueueEditor text={editing.text} onChange={(text) => setEditing({ id: m.id, text })} onSave={saveEditing} onCancel={cancelEditing} />
+            ) : (
+              <>
+                <div className="min-w-0 flex-1 py-0.5">
+                  <p className="line-clamp-3 break-words whitespace-pre-wrap">{m.text}</p>
+                  {m.sending && <Shimmer className="text-xs">Stopping the turn to send this…</Shimmer>}
+                  {m.editing && !m.sending && (
+                    <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                      <Pencil className="size-3" /> Being edited in another window, so it's held.
+                      <Button size="xs" variant="link" className="h-auto p-0 text-xs" onClick={() => startEditing(m)}>
+                        Edit here
+                      </Button>
+                    </p>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-0.5">
+                  <div className="flex items-center opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                    <QueueIcon label="Move up" disabled={i === 0} onClick={() => move(m.id, -1)}>
+                      <ChevronUp />
+                    </QueueIcon>
+                    <QueueIcon label="Move down" disabled={i === items.length - 1} onClick={() => move(m.id, 1)}>
+                      <ChevronDown />
+                    </QueueIcon>
+                    <QueueIcon label="Edit" disabled={m.sending} onClick={() => startEditing(m)}>
+                      <Pencil />
+                    </QueueIcon>
+                    <QueueIcon label="Remove" onClick={() => run(window.nimis.removeQueuedMessage(m.id))}>
+                      <X />
+                    </QueueIcon>
+                  </div>
+                  <SendMenu busy={busy} disabled={!canSend || m.editing || m.sending || items.some((x) => x.sending)} onSend={(how) => run(window.nimis.sendQueuedMessage(m.id, how))} />
+                </div>
+              </>
+            )}
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+function QueueIcon({ label, onClick, disabled, children }: { label: string; onClick: () => void; disabled?: boolean; children: ReactNode }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label={label} disabled={disabled} onClick={onClick}>
+          {children}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+/**
+ * While a turn runs: a menu of the two ways to send a message before its turn. Otherwise there's no
+ * turn to steer or stop, so one button sends it.
+ */
+function SendMenu({ busy, disabled, onSend }: { busy: boolean; disabled: boolean; onSend: (how: QueueSend) => void }) {
+  if (!busy) {
+    return (
+      <Button size="xs" variant="ghost" className="text-muted-foreground" disabled={disabled} onClick={() => onSend("now")}>
+        <SendHorizontal /> Send
+      </Button>
+    );
+  }
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button size="xs" variant="ghost" className="text-muted-foreground" disabled={disabled}>
+          <SendHorizontal /> Send <ChevronDown />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-72">
+        <DropdownMenuItem className="items-start" onSelect={() => onSend("steer")}>
+          <CornerDownRight className="mt-0.5" />
+          <div>
+            <div className="font-medium">Steer</div>
+            <div className="text-xs text-muted-foreground">Add it to the current turn. Claude reads it after the step it's on, without stopping.</div>
+          </div>
+        </DropdownMenuItem>
+        <DropdownMenuItem className="items-start" onSelect={() => onSend("now")}>
+          <Zap className="mt-0.5" />
+          <div>
+            <div className="font-medium">Send now</div>
+            <div className="text-xs text-muted-foreground">Stop the current turn, and any tool it's running, then send this right away.</div>
+          </div>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** Edits a queued message in place. Enter saves, Shift+Enter adds a line, Escape cancels. */
+function QueueEditor({ text, onChange, onSave, onCancel }: { text: string; onChange: (text: string) => void; onSave: () => void; onCancel: () => void }) {
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      onCancel();
+    } else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      onSave();
+    }
+  };
+  return (
+    <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+      <Textarea
+        autoFocus
+        className="max-h-60 min-h-14 bg-background text-sm"
+        value={text}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={onKeyDown}
+        onFocus={(e) => e.currentTarget.setSelectionRange(e.currentTarget.value.length, e.currentTarget.value.length)}
+        aria-label="Edit queued message"
+      />
+      <div className="flex items-center justify-end gap-1.5">
+        <span className="mr-auto text-xs text-muted-foreground">Held until you save or cancel.</span>
+        <Button size="xs" variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button size="xs" disabled={!text.trim()} onClick={onSave}>
+          Save
+        </Button>
+      </div>
+    </div>
+  );
+}
