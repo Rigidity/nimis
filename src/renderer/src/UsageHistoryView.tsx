@@ -110,7 +110,7 @@ export function UsageHistoryView({ onOpenThread }: { onOpenThread: (threadId: st
           </span>
         </div>
         <DayChart summary={summary} measure={measure} now={now} />
-        <p className="mt-3 text-xs text-muted-foreground">{measureNote(measure, summary)}</p>
+        <p className="mt-3 text-xs text-muted-foreground">{measureNote(measure, summary, measures.length > 1)}</p>
       </Card>
       {summary.total.turns > 0 && (
         <>
@@ -138,9 +138,11 @@ export function UsageHistoryView({ onOpenThread }: { onOpenThread: (threadId: st
   );
 }
 
-function measureNote(measure: UsageMeasure, summary: UsageSummary): string {
+/** `limits`: there are limits to pick instead of cost, so the turns were on a plan. */
+function measureNote(measure: UsageMeasure, summary: UsageSummary, limits: boolean): string {
   if (measure.kind === "cost") {
-    return "What each turn would cost at API list prices, as Claude Code reports it. On a claude.ai plan, turns use your plan's limits instead; pick a limit above to see an estimate of that. Naming threads isn't counted.";
+    const plan = limits ? " On a claude.ai plan, turns use your plan's limits instead; pick a limit above to see an estimate of that." : "";
+    return `What each turn cost at API list prices, as Claude Code reports it.${plan} Naming threads isn't counted.`;
   }
   const left = summary.unestimated ? ` ${count(summary.unestimated, "turn")} in this range had no estimate (from before nimis had learned enough, or on an API key) and aren't counted.` : "";
   return `Estimated from each turn's cost and how your plan's usage has risen with cost, as in each turn's summary. Usage from outside nimis isn't counted.${left}`;
