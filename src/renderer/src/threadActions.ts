@@ -1,6 +1,7 @@
 // Actions on a thread that the sidebar, the thread's header and the command palette all offer,
 // each reporting a failure as a toast.
 
+import type { OpenTarget } from "@shared/openIn";
 import { DEFAULT_SNOOZE_MINUTES, type EffortLevel, type PermissionMode, type Settings } from "@shared/types";
 import { showError } from "./errors";
 
@@ -21,3 +22,4 @@ export const interruptThread = (threadId: string) => window.nimis.interruptThrea
 export const setPermissionMode = (threadId: string, mode: PermissionMode) => window.nimis.setPermissionMode(threadId, mode).catch(showError);
 export const setEffort = (threadId: string, effort: EffortLevel) => window.nimis.setEffort(threadId, effort).catch(showError);
 export const setModel = (threadId: string, model: string) => window.nimis.setModel(threadId, model).catch(showError);
+export const openThreadIn = (threadId: string, target: OpenTarget) => window.nimis.openThreadIn(threadId, target).catch(showError);

@@ -9,6 +9,8 @@ import {
   CircleCheck,
   Cpu,
   FolderOpen,
+  SquareCode,
+  SquareTerminal,
   GitBranch,
   Globe,
   HardDrive,
@@ -34,10 +36,12 @@ import {
   type Thread,
   type Workspace,
 } from "@shared/types";
+import { openLabel, type OpenTarget } from "@shared/openIn";
 import { rankBy, rankThreads, type ThreadTier } from "./paletteSearch";
 import type { Shortcut } from "./shortcuts";
 import {
   interruptThread,
+  openThreadIn,
   regenerateTitle,
   setEffort,
   setModel,
@@ -117,6 +121,9 @@ export interface PaletteInput {
   openSettings: () => void;
 }
 
+const OPEN_ICONS: Record<OpenTarget, LucideIcon> = { editor: SquareCode, terminal: SquareTerminal, finder: FolderOpen };
+const OPEN_KEYWORDS: Record<OpenTarget, string[]> = { editor: ["editor", "code", "folder"], terminal: ["terminal", "shell", "folder"], finder: ["finder", "folder", "reveal"] };
+
 const TIER_HEADINGS: Record<ThreadTier, string> = { open: "Threads", snoozed: "Snoozed", settled: "Settled" };
 
 /** The groups the palette shows for what's typed, leaving out empty ones. A page needs a thread on screen. */
@@ -164,7 +171,7 @@ function rootGroups(input: PaletteInput): PaletteGroup[] {
 }
 
 /** What can be done to the thread on screen. Rename and the browser need its view. */
-function threadItems(t: Thread, { view, titling }: PaletteInput): PaletteItem[] {
+function threadItems(t: Thread, { view, titling, settings }: PaletteInput): PaletteItem[] {
   const items: PaletteItem[] = [];
   if (view) items.push({ id: "rename", label: "Rename thread", icon: Pencil, focuses: true, run: view.rename });
   items.push({ id: "regenerate", label: "Regenerate name", icon: Sparkles, disabled: titling.has(t.id), run: () => void regenerateTitle(t.id) });
@@ -194,7 +201,9 @@ function threadItems(t: Thread, { view, titling }: PaletteInput): PaletteItem[] 
       run: () => view.setBrowserOpen(!view.browserOpen),
     });
   }
-  items.push({ id: "open-folder", label: "Open thread's folder", keywords: ["finder", "worktree", "reveal"], icon: FolderOpen, run: () => void window.nimis.openPath(t.cwd) });
+  for (const target of ["editor", "terminal", "finder"] as const) {
+    items.push({ id: `open-${target}`, label: openLabel(target, settings), keywords: OPEN_KEYWORDS[target], icon: OPEN_ICONS[target], run: () => void openThreadIn(t.id, target) });
+  }
   return items;
 }
 

@@ -56,7 +56,7 @@ describe("the thread on screen's commands", () => {
 
   it("offer the idle thread's actions, and Rename and the browser once its view is there", () => {
     const t = thread("a");
-    expect(ids(input({ currentThread: t }), "This thread")).toEqual(["regenerate", "snooze", "settle", "mode", "effort", "model", "open-folder"]);
+    expect(ids(input({ currentThread: t }), "This thread")).toEqual(["regenerate", "snooze", "settle", "mode", "effort", "model", "open-editor", "open-terminal", "open-finder"]);
     expect(ids(input({ currentThread: t, view: view("a") }), "This thread")).toEqual([
       "rename",
       "regenerate",
@@ -66,7 +66,7 @@ describe("the thread on screen's commands", () => {
       "effort",
       "model",
       "browser",
-      "open-folder",
+      "open-editor", "open-terminal", "open-finder",
     ]);
   });
 
@@ -99,6 +99,11 @@ describe("the thread on screen's commands", () => {
     expect(item(i, "browser")?.label).toBe("Hide browser");
     item(i, "browser")!.run!();
     expect(i.view!.setBrowserOpen).toHaveBeenCalledWith(false);
+  });
+  it("open the thread's folder in the editor and terminal chosen in Settings, or Finder", () => {
+    const settings = { editor: "cursor", terminal: "ghostty" } as PaletteInput["settings"];
+    const i = input({ currentThread: thread("a"), settings });
+    expect(["open-editor", "open-terminal", "open-finder"].map((id) => item(i, id)?.label)).toEqual(["Open in Cursor", "Open in Ghostty", "Show in Finder"]);
   });
 });
 
