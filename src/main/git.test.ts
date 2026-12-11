@@ -2,7 +2,23 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync,
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { commit, isAlive, makeClone, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
-import { addWorktree, deleteBranch, git, isRegisteredWorktree, isValidBranchPrefix, listBranches, listWorktrees, removeWorktree, resolveBaseRef, runSetupScript, slugify, wordSlug, workAtRisk } from "./git";
+import {
+  addWorktree,
+  deleteBranch,
+  git,
+  isRegisteredWorktree,
+  isValidBranchPrefix,
+  listBranches,
+  listWorktrees,
+  pruneWorktrees,
+  removeWorktree,
+  resolveBaseRef,
+  runSetupScript,
+  slugify,
+  unpushedCommits,
+  wordSlug,
+  workAtRisk,
+} from "./git";
 
 /** A worktree on `branch`, created from the freshly fetched remote default branch like nimis does. */
 async function worktreeFromOrigin(dir: string, branch: string) {
@@ -232,12 +248,51 @@ describe("listWorktrees and listBranches", () => {
     sh(clone, "tag", "plain");
 
     const worktrees = await listWorktrees(clone);
-    expect(worktrees[0]).toEqual({ path: realpathSync(clone), branch: "main" });
+    expect(worktrees[0]).toEqual({ path: realpathSync(clone), branch: "main", prunable: false, locked: false });
     expect(worktrees.slice(1).sort((a, b) => a.path.localeCompare(b.path))).toEqual([
-      { path: realpathSync(other), branch: "test/other" },
-      { path: realpathSync(path), branch: null },
+      { path: realpathSync(other), branch: "test/other", prunable: false, locked: false },
+      { path: realpathSync(path), branch: null, prunable: false, locked: false },
     ]);
     expect((await listBranches(clone)).sort()).toEqual(["main", "plain", "test/listed", "test/other"]);
+  });
+
+  it("marks worktrees whose folders are gone, and locked ones; pruning forgets only the unlocked gone ones and keeps their branches", async () => {
+    const dir = tempDir();
+    const { clone, path } = await worktreeFromOrigin(dir, "test/gone");
+    const locked = join(dir, "wt", "locked");
+    sh(clone, "worktree", "add", "-q", "-b", "test/locked", locked);
+    sh(clone, "worktree", "lock", locked);
+    const realGone = realpathSync(path);
+    const realLocked = realpathSync(locked);
+    rmSync(path, { recursive: true, force: true });
+    rmSync(locked, { recursive: true, force: true });
+
+    const before = await listWorktrees(clone);
+    expect(before.find((w) => w.path === realGone)).toMatchObject({ prunable: true, locked: false });
+    expect(before.find((w) => w.path === realLocked)).toMatchObject({ locked: true });
+
+    await pruneWorktrees(clone);
+    const after = (await listWorktrees(clone)).map((w) => w.path);
+    expect(after).not.toContain(realGone);
+    expect(after).toContain(realLocked);
+    expect(await listBranches(clone)).toContain("test/gone");
+  });
+});
+
+describe("unpushedCommits", () => {
+  it("counts the commits no remote branch has, and gives null without a remote", async () => {
+    const dir = tempDir();
+    const { path } = await worktreeFromOrigin(dir, "test/unpushed");
+    expect(await unpushedCommits(path)).toBe(0);
+    commit(path, "a.txt", "a\n");
+    commit(path, "b.txt", "b\n");
+    expect(await unpushedCommits(path)).toBe(2);
+
+    const local = makeRepo(join(dir, "local"));
+    expect(await unpushedCommits(local)).toBeNull();
+    // A remote added but never fetched has nothing to compare with either.
+    sh(local, "remote", "add", "origin", join(dir, "nowhere.git"));
+    expect(await unpushedCommits(local)).toBeNull();
   });
 });
 

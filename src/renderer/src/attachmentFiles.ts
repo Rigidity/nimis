@@ -26,9 +26,10 @@ export function readUpload(file: File): Promise<AttachmentUpload> {
   });
 }
 
-/** A size in bytes, in words: "820 B", "14 KB", "3.2 MB". */
+/** A size in bytes, in words: "820 B", "14 KB", "3.2 MB", "1.4 GB". */
 export function fileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  if (bytes < 1024 ** 2) return `${Math.round(bytes / 1024)} KB`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 }

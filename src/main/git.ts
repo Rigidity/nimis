@@ -364,7 +364,8 @@ export async function addWorktree(repo: string, path: string, branch: string, ba
  * - a rebase, merge, cherry-pick or bisect in progress.
  */
 export async function workAtRisk(path: string): Promise<string | null> {
-  if ((await git(path, "status", "--porcelain", "--untracked-files=no")) !== "") return "it has uncommitted changes";
+  // No optional locks: a refresh of the index could collide with a session's own `git add` or commit.
+  if ((await git(path, "--no-optional-locks", "status", "--porcelain", "--untracked-files=no")) !== "") return "it has uncommitted changes";
   // ls-files with only the project's .gitignore files, so personal ignore rules can't hide anything.
   if ((await git(path, "ls-files", "--others", "--exclude-per-directory=.gitignore", "--directory", "--no-empty-directory")) !== "") {
     return "it has uncommitted changes (untracked files the project's .gitignore doesn't cover)";
@@ -417,15 +418,48 @@ export async function forgetMissingWorktree(repo: string, branch: string | null,
   return deleteBranch(repo, branch, startedAt);
 }
 
-/** `repo`'s worktrees, the main checkout first, with the branch each has checked out (null when detached). */
-export async function listWorktrees(repo: string): Promise<{ path: string; branch: string | null }[]> {
+/** One of a repository's worktrees, as `git worktree list` gives it. */
+export interface WorktreeEntry {
+  path: string;
+  /** The branch it has checked out, or null when detached. */
+  branch: string | null;
+  /** Its folder is gone: `git worktree prune` would forget it. */
+  prunable: boolean;
+  /** Locked with `git worktree lock`: git won't remove or prune it. */
+  locked: boolean;
+}
+
+/** `repo`'s worktrees, the main checkout first. */
+export async function listWorktrees(repo: string): Promise<WorktreeEntry[]> {
   const list = await git(repo, "worktree", "list", "--porcelain");
-  const worktrees: { path: string; branch: string | null }[] = [];
+  const worktrees: WorktreeEntry[] = [];
   for (const line of list.split("\n")) {
-    if (line.startsWith("worktree ")) worktrees.push({ path: line.slice("worktree ".length), branch: null });
-    else if (line.startsWith("branch refs/heads/") && worktrees.length) worktrees[worktrees.length - 1].branch = line.slice("branch refs/heads/".length);
+    if (line.startsWith("worktree ")) {
+      worktrees.push({ path: line.slice("worktree ".length), branch: null, prunable: false, locked: false });
+      continue;
+    }
+    const last = worktrees.at(-1);
+    if (!last) continue;
+    if (line.startsWith("branch refs/heads/")) last.branch = line.slice("branch refs/heads/".length);
+    else if (line === "prunable" || line.startsWith("prunable ")) last.prunable = true;
+    else if (line === "locked" || line.startsWith("locked ")) last.locked = true;
   }
   return worktrees;
+}
+
+/** Forgets the worktrees whose folders are gone (except locked ones). Touches no branch or file. */
+export async function pruneWorktrees(repo: string): Promise<void> {
+  await git(repo, "worktree", "prune");
+}
+
+/**
+ * How many commits a checkout's HEAD has that no remote-tracking branch contains, or null when the
+ * repository has no remote, or none of its branches have been fetched.
+ */
+export async function unpushedCommits(path: string): Promise<number | null> {
+  // Without any remote branch fetched, every commit would count: there's nothing to compare with.
+  if (!(await defaultRemote(path)) || !(await git(path, "for-each-ref", "--count=1", "refs/remotes/"))) return null;
+  return Number(await git(path, "rev-list", "--count", "HEAD", "--not", "--remotes"));
 }
 
 /** `repo`'s local branches. */

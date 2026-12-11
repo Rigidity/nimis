@@ -1,4 +1,4 @@
-import { AlertCircle, Bot, CircleStop, PanelRightOpen, FilePen, FileText, FolderGit2, GitFork, Globe, ListTodo, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, type LucideIcon } from "lucide-react";
+import { AlertCircle, Bot, CircleStop, PanelRightOpen, FilePen, FileText, FolderGit2, GitFork, Globe, HardDrive, ListTodo, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, type LucideIcon } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, type StoredEvent } from "@shared/types";
@@ -560,6 +560,16 @@ const ItemList = memo(function ItemList({
         return <LinkedRow key={item.key} link={item.link} />;
       case "auto-settled":
         return <AutoSettledRow key={item.key} links={item.links} />;
+      case "worktree-removed":
+        return (
+          <div key={item.key} className="flex min-w-0 items-start gap-1.5 px-1 text-xs text-muted-foreground">
+            <HardDrive className="mt-px size-3.25 shrink-0" />
+            <span className="min-w-0">
+              Removed the worktree <code className="break-all">{item.path}</code> to free disk space.
+              {item.branch && (item.branchKept ? ` Its branch ${item.branch} was kept: it has commits that aren't merged.` : ` Its branch ${item.branch} was deleted.`)}
+            </span>
+          </div>
+        );
       case "error":
         return <ErrorRow key={item.key} text={item.text} />;
       case "resumed": {

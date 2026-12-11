@@ -42,6 +42,7 @@ export function forkPoints(events: readonly StoredEvent[]): ForkPoint[] {
       case "usage":
       case "linked":
       case "auto-settled":
+      case "worktree-removed":
         break;
       case "sdk": {
         const m = event.message as Message;

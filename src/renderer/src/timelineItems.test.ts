@@ -67,6 +67,9 @@ describe("buildItems", () => {
     const merged = { ...link, state: "merged" };
     const settled = buildItems(stored(toolUse("a"), { kind: "auto-settled", links: [merged] }));
     expect(settled.at(-1)).toEqual({ kind: "auto-settled", key: "2", links: [merged] });
+    // And where disk cleanup removed its worktree.
+    const removed = buildItems(stored(toolUse("a"), { kind: "worktree-removed", path: "/w/x", branch: "b", branchKept: true }));
+    expect(removed.at(-1)).toEqual({ kind: "worktree-removed", key: "2", path: "/w/x", branch: "b", branchKept: true });
   });
 
   it("gives a turn's summary the usage recorded for it, and no later turn's", () => {

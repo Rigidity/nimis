@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { PermissionResult, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import {
@@ -69,14 +69,19 @@ import {
   listRemoteBranches,
   listRemotes,
   listWorktrees,
+  pruneWorktrees,
   realPath,
   removeWorktree,
   resolveBaseRef,
   runSetupScript,
   slugify,
+  unpushedCommits,
   wordSlug,
   workAtRisk,
+  type WorktreeEntry,
 } from "./git";
+import { measureFolder } from "./disk";
+import { mapLimit } from "@shared/mapLimit";
 import {
   type Detection,
   type FoundLink,
@@ -103,7 +108,7 @@ import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
 import { messageContent, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
-import type { ChangeSection, ChangeTotals, PrStatus, ThreadChanges } from "@shared/types";
+import type { ChangeSection, ChangeTotals, DiskWorktree, PrStatus, PruneResult, ThreadChanges, WorktreeSize } from "@shared/types";
 import { type AgentRunner, readTranscript, type RunnerFactory, type SafetyCheck, ThreadRunner, type TranscriptReader } from "./runner";
 import { answeredUuids, commandOf, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
@@ -384,6 +389,37 @@ class ThreadKeptError extends Error {
 }
 
 /**
+ * A path to compare worktrees by: its folder with symlinks resolved, as git lists worktrees, even once
+ * the worktree itself is gone (when realPath can't resolve it).
+ */
+function diskPathKey(path: string): string {
+  return join(realPath(dirname(path)), basename(path));
+}
+
+/** A folder in use (see Backend.usedPaths): its diskPathKey, and the thread using it (null for a project's own). */
+interface UsedPath {
+  key: string;
+  threadId: string | null;
+}
+
+/**
+ * Whether a folder in `used` that isn't `owner`'s is this worktree or inside it, so removing the worktree
+ * would pull that folder out from under its project or thread.
+ */
+function usedByOthers(worktreePath: string, owner: Thread | null, used: UsedPath[]): boolean {
+  const key = diskPathKey(worktreePath);
+  return used.some((u) => u.threadId !== owner?.id && (u.key === key || u.key.startsWith(key + sep)));
+}
+
+/** A worktree disk cleanup looks after: its project, what git lists for it, its thread, and whether its folder is gone. */
+interface DiskEntry {
+  project: Project;
+  entry: WorktreeEntry;
+  thread: Thread | null;
+  missing: boolean;
+}
+
+/**
  * The repository and number of a GitHub link worth asking GitHub about: one not yet merged or closed,
  * with a number GitHub could have (one it can't would fail the whole repository's query). Else null.
  */
@@ -465,6 +501,13 @@ export class Backend {
   private branchNames = new Map<string, string>();
   /** Threads the cleanup sweep is deleting right now. */
   private cleaningUp = new Set<string>();
+  /**
+   * Settled threads whose worktree disk cleanup is removing right now (see removeDiskWorktree). Each is
+   * also in `deleting` meanwhile, so nothing starts a session in the worktree as it goes.
+   */
+  private freeing = new Set<string>();
+  /** Worktrees no thread has that disk cleanup is removing right now, by path. */
+  private removingOrphans = new Set<string>();
   /** When cleanup last tried each settled thread, so one it couldn't delete isn't tried every sweep. */
   private cleanupTried = new Map<string, number>();
   /** The sweep in progress, if any; sweeps never overlap. */
@@ -1602,6 +1645,7 @@ export class Backend {
   /** Throws if a message can't be sent to the thread now. */
   private checkCanSend(thread: Thread): void {
     if (isSettingUp(thread.status)) throw new Error("This thread is still being set up.");
+    if (this.freeing.has(thread.id)) throw new Error("This thread's worktree is being removed.");
     if (this.deleting.has(thread.id)) throw new Error("This thread is being deleted.");
     if (thread.workspace === "worktree" && !thread.worktreePath) {
       // Running it anyway would put Claude in the project's main checkout, next to the user's own work.
@@ -2524,6 +2568,7 @@ export class Backend {
     const thread = this.mustThread(threadId);
     this.cancelSettleAfterTurn(threadId);
     if (thread.settledAt === null) return;
+    if (this.freeing.has(threadId)) throw new Error("This thread's worktree is being removed.");
     // Cleanup may be deleting it right now; taking it back must not leave you a thread about to vanish.
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
     this.cleanupTried.delete(threadId);
@@ -2666,6 +2711,8 @@ export class Backend {
 
   deleteThread(threadId: string, removeWorktreeToo: boolean): Promise<{ keptBranch: string | null }> {
     const inProgress = this.deleting.get(threadId);
+    // Disk cleanup is removing its worktree but keeping the thread: delete it once that's done.
+    if (inProgress && this.freeing.has(threadId)) return inProgress.catch(() => {}).then(() => this.deleteThread(threadId, removeWorktreeToo));
     // Cleanup is removing the worktree this delete was asked to keep, so it can't promise that.
     if (inProgress && this.cleaningUp.has(threadId) && !removeWorktreeToo) {
       return Promise.reject(new Error("Cleanup is removing this thread and its worktree right now. Try again in a moment if it's still here."));
@@ -2681,6 +2728,39 @@ export class Backend {
     return deletion;
   }
 
+  /**
+   * Stops the thread's session and removes its worktree (if `remove` names one) and then its branch,
+   * unless the branch has unmerged commits; resolves with whether the branch was kept. Refuses, with a
+   * ThreadKeptError, if removing it would lose work: before stopping anything, so a removal that can't
+   * happen leaves the session running, and again once it has stopped. If git gets partway, the thread
+   * is left in error without a worktree, saying which files are left, so cleanup leaves it alone.
+   */
+  private async stopAndRemoveWorktree(thread: Thread, remove: { repo: string; worktreePath: string } | null): Promise<boolean> {
+    const refuseIfAtRisk = async () => {
+      const risk = remove && (await workAtRisk(remove.worktreePath));
+      if (risk) throw new ThreadKeptError(`The worktree wasn't removed because ${risk}.`);
+    };
+    await refuseIfAtRisk();
+    // Wait for the session to exit (within reason), so nothing it ran is still writing to the worktree.
+    await Promise.race([this.stopRunner(thread.id), new Promise((r) => setTimeout(r, STOP_TIMEOUT_MS))]);
+    if (!remove) return false;
+    // The session may have written something between the first check and exiting.
+    await refuseIfAtRisk();
+    try {
+      return (await removeWorktree(remove.repo, remove.worktreePath, thread.branch, forkStart(thread, false))).branchKept;
+    } catch (err) {
+      if (!(await isRegisteredWorktree(remove.repo, remove.worktreePath).catch(() => true))) {
+        // git got partway: it forgot the worktree but couldn't delete every file. Don't run here again.
+        const error = `The worktree was only partly removed: git no longer tracks it, and some files are left in ${remove.worktreePath}.`;
+        this.appendEvent(thread.id, { kind: "error", text: error });
+        this.update(thread.id, { worktreePath: null, status: "error", error, cleanupBlocked: error });
+        this.changes.forget(thread.id);
+        throw new ThreadKeptError(error);
+      }
+      throw new ThreadKeptError("Couldn't remove the worktree.", errorMessage(err));
+    }
+  }
+
   private async deleteThreadNow(threadId: string, removeWorktreeToo: boolean): Promise<{ keptBranch: string | null }> {
     // A thread on its way out needs no name, and a worktree waiting for one shouldn't hold up the delete.
     this.cancelTitling(threadId);
@@ -2689,35 +2769,10 @@ export class Backend {
     const thread = this.mustThread(threadId);
     const project = this.store.getProject(thread.projectId);
     const worktreePath = removeWorktreeToo && project && thread.worktreePath && existsSync(thread.worktreePath) ? thread.worktreePath : null;
-    const refuseIfAtRisk = async () => {
-      const risk = worktreePath && (await workAtRisk(worktreePath));
-      if (risk) throw new ThreadKeptError(`The worktree wasn't removed because ${risk}.`);
-    };
-    // Refuse before stopping anything, so a delete that can't happen leaves the session running.
     // A thread waiting to be resumed or set up again stays waiting until the delete is done (the
     // resume waits for it).
-    await refuseIfAtRisk();
-    // Wait for the session to exit (within reason), so nothing it ran is still writing to the worktree.
-    await Promise.race([this.stopRunner(threadId), new Promise((r) => setTimeout(r, STOP_TIMEOUT_MS))]);
-    let keptBranch: string | null = null;
-    if (worktreePath && project) {
-      // The session may have written something between the first check and exiting.
-      await refuseIfAtRisk();
-      try {
-        const { branchKept } = await removeWorktree(project.path, worktreePath, thread.branch, forkStart(thread, false));
-        if (branchKept) keptBranch = thread.branch;
-      } catch (err) {
-        if (!(await isRegisteredWorktree(project.path, worktreePath).catch(() => true))) {
-          // git got partway: it forgot the worktree but couldn't delete every file. Don't run here again.
-          const error = `The worktree was only partly removed: git no longer tracks it, and some files are left in ${worktreePath}.`;
-          this.appendEvent(threadId, { kind: "error", text: error });
-          this.update(threadId, { worktreePath: null, status: "error", error });
-          this.changes.forget(threadId);
-          throw new ThreadKeptError(error);
-        }
-        throw new ThreadKeptError("Couldn't remove the worktree.", errorMessage(err));
-      }
-    }
+    const branchKept = await this.stopAndRemoveWorktree(thread, worktreePath && project ? { repo: project.path, worktreePath } : null);
+    let keptBranch: string | null = branchKept ? thread.branch : null;
     if (removeWorktreeToo && project && thread.worktreePath && !worktreePath) {
       // The folder was deleted outside nimis: there are no files to lose, but the branch is still there.
       try {
@@ -2749,6 +2804,178 @@ export class Backend {
       if (child) this.emit({ type: "thread-updated", thread: child });
     }
     return { keptBranch };
+  }
+
+  // Disk cleanup
+
+  /**
+   * The worktrees disk cleanup looks after, with the thread each belongs to: every project's worktrees
+   * (not its main checkout) that a thread has or is being created in, or that are in the worktrees
+   * folder. The user's own worktrees elsewhere are left out, so nothing here can remove them.
+   */
+  private async diskWorktreeEntries(): Promise<DiskEntry[]> {
+    const root = realPath(this.getSettings().worktreesDir);
+    const threads = this.store.listThreads();
+    const projects = this.store.listProjects();
+    const byPath = new Map<string, Thread>();
+    for (const t of threads) if (t.worktreePath) byPath.set(diskPathKey(t.worktreePath), t);
+    // A worktree being created belongs to its thread before the thread records it.
+    for (const [id, p] of Object.entries(this.pendingWorktrees())) {
+      const t = threads.find((th) => th.id === id);
+      if (t && !byPath.has(diskPathKey(p.worktreePath))) byPath.set(diskPathKey(p.worktreePath), t);
+    }
+    const used = this.usedPaths();
+    const seen = new Set<string>();
+    const found: DiskEntry[] = [];
+    for (const project of projects) {
+      const worktrees = await listWorktrees(project.path).catch(() => []);
+      // The first is the main checkout, never cleaned up.
+      for (const entry of worktrees.slice(1)) {
+        const path = diskPathKey(entry.path);
+        if (seen.has(path)) continue;
+        seen.add(path);
+        const thread = byPath.get(path) ?? null;
+        // A folder a project or a local thread uses (a project added from the worktrees folder, say) is theirs.
+        if (!thread && usedByOthers(entry.path, null, used)) continue;
+        if (thread || path.startsWith(root + sep)) found.push({ project, entry, thread, missing: entry.prunable || !existsSync(entry.path) });
+      }
+    }
+    return found;
+  }
+
+  /** See NimisApi.listDiskWorktrees. */
+  async listDiskWorktrees(): Promise<DiskWorktree[]> {
+    const entries = await this.diskWorktreeEntries();
+    const used = this.usedPaths();
+    return mapLimit(entries, 6, async ({ project, entry, thread, missing }) => {
+      const [atRisk, unpushed] = missing
+        ? [null, null]
+        : await Promise.all([
+            workAtRisk(entry.path).catch((err) => `nimis couldn't check it for uncommitted work (${errorMessage(err)})`),
+            unpushedCommits(entry.path).catch(() => null),
+          ]);
+      return {
+        projectId: project.id,
+        path: entry.path,
+        branch: entry.branch,
+        thread: thread && { id: thread.id, title: thread.title, status: thread.status, settled: thread.settledAt !== null },
+        missing,
+        locked: entry.locked,
+        atRisk,
+        unpushed,
+        notRemovable: this.whyNotRemovable(entry, thread, missing, used),
+      };
+    });
+  }
+
+  /** Why disk cleanup won't remove this worktree, or null if it will (when nothing would be lost). */
+  private whyNotRemovable(entry: WorktreeEntry, thread: Thread | null, missing: boolean, used: UsedPath[]): string | null {
+    if (missing) return "Its folder is already gone. Prune to have git forget it.";
+    if (entry.locked) return "It's locked with git worktree lock.";
+    if (usedByOthers(entry.path, thread, used)) return "A project, or another thread, uses this folder or one inside it.";
+    if (thread) {
+      if (this.freeing.has(thread.id)) return "It's being removed.";
+      if (this.deleting.has(thread.id)) return "Its thread is being deleted.";
+      if (thread.settledAt === null) return "Its thread isn't settled.";
+      if (thread.worktreePath === null || diskPathKey(thread.worktreePath) !== diskPathKey(entry.path)) return "Its thread is still being set up.";
+      if (this.scheduler.targets(thread.id)) return "A schedule sends messages to its thread.";
+    } else if (this.removingOrphans.has(diskPathKey(entry.path))) {
+      return "It's being removed.";
+    }
+    return null;
+  }
+
+  /**
+   * The folders in use, as disk cleanup compares them: every project's, and every thread's worktree (or,
+   * for a local thread, the folder it runs in), with the thread it's for.
+   */
+  private usedPaths(): UsedPath[] {
+    return [
+      ...this.store.listProjects().map((p) => ({ key: diskPathKey(p.path), threadId: null })),
+      ...this.store.listThreads().flatMap((t) => {
+        const folder = t.worktreePath ?? (t.workspace === "local" ? t.cwd : null);
+        return folder ? [{ key: diskPathKey(folder), threadId: t.id }] : [];
+      }),
+    ];
+  }
+
+  /** The entry for `path` among the worktrees disk cleanup looks after; throws if it isn't one. */
+  private async diskWorktree(path: string) {
+    const key = diskPathKey(path);
+    const found = (await this.diskWorktreeEntries()).find((e) => diskPathKey(e.entry.path) === key);
+    if (!found) throw new Error("That isn't one of the worktrees nimis looks after (or it's already gone).");
+    return found;
+  }
+
+  /** See NimisApi.measureWorktree. */
+  async measureWorktree(path: string): Promise<WorktreeSize> {
+    const { entry, missing } = await this.diskWorktree(path);
+    if (missing) return { bytes: 0, buildBytes: 0 };
+    return measureFolder(entry.path);
+  }
+
+  /** See NimisApi.removeDiskWorktree. */
+  async removeDiskWorktree(path: string): Promise<{ keptBranch: string | null }> {
+    const { project, entry, thread: listed, missing } = await this.diskWorktree(path);
+    // Read again: the user may have taken the thread back (and written to it) while git listed worktrees.
+    // From here to removeSettledWorktree nothing awaits, so the check holds until the thread is guarded.
+    const thread = listed && (this.store.getThread(listed.id) ?? null);
+    if (listed && !thread) throw new Error("Its thread was just deleted.");
+    const reason = this.whyNotRemovable(entry, thread, missing, this.usedPaths());
+    if (reason) throw new Error(reason);
+    if (thread) return this.removeSettledWorktree(thread.id, project);
+    const key = diskPathKey(entry.path);
+    this.removingOrphans.add(key);
+    try {
+      const risk = await workAtRisk(entry.path);
+      if (risk) throw new Error(`It wasn't removed because ${risk}.`);
+      const { branchKept } = await removeWorktree(project.path, entry.path, entry.branch);
+      return { keptBranch: branchKept ? entry.branch : null };
+    } finally {
+      this.removingOrphans.delete(key);
+    }
+  }
+
+  /**
+   * Removes a settled thread's worktree, keeping the thread (settled, with its history) and its branch
+   * if it has unmerged commits. Refuses if that would lose work, as Delete does. Meanwhile the thread
+   * counts as being deleted, so nothing can start a session in the worktree; a Delete waits for it.
+   */
+  private removeSettledWorktree(threadId: string, project: Project): Promise<{ keptBranch: string | null }> {
+    const removal = this.removeSettledWorktreeNow(threadId, project).finally(() => {
+      this.freeing.delete(threadId);
+      this.deleting.delete(threadId);
+      if (!this.quitting) this.wakeSnoozed();
+    });
+    this.freeing.add(threadId);
+    this.deleting.set(threadId, removal);
+    return removal;
+  }
+
+  private async removeSettledWorktreeNow(threadId: string, project: Project): Promise<{ keptBranch: string | null }> {
+    const thread = this.mustThread(threadId);
+    const worktreePath = thread.worktreePath!;
+    let branchKept: boolean;
+    try {
+      branchKept = await this.stopAndRemoveWorktree(thread, { repo: project.path, worktreePath });
+    } catch (err) {
+      // The thread is being kept either way; say only what happened to the worktree.
+      throw new Error(err instanceof ThreadKeptError ? err.reason : errorMessage(err));
+    }
+    this.appendEvent(threadId, { kind: "worktree-removed", path: worktreePath, branch: thread.branch, branchKept });
+    // Cleanup can delete the thread later as usual: it has no worktree left to refuse over.
+    this.update(threadId, { worktreePath: null, cleanupBlocked: null, updatedAt: this.store.getThread(threadId)?.updatedAt ?? thread.updatedAt });
+    this.changes.forget(threadId);
+    return { keptBranch: branchKept ? thread.branch : null };
+  }
+
+  /** See NimisApi.pruneMissingWorktrees. */
+  async pruneMissingWorktrees(): Promise<PruneResult> {
+    const missing = (await this.diskWorktreeEntries()).filter(({ entry, missing }) => missing && !entry.locked);
+    const projects = new Map(missing.map(({ project }) => [project.id, project]));
+    for (const project of projects.values()) await pruneWorktrees(project.path);
+    const left = new Set((await this.diskWorktreeEntries()).map(({ entry }) => diskPathKey(entry.path)));
+    return { pruned: missing.filter(({ entry }) => !left.has(diskPathKey(entry.path))).length };
   }
 
   // Approvals
