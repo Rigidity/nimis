@@ -262,6 +262,12 @@ export interface ThreadQueue {
 /** How to send a queued message before its turn: into the running turn, or by stopping it. */
 export type QueueSend = "steer" | "now";
 
+/** The most words a generated thread name may have, unless the user picks another limit. */
+export const DEFAULT_TITLE_WORDS = 4;
+
+/** The fewest and most words the title length setting allows. */
+export const TITLE_WORDS_RANGE = { min: 2, max: 10 } as const;
+
 export interface Settings {
   /** Prefix for branches nimis creates, e.g. "nimis/" or "yourname/". */
   branchPrefix: string;
@@ -272,6 +278,8 @@ export interface Settings {
   defaultEffort: EffortLevel;
   /** Name threads from what they're about, and rename them as the work moves on. */
   autoTitle: boolean;
+  /** The most words a generated thread name may have. */
+  titleMaxWords: number;
   /** Delete settled threads (with their worktrees and branches, if no work would be lost) after a while. */
   cleanUpSettled: boolean;
   /** How long a thread stays settled before it's cleaned up, in hours. */

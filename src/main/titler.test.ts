@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, Thread, ThreadEvent } from "@shared/types";
-import { buildTitleContext, parseTitleReply, renderTitlePrompt, titleDue } from "./titler";
+import { buildTitleContext, parseBranchReply, parseTitleReply, renderTitlePrompt, titleDue, titleSystemPrompt } from "./titler";
 
 const thread = {
   id: "t",
@@ -109,6 +109,8 @@ describe("parseTitleReply", () => {
     ["\n\n  Speed up startup  ", "Speed up startup"],
     ["NOW: Fixing the sandbox port check.\nNAME: Fix sandbox port check", "Fix sandbox port check"],
     ["NOW: Something.\nFix it anyway", "Fix it anyway"],
+    ["NOW: Something.\nBRANCH: fix-it\nFix it anyway", "Fix it anyway"],
+    ["NOW: Something.\nNAME: Fix it\nBRANCH: fix-it", "Fix it"],
   ])("reads %j as %j", (reply, title) => {
     expect(parseTitleReply(reply, "Current")).toBe(title);
   });
@@ -124,6 +126,30 @@ describe("parseTitleReply", () => {
     expect(() => parseTitleReply(" \n ", "Current")).toThrow(/empty/);
     expect(() => parseTitleReply('""', "Current")).toThrow(/empty/);
     expect(parseTitleReply("w ".repeat(100), "Current")!.length).toBeLessThanOrEqual(80);
+  });
+});
+
+describe("parseBranchReply", () => {
+  it.each([
+    ["NOW: x\nNAME: Fix login redirect\nBRANCH: fix-login-loop", "fix-login-loop"],
+    ["NAME: KEEP\nbranch:  `Fix Login Loop` ", "fix-login-loop"],
+    ["BRANCH: nimis/fix-login", "fix-login"],
+    ["BRANCH: " + "word-".repeat(20), "word-word-word-word-word-word"],
+  ])("reads %j as %j", (reply, branch) => {
+    expect(parseBranchReply(reply)).toBe(branch);
+  });
+
+  it("gives null when there's no usable branch line", () => {
+    expect(parseBranchReply("NAME: Fix login redirect")).toBeNull();
+    expect(parseBranchReply("NAME: Fix\nBRANCH: ???")).toBeNull();
+  });
+});
+
+describe("titleSystemPrompt", () => {
+  it("asks for at most the configured number of words, and for a branch name", () => {
+    expect(titleSystemPrompt(3)).toContain("2 to 3 words, at most 24 characters");
+    expect(titleSystemPrompt(2)).toContain("1 or 2 words");
+    expect(titleSystemPrompt(4)).toContain("BRANCH: <the branch name>");
   });
 });
 

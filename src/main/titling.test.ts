@@ -108,6 +108,35 @@ describe("thread titles", () => {
     await settled(t, thread.id);
   });
 
+  it("names the branch with the title model's shorter branch name, and gives it the length setting", async () => {
+    const s = scriptedTitler(() => "NOW: Adding a dark mode toggle.\nNAME: Add dark mode toggle to settings\nBRANCH: dark-mode", 300);
+    const t = await makeProject({ titler: s.titler });
+    await t.backend.updateSettings({ titleMaxWords: 6 });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "can we get a dark mode switch in settings?", workspace: "worktree" });
+    await waitFor(() => t.thread(thread.id)!.branch !== null, "the worktree");
+    expect(t.thread(thread.id)).toMatchObject({ branch: "test/dark-mode", title: "Add dark mode toggle to settings" });
+    expect(s.requests[0].maxWords).toBe(6);
+    await settled(t, thread.id);
+  });
+
+  it("names the branch after a title the user set during the wait, not the model's branch name", async () => {
+    const s = scriptedTitler(() => "NAME: Generated\nBRANCH: generated-branch", 300);
+    const t = await makeProject({ titler: s.titler, backend: { branchNameWaitMs: 2000 } });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "placeholder words", workspace: "worktree" });
+    await waitFor(() => t.backend.titlingThreads().includes(thread.id), "naming to start");
+    await t.backend.renameThread(thread.id, "My own name");
+    await waitFor(() => t.thread(thread.id)!.branch !== null, "the worktree");
+    expect(t.thread(thread.id)!.branch).toBe("test/my-own-name");
+    await settled(t, thread.id);
+  });
+
+  it("rejects a title length outside the allowed range", async () => {
+    const t = await makeProject({ titler: scriptedTitler(() => "x").titler });
+    await expect(t.backend.updateSettings({ titleMaxWords: 1 })).rejects.toThrow(/title length/);
+    await expect(t.backend.updateSettings({ titleMaxWords: 4.5 })).rejects.toThrow(/title length/);
+    expect((await t.backend.updateSettings({ titleMaxWords: 3 })).titleMaxWords).toBe(3);
+  });
+
   it("waits for a name the user asked for during the wait, not the one it replaced", async () => {
     const s = scriptedTitler((_ctx, n) => (n === 1 ? "First try" : "Asked for"), 300);
     const t = await makeProject({ titler: s.titler, backend: { branchNameWaitMs: 2000 } });

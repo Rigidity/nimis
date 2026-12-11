@@ -23,6 +23,8 @@ import {
   type ThreadLink,
   type ThreadQueue,
   cleanupDueAt,
+  DEFAULT_TITLE_WORDS,
+  TITLE_WORDS_RANGE,
   isBusy,
   isSettingUp,
   resultFailed,
@@ -99,7 +101,15 @@ const AUTO_RESUMED_KEY = "autoResumed";
  */
 const PENDING_WORKTREES_KEY = "pendingWorktrees";
 type PendingWorktrees = Record<string, { branch: string; worktreePath: string }>;
-import { buildTitleContext, parseTitleReply, SdkTitler, type TitleReply, titleDue, type Titler } from "./titler";
+import {
+  buildTitleContext,
+  parseBranchReply,
+  parseTitleReply,
+  SdkTitler,
+  type TitleReply,
+  titleDue,
+  type Titler,
+} from "./titler";
 
 /** How long a delete waits for a stopped session to exit before removing its worktree anyway. */
 const STOP_TIMEOUT_MS = 5000;
@@ -178,6 +188,7 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultPermissionMode: "default",
   defaultEffort: "medium",
   autoTitle: true,
+  titleMaxWords: DEFAULT_TITLE_WORDS,
   cleanUpSettled: true,
   cleanUpSettledAfterHours: 72,
   resumeOnLaunch: true,
@@ -287,6 +298,12 @@ export class Backend {
    * finishes, they're checked again, so (say) the rename after the first turn isn't skipped.
    */
   private retitleAfter = new Set<string>();
+  /**
+   * The branch name the title model suggested with a thread's latest generated title, for a worktree
+   * not created yet. Kept in memory only: after a restart, or once the user names the thread, the
+   * branch is named after the title instead.
+   */
+  private branchNames = new Map<string, string>();
   /** Threads the cleanup sweep is deleting right now. */
   private cleaningUp = new Set<string>();
   /** When cleanup last tried each settled thread, so one it couldn't delete isn't tried every sweep. */
@@ -679,6 +696,10 @@ export class Backend {
     if (hours !== undefined && !(typeof hours === "number" && Number.isFinite(hours) && hours > 0)) {
       throw new Error("The cleanup delay must be a positive number of hours.");
     }
+    const words = patch.titleMaxWords;
+    if (words !== undefined && !(Number.isInteger(words) && words >= TITLE_WORDS_RANGE.min && words <= TITLE_WORDS_RANGE.max)) {
+      throw new Error(`The title length must be a whole number of words from ${TITLE_WORDS_RANGE.min} to ${TITLE_WORDS_RANGE.max}.`);
+    }
     if (patch.branchPrefix !== undefined && !(await isValidBranchPrefix(patch.branchPrefix))) {
       throw new Error(`"${patch.branchPrefix}" can't start a git branch name. Use something like "nimis/" or "yourname/".`);
     }
@@ -969,7 +990,8 @@ export class Backend {
       // A branch "x/y" also rules out "x": git keeps them as a folder and a file.
       return branchSet.has(b) || branches.some((other) => other.startsWith(`${b}/`)) || paths.has(pathKey(path)) || existsSync(path);
     };
-    const base = slugify(this.store.getThread(threadId)?.title ?? thread.title);
+    const base = this.branchNames.get(threadId) ?? slugify(this.store.getThread(threadId)?.title ?? thread.title);
+    this.branchNames.delete(threadId);
     const folder = join(settings.worktreesDir, slugify(project.name));
     for (let n = 1; ; n++) {
       const slug = n === 1 ? base : `${base}-${n}`;
@@ -1573,8 +1595,9 @@ export class Backend {
     const project = this.store.getProject(thread.projectId);
     // A placeholder or a name the user is replacing must change; a generated one may stand.
     const allowKeep = !force && thread.titleSource === "auto";
-    const context = buildTitleContext(thread, project?.name ?? "", this.store.listEvents(threadId), allowKeep);
+    const context = buildTitleContext(thread, project?.name ?? "", this.store.listEvents(threadId), allowKeep, this.getSettings().titleMaxWords);
     let title: string | null;
+    let branchName: string | null;
     try {
       let reply: TitleReply;
       try {
@@ -1587,6 +1610,7 @@ export class Backend {
       this.countTitleCost(threadId, reply.costUsd);
       signal.throwIfAborted();
       title = parseTitleReply(reply.text, thread.title);
+      branchName = parseBranchReply(reply.text);
     } catch (err) {
       if (signal.aborted) return;
       // Don't try again until the next check is due, so a failing title model isn't run after every turn.
@@ -1597,6 +1621,12 @@ export class Backend {
     // A rename or a delete while this ran wins.
     const latest = this.store.getThread(threadId);
     if (!latest || (latest.titleSource === "user" && !force)) return;
+    // Only a worktree still to be created takes it; an existing branch is never renamed.
+    if (latest.workspace === "worktree" && !latest.branch) {
+      if (branchName) this.branchNames.set(threadId, branchName);
+      // A new title without a branch name of its own: name the branch after the title.
+      else if (title) this.branchNames.delete(threadId);
+    }
     this.update(threadId, { ...(title ? { title } : {}), titleSource: "auto", titledAtTurn: turns, updatedAt: latest.updatedAt });
   }
 
@@ -1616,6 +1646,8 @@ export class Backend {
 
   private cancelTitling(threadId: string): void {
     this.retitleAfter.delete(threadId);
+    // The branch follows a name the user sets, and a deleted or settled thread needs none.
+    this.branchNames.delete(threadId);
     const current = this.titling.get(threadId);
     if (!current) return;
     current.abort.abort();

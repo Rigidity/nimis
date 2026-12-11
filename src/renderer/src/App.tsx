@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import {
   type ApprovalRequest,
   CLEANUP_DELAYS,
+  TITLE_WORDS_RANGE,
   cleanupDueAt,
   EFFORT_LEVELS,
   type EffortLevel,
@@ -1236,6 +1237,23 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
           description="Haiku names each thread from what it's about and renames it as the work moves on. Names you set yourself are never changed. Regenerating a name works either way."
         >
           <Checkbox id="auto-title" checked={draft.autoTitle} onCheckedChange={(v) => set("autoTitle", v === true)} />
+        </SettingRow>
+        <SettingRow
+          title="Name length"
+          description="The most words a generated name may have. Branch names for new worktrees are shorter still. Applies the next time a thread is named."
+        >
+          <Select value={String(draft.titleMaxWords)} onValueChange={(v) => set("titleMaxWords", Number(v))}>
+            <SelectTrigger className="w-full" aria-label="Name length">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {Array.from({ length: TITLE_WORDS_RANGE.max - TITLE_WORDS_RANGE.min + 1 }, (_, i) => TITLE_WORDS_RANGE.min + i).map((n) => (
+                <SelectItem key={n} value={String(n)}>
+                  Up to {n} words
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </SettingRow>
         <SettingRow
           id="auto-link"
