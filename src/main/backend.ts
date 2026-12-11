@@ -551,6 +551,11 @@ export class Backend {
     if (poll > 0) this.scheduleRefresh(0, poll);
   }
 
+  /** How long to wait for a report turn (see backgroundWorkEnded). */
+  private get ownTurnWaitMs(): number {
+    return this.options.ownTurnWaitMs ?? OWN_TURN_WAIT_MS;
+  }
+
   private now(): number {
     return this.options.now?.() ?? Date.now();
   }
@@ -1484,7 +1489,10 @@ export class Backend {
     }
     if (message.type === "result") {
       this.clearOwnTurnWait(threadId);
+      // A report turn stopped before its first output arrived (see stoppedWaits) ends here.
+      const stoppedUntil = this.stoppedWaits.get(threadId);
       this.stoppedWaits.delete(threadId);
+      if (stoppedUntil !== undefined && Date.now() <= stoppedUntil && !this.pending.has(threadId)) this.interrupted.add(threadId);
       this.endForegroundTasks(threadId);
       this.ownTurns.delete(threadId);
       this.recordTurnUsage(threadId, message);
@@ -1626,7 +1634,9 @@ export class Backend {
       tasks.set(message.task_id, {
         subagent: message.task_type === "local_agent",
         active: !message.ambient,
-        backgrounded: message.is_backgrounded ?? false,
+        // Only sub-agents and commands say: either can run in the foreground. Other tasks (workflows,
+        // backgrounded MCP tasks…) always run in the background.
+        backgrounded: message.is_backgrounded ?? (message.task_type !== undefined && message.task_type !== "local_agent" && message.task_type !== "local_bash"),
         parent: message.parent_task_id ?? null,
       });
     } else if (message.subtype === "task_updated") {
@@ -1672,8 +1682,11 @@ export class Backend {
     if (tasks?.size) this.tasks.set(threadId, tasks);
     else this.tasks.delete(threadId);
     if (!this.store.getThread(threadId)) return;
-    const ids = [...(tasks?.keys() ?? [])];
-    if (ids.length !== (before?.size ?? 0) || ids.some((id) => !before?.has(id))) this.emit({ type: "tasks-changed", threadId, ...liveTasks(tasks) });
+    // A task moved to the background changes the counts but not the ids.
+    const now = liveTasks(tasks);
+    const was = liveTasks(before ?? null);
+    const changed = now.taskIds.length !== was.taskIds.length || now.taskIds.some((id) => !before?.has(id));
+    if (changed || now.subagents !== was.subagents || now.otherTasks !== was.otherTasks) this.emit({ type: "tasks-changed", threadId, ...now });
     if (anyActive(before) && !anyActive(tasks)) this.backgroundWorkEnded(threadId, reported);
   }
 
@@ -1698,7 +1711,7 @@ export class Backend {
       return;
     }
     this.clearOwnTurnWait(threadId);
-    const timer = setTimeout(() => this.giveUpOwnTurn(threadId), this.options.ownTurnWaitMs ?? OWN_TURN_WAIT_MS);
+    const timer = setTimeout(() => this.giveUpOwnTurn(threadId), this.ownTurnWaitMs);
     timer.unref?.();
     this.ownTurnWaits.set(threadId, timer);
   }
@@ -1813,7 +1826,7 @@ export class Backend {
     // Its request may already be on its way, so the session is interrupted too, and a report turn that
     // begins within the wait is stopped as it begins.
     if (this.onlyAwaitingOwnTurn(threadId)) {
-      this.stoppedWaits.set(threadId, Date.now() + (this.options.ownTurnWaitMs ?? OWN_TURN_WAIT_MS));
+      this.stoppedWaits.set(threadId, Date.now() + (this.ownTurnWaitMs));
       this.giveUpOwnTurn(threadId);
       await runner.interrupt();
       return;

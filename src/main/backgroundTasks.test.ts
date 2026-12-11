@@ -283,6 +283,8 @@ describe("background tasks", () => {
     expect(t.backend.liveTasks()[thread.id]).toMatchObject({ otherTasks: 0 });
     sendSystem(t, { subtype: "task_updated", task_id: "f1", patch: { is_backgrounded: true } });
     expect(t.backend.liveTasks()[thread.id]).toMatchObject({ otherTasks: 1 });
+    // The UI hears of it too, though the ids didn't change.
+    expect(t.events.filter((e) => e.type === "tasks-changed" && e.threadId === thread.id).at(-1)).toMatchObject({ otherTasks: 1 });
     t.backend.shutdown();
   });
 
@@ -319,13 +321,13 @@ describe("background tasks", () => {
   });
 
   it("stays working for a message steered in during the wait", async () => {
-    const t = await project({ ownTurnWaitMs: 100 });
+    // A slower fake, so the steered turn lasts well past the wait (8 s × 0.1).
+    const t = await makeProject({ backend: { ownTurnWaitMs: 100 }, fake: { timeScale: 0.1 } });
     const thread = await idleThread(t);
     const before = alerts(t, thread.id);
     commandRanAndEnded(t);
-    // "slow" makes its turn outlast the wait.
     await t.steer(thread.id, "slow hello");
-    await new Promise((r) => setTimeout(r, 130));
+    await new Promise((r) => setTimeout(r, 200));
     expect(t.statusOf(thread.id)).toBe("running");
     await waitFor(() => t.results(thread.id).length === 2 && t.statusOf(thread.id) === "idle", "the steered message's turn");
     await settle();
@@ -342,6 +344,34 @@ describe("background tasks", () => {
     await new Promise((r) => setTimeout(r, 150));
     expect(t.statusOf(thread.id)).toBe("error");
     expect(alerts(t, thread.id)).toBe(before + 1);
+    t.backend.shutdown();
+  });
+
+  it("waits on a workflow, which runs in the background without saying so", async () => {
+    const t = await project();
+    const thread = await idleThread(t);
+    const before = alerts(t, thread.id);
+    sendSystem(t, { subtype: "task_started", task_id: "w1", description: "spec", task_type: "local_workflow" });
+    expect(t.backend.liveTasks()[thread.id]).toMatchObject({ otherTasks: 1 });
+    t.backend.sendMessage(thread.id, "hello again");
+    await waitFor(() => t.results(thread.id).length === 2 && t.statusOf(thread.id) === "idle", "the second turn");
+    await settle();
+    // The turn's end doesn't drop it as a foreground task, and the thread waits on it.
+    expect(t.backend.liveTasks()[thread.id]).toMatchObject({ otherTasks: 1 });
+    expect(alerts(t, thread.id)).toBe(before);
+    t.backend.shutdown();
+  });
+
+  it("labels a report turn stopped before its first output as stopped, not failed", async () => {
+    const t = await project({ ownTurnWaitMs: 60_000 });
+    const thread = await idleThread(t);
+    commandRanAndEnded(t);
+    await t.backend.interruptThread(thread.id);
+    // The aborted turn's result, with no output before it.
+    feed(t, thread.id, { type: "result", subtype: "error_during_execution", is_error: true, errors: [], total_cost_usd: 0 });
+    await settle();
+    expect(t.thread(thread.id)).toMatchObject({ status: "idle", error: null });
+    expect(t.eventKinds(thread.id)).toContain("interrupted");
     t.backend.shutdown();
   });
 });
