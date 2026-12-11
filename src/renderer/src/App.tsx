@@ -16,11 +16,9 @@ import {
   type RelaunchInfo,
   type Settings,
   type Thread,
-  type ThreadStatus,
   type Workspace,
   isBusy,
   isSettingUp,
-  needsAttention,
   SETUP_ENV,
 } from "@shared/types";
 import {
@@ -58,6 +56,7 @@ import { cn } from "@/lib/utils";
 import { showError } from "./errors";
 import { LinkChips, LinkIndicator, LinksContext } from "./Links";
 import { jiraSites, linksLine } from "./linkView";
+import { waitingOnUser } from "./activity";
 import { ActivitySummary } from "./ActivitySummary";
 import { useAttentionAlerts, useWindowFocused } from "./alerts";
 import { AttentionBadge, STATUS, StatusDot, TONE } from "./status";
@@ -76,8 +75,6 @@ type View =
   | { kind: "new-thread"; projectId: string }
   | { kind: "project-settings"; projectId: string }
   | { kind: "settings" };
-
-
 
 /** A length of time, roughly: "12m", "5h", "3d". */
 function shortDuration(ms: number): string {
@@ -417,7 +414,6 @@ export function App() {
   useAttentionAlerts(currentThread, settings, focused);
   /** The thread in front of the user: it doesn't wait on them, whatever it last did. */
   const isSeen = (t: Thread) => focused && currentThread?.id === t.id;
-  const waitingOnUser = (t: Thread) => needsAttention(t) && !isSeen(t);
 
   /** What every sidebar thread row needs, active or settled. */
   const rowProps = (t: Thread) => ({
@@ -533,7 +529,7 @@ export function App() {
             const open = !collapsed.has(p.id);
             const showSettled = settledOpen.has(p.id);
             // Folded away, the project shows how many of its threads are waiting on the user.
-            const waiting = open ? 0 : activeThreads.filter(waitingOnUser).length;
+            const waiting = open ? 0 : activeThreads.filter((t) => waitingOnUser(t, isSeen)).length;
             const acceptsProject = dragging?.kind === "project";
             return (
               <div
@@ -548,7 +544,7 @@ export function App() {
                     <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground/60 transition-transform", open && "rotate-90")} />
                     <span className="truncate">{p.name}</span>
                     {waiting > 0 && (
-                      <span className="ml-auto shrink-0 rounded-full bg-info/15 px-1.5 text-[10px] font-medium text-info tabular-nums" title={`${waiting} waiting on you`}>
+                      <span className={cn("ml-auto shrink-0 rounded-full px-1.5 text-[10px] font-medium tabular-nums", TONE.info.badge)} title={`${waiting} waiting on you`}>
                         {waiting}
                       </span>
                     )}
@@ -572,7 +568,7 @@ export function App() {
                         {...rowProps(t)}
                         icon={<StatusDot status={t.status} />}
                         trailing={timeAgo(t.updatedAt)}
-                        attention={waitingOnUser(t)}
+                        attention={waitingOnUser(t, isSeen)}
                         tooltip={[t.title, STATUS[t.status].label, t.status === "error" ? t.error : null, linksLine(t.links, p.githubRepo)]}
                         menu={
                           <>

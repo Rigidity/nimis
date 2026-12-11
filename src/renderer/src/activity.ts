@@ -20,6 +20,11 @@ function attentionSince(thread: Thread): number {
   return thread.attentionAt ?? thread.updatedAt;
 }
 
+/** Whether a thread is waiting on the user, unless it's the one in front of them (`isSeen`), which never is. */
+export function waitingOnUser(thread: Thread, isSeen: (t: Thread) => boolean): boolean {
+  return needsAttention(thread) && !isSeen(thread);
+}
+
 /** `isSeen` picks out the thread in front of the user, which doesn't wait on them whatever it last did. */
 export function activity(threads: Thread[], subagents: Readonly<Record<string, number>>, isSeen: (t: Thread) => boolean = () => false): Activity {
   const running = threads.filter((t) => t.status === "running" || isSettingUp(t.status) || (subagents[t.id] ?? 0) > 0);
@@ -27,7 +32,7 @@ export function activity(threads: Thread[], subagents: Readonly<Record<string, n
     running,
     agents: threads.filter((t) => t.status === "running").length,
     subagents: threads.reduce((n, t) => n + (subagents[t.id] ?? 0), 0),
-    attention: threads.filter((t) => needsAttention(t) && !isSeen(t)).sort((a, b) => attentionSince(a) - attentionSince(b)),
+    attention: threads.filter((t) => waitingOnUser(t, isSeen)).sort((a, b) => attentionSince(a) - attentionSince(b)),
   };
 }
 

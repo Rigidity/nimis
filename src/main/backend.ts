@@ -1302,7 +1302,9 @@ export class Backend {
 
   private onSdkMessage(threadId: string, message: SDKMessage): void {
     if ((message as { user_message_uuids?: unknown }).user_message_uuids !== undefined) this.stampsUuids.add(threadId);
-    if ((message.type === "stream_event" || message.type === "assistant") && !message.parent_tool_use_id) this.noticeOwnTurn(threadId);
+    // Where a turn begins: its first streamed event, or its first message when nothing streams.
+    const begins = message.type === "assistant" || (message.type === "stream_event" && message.event.type === "message_start");
+    if (begins && !message.parent_tool_use_id) this.noticeOwnTurn(threadId);
     if (message.type === "stream_event") {
       if (!message.parent_tool_use_id) this.onStreamEvent(threadId, message.event);
       return;
@@ -2228,7 +2230,8 @@ export class Backend {
 
   /** Updates a thread; a thread deleted in the meantime is left alone. */
   private update(id: string, patch: Partial<Thread>): void {
-    const before = patch.status !== undefined ? this.store.getThread(id)?.status : undefined;
+    // Only stopping (to idle or error) can need what the status was before.
+    const before = patch.status === "idle" || patch.status === "error" ? this.store.getThread(id)?.status : undefined;
     const thread = this.store.updateThread(id, patch);
     if (!thread) return;
     this.emit({ type: "thread-updated", thread });
@@ -2296,7 +2299,13 @@ export class Backend {
   private endForegroundSubagents(threadId: string): void {
     const tasks = this.subagents.get(threadId);
     if (!tasks) return;
-    const kept = new Map([...tasks].filter(([, t]) => t.backgrounded || (t.parent !== null && tasks.has(t.parent))));
+    // In the background itself, or started (however deep) by one that is.
+    const inBackground = (t: Subagent, seen = new Set<Subagent>()): boolean => {
+      if (t.backgrounded) return true;
+      const parent = t.parent === null ? undefined : tasks.get(t.parent);
+      return parent !== undefined && !seen.has(parent) && inBackground(parent, seen.add(t));
+    };
+    const kept = new Map([...tasks].filter(([, t]) => inBackground(t)));
     if (kept.size !== tasks.size) this.setSubagents(threadId, kept);
   }
 

@@ -4,7 +4,7 @@ import type { Project, Thread } from "@shared/types";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { activity, count, plural } from "./activity";
-import { AttentionBadge, STATUS } from "./status";
+import { AttentionBadge, STATUS, TONE } from "./status";
 import { TopBarHoverCard } from "./TopBarHoverCard";
 
 /** What a running thread is doing, in a few words. */
@@ -68,7 +68,7 @@ export function ActivitySummary(props: {
         <Tooltip>
           <TooltipTrigger asChild>
             <button
-              className="flex h-6 items-center gap-1.5 rounded-md bg-info/15 px-2 text-xs font-medium text-info tabular-nums hover:bg-info/25"
+              className={cn("flex h-6 items-center gap-1.5 rounded-md px-2 text-xs font-medium tabular-nums hover:opacity-80", TONE.info.badge)}
               onClick={() => openThread(next.id)}
             >
               <BellDot className="size-3.5" />
@@ -85,7 +85,7 @@ export function ActivitySummary(props: {
         contentClassName="w-80 p-1.5"
         trigger={
           <>
-            <span className={cn("size-1.75 shrink-0 rounded-full", busy ? "animate-pulse bg-info ring-3 ring-info/20" : "bg-muted-foreground/40")} />
+            <span className={cn("size-1.75 shrink-0 rounded-full", busy ? TONE.info.dot : "bg-muted-foreground/40")} />
             {busy ? (
               <span className="flex items-center gap-1.5">
                 <Stat n={a.running.length} noun="thread" />

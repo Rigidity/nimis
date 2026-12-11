@@ -15,10 +15,15 @@ const alerts = (t: Project, threadId: string): AttentionReason[] =>
 const subagentCounts = (t: Project, threadId: string): number[] =>
   t.events.flatMap((e: BackendEvent) => (e.type === "subagents-updated" && e.threadId === threadId ? [e.count] : []));
 
+/** Hands the backend a message as if the thread's session had sent it. */
+function feed(t: Project, threadId: string, message: Record<string, unknown>): void {
+  const backend = t.backend as unknown as { onSdkMessage(id: string, m: unknown): void };
+  backend.onSdkMessage(threadId, { uuid: "fed", session_id: "s", ...message });
+}
+
 /** Feeds the backend a result that lists no message, like one ending a turn Claude Code started by itself. */
 function ownResult(t: Project, threadId: string): void {
-  const backend = t.backend as unknown as { onSdkMessage(id: string, m: unknown): void };
-  backend.onSdkMessage(threadId, { type: "result", subtype: "success", is_error: false, result: "", total_cost_usd: 0, uuid: "own", session_id: "s" });
+  feed(t, threadId, { type: "result", subtype: "success", is_error: false, result: "", total_cost_usd: 0 });
 }
 
 async function local(t: Project, prompt: string, extra: { permissionMode?: "default" | "bypassPermissions" } = {}) {
@@ -212,6 +217,24 @@ describe("subagents", () => {
     await waitFor(() => t.statusOf(thread.id) === "idle", "the turn to stop");
     expect(t.backend.runningSubagents()).toEqual({});
     expect(subagentCounts(t, thread.id).at(-1)).toBe(0);
+  });
+
+  it("at a turn's end, keeps only background subagents and the ones they started, however deep", async () => {
+    const t = await makeProject();
+    const thread = await local(t, "hello");
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    const started = (id: string, parent?: string, backgrounded = false) =>
+      feed(t, thread.id, { type: "system", subtype: "task_started", task_id: id, description: id, task_type: "local_agent", is_backgrounded: backgrounded, parent_task_id: parent });
+    started("fg");
+    started("fg-child", "fg");
+    started("fg-grandchild", "fg-child");
+    started("bg", undefined, true);
+    started("bg-child", "bg");
+    started("bg-grandchild", "bg-child");
+    expect(t.backend.runningSubagents()).toEqual({ [thread.id]: 6 });
+    // The turn ends without any of their ends reported.
+    ownResult(t, thread.id);
+    expect(t.backend.runningSubagents()).toEqual({ [thread.id]: 3 });
   });
 
   it("forgets a session's subagents when it ends", async () => {

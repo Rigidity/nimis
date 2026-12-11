@@ -205,11 +205,27 @@ export class FakeRunner implements AgentRunner {
     if (this.stopped) return;
     this.busy = true;
     const startedAt = Date.now();
-    await new Promise((r) => setTimeout(r, 300 * this.timeScale));
-    this.assistant([{ type: "text", text }]);
-    await new Promise((r) => setTimeout(r, 300 * this.timeScale));
-    this.emit({ type: "result", subtype: "success", is_error: false, result: text, duration_ms: Date.now() - startedAt, num_turns: 1, total_cost_usd: this.totalCost });
-    this.busy = false;
+    const abort = new AbortController();
+    this.cancelTurn = () => abort.abort();
+    const wait = (ms: number) =>
+      new Promise<void>((resolve, reject) => {
+        const t = setTimeout(resolve, ms * this.timeScale);
+        abort.signal.addEventListener("abort", () => (clearTimeout(t), reject(new Error("interrupted"))), { once: true });
+      });
+    const result = (fields: Record<string, unknown>) =>
+      this.emit({ type: "result", duration_ms: Date.now() - startedAt, num_turns: 1, total_cost_usd: this.totalCost, ...fields });
+    try {
+      await wait(300);
+      this.assistant([{ type: "text", text }]);
+      await wait(300);
+      result({ subtype: "success", is_error: false, result: text });
+    } catch {
+      // Stopped, like a turn the user started.
+      result({ subtype: "error_during_execution", is_error: true });
+    } finally {
+      this.cancelTurn = null;
+      this.busy = false;
+    }
     void this.drain();
   }
 
