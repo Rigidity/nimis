@@ -1,5 +1,5 @@
 import { AlertCircle, Bot, CircleStop, PanelRightOpen, FilePen, FileText, FolderGit2, Globe, ListTodo, RotateCcw, Search, ShieldAlert, SquareTerminal, type LucideIcon } from "lucide-react";
-import { useLayoutEffect, useMemo, useState } from "react";
+import { memo, useLayoutEffect, useMemo, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, type StoredEvent } from "@shared/types";
 import { Conversation, ConversationContent, ConversationScrollButton } from "@/components/ai-elements/conversation";
@@ -191,7 +191,11 @@ function ScrollMemory({ threadId }: { threadId: string }) {
   return null;
 }
 
-export function Timeline({
+/**
+ * A thread's chat. Memoized, with props its parent keeps stable, so that typing in the composer or
+ * an update to another thread doesn't re-render every message and tool call in it.
+ */
+export const Timeline = memo(function Timeline({
   threadId,
   loaded,
   events,
@@ -260,11 +264,14 @@ export function Timeline({
       {!loaded ? (
         <div className="min-h-0 flex-1" />
       ) : (
-        <Conversation className="min-h-0" initial="instant">
+        // While a turn runs the content grows many times a second (each streamed update, each tool
+        // call), and a smooth scroll would start a spring animation for every one of them, trailing
+        // behind the end. Following it instantly keeps up for a fraction of the work.
+        <Conversation className="min-h-0" initial="instant" resize={running ? "instant" : "smooth"}>
           {/* Scrollable from the first render: the library only sets overflow in its own layout effect,
               which runs after ScrollMemory's, so ScrollMemory couldn't set scrollTop yet. */}
           <ConversationContent scrollClassName="overflow-y-auto" className="mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8">
-            <ItemList items={timeline.items} ctx={ctx} live={(index) => running && index > turnStart} settingUp={settingUp} lastSetupKey={lastSetupKey} />
+            <ItemList items={timeline.items} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} />
             {ctx.orphanApprovals.map((a) => (
               <div key={a.id} className="overflow-hidden rounded-lg border bg-card">
                 <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false }} approval={a} live />
@@ -289,7 +296,7 @@ export function Timeline({
       </SubagentSheet>
     </div>
   );
-}
+});
 
 /**
  * The reply Claude is streaming, or "Working…" while a turn runs with nothing to stream. It follows
@@ -328,19 +335,20 @@ type Ctx = {
 };
 
 /**
- * The rows of a chat: the thread's own, or a sub-agent's. `live(index)` says whether the turn the
- * row at `index` belongs to is still being worked on.
+ * The rows of a chat: the thread's own, or a sub-agent's. Rows after index `liveAfter` belong to a
+ * turn that is still being worked on; null when none is. A number rather than a callback, so the
+ * memo can tell when it changes.
  */
-function ItemList({
+const ItemList = memo(function ItemList({
   items,
   ctx,
-  live,
+  liveAfter,
   settingUp = false,
   lastSetupKey,
 }: {
   items: Item[];
   ctx: Ctx;
-  live: (index: number) => boolean;
+  liveAfter: number | null;
   settingUp?: boolean;
   lastSetupKey?: string;
 }) {
@@ -368,7 +376,7 @@ function ItemList({
             {item.tools.map((t) => {
               const agent = isAgentTool(t.name) ? ctx.timeline.agents.get(t.id) : undefined;
               if (agent) return <SubagentCard key={t.key} agent={agent} ctx={ctx} />;
-              return <ToolCall key={t.key} item={t} approval={ctx.approvalFor.get(t.id)} live={live(index)} />;
+              return <ToolCall key={t.key} item={t} approval={ctx.approvalFor.get(t.id)} live={liveAfter !== null && index > liveAfter} />;
             })}
           </div>
         );
@@ -412,7 +420,7 @@ function ItemList({
       }
     }
   });
-}
+});
 
 function ErrorRow({ text }: { text: string }) {
   return (
@@ -490,7 +498,7 @@ function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
             </Message>
           </div>
         )}
-        <ItemList items={agent.items} ctx={ctx} live={() => running} />
+        <ItemList items={agent.items} ctx={ctx} liveAfter={running ? -1 : null} />
         {!said && agent.report && (
           // Sessions from before nimis asked for sub-agents' text only have their report.
           <Message from="assistant" className="max-w-full">

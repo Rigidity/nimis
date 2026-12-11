@@ -88,6 +88,7 @@ With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTi
 | `apierror` | Ends the turn with an API error, the way a rate limit or overload does. |
 | `crash` | Ends the whole session with an error, like a Claude Code process that dies. |
 | `long` | Streams a long markdown reply, for testing streaming and scrolling. |
+| `essay` | Streams a reply five times as long, with a code block and a table in each part, for measuring how the window keeps up with a long stream. |
 | `link` | Reviews PR octo/demo#12 with `gh pr view`, has a subagent read octo/other#99 (not linked: subagents' reads aren't the thread's), opens PR octo/demo#13 with `gh pr create`, and reads Jira ticket DEMO-7 through the Atlassian MCP, which also teaches nimis the Jira site. Each call needs approval in "Ask before tools" mode. |
 | `mcp` | Calls nimis's own MCP tools through the same code a real session's `nimis` server runs: links octo/demo#21 as "reviewing" (`mcp__nimis__link`), then lists the threads (`mcp__nimis__list_threads`). Each call needs approval in "Ask before tools" mode. |
 | `openpr` | Opens a PR from the thread's branch with `gh pr create`, in a fake GitHub. With `--fake`, the demo repository's `origin` is a local bare repository that nimis takes for octo/demo, where octo/demo#12 and #21 are open PRs, and nimis checks linked PRs every 10 seconds. |
