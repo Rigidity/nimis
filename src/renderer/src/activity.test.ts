@@ -37,6 +37,16 @@ describe("activity", () => {
     // Nor the one in front of the user.
     expect(activity(threads, {}, (t) => t.id === "approval").attention.map((t) => t.id)).toEqual(["failed-early", "finished-late"]);
   });
+
+  it("doesn't count a finished turn as waiting on the user while its subagents still run", () => {
+    const threads = [
+      thread("finished", "idle", { attentionAt: 10 }),
+      thread("failed", "error", { attentionAt: 20 }),
+      thread("approval", "awaiting-approval", { updatedAt: 30 }),
+    ];
+    // Subagents running don't hide a failure or an approval, which need the user whatever else goes on.
+    expect(activity(threads, { finished: 1, failed: 1, approval: 1 }).attention.map((t) => t.id)).toEqual(["failed", "approval"]);
+  });
 });
 
 describe("count", () => {

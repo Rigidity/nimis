@@ -802,7 +802,7 @@ export function App() {
             const open = !collapsed.has(p.id);
             const showSettled = settledOpen.has(p.id);
             // Folded away, the project shows how many of its threads are waiting on the user.
-            const waiting = open ? 0 : activeThreads.filter((t) => waitingOnUser(t, isSeen)).length;
+            const waiting = open ? 0 : activeThreads.filter((t) => waitingOnUser(t, isSeen, subagents[t.id])).length;
             const acceptsProject = dragging?.kind === "project";
             return (
               <div
@@ -844,7 +844,7 @@ export function App() {
                         active={openThreadId === t.id}
                         renaming={renamingId === t.id}
                         trailing={timeAgo(t.updatedAt)}
-                        attention={waitingOnUser(t, isSeen)}
+                        attention={waitingOnUser(t, isSeen, subagents[t.id])}
                         subagents={subagents[t.id] ?? 0}
                         dragging={dragging?.id === t.id}
                         anyDragging={dragging !== null}
