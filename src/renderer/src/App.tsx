@@ -757,17 +757,20 @@ function ThreadView({
   }, [canSend]);
 
   // Typing anywhere else in the thread goes to the composer, so you don't have to click it first.
+  // Capture phase, so the control that had focus never acts on the key (see shouldFocusComposer).
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const el = composer.current;
       if (!el || el.disabled) return;
-      const { key, ctrlKey, metaKey, isComposing, defaultPrevented } = e;
+      const { key, ctrlKey, metaKey, isComposing } = e;
       const target = e.target instanceof Element ? e.target : null;
+      if (!shouldFocusComposer({ key, ctrlKey, metaKey, isComposing, target })) return;
       // Focusing during keydown sends the key's character to the composer.
-      if (shouldFocusComposer({ key, ctrlKey, metaKey, isComposing, defaultPrevented, target })) focusAtEnd(el);
+      focusAtEnd(el);
+      e.stopPropagation();
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, []);
   const composerPlaceholder = () => {
     if (removing) return "Deleting this thread…";

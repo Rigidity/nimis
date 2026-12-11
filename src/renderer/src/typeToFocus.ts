@@ -4,7 +4,6 @@ export interface KeyLike {
   ctrlKey: boolean;
   metaKey: boolean;
   isComposing: boolean;
-  defaultPrevented: boolean;
   /** Where focus is: the event's target. */
   target: { closest(selector: string): unknown; isContentEditable?: boolean } | null;
 }
@@ -17,7 +16,7 @@ const OVERLAY = "[role=dialog], [role=alertdialog], [role=menu], [role=menubar],
 
 /** Controls that Space activates, so a Space typed on one must stay with it. */
 const SPACE_CONTROL =
-  "button, a[href], summary, [role=button], [role=link], [role=checkbox], [role=switch], [role=radio], [role=tab], [role=option], [role=menuitem], [role=slider]";
+  "button, a[href], summary, [role=button], [role=link], [role=checkbox], [role=switch], [role=radio], [role=tab], [role=option], [role=menuitem], [role=slider], [role=combobox]";
 
 /** Whether focus is somewhere that takes keys itself: a text field, or an open dialog or menu. */
 export function holdsKeys(target: KeyLike["target"]): boolean {
@@ -29,9 +28,13 @@ export function holdsKeys(target: KeyLike["target"]): boolean {
  * Whether a key pressed with focus outside any text field should move focus to the composer, so the
  * character lands there: a single printable character without Ctrl or Cmd (those are shortcuts), typed
  * outside a text field, an open dialog and an open menu.
+ *
+ * Run it in the capture phase and stop the key there when it's true: a focused control can act on
+ * letters too (a closed Radix Select picks the first option starting with the typed letter), and the
+ * key should only go to the composer.
  */
 export function shouldFocusComposer(e: KeyLike): boolean {
-  if (e.defaultPrevented || e.isComposing) return false;
+  if (e.isComposing) return false;
   // Option is left alone: on macOS it types characters (and on some layouts, ones like @).
   if (e.ctrlKey || e.metaKey) return false;
   // Named keys ("Enter", "ArrowUp", "Dead", "Process") are longer than one code point.

@@ -13,7 +13,6 @@ const key = (k: string, extra: Partial<KeyLike> = {}): KeyLike => ({
   ctrlKey: false,
   metaKey: false,
   isComposing: false,
-  defaultPrevented: false,
   target: body,
   ...extra,
 });
@@ -39,8 +38,7 @@ describe("shouldFocusComposer", () => {
     expect(shouldFocusComposer(key("k", { ctrlKey: true }))).toBe(false);
   });
 
-  it("leaves keys that something already handled or that are mid-composition", () => {
-    expect(shouldFocusComposer(key("a", { defaultPrevented: true }))).toBe(false);
+  it("leaves keys that are mid-composition", () => {
     expect(shouldFocusComposer(key("a", { isComposing: true }))).toBe(false);
   });
 
@@ -61,6 +59,12 @@ describe("shouldFocusComposer", () => {
     expect(shouldFocusComposer(key(" ", { target: el("button") }))).toBe(false);
     expect(shouldFocusComposer(key(" ", { target: el("[role=checkbox]") }))).toBe(false);
     expect(shouldFocusComposer(key("a", { target: el("button") }))).toBe(true);
+  });
+
+  it("takes letters typed on a closed select, so they don't pick an option, but lets Space open it", () => {
+    const trigger = el("button", "[role=combobox]");
+    expect(shouldFocusComposer(key("b", { target: trigger }))).toBe(true);
+    expect(shouldFocusComposer(key(" ", { target: trigger }))).toBe(false);
   });
 
   it("takes a key with no element target", () => {
