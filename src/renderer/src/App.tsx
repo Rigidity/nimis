@@ -661,7 +661,8 @@ export function App() {
   const [search, setSearch] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   const found = useSearch(search);
-  const searching = search.trim() !== "";
+  // Not once the last project has gone, which takes the field with it.
+  const searching = projects.length > 0 && search.trim() !== "";
   useMinuteTick();
 
   // Leave views whose thread or project was deleted.

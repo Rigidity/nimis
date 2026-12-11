@@ -591,7 +591,7 @@ export class Store {
       (matches.length
         ? (this.db
             .prepare(
-              `SELECT m.id, m.thread_id, m.seq, e.at, json_extract(e.json, '$.kind') AS kind, t.updated_at
+              `SELECT m.id, m.thread_id, m.seq, e.at, json_extract(e.json, '$.kind') AS kind, t.updated_at${q.message ? ", m.text" : ""}
                FROM message_text m
                JOIN events e ON e.thread_id = m.thread_id AND e.seq = m.seq
                JOIN threads t ON t.id = m.thread_id
@@ -603,7 +603,7 @@ export class Store {
     );
     const hits = matches.sort((a, b) => (a.score as number) - (b.score as number)).flatMap((m) => {
       const row = about.get(m.id as number);
-      return row ? [row] : [];
+      return row && (!q.message || q.message(row.text as string)) ? [row] : [];
     });
     const shown = new Map<number, SearchHit>();
     for (const row of hits) {

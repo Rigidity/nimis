@@ -10,6 +10,11 @@ export interface ParsedQuery {
   link: (ref: string, title: string | null) => boolean;
   /** Whether a word of a message is one the search matched it by, to show in its snippet. */
   word: (word: string) => boolean;
+  /**
+   * For a ref, whether a message the index matched really holds it: the index drops the "#", so it
+   * finds "12 tests passed" for "#12".
+   */
+  message?: (text: string) => boolean;
 }
 
 const WORD = /[\p{L}\p{N}]+/gu;
@@ -44,13 +49,18 @@ export function parseQuery(query: string): ParsedQuery | null {
   const quoted = (w: string) => `"${w}"`;
   if (SHORT_REF.test(q) || FULL_REF.test(q)) {
     // Messages say "#12" or link the PR's URL far more often than they spell out owner/repo#12.
-    const said = q.includes("#") ? q.slice(q.indexOf("#")) : q;
-    const whole = new RegExp(`${/^\w/.test(q) ? "(?<!\\w)" : ""}${q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!\\w)`);
+    const phrase = (q.includes("#") ? q.slice(q.indexOf("#")) : q).match(WORD)!;
+    const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const whole = new RegExp(`${/^\w/.test(q) ? "(?<!\\w)" : ""}${escape(q)}(?!\\w)`);
+    // In a message, "#12" or its GitHub URL counts for any GitHub ref with that number.
+    const number = q.includes("#") ? q.slice(q.indexOf("#") + 1) : null;
+    const said = number ? new RegExp(`#${number}(?!\\w)|/(?:pull|issues)/${number}(?!\\w)`) : whole;
     return {
-      fts: quoted(said.match(WORD)!.join(" ")),
+      fts: quoted(phrase.join(" ")),
       title: (title) => whole.test(fold(title)),
       link: (ref) => (SHORT_REF.test(q) ? fold(ref).endsWith(q) : fold(ref) === q),
-      word: (word) => said.match(WORD)!.includes(fold(word)),
+      word: (word) => phrase.includes(fold(word)),
+      message: (text) => said.test(fold(text)),
     };
   }
   const all = (text: string) => words.every((w) => text.includes(w));

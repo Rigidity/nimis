@@ -175,9 +175,19 @@ describe("Store.search", () => {
     store.appendEvent(other.id, user("and this one about #123"));
     expect(store.search("#12").map((r) => r.threadId)).toContain(said.id);
     expect(store.search("#12").map((r) => r.threadId)).not.toContain(other.id);
-    // The link first; then the message that says "#12".
-    expect(store.search("rigidity/nimis#12").map((r) => r.threadId)).toEqual([twelve.id, said.id]);
-    expect(store.search("cld-12").map((r) => r.threadId)).toEqual([jira.id]);
+    // The index drops the "#", but a bare 12 isn't the ref; a link to the PR is.
+    const counted = addThread(store, "Counted");
+    store.appendEvent(counted.id, user("12 tests passed on line 12"));
+    const url = addThread(store, "Url");
+    store.appendEvent(url.id, user("see https://github.com/Rigidity/nimis/pull/12 for it"));
+    expect(store.search("#12").map((r) => r.threadId)).not.toContain(counted.id);
+    expect(store.search("#12").map((r) => r.threadId)).toContain(url.id);
+    expect(store.search("Rigidity/nimis#12").map((r) => r.threadId)).not.toContain(counted.id);
+    const jiraSaid = addThread(store, "Jira said");
+    store.appendEvent(jiraSaid.id, user("working on cld-12 now, not cld 12"));
+    // The links first; then the messages that say the ref.
+    expect(store.search("rigidity/nimis#12").map((r) => r.threadId)).toEqual([twelve.id, said.id, url.id]);
+    expect(store.search("cld-12").map((r) => r.threadId)).toEqual([jira.id, jiraSaid.id]);
   });
 
   it("puts the best matching messages first, within a thread and across threads", () => {
