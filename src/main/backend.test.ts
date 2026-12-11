@@ -3587,22 +3587,52 @@ describe("link status and auto-settle", () => {
     expect(t.github.queries.length).toBe(count);
   });
 
-  it("checks more often while a PR's checks run or its conflicts aren't worked out", async () => {
+  it("checks a thread's links more often while its PR's checks run or its conflicts aren't worked out, and only that thread's", async () => {
     const t = await ghProject({ githubPollIntervalMs: 60_000, githubBusyPollIntervalMs: 20 });
-    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open", status: { head: "a", checks: "pending", failed: [], running: 1, review: null, unresolved: 0, conflicts: false } });
+    const status = { head: "a", checks: "pending" as const, failed: [], running: 1, review: null, unresolved: 0, conflicts: false };
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open", status });
+    t.github.put("other/lib", { kind: "github-issue", number: 2, title: "Elsewhere", state: "open" });
     const id = await t.start("review PR #1", "local");
-    await waitFor(() => t.link(id, "acme/app#1")?.pr?.running === 1, "a check");
-    // Checks running: the timer looks again soon.
-    t.github.setStatus("acme/app", 1, { checks: "passing", running: 0, conflicts: null });
+    const other = await t.start("see other/lib#2", "local");
+    await waitFor(() => t.link(id, "acme/app#1")?.pr?.running === 1 && t.link(other, "other/lib#2")?.title === "Elsewhere", "the checks after the turns");
+    // Checks running: the timer looks again soon, at that thread's repository only.
+    t.github.queries.length = 0;
+    t.github.setStatus("acme/app", 1, { checks: "passing", running: 0 });
     await waitFor(() => t.link(id, "acme/app#1")?.pr?.checks === "passing", "a quick timed check");
-    // GitHub hasn't worked out conflicts yet (nimis keeps the last known answer): still settled, so the usual interval.
-    expect(t.link(id, "acme/app#1")?.pr?.conflicts).toBe(false);
+    expect(t.github.queries.map((q) => q.repo)).not.toContain("other/lib");
+    // Settled: back to the usual interval.
     await new Promise((r) => setTimeout(r, 60));
-    const count = t.github.queries.length;
-    t.github.setStatus("acme/app", 1, { conflicts: true });
+    let count = t.github.queries.length;
     await new Promise((r) => setTimeout(r, 120));
     expect(t.github.queries.length).toBe(count);
+    // The base moved on and GitHub is working out conflicts again (the link keeps the last answer): quick again, once nimis looks.
+    t.github.setStatus("acme/app", 1, { conflicts: null });
+    await t.backend.refreshLinks(id);
     expect(t.link(id, "acme/app#1")?.pr?.conflicts).toBe(false);
+    t.github.setStatus("acme/app", 1, { conflicts: true });
+    await waitFor(() => t.link(id, "acme/app#1")?.pr?.conflicts === true, "a quick timed check");
+    await new Promise((r) => setTimeout(r, 60));
+    count = t.github.queries.length;
+    await new Promise((r) => setTimeout(r, 120));
+    expect(t.github.queries.length).toBe(count);
+    t.backend.shutdown();
+  });
+
+  it("calls the user over to a new conflict on an idle thread whose queue is paused", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    const { number } = t.pr(id);
+    await t.backend.refreshLinks(id);
+    t.backend.sendMessage(id, "slow");
+    await waitFor(() => t.statusOf(id) === "running", "the slow turn");
+    t.backend.sendMessage(id, "queued");
+    await t.backend.interruptThread(id);
+    await waitFor(() => t.statusOf(id) === "idle", "the stop");
+    t.backend.markThreadSeen(id);
+    t.github.setStatus("acme/app", number, { conflicts: true });
+    await t.backend.refreshLinks(id);
+    expect(t.events.some((e) => e.type === "thread-attention" && e.threadId === id && e.reason === "pr-conflict")).toBe(true);
+    expect(t.backend.getQueue(id).items).toHaveLength(1);
     t.backend.shutdown();
   });
 

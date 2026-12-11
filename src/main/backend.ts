@@ -108,7 +108,7 @@ import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
 import { messageContent, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
-import type { ChangeSection, ChangeTotals, DiskWorktree, PrStatus, PruneResult, ThreadChanges, WorktreeSize } from "@shared/types";
+import type { AttentionReason, ChangeSection, ChangeTotals, DiskWorktree, PrStatus, PruneResult, ThreadChanges, WorktreeSize } from "@shared/types";
 import { type AgentRunner, readTranscript, type RunnerFactory, type SafetyCheck, ThreadRunner, type TranscriptReader } from "./runner";
 import { answeredUuids, commandOf, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
@@ -583,9 +583,17 @@ export class Backend {
   private refreshAll = false;
   private refreshWanted = new Set<string>();
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
-  /** The timer's interval between looks at GitHub when nothing is in flux, and when its next look is due (see scheduleRefresh). */
+  /** How often the timer looks at every thread's links (see scheduleRefresh); 0 with no timer. */
   private pollInterval = 0;
+  /** When the timer's next look is due, and when its next look at every thread's links is. */
   private refreshDueAt = 0;
+  private fullRefreshAt = 0;
+  /**
+   * Threads with an open PR in flux, as GitHub last answered: checks running, or whether it conflicts
+   * not worked out yet (UNKNOWN, even while the link keeps the last known answer). The timer looks at
+   * these more often.
+   */
+  private inFlux = new Set<string>();
   /** Asks GitHub, backing off when it can't. */
   private githubAsker: GitHubAsker;
   /**
@@ -725,8 +733,8 @@ export class Backend {
     if (interval > 0) this.scheduleSweep(0, interval);
     for (const project of store.listProjects()) void this.lookUpGitHubRepo(project.path);
     // Catch up on PRs merged while nimis was closed, then keep checking.
-    const poll = options.githubPollIntervalMs ?? GITHUB_POLL_MS;
-    if (poll > 0) this.scheduleRefresh(0, poll);
+    this.pollInterval = options.githubPollIntervalMs ?? GITHUB_POLL_MS;
+    if (this.pollInterval > 0) this.scheduleRefresh(0);
     if (options.countChangesOnStart !== false) void this.changes.countAll();
   }
 
@@ -3353,21 +3361,28 @@ export class Backend {
 
   // Link status
 
-  private scheduleRefresh(delay: number, interval: number): void {
-    this.pollInterval = interval;
+  /**
+   * Sets the timer's next look at GitHub, `delay` from now: every thread's links once the usual
+   * interval since the last full look is up, else just the threads in flux (see inFlux).
+   */
+  private scheduleRefresh(delay: number): void {
     this.refreshDueAt = Date.now() + delay;
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = null;
-      void this.refreshLinks().finally(() => {
-        if (!this.quitting) this.scheduleRefresh(this.nextPollDelay(), interval);
+      const full = Date.now() >= this.fullRefreshAt;
+      if (full) this.fullRefreshAt = Date.now() + this.pollInterval;
+      const looks = full ? [this.refreshLinks()] : [...this.inFlux].map((id) => this.refreshLinks(id));
+      void Promise.all(looks).finally(() => {
+        if (!this.quitting) this.scheduleRefresh(this.nextPollDelay());
       });
     }, delay);
     this.refreshTimer.unref?.();
   }
 
-  /** How long until the timer looks at GitHub again: sooner while a PR is in flux (see prsInFlux). */
+  /** How long until the timer's next look: the next full one, or a quick one while a thread's PR is in flux. */
   private nextPollDelay(): number {
-    return this.prsInFlux() ? Math.min(this.pollInterval, this.options.githubBusyPollIntervalMs ?? GITHUB_BUSY_POLL_MS) : this.pollInterval;
+    const full = Math.max(0, this.fullRefreshAt - Date.now());
+    return this.inFlux.size ? Math.min(full, this.options.githubBusyPollIntervalMs ?? GITHUB_BUSY_POLL_MS) : full;
   }
 
   /**
@@ -3379,15 +3394,7 @@ export class Backend {
     const delay = this.nextPollDelay();
     if (this.refreshDueAt - Date.now() <= delay) return;
     clearTimeout(this.refreshTimer);
-    this.scheduleRefresh(delay, this.pollInterval);
-  }
-
-
-  /** Whether an unsettled thread's open PR is in flux: checks running, or GitHub still working out whether it conflicts. */
-  private prsInFlux(): boolean {
-    return this.store
-      .listThreads()
-      .some((t) => t.settledAt === null && t.links.some((l) => l.kind === "github-pr" && (l.state === "open" || l.state === "draft") && l.pr && (l.pr.running > 0 || l.pr.conflicts === null)));
+    this.scheduleRefresh(delay);
   }
 
   /**
@@ -3448,6 +3455,8 @@ export class Backend {
       asked.set(thread.id, { branchRepo });
     }
 
+    // Looked at again now: in flux only if GitHub still says so.
+    for (const id of only ?? [...this.inFlux]) this.inFlux.delete(id);
     const answers = new Map<string, GitHubAnswer>();
     const changed = (this.changedDuringCheck = new Set());
     try {
@@ -3477,26 +3486,28 @@ export class Backend {
         ownPrs.add(`${branchRepo}#${pr.number}`.toLowerCase());
         found.push({ ...githubLink(branchRepo!, "github-pr", pr.number), role: "implementing", upgrades: true, title: pr.title, state: pr.state, pr: pr.pr });
       }
+      if (found.some((f) => f.pr && (f.pr.running > 0 || f.pr.conflicts == null))) this.inFlux.add(threadId);
       const fresh = found.filter((f) => !changed.has(`${threadId} ${f.ref.toLowerCase()}`));
       for (const f of fresh) {
         if (f.pr) f.pr = withKnownConflicts(thread.links.find((l) => l.ref.toLowerCase() === f.ref.toLowerCase())?.pr, f.pr);
       }
-      let { notes, conflicted } = this.prNotes(thread, fresh, ownPrs);
+      const notes = this.prNotes(thread, fresh, ownPrs);
       if (fresh.length) this.saveLinks(threadId, fresh, "auto");
-      if (notes.length && this.canTakeNote(thread)) {
+      const notify = this.getSettings().notifyPrActivity;
+      const told = notify && notes.length > 0 && this.canTakeNote(thread);
+      // A conflict nobody has heard about yet (one held back for the thread was already called over for).
+      const newConflict = notes.some((n) => n.conflicts && !this.untoldSince.has(n.linkId));
+      if (told) {
         for (const note of notes) {
           this.untoldSince.delete(note.linkId);
           this.sendNimisNote(threadId, note.text);
         }
-      } else {
-        for (const note of notes) {
-          // The thread can't hear about a new conflict yet: the user can.
-          if (note.conflicts && !this.untoldSince.has(note.linkId)) conflicted = true;
-          // Told on a later look, measured from what the thread last heard about.
-          if (!this.untoldSince.has(note.linkId)) this.untoldSince.set(note.linkId, note.before);
-        }
+      } else if (notify) {
+        // Told on a later look, measured from what the thread last heard about.
+        for (const note of notes) if (!this.untoldSince.has(note.linkId)) this.untoldSince.set(note.linkId, note.before);
       }
-      if (conflicted) this.callOverForConflict(threadId);
+      // The thread won't hear about a new conflict now: the user does.
+      if (!told && newConflict) this.callOverForConflict(threadId);
       // What GitHub has now answered about counts again, if it was waiting for that after an unsettle.
       const unchecked = this.uncheckedSinceSettled.get(threadId);
       for (const ref of unchecked ?? []) {
@@ -3514,16 +3525,16 @@ export class Backend {
    * from a mention could be anyone's PR. A PR not looked at since the thread was settled starts
    * afresh, since what happened meanwhile is what the user came back to.
    */
-  private prNotes(thread: Thread, found: FoundLink[], ownPrs: Set<string>): { notes: PrNote[]; conflicted: boolean } {
-    const notify = this.getSettings().notifyPrActivity;
-    // What happened while notes were off isn't news when they're turned on again.
-    if (!notify || thread.settledAt !== null) this.forgetUntold(thread.links);
-    if (thread.settledAt !== null) return { notes: [], conflicted: false };
-    let conflicted = false;
+  private prNotes(thread: Thread, found: FoundLink[], ownPrs: Set<string>): PrNote[] {
+    if (!this.getSettings().notifyPrActivity || thread.settledAt !== null) {
+      // What happened while notes were off isn't news when they're turned on again.
+      this.forgetUntold(thread.links);
+      if (thread.settledAt !== null) return [];
+    }
     const unchecked = this.uncheckedSinceSettled.get(thread.id);
     // The thread's own PR is found twice, by number and by branch: one message for it.
     const seen = new Set<string>();
-    const notes = found.flatMap((f): PrNote[] => {
+    return found.flatMap((f): PrNote[] => {
       const link = thread.links.find((l) => l.ref.toLowerCase() === f.ref.toLowerCase());
       const ref = parseGitHubRef(f.ref);
       if (!ref || !link || link.kind !== "github-pr" || link.role !== "implementing" || f.pr === undefined || seen.has(link.id)) return [];
@@ -3536,14 +3547,8 @@ export class Backend {
       const before = this.untoldSince.get(link.id) ?? link.pr;
       const activity = prActivity(before, f.pr);
       if (!activity) this.untoldSince.delete(link.id);
-      if (!notify) {
-        // Not told to the thread, but a new conflict still calls the user over.
-        if (activity?.conflicts) conflicted = true;
-        return [];
-      }
       return activity && before ? [{ linkId: link.id, before, text: prActivityMessage(ref.repo, ref.number, activity), conflicts: activity.conflicts }] : [];
     });
-    return { notes, conflicted };
   }
 
   /**
@@ -3553,9 +3558,9 @@ export class Backend {
   private callOverForConflict(threadId: string): void {
     const thread = this.store.getThread(threadId);
     if (!thread || this.quitting || !this.mayCallOver(thread) || (thread.status !== "idle" && thread.status !== "error")) return;
-    if (this.hasActiveTasks(threadId) || this.store.listQueue(threadId).length) return;
-    if (thread.attentionAt === null) this.update(threadId, { attentionAt: this.now(), updatedAt: thread.updatedAt });
-    this.emit({ type: "thread-attention", threadId, reason: "pr-conflict" });
+    // Messages that will go once the thread is idle start a turn, whose end calls the user over; a paused queue's won't.
+    if (this.hasActiveTasks(threadId) || (this.store.listQueue(threadId).length && !this.queuePaused.has(threadId))) return;
+    this.callOver(thread, "pr-conflict");
   }
 
   /** Forgets what these links' threads weren't told yet (see untoldSince). */
@@ -3701,9 +3706,14 @@ export class Backend {
       // Its turn is over, but work it started in the background still runs: it isn't done until that
       // ends (see backgroundWorkEnded). A failed turn needs a look now.
       if (thread.status === "idle" && this.hasActiveTasks(threadId)) return;
-      if (thread.attentionAt === null) this.update(threadId, { attentionAt: this.now(), updatedAt: thread.updatedAt });
-      this.emit({ type: "thread-attention", threadId, reason: thread.status === "error" ? "failed" : "finished" });
+      this.callOver(thread, thread.status === "error" ? "failed" : "finished");
     });
+  }
+
+  /** Marks the thread as needing the user, from now unless it already did, and tells the UI why (the chime). */
+  private callOver(thread: Thread, reason: AttentionReason): void {
+    if (thread.attentionAt === null) this.update(thread.id, { attentionAt: this.now(), updatedAt: thread.updatedAt });
+    this.emit({ type: "thread-attention", threadId: thread.id, reason });
   }
 
   /** Whether a thread that stopped working may call the user over: not if it's settled, snoozed or being deleted. */
