@@ -16,6 +16,7 @@ import {
   modelOptions,
   PERMISSION_MODES,
   type PermissionMode,
+  type PlanUsage,
   type Project,
   type RelaunchInfo,
   type Settings,
@@ -24,6 +25,7 @@ import {
   isBusy,
   isSettingUp,
   SETUP_ENV,
+  USAGE_STOP_PERCENTS,
 } from "@shared/types";
 import {
   AlertDialog,
@@ -81,7 +83,7 @@ import { useBackendState, useThreadEvents } from "./state";
 import { clockTime, timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
 import { Timeline } from "./Timeline";
 import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
-import { UsageMeter } from "./UsageMeter";
+import { UsageMeter, UsageStopBanner } from "./UsageMeter";
 import {
   interruptThread,
   regenerateTitle,
@@ -214,10 +216,12 @@ function OptionSelect<T extends string>(props: {
   value: T;
   onChange: (value: T) => void;
   pill?: boolean;
+  id?: string;
+  disabled?: boolean;
 }) {
   return (
-    <Select value={props.value} onValueChange={(v) => props.onChange(v as T)}>
-      <SelectTrigger size="sm" className={props.pill ? pillTrigger : "w-full"} aria-label={props.label}>
+    <Select value={props.value} onValueChange={(v) => props.onChange(v as T)} disabled={props.disabled}>
+      <SelectTrigger id={props.id} size="sm" className={props.pill ? pillTrigger : "w-full"} aria-label={props.label}>
         {props.pill && props.icon}
         <SelectValue />
       </SelectTrigger>
@@ -238,6 +242,12 @@ function PermissionSelect(props: { value: PermissionMode; onChange: (mode: Permi
 
 function EffortSelect(props: { value: EffortLevel; onChange: (effort: EffortLevel) => void; pill?: boolean }) {
   return <OptionSelect label="Reasoning effort" icon={<Brain className="size-3.5" />} options={EFFORT_LEVELS} {...props} />;
+}
+
+/** The choices for Settings.usageStopPercent, keeping one set outside them (through the API). */
+function usageStopOptions(current: number | null) {
+  const percents = current === null || USAGE_STOP_PERCENTS.includes(current) ? USAGE_STOP_PERCENTS : [...USAGE_STOP_PERCENTS, current].sort((a, b) => a - b);
+  return [{ value: "off", label: "Never" }, ...percents.map((p) => ({ value: String(p), label: `At ${p}% of a weekly limit` }))];
 }
 
 function ModelSelect(props: { value: string; onChange: (model: string) => void }) {
@@ -974,7 +984,7 @@ export function App() {
             titling={titling.has(view.threadId)}
             approvals={threadApprovals}
             subagents={subagents[view.threadId] ?? 0}
-            onPlan={usage !== null}
+            usage={usage}
             settings={settings}
             commands={threadCommands}
           />
@@ -986,6 +996,7 @@ export function App() {
             workspace={view.workspace}
             request={view.request}
             settings={settings}
+            usage={usage}
             onCreated={(t) => {
               upsertThread(t);
               setView({ kind: "thread", threadId: t.id });
@@ -993,7 +1004,7 @@ export function App() {
           />
         )}
         {view.kind === "project-settings" && currentProject && <ProjectSettings key={view.projectId} project={currentProject} />}
-        {view.kind === "settings" && settings && <SettingsView settings={settings} onSaved={setSettings} />}
+        {view.kind === "settings" && settings && <SettingsView settings={settings} onPlan={usage !== null} onSaved={setSettings} />}
       </main>
 
       {/*
@@ -1003,7 +1014,7 @@ export function App() {
       */}
       <div className="drag fixed inset-x-0 top-0 z-10 flex h-8 items-center justify-end gap-2 pr-3">
         <ActivitySummary threads={threads} projects={projects} subagents={subagents} isSeen={isSeen} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
-        <UsageMeter usage={usage} />
+        <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
       </div>
 
       <CommandPalette
@@ -1123,7 +1134,6 @@ function ComposerSend({ threadId, busy, canSend, hasText }: { threadId: string; 
 }
 
 /**
- * `onPlan`: the account is on a claude.ai plan, where usage is measured against limits rather than in dollars.
  * Memoized: the app re-renders on every thread's updates, and this only needs to for its own.
  */
 const ThreadView = memo(function ThreadView({
@@ -1132,7 +1142,7 @@ const ThreadView = memo(function ThreadView({
   titling,
   approvals,
   subagents,
-  onPlan,
+  usage,
   settings,
   commands,
 }: {
@@ -1143,7 +1153,8 @@ const ThreadView = memo(function ThreadView({
   approvals: ApprovalRequest[];
   /** How many sub-agents the thread's session is running. */
   subagents: number;
-  onPlan: boolean;
+  /** The plan's usage, or null if none was reported (an API key login). */
+  usage: PlanUsage | null;
   settings: Settings | null;
   /** Filled in with what the command palette can do to this thread. */
   commands: RefObject<ThreadCommands | null>;
@@ -1273,7 +1284,8 @@ const ThreadView = memo(function ThreadView({
                 {modelLabel(thread.model)}
               </span>
             )}
-            {!onPlan && thread.costUsd > 0 && <span className="tabular-nums">${thread.costUsd.toFixed(2)}</span>}
+            {/* On a claude.ai plan, usage is measured against limits rather than in dollars. */}
+            {usage === null && thread.costUsd > 0 && <span className="tabular-nums">${thread.costUsd.toFixed(2)}</span>}
             <LinkChips threadId={thread.id} links={thread.links} repo={repo} />
           </div>
         </div>
@@ -1315,6 +1327,7 @@ const ThreadView = memo(function ThreadView({
           {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
           {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
           <QueuePanel key={thread.id} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
+          <UsageStopBanner usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
           <Composer
             threadId={thread.id}
             permissionMode={thread.permissionMode}
@@ -1429,6 +1442,7 @@ function NewThread({
   workspace: requested,
   request,
   settings,
+  usage,
   onCreated,
 }: {
   project: Project;
@@ -1436,6 +1450,7 @@ function NewThread({
   workspace: Workspace;
   request: number;
   settings: Settings;
+  usage: PlanUsage | null;
   onCreated: (t: Thread) => void;
 }) {
   const [prompt, setPrompt] = useState("");
@@ -1465,6 +1480,7 @@ function NewThread({
       <h1 className="text-center text-[22px] font-semibold tracking-tight">
         What should Claude work on in <span className="text-muted-foreground">{project.name}</span>?
       </h1>
+      <UsageStopBanner usage={usage} stopPercent={settings.usageStopPercent} />
       <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
         <ComposerAttachments />
         <PromptInputBody>
@@ -1680,7 +1696,11 @@ function ProjectSettings({ project }: { project: Project }) {
   );
 }
 
-function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: Settings) => void }) {
+/**
+ * `onPlan`: a session has reported plan usage. Without it (an API key login, or none reported yet)
+ * there's nothing to stop work at.
+ */
+function SettingsView({ settings, onPlan, onSaved }: { settings: Settings; onPlan: boolean; onSaved: (s: Settings) => void }) {
   const [draft, setDraft] = useState(settings);
   /** A snooze length typed but not added yet; Save adds it. */
   const [snoozeText, setSnoozeText] = useState("");
@@ -1824,6 +1844,24 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
           description="When nimis starts, threads that were working when it quit carry on where they left off, without waiting for a message. Turns they finish use your plan or API credit as usual."
         >
           <Checkbox id="resume-on-launch" checked={draft.resumeOnLaunch} onCheckedChange={(v) => set("resumeOnLaunch", v === true)} />
+        </SettingRow>
+        <SettingRow
+          id="usage-stop"
+          title="Stop all work near the weekly limit"
+          description={
+            onPlan
+              ? "Once a weekly plan limit reaches this, nimis stops every thread, sub-agents and all, and starts nothing new (your messages, agents' messages and threads, naming) until the limit resets or you raise or turn off this setting. Picking a level usage has already reached stops work when you save. Usage is reported in whole points, so it can stop a point late."
+              : "Not available with an API key, which reports no plan usage. On a claude.ai plan, it's available once a thread has reported usage."
+          }
+        >
+          <OptionSelect
+            id="usage-stop"
+            label="Stop all work at"
+            options={usageStopOptions(draft.usageStopPercent)}
+            value={draft.usageStopPercent === null ? "off" : String(draft.usageStopPercent)}
+            onChange={(v) => set("usageStopPercent", v === "off" ? null : Number(v))}
+            disabled={!onPlan}
+          />
         </SettingRow>
         <SettingRow
           id="alert-sound"

@@ -6,7 +6,6 @@ import { FakeRunner } from "../sandbox/fakeRunner";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import { makeProject, sh, waitFor } from "../test/helpers";
-import { Backend, MAX_AGENT_HOPS, MAX_AGENT_THREADS } from "./backend";
 import { childPermissionMode, nimisMcp, type NimisToolName } from "./mcp";
 
 /** A project whose origin is acme/app on GitHub, with one local thread that has finished its first turn. */
@@ -384,41 +383,17 @@ describe("steering threads", () => {
     await waitFor(() => t.thread(t.self)!.settledAt !== null, "the thread to settle");
   });
 
-  /** Has two threads answer each other, as two agents talking among themselves would, until refused. Returns the last sender. */
-  async function pingPong(backend: Backend, a: string, b: string) {
-    const tools = { [a]: nimisMcp(backend, a), [b]: nimisMcp(backend, b) };
-    let from = a;
-    for (let hop = 1; hop <= MAX_AGENT_HOPS; hop++) {
-      const to = from === a ? b : a;
+  it("lets threads pass each other any number of messages, with no cap", async () => {
+    const t = await setUp();
+    const second = await t.other();
+    const tools = { [t.self]: t.tools, [second]: nimisMcp(t.backend, second) };
+    let from = t.self;
+    for (let hop = 1; hop <= 15; hop++) {
+      const to = from === t.self ? second : t.self;
       const result = await tools[from].call("send_message", { threadId: to, text: `hop ${hop}` });
       expect(result.isError, result.content[0].text).toBeUndefined();
       from = to;
     }
-    const refused = await tools[from].call("send_message", { threadId: from === a ? b : a, text: "one more" });
-    expect(refused).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/Ask the user/) }] });
-    return { from, to: from === a ? b : a, tools: tools[from] };
-  }
-
-  it("stops threads passing messages back and forth without the user", async () => {
-    const t = await setUp();
-    const second = await t.other();
-    const { from, to, tools } = await pingPong(t.backend, t.self, second);
-    expect((await tools.call("create_thread", { prompt: "go on elsewhere", workspace: "local" })).isError).toBe(true);
-    // Once the user writes to it, it may again.
-    t.backend.sendMessage(from, "carry on");
-    expect((await tools.call("send_message", { threadId: to, text: "one more" })).isError).toBeUndefined();
-  });
-
-  it("counts from the start again after a restart", async () => {
-    const t = await setUp();
-    const second = await t.other();
-    await pingPong(t.backend, t.self, second);
-    await waitFor(() => t.statusOf(t.self) === "idle" && t.statusOf(second) === "idle", "the threads to finish");
-    t.backend.shutdown();
-    const restarted = new Backend(t.store, () => {}, (thread, hooks) => new FakeRunner(thread, hooks, { timeScale: 0.02 }), new FakeTitler({ timeScale: 0.02, costUsd: 0 }), new FakeGitHub(), { sweepIntervalMs: 0, githubPollIntervalMs: 0 });
-    // Neither has had a message since, so each starts as if the user had written to it.
-    await pingPong(restarted, t.self, second);
-    restarted.shutdown();
   });
 
   it("won't start a thread for a thread that has stopped", async () => {
@@ -428,34 +403,19 @@ describe("steering threads", () => {
     expect(t.backend.listThreads()).toHaveLength(1);
   });
 
-  it("counts threads started by threads in the same chain, and caps how many agents start", async () => {
+  it("lets agents start any number of threads, in a chain or fanning out", async () => {
     const t = await setUp();
-    // Each new thread starts the next: a chain as long as the hop limit, then refused.
+    // Each new thread starts the next.
     let caller = t.tools;
-    for (let hop = 1; hop <= MAX_AGENT_HOPS; hop++) {
+    for (let hop = 1; hop <= 11; hop++) {
       const result = await caller.call("create_thread", { prompt: `step ${hop}`, workspace: "local" });
       expect(result.isError, result.content[0].text).toBeUndefined();
       caller = nimisMcp(t.backend, JSON.parse(result.content[0].text).id);
     }
-    expect((await caller.call("create_thread", { prompt: "deeper", workspace: "local" })).content[0].text).toMatch(/messages in a row/);
-    // A message from the last of them counts on from there too.
-    expect((await caller.call("send_message", { threadId: t.self, text: "done" })).content[0].text).toMatch(/messages in a row/);
-
-    // Fanning out: the user's one message lets agents start MAX_AGENT_THREADS threads between them.
-    t.backend.sendMessage(t.self, "fan out");
-    const first = await t.json("create_thread", { prompt: "child", workspace: "local" });
-    const child = nimisMcp(t.backend, first.id);
-    for (let i = 1; i < MAX_AGENT_THREADS; i++) {
-      const result = await (i % 2 ? child : t.tools).call("create_thread", { prompt: `more ${i}`, workspace: "local" });
-      expect(result.isError, result.content[0].text).toBeUndefined();
-    }
-    expect((await t.tools.call("create_thread", { prompt: "one too many", workspace: "local" })).content[0].text).toMatch(/started 10 threads/);
-    expect((await child.call("create_thread", { prompt: "one too many", workspace: "local" })).content[0].text).toMatch(/started 10 threads/);
-    // Messages still go through, and the user writing again starts a new count.
-    expect((await child.call("send_message", { threadId: t.self, text: "report" })).isError).toBeUndefined();
-    t.backend.sendMessage(t.self, "go on");
-    expect((await t.tools.call("create_thread", { prompt: "again", workspace: "local" })).isError).toBeUndefined();
-  });
+    // One thread starting many.
+    for (let i = 1; i <= 11; i++) expect((await t.tools.call("create_thread", { prompt: `more ${i}`, workspace: "local" })).isError).toBeUndefined();
+    expect(t.backend.listThreads()).toHaveLength(23);
+  }, 60_000);
 
   it("renames threads, and hands naming back with an empty title", async () => {
     const t = await setUp();

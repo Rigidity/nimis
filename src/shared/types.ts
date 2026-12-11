@@ -426,6 +426,11 @@ export interface Settings {
   terminal: string;
   /** The terminal command when `terminal` is "custom", like `editorCommand`. */
   terminalCommand: string;
+  /**
+   * Stop all work once a weekly plan limit reaches this percentage (see usageStopFor), or null for
+   * never. Has no effect with an API key, which reports no plan usage.
+   */
+  usageStopPercent: number | null;
 }
 
 export interface CreateThreadInput {
@@ -519,6 +524,49 @@ export function windowHasReset(w: UsageWindow, now: number): boolean {
 export function tightestWindow(usage: PlanUsage | null | undefined): UsageWindow | null {
   if (!usage?.windows.length) return null;
   return usage.windows.reduce((a, b) => (b.utilization > a.utilization ? b : a));
+}
+
+/** The thresholds Settings offers for Settings.usageStopPercent. */
+export const USAGE_STOP_PERCENTS = [80, 90, 95];
+
+/** Whether a window is one of the plan's weekly limits: the overall one or a model's ("seven_day_opus"...). */
+const isWeeklyWindow = (id: string) => id.startsWith("seven_day");
+
+/** Why nimis has stopped all work (see usageStopFor). */
+export interface UsageStop {
+  /** The threshold it stopped at, as a percentage (Settings.usageStopPercent). */
+  percent: number;
+  /** The weekly window closest to its limit, at or past the threshold. */
+  window: UsageWindow;
+  /** When every weekly window at or past the threshold has reset, if they all report a reset time. */
+  liftsAt: number | null;
+}
+
+/**
+ * Whether work is stopped at `now`: `percent` is set and a weekly window (one that hasn't reset
+ * since the last report) has reached it. Null otherwise, and always for an API key, which reports
+ * no usage. The backend and the UI both decide by this.
+ */
+export function usageStopFor(usage: PlanUsage | null, percent: number | null, now: number): UsageStop | null {
+  if (!usage || percent === null) return null;
+  const over = usageAt(usage, now).windows.filter((w) => isWeeklyWindow(w.id) && w.utilization * 100 >= percent - 1e-9);
+  const window = tightestWindow({ windows: over, at: usage.at });
+  if (!window) return null;
+  const liftsAt = over.every((w) => w.resetsAt !== null) ? Math.max(...over.map((w) => w.resetsAt!)) : null;
+  return { percent, window, liftsAt };
+}
+
+/**
+ * Why work is stopped and how it can start again, for a stopped thread's timeline, a refused
+ * message or thread, and the UI. `resetsIn` says when the limit resets ("3d 4h"), if known.
+ */
+export function describeUsageStop(stop: UsageStop, resetsIn?: string): string {
+  const limit = `the ${usageWindowLabel(stop.window.id).toLowerCase()} limit`;
+  const again =
+    stop.liftsAt === null
+      ? "Work can start again when you raise or turn off that setting (Claude Code didn't say when the limit resets)."
+      : `Work can start again when ${limit} resets${resetsIn ? ` in ${resetsIn}` : ""}, or when you raise or turn off that setting.`;
+  return `nimis stopped all work: ${limit} is at ${formatPercent(stop.window.utilization)}, and Settings say to stop at ${stop.percent}%. ${again}`;
 }
 
 /**

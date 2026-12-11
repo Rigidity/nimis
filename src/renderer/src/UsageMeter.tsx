@@ -1,6 +1,17 @@
 import { useState } from "react";
-import { Gauge, TimerReset } from "lucide-react";
-import { formatPercent, type PlanUsage, tightestWindow, usageAt, type UsageWindow, usageWindowLabel, windowHasReset } from "@shared/types";
+import { Gauge, OctagonPause, TimerReset } from "lucide-react";
+import {
+  describeUsageStop,
+  formatPercent,
+  type PlanUsage,
+  tightestWindow,
+  usageAt,
+  type UsageStop,
+  usageStopFor,
+  type UsageWindow,
+  usageWindowLabel,
+  windowHasReset,
+} from "@shared/types";
 import { cn } from "@/lib/utils";
 import { timeAgoPhrase, timeUntil, useMinuteTick } from "./time";
 import { TopBarHoverCard } from "./TopBarHoverCard";
@@ -58,11 +69,12 @@ const PACE_TEXT: Record<Pace["state"], string> = { reserve: "text-success", defi
  * pace, and how long until it resets, with every limit on hover. Hidden until a session has reported
  * usage, which an API key session never does.
  */
-export function UsageMeter({ usage }: { usage: PlanUsage | null }) {
+export function UsageMeter({ usage, stopPercent }: { usage: PlanUsage | null; stopPercent: number | null }) {
   useMinuteTick();
   const [open, setOpen] = useState(false);
   if (!usage) return null;
   const now = Date.now();
+  const stop = usageStopFor(usage, stopPercent, now);
   const current = usageAt(usage, now);
   const tightest = tightestWindow(current);
   if (!tightest) return null;
@@ -72,6 +84,7 @@ export function UsageMeter({ usage }: { usage: PlanUsage | null }) {
     `Plan usage: ${formatPercent(tightest.utilization)} of the ${usageWindowLabel(tightest.id).toLowerCase()} limit.`,
     pace && describePace(pace),
     resets && `Resets in ${resets}.`,
+    stop && "nimis has stopped all work.",
   ]
     .filter(Boolean)
     .join(" ");
@@ -83,7 +96,7 @@ export function UsageMeter({ usage }: { usage: PlanUsage | null }) {
       contentClassName="w-76 p-3.5"
       trigger={
         <>
-          <Gauge className="size-3.5" />
+          {stop ? <OctagonPause className="size-3.5 text-destructive" /> : <Gauge className="size-3.5" />}
           <span>{usageWindowLabel(tightest.id)}</span>
           <Bar window={tightest} pace={pace} className="w-14" />
           <span className={cn("w-8 text-right font-medium", tone(tightest).text)}>{formatPercent(tightest.utilization)}</span>
@@ -117,9 +130,35 @@ export function UsageMeter({ usage }: { usage: PlanUsage | null }) {
             );
           })}
       </div>
+      {stopPercent !== null && (
+        <div className={cn("mt-3 flex items-start gap-1.5 border-t pt-2.5 text-[11px]", stop ? "text-destructive" : "text-muted-foreground")}>
+          <OctagonPause className="mt-px size-3 shrink-0" />
+          <span>{stop ? stopText(stop) : `nimis stops all work if a weekly limit reaches ${stopPercent}% (see Settings).`}</span>
+        </div>
+      )}
       <div className="mt-3 border-t pt-2.5 text-[11px] text-muted-foreground">
         The tick in each bar is where usage would be at an even pace. Reported by Claude Code {timeAgoPhrase(usage.at)}. It updates as threads run.
       </div>
     </TopBarHoverCard>
+  );
+}
+
+/** describeUsageStop, with how long until the limit resets. */
+const stopText = (stop: UsageStop) => describeUsageStop(stop, stop.liftsAt !== null ? timeUntil(stop.liftsAt) : undefined);
+
+/**
+ * Above a composer while work is stopped (see usageStopFor): why, and until when. Nothing
+ * otherwise. Keeps its own minute tick, so it goes once the limit resets.
+ */
+export function UsageStopBanner({ usage, stopPercent }: { usage: PlanUsage | null; stopPercent: number | null }) {
+  useMinuteTick();
+  const now = Date.now();
+  const stop = usageStopFor(usage, stopPercent, now);
+  if (!stop) return null;
+  return (
+    <div role="status" className="mb-2 flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs">
+      <OctagonPause className="mt-px size-3.5 shrink-0 text-destructive" />
+      <span className="min-w-0 flex-1">{stopText(stop)}</span>
+    </div>
   );
 }
