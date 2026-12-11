@@ -706,10 +706,6 @@ describe("resuming after a restart", () => {
   /** Every message the thread's results answered, in order. */
   const answered = (t: Awaited<ReturnType<typeof makeBackend>>, threadId: string) => t.results(threadId).flatMap((r) => r.user_message_uuids ?? []);
 
-  /** How many of the thread's messages the backend counts as answered, for naming. */
-  const turns = (t: Awaited<ReturnType<typeof makeBackend>>, threadId: string) =>
-    (t.backend as unknown as { completedTurns(th: Thread): number }).completedTurns(t.thread(threadId)!);
-
   /** The thread's resume markers, oldest first. */
   const resumes = (t: Awaited<ReturnType<typeof makeBackend>>, threadId: string) =>
     t.backend.getEvents(threadId).flatMap((e) => (e.event.kind === "resumed" ? [e.event] : []));
@@ -1114,6 +1110,10 @@ describe("resuming after a restart", () => {
   });
 });
 
+/** How many of the thread's messages the backend counts as answered, for naming. */
+const turns = (t: Awaited<ReturnType<typeof makeBackend>>, threadId: string) =>
+  (t.backend as unknown as { completedTurns(th: Thread): number }).completedTurns(t.thread(threadId)!);
+
 function threadBase(dir: string): Omit<Thread, "id" | "status" | "position"> {
   return {
     projectId: "p",
@@ -1142,19 +1142,15 @@ describe("setting up again after a restart", () => {
   const blockOnce = (runs: string) => `echo run >> "${runs}"; [ $(wc -l < "${runs}") -ge 2 ] || exec sleep 60`;
   const runCount = (runs: string) => (existsSync(runs) ? readFileSync(runs, "utf8").split("\n").filter(Boolean).length : 0);
 
-  /** How many of the thread's messages the backend counts as answered, for naming. */
-  const turns = (t: Awaited<ReturnType<typeof makeBackend>>, threadId: string) =>
-    (t.backend as unknown as { completedTurns(th: Thread): number }).completedTurns(t.thread(threadId)!);
-
   const setupLines = (t: Awaited<ReturnType<typeof makeBackend>>, threadId: string) =>
     t.backend.getEvents(threadId).flatMap((e) => (e.event.kind === "setup" ? [e.event.text] : []));
 
   /** Quits while a new worktree thread's setup script runs (see blockOnce). */
-  async function quitDuringSetup() {
+  async function quitDuringSetup(prompt = "hello") {
     const first = await makeProject();
     const runs = join(first.dir, "runs");
     first.backend.updateProject(first.project.id, { setupScript: blockOnce(runs) });
-    const thread = await first.backend.createThread({ projectId: first.project.id, prompt: "hello", workspace: "worktree" });
+    const thread = await first.backend.createThread({ projectId: first.project.id, prompt, workspace: "worktree" });
     await waitFor(() => runCount(runs) === 1 && first.statusOf(thread.id) === "setting-up", "the setup script to start");
     first.backend.shutdown();
     await new Promise((r) => setTimeout(r, 20));
@@ -1164,11 +1160,11 @@ describe("setting up again after a restart", () => {
   const ID = "c0ffee00-0000-4000-8000-000000000001";
 
   /** A project whose thread ID was cut off while its worktree was being fetched or created. Returns the folder its worktrees go in. */
-  async function cutOffCreating() {
+  async function cutOffCreating(uuid: string | null = "u-1") {
     const first = await makeProject();
     first.backend.shutdown();
     first.store.insertThread({ ...threadBase(first.dir), id: ID, projectId: first.project.id, workspace: "worktree", status: "creating", cwd: first.repo, sessionId: null, title: "hello" });
-    first.store.appendEvent(ID, { kind: "user", text: "hello", uuid: "u-1" });
+    first.store.appendEvent(ID, { kind: "user", text: "hello", ...(uuid ? { uuid } : {}) });
     return { ...first, worktrees: join(first.dir, "worktrees", "repo") };
   }
 
@@ -1251,6 +1247,56 @@ describe("setting up again after a restart", () => {
     expect(setupLines(second, ID).some((l) => l.startsWith("Removed"))).toBe(false);
     expect(sh(t.repo, "worktree", "list").split("\n")).toHaveLength(2);
     expect(second.runnerThreads.map((r) => r.cwd)).toEqual([join(t.worktrees, "hello-c0ffee")]);
+  });
+
+  it("keeps the thread guarded until the first turn after a recovered setup ends", async () => {
+    const { first, thread } = await quitDuringSetup("use a tool");
+    const second = await makeBackend(first.dir);
+    await second.backend.resumeInterrupted();
+    // Set up and waiting on an approval in its first turn: a crash now mustn't set it up or resume it again.
+    await waitFor(() => second.statusOf(thread.id) === "awaiting-approval", "the first turn's approval");
+    expect(second.store.getValue("autoResumed")).toEqual([thread.id]);
+    second.backend.resolveApproval(second.backend.pendingApprovals()[0].id, true);
+    await waitFor(() => second.statusOf(thread.id) === "idle", "the first turn");
+    expect(second.store.getValue("autoResumed")).toEqual([]);
+  });
+
+  it("removes a leftover worktree whose folder is already gone, with its branch", async () => {
+    const t = await cutOffCreating();
+    const leftover = join(t.worktrees, "old-name-c0ffee");
+    sh(t.repo, "worktree", "add", "-q", "-b", "test/old-name-c0ffee", leftover);
+    rmSync(leftover, { recursive: true });
+    const second = await makeBackend(t.dir);
+    await second.backend.resumeInterrupted();
+    await waitFor(() => second.statusOf(ID) === "idle", "the first turn");
+    expect(sh(t.repo, "branch", "--list", "test/old-name-c0ffee")).toBe("");
+    expect(sh(t.repo, "worktree", "list").split("\n")).toHaveLength(2);
+    expect(second.thread(ID)!.worktreePath).toBe(join(t.worktrees, "hello-c0ffee"));
+  });
+
+  it("keeps a leftover branch with commits of its own, says so, and leaves the thread in error", async () => {
+    const t = await cutOffCreating();
+    const leftover = join(t.worktrees, "old-name-c0ffee");
+    sh(t.repo, "worktree", "add", "-q", "-b", "test/old-name-c0ffee", leftover);
+    commit(leftover, "work.txt", "work\n");
+    const second = await makeBackend(t.dir);
+    await second.backend.resumeInterrupted();
+    await waitFor(() => second.statusOf(ID) === "error", "setting up again to fail");
+    expect(second.backend.getEvents(ID).at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/the branch test\/old-name-c0ffee it had started creating has commits of its own, so it was kept/) });
+    // The clean folder went; the commits are safe on the branch, and the log says both.
+    expect(sh(t.repo, "branch", "--list", "test/old-name-c0ffee")).toContain("test/old-name-c0ffee");
+    expect(setupLines(second, ID)).toContain(`Removed the unfinished worktree ${realpathSync(t.worktrees)}/old-name-c0ffee.`);
+    expect(second.runnersCreated()).toBe(0);
+  });
+
+  it("leaves a thread from an older nimis, whose message has no uuid, in error", async () => {
+    const t = await cutOffCreating(null);
+    const second = await makeBackend(t.dir);
+    await second.backend.resumeInterrupted();
+    expect(second.statusOf(ID)).toBe("error");
+    expect(second.backend.getEvents(ID).at(-1)?.event).toMatchObject({ kind: "error", during: "setup", text: expect.stringMatching(/wasn't set up again because it was started by an older version of nimis/) });
+    expect(second.runnersCreated()).toBe(0);
+    expect(second.store.getValue("autoResumed")).toEqual([]);
   });
 
   it("leaves a worktree with work in it alone, and the thread in error", async () => {

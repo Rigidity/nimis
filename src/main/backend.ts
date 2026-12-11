@@ -274,6 +274,10 @@ export class Backend {
     this.appendEvent(threadId, { kind: "error", text, ...(closes.length ? { closes } : {}) });
   }
 
+  private setupRecoveryFailed(threadId: string, err: unknown): void {
+    this.setupCutOff(threadId, `${QUIT_MID_SETUP} Setting it up again failed: ${errorMessage(err)}`);
+  }
+
   /** Leaves a worktree thread whose setup a quit cut off in error, saying why. */
   private setupCutOff(threadId: string, text: string): void {
     this.appendEvent(threadId, { kind: "error", text, during: "setup" });
@@ -300,7 +304,7 @@ export class Backend {
         await this.recoverSetup(threadId).catch((err) => {
           this.setupResumes.delete(threadId);
           this.endAutoResume(threadId);
-          this.setupCutOff(threadId, `${QUIT_MID_SETUP} Setting it up again failed: ${errorMessage(err)}`);
+          this.setupRecoveryFailed(threadId, err);
         });
         continue;
       }
@@ -386,6 +390,7 @@ export class Backend {
     // Until its setup ends (and, if setup succeeds, its first turn), a crash means it isn't set up again.
     this.autoResumed.add(threadId);
     this.store.setSetting(AUTO_RESUMED_KEY, [...this.autoResumed]);
+    const since = Date.now();
     this.trackSetup(threadId, async (signal, killSignal) => {
       try {
         let start: SetupStart;
@@ -399,13 +404,13 @@ export class Backend {
         } else {
           this.appendEvent(threadId, { kind: "setup", stream: "info", text: "nimis restarted while the worktree was being created, so setup is starting again." });
           await this.removeLeftoverWorktree(thread, project, settings);
-          start = { kind: "new", naming: this.autoRetitle(threadId), since: Date.now() };
+          start = { kind: "new", naming: this.autoRetitle(threadId), since };
         }
         signal.throwIfAborted();
         await this.setUpWorktree(thread, project, settings, prompt, start, signal, killSignal);
       } catch (err) {
         if (signal.aborted) this.setupAborted(threadId);
-        else this.setupCutOff(threadId, `${QUIT_MID_SETUP} Setting it up again failed: ${errorMessage(err)}`);
+        else this.setupRecoveryFailed(threadId, err);
       } finally {
         // Set up and running its first turn: that turn ending clears it, as for a resumed turn.
         const status = this.store.getThread(threadId)?.status;
@@ -433,9 +438,9 @@ export class Backend {
         .filter((x): x is string => !!x),
     );
     const worktrees = await listWorktrees(project.path);
-    // The folder is named after the branch, less its prefix.
+    // The folder is named after the branch, less its prefix (see createWorktree).
     const leftovers = worktrees.flatMap((w) =>
-      w.branch && ours(w.branch) && realPath(dirname(w.path)) === folder && basename(w.path).endsWith(suffix) && w.branch.endsWith(basename(w.path)) && !others.has(w.branch) && !others.has(realPath(w.path))
+      w.branch === settings.branchPrefix + basename(w.path) && basename(w.path).endsWith(suffix) && realPath(dirname(w.path)) === folder && !others.has(w.branch) && !others.has(realPath(w.path))
         ? [{ path: w.path, branch: w.branch }]
         : [],
     );
@@ -449,8 +454,9 @@ export class Backend {
       } else {
         ({ branchKept } = await forgetMissingWorktree(project.path, w.branch));
       }
+      // Say what was removed even when the branch was kept, so the folder going isn't a surprise.
+      this.appendEvent(thread.id, { kind: "setup", stream: "info", text: branchKept ? `Removed the unfinished worktree ${w.path}.` : `Removed the unfinished worktree ${w.path} and its branch ${w.branch}.` });
       if (branchKept) throw kept(w.branch);
-      this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Removed the unfinished worktree ${w.path} and its branch ${w.branch}.` });
     }
     // A branch whose worktree was never added. Deleted only if it has nothing of its own.
     const checkedOut = new Set(worktrees.map((w) => w.branch));
