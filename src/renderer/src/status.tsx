@@ -2,12 +2,12 @@ import type { Thread, ThreadStatus } from "@shared/types";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 
-/** Colors for each kind of thread state: its dot, its text, and a badge's background and text. */
+/** Colors for each kind of thread state: its text, and a badge's background and text. */
 export const TONE = {
-  info: { dot: "bg-info animate-pulse ring-3 ring-info/20", text: "text-info", badge: "bg-info/15 text-info" },
-  success: { dot: "bg-success", text: "text-success", badge: "bg-success/15 text-success" },
-  warning: { dot: "bg-warning ring-3 ring-warning/20", text: "text-warning", badge: "bg-warning/15 text-warning" },
-  destructive: { dot: "bg-destructive", text: "text-destructive", badge: "bg-destructive/12 text-destructive" },
+  info: { text: "text-info", badge: "bg-info/15 text-info" },
+  success: { text: "text-success", badge: "bg-success/15 text-success" },
+  warning: { text: "text-warning", badge: "bg-warning/15 text-warning" },
+  destructive: { text: "text-destructive", badge: "bg-destructive/12 text-destructive" },
 };
 
 export const STATUS: Record<ThreadStatus, { label: string; tone: keyof typeof TONE }> = {

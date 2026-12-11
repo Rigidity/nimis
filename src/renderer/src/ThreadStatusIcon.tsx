@@ -1,5 +1,6 @@
 import type { ThreadStatus } from "@shared/types";
 import { cn } from "@/lib/utils";
+import { STATUS } from "./status";
 
 /**
  * What a thread's status icon shows. The glyph fills up as the thread becomes the user's to act on:
@@ -28,24 +29,11 @@ export function threadIndicator(status: ThreadStatus, waiting: boolean, subagent
   }
 }
 
-const SETUP_LABEL = { creating: "Creating worktree", "setting-up": "Running setup" } as const;
-
 /** A few words for the thread's state, for tooltips and the thread header. */
 export function indicatorLabel(status: ThreadStatus, indicator: Indicator, subagents: number): string {
-  switch (indicator) {
-    case "working":
-      return status === "creating" || status === "setting-up" ? SETUP_LABEL[status] : "Working";
-    case "pending":
-      return subagents === 1 ? "Waiting on 1 sub-agent" : `Waiting on ${subagents} sub-agents`;
-    case "ready":
-      return "Ready for you";
-    case "seen":
-      return "Ready";
-    case "approval":
-      return "Needs approval";
-    case "error":
-      return "Error";
-  }
+  if (indicator === "pending") return subagents === 1 ? "Waiting on 1 sub-agent" : `Waiting on ${subagents} sub-agents`;
+  if (indicator === "ready") return "Ready for you";
+  return STATUS[status].label;
 }
 
 /** Each state's color, for the icon and the label next to it: neutral unless the state wants the user. */
