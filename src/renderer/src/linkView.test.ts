@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ThreadLink } from "@shared/types";
-import { doneVerb, githubState, listTail, jiraSites, leadLink, linkedUrl, linksLine, linkTooltip, shortRef, textWithItems, threadLinkFor, urlItem, writtenText } from "./linkView";
+import { doneVerb, githubState, listTail, jiraSites, linkedUrl, linkGroups, linksLine, linkTooltip, shortRef, textWithItems, threadLinkFor, urlItem, writtenText } from "./linkView";
 
 const link = (fields: Partial<ThreadLink>): ThreadLink => ({
   id: "l",
@@ -73,13 +73,18 @@ describe("linkedUrl", () => {
   });
 });
 
-describe("leadLink and linksLine", () => {
-  it("leads with the first PR and names every link", () => {
+describe("linkGroups and linksLine", () => {
+  it("counts each kind apart, PRs first, and names every link", () => {
     const issue = link({ id: "i", kind: "github-issue", ref: "acme/app#3" });
+    const issue2 = link({ id: "i2", kind: "github-issue", ref: "acme/app#4" });
     const pr = link({ id: "p" });
-    expect(leadLink([issue, pr])).toBe(pr);
-    expect(leadLink([issue])).toBe(issue);
-    expect(leadLink([])).toBeNull();
+    const ticket = link({ id: "j", kind: "jira", ref: "CLD-1" });
+    expect(linkGroups([issue, ticket, pr, issue2])).toEqual([
+      { kind: "github-pr", lead: pr, count: 1 },
+      { kind: "github-issue", lead: issue, count: 2 },
+      { kind: "jira", lead: ticket, count: 1 },
+    ]);
+    expect(linkGroups([])).toEqual([]);
     expect(linksLine([issue, pr, link({ ref: "CLD-1", kind: "jira" })], "acme/app")).toBe("Linked: #3, #12, CLD-1");
     expect(linksLine([], "acme/app")).toBeNull();
   });
