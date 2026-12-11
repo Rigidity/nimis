@@ -607,8 +607,25 @@ export function toolResultText(content: unknown): string {
   return content == null ? "" : JSON.stringify(content, null, 2);
 }
 
-/** Raster formats a tool result's image may be shown in; anything else (SVG, say) is left out. */
-export const SHOWN_IMAGE_TYPES: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+/** The image formats the timeline shows (raster only: no SVG), and the extension nimis saves each as. */
+export const IMAGE_EXTENSIONS: Readonly<Record<string, string>> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
+
+export function isShownImageType(mediaType: unknown): mediaType is string {
+  return typeof mediaType === "string" && Object.hasOwn(IMAGE_EXTENSIONS, mediaType);
+}
+
+/**
+ * An image block's media type and base64 data: in the Messages API's shape (`source: { type:
+ * "base64", media_type, data }`) or MCP's (`data`, `mimeType`). Null for anything else, including
+ * images given by URL. Stored blocks have empty data (see `withoutImageData`).
+ */
+export function imageBlockData(block: unknown): { shape: "source" | "mcp"; mediaType: unknown; data: string } | null {
+  const b = block as { type?: unknown; source?: { type?: unknown; media_type?: unknown; data?: unknown }; data?: unknown; mimeType?: unknown } | null;
+  if (b?.type !== "image") return null;
+  if (b.source?.type === "base64" && typeof b.source.data === "string") return { shape: "source", mediaType: b.source.media_type, data: b.source.data };
+  if (typeof b.data === "string") return { shape: "mcp", mediaType: b.mimeType, data: b.data };
+  return null;
+}
 
 /**
  * An image a tool returned, as the timeline shows it: inline, for events stored with their image
@@ -627,15 +644,15 @@ export function toolResultParts(content: unknown, threadId: string): { text: str
   if (!Array.isArray(content)) return { text: toolResultText(content), images: [] };
   const images: ToolImage[] = [];
   const rest: unknown[] = [];
-  for (const block of content as { type?: unknown; source?: { type?: unknown; media_type?: unknown; data?: unknown }; data?: unknown; mimeType?: unknown; nimisImage?: unknown }[]) {
+  for (const block of content as { type?: unknown; nimisImage?: unknown }[]) {
     if (block?.type !== "image") {
       rest.push(block);
       continue;
     }
-    const [mediaType, data] = block.source?.type === "base64" ? [block.source.media_type, block.source.data] : [block.mimeType, block.data];
-    const shown = typeof mediaType === "string" && SHOWN_IMAGE_TYPES.has(mediaType);
+    const image = imageBlockData(block);
+    const shown = isShownImageType(image?.mediaType);
     if (shown && typeof block.nimisImage === "string" && block.nimisImage) images.push({ kind: "file", threadId, name: block.nimisImage });
-    else if (shown && typeof data === "string" && data) images.push({ kind: "inline", url: `data:${mediaType};base64,${data}` });
+    else if (shown && image!.data) images.push({ kind: "inline", url: `data:${image!.mediaType};base64,${image!.data}` });
     // One that can't be shown still says there was an image.
     else rest.push(block);
   }

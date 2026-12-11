@@ -4,12 +4,11 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { SHOWN_IMAGE_TYPES } from "@shared/types";
+import { IMAGE_EXTENSIONS, isShownImageType } from "@shared/types";
 
-const EXTENSIONS: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
-const MEDIA_TYPES = Object.fromEntries(Object.entries(EXTENSIONS).map(([type, ext]) => [ext, type]));
+const MEDIA_TYPES = new Map(Object.entries(IMAGE_EXTENSIONS).map(([type, ext]) => [ext, type]));
 /** A file name `save` gives out: the data's hash and its extension. Anything else is refused. */
-const NAME = /^[0-9a-f]{64}\.(png|jpg|gif|webp)$/;
+const NAME = new RegExp(`^[0-9a-f]{64}\\.(${[...MEDIA_TYPES.keys()].join("|")})$`);
 /** Thread ids are UUIDs; checked so a caller can't reach outside the folder. */
 const THREAD_ID = /^[0-9a-zA-Z-]{1,64}$/;
 
@@ -21,7 +20,7 @@ export class ImageFiles {
    * timeline shows or can't be written. The same image is saved once per thread.
    */
   save(threadId: string, mediaType: string, base64: string): string | null {
-    const ext = SHOWN_IMAGE_TYPES.has(mediaType) ? EXTENSIONS[mediaType] : undefined;
+    const ext = isShownImageType(mediaType) ? IMAGE_EXTENSIONS[mediaType] : undefined;
     if (!ext || !base64 || !THREAD_ID.test(threadId)) return null;
     const name = `${createHash("sha256").update(base64).digest("hex")}.${ext}`;
     const dir = join(this.dir, threadId);
@@ -43,7 +42,7 @@ export class ImageFiles {
     if (!THREAD_ID.test(threadId) || !NAME.test(name)) return null;
     try {
       const data = readFileSync(join(this.dir, threadId, name));
-      return `data:${MEDIA_TYPES[name.split(".")[1]]};base64,${data.toString("base64")}`;
+      return `data:${MEDIA_TYPES.get(name.split(".")[1])};base64,${data.toString("base64")}`;
     } catch {
       return null;
     }

@@ -28,6 +28,7 @@ import {
   isSettingUp,
   resultFailed,
   resultFailure,
+  imageBlockData,
   toolResultText,
   usageAt,
 } from "@shared/types";
@@ -1364,7 +1365,9 @@ export class Backend {
     if (message.type === "system") this.trackTask(threadId, message);
     // Keep the transcript to what the UI renders; skip high-frequency status chatter.
     if (message.type === "assistant" || message.type === "user" || message.type === "result" || (message.type === "system" && STORED_SYSTEM.has(message.subtype))) {
-      this.appendEvent(threadId, { kind: "sdk", message: withoutImageData(message, this.images ? (type, data) => this.images!.save(threadId, type, data) : undefined) });
+      // Late output from a session winding down can arrive after its thread is deleted, images and all.
+      const images = this.store.hasThread(threadId) ? this.images : null;
+      this.appendEvent(threadId, { kind: "sdk", message: withoutImageData(message, images ? (type, data) => images.save(threadId, type, data) : undefined) });
     }
     // Subagents (reviewers, explorers) read plenty of PRs and tickets that aren't the thread's.
     if ((message.type === "assistant" || message.type === "user") && !message.parent_tool_use_id) this.detectInToolCalls(threadId, message);
@@ -2359,13 +2362,11 @@ export function withoutImageData(message: SDKMessage, save?: (mediaType: string,
     const v = value as Record<string, unknown> & { source?: Record<string, unknown>; file?: Record<string, unknown> };
     if (v.type === "image") {
       // Messages API blocks carry the data in `source`, MCP results directly, Read's output in `file`.
-      if (v.source?.type === "base64" && typeof v.source.data === "string" && v.source.data) {
+      const image = imageBlockData(v);
+      if (image?.data) {
         changed = true;
-        return { ...v, source: { ...v.source, data: "" }, ...saved(v.source.media_type, v.source.data) };
-      }
-      if (typeof v.data === "string" && v.data) {
-        changed = true;
-        return { ...v, data: "", ...saved(v.mimeType, v.data) };
+        const blanked = image.shape === "source" ? { ...v, source: { ...v.source, data: "" } } : { ...v, data: "" };
+        return { ...blanked, ...saved(image.mediaType, image.data) };
       }
       if (typeof v.file?.base64 === "string" && v.file.base64) {
         changed = true;

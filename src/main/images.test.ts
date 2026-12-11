@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -37,6 +37,16 @@ describe("ImageFiles", () => {
     expect(images.read("thread-1", `../thread-1/${name}`)).toBeNull();
     expect(images.read("..", `thread-1/${name}`)).toBeNull();
     expect(images.read("thread-1", "nimis.db")).toBeNull();
+    // A thread id of ".." would reach the folder above, where the database lives.
+    const inside = join(dir, "images");
+    const outside = new ImageFiles(inside);
+    writeFileSync(join(dir, name), "not an image the thread saved");
+    expect(outside.read("..", name)).toBeNull();
+    mkdirSync(inside);
+    outside.removeThread("..");
+    outside.removeThread(".");
+    expect(existsSync(join(dir, name))).toBe(true);
+    expect(existsSync(inside)).toBe(true);
   });
 
   it("deletes a thread's images and leaves the others", () => {
