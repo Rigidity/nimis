@@ -44,6 +44,7 @@ export type Item =
   | { kind: "linked"; key: string; link: ThreadLink }
   /** nimis settled the thread because its PRs were merged or closed; `links` are its PR links then. */
   | { kind: "auto-settled"; key: string; links: ThreadLink[] }
+  | { kind: "worktree-removed"; key: string; path: string; branch: string | null; branchKept: boolean }
   /** `setup` is true for a failure to create or set up the worktree. */
   | { kind: "error"; key: string; text: string; setup: boolean }
   /** nimis restarted during the turn and picked it up again. */
@@ -209,6 +210,9 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
         break;
       case "auto-settled":
         items.push({ kind: "auto-settled", key, links: event.links });
+        break;
+      case "worktree-removed":
+        items.push({ kind: "worktree-removed", key, path: event.path, branch: event.branch, branchKept: event.branchKept });
         break;
       case "usage":
         usage = event.usage;

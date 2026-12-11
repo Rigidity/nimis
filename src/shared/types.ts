@@ -301,7 +301,12 @@ export type ThreadEvent =
    * nimis settled the thread on its own because every PR linked to it was merged or closed (see
    * Settings.autoSettleMerged). `links` are the thread's PR links as they were then.
    */
-  | { kind: "auto-settled"; links: ThreadLink[] };
+  | { kind: "auto-settled"; links: ThreadLink[] }
+  /**
+   * Settings' disk cleanup removed the thread's worktree, keeping the thread. `branch` is the worktree's
+   * branch, which was kept if `branchKept` (it had unmerged commits) and deleted otherwise.
+   */
+  | { kind: "worktree-removed"; path: string; branch: string | null; branchKept: boolean };
 
 export interface StoredEvent {
   seq: number;
@@ -723,6 +728,41 @@ export interface FileChange {
 export type ChangeSection = "committed" | "uncommitted";
 
 /** Lines added and removed across a thread's changes, and how many files changed. */
+/** How much disk a worktree takes. */
+export interface WorktreeSize {
+  bytes: number;
+  /** How much of it is build output and installed dependencies (node_modules, target and the like). */
+  buildBytes: number;
+}
+
+/**
+ * A worktree nimis made or looks after, as Settings' disk cleanup lists it: one a thread owns, or any
+ * other in the worktrees folder. The user's own worktrees elsewhere aren't listed.
+ */
+export interface DiskWorktree {
+  projectId: string;
+  path: string;
+  /** The branch it has checked out, or null when detached. */
+  branch: string | null;
+  /** The thread it belongs to (or is being created for), or null when no thread has it. */
+  thread: { id: string; title: string; status: ThreadStatus; settled: boolean } | null;
+  /** Its folder is gone and git still lists it, until it's pruned. */
+  missing: boolean;
+  /** Locked with `git worktree lock`, so git won't remove or prune it. */
+  locked: boolean;
+  /** Why removing it would lose work (uncommitted changes, say), or null. */
+  atRisk: string | null;
+  /** Commits on it that no remote branch has (removing it keeps their branch), or null without a remote or folder. */
+  unpushed: number | null;
+  /** Why Remove isn't offered for it (it has a thread that isn't settled, say), or null when it is. */
+  notRemovable: string | null;
+}
+
+/** What pruning found: how many missing worktrees git was told to forget. */
+export interface PruneResult {
+  pruned: number;
+}
+
 export interface ChangeTotals {
   added: number;
   removed: number;
@@ -964,6 +1004,19 @@ export interface NimisApi {
   getFileDiff(threadId: string, section: ChangeSection, path: string, untracked: boolean): Promise<string>;
   /** The last counted change totals of each worktree thread, by thread id; threads not yet counted are left out. */
   changeTotals(): Promise<Record<string, ChangeTotals>>;
+
+  /** The worktrees nimis made or looks after, by project (see DiskWorktree), without their sizes. */
+  listDiskWorktrees(): Promise<DiskWorktree[]>;
+  /** How much disk one of the worktrees listDiskWorktrees lists takes. Refuses any other path. */
+  measureWorktree(path: string): Promise<WorktreeSize>;
+  /**
+   * Removes a worktree no thread has, or a settled thread's (which keeps the thread, settled, with its
+   * history). Refuses if that would lose work; a branch with commits that aren't merged is kept, and
+   * named in the result.
+   */
+  removeDiskWorktree(path: string): Promise<{ keptBranch: string | null }>;
+  /** Tells git to forget the listed worktrees whose folders are gone. Branches are kept. */
+  pruneMissingWorktrees(): Promise<PruneResult>;
 
   /** The plan's usage limits as last reported, or null before any session has reported them. */
   getUsage(): Promise<PlanUsage | null>;

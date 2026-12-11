@@ -101,6 +101,11 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     getFileDiff: (threadId: string, section: ChangeSection, path: string, untracked: boolean) => backend.getFileDiff(threadId, section, path, untracked),
     changeTotals: () => backend.changeTotals(),
 
+    listDiskWorktrees: () => backend.listDiskWorktrees(),
+    measureWorktree: (path: string) => backend.measureWorktree(path),
+    removeDiskWorktree: (path: string) => backend.removeDiskWorktree(path),
+    pruneMissingWorktrees: () => backend.pruneMissingWorktrees(),
+
     getBrowser: (threadId: string) => backend.getBrowser(threadId),
     navigateBrowser: (threadId: string, navigation: BrowserNavigation) => backend.navigateBrowser(threadId, navigation),
     closeBrowser: (threadId: string) => backend.closeBrowser(threadId),

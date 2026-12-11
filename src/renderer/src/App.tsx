@@ -82,6 +82,7 @@ import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, composerU
 import { addSnoozeLength } from "./snoozeLengths";
 import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
 import { SchedulesView } from "./Schedules";
+import { DiskCleanupCard } from "./DiskCleanup";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { OptionSelect, pillTrigger } from "./OptionSelect";
 import { useBackendState, useThreadEvents } from "./state";
@@ -1011,7 +1012,15 @@ export function App() {
           />
         )}
         {view.kind === "settings" && settings && (
-          <SettingsView settings={settings} onPlan={usage !== null} onSaved={setSettings} templates={templates} projects={projects} section={view.section} />
+          <SettingsView
+            settings={settings}
+            onPlan={usage !== null}
+            onSaved={setSettings}
+            templates={templates}
+            projects={projects}
+            section={view.section}
+            onOpenThread={(threadId) => setView({ kind: "thread", threadId })}
+          />
         )}
       </main>
 
@@ -1788,6 +1797,7 @@ function SettingsView({
   templates,
   projects,
   section,
+  onOpenThread,
 }: {
   settings: Settings;
   onPlan: boolean;
@@ -1795,6 +1805,7 @@ function SettingsView({
   templates: PromptTemplate[];
   projects: Project[];
   section?: "templates";
+  onOpenThread: (threadId: string) => void;
 }) {
   const [draft, setDraft] = useState(settings);
   /** A snooze length typed but not added yet; Save adds it. */
@@ -2011,6 +2022,7 @@ function SettingsView({
       </Card>
       <SaveBar saved={saved} onSave={save} />
       <TemplatesSettings templates={templates} projects={projects} />
+      <DiskCleanupCard projects={projects} onOpenThread={onOpenThread} />
       <RelaunchCard />
     </FormPage>
   );
