@@ -116,6 +116,17 @@ describe("urlItem", () => {
     expect(urlItem("https://acme.atlassian.net.evil.example/browse/CLD-1", SITES)).toBeNull();
     expect(urlItem("https://acme.atlassian.net/browse/CLD-1", [])).toBeNull();
   });
+
+  it("judges a URL by the page it really opens, and opens that page", () => {
+    expect(urlItem("https://github.com/acme/app/pull/12/../../../../evil/x/releases/download/v1/a.dmg", [])).toBeNull();
+    expect(urlItem("https://github.com/acme/app/pull/12/%2e%2e/%2e%2e/%2e%2e/%2e%2e/evil/x", [])).toBeNull();
+    expect(urlItem("https://acme.atlassian.net/browse/XY-1/../../../../other/x", SITES)).toBeNull();
+    expect(urlItem("https://GitHub.com/acme/app/pull/12/files/../commits", [])).toEqual({
+      url: "https://github.com/acme/app/pull/12/commits",
+      kind: "github-pr",
+      ref: "acme/app#12",
+    });
+  });
 });
 
 describe("writtenText", () => {
@@ -144,6 +155,7 @@ describe("textWithItems", () => {
       "!",
     ]);
     expect(textWithItems("see https://evil.example/browse/CLD-1", SITES)).toEqual(["see https://evil.example/browse/CLD-1"]);
+    expect(textWithItems("see https://github.com/acme/app/pull/1/../../../../x/y", [])).toEqual(["see https://github.com/acme/app/pull/1/../../../../x/y"]);
     expect(textWithItems("review #12", [])).toEqual(["review #12"]);
     expect(textWithItems("", [])).toEqual([]);
   });

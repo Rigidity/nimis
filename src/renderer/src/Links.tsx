@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { showError } from "./errors";
-import { githubState, KIND_NOUN, leadLink, linkTooltip, NO_JIRA_SITE, shortRef, textWithItems, threadLinkFor, type UrlItem, urlItem, writtenText } from "./linkView";
+import { type GitHubState, githubState, KIND_NOUN, leadLink, linkedUrl, linkTooltip, NO_JIRA_SITE, shortRef, textWithItems, threadLinkFor, type UrlItem, urlItem, writtenText } from "./linkView";
 
 /**
  * What links in a thread's view are shown relative to: its project's GitHub repository, the thread's
@@ -20,7 +20,8 @@ import { githubState, KIND_NOUN, leadLink, linkTooltip, NO_JIRA_SITE, shortRef, 
  */
 export const LinksContext = createContext<{ repo: string | null; links: ThreadLink[]; jiraSites: string[] }>({ repo: null, links: [], jiraSites: [] });
 
-const STATE_ICON: Record<string, { icon: LucideIcon; className: string }> = {
+/** The icon and colour for each GitHub state GitHub shows its own way; Jira states and the rest use the kind's icon. */
+const STATE_ICON: Partial<Record<`${Exclude<LinkKind, "jira">}:${GitHubState}`, { icon: LucideIcon; className: string }>> = {
   "github-pr:open": { icon: GitPullRequest, className: "text-success" },
   "github-pr:draft": { icon: GitPullRequestDraft, className: "text-muted-foreground" },
   "github-pr:merged": { icon: GitMerge, className: "text-merged" },
@@ -34,7 +35,7 @@ const KIND_ICON: Record<LinkKind, LucideIcon> = { "github-pr": GitPullRequest, "
 /** The icon for an issue, PR or ticket, in its state's colour once its state is known. */
 export function LinkIcon({ kind, state, className }: { kind: LinkKind; state?: string | null; className?: string }) {
   const github = githubState({ kind, state: state ?? null });
-  const shown = github ? STATE_ICON[`${kind}:${github}`] : undefined;
+  const shown = github && kind !== "jira" ? STATE_ICON[`${kind}:${github}`] : undefined;
   const Icon = shown?.icon ?? KIND_ICON[kind];
   return <Icon className={cn("size-3.25 shrink-0", shown?.className, className)} />;
 }
@@ -52,7 +53,7 @@ function LinkChip({ link, repo }: { link: ThreadLink; repo: string | null }) {
     <>
       <LinkIcon kind={link.kind} state={link.state} />
       <span className="font-medium">{ref}</span>
-      {link.role === "reviewing" && <Eye className="size-3! text-muted-foreground/70" aria-label="reviewing" />}
+      {link.role === "reviewing" && <Eye className="size-3! text-muted-foreground/70" role="img" aria-label="reviewing" />}
     </>
   );
   const chip = "flex h-full items-center gap-1 rounded-l-[5px] pr-1 pl-1.5 text-foreground/85";
@@ -186,7 +187,7 @@ export function LinkIndicator({ links }: { links: ThreadLink[] }) {
   const lead = leadLink(links);
   if (!lead) return null;
   return (
-    <span className="flex shrink-0 items-center gap-0.5 text-[11px] tabular-nums text-muted-foreground/60">
+    <span data-slot="link-indicator" className="flex shrink-0 items-center gap-0.5 text-[11px] tabular-nums text-muted-foreground/60">
       <LinkIcon kind={lead.kind} state={lead.state} className="size-3" />
       {links.length > 1 && links.length}
     </span>
@@ -196,9 +197,9 @@ export function LinkIndicator({ links }: { links: ThreadLink[] }) {
 /** A timeline row where an issue, PR or ticket was linked: "Linked PR #12 · reviewing". */
 export function LinkedRow({ link }: { link: ThreadLink }) {
   const { repo, links } = useContext(LinksContext);
-  // The link as the thread has it now: its state, and a URL a ticket linked before the Jira site was known lacked.
+  // The thread's link as it is now, for its current state.
   const current = threadLinkFor(link.ref, links);
-  const url = link.url ?? current?.url;
+  const url = linkedUrl(link, links);
   const ref = shortRef(link.ref, repo);
   return (
     <div className="flex min-w-0 items-center gap-1.5 px-1 text-xs text-muted-foreground">

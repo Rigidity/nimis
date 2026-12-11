@@ -77,9 +77,14 @@ export function jiraSites(setting: string, links: ThreadLink[]): string[] {
   return [...new Set([setting, ...sites].filter(Boolean).map((s) => s.toLowerCase()))];
 }
 
-/** A URL to a GitHub issue or PR, or to a ticket on one of `sites`, as a chip; null to leave it a plain link. */
-export function urlItem(url: string | undefined, sites: string[]): UrlItem | null {
-  if (!url) return null;
+/**
+ * A URL to a GitHub issue or PR, or to a ticket on one of `sites`, as a chip; null to leave it a plain
+ * link. Judged by where the URL really goes, as the browser resolves it ("/pull/12/../../x" is another
+ * page), and the chip's `url` is that resolved URL.
+ */
+export function urlItem(href: string | undefined, sites: string[]): UrlItem | null {
+  if (!href || !URL.canParse(href)) return null;
+  const url = new URL(href).href;
   const item = itemAtUrl(url);
   if (!item) return null;
   if (item.kind === "jira" && !sites.some((site) => url.toLowerCase().startsWith(`${site}/browse/`))) return null;
