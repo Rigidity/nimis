@@ -16,6 +16,14 @@ export const newThreadDraftKey = (projectId: string) => `new:${projectId}`;
 /** The draft key for the prompt of a fork of `threadId` after the reply at `seq`. */
 export const forkDraftKey = (threadId: string, seq: number) => `fork:${threadId}:${seq}`;
 
+/** The thread or project a draft belongs to. */
+function draftOwner(key: string): { thread: string } | { project: string } | null {
+  const [kind, id] = key.split(":");
+  if (kind === "thread" || kind === "fork") return { thread: id };
+  if (kind === "new") return { project: id };
+  return null;
+}
+
 type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length">;
 
 export class DraftStore {
@@ -49,16 +57,18 @@ export class DraftStore {
   /** Drops the drafts of threads and projects that no longer exist. */
   prune(threadIds: ReadonlySet<string>, projectIds: ReadonlySet<string>): void {
     this.discard((key) => {
-      const [kind, id] = key.split(":");
-      if (kind === "thread" || kind === "fork") return !threadIds.has(id);
-      if (kind === "new") return !projectIds.has(id);
-      return false;
+      const owner = draftOwner(key);
+      if (!owner) return false;
+      return "thread" in owner ? !threadIds.has(owner.thread) : !projectIds.has(owner.project);
     });
   }
 
   /** Drops a deleted thread's drafts: its composer's, and those of forks of it not yet started. */
   discardThread(threadId: string): void {
-    this.discard((key) => key === threadDraftKey(threadId) || key.startsWith(`fork:${threadId}:`));
+    this.discard((key) => {
+      const owner = draftOwner(key);
+      return !!owner && "thread" in owner && owner.thread === threadId;
+    });
   }
 
   private discard(stale: (key: string) => boolean): void {
@@ -81,14 +91,16 @@ export class DraftStore {
 /** The app's drafts. Storage is looked up when used, so importing this works where there's none (tests). */
 export const drafts = new DraftStore(() => globalThis.localStorage);
 
-/** Like `useState` for a composer's text, starting from the saved draft under `key` and saving every change. */
+/**
+ * Like `useState` for a composer's text, starting from the saved draft under `key` and saving every
+ * change. It reads the draft only when it mounts, so callers remount (a React `key`) per draft key.
+ */
 export function useDraft(key: string): [string, (text: string) => void] {
-  const [state, setState] = useState(() => ({ key, text: drafts.get(key) }));
-  const text = state.key === key ? state.text : drafts.get(key);
+  const [text, setText] = useState(() => drafts.get(key));
   const set = useCallback(
     (next: string) => {
       drafts.set(key, next);
-      setState({ key, text: next });
+      setText(next);
     },
     [key],
   );

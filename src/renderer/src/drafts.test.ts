@@ -70,7 +70,7 @@ describe("DraftStore", () => {
     expect(store.get(threadDraftKey("live"))).toBe("a");
   });
 
-  it("discards a deleted thread's drafts and its forks', leaving others", () => {
+  it("discards a deleted thread's drafts and its forks', leaving others with a similar id", () => {
     const storage = memoryStorage();
     const store = new DraftStore(() => storage);
     store.set(threadDraftKey("t1"), "a");
