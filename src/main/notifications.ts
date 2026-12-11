@@ -39,29 +39,51 @@ export interface NotifierHost {
 
 /** Notifications are short; a long line is cut to this many characters. */
 const MAX_LINE = 180;
-/** The longest command (or path, URL…) an approval's notification shows whole, and so offers Allow for. */
-const MAX_SUBJECT = 150;
-/** Tools whose subject (the file) leaves out what they'd write, so they're never allowed from a notification. */
-const CONTENT_TOOLS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
+/**
+ * The longest command (or path, URL…) an approval's notification offers Allow for: short enough to
+ * show in full on its own line, even in a banner.
+ */
+const MAX_SUBJECT = 100;
+/**
+ * The tools an approval's notification can offer Allow for, since their subject is what the call
+ * does: with the other input fields that change nothing that matters, or "any" for read-only tools.
+ * Anything else (Edit or Write and their new contents, an MCP tool that writes, a question, a plan, a
+ * sub-agent's prompt) has to be seen in nimis first.
+ */
+const WHOLE_TOOLS: Record<string, readonly string[] | "any"> = {
+  Bash: ["command", "description", "timeout", "run_in_background"],
+  Read: "any",
+  Glob: "any",
+  Grep: "any",
+  WebFetch: "any",
+  WebSearch: "any",
+};
 
 function clip(text: string): string {
   const line = text.replace(/\s+/g, " ").trim();
   return line.length > MAX_LINE ? `${line.slice(0, MAX_LINE - 1)}…` : line;
 }
 
+/** Whether a notification showing `subject` on its own line shows everything the call would do. */
+function isWhole(request: ApprovalRequest, subject: string): boolean {
+  const fields = WHOLE_TOOLS[request.toolName];
+  if (!fields || subject === "" || subject.includes("\n") || subject.length > MAX_SUBJECT) return false;
+  return fields === "any" || Object.keys(request.input).every((key) => fields.includes(key));
+}
+
 /**
  * What an approval's notification says (who wants to use which tool, on what, and why it asks), and
- * whether that's the whole call. Only then can it be allowed from the notification: a multi-line or
- * long command, a file's new contents or a call with no one-line subject (a question, a plan, most
- * MCP calls) has to be seen in nimis first.
+ * whether that's the whole call, so it can be allowed from the notification. A whole call's subject
+ * is shown as it is, on a line of its own; any other is cut short and says to open nimis.
  */
 export function describeApproval(request: ApprovalRequest): { body: string; whole: boolean } {
   const subject = toolSubject(request.input).trim();
-  const [first = ""] = subject.split("\n");
-  const whole = subject !== "" && !subject.includes("\n") && subject.length <= MAX_SUBJECT && !CONTENT_TOOLS.has(request.toolName);
+  const whole = isWhole(request, subject);
   const who = request.agentId ? "A sub-agent" : "Claude";
-  const shown = subject.includes("\n") ? `${first.trim()} …` : subject;
-  const lines = [clip(`${who} wants to use ${toolLabel(request.toolName)}${shown ? `: ${shown}` : ""}`)];
+  const head = `${who} wants to use ${toolLabel(request.toolName)}`;
+  const [first = "", ...more] = subject.split("\n");
+  const shown = more.length ? `${first.trim()} …` : subject;
+  const lines = whole ? [clip(`${head}:`), subject] : [clip(shown ? `${head}: ${shown}` : head)];
   if (request.reason) lines.push(clip(request.reason));
   if (!whole) lines.push("Open nimis to see all of it.");
   return { body: lines.join("\n"), whole };

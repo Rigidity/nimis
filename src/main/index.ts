@@ -11,7 +11,6 @@ import { defaultRunRoot, readDatabaseState, Relauncher, removePidFile, writePidF
 
 let mainWindow: BrowserWindow | null = null;
 let backend: Backend;
-let store: Store;
 let quitting = false;
 // Threads' browser pages live in the main window, so they're shown and hidden by the renderer.
 const browser = new ElectronBrowserHost(
@@ -26,6 +25,8 @@ const LOCK_WAIT_MS = 5_000;
 const iconFile = () => join(app.getAppPath(), "assets/icon-512.png");
 
 function createWindow(): void {
+  // A new window doesn't know the threads yet, and its page loading starts later (see ThreadOpener).
+  opener.loading();
   mainWindow = new BrowserWindow({
     width: 1400,
     height: 900,
@@ -61,6 +62,19 @@ function createWindow(): void {
   else void mainWindow.loadFile(join(import.meta.dirname, "../renderer/index.html"));
 }
 
+/** Brings the window forward, or opens a new one if it was closed. */
+function showWindow(): void {
+  if (!mainWindow) return createWindow();
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+/** Whether nimis is out of the user's sight: it has no window, or its window doesn't have the focus. */
+function inBackground(): boolean {
+  return !mainWindow || !mainWindow.isFocused();
+}
+
 function emit(event: BackendEvent): void {
   mainWindow?.webContents.send("nimis:event", event);
   if (event.type === "thread-attention") requestAttention();
@@ -85,20 +99,16 @@ const notifier = new Notifier({
     // The notifier holds on to it until it's closed, which keeps its click and action handlers alive.
     return notification;
   },
-  inBackground: () => !mainWindow || !mainWindow.isFocused(),
+  inBackground,
   // The backend can raise alerts while it starts, before it's assigned (DEFAULT_SETTINGS has notifications off).
   settings: () => backend?.getSettings() ?? DEFAULT_SETTINGS,
   thread: (threadId) => backend?.getThread(threadId),
-  projectName: (projectId) => store?.getProject(projectId)?.name,
+  projectName: (projectId) => backend?.listProjects().find((p) => p.id === projectId)?.name,
   pendingApprovals: () => backend?.pendingApprovals() ?? [],
   resolveApproval: (id, allow) => backend?.resolveApproval(id, allow),
   openThread(threadId) {
-    if (!mainWindow) createWindow();
-    else {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
-    }
+    showWindow();
+    // From a notification, nimis is in another app's way: bring it forward.
     if (process.platform === "darwin") app.focus({ steal: true });
     opener.open(threadId);
   },
@@ -112,7 +122,7 @@ const opener = new ThreadOpener((threadId) => emit({ type: "open-thread", thread
  */
 function requestAttention(): void {
   // The backend can raise alerts while it starts, before it's assigned.
-  if (!mainWindow || mainWindow.isFocused() || !backend?.getSettings().alertBounce) return;
+  if (!mainWindow || !inBackground() || !backend?.getSettings().alertBounce) return;
   if (process.platform === "darwin") app.dock?.bounce("informational");
   else mainWindow.flashFrame(true);
 }
@@ -164,9 +174,7 @@ const locked = takeSingleInstanceLock();
 app.on("second-instance", () => {
   // A nimis on its way out leaves the window to the one replacing it.
   if (quitting) return;
-  if (!mainWindow) return createWindow();
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.focus();
+  showWindow();
 });
 
 // `npm run relaunch` asks nimis to quit this way; quit as from the menu, so threads resume in the next one.
@@ -177,7 +185,7 @@ app.whenReady().then(async () => {
     app.quit();
     return;
   }
-  store = new Store(databaseFile());
+  const store = new Store(databaseFile());
   writePidFile(runRoot, { pid: process.pid, dir: app.getAppPath() });
   if (process.platform === "darwin") app.dock?.setIcon(iconFile());
   backend = new Backend(store, emit, undefined, undefined, undefined, { browser, imagesDir: join(app.getPath("userData"), "images") });
