@@ -65,6 +65,8 @@ describe("sub-agents", () => {
     await waitFor(() => t.backend.pendingApprovals().length === 1 && t.results(thread.id).length === 1, "the background agent's approval");
     const [request] = t.backend.pendingApprovals();
     expect(request).toMatchObject({ toolName: "Bash", agentId: agent(t, thread.id, "Check the test setup")!.taskId });
+    // The turn is over, but the thread still needs the user, whichever came first.
+    expect(t.statusOf(thread.id)).toBe("awaiting-approval");
 
     t.backend.resolveApproval(request.id, false, "not now");
     // Nothing of the user's is running, so answering doesn't make the thread look busy.

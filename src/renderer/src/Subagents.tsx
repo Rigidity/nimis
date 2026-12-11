@@ -201,7 +201,8 @@ export function SubagentSheet({
 }) {
   return (
     <Sheet open={!!agent} onOpenChange={(open) => !open && onClose()}>
-      <SheetContent className="w-full gap-0 sm:max-w-2xl">
+      {/* Focus stays put rather than landing on (and showing the tooltip of) the first control. */}
+      <SheetContent className="w-full gap-0 sm:max-w-2xl" onOpenAutoFocus={(e) => e.preventDefault()}>
         {agent && (
           <>
             <SheetHeader className="gap-1 border-b pr-10">

@@ -1323,7 +1323,8 @@ export class Backend {
       const stillBusy = this.answered(threadId, answeredUuids(message));
       const error = failed && !wasInterrupted ? resultFailure(message) : null;
       // A queued follow-up is still running even if this turn failed; the failure stays in the timeline.
-      const status = stillBusy ? (this.hasPendingApproval(threadId) ? "awaiting-approval" : "running") : error ? "error" : "idle";
+      // A background sub-agent can still be waiting for an approval once the turn is over.
+      const status = this.hasPendingApproval(threadId) ? "awaiting-approval" : stillBusy ? "running" : error ? "error" : "idle";
       if (!stillBusy) this.endAutoResume(threadId);
       this.update(threadId, { status, costUsd: message.total_cost_usd, error });
     }
@@ -2258,6 +2259,8 @@ export class Backend {
 
   /** Forgets everything about a thread's session: its runner, queued messages, stream and approvals. */
   private endSession(threadId: string): void {
+    // First, while the turn's messages are still pending: a turn cut off waiting for an approval is still busy.
+    this.clearApprovals(threadId);
     // A message being sent now stays queued; whatever ended the session says what the queue does next.
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
     this.runners.delete(threadId);
@@ -2268,7 +2271,6 @@ export class Backend {
     this.interrupted.delete(threadId);
     this.reportingSessions.delete(threadId);
     this.clearPartial(threadId);
-    this.clearApprovals(threadId);
     // The session's tasks end with it.
     if (this.tasks.delete(threadId) && this.store.getThread(threadId)) this.emit({ type: "tasks-changed", threadId, taskIds: [] });
   }
