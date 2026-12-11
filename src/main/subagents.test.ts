@@ -76,6 +76,15 @@ describe("sub-agents", () => {
     expect(agent(t, thread.id, "Check the test setup")!.report).toMatch(/denied/);
   });
 
+  it("keeps a failed turn's error once a background agent's approval is answered", async () => {
+    const t = await project();
+    const thread = await start(t, "run an agent and fail", "default");
+    await waitFor(() => t.backend.pendingApprovals().length === 1 && t.results(thread.id).length === 1, "the failed turn and the approval");
+    expect(t.statusOf(thread.id)).toBe("awaiting-approval");
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+    expect(t.statusOf(thread.id)).toBe("error");
+  });
+
   it("stops one sub-agent and the turn goes on", async () => {
     const t = await project();
     const thread = await start(t, "run a slow agent");

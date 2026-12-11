@@ -2,6 +2,7 @@
 // can be unit tested; Timeline.tsx renders the result.
 
 import {
+  type ApprovalRequest,
   formatPercent,
   formatShare,
   type PlanUsage,
@@ -276,8 +277,9 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
             const started = agents.get(id);
             if (!started) continue;
             const output = (m.tool_use_result ?? {}) as { status?: unknown; totalTokens?: unknown };
-            if (output.status === "async_launched") {
-              // A background agent's call returns at once; it ends later, with its task_notification.
+            if (output.status !== undefined && output.status !== "completed") {
+              // A background (or remote) agent's call returns at once, "launched"; it ends later, with
+              // its task_notification.
               started.background = true;
             } else {
               if (typeof output.totalTokens === "number") started.tokens = output.totalTokens;
@@ -387,6 +389,30 @@ export function agentChain(timeline: Pick<Timeline, "agents" | "toolOwner">, too
  */
 export function currentTurnStart(items: Item[]): number {
   return items.findLastIndex((i) => i.kind === "result" || i.kind === "resumed" || (i.kind === "error" && !i.setup));
+}
+
+/** An approval waiting on a sub-agent's card, and the sub-agent whose call it is (none for Claude's own). */
+export type AgentApproval = { request: ApprovalRequest; who: Subagent | undefined };
+
+/**
+ * Where each pending approval shows besides its own tool call: on the card of every sub-agent the call
+ * runs inside, and on the card of the sub-agent the call itself would start. `orphans` have nowhere
+ * else to show, since their tool call hasn't arrived and no sub-agent made it.
+ */
+export function placeApprovals(timeline: Timeline, approvals: ApprovalRequest[]): { byAgent: Map<string, AgentApproval[]>; orphans: ApprovalRequest[] } {
+  const byAgent = new Map<string, AgentApproval[]>();
+  const orphans: ApprovalRequest[] = [];
+  for (const request of approvals) {
+    let chain = agentChain(timeline, request.toolUseId);
+    const asker = request.agentId ? timeline.byTask.get(request.agentId) : undefined;
+    // Its tool call hasn't arrived yet; the sub-agent that asked is known by its task id.
+    if (!chain.length && asker) chain = [...agentChain(timeline, asker.toolUseId), asker];
+    const starts = timeline.agents.get(request.toolUseId);
+    const cards = starts ? [...chain, starts] : chain;
+    for (const agent of cards) byAgent.set(agent.toolUseId, [...(byAgent.get(agent.toolUseId) ?? []), { request, who: chain.at(-1) }]);
+    if (!cards.length && !timeline.toolOwner.has(request.toolUseId)) orphans.push(request);
+  }
+  return { byAgent, orphans };
 }
 
 /**

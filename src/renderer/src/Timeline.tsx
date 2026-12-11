@@ -13,11 +13,13 @@ import { AutoSettledRow, LinkedRow, RESPONSE_COMPONENTS, TextWithLinks } from ".
 import { useLiveTasks } from "./state";
 import { SubagentControls, SubagentList, SubagentSheet, SubagentStats, SubagentStatusBadge, subagentName } from "./Subagents";
 import {
+  type AgentApproval,
   agentChain,
   buildTimeline,
   currentTurnStart,
   isAgentTool,
   type Item,
+  placeApprovals,
   type Subagent,
   type SubagentStatus,
   subagentStatus,
@@ -165,28 +167,19 @@ export function Timeline({
   const liveTasks = useLiveTasks(threadId);
   const [openAgent, setOpenAgent] = useState<string | null>(null);
   // Derived once per change of events or approvals, not on every streamed chunk.
-  const { timeline, lastSetupKey, shownToolIds, turnStart, turnStartSeq } = useMemo(() => {
+  const { timeline, lastSetupKey, turnStart, turnStartSeq } = useMemo(() => {
     const timeline = buildTimeline(events);
     const turnStart = currentTurnStart(timeline.items);
     return {
       timeline,
       lastSetupKey: timeline.items.findLast((i) => i.kind === "setup")?.key,
-      shownToolIds: new Set(timeline.items.flatMap((i) => (i.kind === "tools" ? i.tools.map((t) => t.id) : []))),
       turnStart,
       turnStartSeq: turnStart < 0 ? -1 : Number.parseInt(timeline.items[turnStart].key, 10),
     };
   }, [events]);
 
   const ctx = useMemo((): Ctx => {
-    /** The sub-agents an approval's tool call runs inside, outermost first. */
-    const chainOf = (a: ApprovalRequest): Subagent[] => {
-      const chain = agentChain(timeline, a.toolUseId);
-      if (chain.length || !a.agentId) return chain;
-      // Its tool call hasn't arrived yet; the sub-agent that asked is known by its task id.
-      const agent = timeline.byTask.get(a.agentId);
-      return agent ? [...agentChain(timeline, agent.toolUseId), agent] : [];
-    };
-    const chains = new Map(approvals.map((a) => [a.id, chainOf(a)]));
+    const placed = placeApprovals(timeline, approvals);
     // Once per change, not per row: the list and every card ask for these.
     const statuses = new Map(
       [...timeline.agents.values()].map((agent) => {
@@ -199,12 +192,12 @@ export function Timeline({
       onError,
       timeline,
       approvalFor: new Map(approvals.map((a) => [a.toolUseId, a])),
-      approvalsIn: (agent) => approvals.filter((a) => chains.get(a.id)?.includes(agent)).map((a) => ({ request: a, who: chains.get(a.id)!.at(-1)! })),
+      approvalsOn: (agent) => placed.byAgent.get(agent.toolUseId) ?? [],
       statusOf: (agent) => statuses.get(agent) ?? "interrupted",
       open: setOpenAgent,
-      orphanApprovals: approvals.filter((a) => !shownToolIds.has(a.toolUseId) && !chains.get(a.id)?.length),
+      orphanApprovals: placed.orphans,
     };
-  }, [threadId, onError, timeline, approvals, liveTasks, running, turnStartSeq, shownToolIds]);
+  }, [threadId, onError, timeline, approvals, liveTasks, running, turnStartSeq]);
 
   const agents = [...timeline.agents.values()];
   const shown = openAgent ? timeline.agents.get(openAgent) : undefined;
@@ -260,8 +253,8 @@ type Ctx = {
   onError: (err: unknown) => void;
   timeline: TimelineData;
   approvalFor: Map<string, ApprovalRequest>;
-  /** Approvals waiting for a tool call of this sub-agent or of one it started, with the sub-agent that asked. */
-  approvalsIn: (agent: Subagent) => { request: ApprovalRequest; who: Subagent }[];
+  /** Approvals to show on this sub-agent's card (see placeApprovals). */
+  approvalsOn: (agent: Subagent) => AgentApproval[];
   statusOf: (agent: Subagent) => SubagentStatus;
   open: (toolUseId: string) => void;
   /** Approvals with nowhere else to show: their tool call isn't in the timeline (yet), and no sub-agent made it. */
@@ -387,7 +380,7 @@ function subagentActivity(agent: Subagent, status: SubagentStatus): string {
 /** A sub-agent's tool call in a chat: what it is, how it's doing, its controls, and approvals it's waiting on. */
 function SubagentCard({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
   const status = ctx.statusOf(agent);
-  const pending = ctx.approvalsIn(agent);
+  const pending = ctx.approvalsOn(agent);
   const activity = subagentActivity(agent, status);
   return (
     <div className="not-first:border-t">
@@ -397,7 +390,7 @@ function SubagentCard({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
           <span className="shrink-0 font-medium">{agent.type}</span>
           <span className="min-w-0 flex-1 truncate text-muted-foreground">{agent.description}</span>
         </button>
-        {pending.length > 0 && status === "running" ? <StatusBadge {...TOOL_STATUS["approval-requested"]} /> : <SubagentStatusBadge status={status} />}
+        {pending.length > 0 && !agent.ended ? <StatusBadge {...TOOL_STATUS["approval-requested"]} /> : <SubagentStatusBadge status={status} />}
         <Button size="xs" variant="ghost" onClick={() => ctx.open(agent.toolUseId)}>
           <PanelRightOpen />
           Open
@@ -409,7 +402,7 @@ function SubagentCard({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
         <SubagentControls threadId={ctx.threadId} agent={agent} status={status} onError={ctx.onError} />
       </div>
       {pending.map(({ request, who }) => (
-        <Approval key={request.id} request={request} who={subagentName(who)} />
+        <Approval key={request.id} request={request} who={who ? subagentName(who) : undefined} />
       ))}
     </div>
   );

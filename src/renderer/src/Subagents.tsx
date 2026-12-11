@@ -90,10 +90,13 @@ export function SubagentControls({
   };
   return (
     <span className="flex shrink-0 items-center gap-1">
-      {!agent.background && (
+      {/* Moving a nested sub-agent isn't something Claude Code documents; only the thread's own. */}
+      {!agent.background && agent.parentToolUseId === null && (
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button size="xs" variant="ghost" disabled={busy} onClick={() => act(() => window.nimis.backgroundTask(threadId, agent.toolUseId))}>
+            <Button size="xs" variant="ghost" disabled={busy} onClick={() => act(async () => {
+                  if (!(await window.nimis.backgroundTask(threadId, agent.toolUseId))) throw new Error("It isn't running in the foreground any more.");
+                })}>
               <SquareArrowDown />
               Background
             </Button>

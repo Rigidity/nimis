@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { agentChain, buildItems, buildTimeline, currentTurnStart, subagentStatus, toolCallState, turnSpend } from "./timelineItems";
+import { agentChain, buildItems, buildTimeline, currentTurnStart, placeApprovals, subagentStatus, toolCallState, turnSpend } from "./timelineItems";
 
 function stored(...events: ThreadEvent[]): StoredEvent[] {
   return events.map((event, i) => ({ seq: i + 1, threadId: "t", at: 0, event }));
@@ -255,6 +255,33 @@ describe("sub-agents", () => {
     expect(agents.get("b")!.ended).toBe("failed");
     expect(subagentStatus(agents.get("c")!, none, true)).toBe("running");
     expect(subagentStatus(agents.get("c")!, none, false)).toBe("interrupted");
+  });
+
+  it("treats a remote launch like a background one: not done until its task says so", () => {
+    const agent = buildTimeline(stored(agentCall("a"), answer("a", "Remote agent launched.", { status: "remote_launched", taskId: "t1" }))).agents.get("a")!;
+    expect(agent).toMatchObject({ ended: null, background: true });
+  });
+
+  it("shows each approval on the cards of the sub-agents it's inside, and its own Agent call's", () => {
+    const timeline = buildTimeline(
+      stored(agentCall("a"), task("task_started", { task_id: "ta", tool_use_id: "a" }), agentCall("n", "a"), toolUse("deep", "Bash", "n"), toolUse("mine", "Bash"), agentCall("b")),
+    );
+    const approval = (id: string, toolUseId: string, agentId?: string) => ({ id, threadId: "t", toolUseId, toolName: "Bash", input: {}, ...(agentId ? { agentId } : {}) });
+    const { byAgent, orphans } = placeApprovals(timeline, [
+      approval("1", "deep"),
+      approval("2", "b"),
+      approval("3", "not-yet", "ta"),
+      approval("4", "unknown"),
+      approval("5", "mine"),
+    ]);
+    const on = (id: string) => (byAgent.get(id) ?? []).map((p) => [p.request.id, p.who?.toolUseId ?? "Claude"]);
+    // A nested sub-agent's call shows on both cards, as that sub-agent's.
+    expect(on("a")).toEqual([["1", "n"], ["3", "a"]]);
+    expect(on("n")).toEqual([["1", "n"]]);
+    // Claude's own Agent call waiting for approval shows on the card it would start.
+    expect(on("b")).toEqual([["2", "Claude"]]);
+    // A call nowhere in the timeline and from no sub-agent; Claude's own Bash call shows on itself.
+    expect(orphans.map((a) => a.id)).toEqual(["4"]);
   });
 
   it("ignores background shell tasks, and traffic under a call that isn't an agent's", () => {
