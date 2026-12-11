@@ -41,6 +41,22 @@ const settled = async (t: T, id: string) => {
   await notTitling(t, id);
 };
 
+/** Runs `fn` synchronously the first time naming of `id` ends, before anything awaiting it resumes. */
+function onTitlingDone(t: T, id: string, fn: () => void) {
+  const push = t.events.push.bind(t.events);
+  let done = false;
+  t.events.push = (...items) => {
+    const n = push(...items);
+    for (const e of items) {
+      if (!done && e.type === "thread-titling" && e.threadId === id && !e.titling) {
+        done = true;
+        fn();
+      }
+    }
+    return n;
+  };
+}
+
 describe("thread titles", () => {
   it("names a new thread, then names it again with KEEP allowed once the first turn shows the work", async () => {
     const s = scriptedTitler((ctx, n) => (n === 1 ? "Fix the login redirect" : ctx.allowKeep ? "KEEP" : "Wrong"));
@@ -106,6 +122,58 @@ describe("thread titles", () => {
     await waitFor(() => t.thread(thread.id)!.branch !== null, "the worktree");
     expect(t.thread(thread.id)!.branch).toBe("test/add-dark-mode-toggle");
     await settled(t, thread.id);
+  });
+
+  it("names the branch with the title model's shorter branch name, and gives it the length setting", async () => {
+    const s = scriptedTitler(() => "NOW: Adding a dark mode toggle.\nNAME: Add dark mode toggle to settings\nBRANCH: dark-mode", 300);
+    const t = await makeProject({ titler: s.titler });
+    await t.backend.updateSettings({ titleMaxWords: 6 });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "can we get a dark mode switch in settings?", workspace: "worktree" });
+    await waitFor(() => t.thread(thread.id)!.branch !== null, "the worktree");
+    expect(t.thread(thread.id)).toMatchObject({ branch: "test/dark-mode", title: "Add dark mode toggle to settings" });
+    expect(s.requests[0].maxWords).toBe(6);
+    await settled(t, thread.id);
+  });
+
+  it("names the branch after a title the user set after naming finished, not the model's branch name", async () => {
+    const s = scriptedTitler(() => "NAME: Generated\nBRANCH: generated-branch", 50);
+    const t = await makeProject({ titler: s.titler, backend: { branchNameWaitMs: 2000 } });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "placeholder words", workspace: "worktree" });
+    // Rename the moment naming ends, before setup's wait for the name sees it and picks the branch.
+    onTitlingDone(t, thread.id, () => void t.backend.renameThread(thread.id, "My own name"));
+    await waitFor(() => t.thread(thread.id)!.branch !== null, "the worktree");
+    expect(t.thread(thread.id)).toMatchObject({ title: "My own name", branch: "test/my-own-name" });
+    await settled(t, thread.id);
+  });
+
+  it("names the branch after a regenerated title that came without a branch name", async () => {
+    const s = scriptedTitler((_ctx, n) => (n === 1 ? "NAME: First\nBRANCH: old-branch" : "NAME: New name"), 50);
+    const t = await makeProject({ titler: s.titler, backend: { branchNameWaitMs: 2000 } });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "placeholder words", workspace: "worktree" });
+    onTitlingDone(t, thread.id, () => void t.backend.regenerateTitle(thread.id));
+    await waitFor(() => t.thread(thread.id)!.branch !== null, "the worktree");
+    expect(t.thread(thread.id)).toMatchObject({ title: "New name", branch: "test/new-name" });
+    await settled(t, thread.id);
+  });
+
+  it("names the branch after a title the user set during the wait, not the model's branch name", async () => {
+    const s = scriptedTitler(() => "NAME: Generated\nBRANCH: generated-branch", 300);
+    const t = await makeProject({ titler: s.titler, backend: { branchNameWaitMs: 2000 } });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "placeholder words", workspace: "worktree" });
+    await waitFor(() => t.backend.titlingThreads().includes(thread.id), "naming to start");
+    await t.backend.renameThread(thread.id, "My own name");
+    await waitFor(() => t.thread(thread.id)!.branch !== null, "the worktree");
+    expect(t.thread(thread.id)!.branch).toBe("test/my-own-name");
+    await settled(t, thread.id);
+  });
+
+  it("rejects a title length outside the allowed range", async () => {
+    const t = await makeProject({ titler: scriptedTitler(() => "x").titler });
+    for (const bad of [1, 11, 4.5, "4" as unknown as number]) {
+      await expect(t.backend.updateSettings({ titleMaxWords: bad })).rejects.toThrow(/name length/);
+    }
+    expect((await t.backend.updateSettings({ titleMaxWords: 2 })).titleMaxWords).toBe(2);
+    expect((await t.backend.updateSettings({ titleMaxWords: 10 })).titleMaxWords).toBe(10);
   });
 
   it("waits for a name the user asked for during the wait, not the one it replaced", async () => {
@@ -304,6 +372,124 @@ describe("thread titles", () => {
     const prompt = renderTitlePrompt(context);
     expect(prompt).toContain("<files_changed>\n- README.md\n</files_changed>");
     expect(prompt).toContain('currently named "Named"');
+  });
+
+  /** A titler whose calls each wait for `release`; records names asked for and the peak in flight. */
+  function gatedTitler(fail = new Set<string>()) {
+    const asked: string[] = [];
+    let inFlight = 0;
+    let peak = 0;
+    let open = false;
+    const waiting: (() => void)[] = [];
+    const titler: Titler = {
+      async generate(ctx, signal) {
+        asked.push(ctx.firstMessage);
+        peak = Math.max(peak, ++inFlight);
+        try {
+          if (!open) await new Promise<void>((resolve, reject) => {
+            waiting.push(resolve);
+            signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+          });
+          await new Promise((r) => setTimeout(r, 5));
+        } finally {
+          inFlight--;
+        }
+        if (fail.has(ctx.firstMessage)) throw new Error("rate limited");
+        // "same" answers with its current name, which isn't a new one.
+        return { text: ctx.firstMessage === "same" ? ctx.currentTitle : `Renamed ${ctx.firstMessage}`, costUsd: 0 };
+      },
+    };
+    const release = () => {
+      open = true;
+      waiting.splice(0).forEach((r) => r());
+    };
+    return { titler, asked, peak: () => peak, release, inFlight: () => inFlight };
+  }
+
+  /** A project with naming off and one idle thread per prompt, its title still the prompt. */
+  async function bulkProject(titler: Titler, prompts: string[]) {
+    const t = await makeProject({ titler });
+    await t.backend.updateSettings({ autoTitle: false });
+    const threads = [];
+    for (const prompt of prompts) threads.push(await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local" }));
+    for (const thread of threads) await idle(t, thread.id);
+    return { t, threads };
+  }
+
+  describe("renaming every open thread", () => {
+    it("renames open threads three at a time, skipping settled ones and names set by hand, and reports failures", async () => {
+      const g = gatedTitler(new Set(["broken"]));
+      const { t, threads } = await bulkProject(g.titler, ["one", "two", "three", "four", "five", "broken", "same", "mine", "done"]);
+      const [mine, done] = threads.slice(7);
+      await t.backend.renameThread(mine.id, "My name");
+      await t.backend.settleThread(done.id);
+
+      const run = t.backend.regenerateOpenTitles();
+      await waitFor(() => g.inFlight() === 3, "three calls to start");
+      g.release();
+      expect(await run).toEqual({ renamed: 5, failed: 1, error: "rate limited" });
+      expect(g.peak()).toBe(3);
+      expect(g.asked.sort()).toEqual(["broken", "five", "four", "one", "same", "three", "two"]);
+      for (const thread of threads.slice(0, 5)) expect(t.thread(thread.id)).toMatchObject({ title: `Renamed ${thread.title}`, titleSource: "auto" });
+      expect(t.thread(mine.id)!.title).toBe("My name");
+      expect(t.thread(done.id)!.title).toBe("done");
+      expect(t.backend.titlingThreads()).toEqual([]);
+    });
+
+    it("skips threads settled or renamed while they wait, and doesn't count one cancelled mid-call", async () => {
+      const g = gatedTitler();
+      const { t, threads } = await bulkProject(g.titler, ["a", "b", "c", "d", "e"]);
+      const run = t.backend.regenerateOpenTitles();
+      await waitFor(() => g.inFlight() === 3, "three calls to start");
+      const [first] = threads.filter((th) => g.asked.includes(th.title));
+      const queued = threads.filter((th) => !g.asked.includes(th.title));
+      // Both still queued are settled or renamed by hand; then one in flight is settled, cancelling its call.
+      await t.backend.settleThread(queued[0].id);
+      await t.backend.renameThread(queued[1].id, "Mine");
+      await t.backend.settleThread(first.id);
+      g.release();
+      expect(await run).toEqual({ renamed: 2, failed: 0, error: null });
+      expect(g.asked).toHaveLength(3);
+      expect(t.thread(first.id)!.title).toBe(first.title);
+      expect(t.thread(queued[1].id)!.title).toBe("Mine");
+    });
+
+    it("a second call joins the run going rather than starting another", async () => {
+      const g = gatedTitler();
+      const { t } = await bulkProject(g.titler, ["a", "b", "c", "d"]);
+      const first = t.backend.regenerateOpenTitles();
+      await waitFor(() => g.inFlight() === 3, "three calls to start");
+      const second = t.backend.regenerateOpenTitles();
+      expect(second).toBe(first);
+      g.release();
+      expect(await second).toEqual({ renamed: 4, failed: 0, error: null });
+      expect(g.asked).toHaveLength(4);
+      expect(g.peak()).toBe(3);
+    });
+
+    it("leaves a thread already being named to that call", async () => {
+      const g = gatedTitler();
+      const { t, threads } = await bulkProject(g.titler, ["a", "b"]);
+      const single = t.backend.regenerateTitle(threads[0].id);
+      await waitFor(() => g.inFlight() === 1, "the single call to start");
+      const run = t.backend.regenerateOpenTitles();
+      await waitFor(() => g.inFlight() === 2, "the bulk call to start");
+      g.release();
+      expect(await run).toEqual({ renamed: 1, failed: 0, error: null });
+      await single;
+      expect(g.asked.sort()).toEqual(["a", "b"]);
+      expect(t.thread(threads[0].id)!.title).toBe("Renamed a");
+    });
+
+    it("stops starting calls when nimis quits", async () => {
+      const g = gatedTitler();
+      const { t } = await bulkProject(g.titler, ["a", "b", "c", "d", "e"]);
+      const run = t.backend.regenerateOpenTitles();
+      await waitFor(() => g.inFlight() === 3, "three calls to start");
+      t.backend.shutdown();
+      expect(await run).toEqual({ renamed: 0, failed: 0, error: null });
+      expect(g.asked).toHaveLength(3);
+    });
   });
 });
 

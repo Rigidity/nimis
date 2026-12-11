@@ -1,0 +1,171 @@
+import { describe, expect, it } from "vitest";
+import type { ThreadLink } from "@shared/types";
+import { doneVerb, githubState, listTail, jiraSites, leadLink, linkedUrl, linksLine, linkTooltip, shortRef, textWithItems, threadLinkFor, urlItem, writtenText } from "./linkView";
+
+const link = (fields: Partial<ThreadLink>): ThreadLink => ({
+  id: "l",
+  threadId: "t",
+  kind: "github-pr",
+  ref: "acme/app#12",
+  url: "https://github.com/acme/app/pull/12",
+  role: "implementing",
+  source: "auto",
+  title: null,
+  state: null,
+  createdAt: 0,
+  updatedAt: 0,
+  ...fields,
+});
+
+describe("doneVerb and listTail", () => {
+  it("say what happened to each PR, in a list", () => {
+    const sentence = (states: string[]) => states.map((s, i) => `#${i + 1} ${doneVerb(s)}${listTail(i, states.length)}`).join(" ");
+    expect(sentence(["merged"])).toBe("#1 was merged");
+    expect(sentence(["merged", "closed"])).toBe("#1 was merged and #2 was closed");
+    expect(sentence(["merged", "merged", "closed"])).toBe("#1 was merged, #2 was merged and #3 was closed");
+  });
+});
+
+describe("shortRef", () => {
+  it("drops the project's own repository, ignoring case, and keeps any other", () => {
+    expect(shortRef("acme/app#12", "acme/app")).toBe("#12");
+    expect(shortRef("ACME/App#12", "acme/app")).toBe("#12");
+    expect(shortRef("acme/app-old#12", "acme/app")).toBe("acme/app-old#12");
+    expect(shortRef("acme/app#12", null)).toBe("acme/app#12");
+    expect(shortRef("CLD-1234", "acme/app")).toBe("CLD-1234");
+  });
+});
+
+describe("githubState", () => {
+  it("knows GitHub's states in any case, and not Jira's", () => {
+    expect(githubState(link({ state: "merged" }))).toBe("merged");
+    expect(githubState(link({ state: "OPEN" }))).toBe("open");
+    expect(githubState(link({ state: null }))).toBeNull();
+    expect(githubState(link({ kind: "jira", state: "open" }))).toBeNull();
+    expect(githubState(link({ state: "In Progress" }))).toBeNull();
+  });
+});
+
+describe("linkTooltip", () => {
+  it("says what it is, its title and state, the role and who linked it", () => {
+    expect(linkTooltip(link({ title: "Fix the parser", state: "open", role: "reviewing" }))).toEqual([
+      "Pull request acme/app#12",
+      "Fix the parser",
+      "Open · Reviewing · Linked by nimis",
+    ]);
+    expect(linkTooltip(link({ kind: "jira", ref: "CLD-9", url: "https://acme.atlassian.net/browse/CLD-9", source: "user" }))).toEqual([
+      "Jira ticket CLD-9",
+      "Implementing · Linked by you",
+    ]);
+  });
+
+  it("explains why a Jira ticket with no site can't be opened", () => {
+    expect(linkTooltip(link({ kind: "jira", ref: "CLD-9", url: null })).at(-1)).toMatch(/doesn't know your Jira site/);
+  });
+});
+
+describe("linkedUrl", () => {
+  it("uses the URL the link had, else the one the thread's link has now", () => {
+    const then = link({ kind: "jira", ref: "CLD-9", url: null });
+    expect(linkedUrl(then, [link({ ref: "cld-9", url: "https://acme.atlassian.net/browse/CLD-9" })])).toBe("https://acme.atlassian.net/browse/CLD-9");
+    expect(linkedUrl(then, [])).toBeNull();
+    expect(linkedUrl(link({}), [])).toBe("https://github.com/acme/app/pull/12");
+  });
+});
+
+describe("leadLink and linksLine", () => {
+  it("leads with the first PR and names every link", () => {
+    const issue = link({ id: "i", kind: "github-issue", ref: "acme/app#3" });
+    const pr = link({ id: "p" });
+    expect(leadLink([issue, pr])).toBe(pr);
+    expect(leadLink([issue])).toBe(issue);
+    expect(leadLink([])).toBeNull();
+    expect(linksLine([issue, pr, link({ ref: "CLD-1", kind: "jira" })], "acme/app")).toBe("Linked: #3, #12, CLD-1");
+    expect(linksLine([], "acme/app")).toBeNull();
+  });
+});
+
+const SITES = ["https://acme.atlassian.net", "https://jira.acme.com/jira"];
+
+describe("jiraSites", () => {
+  it("takes the setting and the sites the thread's Jira links open on, once each", () => {
+    const ticket = link({ kind: "jira", ref: "OPS-1", url: "https://Jira.acme.com/jira/browse/OPS-1" });
+    expect(jiraSites("https://acme.atlassian.net", [ticket, link({}), ticket, link({ kind: "jira", url: null })])).toEqual(SITES);
+    expect(jiraSites("", [])).toEqual([]);
+    expect(jiraSites("", [link({ kind: "jira", ref: "X-1", url: "https://evil.example/browse/X-1", source: "agent" })])).toEqual([]);
+  });
+});
+
+describe("threadLinkFor", () => {
+  it("finds the thread's link ignoring case", () => {
+    const pr = link({});
+    expect(threadLinkFor("ACME/App#12", [pr])).toBe(pr);
+    expect(threadLinkFor("acme/app#13", [pr])).toBeUndefined();
+  });
+});
+
+describe("urlItem", () => {
+  it("recognizes GitHub issues and PRs (and their pages) and tickets on known Jira sites, and nothing else", () => {
+    expect(urlItem("https://github.com/acme/app/pull/12", [])).toMatchObject({ kind: "github-pr", ref: "acme/app#12" });
+    expect(urlItem("https://github.com/acme/app/pull/12/files#diff-1", [])).toMatchObject({ kind: "github-pr", ref: "acme/app#12" });
+    expect(urlItem("https://www.github.com/acme/app/issues/3?x=1", [])).toMatchObject({ kind: "github-issue", ref: "acme/app#3" });
+    expect(urlItem("https://acme.atlassian.net/browse/cld-12", SITES)).toMatchObject({ kind: "jira", ref: "CLD-12" });
+    expect(urlItem("https://jira.acme.com/jira/browse/OPS-1", SITES)).toMatchObject({ kind: "jira", ref: "OPS-1" });
+    expect(urlItem("https://github.com/acme/app", [])).toBeNull();
+    expect(urlItem("https://github.com/acme/app/pulls", [])).toBeNull();
+    expect(urlItem("https://github.com.evil.example/acme/app/pull/1", [])).toBeNull();
+    expect(urlItem("https://example.com/pull/12", [])).toBeNull();
+    expect(urlItem("streamdown:incomplete-link", [])).toBeNull();
+    expect(urlItem(undefined, [])).toBeNull();
+  });
+
+  it("leaves a /browse/ URL on any other host a plain link, so a chip never vouches for it", () => {
+    expect(urlItem("https://evil.example/browse/CLD-1", SITES)).toBeNull();
+    expect(urlItem("https://acme.atlassian.net@evil.example/browse/CLD-1", SITES)).toBeNull();
+    expect(urlItem("https://acme.atlassian.net.evil.example/browse/CLD-1", SITES)).toBeNull();
+    expect(urlItem("https://acme.atlassian.net/browse/CLD-1", [])).toBeNull();
+  });
+
+  it("judges a URL by the page it really opens, and opens that page", () => {
+    expect(urlItem("https://github.com/acme/app/pull/12/../../../../evil/x/releases/download/v1/a.dmg", [])).toBeNull();
+    expect(urlItem("https://github.com/acme/app/pull/12/%2e%2e/%2e%2e/%2e%2e/%2e%2e/evil/x", [])).toBeNull();
+    expect(urlItem("https://acme.atlassian.net/browse/XY-1/../../../../other/x", SITES)).toBeNull();
+    expect(urlItem("https://GitHub.com/acme/app/pull/12/files/../commits", [])).toEqual({
+      url: "https://github.com/acme/app/pull/12/commits",
+      kind: "github-pr",
+      ref: "acme/app#12",
+    });
+  });
+});
+
+describe("writtenText", () => {
+  it("is nothing for a bare URL and the text for a link written with some", () => {
+    expect(writtenText("https://github.com/acme/app/pull/12", "https://github.com/acme/app/pull/12")).toBeNull();
+    expect(writtenText("github.com/acme/app/pull/12/", "https://github.com/acme/app/pull/12")).toBeNull();
+    expect(writtenText("the fix", "https://github.com/acme/app/pull/12")).toBe("the fix");
+    expect(writtenText(null, "https://github.com/acme/app/pull/12")).toBeNull();
+  });
+});
+
+describe("textWithItems", () => {
+  it("splits out issue, PR and ticket URLs, leaving punctuation and other URLs in the text", () => {
+    expect(textWithItems("See https://github.com/acme/app/pull/12. Also (https://acme.atlassian.net/browse/CLD-1), and https://example.com/x", SITES)).toEqual([
+      "See ",
+      { url: "https://github.com/acme/app/pull/12", kind: "github-pr", ref: "acme/app#12" },
+      ". Also (",
+      { url: "https://acme.atlassian.net/browse/CLD-1", kind: "jira", ref: "CLD-1" },
+      "), and https://example.com/x",
+    ]);
+  });
+
+  it("keeps a URL's page and anchor, leaves unknown Jira hosts alone, and returns plain text whole", () => {
+    expect(textWithItems("https://github.com/acme/app/pull/12/files#r1!", [])).toEqual([
+      { url: "https://github.com/acme/app/pull/12/files#r1", kind: "github-pr", ref: "acme/app#12" },
+      "!",
+    ]);
+    expect(textWithItems("see https://evil.example/browse/CLD-1", SITES)).toEqual(["see https://evil.example/browse/CLD-1"]);
+    expect(textWithItems("see https://github.com/acme/app/pull/1/../../../../x/y", [])).toEqual(["see https://github.com/acme/app/pull/1/../../../../x/y"]);
+    expect(textWithItems("review #12", [])).toEqual(["review #12"]);
+    expect(textWithItems("", [])).toEqual([]);
+  });
+});

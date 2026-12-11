@@ -2,6 +2,7 @@
 // and remove the temporary folders they create.
 
 import { afterAll } from "vitest";
+import { GhCli, GitHubUnavailable } from "../main/github";
 import { removeTempDirs, tempDir } from "./helpers";
 
 Object.assign(process.env, {
@@ -18,5 +19,12 @@ Object.assign(process.env, {
 // Run each test file from a temporary folder, so a relative path in a test can never write into
 // the repository (or the user's real .git) the tests are run from.
 process.chdir(tempDir());
+
+// A backend made without a fake GitHub must not ask the real one, as the user, about anything. Tests
+// of GhCli itself give it a stand-in gh.
+const query = GhCli.prototype.query;
+GhCli.prototype.query = function (this: GhCli, ...args) {
+  return this.gh ? query.apply(this, args) : Promise.reject(new GitHubUnavailable("Tests don't call the real gh."));
+};
 
 afterAll(removeTempDirs);

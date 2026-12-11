@@ -132,7 +132,7 @@ npm run build
 npm test
 ```
 
-- **Sandbox pass.** If anything under `src/renderer`, `src/main` or `src/sandbox` changed, restart `npm run sandbox:fake` and rerun every flow under "How it was verified", plus the core path: create a thread with a worktree, approve a tool call, send a follow-up, stop a turn, delete the thread with its worktree. For styling changes, check both themes (toggle the `dark` class on `<html>`). If the change is visible in the UI, take the PR's screenshots during this pass, as `CLAUDE.md` describes under "Screenshots in PRs". Then stop the sandbox and close the browser tab.
+- **Sandbox pass.** If anything under `src/renderer`, `src/main` or `src/sandbox` changed, restart `npm run sandbox:fake` and rerun every flow under "How it was verified", plus the core path: create a thread with a worktree, approve a tool call, send a follow-up, stop a turn, delete the thread with its worktree. For styling changes, check both themes (toggle the `dark` class on `<html>`). If the change is visible in the UI, take the PR's screenshots during this pass, as `CLAUDE.md` describes under "Screenshots in PRs". Then stop the sandbox by its port or PID (never `pkill -f sandbox` or similar; see `CLAUDE.md`) and close the browser tab.
 - **Dependencies.** For a new dependency, check it's pinned to an exact version like the rest of `package.json`, and that it's needed at runtime (`dependencies`) or only for building and types (`devDependencies`).
 - **Not checkable here.** Electron-only behaviour, a packaged build (there is no packaging step yet), and anything platform-specific beyond macOS. Say in the report which of these the change touches.
 - If these checks led to changes beyond formatting, say so in the report, since no reviewer saw them.

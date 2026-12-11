@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
+import { BROWSER_TOOL_PREFIX, type EffortLevel, type PermissionMode, type Thread } from "@shared/types";
 import { RESUME_NUDGE, type Transcript } from "../main/resume";
 import type { AgentRunner, RunnerHooks } from "../main/runner";
+import type { FakeGitHub, FakeItem } from "./fakeGitHub";
 
 export interface FakeRunnerOptions {
   /** Multiplies every delay; tests use a small value to run quickly. Default 1. */
@@ -18,6 +19,10 @@ export interface FakeRunnerOptions {
    * do. False leaves only the session's running total, as older ones do. Default true.
    */
   turnCost?: boolean;
+  /** The fake GitHub the "openpr", "mergepr" and "closepr" triggers work in. Without one, they fail. */
+  github?: FakeGitHub;
+  /** Where the "browse" trigger points the browser. Default: the sandbox's demo page on its default port. */
+  browseUrl?: string;
 }
 
 /**
@@ -26,12 +31,32 @@ export interface FakeRunnerOptions {
  *
  * - "tools"    calls Bash and Edit in one message (each needs approval in "Ask before tools" mode)
  * - "tool"     calls Bash; in "Ask before tools" mode this raises an approval request
- * - "agent"    runs a subagent (Task) whose own messages must stay out of the main timeline
+ * - "agent"    runs two sub-agents at once: "Survey the repo" in the foreground, which starts a nested
+ *              one, and "Check the test setup" in the background, whose Bash call needs approval in
+ *              "Ask before tools" mode. The turn ends once the foreground one is done; the background
+ *              one reports in a turn of its own when it finishes, as Claude Code does. With "slow",
+ *              each of their steps takes five times as long; with "broken", the background one fails.
  * - "slow"     takes about 8 seconds, so Stop can be tested
  * - "fail"     ends the turn with an error result
  * - "apierror" ends the turn with an API error (subtype "success" with is_error, like a rate limit)
  * - "crash"    ends the whole session with an error, like a CLI that dies
  * - "long"     streams a long markdown reply, to test streaming and scrolling
+ * - "link"     reviews PR octo/demo#12 (`gh pr view`), has a subagent view octo/other#99 (which must
+ *              not be linked), opens PR octo/demo#13 (`gh pr create`) and reads Jira ticket DEMO-7
+ *              on acme.atlassian.net through the Atlassian MCP, each a tool call needing approval
+ *              in "Ask before tools" mode
+ * - "mcp"      calls nimis's own MCP tools through the same handlers a real session's MCP server
+ *              uses: links octo/demo#21 to the thread as "reviewing" (`mcp__nimis__link`), then
+ *              lists the threads (`mcp__nimis__list_threads`), each needing approval in "Ask
+ *              before tools" mode
+ * - "openpr"   opens a PR from the thread's branch with `gh pr create`, in the fake GitHub
+ * - "mergepr"  merges the thread's open PR with `gh pr merge` (no number: the branch's PR), in the
+ *              fake GitHub, then reads it back with `gh pr view <n>`, which shows nimis it's merged;
+ *              nimis settles the thread after the turn if all its PRs are done
+ * - "closepr"  closes the thread's open PR with `gh pr close`, the same way
+ * - "browse"   drives the thread's browser with nimis's real browser tools: navigate to the demo
+ *              page, snapshot it, click its About link and take a screenshot (each needs approval
+ *              in "Ask before tools" mode)
  * - "quiet"    moves no usage limit by a whole point, so no usage report is sent (on a plan, every
  *              other completed turn moves the 5-hour limit 4 points and the weekly one 1 point)
  * - nimis's resume note (after a restart) calls Bash again, like "tool"
@@ -57,6 +82,11 @@ export class FakeRunner implements AgentRunner {
   private timeScale: number;
   private plan: boolean;
   private reportsTurnCost: boolean;
+  private github: FakeGitHub | undefined;
+  private branch: string;
+  private browseUrl: string;
+  /** Sub-agents running now, by task id. */
+  private tasks = new Map<string, FakeTask>();
 
   constructor(
     thread: Thread,
@@ -69,6 +99,9 @@ export class FakeRunner implements AgentRunner {
     this.timeScale = options.timeScale ?? 1;
     this.plan = options.plan ?? true;
     this.reportsTurnCost = options.turnCost ?? true;
+    this.github = options.github;
+    this.branch = thread.branch ?? "main";
+    this.browseUrl = options.browseUrl ?? "http://127.0.0.1:4791/browser-demo/";
   }
 
   send(text: string, uuid: string, priority?: "next"): void {
@@ -78,6 +111,21 @@ export class FakeRunner implements AgentRunner {
 
   async interrupt(): Promise<void> {
     this.cancelTurn?.();
+    // Without perTaskStopAffordance, Claude Code's interrupt stops background agents too.
+    for (const task of this.tasks.values()) task.abort.abort();
+  }
+
+  async stopTask(taskId: string): Promise<void> {
+    this.tasks.get(taskId)?.abort.abort();
+  }
+
+  async backgroundTask(toolUseId: string): Promise<boolean> {
+    const task = this.taskFor(toolUseId);
+    if (!task || task.background) return false;
+    task.background = true;
+    this.emit({ type: "system", subtype: "task_updated", task_id: task.taskId, patch: { is_backgrounded: true } });
+    task.onBackground?.();
+    return true;
   }
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
@@ -94,6 +142,7 @@ export class FakeRunner implements AgentRunner {
     if (this.exited) return this.exited;
     this.stopped = true;
     this.cancelTurn?.();
+    for (const task of this.tasks.values()) task.abort.abort();
     // Like the real SDK, the session finishes exiting a moment after it's asked to stop.
     this.exited = new Promise((resolve) =>
       setTimeout(() => {
@@ -132,8 +181,8 @@ export class FakeRunner implements AgentRunner {
     if (!this.stopped) this.hooks.onMessage({ uuid: randomUUID(), session_id: this.sessionId, ...message } as unknown as SDKMessage);
   }
 
-  private assistant(content: Record<string, unknown>[], parentToolUseId: string | null = null): void {
-    this.emit({ type: "assistant", parent_tool_use_id: parentToolUseId, message: { role: "assistant", content } });
+  private assistant(content: Record<string, unknown>[], parentToolUseId: string | null = null, fields: Record<string, unknown> = {}): void {
+    this.emit({ type: "assistant", parent_tool_use_id: parentToolUseId, message: { role: "assistant", content }, ...fields });
   }
 
   /** Reports plan usage like a claude.ai login does, climbing a little with every turn. */
@@ -151,12 +200,164 @@ export class FakeRunner implements AgentRunner {
     });
   }
 
-  private toolResult(toolUseId: string, content: string, isError: boolean, parentToolUseId: string | null = null): void {
+  /** What a PR trigger's command does in the fake GitHub, once it's allowed to run. */
+  private runPrTrigger(trigger: keyof typeof PR_TRIGGERS): PrOutcome {
+    const github = this.github;
+    if (!github) return { text: "gh: the fake agent has no fake GitHub to work in.", failed: true };
+    if (trigger === "openpr") return { text: `https://github.com/${github.repo}/pull/${github.openPr(this.branch, `Work from ${this.branch}`).number}\n`, failed: false };
+    const { state, done } = PR_TRIGGERS[trigger];
+    const pr = github.openPrsFrom(this.branch)[0];
+    if (!pr) return { text: `no open pull requests found for branch "${this.branch}"`, failed: true };
+    github.setState(github.repo, pr.number, state);
+    return { text: `✓ ${done} pull request ${github.repo}#${pr.number} (${pr.title})`, failed: false, changed: pr };
+  }
+
+  private toolResult(toolUseId: string, content: ToolOutput, isError: boolean, parentToolUseId: string | null = null, output?: Record<string, unknown>): void {
     this.emit({
       type: "user",
       parent_tool_use_id: parentToolUseId,
       message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolUseId, is_error: isError, content }] },
+      ...(output ? { tool_use_result: output } : {}),
     });
+  }
+
+  /**
+   * Runs a scripted sub-agent like Claude Code does: task_started, its own messages (with
+   * parent_tool_use_id set to the Agent call), task_progress after each tool call, and a
+   * task_notification when it ends. Resolves with how it ended; never rejects.
+   */
+  private taskFor(toolUseId: string): FakeTask | undefined {
+    return [...this.tasks.values()].find((t) => t.toolUseId === toolUseId);
+  }
+
+  /** Answers an Agent call for an agent that runs in the background, as Claude Code does right away. */
+  private launched(spec: AgentScript): void {
+    const taskId = this.taskFor(spec.id)?.taskId ?? "";
+    this.toolResult(spec.id, `Async agent launched successfully.\nagentId: ${taskId}`, false, null, {
+      status: "async_launched",
+      isAsync: true,
+      agentId: taskId,
+      description: spec.description,
+      prompt: spec.prompt,
+    });
+  }
+
+  private async runAgent(spec: AgentScript, scale: number, parent?: FakeTask): Promise<AgentOutcome> {
+    const taskId = `a${randomUUID().slice(0, 12).replace("-", "")}`;
+    const task: FakeTask = { taskId, toolUseId: spec.id, abort: new AbortController(), background: !!spec.background };
+    this.tasks.set(taskId, task);
+    // Stopping an agent stops the agents it started.
+    parent?.abort.signal.addEventListener("abort", () => task.abort.abort(), { once: true });
+    const parentTaskId = parent?.taskId;
+    const meta = { agent_id: taskId, subagent_type: spec.type, task_description: spec.description };
+    const startedAt = Date.now();
+    const usage = { total_tokens: 0, tool_uses: 0, duration_ms: 0 };
+    const tick = () => Object.assign(usage, { duration_ms: Date.now() - startedAt });
+    const progress = (lastTool: string) =>
+      this.emit({ type: "system", subtype: "task_progress", task_id: taskId, tool_use_id: spec.id, description: spec.description, subagent_type: spec.type, usage: tick(), last_tool_name: lastTool });
+    this.emit({
+      type: "system",
+      subtype: "task_started",
+      task_id: taskId,
+      tool_use_id: spec.id,
+      description: spec.description,
+      subagent_type: spec.type,
+      prompt: spec.prompt,
+      task_type: "local_agent",
+      is_backgrounded: task.background,
+      spawn_depth: parentTaskId ? 2 : 1,
+      ...(parentTaskId ? { parent_task_id: parentTaskId } : {}),
+    });
+    const wait = (ms: number) => delay(ms * scale * (spec.pace ?? 1) * this.timeScale, task.abort.signal);
+    let text = "";
+    try {
+      for (const step of spec.steps) {
+        await wait(step.agent ? 300 : 900);
+        if (step.text) this.assistant([{ type: "text", text: step.text }], spec.id, meta);
+        if (step.tool) {
+          const { id, name, input, output } = step.tool;
+          this.assistant([{ type: "tool_use", id, name, input }], spec.id, meta);
+          usage.total_tokens += 1800;
+          let allowed = true;
+          let denial = "";
+          // Read-only tools don't ask, like Claude Code in "Ask before tools" mode.
+          if (name === "Bash" && this.needsApproval(name)) {
+            const decision = await this.hooks.requestApproval(name, input, id, "Fake agent asks before running commands.", task.abort.signal, taskId);
+            allowed = decision.behavior === "allow";
+            if (decision.behavior === "deny") denial = decision.message;
+          }
+          if (task.abort.signal.aborted) throw new Error("stopped");
+          await wait(400);
+          this.toolResult(id, allowed ? output : denial, !allowed, spec.id);
+          usage.tool_uses++;
+          if (!allowed) text = spec.deniedReport ?? "I couldn't finish: a command was denied.";
+          progress(name);
+          if (!allowed) break;
+        }
+        if (step.agent) {
+          const child = step.agent;
+          this.assistant([{ type: "tool_use", id: child.id, name: "Agent", input: { description: child.description, prompt: child.prompt, subagent_type: child.type } }], spec.id, meta);
+          const outcome = await this.runAgent(child, scale, task);
+          if (task.abort.signal.aborted) throw new Error("stopped");
+          if (outcome.status === "completed") this.toolResult(child.id, outcome.text, false, spec.id, completedOutput(outcome));
+          else this.toolResult(child.id, "The user stopped this agent.", true, spec.id);
+          usage.total_tokens += outcome.usage.total_tokens;
+          usage.tool_uses++;
+          progress("Agent");
+        }
+      }
+      if (spec.failure) {
+        await wait(600);
+        throw new AgentFailed(spec.failure);
+      }
+      if (!text) {
+        await wait(600);
+        text = spec.report;
+      }
+      usage.total_tokens += 900;
+      this.assistant([{ type: "text", text }], spec.id, meta);
+      this.emit({ type: "system", subtype: "task_notification", task_id: taskId, tool_use_id: spec.id, status: "completed", output_file: "", summary: spec.description, usage: tick() });
+      return { status: "completed", text, usage, agentId: taskId, background: task.background };
+    } catch (err) {
+      const failed = err instanceof AgentFailed;
+      const summary = failed ? err.message : spec.description;
+      this.emit({ type: "system", subtype: "task_notification", task_id: taskId, tool_use_id: spec.id, status: failed ? "failed" : "stopped", output_file: "", summary, usage: tick() });
+      return { status: failed ? "failed" : "stopped", text: failed ? err.message : "", usage, agentId: taskId, background: task.background };
+    } finally {
+      this.tasks.delete(taskId);
+    }
+  }
+
+  /**
+   * Runs a sub-agent the turn waits for. If it's moved to the background, the call returns right
+   * away like Claude Code's does, and `onEnd` gets the outcome later.
+   */
+  private foregroundAgent(spec: AgentScript, scale: number, onEnd: (outcome: AgentOutcome) => void): Promise<AgentOutcome | "backgrounded"> {
+    return new Promise((resolve) => {
+      const run = this.runAgent(spec, scale);
+      const task = this.taskFor(spec.id);
+      if (task) task.onBackground = () => resolve("backgrounded");
+      void run.then((outcome) => (outcome.background ? onEnd(outcome) : resolve(outcome)));
+    });
+  }
+
+  /**
+   * A background agent ended: like Claude Code, the session takes a turn of its own to tell Claude,
+   * once any turn in progress is over. It answers none of the user's messages.
+   */
+  private async backgroundAgentEnded(spec: AgentScript, outcome: AgentOutcome): Promise<void> {
+    if (outcome.status === "stopped" || this.stopped) return;
+    while (this.busy) await delay(100 * this.timeScale);
+    if (this.stopped) return;
+    this.busy = true;
+    const startedAt = Date.now();
+    await delay(300 * this.timeScale);
+    const ended = outcome.status === "failed" ? "failed" : "finished";
+    this.assistant([{ type: "text", text: `The background agent "${spec.description}" ${ended}: ${outcome.text}` }]);
+    this.totalCost += 0.005;
+    this.emit({ type: "result", subtype: "success", is_error: false, result: "", duration_ms: Date.now() - startedAt, num_turns: 1, total_cost_usd: this.totalCost, user_message_uuids: [] });
+    this.busy = false;
+    void this.drain();
   }
 
   private async turn(batch: { text: string; uuid: string }[]): Promise<void> {
@@ -174,7 +375,7 @@ export class FakeRunner implements AgentRunner {
     const lower = text.toLowerCase();
     let steps = 1;
     const costBefore = this.totalCost;
-    const result = (fields: Record<string, unknown>) =>
+    const result = (fields: Record<string, unknown>) => {
       this.emit({
         type: "result",
         duration_ms: Date.now() - startedAt,
@@ -185,9 +386,18 @@ export class FakeRunner implements AgentRunner {
         user_message_uuids: uuids,
         ...fields,
       });
+    };
 
-    /** Calls a tool, asking for approval first when the permission mode requires it. Returns whether it ran. */
-    const callTool = async (id: string, name: string, input: Record<string, unknown>, output: string): Promise<boolean> => {
+    /**
+     * Calls a tool, asking for approval first when the permission mode requires it. Returns whether it
+     * ran. `output` may be a function that runs the tool once it's allowed, as an MCP server would.
+     */
+    const callTool = async (
+      id: string,
+      name: string,
+      input: Record<string, unknown>,
+      output: ToolOutput | (() => Promise<{ content: ToolOutput; isError?: boolean }>),
+    ): Promise<boolean> => {
       let allowed = true;
       let denial = "";
       if (this.needsApproval(name)) {
@@ -197,8 +407,33 @@ export class FakeRunner implements AgentRunner {
       }
       if (abort.signal.aborted) throw new Error("interrupted");
       await wait(300);
-      this.toolResult(id, allowed ? output : denial, !allowed);
+      if (!allowed) this.toolResult(id, denial, true);
+      else if (typeof output === "function") {
+        const ran = await output();
+        if (abort.signal.aborted) throw new Error("interrupted");
+        this.toolResult(id, ran.content, !!ran.isError);
+      } else this.toolResult(id, output, false);
       return allowed;
+    };
+
+    /** Calls one of nimis's browser tools by its short name, with the real handler. Resolves with its text, or null if denied. */
+    const browserTool = async (short: string, input: Record<string, unknown>): Promise<string | null> => {
+      const handler = this.hooks.browserTools?.find((t) => t.name === short)?.handler;
+      if (!handler) throw new Error(`No browser tool ${short}`);
+      const id = `toolu_${randomUUID().slice(0, 8)}`;
+      const name = `${BROWSER_TOOL_PREFIX}${short}`;
+      this.assistant([{ type: "tool_use", id, name, input }]);
+      let text = "";
+      const ran = await callTool(id, name, input, async () => {
+        const result = await handler(input, undefined);
+        text = result.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("\n");
+        // Like the SDK, an image comes back as a base64 image block.
+        const content = result.content.map((c) =>
+          c.type === "image" ? { type: "image", source: { type: "base64", media_type: c.mimeType, data: c.data } } : { type: "text", text: c.type === "text" ? c.text : "" },
+        );
+        return { content, isError: result.isError === true };
+      });
+      return ran ? text : null;
     };
 
     try {
@@ -213,7 +448,37 @@ export class FakeRunner implements AgentRunner {
         return;
       }
 
-      if (lower.includes("tools")) {
+      const prTrigger = (Object.keys(PR_TRIGGERS) as (keyof typeof PR_TRIGGERS)[]).find((w) => lower.includes(w));
+      if (prTrigger) {
+        steps++;
+        const trigger = PR_TRIGGERS[prTrigger];
+        const bash = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: trigger.command(this.branch), description: trigger.description } };
+        this.assistant([{ type: "tool_use", id: bash.id, name: "Bash", input: bash.input }]);
+        let outcome: PrOutcome = { text: "", failed: false };
+        const ran = await callTool(bash.id, "Bash", bash.input, async () => {
+          outcome = this.runPrTrigger(prTrigger);
+          return { content: [{ type: "text", text: outcome.text }], isError: outcome.failed };
+        });
+        if (outcome.changed) {
+          // Then checks it took, which shows nimis the new state in the thread's own tool output.
+          const { number, state, title } = outcome.changed;
+          const view = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: `gh pr view ${number} --json state,title`, description: "Check the PR" } };
+          this.assistant([{ type: "tool_use", id: view.id, name: "Bash", input: view.input }]);
+          await callTool(view.id, "Bash", view.input, JSON.stringify({ state: state.toUpperCase(), title }));
+        }
+        await wait(300);
+        this.assistant([{ type: "text", text: !ran ? "OK, I won't." : outcome.failed ? `That didn't work: ${outcome.text.trim()}` : `Done: ${outcome.text.trim()}` }]);
+      } else if (lower.includes("mcp")) {
+        steps++;
+        const link = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { target: "octo/demo#21", role: "reviewing" } };
+        const list = { id: `toolu_${randomUUID().slice(0, 8)}`, input: {} };
+        this.assistant([{ type: "text", text: "I'll link the PR I'm reviewing." }, { type: "tool_use", id: link.id, name: "mcp__nimis__link", input: link.input }]);
+        await callTool(link.id, "mcp__nimis__link", link.input, () => this.hooks.nimis.call("link", link.input));
+        this.assistant([{ type: "tool_use", id: list.id, name: "mcp__nimis__list_threads", input: list.input }]);
+        await callTool(list.id, "mcp__nimis__list_threads", list.input, () => this.hooks.nimis.call("list_threads", list.input));
+        await wait(300);
+        this.assistant([{ type: "text", text: "I linked octo/demo#21 for review and looked at the other threads." }]);
+      } else if (lower.includes("tools")) {
         steps++;
         const bash = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: "git status --short", description: "Show changed files" } };
         const edit = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { file_path: "README.md", old_string: "hi", new_string: "hello" } };
@@ -235,18 +500,74 @@ export class FakeRunner implements AgentRunner {
         const allowed = await callTool(id, "Bash", input, "total 8\ndrwxr-xr-x  4 you  staff  128 .\n-rw-r--r--  1 you  staff   12 README.md");
         await wait(300);
         this.assistant([{ type: "text", text: allowed ? "There's a README.md here and nothing else." : "OK, I won't run that." }]);
-      } else if (lower.includes("agent")) {
+      } else if (lower.includes("link")) {
         steps++;
+        const view = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: "gh pr view 12 -R octo/demo --json title,state,isDraft", description: "Read PR 12" } };
+        this.assistant([{ type: "text", text: "Let me read the PR first." }, { type: "tool_use", id: view.id, name: "Bash", input: view.input }]);
+        await callTool(view.id, "Bash", view.input, '{"isDraft":false,"state":"OPEN","title":"Fix the parser"}');
+        // A subagent reading another PR: that one isn't the thread's.
         const taskId = `toolu_${randomUUID().slice(0, 8)}`;
-        this.assistant([{ type: "tool_use", id: taskId, name: "Task", input: { description: "Survey the repo", prompt: "List the files" } }]);
-        // The subagent's own traffic carries parent_tool_use_id and belongs to the Task, not the thread.
         const childId = `toolu_${randomUUID().slice(0, 8)}`;
+        this.assistant([{ type: "tool_use", id: taskId, name: "Task", input: { description: "Compare with PR 99", prompt: "Read octo/other#99" } }]);
         await wait(300);
-        this.assistant([{ type: "text", text: "Subagent: looking around." }, { type: "tool_use", id: childId, name: "Glob", input: { pattern: "*" } }], taskId);
-        this.toolResult(childId, "README.md", false, taskId);
+        this.assistant([{ type: "tool_use", id: childId, name: "Bash", input: { command: "gh pr view 99 -R octo/other" } }], taskId);
+        this.toolResult(childId, "title:\tSomething else\nstate:\tOPEN", false, taskId);
+        this.toolResult(taskId, "PR 99 is unrelated.", false);
+        const create = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: 'gh pr create --title "Add retries" --body "Retries failed uploads."', description: "Open a PR" } };
+        this.assistant([{ type: "tool_use", id: create.id, name: "Bash", input: create.input }]);
+        await callTool(create.id, "Bash", create.input, "https://github.com/octo/demo/pull/13\n");
+        const jira = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { cloudId: "https://acme.atlassian.net", issueIdOrKey: "DEMO-7" } };
+        this.assistant([{ type: "tool_use", id: jira.id, name: "mcp__claude_ai_Atlassian__getJiraIssue", input: jira.input }]);
+        await callTool(
+          jira.id,
+          "mcp__claude_ai_Atlassian__getJiraIssue",
+          jira.input,
+          // MCP results come as content blocks, unlike Bash's plain text.
+          [{ type: "text", text: JSON.stringify({ key: "DEMO-7", fields: { summary: "Retry failed uploads", status: { name: "In Progress" } } }) }],
+        );
         await wait(300);
-        this.toolResult(taskId, "The repo has a README and nothing else.", false);
-        this.assistant([{ type: "text", text: "The subagent found only a README." }]);
+        this.assistant([{ type: "text", text: "I reviewed octo/demo#12, opened octo/demo#13 for DEMO-7." }]);
+      } else if (lower.includes("browse")) {
+        steps++;
+        if (!this.hooks.browserTools) {
+          this.assistant([{ type: "text", text: "There's no browser in this host." }]);
+        } else {
+          this.assistant([{ type: "text", text: "I'll open the app in the browser and look around." }]);
+          const opened = await browserTool("navigate", { url: this.browseUrl });
+          const snapshot = opened !== null ? await browserTool("snapshot", {}) : null;
+          const about = snapshot && /\[(e\d+)\] link "About"/.exec(snapshot)?.[1];
+          if (about) await browserTool("click", { ref: about });
+          if (snapshot !== null) await browserTool("screenshot", {});
+          await wait(300);
+          this.assistant([{ type: "text", text: snapshot !== null ? "I opened the shop, read the page and followed its About link." : "OK, I'll leave the browser alone." }]);
+        }
+      } else if (lower.includes("agent")) {
+        steps += 2;
+        const scale = lower.includes("slow") ? 5 : 1;
+        const survey = surveyAgent();
+        const tests = testsAgent(lower.includes("broken"));
+        const agentInput = (a: AgentScript) => ({ description: a.description, prompt: a.prompt, subagent_type: a.type, ...(a.background ? { run_in_background: true } : {}) });
+        this.assistant([
+          { type: "text", text: "I'll split this between two sub-agents: one surveys the repo while the other checks the tests in the background." },
+          { type: "tool_use", id: survey.id, name: "Agent", input: agentInput(survey) },
+          { type: "tool_use", id: tests.id, name: "Agent", input: agentInput(tests) },
+        ]);
+        // A background agent's call returns at once; its real end comes later as a task_notification.
+        void this.runAgent(tests, scale).then((outcome) => this.backgroundAgentEnded(tests, outcome));
+        await wait(100);
+        this.launched(tests);
+        const outcome = await this.foregroundAgent(survey, scale, (o) => void this.backgroundAgentEnded(survey, o));
+        if (abort.signal.aborted) throw new Error("interrupted");
+        if (outcome === "backgrounded") {
+          this.launched(survey);
+          this.assistant([{ type: "text", text: "Both agents are working in the background now. I'll report back when they finish." }]);
+        } else if (outcome.status === "completed") {
+          this.toolResult(survey.id, outcome.text, false, null, completedOutput(outcome));
+          this.assistant([{ type: "text", text: `The survey is done: ${outcome.text} The test check is still running in the background; I'll report back when it finishes.` }]);
+        } else {
+          this.toolResult(survey.id, "The user stopped this agent.", true);
+          this.assistant([{ type: "text", text: "The survey agent was stopped, so I'll leave the survey for now. The test check is still running in the background." }]);
+        }
       } else if (lower.includes("long")) {
         // Stream it in chunks like the real SDK's partial messages, then send the finished block.
         this.emit({ type: "stream_event", parent_tool_use_id: null, event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } });
@@ -290,6 +611,114 @@ export class FakeRunner implements AgentRunner {
   }
 }
 
+/** A sub-agent the fake runs. */
+interface FakeTask {
+  taskId: string;
+  toolUseId: string;
+  abort: AbortController;
+  background: boolean;
+  /** Called when the agent is moved to the background while the turn waits for it. */
+  onBackground?: () => void;
+}
+
+interface AgentOutcome {
+  status: "completed" | "stopped" | "failed";
+  text: string;
+  usage: { total_tokens: number; tool_uses: number; duration_ms: number };
+  agentId: string;
+  background: boolean;
+}
+
+/** A scripted sub-agent: what it's asked, and the steps it takes. */
+interface AgentScript {
+  id: string;
+  type: string;
+  description: string;
+  prompt: string;
+  background?: boolean;
+  /** Multiplies its delays: a slower agent finishes after the turn that started it. Default 1. */
+  pace?: number;
+  steps: { text?: string; tool?: { id: string; name: string; input: Record<string, unknown>; output: string }; agent?: AgentScript }[];
+  report: string;
+  /** What it reports instead when one of its commands is denied. */
+  deniedReport?: string;
+  /** Makes it fail at the end with this error, instead of reporting. */
+  failure?: string;
+}
+
+/** How a scripted sub-agent fails. */
+class AgentFailed extends Error {}
+
+const toolId = () => `toolu_${randomUUID().slice(0, 8)}`;
+
+function surveyAgent(): AgentScript {
+  return {
+    id: toolId(),
+    type: "Explore",
+    description: "Survey the repo",
+    prompt: "List the top-level files and summarize what this repository contains. Report back in under 100 words.",
+    steps: [
+      { text: "I'll start with the top-level files.", tool: { id: toolId(), name: "Glob", input: { pattern: "*" }, output: "README.md\npackage.json\nsrc/" } },
+      {
+        text: "There's a `src/` folder. I'll have a helper find the entry point while I read the README.",
+        agent: {
+          id: toolId(),
+          type: "Explore",
+          description: "Find the entry point",
+          prompt: "Find the program's entry point under src/ and say what it does, in one sentence.",
+          steps: [
+            { tool: { id: toolId(), name: "Grep", input: { pattern: "export function main", path: "src" }, output: "src/index.ts:3:export function main() {" } },
+            { tool: { id: toolId(), name: "Read", input: { file_path: "src/index.ts" }, output: '1\timport { greet } from "./greet";\n2\t\n3\texport function main() {\n4\t  console.log(greet("world"));\n5\t}' } },
+          ],
+          report: "The entry point is `main()` in `src/index.ts`; it prints a greeting.",
+        },
+      },
+      { tool: { id: toolId(), name: "Read", input: { file_path: "README.md" }, output: "1\t# demo\n2\tA tiny demo repository." } },
+    ],
+    report: "It's a tiny demo: a README, a package.json and `src/index.ts`, whose `main()` prints a greeting.",
+  };
+}
+
+function testsAgent(broken = false): AgentScript {
+  return {
+    ...(broken ? { failure: "The test runner crashed: Cannot find module 'node:test'." } : {}),
+    id: toolId(),
+    type: "general-purpose",
+    description: "Check the test setup",
+    prompt: "Find out how the tests are run here and whether they pass. Don't change any files.",
+    background: true,
+    pace: 3,
+    steps: [
+      { text: "Let me look for a test script first.", tool: { id: toolId(), name: "Read", input: { file_path: "package.json" }, output: '1\t{\n2\t  "scripts": { "test": "node --test" }\n3\t}' } },
+      { text: "It uses Node's built-in runner. Running it:", tool: { id: toolId(), name: "Bash", input: { command: "npm test", description: "Run the test suite" }, output: "# tests 3\n# pass 3\n# fail 0" } },
+      { tool: { id: toolId(), name: "Grep", input: { pattern: "test\\(", path: "src" }, output: "src/greet.test.ts:4:test(\"greets\", () => {\nsrc/greet.test.ts:8:test(\"trims\", () => {\nsrc/greet.test.ts:12:test(\"empty\", () => {" } },
+    ],
+    report: "Tests run with `npm test` (Node's built-in runner, 3 tests in `src/greet.test.ts`), and all of them pass.",
+    deniedReport: "Tests run with `npm test`, but I couldn't run them: the command was denied.",
+  };
+}
+
+/** An Agent call's output once the agent is done, like Claude Code's `tool_use_result`. */
+function completedOutput(outcome: AgentOutcome): Record<string, unknown> {
+  return {
+    status: "completed",
+    agentId: outcome.agentId,
+    content: [{ type: "text", text: outcome.text }],
+    totalTokens: outcome.usage.total_tokens,
+    totalToolUseCount: outcome.usage.tool_uses,
+    totalDurationMs: outcome.usage.duration_ms,
+  };
+}
+
+/** Resolves after `ms`, or rejects once `signal` aborts. */
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error("aborted"));
+    const t = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => (clearTimeout(t), reject(new Error("aborted"))), { once: true });
+  });
+}
+
 /**
  * The uuids of the user messages each fake session has started on, by session id: the fake's
  * session transcripts. Kept in memory, and in `transcriptFile` too once the sandbox sets one, so a
@@ -314,6 +743,19 @@ export function useFakeTranscriptFile(file: string): void {
   if (!existsSync(file)) return;
   for (const [id, uuids] of Object.entries(JSON.parse(readFileSync(file, "utf8")) as Record<string, string[]>)) transcripts.set(id, uuids);
 }
+
+/** The fake agent's PR triggers: what each runs, and for merging and closing, what it does to the thread's PR in the fake GitHub. */
+const PR_TRIGGERS = {
+  openpr: { command: (branch: string) => `git push -u origin ${branch} && gh pr create --fill`, description: "Open a PR" },
+  mergepr: { command: () => "gh pr merge --squash", description: "Merge the PR", state: "merged", done: "Squashed and merged" },
+  closepr: { command: () => "gh pr close", description: "Close the PR", state: "closed", done: "Closed" },
+} as const;
+
+/** What a PR trigger's command printed, and the PR it merged or closed. */
+type PrOutcome = { text: string; failed: boolean; changed?: FakeItem };
+
+/** A tool result's content: plain text, or content blocks as MCP tools return. */
+type ToolOutput = string | Record<string, unknown>[];
 
 /** The fake account's plan usage, shared by every fake session like a real account's is. */
 interface FakeWindow {

@@ -52,12 +52,17 @@ export function useBackendState() {
           });
           break;
         case "thread-event":
-        case "thread-partial":
           break; // Per-thread; handled by useThreadEvents.
+        case "thread-partial":
+          break; // Per-thread; handled by useThreadPartial.
         case "relaunch-updated":
           break; // Handled by the settings page's relaunch section.
         case "queue-updated":
           break; // Per-thread; handled by useThreadQueue.
+        case "browser-updated":
+          break; // Per-thread; handled by useBrowserPanel (BrowserPanel.tsx).
+        case "tasks-changed":
+          break; // Per-thread; handled by useThreadEvents and useLiveTasks.
         default: {
           const unhandled: never = e;
           void unhandled;
@@ -95,33 +100,60 @@ export function useBackendState() {
   return { projects, threads, approvals, titling, settings, usage, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads };
 }
 
-/**
- * A thread's timeline, loaded once and then appended to from live events, plus the text
- * Claude is streaming right now (null when nothing is streaming).
- */
-export function useThreadEvents(threadId: string): { events: StoredEvent[]; partial: string | null } {
+/** A thread's timeline, loaded once and then appended to from live events. */
+export function useThreadEvents(threadId: string, onError: (err: unknown) => void): { events: StoredEvent[]; loaded: boolean } {
   const [events, setEvents] = useState<StoredEvent[]>([]);
-  const [partial, setPartial] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
   useEffect(() => {
     setEvents([]);
-    setPartial(null);
+    setLoaded(false);
     let live: StoredEvent[] = [];
     let loaded = false;
     const off = window.nimis.onEvent((e) => {
-      if (e.type === "thread-partial" && e.threadId === threadId) setPartial(e.text);
       if (e.type !== "thread-event" || e.event.threadId !== threadId) return;
       if (loaded) setEvents((es) => (es.some((x) => x.seq === e.event.seq) ? es : [...es, e.event]));
       else live.push(e.event);
     });
-    void window.nimis.getEvents(threadId).then((initial) => {
+    const finishLoading = (initial: StoredEvent[]) => {
       loaded = true;
       const seen = new Set(initial.map((e) => e.seq));
       setEvents([...initial, ...live.filter((e) => !seen.has(e.seq))]);
+      setLoaded(true);
       live = [];
-    });
-    return off;
+    };
+    // On failure, still show the timeline with what has arrived live, so approvals stay answerable.
+    let cancelled = false;
+    window.nimis.getEvents(threadId).then(
+      (initial) => {
+        if (!cancelled) finishLoading(initial);
+      },
+      (err: unknown) => {
+        if (cancelled) return;
+        onError(err);
+        finishLoading([]);
+      },
+    );
+    return () => {
+      cancelled = true;
+      off();
+    };
   }, [threadId]);
-  return { events, partial };
+  return { events, loaded };
+}
+
+/**
+ * The text Claude is streaming in a thread right now (null when nothing is streaming). It changes
+ * many times a second, so only the component showing it should use this, not one holding the timeline.
+ */
+export function useThreadPartial(threadId: string): string | null {
+  const [partial, setPartial] = useState<string | null>(null);
+  useEffect(() => {
+    setPartial(null);
+    return window.nimis.onEvent((e) => {
+      if (e.type === "thread-partial" && e.threadId === threadId) setPartial(e.text);
+    });
+  }, [threadId]);
+  return partial;
 }
 
 /** A thread's queued messages, loaded once and then kept current from queue-updated events. */
@@ -142,4 +174,24 @@ export function useThreadQueue(threadId: string): ThreadQueue | null {
     return off;
   }, [threadId]);
   return queue;
+}
+
+/** The ids of the sub-agent tasks running right now in a thread's session. */
+export function useLiveTasks(threadId: string): ReadonlySet<string> {
+  const [tasks, setTasks] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    setTasks(new Set());
+    // A change that arrives while the snapshot loads is newer than it.
+    let changed = false;
+    const off = window.nimis.onEvent((e) => {
+      if (e.type !== "tasks-changed" || e.threadId !== threadId) return;
+      changed = true;
+      setTasks(new Set(e.taskIds));
+    });
+    void window.nimis.liveTasks().then((all) => {
+      if (!changed) setTasks(new Set(all[threadId] ?? []));
+    });
+    return off;
+  }, [threadId]);
+  return tasks;
 }

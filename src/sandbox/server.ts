@@ -13,6 +13,10 @@
 // the sandbox takes the first free port from 4791 up and prints its URL; with --port it insists on
 // that one. Each data folder is locked to one sandbox, since two backends on one database and one
 // set of worktrees would trample each other: a second sandbox needs its own --dir (see instance.ts).
+//
+// With --fake, GitHub is a fake too (see fakeGitHub.ts): the demo repo's origin is a local bare
+// repository that nimis takes for octo/demo, octo/demo#12 and #21 are open PRs, the fake agent opens,
+// merges and closes PRs in it, and nimis checks linked PRs every 10 seconds rather than minutes.
 
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -25,7 +29,9 @@ import { createHandlers } from "../main/api";
 import { Backend, DEFAULT_SETTINGS } from "../main/backend";
 import { Store } from "../main/db";
 import { git } from "../main/git";
+import { FakeGitHub } from "./fakeGitHub";
 import { fakeRelauncher } from "./fakeRelaunch";
+import { DEMO_PAGES, FakeBrowserHost } from "./fakeBrowser";
 import { FakeRunner, readFakeTranscript, useFakeTranscriptFile } from "./fakeRunner";
 import { FakeTitler } from "./fakeTitler";
 import { listenOnFreePort, lockFolder, portFree } from "./instance";
@@ -76,13 +82,18 @@ function emit(event: BackendEvent): void {
 }
 
 const store = new Store(join(dir, "nimis.db"));
+const github = args.fake ? new FakeGitHub({ seed: true }) : undefined;
 if (args.fake) useFakeTranscriptFile(join(dir, "fake-transcripts.json"));
+// No Electron here to draw pages: the panel shows them in an iframe, and a stand-in answers the tools.
+// The fake agent browses this sandbox's own demo pages; runners are only made once it's listening, so `url` is set.
+const browser = new FakeBrowserHost((threadId, state) => emit({ type: "browser-updated", threadId, state }));
 const backend = new Backend(
   store,
   emit,
-  args.fake ? (thread, hooks) => new FakeRunner(thread, hooks, { plan: !args["api-key"] }) : undefined,
+  args.fake ? (thread, hooks) => new FakeRunner(thread, hooks, { plan: !args["api-key"], github, browseUrl: `${url}/browser-demo/` }) : undefined,
   args.fake ? new FakeTitler() : undefined,
-  args.fake ? { readTranscript: readFakeTranscript } : {},
+  github,
+  { browser, imagesDir: join(dir, "images"), ...(args.fake ? { githubPollIntervalMs: 10_000, readTranscript: readFakeTranscript } : {}) },
 );
 
 // Keep sandbox worktrees inside the sandbox folder unless the user changed the setting.
@@ -105,6 +116,13 @@ if (backend.listProjects().length === 0) {
     await git(repo, "init", "-q", "-b", "main");
     await git(repo, "add", ".");
     await git(repo, "-c", "user.name=nimis sandbox", "-c", "user.email=sandbox@localhost", "commit", "-qm", "Initial commit");
+    if (args.fake) {
+      // An origin to fetch from that gh (here, the fake GitHub) would take for octo/demo.
+      const origin = join(dir, "repos", "demo-origin.git");
+      await git(dir, "clone", "-q", "--bare", repo, origin);
+      await git(repo, "remote", "add", "origin", origin);
+      await git(repo, "config", "remote.origin.gh-resolved", "octo/demo");
+    }
   }
   const project = await backend.addProject(repo);
   backend.updateProject(project.id, { setupScript: 'echo "Setting up $NIMIS_BRANCH"' });
@@ -152,6 +170,13 @@ const server = createHttpServer(async (req, res) => {
     return;
   }
 
+  const demo = DEMO_PAGES[url.pathname];
+  if (demo) {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(demo);
+    return;
+  }
+
   const match = url.pathname.match(/^\/api\/call\/(\w+)$/);
   if (match) {
     const fn = calls[match[1]];
@@ -174,6 +199,15 @@ vite = await createViteServer({
   ...rendererConfig,
   // Vite's dependency cache would otherwise be shared by every sandbox in this checkout.
   cacheDir: join(dir, "vite"),
+  plugins: [
+    ...rendererConfig.plugins,
+    // The browser panel shows pages in an iframe here (the desktop app draws them natively), so the
+    // sandbox's CSP lets frames load web pages. The app's own CSP is unchanged.
+    {
+      name: "nimis-sandbox-frames",
+      transformIndexHtml: (html: string) => html.replace("default-src 'self';", "default-src 'self'; frame-src 'self' http: https:;"),
+    },
+  ],
   server: { middlewareMode: true, hmr: { server } },
   appType: "spa",
 });

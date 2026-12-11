@@ -9,6 +9,7 @@ import type { BackendEvent, Thread } from "@shared/types";
 import { Backend, type BackendOptions } from "../main/backend";
 import { Store } from "../main/db";
 import { FakeRunner, type FakeRunnerOptions, readFakeTranscript } from "../sandbox/fakeRunner";
+import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import type { Titler } from "../main/titler";
 
@@ -108,9 +109,10 @@ export async function makeProject(options: BackendTestOptions = {}) {
   return { ...t, dir, repo, project };
 }
 
-/** How a test backend differs from the default: a scripted title model, backend options, fake agent options. */
+/** How a test backend differs from the default: a scripted title model or GitHub, backend options, fake agent options. */
 export interface BackendTestOptions {
   titler?: Titler;
+  github?: FakeGitHub;
   backend?: BackendOptions;
   fake?: FakeRunnerOptions;
 }
@@ -118,10 +120,12 @@ export interface BackendTestOptions {
 /**
  * A backend on a fresh database, driven by the fake agent and the fake title model at 2% of their
  * normal delays. Pass `titler` to script the title model, and `fake` to change how the agent acts.
- * The default title model's calls cost nothing, so they don't move plan usage estimates.
+ * The default title model's calls cost nothing, so they don't move plan usage estimates. GitHub is a
+ * fake one too, which isn't polled on a timer: tests call refreshLinks() themselves.
  */
 export async function makeBackend(dir: string, options: BackendTestOptions = {}) {
   const titler = options.titler ?? new FakeTitler({ timeScale: 0.02, costUsd: 0 });
+  const github = options.github ?? new FakeGitHub();
   const store = new Store(join(dir, "nimis.db"));
   const events: BackendEvent[] = [];
   /** The thread each session was started for, as the runner saw it (cwd, session id, mode). */
@@ -130,15 +134,16 @@ export async function makeBackend(dir: string, options: BackendTestOptions = {})
   const runners: FakeRunner[] = [];
   const backend = new Backend(store, (e) => events.push(e), (thread, hooks) => {
     runnerThreads.push(thread);
-    const runner = new FakeRunner(thread, hooks, { timeScale: 0.02, ...options.fake });
+    const runner = new FakeRunner(thread, hooks, { timeScale: 0.02, github, ...options.fake });
     runners.push(runner);
     return runner;
-  }, titler, { readTranscript: readFakeTranscript, resumeGapMs: 10, ...options.backend });
+  }, titler, github, { readTranscript: readFakeTranscript, resumeGapMs: 10, githubPollIntervalMs: 0, imagesDir: join(dir, "images"), ...options.backend });
   await backend.updateSettings({ worktreesDir: join(dir, "worktrees"), branchPrefix: "test/" });
   return {
     store,
     backend,
     titler,
+    github,
     events,
     runnerThreads,
     runners,

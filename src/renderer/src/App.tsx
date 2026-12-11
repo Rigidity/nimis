@@ -1,9 +1,10 @@
-import { ArrowUp, Brain, ChevronDown, ChevronRight, CircleCheck, Cpu, FolderOpen, FolderPlus, GitBranch, HardDrive, Pencil, Plus, Settings as SettingsIcon, Shield, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2 } from "lucide-react";
-import { type DragEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { ArrowUp, Brain, ChevronDown, ChevronRight, CircleCheck, Cpu, FolderOpen, FolderPlus, GitBranch, Globe, HardDrive, Pencil, Plus, Settings as SettingsIcon, Shield, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2 } from "lucide-react";
+import { type DragEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   type ApprovalRequest,
   CLEANUP_DELAYS,
+  TITLE_LENGTHS,
   cleanupDueAt,
   EFFORT_LEVELS,
   type EffortLevel,
@@ -54,12 +55,17 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { PromptInput, PromptInputBody, PromptInputFooter, PromptInputSubmit, PromptInputTextarea, PromptInputTools } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
+import { showError } from "./errors";
+import { LinkChips, LinkIndicator, LinksContext } from "./Links";
+import { jiraSites, linksLine } from "./linkView";
+import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
 import { type DropPlace, moveId } from "./reorder";
 import { QueuePanel } from "./QueuePanel";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { useBackendState, useThreadEvents } from "./state";
 import { timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
 import { Timeline } from "./Timeline";
+import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
 import { UsageMeter } from "./UsageMeter";
 
 type View =
@@ -89,14 +95,6 @@ const STATUS: Record<ThreadStatus, { label: string; tone: keyof typeof TONE }> =
 function StatusDot({ status }: { status: ThreadStatus }) {
   return <span className={cn("size-1.75 shrink-0 rounded-full", TONE[STATUS[status].tone].dot)} />;
 }
-
-function errorText(err: unknown): string {
-  const message = err instanceof Error ? err.message : String(err);
-  // Electron prefixes IPC errors with "Error invoking remote method '…': Error: ".
-  return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
-}
-
-const showError = (err: unknown) => toast.error(errorText(err));
 
 /** A length of time, roughly: "12m", "5h", "3d". */
 function shortDuration(ms: number): string {
@@ -356,6 +354,7 @@ function SidebarThreadRow(props: {
             {drag?.dropPlace && <DropLine place={drag.dropPlace} />}
             {props.icon}
             <ThreadTitle thread={thread} titling={props.titling} className="min-w-0 flex-1" />
+            <LinkIndicator links={thread.links} />
             {props.trailing && (
               <span className={cn("shrink-0 text-[11px] tabular-nums text-muted-foreground/60", action && "group-hover/row:invisible")}>{props.trailing}</span>
             )}
@@ -571,7 +570,7 @@ export function App() {
                         {...rowProps(t)}
                         icon={<StatusDot status={t.status} />}
                         trailing={timeAgo(t.updatedAt)}
-                        tooltip={[t.title, STATUS[t.status].label, t.status === "error" ? t.error : null]}
+                        tooltip={[t.title, STATUS[t.status].label, t.status === "error" ? t.error : null, linksLine(t.links, p.githubRepo)]}
                         menu={
                           <>
                             <ContextMenuItem onSelect={() => setRenamingId(t.id)}>
@@ -626,7 +625,7 @@ export function App() {
                               )
                             }
                             trailing={blocked ? null : cleanupText(t, settings)}
-                            tooltip={[t.title, blocked ? `Not cleaned up: ${blocked}` : cleanupText(t, settings, true)]}
+                            tooltip={[t.title, blocked ? `Not cleaned up: ${blocked}` : cleanupText(t, settings, true), linksLine(t.links, p.githubRepo)]}
                             menu={
                               <>
                                 <ContextMenuItem onSelect={() => void unsettleThread(t.id)}>
@@ -674,6 +673,7 @@ export function App() {
           <ThreadView
             key={view.threadId}
             thread={currentThread}
+            repo={projects.find((p) => p.id === currentThread.projectId)?.githubRepo ?? null}
             titling={titling.has(view.threadId)}
             approvals={approvals.filter((a) => a.threadId === view.threadId)}
             onPlan={usage !== null}
@@ -724,29 +724,60 @@ function StopButton({ onClick }: { onClick: () => void }) {
 /** `onPlan`: the account is on a claude.ai plan, where usage is measured against limits rather than in dollars. */
 function ThreadView({
   thread,
+  repo,
   titling,
   approvals,
   onPlan,
   settings,
 }: {
   thread: Thread;
+  /** The project's GitHub repository, which links' refs are shown relative to. */
+  repo: string | null;
   titling: boolean;
   approvals: ApprovalRequest[];
   onPlan: boolean;
   settings: Settings | null;
 }) {
-  const { events, partial } = useThreadEvents(thread.id);
+  const { events, loaded } = useThreadEvents(thread.id, showError);
+  const browser = useBrowserPanel(thread.id);
   const [draft, setDraft] = useState("");
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [removeWorktree, setRemoveWorktree] = useState(true);
   const [removing, setRemoving] = useState(false);
+  const jiraSite = settings?.jiraSite ?? "";
+  const linksContext = useMemo(() => ({ repo, links: thread.links, jiraSites: jiraSites(jiraSite, thread.links) }), [repo, thread.links, jiraSite]);
 
   const busy = isBusy(thread.status);
   const settingUp = isSettingUp(thread.status);
   // A worktree thread without its worktree (never created, or removed) has nowhere safe to run.
   const stranded = thread.workspace === "worktree" && !thread.worktreePath && !settingUp;
   const canSend = !settingUp && !stranded && !removing;
+
+  // Opening the thread, or its worktree finishing setup, puts the cursor in the composer, unless
+  // something else is taking keys (a title being renamed, a queued message being edited, a dialog).
+  const composer = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (canSend && composer.current && !holdsKeys(document.activeElement)) focusAtEnd(composer.current);
+  }, [canSend]);
+
+  // Typing anywhere else in the thread goes to the composer, so you don't have to click it first.
+  // Capture phase, so the control that had focus never acts on the key (see shouldFocusComposer).
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const el = composer.current;
+      if (!el || el.disabled) return;
+      const { key, ctrlKey, metaKey, isComposing } = e;
+      const target = e.target instanceof Element ? e.target : null;
+      if (!shouldFocusComposer({ key, ctrlKey, metaKey, isComposing, target })) return;
+      // Focusing during keydown sends the key's character to the composer.
+      focusAtEnd(el);
+      // Keep the key from the control that had focus; with none, leave it for document-level hotkeys.
+      if (target && target !== document.body) e.stopPropagation();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, []);
   const composerPlaceholder = () => {
     if (removing) return "Deleting this thread…";
     if (settingUp) return "Setting up the worktree…";
@@ -779,8 +810,9 @@ function ThreadView({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <header className="drag flex items-center gap-4 border-b pt-9 pr-4 pb-3 pl-6">
+    // The browser panel, when open, takes a column beside the timeline and composer.
+    <div className="@container grid h-full min-h-0 grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_minmax(0,1fr)_auto]">
+      <header className="drag col-span-2 flex items-center gap-4 border-b pt-9 pr-4 pb-3 pl-6">
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           {renaming ? (
             <TitleInput thread={thread} onDone={() => setRenaming(false)} className="h-7 max-w-140 text-[15px] font-semibold" />
@@ -839,8 +871,16 @@ function ThreadView({
               </span>
             )}
             {!onPlan && thread.costUsd > 0 && <span className="tabular-nums">${thread.costUsd.toFixed(2)}</span>}
+            <LinkChips threadId={thread.id} links={thread.links} repo={repo} />
           </div>
         </div>
+        <IconButton
+          label={browser.open ? "Hide browser" : "Show browser"}
+          onClick={() => browser.setOpen(!browser.open)}
+          className={cn(browser.open && "bg-accent text-foreground")}
+        >
+          <Globe />
+        </IconButton>
         {thread.settledAt === null ? (
           <IconButton label="Settle thread" onClick={() => void settleThread(thread.id)} disabled={settingUp || removing}>
             <CircleCheck />
@@ -855,15 +895,18 @@ function ThreadView({
         </IconButton>
       </header>
 
-      <Timeline events={events} partial={partial} approvals={approvals} running={busy} settingUp={settingUp} />
+      <LinksContext.Provider value={linksContext}>
+        <Timeline threadId={thread.id} loaded={loaded} onError={showError} events={events} approvals={approvals} running={busy} settingUp={settingUp} />
+      </LinksContext.Provider>
 
-      <div className="px-6 pb-5">
+      <div className="col-start-1 px-6 pb-5">
         <div className="mx-auto max-w-3xl">
           {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
           <QueuePanel key={thread.id} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
           <PromptInput className={composerClass} onSubmit={() => void send()}>
             <PromptInputBody>
               <PromptInputTextarea
+                ref={composer}
                 className="min-h-13"
                 placeholder={composerPlaceholder()}
                 value={draft}
@@ -887,6 +930,11 @@ function ThreadView({
           </PromptInput>
         </div>
       </div>
+      {browser.open && (
+        <div className="col-start-2 row-span-2 row-start-2 flex min-h-0">
+          <BrowserPanel threadId={thread.id} state={browser.state} onHide={() => browser.setOpen(false)} onError={showError} />
+        </div>
+      )}
 
       <AlertDialog open={deleting} onOpenChange={setDeleting}>
         <AlertDialogContent>
@@ -1050,6 +1098,43 @@ function SettingRow({ id, title, description, children, stacked }: { id?: string
   );
 }
 
+/**
+ * The run renaming every open thread, kept outside the component so leaving Settings and coming back
+ * still shows it going. Its result is reported once, by whoever started it.
+ */
+let renamingOpenThreads: Promise<unknown> | null = null;
+
+const plural = (n: number) => `${n} ${n === 1 ? "thread" : "threads"}`;
+
+function renameOpenThreads(): Promise<unknown> {
+  renamingOpenThreads ??= window.nimis
+    .regenerateOpenTitles()
+    .then(({ renamed, failed, error }) => {
+      if (failed > 0) toast.error(`Couldn't rename ${plural(failed)}${renamed > 0 ? ` (renamed ${renamed})` : ""}: ${error}`);
+      else if (renamed > 0) toast.success(`Renamed ${plural(renamed)}.`);
+      else toast.info("No thread needed a new name. Names you set yourself are kept.");
+    }, showError)
+    .finally(() => (renamingOpenThreads = null));
+  return renamingOpenThreads;
+}
+
+/** Regenerates every open thread's name, and says how it went once they're all done. */
+function RenameOpenThreadsButton() {
+  const [running, setRunning] = useState(renamingOpenThreads !== null);
+  const follow = (run: Promise<unknown>) => {
+    setRunning(true);
+    void run.finally(() => setRunning(false));
+  };
+  useEffect(() => {
+    if (renamingOpenThreads) follow(renamingOpenThreads);
+  }, []);
+  return (
+    <Button variant="outline" onClick={() => follow(renameOpenThreads())} disabled={running}>
+      <Sparkles /> {running ? "Renaming…" : "Rename now"}
+    </Button>
+  );
+}
+
 function SaveBar({ saved, onSave }: { saved: boolean; onSave: () => void }) {
   return (
     <div className="flex items-center justify-end gap-2.5">
@@ -1142,9 +1227,23 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
   const [saved, flash] = useFlash();
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setDraft((d) => ({ ...d, [key]: value }));
 
+  // nimis may have filled in a setting since the app loaded them (the Jira site, say).
+  useEffect(() => {
+    void window.nimis.getSettings().then((latest) => {
+      onSaved(latest);
+      setDraft(latest);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the page opens
+  }, []);
+
   const save = async () => {
     try {
-      onSaved(await window.nimis.updateSettings(draft));
+      // Only what was changed here, so a setting nimis filled in meanwhile (the Jira site) isn't put back.
+      const changed = Object.fromEntries(Object.entries(draft).filter(([key, value]) => value !== settings[key as keyof Settings]));
+      const latest = await window.nimis.updateSettings(changed);
+      onSaved(latest);
+      // Shows what was stored, such as the Jira site as nimis normalized it.
+      setDraft(latest);
       flash();
     } catch (err) {
       showError(err);
@@ -1175,6 +1274,42 @@ function SettingsView({ settings, onSaved }: { settings: Settings; onSaved: (s: 
           description="Haiku names each thread from what it's about and renames it as the work moves on. Names you set yourself are never changed. Regenerating a name works either way."
         >
           <Checkbox id="auto-title" checked={draft.autoTitle} onCheckedChange={(v) => set("autoTitle", v === true)} />
+        </SettingRow>
+        <SettingRow title="Rename open threads" description="Generates a new name now for every thread that isn't settled. Names you set yourself are kept.">
+          <RenameOpenThreadsButton />
+        </SettingRow>
+        <SettingRow
+          title="Name length"
+          description="The most words a generated name may have. Branch names for new worktrees are shorter still. Applies the next time a thread is named."
+        >
+          <OptionSelect label="Name length" options={TITLE_LENGTHS} value={String(draft.titleMaxWords)} onChange={(v) => set("titleMaxWords", Number(v))} />
+        </SettingRow>
+        <SettingRow
+          id="auto-link"
+          title="Link issues and PRs automatically"
+          description="Links the GitHub issues and PRs and Jira tickets a thread works on or reviews, from your messages and the gh, GitHub and Atlassian tools it uses. Links you add, change or remove yourself are left alone."
+        >
+          <Checkbox id="auto-link" checked={draft.autoLink} onCheckedChange={(v) => set("autoLink", v === true)} />
+        </SettingRow>
+        <SettingRow
+          id="auto-settle-merged"
+          title="Settle threads when their PRs are done"
+          description="Settles a thread once every PR linked to it has been merged or closed, when it isn't working on anything. nimis checks linked issues and PRs with your gh login every few minutes and after each turn. Linking a PR that's already merged doesn't settle a thread."
+        >
+          <Checkbox id="auto-settle-merged" checked={draft.autoSettleMerged} onCheckedChange={(v) => set("autoSettleMerged", v === true)} />
+        </SettingRow>
+        <SettingRow
+          id="jira-site"
+          title="Jira site"
+          description="Where Jira tickets open, and what lets nimis recognize ticket keys like ABC-123 in your messages. Filled in from the first Atlassian link nimis sees."
+        >
+          <Input
+            id="jira-site"
+            className="font-mono text-xs"
+            placeholder="https://acme.atlassian.net"
+            value={draft.jiraSite}
+            onChange={(e) => set("jiraSite", e.target.value)}
+          />
         </SettingRow>
         <SettingRow
           id="clean-up-settled"

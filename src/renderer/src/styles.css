@@ -41,6 +41,8 @@
   --success: oklch(0.596 0.145 163.225);
   --warning: oklch(0.666 0.179 58.318);
   --info: oklch(0.546 0.245 262.881);
+  /* A merged PR or completed issue, as GitHub shows them */
+  --merged: oklch(0.541 0.247 293.009);
 }
 
 .dark {
@@ -73,6 +75,7 @@
   --success: oklch(0.696 0.17 162.48);
   --warning: oklch(0.795 0.15 70);
   --info: oklch(0.707 0.165 254.624);
+  --merged: oklch(0.702 0.183 293.541);
 }
 
 @theme inline {
@@ -111,6 +114,7 @@
   --color-success: var(--success);
   --color-warning: var(--warning);
   --color-info: var(--info);
+  --color-merged: var(--merged);
 }
 
 @layer base {

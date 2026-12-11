@@ -1,0 +1,545 @@
+// Finding the GitHub issues and PRs and Jira tickets a thread works on or reviews, and deciding how a
+// new sighting changes a link the thread already has. Pure functions, so they're tested on their own;
+// the backend feeds them user messages, tool calls with their results, and branch names.
+
+import { GITHUB_URL_SOURCE, GITHUB_URL_TARGET, JIRA_URL_SOURCE, JIRA_URL_TARGET } from "@shared/links";
+import type { GitHubState, LinkKind, LinkRole, LinkSource, ThreadLink } from "@shared/types";
+import type { Remote } from "./git";
+
+/** A link as found in a message, tool call or target typed by hand, before it's stored. */
+export interface FoundLink {
+  kind: LinkKind;
+  ref: string;
+  url: string | null;
+  /** Left out by a target typed by hand without a role. */
+  role?: LinkRole;
+  /**
+   * The thread made or changed the item (`gh pr create`, `gh pr edit`, a merge), which is strong
+   * enough to upgrade nimis's own "reviewing" link to "implementing". A mention or a read isn't.
+   */
+  upgrades?: boolean;
+  title?: string;
+  state?: string;
+}
+
+/** What links are resolved against. */
+export interface LinkContext {
+  /** The project's GitHub repository ("owner/repo", the one gh uses; see pickGitHubRepo), or null. */
+  repo: string | null;
+  /** The Jira site, or "" while unknown. */
+  jiraSite: string;
+}
+
+/** What one message or tool call showed: links, and the Jira site if it named one. */
+export interface Detection {
+  links: FoundLink[];
+  jiraSite: string | null;
+}
+
+/** A stored link, including one the user or an agent removed (which nimis keeps so it isn't linked again). */
+export type LinkRecord = ThreadLink & { dismissed: boolean };
+
+const GITHUB_URLS = new RegExp(GITHUB_URL_SOURCE, "gi");
+const FIRST_GITHUB_URL = new RegExp(GITHUB_URL_SOURCE, "i");
+const JIRA_URLS = new RegExp(JIRA_URL_SOURCE, "g");
+const ATLASSIAN_SITE = /https:\/\/([a-z0-9][a-z0-9-]*)\.atlassian\.net(?![\w.-])/i;
+const JIRA_KEY = /^[A-Z][A-Z0-9_]+-\d+$/;
+/** A Jira key standing on its own in text: not part of a word, path, version or URL. */
+const BARE_JIRA_KEY = /(?<![\w/.#-])([A-Z][A-Z0-9_]+-\d+)(?![\w-]|\.\d)/g;
+/**
+ * "owner/repo#12" in text. GitHub owners can't contain dots, and a "repo" ending in a file
+ * extension is a path with an anchor ("src/app.ts#42"), not a repository.
+ */
+const OWNER_REPO_REF = /(?<![\w./-])([A-Za-z0-9-]+\/[\w.-]+)#([1-9]\d{0,6})\b/g;
+const FILE_EXTENSION = /\.(?:[cm]?[jt]sx?|md|mdx|json|ya?ml|toml|txt|html?|css|scss|py|rb|rs|go|java|kt|swift|c|h|cc|cpp|hpp|cs|sh|sql|lock)$/i;
+/**
+ * "#12" in text, only right after a word that says it's an issue or PR ("issue #12", "PRs #3 and #4",
+ * "fixes #7"). A bare "#2" is too often an item in a numbered list ("do #2 from your list"), a step or
+ * a colour. Never "#0", "#012" or a long number. Group 1 holds the "#n" list, read with SHORT_REF_NUMBER.
+ */
+const SHORT_REFS =
+  /\b(?:issues?|prs?|pull\s+requests?|pulls?|fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s+(#[1-9]\d{0,6}\b(?:\s*(?:,|&|\band\b|\bor\b|,\s*and\b)\s*#[1-9]\d{0,6}\b)*)/gi;
+const SHORT_REF_NUMBER = /#(\d+)/g;
+/**
+ * Prefixes that look like Jira keys but are standards and versions ("UTF-8", "SHA-256"). Only matters
+ * for keys found in text; a key typed as a link target, or read through Jira's tools, is always one.
+ */
+const NOT_JIRA = new Set([
+  "UTF", "ISO", "SHA", "RFC", "CVE", "CWE", "GPT", "HTTP", "HTML", "TLS", "SSL", "AES", "RSA", "PEP", "ECMA", "IEEE", "ANSI", "WCAG", "MD", "ES", "X86", "IPV", "IE",
+]);
+const REVIEW_WORD = /\breview(s|ed|ing)?\b/i;
+
+/** "owner/repo" for a github.com remote URL (https or ssh), or null for anything else. */
+export function parseGitHubRemote(url: string): string | null {
+  const m = /^(?:https?:\/\/(?:[^@/\s]+@)?|ssh:\/\/git@|git@)(?:www\.)?github\.com[:/]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i.exec(url.trim());
+  return m ? `${m[1]}/${m[2]}` : null;
+}
+
+/**
+ * The GitHub repository gh uses for a checkout: the one `gh repo set-default` chose, otherwise the
+ * first GitHub remote among "upstream", "github" and "origin" (gh's own order, so a fork's PR
+ * numbers resolve against the repository they were opened in), otherwise any GitHub remote.
+ */
+export function pickGitHubRepo(remotes: Remote[]): string | null {
+  const chosen = remotes.find((r) => r.ghResolved);
+  if (chosen) {
+    const named = chosen.ghResolved !== "base" && /^[\w.-]+\/[\w.-]+$/.test(chosen.ghResolved!) ? chosen.ghResolved! : null;
+    const repo = named ?? parseGitHubRemote(chosen.url);
+    if (repo) return repo;
+  }
+  const rank = (name: string) => {
+    const i = ["upstream", "github", "origin"].indexOf(name);
+    return i < 0 ? 3 : i;
+  };
+  for (const r of [...remotes].sort((a, b) => rank(a.name) - rank(b.name))) {
+    const repo = parseGitHubRemote(r.url);
+    if (repo) return repo;
+  }
+  return null;
+}
+
+/** The repository and number of a GitHub ref, "owner/repo#12", or null for anything else. */
+export function parseGitHubRef(ref: string): { repo: string; number: number } | null {
+  const m = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(ref);
+  return m ? { repo: m[1], number: Number(m[2]) } : null;
+}
+
+export function githubLink(repo: string, kind: "github-issue" | "github-pr", n: number | string): FoundLink {
+  return { kind, ref: `${repo}#${n}`, url: `https://github.com/${repo}/${kind === "github-pr" ? "pull" : "issues"}/${n}` };
+}
+
+function githubUrlLink(m: RegExpExecArray): FoundLink {
+  return githubLink(`${m[1]}/${m[2].replace(/\.git$/, "")}`, m[3].toLowerCase() === "pull" ? "github-pr" : "github-issue", m[4]);
+}
+
+function jiraLink(key: string, site: string): FoundLink {
+  const ref = key.toUpperCase();
+  return { kind: "jira", ref, url: site ? `${site}/browse/${ref}` : null };
+}
+
+function jiraUrlLink(m: RegExpExecArray): FoundLink {
+  return jiraLink(m[2], normalizeJiraSite(m[1]) || m[1]);
+}
+
+/**
+ * A Jira site as nimis stores it: the URL's origin and any path before "/browse", without a trailing
+ * slash ("https://acme.atlassian.net"). A bare host gets https. "" stays "" (unknown); anything that
+ * isn't an http(s) URL gives null.
+ */
+export function normalizeJiraSite(input: string): string | null {
+  const text = input.trim();
+  if (!text) return "";
+  let url: URL;
+  try {
+    url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`);
+  } catch {
+    return null;
+  }
+  if ((url.protocol !== "https:" && url.protocol !== "http:") || !url.hostname.includes(".")) return null;
+  const path = url.pathname.replace(/\/browse(\/.*)?$/, "").replace(/\/+$/, "");
+  return `${url.protocol}//${url.host.toLowerCase()}${path}`;
+}
+
+/** The first Atlassian Cloud site ("https://acme.atlassian.net") named in the text, or null. */
+export function findJiraSite(text: string): string | null {
+  const m = ATLASSIAN_SITE.exec(text);
+  return m ? `https://${m[1].toLowerCase()}.atlassian.net` : null;
+}
+
+/** Keeps the first link for each ref (refs are compared ignoring case). */
+function unique(links: FoundLink[]): FoundLink[] {
+  const seen = new Set<string>();
+  return links.filter((l) => {
+    const key = l.ref.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/**
+ * Links in a message the user wrote: GitHub issue and PR URLs, Jira URLs, "owner/repo#12", "#12" in
+ * the project's repository when a word like "issue", "PR" or "fixes" comes right before it, and Jira keys once a Jira site is known. PRs are "reviewing" if the
+ * message says "review", otherwise "implementing"; so are "#12" references, whose kind isn't known
+ * yet (GitHub numbers issues and PRs together), since only a PR is reviewed. Issues and tickets are
+ * "implementing". A mention never upgrades a link that's already there.
+ */
+export function linksInUserText(text: string, ctx: LinkContext): Detection {
+  const jiraSite = findJiraSite(text);
+  const site = ctx.jiraSite || jiraSite || "";
+  const prRole: LinkRole = REVIEW_WORD.test(text) ? "reviewing" : "implementing";
+  const links: FoundLink[] = [];
+  for (const m of text.matchAll(GITHUB_URLS)) {
+    const link = githubUrlLink(m);
+    links.push({ ...link, role: link.kind === "github-pr" ? prRole : "implementing" });
+  }
+  for (const m of text.matchAll(JIRA_URLS)) links.push({ ...jiraUrlLink(m), role: "implementing" });
+  // References inside URLs (a "#L12" anchor, say) aren't references.
+  const rest = text.replace(/\bhttps?:\/\/\S+/g, (url) => " ".repeat(url.length));
+  for (const m of rest.matchAll(OWNER_REPO_REF)) {
+    if (!FILE_EXTENSION.test(m[1])) links.push({ ...githubLink(m[1], "github-issue", m[2]), role: prRole });
+  }
+  if (ctx.repo) {
+    for (const m of rest.matchAll(SHORT_REFS)) {
+      for (const n of m[1].matchAll(SHORT_REF_NUMBER)) links.push({ ...githubLink(ctx.repo, "github-issue", n[1]), role: prRole });
+    }
+  }
+  if (site) {
+    for (const m of rest.matchAll(BARE_JIRA_KEY)) {
+      if (!NOT_JIRA.has(m[1].split("-")[0])) links.push({ ...jiraLink(m[1], site), role: "implementing" });
+    }
+  }
+  return { links: unique(links), jiraSite };
+}
+
+/**
+ * What a user or agent typed to link by hand: a GitHub issue or PR URL, "owner/repo#12", "#12" (in
+ * the project's repository), a Jira URL or a Jira key. Null if it's none of these.
+ */
+export function parseLinkTarget(target: string, ctx: LinkContext): FoundLink | null {
+  const text = target.trim();
+  const url = GITHUB_URL_TARGET.exec(text);
+  if (url) return githubUrlLink(url);
+  const jira = JIRA_URL_TARGET.exec(text);
+  if (jira) return jiraUrlLink(jira);
+  const full = parseGitHubRef(text);
+  if (full) return githubLink(full.repo, "github-issue", full.number);
+  const short = /^#(\d+)$/.exec(text);
+  if (short) return ctx.repo ? githubLink(ctx.repo, "github-issue", short[1]) : null;
+  if (JIRA_KEY.test(text.toUpperCase())) return jiraLink(text, ctx.jiraSite);
+  return null;
+}
+
+/**
+ * A Jira key in a thread's branch name, as "implementing". nimis names branches in lowercase, so a
+ * key in any case counts if its project is one the user already has links to (`projects`, like
+ * "CLD"); otherwise only an uppercase key does, so "fix-2-bugs" isn't ticket FIX-2.
+ */
+export function linksInBranch(branch: string, projects: Set<string>, ctx: LinkContext): Detection {
+  for (const m of branch.matchAll(/(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9_]+-\d+)(?![0-9])/g)) {
+    const key = m[1].toUpperCase();
+    const project = key.split("-")[0];
+    if (NOT_JIRA.has(project)) continue;
+    if (projects.has(project) || m[1] === key) return { links: [{ ...jiraLink(key, ctx.jiraSite), role: "implementing" }], jiraSite: null };
+  }
+  return { links: [], jiraSite: null };
+}
+
+// Tool calls
+
+/** A tool call the thread made, as the assistant message gave it. */
+export interface ToolCall {
+  name: string;
+  input: Record<string, unknown>;
+}
+
+const GITHUB_MCP = /^mcp__.*github.*__(.+)$/i;
+const ATLASSIAN_MCP = /^mcp__.*atlassian.*__(.+)$/i;
+
+/** Whether a tool call may show a link once it has a result, so it's worth remembering until then. */
+export function mayLink(name: string): boolean {
+  return name === "Bash" || GITHUB_MCP.test(name) || ATLASSIAN_MCP.test(name);
+}
+
+/**
+ * Links shown by a tool call that succeeded, given the text of its result. Only specific signals
+ * count, never arbitrary output (a `gh pr list` would link dozens): `gh pr`/`gh issue` commands on
+ * one PR or issue, the PR `gh pr create` made, GitHub MCP calls on one PR or issue, and Atlassian
+ * MCP calls on one ticket. Only an Atlassian call teaches the Jira site: other output (a README, a
+ * grep) can mention someone else's.
+ */
+export function linksInToolCall(call: ToolCall, result: string, ctx: LinkContext): Detection {
+  if (call.name === "Bash" && typeof call.input.command === "string") {
+    return { links: unique(ghCommandLinks(call.input.command, result, ctx)), jiraSite: null };
+  }
+  const github = GITHUB_MCP.exec(call.name);
+  if (github) return { links: githubMcpLinks(github[1].toLowerCase(), call.input, result), jiraSite: null };
+  const atlassian = ATLASSIAN_MCP.exec(call.name);
+  if (!atlassian) return { links: [], jiraSite: null };
+  const inputs = call.input.inputs && typeof call.input.inputs === "object" ? (call.input.inputs as Record<string, unknown>) : {};
+  // The site the call went to (its cloudId, when that's a site rather than an id), or the sites a
+  // getAccessibleAtlassianResources call listed. Not from a ticket's content, which can link anywhere.
+  const cloudId = [call.input.cloudId, inputs.cloudId].find((c): c is string => typeof c === "string" && /^(https:\/\/)?[a-z0-9-]+\.atlassian\.net\/?$/i.test(c.trim()));
+  const jiraSite = cloudId ? normalizeJiraSite(cloudId) || null : /AccessibleAtlassianResources/i.test(atlassian[1]) ? findJiraSite(result) : null;
+  const key = [call.input.issueIdOrKey, inputs.issueIdOrKey, call.input.issueKey, inputs.issueKey].find((k) => typeof k === "string");
+  const links: FoundLink[] =
+    typeof key === "string" && JIRA_KEY.test(key.trim().toUpperCase())
+      ? // The ticket is on the site the call went to, which may not be the one in Settings.
+        [{ ...jiraLink(key.trim(), (cloudId && jiraSite) || ctx.jiraSite || jiraSite || ""), role: "implementing", ...jiraDetails(result) }]
+      : [];
+  return { links, jiraSite };
+}
+
+const GH_PR_ROLES: Record<string, LinkRole> = {
+  view: "reviewing",
+  checkout: "reviewing",
+  diff: "reviewing",
+  review: "reviewing",
+  comment: "reviewing",
+  checks: "reviewing",
+  edit: "implementing",
+  ready: "implementing",
+  merge: "implementing",
+};
+const GH_ISSUE_COMMANDS = new Set(["view", "comment", "edit", "close", "develop"]);
+/** gh flags that take a value, so the value isn't read as the PR or issue. */
+const GH_VALUE_FLAGS = new Set(
+  "-R --repo -b --body -F --body-file -t --title --json -q --jq -T --template -B --base -H --head -a --assignee -l --label -m --milestone -p --project -r --reviewer -A --author --add-label --remove-label --add-assignee --remove-assignee --add-reviewer --remove-reviewer --add-project --remove-project --subject --match-head-commit --branch -n --name --issue-repo --base-branch".split(
+    " ",
+  ),
+);
+
+/** The PR a create call opened, from the URL in its output, as made by the thread. */
+function createdPr(result: string): FoundLink | null {
+  const m = FIRST_GITHUB_URL.exec(result);
+  return m && m[3].toLowerCase() === "pull" ? { ...githubUrlLink(m), role: "implementing", upgrades: true } : null;
+}
+
+/** `gh pr …` and `gh issue …` commands on one PR or issue, and the PR `gh pr create` made. */
+function ghCommandLinks(command: string, result: string, ctx: LinkContext): FoundLink[] {
+  const links: FoundLink[] = [];
+  for (const words of shellCommands(command)) {
+    // gh must be the command itself (after any VAR=value assignments), not an argument to echo, say.
+    const at = words.findIndex((w) => !/^\w+=/.test(w));
+    if (at < 0 || !(words[at] === "gh" || words[at].endsWith("/gh")) || (words[at + 1] !== "pr" && words[at + 1] !== "issue")) continue;
+    // GH_REPO=owner/repo gh … picks the repository like -R does.
+    const envRepo = words.slice(0, at).find((w) => w.startsWith("GH_REPO="))?.slice("GH_REPO=".length);
+    const [group, sub] = [words[at + 1], words[at + 2]];
+    if (group === "pr" && sub === "create") {
+      const pr = createdPr(result);
+      // A PR just opened is open, or a draft: knowing that lets a merge seen later count as one.
+      if (pr) links.push({ ...pr, state: hasFlag(words.slice(at + 3), "-d", "--draft") ? "draft" : "open" });
+      continue;
+    }
+    const role = group === "pr" ? GH_PR_ROLES[sub] : GH_ISSUE_COMMANDS.has(sub) ? "implementing" : undefined;
+    if (!role) continue;
+    let repo = envRepo !== undefined ? ghRepoArg(envRepo) : ctx.repo;
+    let target: string | undefined;
+    for (let i = at + 3; i < words.length; i++) {
+      const w = words[i];
+      const inline = /^(?:--repo=|-R=?)(.+)$/.exec(w);
+      if (inline) {
+        repo = ghRepoArg(inline[1]);
+        continue;
+      }
+      if (w === "-R" || w === "--repo") {
+        repo = ghRepoArg(words[++i] ?? "");
+        continue;
+      }
+      if (GH_VALUE_FLAGS.has(w)) {
+        i++;
+        continue;
+      }
+      if (w.startsWith("-")) continue;
+      target ??= w;
+    }
+    if (!target) continue; // The current branch's PR: PR 4 finds that from the branch.
+    const kind = group === "pr" ? "github-pr" : "github-issue";
+    const url = GITHUB_URL_TARGET.exec(target);
+    const n = /^#?(\d+)$/.exec(target)?.[1];
+    // Editing, readying or merging a PR is working on it; nothing done to an issue says that about a PR.
+    const upgrades = group === "pr" && role === "implementing";
+    if (url) links.push({ ...githubUrlLink(url), role, upgrades });
+    else if (n && repo) links.push({ ...githubLink(repo, kind, n), role, upgrades });
+    // Anything else is a branch name, which says nothing about which PR without asking GitHub.
+  }
+  // What a single `gh pr view`/`gh issue view` printed describes that one item.
+  if (links.length === 1) Object.assign(links[0], githubDetails(result));
+  return links;
+}
+
+/** Whether a gh command's arguments include one of these flags (not as the value of another flag). */
+function hasFlag(args: string[], ...flags: string[]): boolean {
+  for (let i = 0; i < args.length; i++) {
+    if (flags.includes(args[i])) return true;
+    if (GH_VALUE_FLAGS.has(args[i])) i++;
+  }
+  return false;
+}
+
+/** "owner/repo" from gh's -R value ("owner/repo", "github.com/owner/repo" or a URL), or null for another host. */
+function ghRepoArg(value: string): string | null {
+  const parts = value.replace(/^https?:\/\//, "").replace(/\.git$/, "").split("/").filter(Boolean);
+  if (parts.length === 2) return `${parts[0]}/${parts[1]}`;
+  if (parts.length === 3 && /^(www\.)?github\.com$/i.test(parts[0])) return `${parts[1]}/${parts[2]}`;
+  return null;
+}
+
+/**
+ * The simple commands in a shell command line, each as its words with quotes removed. Enough to find
+ * `gh` invocations in what agents write (`cd x && gh pr view 12 --json title`), not a full shell parser.
+ */
+export function shellCommands(line: string): string[][] {
+  const commands: string[][] = [];
+  let words: string[] = [];
+  let word: string | null = null;
+  const endWord = () => {
+    if (word !== null) words.push(word);
+    word = null;
+  };
+  const endCommand = () => {
+    endWord();
+    if (words.length) commands.push(words);
+    words = [];
+  };
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (c === "'") {
+      const end = line.indexOf("'", i + 1);
+      word = (word ?? "") + line.slice(i + 1, end < 0 ? line.length : end);
+      i = end < 0 ? line.length : end;
+    } else if (c === '"') {
+      let j = i + 1;
+      let text = "";
+      while (j < line.length && line[j] !== '"') {
+        if (line[j] === "\\" && j + 1 < line.length) j++;
+        text += line[j++];
+      }
+      word = (word ?? "") + text;
+      i = j;
+    } else if (c === "\\" && i + 1 < line.length) {
+      if (line[i + 1] !== "\n") word = (word ?? "") + line[i + 1];
+      i++;
+    } else if (c === ";" || c === "&" || c === "|" || c === "\n" || c === "(" || c === ")" || c === "`") {
+      endCommand();
+    } else if (c === " " || c === "\t") {
+      endWord();
+    } else if (c === "$" && line[i + 1] === "(") {
+      endCommand();
+      i++;
+    } else {
+      word = (word ?? "") + c;
+    }
+  }
+  endCommand();
+  return commands;
+}
+
+function parseJson(text: string): Record<string, unknown> | null {
+  try {
+    const value = JSON.parse(text);
+    return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A GitHub PR's or issue's title and state, from `gh … view` (JSON with --json, or its plain
+ * "title:\t…" lines when not on a terminal) or a GitHub MCP read. Empty when the output has neither.
+ */
+export function githubDetails(output: string): { title?: string; state?: GitHubState } {
+  const json = parseJson(output.trim());
+  const fields: Record<string, unknown> = json ?? {};
+  if (!json) {
+    for (const line of output.split("\n").slice(0, 20)) {
+      const m = /^(title|state|draft):\t(.*)$/.exec(line);
+      if (m) fields[m[1]] = m[2] === "true" ? true : m[2] === "false" ? false : m[2];
+    }
+  }
+  return githubFields(fields);
+}
+
+/**
+ * A GitHub issue's or PR's title and state from its fields, as gh's JSON, GitHub's GraphQL or REST
+ * API, or the GitHub MCP name them. Empty when it has neither.
+ */
+export function githubFields(fields: Record<string, unknown>): { title?: string; state?: GitHubState } {
+  const out: { title?: string; state?: GitHubState } = {};
+  if (typeof fields.title === "string" && fields.title.trim()) out.title = fields.title.trim();
+  const state = typeof fields.state === "string" ? fields.state.toLowerCase() : null;
+  if (fields.merged === true || state === "merged" || (state === "closed" && typeof fields.merged_at === "string")) out.state = "merged";
+  else if (state === "closed") out.state = "closed";
+  else if (state === "open") out.state = fields.isDraft === true || fields.draft === true ? "draft" : "open";
+  return out;
+}
+
+/** A Jira ticket's summary and status from a tool result in Jira's REST shape, if it's one. */
+function jiraDetails(output: string): { title?: string; state?: string } {
+  const json = parseJson(output.trim());
+  const fields = json?.fields && typeof json.fields === "object" ? (json.fields as Record<string, unknown>) : null;
+  if (!fields) return {};
+  const status = fields.status && typeof fields.status === "object" ? (fields.status as Record<string, unknown>).name : undefined;
+  return {
+    ...(typeof fields.summary === "string" && fields.summary.trim() ? { title: fields.summary.trim() } : {}),
+    ...(typeof status === "string" && status ? { state: status } : {}),
+  };
+}
+
+/** GitHub MCP calls on one PR or issue (owner, repo and a number in the input), and the PR create_pull_request made. */
+function githubMcpLinks(tool: string, input: Record<string, unknown>, result: string): FoundLink[] {
+  // Exact names: create_pull_request_review and update_pull_request_branch are review work.
+  if (tool === "create_pull_request") {
+    const pr = createdPr(result);
+    return pr ? [{ ...pr, ...githubDetails(result) }] : [];
+  }
+  const { owner, repo } = input;
+  const pr = input.pullNumber ?? input.pull_number;
+  const issue = input.issue_number ?? input.issueNumber;
+  const n = pr ?? issue;
+  if (typeof owner !== "string" || typeof repo !== "string" || !/^\d+$/.test(String(n ?? ""))) return [];
+  const isPr = pr !== undefined || tool.includes("pull");
+  // Reading or reviewing a PR is review; merging or editing it is working on it. An issue tool
+  // (add_issue_comment works on PRs too) says nothing about which.
+  const changesPr = isPr && (tool === "merge_pull_request" || tool === "update_pull_request");
+  const role: LinkRole = isPr && !changesPr ? "reviewing" : "implementing";
+  return [{ ...githubLink(`${owner}/${repo}`, isPr ? "github-pr" : "github-issue", String(n)), role, upgrades: changesPr, ...githubDetails(result) }];
+}
+
+// Merging
+
+/**
+ * How a link found again (or added by hand) changes what the thread has. Facts (a "#12" turning out
+ * to be a PR, a URL, a title or state) are filled in from any source. Beyond that, nimis's own
+ * detection ("auto") only adds new links and, on a sign that the thread made or changed the item
+ * (`upgrades`), upgrades an auto link from reviewing to implementing; it never downgrades, never
+ * touches a link the user or an agent set, and never brings back one that was removed. A user or
+ * agent adding it takes it over: it's theirs, with their role if they gave one, and back if it was
+ * removed. `change` is "added" for a new or revived link, null if nothing changed.
+ */
+export function mergeLink(
+  existing: LinkRecord | undefined,
+  found: FoundLink,
+  source: LinkSource,
+  fresh: { id: string; threadId: string; now: number },
+): { record: LinkRecord; change: "added" | "updated" | null } {
+  if (!existing) {
+    return {
+      record: {
+        id: fresh.id,
+        threadId: fresh.threadId,
+        kind: found.kind,
+        ref: found.ref,
+        url: found.url,
+        role: found.role ?? "implementing",
+        source,
+        title: found.title ?? null,
+        state: found.state ?? null,
+        createdAt: fresh.now,
+        updatedAt: fresh.now,
+        dismissed: false,
+      },
+      change: "added",
+    };
+  }
+  if (source === "auto" && existing.dismissed) return { record: existing, change: null };
+  const next: LinkRecord = { ...existing };
+  if (found.kind === "github-pr" && existing.kind === "github-issue") {
+    next.kind = "github-pr";
+    next.url = found.url ?? existing.url;
+  }
+  if (!next.url && found.url) next.url = found.url;
+  if (found.title) next.title = found.title;
+  if (found.state) next.state = found.state;
+  if (source === "auto") {
+    if (found.upgrades && existing.source === "auto" && existing.role === "reviewing" && found.role === "implementing") next.role = "implementing";
+  } else {
+    next.source = source;
+    if (found.role) next.role = found.role;
+    next.dismissed = false;
+  }
+  const changed = (Object.keys(next) as (keyof LinkRecord)[]).some((k) => next[k] !== existing[k]);
+  if (!changed) return { record: existing, change: null };
+  next.updatedAt = fresh.now;
+  return { record: next, change: existing.dismissed ? "added" : "updated" };
+}

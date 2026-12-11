@@ -1,7 +1,7 @@
 // Whether the plan's usage is running ahead of or behind its windows, from how much of each limit is
 // used and how much of the window has gone by. Kept free of React so it can be unit tested.
 
-import { formatPercent, type UsageWindow, windowHasReset } from "@shared/types";
+import { formatPercent, USAGE_READINGS_MS, type UsageWindow, windowHasReset } from "@shared/types";
 import { formatDuration } from "./time";
 
 const HOUR = 3_600_000;
@@ -20,6 +20,40 @@ const ON_PACE = 0.02;
  * week would otherwise read as far over pace. A tenth is 30 minutes of a 5-hour window, 17 hours of a week.
  */
 const TOO_EARLY = 0.1;
+/**
+ * The recent rate is told from readings this far apart at least: over less, one big turn would
+ * read as a pace that can't be kept up.
+ */
+const MIN_RECENT_SPAN = 20 * 60_000;
+/**
+ * Claude Code reports utilization to about a point, so a rise smaller than this is mostly rounding.
+ * It still says the rate was at most this much over the span, which bounds it instead.
+ */
+const MIN_RECENT_RISE = 0.02;
+
+export interface RecentRate {
+  /** Usage per millisecond. */
+  rate: number;
+  /** How long it was measured over, up to now. */
+  spanMs: number;
+}
+
+/**
+ * The window's rate over the past USAGE_READINGS_MS, from the oldest reading in that span up to now,
+ * so a pause since brings it down; null when the readings span too little time to tell, or the rate
+ * is no faster than the window's `average` so far. A rise under MIN_RECENT_RISE counts as that much,
+ * the most it can be, so using a little more never reads as a slower pace than using a little less.
+ */
+export function recentRate(w: UsageWindow, now: number, average: number): RecentRate | null {
+  const base = w.readings?.find((r) => r.at >= now - USAGE_READINGS_MS && r.at <= now);
+  if (!base) return null;
+  const spanMs = now - base.at;
+  if (spanMs < MIN_RECENT_SPAN) return null;
+  const rise = w.utilization - base.utilization;
+  if (rise >= MIN_RECENT_RISE - 1e-9) return { rate: rise / spanMs, spanMs };
+  const bound = MIN_RECENT_RISE / spanMs;
+  return bound < average ? { rate: bound, spanMs } : null;
+}
 
 export interface Pace {
   /** How much of the window has gone by, from 0 to 1: where usage would be at an even pace. */
@@ -33,8 +67,14 @@ export interface Pace {
   state: "reserve" | "deficit" | "even" | "early";
   /** How far usage is from the elapsed share, as a share of the limit (always positive). */
   gap: number;
-  /** Usage at the reset if it carries on at the window's average rate so far; null too early in it. */
+  /**
+   * Usage at the reset if it carries on as it has; null too early in the window. That's the recent
+   * rate for as long as it was measured over (see recentRate), then the window's average rate so
+   * far; just the average when there's no recent rate.
+   */
   projected: number | null;
+  /** The projection starts from the recent rate rather than only the window's average. */
+  recent: boolean;
   /** The limit has been hit. */
   limitReached: boolean;
   /** How long until the limit is hit at that rate, if before the reset; null otherwise. */
@@ -54,12 +94,20 @@ export function windowPace(w: UsageWindow, now: number): Pace | null {
   const diff = elapsed - used;
   const early = elapsed < TOO_EARLY;
   const state = early ? "early" : Math.abs(diff) < ON_PACE ? "even" : diff > 0 ? "reserve" : "deficit";
-  const projected = early ? null : used / elapsed;
-  // Time from now until the limit at the average rate so far, if that comes before the reset.
-  const untilLimit = early || used <= 0 ? null : ((1 - used) / used) * elapsedMs;
-  const untilLimitMs = untilLimit !== null && untilLimit < w.resetsAt - now ? untilLimit : null;
+  // Recent use is the better guide to the next few hours, but a burst can't be assumed to last for
+  // days, so the recent rate holds for as long as it was measured over and the average after that.
+  const average = elapsedMs > 0 ? used / elapsedMs : 0;
+  const recent = early ? null : recentRate(w, now, average);
+  const rate = recent?.rate ?? 0;
+  const burst = recent?.spanMs ?? 0;
+  const remaining = w.resetsAt - now;
+  const projected = early ? null : used + rate * Math.min(remaining, burst) + average * Math.max(0, remaining - burst);
+  // Time from now until the limit at those rates, if that comes before the reset.
+  const left = 1 - used;
+  const untilLimit = early || used <= 0 ? null : rate * burst >= left ? left / rate : burst + (left - rate * burst) / average;
+  const untilLimitMs = untilLimit !== null && untilLimit < remaining ? untilLimit : null;
   const limitReached = w.status === "rejected" || used >= 1;
-  return { elapsed, used, state, gap: Math.abs(diff), projected, limitReached, untilLimitMs };
+  return { elapsed, used, state, gap: Math.abs(diff), projected, recent: recent !== null, limitReached, untilLimitMs };
 }
 
 /** The pace in a sentence, for the hover card. */
@@ -68,6 +116,7 @@ export function describePace(pace: Pace): string {
   if (pace.state === "early" || pace.projected === null) return "Too early in the window to tell the pace.";
   const head =
     pace.state === "even" ? "On pace" : pace.state === "reserve" ? `${formatPercent(pace.gap)} in reserve` : `${formatPercent(pace.gap)} over pace`;
-  if (pace.untilLimitMs !== null) return `${head} — at this pace you'll hit the limit in ~${formatDuration(pace.untilLimitMs)}.`;
-  return `${head} — at this pace you'll use ~${formatPercent(Math.min(1, pace.projected))} by reset.`;
+  const atPace = pace.recent ? "at your recent pace" : "at this pace";
+  if (pace.untilLimitMs !== null) return `${head} — ${atPace} you'll hit the limit in ~${formatDuration(pace.untilLimitMs)}.`;
+  return `${head} — ${atPace} you'll use ~${formatPercent(Math.min(1, pace.projected))} by reset.`;
 }

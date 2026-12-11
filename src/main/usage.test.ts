@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { applyRateLimitInfo, calibrate, estimateShares, taint, turnCost } from "./usage";
+import type { PlanUsage } from "@shared/types";
+import { applyRateLimitInfo, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
 
 describe("applyRateLimitInfo", () => {
   it("takes every window from unifiedWindows, replacing what was known", () => {
@@ -15,8 +16,8 @@ describe("applyRateLimitInfo", () => {
     );
     expect(usage).toEqual({
       windows: [
-        { id: "five_hour", utilization: 0.42, resetsAt: 100_000, status: "allowed" },
-        { id: "seven_day", utilization: 0.15, resetsAt: 200_000, status: "allowed" },
+        { id: "five_hour", utilization: 0.42, resetsAt: 100_000, status: "allowed", readings: [{ at: 5, utilization: 0.42 }] },
+        { id: "seven_day", utilization: 0.15, resetsAt: 200_000, status: "allowed", readings: [{ at: 5, utilization: 0.15 }] },
       ],
       at: 5,
     });
@@ -27,8 +28,57 @@ describe("applyRateLimitInfo", () => {
     const usage = applyRateLimitInfo(previous, { status: "allowed_warning", rateLimitType: "seven_day", utilization: 0.8, resetsAt: 10 }, 2);
     expect(usage?.windows).toEqual([
       { id: "five_hour", utilization: 0.4, resetsAt: null, status: "allowed" },
-      { id: "seven_day", utilization: 0.8, resetsAt: 10_000, status: "allowed_warning" },
+      { id: "seven_day", utilization: 0.8, resetsAt: 10_000, status: "allowed_warning", readings: [{ at: 2, utilization: 0.8 }] },
     ]);
+  });
+
+  describe("readings", () => {
+    const minute = 60_000;
+    const hour = 60 * minute;
+    const start = 1_000 * hour;
+    const resetsAt = start / 1000 + 100 * 3600;
+    const report = (previous: PlanUsage | null, utilization: number, at: number, resets = resetsAt) =>
+      applyRateLimitInfo(previous, { unifiedWindows: { seven_day: { utilization, resetsAt: resets } } }, at)!;
+    const readingsOf = (usage: PlanUsage) => usage.windows[0].readings;
+
+    it("adds a reading when utilization moves, or every five minutes while it holds", () => {
+      let usage = report(null, 0.2, start);
+      usage = report(usage, 0.2, start + minute);
+      usage = report(usage, 0.21, start + 2 * minute);
+      usage = report(usage, 0.21, start + 6 * minute);
+      usage = report(usage, 0.21, start + 7 * minute + 1);
+      expect(readingsOf(usage)).toEqual([
+        { at: start, utilization: 0.2 },
+        { at: start + 2 * minute, utilization: 0.21 },
+        { at: start + 7 * minute + 1, utilization: 0.21 },
+      ]);
+    });
+
+    it("keeps the past two hours of them", () => {
+      let usage = report(null, 0.2, start);
+      usage = report(usage, 0.21, start + hour);
+      usage = report(usage, 0.22, start + 2 * hour + 1);
+      expect(readingsOf(usage)).toEqual([
+        { at: start + hour, utilization: 0.21 },
+        { at: start + 2 * hour + 1, utilization: 0.22 },
+      ]);
+    });
+
+    it("starts again when the window resets or its usage falls", () => {
+      const usage = report(report(null, 0.2, start), 0.25, start + 10 * minute);
+      expect(readingsOf(report(usage, 0.01, start + 20 * minute, resetsAt + 7 * 24 * 3600))).toEqual([{ at: start + 20 * minute, utilization: 0.01 }]);
+      expect(readingsOf(report(usage, 0.1, start + 20 * minute))).toEqual([{ at: start + 20 * minute, utilization: 0.1 }]);
+    });
+
+    it("carries over the readings of a window an older CLI didn't report this time", () => {
+      const usage = report(null, 0.2, start);
+      const after = applyRateLimitInfo(usage, { rateLimitType: "five_hour", utilization: 0.5, resetsAt: 10 }, start + minute)!;
+      expect(after.windows.find((w) => w.id === "seven_day")?.readings).toEqual([{ at: start, utilization: 0.2 }]);
+    });
+
+    it("are left out of a copy for showing", () => {
+      expect(withoutReadings(report(null, 0.2, start)).windows[0]).not.toHaveProperty("readings");
+    });
   });
 
   it("keeps the windows it can read and drops the rest", () => {

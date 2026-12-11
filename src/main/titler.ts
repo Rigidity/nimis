@@ -1,6 +1,7 @@
 import { tmpdir } from "node:os";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import type { StoredEvent, Thread } from "@shared/types";
+import { slugify } from "./git";
 
 /**
  * Thread titles. nimis names a thread from its first message, then again once the first turn shows
@@ -11,9 +12,15 @@ import type { StoredEvent, Thread } from "@shared/types";
 /** The model that writes titles: fast and cheap, and good enough for a few words. */
 export const TITLE_MODEL = "claude-haiku-5-5";
 
+/** The most words, and characters, of the branch name the title model suggests alongside a title. */
+export const BRANCH_WORDS = 3;
+const BRANCH_CHARS = 30;
+
 /** Everything the title model sees about a thread, distilled from its stored events. */
 export interface TitleContext {
   project: string;
+  /** The most words the title may have (the title length setting). */
+  maxWords: number;
   branch: string | null;
   currentTitle: string;
   /** Whether the model may answer KEEP to leave the current title as it is. */
@@ -49,19 +56,26 @@ export interface Titler {
   generate(context: TitleContext, signal: AbortSignal): Promise<TitleReply>;
 }
 
-export const TITLE_SYSTEM_PROMPT = `You name threads in a desktop app where each thread is a Claude Code session working on a software task in a git repository. The name is shown in a narrow sidebar, so it must say at a glance what the thread is for.
+/** The title model's instructions, for titles of at most `maxWords` words. */
+export function titleSystemPrompt(maxWords: number): string {
+  const words = maxWords <= 2 ? "1 or 2 words" : `2 to ${maxWords} words`;
+  return `You name threads in a desktop app where each thread is a Claude Code session working on a software task in a git repository. The name is shown in a narrow sidebar, so it must say at a glance what the thread is for.
 
 Rules for the name:
-- 2 to 6 words, at most 50 characters, in sentence case (capitalise only the first word and proper nouns or identifiers).
+- ${words}, at most ${maxWords * 8} characters, in sentence case (capitalise only the first word and proper nouns or identifiers). Shorter is better: drop articles, filler and anything the reader can infer.
 - Name the task or goal, not the activity: "Fix login redirect loop", not "Debugging session" or "Working on auth".
 - Be specific. Use the feature, component, file, error or concept the work is about, taken from the request and from what Claude actually did. Code identifiers may keep their own casing.
 - Start with a verb when the thread is changing something ("Add", "Fix", "Refactor", "Speed up"), or use a noun phrase when it's a question or an investigation ("Why CI fails on Windows").
 - The conversation is in order, so the end shows what the thread is doing now. If the recent messages are mostly about a different task than the first one, the thread has moved on: name the current task. A brief detour that the thread then returned from doesn't count.
 - Don't mention the project name, the branch, Claude, "thread" or "task". No quotes, emoji, or trailing punctuation.
 
+Also suggest a git branch name for the work: 1 to ${BRANCH_WORDS} lowercase words joined by hyphens, at most ${BRANCH_CHARS} characters, naming the core of the task even more tersely than the name ("fix-login-loop", "titler-length"). No prefix, slashes or issue numbers unless the user gave one.
+
 Reply in exactly this format, with nothing else:
 NOW: <one sentence on what the thread is working on now, judged mostly from its latest messages>
-NAME: <the name>`;
+NAME: <the name>
+BRANCH: <the branch name>`;
+}
 
 /** Tools that change a file, and the input field holding its path. */
 const EDIT_TOOLS: Record<string, string> = { Edit: "file_path", MultiEdit: "file_path", Write: "file_path", NotebookEdit: "notebook_path" };
@@ -84,7 +98,7 @@ const LIMITS = {
   todo: 160,
 };
 
-function truncate(text: string, max: number): string {
+export function truncate(text: string, max: number): string {
   const t = text.trim();
   return t.length <= max ? t : `${t.slice(0, max - 1).trimEnd()}…`;
 }
@@ -99,7 +113,13 @@ function pushRecent(list: string[], item: string): void {
 type Block = { type?: string; text?: string; name?: string; input?: Record<string, unknown> };
 
 /** Distills a thread's stored events into what the title model needs. */
-export function buildTitleContext(thread: Thread, projectName: string, events: StoredEvent[], allowKeep: boolean): TitleContext {
+export function buildTitleContext(
+  thread: Thread,
+  projectName: string,
+  events: StoredEvent[],
+  allowKeep: boolean,
+  maxWords: number,
+): TitleContext {
   const roots = [thread.worktreePath, thread.cwd].filter((p): p is string => !!p).map((p) => p.replace(/\/+$/, "") + "/");
   const relative = (path: string) => {
     const root = roots.find((r) => path.startsWith(r));
@@ -109,6 +129,7 @@ export function buildTitleContext(thread: Thread, projectName: string, events: S
 
   const ctx: TitleContext = {
     project: projectName,
+    maxWords,
     branch: thread.branch,
     currentTitle: thread.title,
     allowKeep,
@@ -225,7 +246,7 @@ export function renderTitlePrompt(ctx: TitleContext): string {
 
   parts.push(
     ctx.allowKeep
-      ? `The thread is currently named "${ctx.currentTitle}". Compare it with your NOW line. If it still describes that, keep it: don't reword it for style or swap in synonyms, since the user is used to it. If NOW is a different task, or the name is wrong or misleading, replace it. To keep it, write NAME: KEEP.`
+      ? `The thread is currently named "${ctx.currentTitle}". Compare it with your NOW line. If it still describes that and fits the length rule, keep it: don't reword it for style or swap in synonyms, since the user is used to it. If NOW is a different task, or the name is wrong, misleading or too long, replace it. To keep it, write NAME: KEEP (and still give a BRANCH line).`
       : "Name the thread.",
   );
   return parts.join("\n\n");
@@ -241,7 +262,7 @@ export function parseTitleReply(reply: string, currentTitle: string): string | n
     .map((l) => l.trim())
     .filter(Boolean);
   const named = lines.find((l) => /^name\s*:/i.test(l));
-  const line = named ?? lines.find((l) => !/^now\s*:/i.test(l));
+  const line = named ?? lines.find((l) => !/^(now|branch)\s*:/i.test(l));
   if (!line) throw new Error("The title model gave an empty reply.");
   const title = line
     .replace(/^(title|name)\s*:\s*/i, "")
@@ -252,6 +273,17 @@ export function parseTitleReply(reply: string, currentTitle: string): string | n
   if (!title) throw new Error("The title model gave an empty reply.");
   if (/^keep$/i.test(title) || title === currentTitle) return null;
   return truncate(title, 80);
+}
+
+/** The branch name from the model's BRANCH line, made safe for git, or null if it gave none. */
+export function parseBranchReply(reply: string): string | null {
+  const line = reply
+    .split("\n")
+    .map((l) => l.trim())
+    .find((l) => /^branch\s*:/i.test(l));
+  const raw = line?.replace(/^branch\s*:\s*/i, "") ?? "";
+  // Slashes become hyphens: the branch prefix is the user's to set.
+  return /[a-z0-9]/i.test(raw) ? slugify(raw, BRANCH_CHARS) : null;
 }
 
 /**
@@ -286,7 +318,7 @@ export class SdkTitler implements Titler {
         prompt: renderTitlePrompt(context),
         options: {
           model: TITLE_MODEL,
-          systemPrompt: TITLE_SYSTEM_PROMPT,
+          systemPrompt: titleSystemPrompt(context.maxWords),
           thinking: { type: "disabled" },
           // No tools, no MCP servers, no hooks, no project settings, and nothing saved to the user's
           // session history: just one answer. Their user settings still load, so the call signs in

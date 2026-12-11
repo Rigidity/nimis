@@ -1,4 +1,4 @@
-import type { PlanUsage, UsageWindow } from "@shared/types";
+import { type PlanUsage, USAGE_READINGS_MS, type UsageWindow } from "@shared/types";
 
 /** Seconds since the epoch, as Claude Code sends them, to milliseconds; null if absent. */
 function toMs(seconds: unknown): number | null {
@@ -10,11 +10,40 @@ function toWindow(id: string, raw: Record<string, unknown>): UsageWindow | null 
   return { id, utilization: raw.utilization, resetsAt: toMs(raw.resetsAt), status: typeof raw.status === "string" ? raw.status : "allowed" };
 }
 
+/** A window whose reset time moved by more than this has started a new period. */
+const RESET_TOLERANCE_MS = 10 * 60_000;
+
+/** Whether `window` is in the same period as an earlier report of it: not reset, and not fallen. */
+function samePeriod(earlier: Pick<UsageWindow, "utilization" | "resetsAt">, window: UsageWindow): boolean {
+  return window.utilization >= earlier.utilization && Math.abs((earlier.resetsAt ?? 0) - (window.resetsAt ?? 0)) <= RESET_TOLERANCE_MS;
+}
+
+/** While utilization holds still, a reading is kept this often, so the span of steady use stays known. */
+const READING_EVERY_MS = 5 * 60_000;
+
+/**
+ * `window`, as reported at `at`, with its readings: those of the same window last time (`previous`)
+ * from the past USAGE_READINGS_MS, plus this report when utilization moved or READING_EVERY_MS has
+ * gone by. A window that reset or fell has started a new period, so its old readings are dropped.
+ */
+function withReadings(window: UsageWindow, previous: UsageWindow | undefined, at: number): UsageWindow {
+  const kept = (previous && samePeriod(previous, window) ? (previous.readings ?? []) : []).filter((r) => r.at >= at - USAGE_READINGS_MS && r.at <= at);
+  const last = kept.at(-1);
+  const add = !last || last.utilization !== window.utilization || at - last.at >= READING_EVERY_MS;
+  return { ...window, readings: add ? [...kept, { at, utilization: window.utilization }] : kept };
+}
+
+/** Usage without the windows' readings, for a copy that's only shown, such as a turn's usage event. */
+export function withoutReadings(usage: PlanUsage): PlanUsage {
+  return { ...usage, windows: usage.windows.map(({ readings: _, ...w }) => w) };
+}
+
 /**
  * Folds the `rate_limit_info` of a Claude Code `rate_limit_event` into the last known usage.
  * Recent CLIs list every window in `unifiedWindows`, which replaces what was known; older ones
  * report only the window that matters most, which updates that one window. Returns null when
- * the event says nothing about utilization (API key sessions, for example).
+ * the event says nothing about utilization (API key sessions, for example). Each window keeps its
+ * recent readings (see withReadings).
  */
 export function applyRateLimitInfo(previous: PlanUsage | null, info: unknown, at: number): PlanUsage | null {
   if (!info || typeof info !== "object") return null;
@@ -23,14 +52,16 @@ export function applyRateLimitInfo(previous: PlanUsage | null, info: unknown, at
     const windows = Object.entries(i.unifiedWindows as Record<string, unknown>)
       .map(([id, w]) => (w && typeof w === "object" ? toWindow(id, w as Record<string, unknown>) : null))
       .filter((w) => w !== null);
-    if (windows.length) return { windows, at };
+    if (windows.length) return { windows: windows.map((w) => withReadings(w, previousWindow(previous, w.id), at)), at };
   }
   if (typeof i.rateLimitType !== "string") return null;
   const window = toWindow(i.rateLimitType, i);
   if (!window) return null;
   const rest = (previous?.windows ?? []).filter((w) => w.id !== window.id);
-  return { windows: [...rest, window], at };
+  return { windows: [...rest, withReadings(window, previousWindow(previous, window.id), at)], at };
 }
+
+const previousWindow = (usage: PlanUsage | null, id: string) => usage?.windows.find((w) => w.id === id);
 
 /**
  * What one turn cost at API list prices. Recent CLIs report it directly; otherwise it's the rise
@@ -73,9 +104,6 @@ const SAMPLE_SPAN = 0.03;
 const MAX_SAMPLES = 10;
 /** Samples needed before estimating; fewer give too much weight to usage from outside nimis. */
 const MIN_SAMPLES = 2;
-/** A window whose reset time moved by more than this has started a new period. */
-const RESET_TOLERANCE_MS = 10 * 60_000;
-
 /**
  * Counts a finished turn's cost against every window in the latest usage report. Once a window
  * has risen by SAMPLE_SPAN since the anchor, its rise per dollar becomes a sample, and counting
@@ -96,13 +124,7 @@ export function calibrate(previous: Calibration, usage: PlanUsage, cost: number 
     const c = previous[w.id];
     const samples = c?.samples ?? [];
     const startHere = (kept: number[]): WindowCalibration => ({ anchor: clear ? w.utilization : null, resetsAt: w.resetsAt, cost: 0, samples: kept });
-    if (
-      !c ||
-      c.anchor === null ||
-      cost === null ||
-      w.utilization < c.anchor ||
-      Math.abs((c.resetsAt ?? 0) - (w.resetsAt ?? 0)) > RESET_TOLERANCE_MS
-    ) {
+    if (!c || c.anchor === null || cost === null || !samePeriod({ utilization: c.anchor, resetsAt: c.resetsAt }, w)) {
       next[w.id] = startHere(samples);
       continue;
     }

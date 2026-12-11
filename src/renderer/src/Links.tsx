@@ -1,0 +1,290 @@
+// The issues, PRs and tickets linked to a thread: chips in its header, an indicator on its sidebar
+// row, rows in its timeline, and chips for such URLs in messages. linkView.ts holds the logic.
+
+import { ChevronDown, CircleCheck, CircleCheckBig, CircleDot, Copy, ExternalLink, Eye, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Hammer, Plus, Ticket, X, type LucideIcon } from "lucide-react";
+import { type ComponentProps, createContext, type ReactNode, useContext, useRef, useState } from "react";
+import { toast } from "sonner";
+import { defaultComponents, type ExtraProps } from "streamdown";
+import type { GitHubState, LinkKind, ThreadLink } from "@shared/types";
+import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
+import { showError } from "./errors";
+import { doneVerb, githubState, KIND_NOUN, listTail, leadLink, linkedUrl, linkTooltip, NO_JIRA_SITE, shortRef, textWithItems, threadLinkFor, type UrlItem, urlItem, writtenText } from "./linkView";
+
+/**
+ * What links in a thread's view are shown relative to: its project's GitHub repository, the thread's
+ * links, and the Jira sites whose ticket URLs show as chips (see jiraSites).
+ */
+export const LinksContext = createContext<{ repo: string | null; links: ThreadLink[]; jiraSites: string[] }>({ repo: null, links: [], jiraSites: [] });
+
+/** The icon and colour for each GitHub state GitHub shows its own way; Jira states and the rest use the kind's icon. */
+const STATE_ICON: Partial<Record<`${Exclude<LinkKind, "jira">}:${GitHubState}`, { icon: LucideIcon; className: string }>> = {
+  "github-pr:open": { icon: GitPullRequest, className: "text-success" },
+  "github-pr:draft": { icon: GitPullRequestDraft, className: "text-muted-foreground" },
+  "github-pr:merged": { icon: GitMerge, className: "text-merged" },
+  "github-pr:closed": { icon: GitPullRequestClosed, className: "text-destructive" },
+  "github-issue:open": { icon: CircleDot, className: "text-success" },
+  "github-issue:closed": { icon: CircleCheck, className: "text-merged" },
+};
+
+const KIND_ICON: Record<LinkKind, LucideIcon> = { "github-pr": GitPullRequest, "github-issue": CircleDot, jira: Ticket };
+
+/** The icon for an issue, PR or ticket, in its state's colour once its state is known. */
+function LinkIcon({ kind, state, className }: { kind: LinkKind; state?: string | null; className?: string }) {
+  const github = githubState({ kind, state: state ?? null });
+  const shown = github && kind !== "jira" ? STATE_ICON[`${kind}:${github}`] : undefined;
+  const Icon = shown?.icon ?? KIND_ICON[kind];
+  return <Icon className={cn("size-3.25 shrink-0", shown?.className, className)} />;
+}
+
+const copyLink = (url: string) =>
+  navigator.clipboard.writeText(url).then(
+    () => toast.success("Copied the link"),
+    (err: unknown) => showError(err),
+  );
+
+/** A link in the thread header: opens in the browser on click, with a menu for the rest. */
+function LinkChip({ link, repo }: { link: ThreadLink; repo: string | null }) {
+  const ref = shortRef(link.ref, repo);
+  const body = (
+    <>
+      <LinkIcon kind={link.kind} state={link.state} />
+      <span className="font-medium">{ref}</span>
+      {link.role === "reviewing" && <Eye className="size-3! text-muted-foreground/70" role="img" aria-label="reviewing" />}
+    </>
+  );
+  const chip = "flex h-full items-center gap-1 rounded-l-[5px] pr-1 pl-1.5 text-foreground/85";
+  const setRole = (role: ThreadLink["role"]) => window.nimis.setLinkRole(link.threadId, link.id, role).catch(showError);
+  return (
+    <span className="no-drag inline-flex h-5.5 items-center rounded-md border bg-background">
+      <Tooltip>
+        <TooltipTrigger asChild>
+          {link.url ? (
+            <a href={link.url} target="_blank" rel="noreferrer" className={cn(chip, "hover:bg-accent hover:text-foreground")}>
+              {body}
+            </a>
+          ) : (
+            <span className={cn(chip, "text-muted-foreground")} tabIndex={0}>
+              {body}
+            </span>
+          )}
+        </TooltipTrigger>
+        <TooltipContent className="max-w-80 whitespace-pre-line">{linkTooltip(link).join("\n")}</TooltipContent>
+      </Tooltip>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            className="flex h-full items-center rounded-r-[5px] border-l px-0.5 text-muted-foreground/70 hover:bg-accent hover:text-foreground data-[state=open]:bg-accent"
+            aria-label={`${link.ref} options`}
+          >
+            <ChevronDown className="size-3!" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" className="w-52">
+          {link.url ? (
+            <DropdownMenuItem asChild>
+              <a href={link.url} target="_blank" rel="noreferrer">
+                <ExternalLink /> Open in browser
+              </a>
+            </DropdownMenuItem>
+          ) : (
+            <DropdownMenuItem disabled>
+              <ExternalLink /> Open in browser
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem disabled={!link.url} onSelect={() => link.url && void copyLink(link.url)}>
+            <Copy /> Copy link
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          {link.role === "reviewing" ? (
+            <DropdownMenuItem onSelect={() => void setRole("implementing")}>
+              <Hammer /> Mark as implementing
+            </DropdownMenuItem>
+          ) : (
+            <DropdownMenuItem onSelect={() => void setRole("reviewing")}>
+              <Eye /> Mark as reviewing
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem variant="destructive" onSelect={() => window.nimis.removeLink(link.threadId, link.id).catch(showError)}>
+            <X /> Remove link
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </span>
+  );
+}
+
+/** Links an issue, PR or ticket to the thread by URL or ref, from a field the "+" opens. */
+function AddLink({ threadId }: { threadId: string }) {
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState("");
+  const [adding, setAdding] = useState(false);
+  const field = useRef<HTMLInputElement>(null);
+  const close = () => {
+    setOpen(false);
+    setValue("");
+  };
+  const add = async () => {
+    const target = value.trim();
+    if (!target || adding) return;
+    setAdding(true);
+    try {
+      await window.nimis.addLink(threadId, target);
+      close();
+    } catch (err) {
+      showError(err);
+      // Back to the field to fix it, even if a click elsewhere took the focus while adding.
+      field.current?.focus();
+    } finally {
+      setAdding(false);
+    }
+  };
+  if (open) {
+    return (
+      <Input
+        ref={field}
+        className="no-drag h-5.5 w-60 px-1.5 text-xs md:text-xs"
+        aria-label="Issue, PR or ticket to link"
+        placeholder="URL, owner/repo#12, #12 or ABC-123"
+        autoFocus
+        // Not disabled, which would drop the focus: after an error the field is ready to retype or Escape.
+        readOnly={adding}
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        onBlur={() => !adding && close()}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") void add();
+          if (e.key === "Escape") close();
+        }}
+      />
+    );
+  }
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button variant="ghost" size="icon-sm" className="no-drag size-5.5 text-muted-foreground" aria-label="Link an issue, PR or ticket" onClick={() => setOpen(true)}>
+          <Plus />
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>Link an issue, PR or ticket</TooltipContent>
+    </Tooltip>
+  );
+}
+
+/** The thread header's links, and the "+" to add one. */
+export function LinkChips({ threadId, links, repo }: { threadId: string; links: ThreadLink[]; repo: string | null }) {
+  return (
+    <span className="flex flex-wrap items-center gap-1">
+      {links.map((link) => (
+        <LinkChip key={link.id} link={link} repo={repo} />
+      ))}
+      <AddLink threadId={threadId} />
+    </span>
+  );
+}
+
+/** A sidebar row's hint that the thread has links: its PR (or first link) and how many there are. */
+export function LinkIndicator({ links }: { links: ThreadLink[] }) {
+  const lead = leadLink(links);
+  if (!lead) return null;
+  return (
+    <span data-slot="link-indicator" className="flex shrink-0 items-center gap-0.5 text-[11px] tabular-nums text-muted-foreground/60">
+      <LinkIcon kind={lead.kind} state={lead.state} className="size-3" />
+      {links.length > 1 && links.length}
+    </span>
+  );
+}
+
+/** An item's ref in a timeline row, opening it in the browser; plain while it has no URL (a Jira ticket with no known site). */
+function RefLink({ url, text, title }: { url: string | null; text: string; title?: string }) {
+  return url ? (
+    <a href={url} target="_blank" rel="noreferrer" title={title} className="flex shrink-0 items-center gap-0.5 font-medium text-foreground/85 hover:underline">
+      {text}
+      <ExternalLink className="size-3" />
+    </a>
+  ) : (
+    <span className="shrink-0 font-medium text-foreground/85" title={NO_JIRA_SITE}>
+      {text}
+    </span>
+  );
+}
+
+/** A timeline row where an issue, PR or ticket was linked: "Linked PR #12 · reviewing". */
+export function LinkedRow({ link }: { link: ThreadLink }) {
+  const { repo, links } = useContext(LinksContext);
+  // The thread's link as it is now, for its current state.
+  const current = threadLinkFor(link.ref, links);
+  return (
+    <div className="flex min-w-0 items-center gap-1.5 px-1 text-xs text-muted-foreground">
+      <LinkIcon kind={link.kind} state={current?.state ?? link.state} />
+      <span className="shrink-0">Linked {KIND_NOUN[link.kind]}</span>
+      <RefLink url={linkedUrl(link, links)} text={shortRef(link.ref, repo)} />
+      {link.title && <span className="min-w-0 truncate">{link.title}</span>}
+      <span className="shrink-0">· {link.role}</span>
+    </div>
+  );
+}
+
+/** A timeline row where nimis settled the thread because its PRs were done: "Settled because #12 was merged". */
+export function AutoSettledRow({ links }: { links: ThreadLink[] }) {
+  const { repo } = useContext(LinksContext);
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-x-1 px-1 text-xs text-muted-foreground">
+      <CircleCheckBig className="mr-0.5 size-3.25 shrink-0" />
+      Settled because
+      {links.map((link, i) => (
+        <span key={link.id} className="flex shrink-0 items-center gap-1">
+          <LinkIcon kind={link.kind} state={link.state} />
+          <RefLink url={link.url} text={shortRef(link.ref, repo)} title={link.title ?? undefined} />
+          {`${doneVerb(link.state)}${listTail(i, links.length)}`}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * A GitHub issue or PR, or Jira ticket, URL in a message, as a compact chip that opens it in the
+ * browser. It always shows the ref the URL points at, after any text the link was written with.
+ */
+function UrlChip({ item, text }: { item: UrlItem; text?: ReactNode }) {
+  const { repo, links } = useContext(LinksContext);
+  const state = threadLinkFor(item.ref, links)?.state;
+  return (
+    <a
+      href={item.url}
+      target="_blank"
+      rel="noreferrer"
+      title={item.url}
+      className="mx-px inline-flex max-w-full items-center gap-1 rounded-md border bg-muted/40 px-1.5 align-[-0.2em] text-[0.9em] leading-snug font-medium text-foreground no-underline hover:bg-accent"
+    >
+      <LinkIcon kind={item.kind} state={state} />
+      {text && <span className="truncate font-normal">{text}</span>}
+      <span className="shrink-0">{shortRef(item.ref, repo)}</span>
+      <ExternalLink className="size-3 shrink-0 text-muted-foreground" />
+    </a>
+  );
+}
+
+const DefaultLink = defaultComponents.a;
+
+/** Streamdown's link: GitHub issue/PR and Jira ticket URLs as chips, anything else as usual. */
+function ResponseLink(props: ComponentProps<"a"> & ExtraProps) {
+  const { jiraSites } = useContext(LinksContext);
+  const item = urlItem(props.href, jiraSites);
+  if (!item) return <DefaultLink {...props} />;
+  const text = typeof props.children === "string" ? writtenText(props.children, item.url) : props.children;
+  return <UrlChip item={item} text={text} />;
+}
+
+/** Streamdown components for messages: see ResponseLink. */
+export const RESPONSE_COMPONENTS = { a: ResponseLink };
+
+/** A user's message as plain text, with its issue, PR and ticket URLs as chips. One element, so the chips flow with the text. */
+export function TextWithLinks({ text }: { text: string }) {
+  const { jiraSites } = useContext(LinksContext);
+  return <div>{textWithItems(text, jiraSites).map((part, i) => (typeof part === "string" ? part : <UrlChip key={i} item={part} />))}</div>;
+}
