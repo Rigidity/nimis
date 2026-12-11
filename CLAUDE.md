@@ -9,7 +9,7 @@ Don't launch the Electron app (`npm run dev`, `npm start` or `electron` directly
 1. Start `npm run sandbox:fake` in the background. Use `npm run sandbox` only when the change depends on real Claude Code behavior, because it spends tokens.
 2. Drive http://127.0.0.1:4791 with an agent browser. The fake agent's trigger words (`tool`, `tools`, `agent`, `slow`, `fail`, `apierror`, `crash`, `long`) are listed in the README.
 3. Restart the sandbox after changing anything under `src/main` or `src/sandbox`. Renderer changes hot-reload.
-4. Stop the sandbox and close your browser tab when you're done.
+4. Stop the sandbox and close your browser tab when you're done. Stop it by the port it listens on (`lsof -ti tcp:4791 | xargs kill`) or by the PID you started; never with `pkill -f` or `killall` on a word like `sandbox`, `electron` or `vite`. `pkill -f` matches the whole command line, and every Chromium-based app the user has open (VS Code, Chrome, 1Password, Docker Desktop...) runs helpers with `--enable-sandbox` on theirs, so `pkill -f sandbox` kills them all.
 
 ## Screenshots in PRs
 
