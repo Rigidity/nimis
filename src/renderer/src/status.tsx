@@ -19,10 +19,6 @@ export const STATUS: Record<ThreadStatus, { label: string; tone: keyof typeof TO
   error: { label: "Error", tone: "destructive" },
 };
 
-export function StatusDot({ status }: { status: ThreadStatus }) {
-  return <span className={cn("size-1.75 shrink-0 rounded-full", TONE[STATUS[status].tone].dot)} />;
-}
-
 /** Short words for why a thread is waiting on the user, short enough for a sidebar row. */
 const ATTENTION_LABEL: Partial<Record<ThreadStatus, string>> = { "awaiting-approval": "Approval", error: "Failed" };
 

@@ -65,7 +65,8 @@ import { waitingOnUser } from "./activity";
 import { ActivitySummary } from "./ActivitySummary";
 import { useAttentionAlerts, useWindowFocused } from "./alerts";
 import { Badge } from "@/components/ui/badge";
-import { AttentionBadge, STATUS, StatusDot, TONE } from "./status";
+import { AttentionBadge, STATUS, TONE } from "./status";
+import { INDICATOR_TEXT, indicatorLabel, ThreadStatusIcon, threadIndicator } from "./ThreadStatusIcon";
 import { type DropPlace, moveId } from "./reorder";
 import { QueuePanel } from "./QueuePanel";
 import { addSnoozeLength } from "./snoozeLengths";
@@ -447,6 +448,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   renaming,
   trailing,
   attention,
+  subagents,
   dragging,
   anyDragging,
   acceptsDrop,
@@ -463,6 +465,8 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   trailing: string;
   /** The thread is waiting on the user. */
   attention: boolean;
+  /** How many sub-agents the thread's session is running. */
+  subagents: number;
   /** This row is the one being dragged. */
   dragging: boolean;
   anyDragging: boolean;
@@ -473,6 +477,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   snoozeChoices: readonly number[];
   actions: RowActions;
 }) {
+  const indicator = threadIndicator(t.status, attention, subagents);
   return (
     <SidebarThreadRow
       thread={t}
@@ -480,10 +485,10 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
       active={active}
       renaming={renaming}
       actions={actions}
-      icon={<StatusDot status={t.status} />}
+      icon={<ThreadStatusIcon indicator={indicator} />}
       trailing={trailing}
       attention={attention}
-      tooltip={[t.title, STATUS[t.status].label, t.status === "error" ? t.error : null, linksLine(t.links, repo)]}
+      tooltip={[t.title, indicatorLabel(t.status, indicator, subagents), t.status === "error" ? t.error : null, linksLine(t.links, repo)]}
       menu={
         <>
           <ContextMenuItem onSelect={() => actions.rename(t.id)}>
@@ -840,6 +845,7 @@ export function App() {
                         renaming={renamingId === t.id}
                         trailing={timeAgo(t.updatedAt)}
                         attention={waitingOnUser(t, isSeen)}
+                        subagents={subagents[t.id] ?? 0}
                         dragging={dragging?.id === t.id}
                         anyDragging={dragging !== null}
                         acceptsDrop={acceptsDrop}
@@ -923,6 +929,7 @@ export function App() {
             repo={projects.find((p) => p.id === currentThread.projectId)?.githubRepo ?? null}
             titling={titling.has(view.threadId)}
             approvals={threadApprovals}
+            subagents={subagents[view.threadId] ?? 0}
             onPlan={usage !== null}
             settings={settings}
           />
@@ -1042,6 +1049,7 @@ const ThreadView = memo(function ThreadView({
   repo,
   titling,
   approvals,
+  subagents,
   onPlan,
   settings,
 }: {
@@ -1050,6 +1058,8 @@ const ThreadView = memo(function ThreadView({
   repo: string | null;
   titling: boolean;
   approvals: ApprovalRequest[];
+  /** How many sub-agents the thread's session is running. */
+  subagents: number;
   onPlan: boolean;
   settings: Settings | null;
 }) {
@@ -1063,6 +1073,8 @@ const ThreadView = memo(function ThreadView({
   const linksContext = useMemo(() => ({ repo, links: thread.links, jiraSites: jiraSites(jiraSite, thread.links) }), [repo, thread.links, jiraSite]);
 
   const busy = isBusy(thread.status);
+  // The thread on screen never waits on the user: they're looking at it.
+  const indicator = threadIndicator(thread.status, false, subagents);
   const settingUp = isSettingUp(thread.status);
   // A worktree thread without its worktree (never created, or removed) has nowhere safe to run.
   const stranded = thread.workspace === "worktree" && !thread.worktreePath && !settingUp;
@@ -1140,11 +1152,11 @@ const ThreadView = memo(function ThreadView({
           )}
           <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-muted-foreground [&_svg]:size-3.25 [&_svg]:shrink-0">
             <span
-              className={cn("flex items-center gap-1.5 font-medium", TONE[STATUS[thread.status].tone].text)}
+              className={cn("flex items-center gap-1.5 font-medium", INDICATOR_TEXT[indicator])}
               title={thread.status === "error" ? (thread.error ?? undefined) : undefined}
             >
-              <StatusDot status={thread.status} />
-              {STATUS[thread.status].label}
+              <ThreadStatusIcon indicator={indicator} />
+              {indicatorLabel(thread.status, indicator, subagents)}
             </span>
             {thread.branch ? (
               <span className="flex min-w-0 items-center gap-1.5 font-mono" title="Branch">
