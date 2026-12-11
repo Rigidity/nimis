@@ -1,5 +1,40 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_SNOOZE_MINUTES, parseSnoozeLength, snoozeLabel, toolResultParts, toolResultText, usageAt } from "./types";
+import {
+  DEFAULT_SNOOZE_MINUTES,
+  isBrowserViewport,
+  parseSnoozeLength,
+  snoozeLabel,
+  toolResultParts,
+  toolResultText,
+  usageAt,
+  viewportLayout,
+} from "./types";
+
+describe("viewportLayout", () => {
+  it("lays a desktop page out at 1280 or wider, scaled down to fit a narrow panel and filling a wide one", () => {
+    expect(viewportLayout(640, 900, "desktop")).toEqual({ x: 0, y: 0, width: 640, height: 900, zoom: 0.5 });
+    expect(viewportLayout(1600, 900, "desktop")).toEqual({ x: 0, y: 0, width: 1600, height: 900, zoom: 1 });
+  });
+
+  it("fits the panel at full size", () => {
+    expect(viewportLayout(500, 700, "fit")).toEqual({ x: 0, y: 0, width: 500, height: 700, zoom: 1 });
+  });
+
+  it("lays a fixed width out exactly, centred in a wider panel and scaled down in a narrower one", () => {
+    expect(viewportLayout(1000, 800, 390)).toEqual({ x: 305, y: 0, width: 390, height: 800, zoom: 1 });
+    expect(viewportLayout(384, 800, 768)).toEqual({ x: 0, y: 0, width: 384, height: 800, zoom: 0.5 });
+  });
+
+  it("never scales below a quarter, so a tiny panel shows part of the page instead", () => {
+    expect(viewportLayout(200, 400, "desktop").zoom).toBe(0.25);
+    expect(viewportLayout(0, 0, "desktop")).toEqual({ x: 0, y: 0, width: 0, height: 0, zoom: 1 });
+  });
+
+  it("accepts only the viewports a page may have", () => {
+    expect([ "desktop", "fit", 390, 3840 ].map(isBrowserViewport)).toEqual([true, true, true, true]);
+    expect([ "mobile", 12, 390.5, 5000, null ].map(isBrowserViewport)).toEqual([false, false, false, false, false]);
+  });
+});
 
 describe("usageAt", () => {
   it("counts a window whose reset time has passed as empty, and leaves the others", () => {

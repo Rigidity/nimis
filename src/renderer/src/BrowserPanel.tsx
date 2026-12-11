@@ -6,13 +6,22 @@
 // the app's would be under it (a dialog, a menu, a drag). In the browser sandbox the panel shows the
 // page in an iframe itself.
 
-import { ArrowLeft, ArrowRight, Globe, Loader2, PanelRightClose, RotateCw, TriangleAlert, X } from "lucide-react";
-import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { type BrowserState, normalizeUrl } from "@shared/types";
+import { ArrowLeft, ArrowRight, Globe, Loader2, Monitor, MoveHorizontal, RotateCw, Smartphone, Tablet, TriangleAlert, X } from "lucide-react";
+import { type FormEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type BrowserState, type BrowserViewport, DESKTOP_VIEWPORT_WIDTH, normalizeUrl, viewportLayout } from "@shared/types";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { PanelButton, PanelNotice, SidePanel } from "./SidePanel";
+import { PanelButton, PanelNotice, PlacementButtons, SidePanel } from "./SidePanel";
 
 /**
  * Whether the user opened (true) or hid (false) each thread's panel, kept while the app runs so
@@ -62,6 +71,48 @@ export function useBrowserPanel(threadId: string) {
   return { state, open: choice ?? state !== null, setOpen };
 }
 
+/** The viewports the panel offers; the agent can set any width. */
+const VIEWPORTS: { viewport: BrowserViewport; label: string; detail: string; icon: ReactNode }[] = [
+  { viewport: "desktop", label: "Desktop", detail: `${DESKTOP_VIEWPORT_WIDTH} px or wider`, icon: <Monitor /> },
+  { viewport: 768, label: "Tablet", detail: "768 px", icon: <Tablet /> },
+  { viewport: 390, label: "Phone", detail: "390 px", icon: <Smartphone /> },
+  { viewport: "fit", label: "Fit the panel", detail: "Full size", icon: <MoveHorizontal /> },
+];
+
+/** Picks how wide the page lays out; the panel scales it to fit. */
+function ViewportMenu({ viewport, onChange }: { viewport: BrowserViewport; onChange: (viewport: BrowserViewport) => void }) {
+  const known = VIEWPORTS.find((v) => v.viewport === viewport);
+  const label = `Page width: ${known ? known.label : `${viewport} px`}`;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        {/* Like a PanelButton, with a native title for the same reason. */}
+        <Button variant="ghost" size="icon-sm" className="size-7 text-muted-foreground" aria-label={label} title={label}>
+          {known?.icon ?? <Smartphone />}
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-56">
+        <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Lay the page out at</DropdownMenuLabel>
+        <DropdownMenuSeparator />
+        <DropdownMenuRadioGroup value={String(viewport)} onValueChange={(v) => onChange(v === "desktop" || v === "fit" ? v : Number(v))}>
+          {VIEWPORTS.map((v) => (
+            <DropdownMenuRadioItem key={v.viewport} value={String(v.viewport)}>
+              {v.label}
+              <span className="ml-auto text-xs text-muted-foreground">{v.detail}</span>
+            </DropdownMenuRadioItem>
+          ))}
+          {!known && (
+            <DropdownMenuRadioItem value={String(viewport)}>
+              Custom
+              <span className="ml-auto text-xs text-muted-foreground">{viewport} px</span>
+            </DropdownMenuRadioItem>
+          )}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 /** Elements of the app's own that float over the page: dialogs, menus, popovers, toasts (not tooltips). */
 function overlaysCovering(rect: DOMRect): boolean {
   const floating = document.querySelectorAll<HTMLElement>("[role=dialog], [role=alertdialog], [data-radix-popper-content-wrapper], [data-sonner-toast]");
@@ -75,14 +126,50 @@ function overlaysCovering(rect: DOMRect): boolean {
   return document.querySelector("[data-slot=alert-dialog-overlay], [data-slot=dialog-overlay]") !== null;
 }
 
+/**
+ * The sandbox's page, laid out at its viewport's size and scaled to fit the panel, as the desktop
+ * app's host does with the native page (see viewportLayout).
+ */
+function ScaledFrame({
+  url,
+  title,
+  viewport,
+  size,
+  dragging,
+}: {
+  url: string;
+  title: string;
+  viewport: BrowserViewport;
+  size: { width: number; height: number };
+  dragging: boolean;
+}) {
+  const fit = viewportLayout(size.width, size.height, viewport);
+  return (
+    // No allow-same-origin: the page mustn't reach the app it's embedded in (here, the same origin).
+    <iframe
+      key={url}
+      title={title}
+      src={url}
+      sandbox="allow-scripts allow-forms allow-popups"
+      className={cn("absolute top-0 origin-top-left border-0 bg-white", dragging && "pointer-events-none")}
+      style={{ left: fit.x, width: fit.width / fit.zoom, height: fit.height / fit.zoom, transform: `scale(${fit.zoom})` }}
+    />
+  );
+}
+
 export function BrowserPanel({
   threadId,
   state,
+  tab,
+  onPlacement,
   onHide,
   onError,
 }: {
   threadId: string;
   state: BrowserState | null;
+  /** Whether it fills a tab of its own rather than sitting beside the chat. */
+  tab: boolean;
+  onPlacement: (tab: boolean) => void;
   onHide: () => void;
   onError: (err: unknown) => void;
 }) {
@@ -91,6 +178,18 @@ export function BrowserPanel({
   const [draft, setDraft] = useState(state?.url ?? "");
   const [editing, setEditing] = useState(false);
   const placeholder = useRef<HTMLDivElement>(null);
+  /** The placeholder's size, for scaling the sandbox's iframe to the page's viewport. */
+  const [frameSize, setFrameSize] = useState<{ width: number; height: number } | null>(null);
+  const framed = state?.display === "frame";
+  useLayoutEffect(() => {
+    const el = placeholder.current;
+    if (!framed || !el) return;
+    const measure = () => setFrameSize({ width: el.clientWidth, height: el.clientHeight });
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [framed]);
 
   const url = state && state.url !== "about:blank" ? state.url : "";
   useEffect(() => {
@@ -174,7 +273,7 @@ export function BrowserPanel({
   }, [threadId, showNative]);
 
   return (
-    <SidePanel widthKey={WIDTH_KEY} label="Resize the browser" onDragging={setDragging}>
+    <SidePanel widthKey={WIDTH_KEY} label="Resize the browser" onDragging={setDragging} tab={tab}>
       <div className="flex items-center gap-0.5 border-b px-2 py-1.5">
         <PanelButton label="Back" onClick={() => void navigate({ kind: "back" })} disabled={!state?.canGoBack}>
           <ArrowLeft />
@@ -206,25 +305,17 @@ export function BrowserPanel({
             }}
           />
         </form>
+        {state && <ViewportMenu viewport={state.viewport} onChange={(v) => void window.nimis.setBrowserViewport(threadId, v).catch(onError)} />}
         {state && (
           <PanelButton label="Close page" onClick={() => void window.nimis.closeBrowser(threadId).catch(onError)}>
             <X />
           </PanelButton>
         )}
-        <PanelButton label="Hide browser" onClick={onHide}>
-          <PanelRightClose />
-        </PanelButton>
+        <PlacementButtons tab={tab} name="browser" onPlacement={onPlacement} onHide={onHide} />
       </div>
       <div ref={placeholder} className="relative min-h-0 flex-1 bg-muted/30">
-        {state?.display === "frame" && !state.error && url && (
-          // No allow-same-origin: the page mustn't reach the app it's embedded in (here, the same origin).
-          <iframe
-            key={url}
-            title={state.title || url}
-            src={url}
-            sandbox="allow-scripts allow-forms allow-popups"
-            className={cn("size-full border-0 bg-white", dragging && "pointer-events-none")}
-          />
+        {state?.display === "frame" && !state.error && url && frameSize && (
+          <ScaledFrame url={url} title={state.title || url} viewport={state.viewport} size={frameSize} dragging={dragging} />
         )}
         {state?.error ? (
           <PanelNotice className={NOTICE} icon={<TriangleAlert className="text-warning" />} title="The page didn't load">

@@ -1,4 +1,4 @@
-import { AlarmClock, AlarmClockOff, ArrowUp, CalendarClock, ChevronDown, ChevronRight, CircleCheck, Cpu, FileDiff, FolderPlus, GitBranch, GitFork, Globe, HardDrive, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowUp, CalendarClock, ChevronDown, ChevronRight, CircleCheck, Cpu, FileDiff, FolderPlus, GitBranch, GitFork, Globe, HardDrive, MessageSquare, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { type CSSProperties, type DragEvent, Fragment, memo, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { FileUIPart } from "ai";
@@ -69,6 +69,7 @@ import { activity, count as countOf, waitingOnUser } from "./activity";
 import { CommandPalette, type ThreadCommands } from "./CommandPalette";
 import { shortcutFor, shortcutLabel } from "./shortcuts";
 import { ChangeCounts, ChangesPanel, useChangesPanel } from "./ChangesPanel";
+import { panelLayout, type ThreadTab, usePanelPlacement, useThreadTab } from "./panelLayout";
 import { useChangeTotals } from "./changeTotals";
 import { ActivitySummary } from "./ActivitySummary";
 import { useAttentionAlerts, useWindowFocused } from "./alerts";
@@ -1357,6 +1358,26 @@ function ComposerSend({ threadId, busy, canSend, hasText }: { threadId: string; 
 /**
  * Memoized: the app re-renders on every thread's updates, and this only needs to for its own.
  */
+const TAB_LABELS: Record<ThreadTab, { label: string; icon: ReactNode }> = {
+  chat: { label: "Chat", icon: <MessageSquare /> },
+  changes: { label: "Changes", icon: <FileDiff /> },
+  browser: { label: "Browser", icon: <Globe /> },
+};
+
+/** Switches the thread between its chat and the panels open in tabs of their own. */
+function ThreadTabs({ tabs, shown, onShow }: { tabs: ThreadTab[]; shown: ThreadTab; onShow: (tab: ThreadTab) => void }) {
+  return (
+    <ToggleGroup type="single" variant="outline" size="sm" className="no-drag" value={shown} onValueChange={(v) => v && onShow(v as ThreadTab)} aria-label="Tabs">
+      {tabs.map((t) => (
+        <ToggleGroupItem key={t} value={t} className="h-7 gap-1.5 px-2.5 text-xs [&_svg]:size-3.5!">
+          {TAB_LABELS[t].icon}
+          {TAB_LABELS[t].label}
+        </ToggleGroupItem>
+      ))}
+    </ToggleGroup>
+  );
+}
+
 const ThreadView = memo(function ThreadView({
   thread,
   repo,
@@ -1405,14 +1426,36 @@ const ThreadView = memo(function ThreadView({
   const browser = useBrowserPanel(thread.id);
   const [changesOpen, setChangesOpen] = useChangesPanel(thread.id);
   const changeTotals = useChangeTotals(thread.id);
-  // One side panel at a time, so the chat keeps its room: opening one hides the other, and the browser
-  // opening by itself (a page Claude opened) takes the place of the changes.
-  const showChanges = (open: boolean) => {
-    if (open) browser.setOpen(false);
+  // Each panel sits beside the chat or in a tab of its own (see panelLayout).
+  const [changesPlacement, setChangesPlacement] = usePanelPlacement("changes");
+  const [browserPlacement, setBrowserPlacement] = usePanelPlacement("browser");
+  const [tab, setTab] = useThreadTab(thread.id);
+  const panels = panelLayout({ changesOpen, browserOpen: browser.open, changes: changesPlacement, browser: browserPlacement, tab });
+  /** The panel on screen: beside the chat, or in place of it on its own tab. */
+  const panel = panels.shown === "chat" ? panels.side : panels.shown;
+  // One panel beside the chat at a time, so the chat keeps its room: opening one there hides the
+  // other, and the browser opening there by itself (a page Claude opened) takes the place of the
+  // changes. Opening one goes to where it shows: its tab, or the chat beside it.
+  const showChanges = (open: boolean, placement = changesPlacement) => {
+    if (open && placement === "side" && browserPlacement === "side") browser.setOpen(false);
+    if (open) setTab(placement === "tab" ? "changes" : "chat");
     setChangesOpen(open);
   };
+  const showBrowser = (open: boolean, placement = browserPlacement) => {
+    if (open && placement === "side" && changesPlacement === "side") setChangesOpen(false);
+    if (open) setTab(placement === "tab" ? "browser" : "chat");
+    browser.setOpen(open);
+  };
+  const placeChanges = (inTab: boolean) => {
+    setChangesPlacement(inTab ? "tab" : "side");
+    showChanges(true, inTab ? "tab" : "side");
+  };
+  const placeBrowser = (inTab: boolean) => {
+    setBrowserPlacement(inTab ? "tab" : "side");
+    showBrowser(true, inTab ? "tab" : "side");
+  };
   useEffect(() => {
-    if (browser.open) setChangesOpen(false);
+    if (browser.open && browserPlacement === "side" && changesPlacement === "side") setChangesOpen(false);
   }, [browser.open]);
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -1441,7 +1484,8 @@ const ThreadView = memo(function ThreadView({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const el = composer.current;
-      if (!el || el.disabled) return;
+      // Not while another tab hides the chat.
+      if (!el || el.disabled || !el.offsetParent) return;
       const { key, ctrlKey, metaKey, isComposing } = e;
       const target = e.target instanceof Element ? e.target : null;
       if (!shouldFocusComposer({ key, ctrlKey, metaKey, isComposing, target })) return;
@@ -1455,7 +1499,7 @@ const ThreadView = memo(function ThreadView({
   }, []);
   // What the command palette can do here, kept current as the browser panel opens and closes.
   useEffect(() => {
-    commands.current = { threadId: thread.id, rename: () => setRenaming(true), browserOpen: browser.open, setBrowserOpen: browser.setOpen };
+    commands.current = { threadId: thread.id, rename: () => setRenaming(true), browserOpen: browser.open, setBrowserOpen: showBrowser };
   });
   useEffect(
     () => () => {
@@ -1554,6 +1598,7 @@ const ThreadView = memo(function ThreadView({
             <LinkChips threadId={thread.id} links={thread.links} repo={repo} />
           </div>
         </div>
+        {panels.tabs.length > 1 && <ThreadTabs tabs={panels.tabs} shown={panels.shown} onShow={setTab} />}
         <IconButton
           label={latestForkPoint === null ? "Fork (once a turn has finished)" : "Fork from the latest reply"}
           onClick={() => latestForkPoint !== null && forkAt(latestForkPoint)}
@@ -1562,15 +1607,15 @@ const ThreadView = memo(function ThreadView({
           <GitFork />
         </IconButton>
         <IconButton
-          label={changesOpen ? "Hide changes" : "Show changes"}
-          onClick={() => showChanges(!changesOpen)}
+          label={changesOpen ? (panels.tabs.includes("changes") && panels.shown !== "changes" ? "Go to the changes tab" : "Hide changes") : "Show changes"}
+          onClick={() => (panels.tabs.includes("changes") && panels.shown !== "changes" ? setTab("changes") : showChanges(!changesOpen))}
           className={cn(changesOpen && "bg-accent text-foreground")}
         >
           <FileDiff />
         </IconButton>
         <IconButton
-          label={browser.open ? "Hide browser" : "Show browser"}
-          onClick={() => browser.setOpen(!browser.open)}
+          label={browser.open ? (panels.tabs.includes("browser") && panels.shown !== "browser" ? "Go to the browser tab" : "Hide browser") : "Show browser"}
+          onClick={() => (panels.tabs.includes("browser") && panels.shown !== "browser" ? setTab("browser") : showBrowser(!browser.open))}
           className={cn(browser.open && "bg-accent text-foreground")}
         >
           <Globe />
@@ -1597,45 +1642,58 @@ const ThreadView = memo(function ThreadView({
         </IconButton>
       </header>
 
-      <LinksContext.Provider value={linksContext}>
-        <Timeline
-          threadId={thread.id}
-          loaded={loaded}
-          onError={showError}
-          events={events}
-          approvals={approvals}
-          running={busy}
-          settingUp={settingUp}
-          focus={focus}
-          forkSeqs={forkSeqs}
-          forks={family?.forks ?? NO_FORKS}
-          onFork={forkAt}
-          onOpenThread={onOpenThread}
-        />
-      </LinksContext.Provider>
-
-      <div className="col-start-1 px-6 pb-5">
-        <div className="mx-auto max-w-3xl">
-          {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
-          {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
-          <QueuePanel key={thread.id} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
-          <UsageStopBanner usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
-          <Composer
+      {/* Kept mounted (its scroll, the composer's draft) while another tab hides it. */}
+      <div className={panels.shown === "chat" ? "contents" : "hidden"}>
+        <LinksContext.Provider value={linksContext}>
+          <Timeline
             threadId={thread.id}
-            permissionMode={thread.permissionMode}
-            effort={thread.effort}
-            busy={busy}
-            canSend={canSend}
-            placeholder={composerPlaceholder()}
-            textareaRef={composer}
-            snippets={snippets}
+            loaded={loaded}
+            onError={showError}
+            events={events}
+            approvals={approvals}
+            running={busy}
+            settingUp={settingUp}
+            focus={focus}
+            forkSeqs={forkSeqs}
+            forks={family?.forks ?? NO_FORKS}
+            onFork={forkAt}
+            onOpenThread={onOpenThread}
           />
+        </LinksContext.Provider>
+
+        <div className="col-start-1 px-6 pb-5">
+          <div className="mx-auto max-w-3xl">
+            {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
+            {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
+            <QueuePanel key={thread.id} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
+            <UsageStopBanner usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
+            <Composer
+              threadId={thread.id}
+              permissionMode={thread.permissionMode}
+              effort={thread.effort}
+              busy={busy}
+              canSend={canSend}
+              placeholder={composerPlaceholder()}
+              textareaRef={composer}
+              snippets={snippets}
+            />
+          </div>
         </div>
       </div>
-      {(browser.open || changesOpen) && (
-        <div className="col-start-2 row-span-2 row-start-2 flex min-h-0">
-          {changesOpen && !browser.open && <ChangesPanel thread={thread} onHide={() => setChangesOpen(false)} />}
-          {browser.open && <BrowserPanel threadId={thread.id} state={browser.state} onHide={() => browser.setOpen(false)} onError={showError} />}
+      {panel && (
+        <div className={cn("row-span-2 row-start-2 flex min-h-0", panels.shown === "chat" ? "col-start-2" : "col-span-2 col-start-1")}>
+          {panel === "changes" ? (
+            <ChangesPanel thread={thread} tab={panels.shown === "changes"} onPlacement={placeChanges} onHide={() => showChanges(false)} />
+          ) : (
+            <BrowserPanel
+              threadId={thread.id}
+              state={browser.state}
+              tab={panels.shown === "browser"}
+              onPlacement={placeBrowser}
+              onHide={() => showBrowser(false)}
+              onError={showError}
+            />
+          )}
         </div>
       )}
 

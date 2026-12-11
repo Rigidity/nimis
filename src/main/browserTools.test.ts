@@ -39,6 +39,7 @@ describe("browser tools", () => {
       "scroll",
       "evaluate",
       "wait_for",
+      "set_viewport",
       "console_messages",
     ]);
   });
@@ -135,6 +136,16 @@ describe("browser tools", () => {
     expect((await call("wait_for", { text: "Teapot", timeout_ms: 10 })).isError).toBe(false);
     expect(await call("wait_for", { text: "Spaceship", timeout_ms: 10 })).toMatchObject({ isError: true, text: 'The page didn\'t show the text "Spaceship" within 10 ms.' });
     expect((await call("wait_for", { timeout_ms: 1 })).text).toBe("Waited 1 ms.");
+  });
+
+  it("sets the page's viewport", async () => {
+    const { host, call } = setup();
+    await call("navigate", { url: `${BASE}browser-demo/` });
+    expect(host.state("t1")?.viewport).toBe("desktop");
+    expect((await call("set_viewport", { width: 390 })).text).toBe("The page's viewport is now: 390 px wide.");
+    expect(host.state("t1")?.viewport).toBe(390);
+    await call("set_viewport", { width: "fit" });
+    expect(host.state("t1")?.viewport).toBe("fit");
   });
 
   it("turns a host's errors into tool errors rather than throwing", async () => {

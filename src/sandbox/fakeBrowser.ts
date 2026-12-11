@@ -4,7 +4,7 @@
 // fields; clicking a link follows it; screenshots are a placeholder image of a page. Tests use it too.
 
 import { crc32, deflateSync } from "node:zlib";
-import type { BrowserNavigation, BrowserRect, BrowserState } from "@shared/types";
+import type { BrowserNavigation, BrowserRect, BrowserState, BrowserViewport } from "@shared/types";
 import {
   assertAllowedUrl,
   awaitLoad,
@@ -38,6 +38,7 @@ interface FakePage {
   generation: number;
   /** What the sandbox panel was last placed at; recorded so tests can check it. */
   rect: BrowserRect | null;
+  viewport: BrowserViewport;
 }
 
 export interface FakeBrowserOptions {
@@ -119,6 +120,7 @@ export class FakeBrowserHost implements BrowserHost {
         refs: new Map(),
         generation: 0,
         rect: null,
+        viewport: "desktop",
       });
       this.changed(threadId);
     }
@@ -141,6 +143,7 @@ export class FakeBrowserHost implements BrowserHost {
       canGoForward: page.index < page.history.length - 1,
       error: page.error,
       display: "frame",
+      viewport: page.viewport,
     };
   }
 
@@ -280,6 +283,13 @@ export class FakeBrowserHost implements BrowserHost {
   place(threadId: string, rect: BrowserRect | null): void {
     const page = this.pages.get(threadId);
     if (page) page.rect = rect;
+  }
+
+  setViewport(threadId: string, viewport: BrowserViewport): void {
+    const page = this.pages.get(threadId);
+    if (!page || page.viewport === viewport) return;
+    page.viewport = viewport;
+    this.changed(threadId);
   }
 
   private page(threadId: string): FakePage {

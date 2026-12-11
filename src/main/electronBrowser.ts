@@ -7,7 +7,7 @@
 // isolation, can't open windows or ask for permissions, and can't navigate outside http(s) and file.
 
 import { type BrowserWindow, session, WebContentsView, type WebContents } from "electron";
-import type { BrowserNavigation, BrowserRect, BrowserState } from "@shared/types";
+import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, viewportLayout } from "@shared/types";
 import {
   acceptsDialog,
   allowsNavigation,
@@ -39,6 +39,11 @@ interface Page {
   console: string[];
   /** The last main-frame load failure, cleared when the next load starts. */
   error: string | null;
+  viewport: BrowserViewport;
+  /** Where the panel last showed the page, in the window's CSS pixels; null until it first does. */
+  rect: BrowserRect | null;
+  /** The zoom the page is drawn at, so that it lays out at its viewport's width (see viewportLayout). */
+  zoom: number;
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
@@ -80,13 +85,16 @@ export class ElectronBrowserHost implements BrowserHost {
         webviewTag: false,
         safeDialogs: true,
         spellcheck: false,
+        // Each page keeps its own zoom (which fits its viewport to the panel), rather than sharing
+        // it with every page of the same origin, as Chromium does by default.
+        zoomMode: "isolated",
       },
     });
     view.setBackgroundColor("#ffffff");
     view.setVisible(false);
     view.setBounds({ x: 0, y: 0, ...DEFAULT_SIZE });
     win.contentView.addChildView(view);
-    const page: Page = { view, console: [], error: null };
+    const page: Page = { view, console: [], error: null, viewport: "desktop", rect: null, zoom: 1 };
     this.pages.set(threadId, page);
     this.wire(threadId, page);
     void view.webContents.loadURL("about:blank").catch(() => {});
@@ -125,6 +133,7 @@ export class ElectronBrowserHost implements BrowserHost {
       canGoForward: wc.navigationHistory.canGoForward(),
       error: page.error,
       display: "native",
+      viewport: page.viewport,
     };
   }
 
@@ -242,15 +251,43 @@ export class ElectronBrowserHost implements BrowserHost {
     }
     // Only one page shows at a time: the one in the thread on screen.
     for (const [id, other] of this.pages) if (id !== threadId) other.view.setVisible(false);
-    // The renderer measures in CSS pixels, which the window's zoom scales.
-    const zoom = win.webContents.getZoomFactor();
-    page.view.setBounds({
-      x: Math.round(rect.x * zoom),
-      y: Math.round(rect.y * zoom),
-      width: Math.max(1, Math.round(rect.width * zoom)),
-      height: Math.max(1, Math.round(rect.height * zoom)),
-    });
+    page.rect = rect;
+    this.layOut(page, win);
     page.view.setVisible(true);
+  }
+
+  setViewport(threadId: string, viewport: BrowserViewport): void {
+    const page = this.pages.get(threadId);
+    const win = this.window();
+    if (!page || page.view.webContents.isDestroyed() || page.viewport === viewport) return;
+    page.viewport = viewport;
+    if (win && !win.isDestroyed()) this.layOut(page, win);
+    this.listener(threadId, this.state(threadId));
+  }
+
+  /**
+   * Sizes and zooms the page for its viewport in the spot the panel last gave it. Until the panel has
+   * shown it, the page lays out at DEFAULT_SIZE, which is the desktop viewport at full size.
+   */
+  private layOut(page: Page, win: BrowserWindow): void {
+    const rect = page.rect ?? { x: 0, y: 0, ...DEFAULT_SIZE };
+    const fit = viewportLayout(rect.width, rect.height, page.viewport);
+    // The renderer measures in CSS pixels, which the window's zoom scales.
+    const scale = page.rect ? win.webContents.getZoomFactor() : 1;
+    page.view.setBounds({
+      x: Math.round((rect.x + fit.x) * scale),
+      y: Math.round((rect.y + fit.y) * scale),
+      width: Math.max(1, Math.round(fit.width * scale)),
+      height: Math.max(1, Math.round(fit.height * scale)),
+    });
+    page.zoom = fit.zoom;
+    this.applyZoom(page);
+  }
+
+  /** Sets the page's zoom, unless it already has it. */
+  private applyZoom(page: Page): void {
+    const wc = page.view.webContents;
+    if (!wc.isDestroyed() && Math.abs(wc.getZoomFactor() - page.zoom) > 0.001) wc.setZoomFactor(page.zoom);
   }
 
   private page(threadId: string): Page {
@@ -313,7 +350,11 @@ export class ElectronBrowserHost implements BrowserHost {
       changed();
     });
     wc.on("did-stop-loading", changed);
-    wc.on("did-navigate", changed);
+    wc.on("did-navigate", () => {
+      // A new document can come with Chromium's default zoom; keep the one that fits the viewport.
+      this.applyZoom(page);
+      changed();
+    });
     wc.on("did-navigate-in-page", changed);
     wc.on("page-title-updated", changed);
     wc.on("did-fail-load", (_e, errno, description, url, isMainFrame) => {

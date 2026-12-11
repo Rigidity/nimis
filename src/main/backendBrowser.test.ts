@@ -183,6 +183,13 @@ describe("the embedded browser", () => {
     t.backend.placeBrowser(thread.id, { x: 1, y: 2, width: 3, height: 4 });
     expect(t.browser.placement(thread.id)).toEqual({ x: 1, y: 2, width: 3, height: 4 });
 
+    // Pages lay out at desktop width until the user (or the agent) picks another.
+    expect(t.backend.getBrowser(thread.id)?.viewport).toBe("desktop");
+    t.backend.setBrowserViewport(thread.id, 390);
+    expect(t.backend.getBrowser(thread.id)?.viewport).toBe(390);
+    expect(() => t.backend.setBrowserViewport(thread.id, 12)).toThrow(/A viewport is/);
+    expect(() => t.backend.setBrowserViewport(thread.id, "huge" as never)).toThrow(/A viewport is/);
+
     // The user's pages share the project's cookies with the agent's.
     expect(t.browser.partitions.get(thread.id)).toBe(browserPartition(t.project.id));
 
