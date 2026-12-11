@@ -2228,6 +2228,13 @@ function SettingsView({
           <Checkbox id="auto-settle-merged" checked={draft.autoSettleMerged} onCheckedChange={(v) => set("autoSettleMerged", v === true)} />
         </SettingRow>
         <SettingRow
+          id="notify-pr-activity"
+          title="Tell threads about failed checks and review comments"
+          description="When checks fail, a reviewer requests changes or new review comments arrive on a PR a thread is implementing (opened from its branch, or marked as implementing by you or an agent), nimis sends the thread a message about it, so it can fix them. Each message starts a turn. Checks and reviews show on linked PRs either way."
+        >
+          <Checkbox id="notify-pr-activity" checked={draft.notifyPrActivity} onCheckedChange={(v) => set("notifyPrActivity", v === true)} />
+        </SettingRow>
+        <SettingRow
           id="jira-site"
           title="Jira site"
           description="Where Jira tickets open, and what lets nimis recognize ticket keys like ABC-123 in your messages. Filled in from the first Atlassian link nimis sees."
