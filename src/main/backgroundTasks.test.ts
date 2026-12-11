@@ -374,4 +374,28 @@ describe("background tasks", () => {
     expect(t.eventKinds(thread.id)).toContain("interrupted");
     t.backend.shutdown();
   });
+
+  it("records no cut-off turn when the session ends while waiting for its report turn", async () => {
+    for (const end of ["settle", "exit"] as const) {
+      const t = await project({ ownTurnWaitMs: 60_000 });
+      const thread = await idleThread(t);
+      commandRanAndEnded(t);
+      expect(t.statusOf(thread.id)).toBe("running");
+      if (end === "settle") await t.backend.settleThread(thread.id);
+      else await t.runners[0].stop();
+      await settle();
+      expect(t.statusOf(thread.id)).toBe("idle");
+      expect(t.eventKinds(thread.id)).not.toContain("error");
+      t.backend.shutdown();
+    }
+  });
+
+  it("shows a command started by a background sub-agent as background work", async () => {
+    const t = await project();
+    const thread = await idleThread(t);
+    sendSystem(t, { subtype: "task_started", task_id: "a1", description: "agent", task_type: "local_agent", is_backgrounded: true });
+    sendSystem(t, { subtype: "task_started", task_id: "c1", description: "npm test", task_type: "local_bash", is_backgrounded: false, parent_task_id: "a1" });
+    expect(t.backend.liveTasks()[thread.id]).toMatchObject({ subagents: 1, otherTasks: 1 });
+    t.backend.shutdown();
+  });
 });

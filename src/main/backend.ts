@@ -276,13 +276,20 @@ interface Task {
   parent: string | null;
 }
 
+/** Whether a task runs in the background: itself, or started (however deep) by one that does. */
+function inBackground(tasks: Map<string, Task>, task: Task, seen = new Set<Task>()): boolean {
+  if (task.backgrounded) return true;
+  const parent = task.parent === null ? undefined : tasks.get(task.parent);
+  return parent !== undefined && !seen.has(parent) && inBackground(tasks, parent, seen.add(task));
+}
+
 function liveTasks(tasks: Map<string, Task> | null): LiveTasks {
   const all = [...(tasks ?? [])];
   return {
     taskIds: all.map(([id]) => id),
     subagents: all.filter(([, t]) => t.active && t.subagent).length,
     // A command running in the foreground is part of the turn, not background work.
-    otherTasks: all.filter(([, t]) => t.active && !t.subagent && t.backgrounded).length,
+    otherTasks: all.filter(([, t]) => t.active && !t.subagent && tasks !== null && inBackground(tasks, t)).length,
   };
 }
 
@@ -1663,13 +1670,7 @@ export class Backend {
   private endForegroundTasks(threadId: string): void {
     const tasks = this.tasks.get(threadId);
     if (!tasks) return;
-    // In the background itself, or started (however deep) by one that is.
-    const inBackground = (t: Task, seen = new Set<Task>()): boolean => {
-      if (t.backgrounded) return true;
-      const parent = t.parent === null ? undefined : tasks.get(t.parent);
-      return parent !== undefined && !seen.has(parent) && inBackground(parent, seen.add(t));
-    };
-    const kept = new Map([...tasks].filter(([, t]) => inBackground(t)));
+    const kept = new Map([...tasks].filter(([, t]) => inBackground(tasks, t)));
     if (kept.size !== tasks.size) this.setTasks(threadId, kept);
   }
 
@@ -1826,7 +1827,7 @@ export class Backend {
     // Its request may already be on its way, so the session is interrupted too, and a report turn that
     // begins within the wait is stopped as it begins.
     if (this.onlyAwaitingOwnTurn(threadId)) {
-      this.stoppedWaits.set(threadId, Date.now() + (this.ownTurnWaitMs));
+      this.stoppedWaits.set(threadId, Date.now() + this.ownTurnWaitMs);
       this.giveUpOwnTurn(threadId);
       await runner.interrupt();
       return;
@@ -2744,13 +2745,19 @@ export class Backend {
   private stopRunner(threadId: string): Promise<void> {
     const runner = this.runners.get(threadId);
     const status = this.store.getThread(threadId)?.status;
-    if (runner && status && isBusy(status) && this.reportingSessions.has(threadId)) this.turnCutOff();
+    if (runner && status && isBusy(status) && this.reportingSessions.has(threadId) && !this.onlyAwaitingOwnTurn(threadId)) this.turnCutOff();
     this.endSession(threadId);
     return runner?.stop() ?? Promise.resolve();
   }
 
   /** Forgets everything about a thread's session: its runner, queued messages, stream and approvals. */
   private endSession(threadId: string): void {
+    // Only waiting for a report turn that never began: the thread is idle, with no turn cut off.
+    if (this.onlyAwaitingOwnTurn(threadId)) {
+      this.clearOwnTurnWait(threadId);
+      this.ownTurns.delete(threadId);
+      if (this.store.getThread(threadId)?.status === "running") this.update(threadId, { status: "idle" });
+    }
     // First, while the turn's messages are still pending: a turn cut off waiting for an approval is still busy.
     this.clearApprovals(threadId);
     // A message being sent now stays queued; whatever ended the session says what the queue does next.
