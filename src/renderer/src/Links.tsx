@@ -286,16 +286,7 @@ function FittedLinks({ links, repo }: { links: ThreadLink[]; repo: string | null
   return (
     <span ref={box} data-slot="row-links" className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
       {pills
-        ? links.map((link) => (
-            <span
-              key={link.id}
-              className="flex shrink-0 items-center gap-0.5 rounded-full border border-sidebar-border bg-sidebar-accent/50 px-1.5 text-[10.5px] leading-4 font-medium"
-            >
-              <LinkIcon kind={link.kind} state={link.state} className="size-2.75" />
-              {shortRef(link.ref, repo)}
-              <RowPrStatus link={link} />
-            </span>
-          ))
+        ? links.map((link) => <RowPill key={link.id} link={link} repo={repo} />)
         : linkGroups(links).map((group) => (
             <span key={group.kind} className="flex shrink-0 items-center gap-0.5 pr-1 text-[11px] tabular-nums text-muted-foreground" aria-label={count(group.count, KIND_NOUN[group.kind])}>
               <LinkIcon kind={group.kind} state={group.lead.state} className="size-3" />
@@ -303,6 +294,37 @@ function FittedLinks({ links, repo }: { links: ThreadLink[]; repo: string | null
               {group.count === 1 && <RowPrStatus link={group.lead} />}
             </span>
           ))}
+    </span>
+  );
+}
+
+/**
+ * A link's pill on a sidebar row, opening it in the browser on click rather than opening the thread.
+ * The row is a button, which can't hold an anchor, so the pill opens it with window.open (which the
+ * main process hands to the system browser). A link with no URL is a plain pill.
+ */
+function RowPill({ link, repo }: { link: ThreadLink; repo: string | null }) {
+  const url = link.url;
+  return (
+    <span
+      className={cn(
+        "flex shrink-0 items-center gap-0.5 rounded-full border border-sidebar-border bg-sidebar-accent/50 px-1.5 text-[10.5px] leading-4 font-medium",
+        url && "cursor-pointer hover:border-foreground/25 hover:bg-background hover:text-sidebar-foreground",
+      )}
+      role={url ? "link" : undefined}
+      title={linkTooltip(link).join("\n")}
+      onClick={
+        url
+          ? (e) => {
+              e.stopPropagation();
+              window.open(url, "_blank", "noreferrer");
+            }
+          : undefined
+      }
+    >
+      <LinkIcon kind={link.kind} state={link.state} className="size-2.75" />
+      {shortRef(link.ref, repo)}
+      <RowPrStatus link={link} />
     </span>
   );
 }
