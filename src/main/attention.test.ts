@@ -418,8 +418,9 @@ describe("migration", () => {
   it("adds attention_at to an existing database", () => {
     const file = join(tempDir(), "nimis.db");
     const old = new DatabaseSync(file);
-    for (const m of MIGRATIONS.slice(0, 8)) old.exec(m);
-    old.exec(`PRAGMA user_version = 8`);
+    const before = 8; // before threads could ask for attention
+    for (const m of MIGRATIONS.slice(0, before)) old.exec(m);
+    old.exec(`PRAGMA user_version = ${before}`);
     old.exec("INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'p', '/p', 0)");
     old.exec("INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at) VALUES ('t', 'p', 't', 'idle', '/tmp', 'default', 0, 0)");
     old.close();

@@ -197,6 +197,26 @@ describe("forking a thread", { timeout: 60_000 }, () => {
     expect(branches).toContain(t.thread(parent.id)!.branch);
   });
 
+  it("keeps an unused fork's branch when deleting it, once no other branch holds the commit it started from", async () => {
+    const { t, parent, worktree, after, points } = await twoTurns();
+    const fork = await t.backend.createThread({ projectId: t.project.id, prompt: "again", workspace: "worktree", fork: { threadId: parent.id, seq: points[1].seq } });
+    await waitFor(() => t.statusOf(fork.id) === "idle", "the fork's first turn");
+    rewriteLastCommit(t, worktree);
+    const branch = t.thread(fork.id)!.branch!;
+    expect(await t.backend.deleteThread(fork.id, true)).toEqual({ keptBranch: branch });
+    expect(sh(t.repo, "rev-parse", branch)).toBe(after);
+  });
+
+  it("warns a fork of a fork off every earlier thread's folder", async () => {
+    const { t, parent, points } = await twoTurns();
+    const fork = await t.backend.createThread({ projectId: t.project.id, prompt: "one way", workspace: "worktree", fork: { threadId: parent.id, seq: points[1].seq } });
+    await waitFor(() => t.statusOf(fork.id) === "idle", "the fork's first turn");
+    const [point] = await recordedPoints(t, fork.id);
+    const grandchild = await t.backend.createThread({ projectId: t.project.id, prompt: "and again", workspace: "worktree", fork: { threadId: fork.id, seq: point.seq } });
+    expect(grandchild.forkedFrom!.cwds).toEqual([t.thread(parent.id)!.cwd, t.thread(fork.id)!.cwd]);
+    await waitFor(() => t.statusOf(grandchild.id) === "idle", "the second fork's first turn");
+  });
+
   it("keeps a fork's origin across a restart, and sets up again from its commit a fork cut off while being created", async () => {
     const { t, parent, worktree, after, points } = await twoTurns();
     t.backend.updateProject(t.project.id, { setupScript: "sleep 60" });

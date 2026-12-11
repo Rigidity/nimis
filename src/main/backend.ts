@@ -338,7 +338,6 @@ function forkStart(thread: Thread, justMade: boolean): BranchStart | undefined {
   return thread.forkedFrom ? { commit: thread.forkedFrom.commit, justMade } : undefined;
 }
 
-/** A commit's short form, as the rest of nimis shows them. */
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
