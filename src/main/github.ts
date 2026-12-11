@@ -87,7 +87,8 @@ export class GitHubAsker {
 
   /**
    * Whether little of the gh user's GraphQL rate limit is left (under LOW_QUOTA points) until it
-   * resets, as GitHub last said, so nimis should leave the rest to the user and their agents.
+   * resets, as GitHub last said, so nimis should leave the rest to the user and their agents. The
+   * reset time is GitHub's (wall clock), compared with the asker's clock.
    */
   get lowOnQuota(): boolean {
     return this.quota !== null && this.quota.remaining < LOW_QUOTA && this.now() < this.quota.resetAt;

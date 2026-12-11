@@ -3619,7 +3619,7 @@ describe("link status and auto-settle", () => {
   });
 
   it("checks less often, and no PR more often, while little of the GraphQL rate limit is left", async () => {
-    const t = await ghProject({ githubPollIntervalMs: 40, githubBusyPollIntervalMs: 10, githubLowQuotaPollIntervalMs: 400 });
+    const t = await ghProject({ githubPollIntervalMs: 40, githubBusyPollIntervalMs: 10, githubLowQuotaPollIntervalMs: 1500 });
     const status = { head: "a", checks: "pending" as const, failed: [], running: 1, review: null, unresolved: 0, conflicts: false };
     t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open", status });
     t.github.rateLimit = { remaining: 500, resetAt: Date.now() + 60_000 };
@@ -3632,7 +3632,7 @@ describe("link status and auto-settle", () => {
     expect(t.github.queries.length).toBe(count);
     // Plenty left again: back to quick looks once the timer next looks.
     t.github.rateLimit = { remaining: 4500, resetAt: Date.now() + 60_000 };
-    await waitFor(() => t.github.queries.length > count, "the long interval to end", 2000);
+    await waitFor(() => t.github.queries.length > count, "the long interval to end", 4000);
     const after = t.github.queries.length;
     await waitFor(() => t.github.queries.length >= after + 3, "quick looks again", 500);
     t.backend.shutdown();

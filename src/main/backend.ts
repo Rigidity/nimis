@@ -3378,7 +3378,8 @@ export class Backend {
       this.refreshTimer = null;
       const full = Date.now() >= this.lastFullRefreshAt + this.fullPollInterval();
       if (full) this.lastFullRefreshAt = Date.now();
-      const looks = full ? [this.refreshLinks()] : [...this.inFlux].map((id) => this.refreshLinks(id));
+      // A quick look set before the rate limit ran low isn't taken.
+      const looks = full ? [this.refreshLinks()] : this.githubAsker.lowOnQuota ? [] : [...this.inFlux].map((id) => this.refreshLinks(id));
       void Promise.all(looks).finally(() => {
         if (!this.quitting) this.scheduleRefresh(this.nextPollDelay());
       });
