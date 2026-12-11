@@ -1199,6 +1199,7 @@ export class Backend {
       forkedFrom: fork?.origin ?? null,
       createdAt: now,
       updatedAt: now,
+      parentId: fromThread ?? null,
     });
     this.emit({ type: "thread-updated", thread });
     const uuid = randomUUID();
@@ -2585,6 +2586,7 @@ export class Backend {
     this.resumes.delete(threadId);
     this.setupResumes.delete(threadId);
     this.forgetQueue(threadId);
+    const children = this.store.childThreadIds(threadId);
     this.store.deleteThread(threadId);
     this.cleanupTried.delete(threadId);
     this.settleWaiting.delete(threadId);
@@ -2594,6 +2596,11 @@ export class Backend {
     this.images?.removeThread(threadId);
     this.changes.forget(threadId);
     this.emit({ type: "thread-deleted", threadId });
+    // The threads it started have no parent now (the database forgot it).
+    for (const id of children) {
+      const child = this.store.getThread(id);
+      if (child) this.emit({ type: "thread-updated", thread: child });
+    }
     return { keptBranch };
   }
 

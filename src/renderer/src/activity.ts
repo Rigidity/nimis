@@ -35,9 +35,14 @@ export function waitingOnUser(thread: Thread, isSeen: (t: Thread) => boolean, ta
   return needsAttention(thread) && !isSeen(thread) && !(thread.status === "idle" && taskCount(tasks) > 0);
 }
 
+/** Whether a thread is doing anything: setting up, working on a turn, or running `tasks` (sub-agents, background commands…). */
+export function isWorking(thread: Thread, tasks?: TaskCounts): boolean {
+  return thread.status === "running" || isSettingUp(thread.status) || taskCount(tasks) > 0;
+}
+
 /** `isSeen` picks out the thread in front of the user, which doesn't wait on them whatever it last did. */
 export function activity(threads: Thread[], tasks: Readonly<Record<string, TaskCounts>>, isSeen: (t: Thread) => boolean = () => false): Activity {
-  const running = threads.filter((t) => t.status === "running" || isSettingUp(t.status) || taskCount(tasks[t.id]) > 0);
+  const running = threads.filter((t) => isWorking(t, tasks[t.id]));
   return {
     running,
     agents: threads.filter((t) => t.status === "running").length,

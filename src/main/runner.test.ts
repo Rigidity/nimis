@@ -58,6 +58,7 @@ const thread: Thread = {
   snoozedUntil: null,
   attentionAt: null,
   forkedFrom: null,
+  parentId: null,
 };
 
 describe("ThreadRunner", () => {
