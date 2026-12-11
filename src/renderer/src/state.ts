@@ -90,6 +90,8 @@ export function useBackendState() {
           break;
         case "thread-attention":
           break; // An alert; handled by useAttentionAlerts.
+        case "schedules-changed":
+          break; // Handled by useSchedules (Schedules.tsx).
         default: {
           const unhandled: never = e;
           void unhandled;

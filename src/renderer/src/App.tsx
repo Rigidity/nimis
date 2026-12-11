@@ -1,4 +1,4 @@
-import { AlarmClock, AlarmClockOff, ArrowUp, Brain, ChevronDown, ChevronRight, CircleCheck, Cpu, FileDiff, FolderPlus, GitBranch, Globe, HardDrive, Pencil, Plus, Search, Settings as SettingsIcon, Shield, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowUp, CalendarClock, ChevronDown, ChevronRight, CircleCheck, Cpu, FileDiff, FolderPlus, GitBranch, Globe, HardDrive, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { type DragEvent, memo, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { FileUIPart } from "ai";
@@ -14,7 +14,6 @@ import {
   effortLabel,
   modelLabel,
   modelOptions,
-  PERMISSION_MODES,
   BYPASS_ASKS,
   type PermissionMode,
   type PlanUsage,
@@ -81,6 +80,8 @@ import { type OpenApps, OpenInButtons, OpenInMenuItems } from "./OpenIn";
 import { QueuePanel } from "./QueuePanel";
 import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, composerUploads, useHasAttachments, useSendGuard } from "./ComposerAttachments";
 import { addSnoozeLength } from "./snoozeLengths";
+import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
+import { SchedulesView } from "./Schedules";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { OptionSelect, pillTrigger } from "./OptionSelect";
 import { useBackendState, useThreadEvents } from "./state";
@@ -117,7 +118,8 @@ type View =
   | { kind: "new-thread"; projectId: string; workspace?: Workspace; request: number; templateId?: string }
   | { kind: "project-settings"; projectId: string }
   /** `section` is a part of the page to scroll to. */
-  | { kind: "settings"; section?: "templates" };
+  | { kind: "settings"; section?: "templates" }
+  | { kind: "schedules" };
 
 /** A length of time, roughly: "12m", "5h", "3d". */
 function shortDuration(ms: number): string {
@@ -150,32 +152,6 @@ function wakeText(thread: Thread, long = false): string {
 
 function basename(path: string): string {
   return path.split("/").filter(Boolean).pop() ?? path;
-}
-
-/** An icon-only button with a tooltip. */
-function IconButton({
-  label,
-  onClick,
-  children,
-  className,
-  disabled,
-}: {
-  label: string;
-  onClick: () => void;
-  children: ReactNode;
-  className?: string;
-  disabled?: boolean;
-}) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Button variant="ghost" size="icon-sm" aria-label={label} className={cn("text-muted-foreground", className)} onClick={onClick} disabled={disabled}>
-          {children}
-        </Button>
-      </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
-    </Tooltip>
-  );
 }
 
 /** A thread's title, shimmering while nimis generates a new one. */
@@ -220,22 +196,10 @@ function TitleInput({ thread, onDone, className }: { thread: Thread; onDone: () 
   );
 }
 
-function PermissionSelect(props: { value: PermissionMode; onChange: (mode: PermissionMode) => void; pill?: boolean }) {
-  return <OptionSelect label="Permission mode" icon={<Shield className="size-3.5" />} options={PERMISSION_MODES} {...props} />;
-}
-
-function EffortSelect(props: { value: EffortLevel; onChange: (effort: EffortLevel) => void; pill?: boolean }) {
-  return <OptionSelect label="Reasoning effort" icon={<Brain className="size-3.5" />} options={EFFORT_LEVELS} {...props} />;
-}
-
 /** The choices for Settings.usageStopPercent, keeping one set outside them (through the API). */
 function usageStopOptions(current: number | null) {
   const percents = current === null || USAGE_STOP_PERCENTS.includes(current) ? USAGE_STOP_PERCENTS : [...USAGE_STOP_PERCENTS, current].sort((a, b) => a - b);
   return [{ value: "off", label: "Never" }, ...percents.map((p) => ({ value: String(p), label: `At ${p}% of a weekly limit` }))];
-}
-
-function ModelSelect(props: { value: string; onChange: (model: string) => void }) {
-  return <OptionSelect label="Model" options={modelOptions(props.value)} {...props} />;
 }
 
 /** One composer pill for a new thread's model and reasoning effort, e.g. "Opus 5.5 · Medium". */
@@ -812,6 +776,9 @@ export function App() {
           <IconButton label={`Search and commands (${shortcutLabel("palette")})`} onClick={() => setPaletteOpen(true)}>
             <Search />
           </IconButton>
+          <IconButton label="Schedules" onClick={() => setView({ kind: "schedules" })}>
+            <CalendarClock />
+          </IconButton>
           <IconButton label="Settings" onClick={() => setView({ kind: "settings" })}>
             <SettingsIcon />
           </IconButton>
@@ -1034,6 +1001,15 @@ export function App() {
           />
         )}
         {view.kind === "project-settings" && currentProject && <ProjectSettings key={view.projectId} project={currentProject} />}
+        {view.kind === "schedules" && settings && (
+          <SchedulesView
+            projects={projects}
+            threads={threads}
+            settings={settings}
+            defaultProjectId={defaultProjectId}
+            openThread={(threadId) => setView({ kind: "thread", threadId })}
+          />
+        )}
         {view.kind === "settings" && settings && (
           <SettingsView settings={settings} onPlan={usage !== null} onSaved={setSettings} templates={templates} projects={projects} section={view.section} />
         )}
@@ -1675,35 +1651,6 @@ function useFlash(): [boolean, () => void] {
       setTimeout(() => setOn(false), 1500);
     },
   ];
-}
-
-function FormPage({ title, subtitle, children }: { title: string; subtitle: ReactNode; children: ReactNode }) {
-  return (
-    <div className="overflow-y-auto">
-      <div className="mx-auto flex w-full max-w-170 flex-col gap-5 px-6 pt-13 pb-10">
-        <header>
-          <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
-          <p className="mt-1 text-muted-foreground">{subtitle}</p>
-        </header>
-        {children}
-      </div>
-    </div>
-  );
-}
-
-/** One labelled setting inside a card. */
-function SettingRow({ id, title, description, children, stacked }: { id?: string; title: string; description: ReactNode; children: ReactNode; stacked?: boolean }) {
-  return (
-    <div className={cn("flex gap-6 px-4.5 py-4 not-first:border-t", stacked ? "flex-col gap-2.5" : "items-start")}>
-      <div className="min-w-0 flex-1">
-        <Label htmlFor={id} className="font-medium">
-          {title}
-        </Label>
-        <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>
-      </div>
-      <div className={stacked ? "w-full" : "w-70 shrink-0"}>{children}</div>
-    </div>
-  );
 }
 
 /**

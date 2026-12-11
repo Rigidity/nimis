@@ -21,6 +21,8 @@ import {
   type Project,
   type QueuedMessagePatch,
   type QueueSend,
+  type Schedule,
+  type ScheduleInput,
   type Settings,
   type SearchResult,
   type StoredEvent,
@@ -47,6 +49,7 @@ import {
   usageStopFor,
 } from "@shared/types";
 import { publicLink, type StoredQueuedMessage, type Store } from "./db";
+import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
 import {
   addWorktree,
@@ -175,9 +178,6 @@ const SWEEP_INTERVAL_MS = 60_000;
 /** How long after a settled thread's cleanup was refused (it has uncommitted work, say) it's tried again. */
 const CLEANUP_RETRY_MS = 3_600_000;
 
-/** The longest delay setTimeout takes; a snooze ending later is waited for in steps. */
-const MAX_TIMER_MS = 2 ** 31 - 1;
-
 /** How long after resuming one thread at launch the next one waits, so sessions don't all start at once. */
 const RESUME_GAP_MS = 750;
 
@@ -214,6 +214,8 @@ export interface BackendOptions {
   sweepIntervalMs?: number;
   /** False turns off the timer that wakes snoozed threads; tests call wakeSnoozed() themselves. */
   snoozeTimer?: boolean;
+  /** False turns off the timer that runs schedules (not the catch-up at start); tests call runDueSchedules() themselves. */
+  scheduleTimer?: boolean;
   /** Overrides GITHUB_POLL_MS. 0 turns off the timer (and the check at startup); tests call refreshLinks() themselves. */
   githubPollIntervalMs?: number;
   /** The clock settling, cleanup and GitHub's back-off go by; tests move it forward. */
@@ -480,6 +482,7 @@ export class Backend {
 
   private images: ImageFiles | null;
   private changes: ChangeTracker;
+  private scheduler: Scheduler;
 
   constructor(
     private store: Store,
@@ -526,6 +529,21 @@ export class Backend {
     this.updateUsageStop();
     // Bring back threads whose snooze ended while nimis was closed, and wait for the rest.
     this.wakeSnoozed();
+    // Run, once each, schedules that came due while nimis was closed, and wait for the rest. Usage
+    // stops were worked out above, so a run that would go past the limit is refused.
+    this.scheduler = new Scheduler(
+      store,
+      emit,
+      {
+        now: () => this.now(),
+        getThread: (id) => this.store.getThread(id),
+        createThread: (input) => this.createThread(input),
+        sendMessage: (threadId, text) => this.sendMessage(threadId, text),
+        queued: (threadId) => this.store.listQueue(threadId).map((m) => m.text),
+      },
+      options.scheduleTimer !== false,
+    );
+    void this.scheduler.runDue();
     // Catch up on cleanups that came due while nimis was closed, then keep checking.
     const interval = options.sweepIntervalMs ?? SWEEP_INTERVAL_MS;
     if (interval > 0) this.scheduleSweep(0, interval);
@@ -848,6 +866,37 @@ export class Backend {
     }
   }
 
+  // Schedules
+
+  listSchedules(): Schedule[] {
+    return this.scheduler.list();
+  }
+
+  createSchedule(input: ScheduleInput): Schedule {
+    return this.scheduler.create(input);
+  }
+
+  updateSchedule(id: string, input: ScheduleInput): Schedule {
+    return this.scheduler.update(id, input);
+  }
+
+  setSchedulePaused(id: string, paused: boolean): Schedule {
+    return this.scheduler.setPaused(id, paused);
+  }
+
+  deleteSchedule(id: string): void {
+    this.scheduler.delete(id);
+  }
+
+  runScheduleNow(id: string): Promise<Thread> {
+    return this.scheduler.runNow(id);
+  }
+
+  /** Runs the schedules that are due; the timer does this by itself unless `scheduleTimer` is false. */
+  runDueSchedules(): Promise<void> {
+    return this.scheduler.runDue();
+  }
+
   // Settings
 
   getSettings(): Settings {
@@ -999,6 +1048,8 @@ export class Backend {
     this.store.deleteProject(id);
     for (const t of threads) this.images?.removeThread(t.id);
     this.emit({ type: "projects-changed" });
+    // Its schedules went with it.
+    this.scheduler.changed();
     // Its own templates and snippets went with it.
     this.emit({ type: "templates-changed" });
   }
@@ -2195,6 +2246,7 @@ export class Backend {
     this.sweepTimer = setTimeout(() => {
       // A backstop for the wake timer, which runs late when the computer has been asleep.
       this.wakeSnoozed();
+      void this.scheduler.runDue();
       void this.sweepSettled().finally(() => {
         if (!this.quitting) this.scheduleSweep(interval, interval);
       });
@@ -2227,6 +2279,8 @@ export class Backend {
       const due = cleanupDueAt(thread, settings);
       const now = this.now();
       if (due === null || due > now) continue;
+      // A schedule still writes to it: it's settled between runs, not done with.
+      if (this.scheduler.targets(thread.id)) continue;
       const tried = this.cleanupTried.get(thread.id);
       if (tried !== undefined && now - tried < CLEANUP_RETRY_MS) continue;
       this.cleanupTried.set(thread.id, now);
@@ -2467,6 +2521,7 @@ export class Backend {
     this.quitting = true;
     if (this.sweepTimer) clearTimeout(this.sweepTimer);
     if (this.wakeTimer) clearTimeout(this.wakeTimer);
+    this.scheduler.stop();
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
     for (const timer of this.partialTimers.values()) clearTimeout(timer);
     this.partialTimers.clear();

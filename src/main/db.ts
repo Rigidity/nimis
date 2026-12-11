@@ -9,6 +9,7 @@ import type {
   PermissionMode,
   Project,
   QueuedMessage,
+  Schedule,
   SearchHit,
   SearchResult,
   Settings,
@@ -172,6 +173,28 @@ export const MIGRATIONS = [
      created_at INTEGER NOT NULL,
      updated_at INTEGER NOT NULL
    );`,
+  // Scheduled threads (see Schedule). A one-off has run_at; a repeating one has cron. thread_id is the
+  // thread it writes to (null to start a new one each time), left dangling if that thread is deleted.
+  `CREATE TABLE schedules (
+     id TEXT PRIMARY KEY,
+     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+     name TEXT NOT NULL,
+     prompt TEXT NOT NULL,
+     run_at INTEGER,
+     cron TEXT,
+     thread_id TEXT,
+     workspace TEXT NOT NULL,
+     model TEXT NOT NULL,
+     permission_mode TEXT NOT NULL,
+     effort TEXT NOT NULL,
+     paused INTEGER NOT NULL DEFAULT 0,
+     next_run_at INTEGER,
+     last_run_at INTEGER,
+     last_thread_id TEXT,
+     last_error TEXT,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL
+   );`,
 ];
 
 /**
@@ -324,6 +347,28 @@ const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace"
   snoozedUntil: "snoozed_until",
   attentionAt: "attention_at",
 };
+
+function toSchedule(r: Row): Schedule {
+  return {
+    id: r.id as string,
+    projectId: r.project_id as string,
+    name: r.name as string,
+    prompt: r.prompt as string,
+    when: r.cron !== null ? { kind: "cron", cron: r.cron as string } : { kind: "once", at: r.run_at as number },
+    threadId: (r.thread_id as string | null) ?? null,
+    workspace: r.workspace as Workspace,
+    model: r.model as string,
+    permissionMode: r.permission_mode as PermissionMode,
+    effort: r.effort as EffortLevel,
+    paused: r.paused === 1,
+    nextRunAt: (r.next_run_at as number | null) ?? null,
+    lastRunAt: (r.last_run_at as number | null) ?? null,
+    lastThreadId: (r.last_thread_id as string | null) ?? null,
+    lastError: (r.last_error as string | null) ?? null,
+    createdAt: r.created_at as number,
+    updatedAt: r.updated_at as number,
+  };
+}
 
 function storedEvent(threadId: string, row: Row): StoredEvent {
   return { threadId, seq: row.seq as number, at: row.at as number, event: JSON.parse(row.json as string) };
@@ -728,6 +773,55 @@ export class Store {
 
   deleteTemplate(id: string): void {
     this.db.prepare("DELETE FROM templates WHERE id = ?").run(id);
+  }
+
+  // Schedules
+
+  /** Soonest next run first; paused and finished ones (no next run) last, newest first. */
+  listSchedules(): Schedule[] {
+    return this.db
+      .prepare("SELECT * FROM schedules ORDER BY next_run_at IS NULL, next_run_at, created_at DESC")
+      .all()
+      .map((r) => toSchedule(r as Row));
+  }
+
+  getSchedule(id: string): Schedule | undefined {
+    const r = this.db.prepare("SELECT * FROM schedules WHERE id = ?").get(id);
+    return r ? toSchedule(r as Row) : undefined;
+  }
+
+  /** Inserts or replaces a schedule. */
+  saveSchedule(s: Schedule): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO schedules (id, project_id, name, prompt, run_at, cron, thread_id, workspace, model, permission_mode, effort,
+           paused, next_run_at, last_run_at, last_thread_id, last_error, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        s.id,
+        s.projectId,
+        s.name,
+        s.prompt,
+        s.when.kind === "once" ? s.when.at : null,
+        s.when.kind === "cron" ? s.when.cron : null,
+        s.threadId,
+        s.workspace,
+        s.model,
+        s.permissionMode,
+        s.effort,
+        s.paused ? 1 : 0,
+        s.nextRunAt,
+        s.lastRunAt,
+        s.lastThreadId,
+        s.lastError,
+        s.createdAt,
+        s.updatedAt,
+      );
+  }
+
+  deleteSchedule(id: string): void {
+    this.db.prepare("DELETE FROM schedules WHERE id = ?").run(id);
   }
 
   // Settings
