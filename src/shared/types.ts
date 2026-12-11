@@ -160,8 +160,16 @@ export interface ForkOrigin {
   messageUuid: string;
   /** The commit the fork's branch started from. */
   commit: string;
-  /** The folder the parent worked in, which the conversation's paths point to (see forkPrompt in runner.ts). */
-  cwd: string;
+  /**
+   * The folders the conversation's earlier messages worked in: the parent's, after its own
+   * ancestors' when it was a fork too (see forkPrompt in runner.ts).
+   */
+  cwds: string[];
+}
+
+/** A commit's short form, as git shows it. */
+export function shortCommit(commit: string): string {
+  return commit.slice(0, 7);
 }
 
 export type LinkKind = "github-issue" | "github-pr" | "jira";

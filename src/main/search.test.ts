@@ -240,7 +240,7 @@ describe("Store.search", () => {
   });
 
   it("indexes the messages stored before search existed", () => {
-    const { file, store: before } = makeStore(MIGRATIONS.slice(0, -1));
+    const { file, store: before } = makeStore(MIGRATIONS.slice(0, 11));
     const t = addThread(before, "Old");
     before.appendEvent(t.id, user("an old message about capybaras"));
     before.appendEvent(t.id, assistant([{ type: "text", text: "Capybaras, noted." }]));
@@ -256,7 +256,7 @@ describe("Store.search", () => {
   });
 
   it("counts the messages it indexes at upgrade as older than any stored since, and in the order they were written", () => {
-    const { file, store: before } = makeStore(MIGRATIONS.slice(0, -1));
+    const { file, store: before } = makeStore(MIGRATIONS.slice(0, 11));
     // Thread ids are random; the newer thread's sorts first.
     const old = addThread(before, "Old");
     const fresh = addThread(before, "Fresh");

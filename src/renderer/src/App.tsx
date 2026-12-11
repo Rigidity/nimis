@@ -1237,8 +1237,10 @@ const ThreadView = memo(function ThreadView({
 }) {
   const { events, loaded } = useThreadEvents(thread.id, showError);
   // The replies it can be forked after; the latest is what the header's Fork forks from.
-  const forkSeqs = useMemo(() => new Set(forkPoints(events).map((p) => p.seq)), [events]);
-  const latestForkPoint = forkSeqs.size ? [...forkSeqs].at(-1)! : null;
+  const { forkSeqs, latestForkPoint } = useMemo(() => {
+    const seqs = forkPoints(events).map((p) => p.seq);
+    return { forkSeqs: new Set(seqs), latestForkPoint: seqs.at(-1) ?? null };
+  }, [events]);
   const forkAt = useCallback((seq: number) => onFork(thread.projectId, thread.id, seq), [onFork, thread.projectId, thread.id]);
   const browser = useBrowserPanel(thread.id);
   const [changesOpen, setChangesOpen] = useChangesPanel(thread.id);

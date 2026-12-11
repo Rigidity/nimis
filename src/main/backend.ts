@@ -36,6 +36,7 @@ import {
   isBusy,
   isSettingUp,
   resultFailed,
+  shortCommit,
   resultFailure,
   imageBlockData,
   toolResultText,
@@ -338,10 +339,6 @@ function forkStart(thread: Thread, justMade: boolean): BranchStart | undefined {
 }
 
 /** A commit's short form, as the rest of nimis shows them. */
-function shortCommit(commit: string): string {
-  return commit.slice(0, 7);
-}
-
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -1102,7 +1099,7 @@ export class Backend {
       note = `${from} ${why}, so its branch starts from ${shortCommit(commit)}, the commit that thread is on now.`;
     }
     note += " Uncommitted changes aren't carried over.";
-    return { project, origin: { threadId, seq, sessionId: point.sessionId, messageUuid: point.uuid, commit, cwd: parent.cwd }, note };
+    return { project, origin: { threadId, seq, sessionId: point.sessionId, messageUuid: point.uuid, commit, cwds: [...new Set([...(parent.forkedFrom?.cwds ?? []), parent.cwd])] }, note };
   }
 
   /**
