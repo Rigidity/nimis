@@ -489,11 +489,6 @@ export function App() {
 
   return (
     <div className="flex h-full">
-      {/* Drag strip across the top of the window (Electron). */}
-      <div className="drag fixed inset-x-0 top-0 z-10 flex h-8 items-center justify-end pr-3">
-        <UsageMeter usage={usage} />
-      </div>
-
       <aside className="relative flex shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground select-none" style={{ width: sidebar.width }}>
         <SidebarResizeHandle sidebar={sidebar} />
         <div className="drag flex items-center gap-2 pt-11 pr-2.5 pb-1.5 pl-4">
@@ -698,6 +693,15 @@ export function App() {
         {view.kind === "project-settings" && currentProject && <ProjectSettings key={view.projectId} project={currentProject} />}
         {view.kind === "settings" && settings && <SettingsView settings={settings} onSaved={setSettings} />}
       </main>
+
+      {/*
+        Drag strip across the top of the window (Electron). Last in the page on purpose: Electron
+        applies drag and no-drag areas in document order, whatever the stacking, so the headers
+        below, which reach up under the strip, would otherwise mark the usage meter a drag area again.
+      */}
+      <div className="drag fixed inset-x-0 top-0 z-10 flex h-8 items-center justify-end pr-3">
+        <UsageMeter usage={usage} />
+      </div>
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Gauge, TimerReset } from "lucide-react";
 import { formatPercent, type PlanUsage, tightestWindow, usageAt, type UsageWindow, usageWindowLabel, windowHasReset } from "@shared/types";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
@@ -50,6 +51,8 @@ const PACE_TEXT: Record<Pace["state"], string> = { reserve: "text-success", defi
  */
 export function UsageMeter({ usage }: { usage: PlanUsage | null }) {
   useMinuteTick();
+  // Opened by hovering, focusing or clicking, so it can be reached even when hover doesn't arrive.
+  const [open, setOpen] = useState(false);
   if (!usage) return null;
   const now = Date.now();
   const current = usageAt(usage, now);
@@ -65,11 +68,12 @@ export function UsageMeter({ usage }: { usage: PlanUsage | null }) {
     .filter(Boolean)
     .join(" ");
   return (
-    <HoverCard openDelay={150} closeDelay={100}>
+    <HoverCard openDelay={150} closeDelay={100} open={open} onOpenChange={setOpen}>
       <HoverCardTrigger asChild>
         <button
           className="no-drag flex h-6 items-center gap-2 rounded-md px-2 text-xs text-muted-foreground tabular-nums hover:bg-accent hover:text-foreground"
           aria-label={label}
+          onClick={() => setOpen(true)}
         >
           <Gauge className="size-3.5" />
           <span>{usageWindowLabel(tightest.id)}</span>
