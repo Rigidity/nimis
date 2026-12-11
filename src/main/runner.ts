@@ -1,6 +1,7 @@
 import { getSessionMessages, query, type PermissionResult, type Query, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import type { Transcript } from "./resume";
+import { NIMIS_SERVER, type NimisMcp } from "./mcp";
 
 /** A push-based async iterable used as the streaming prompt for a Claude Code session. */
 class MessageQueue implements AsyncIterable<SDKUserMessage> {
@@ -49,6 +50,8 @@ export interface RunnerHooks {
   ): Promise<PermissionResult>;
   /** The session ended, either because it was stopped or because it failed. */
   onExit(error: Error | null): void;
+  /** nimis's own tools for this thread, served to the session as the "nimis" MCP server. */
+  nimis: NimisMcp;
 }
 
 /** One live agent session for a thread. ThreadRunner is the real one; the sandbox can swap in a fake. */
@@ -115,6 +118,8 @@ export class ThreadRunner implements AgentRunner {
         tools: { type: "preset", preset: "claude_code" },
         // Stream text as it is written; the backend relays it without storing it.
         includePartialMessages: true,
+        // nimis's tools; calls to them go through canUseTool like any other tool's.
+        mcpServers: { [NIMIS_SERVER]: hooks.nimis.server() },
         canUseTool: (toolName, input, { signal, decisionReason, toolUseID }) =>
           hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal),
       },

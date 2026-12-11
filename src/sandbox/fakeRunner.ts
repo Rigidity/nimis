@@ -36,6 +36,10 @@ export interface FakeRunnerOptions {
  *              not be linked), opens PR octo/demo#13 (`gh pr create`) and reads Jira ticket DEMO-7
  *              on acme.atlassian.net through the Atlassian MCP, each a tool call needing approval
  *              in "Ask before tools" mode
+ * - "mcp"      calls nimis's own MCP tools through the same handlers a real session's MCP server
+ *              uses: links octo/demo#21 to the thread as "reviewing" (`mcp__nimis__link`), then
+ *              lists the threads (`mcp__nimis__list_threads`), each needing approval in "Ask
+ *              before tools" mode
  * - "quiet"    moves no usage limit by a whole point, so no usage report is sent (on a plan, every
  *              other completed turn moves the 5-hour limit 4 points and the weekly one 1 point)
  * - nimis's resume note (after a restart) calls Bash again, like "tool"
@@ -155,7 +159,7 @@ export class FakeRunner implements AgentRunner {
     });
   }
 
-  private toolResult(toolUseId: string, content: string | Record<string, unknown>[], isError: boolean, parentToolUseId: string | null = null): void {
+  private toolResult(toolUseId: string, content: ToolOutput, isError: boolean, parentToolUseId: string | null = null): void {
     this.emit({
       type: "user",
       parent_tool_use_id: parentToolUseId,
@@ -190,8 +194,16 @@ export class FakeRunner implements AgentRunner {
         ...fields,
       });
 
-    /** Calls a tool, asking for approval first when the permission mode requires it. Returns whether it ran. */
-    const callTool = async (id: string, name: string, input: Record<string, unknown>, output: string | Record<string, unknown>[]): Promise<boolean> => {
+    /**
+     * Calls a tool, asking for approval first when the permission mode requires it. Returns whether it
+     * ran. `output` may be a function that runs the tool once it's allowed, as an MCP server would.
+     */
+    const callTool = async (
+      id: string,
+      name: string,
+      input: Record<string, unknown>,
+      output: ToolOutput | (() => Promise<{ content: ToolOutput; isError?: boolean }>),
+    ): Promise<boolean> => {
       let allowed = true;
       let denial = "";
       if (this.needsApproval(name)) {
@@ -201,7 +213,12 @@ export class FakeRunner implements AgentRunner {
       }
       if (abort.signal.aborted) throw new Error("interrupted");
       await wait(300);
-      this.toolResult(id, allowed ? output : denial, !allowed);
+      if (!allowed) this.toolResult(id, denial, true);
+      else if (typeof output === "function") {
+        const ran = await output();
+        if (abort.signal.aborted) throw new Error("interrupted");
+        this.toolResult(id, ran.content, !!ran.isError);
+      } else this.toolResult(id, output, false);
       return allowed;
     };
 
@@ -217,7 +234,17 @@ export class FakeRunner implements AgentRunner {
         return;
       }
 
-      if (lower.includes("tools")) {
+      if (lower.includes("mcp")) {
+        steps++;
+        const link = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { target: "octo/demo#21", role: "reviewing" } };
+        const list = { id: `toolu_${randomUUID().slice(0, 8)}`, input: {} };
+        this.assistant([{ type: "text", text: "I'll link the PR I'm reviewing." }, { type: "tool_use", id: link.id, name: "mcp__nimis__link", input: link.input }]);
+        await callTool(link.id, "mcp__nimis__link", link.input, () => this.hooks.nimis.call("link", link.input));
+        this.assistant([{ type: "tool_use", id: list.id, name: "mcp__nimis__list_threads", input: list.input }]);
+        await callTool(list.id, "mcp__nimis__list_threads", list.input, () => this.hooks.nimis.call("list_threads", list.input));
+        await wait(300);
+        this.assistant([{ type: "text", text: "I linked octo/demo#21 for review and looked at the other threads." }]);
+      } else if (lower.includes("tools")) {
         steps++;
         const bash = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: "git status --short", description: "Show changed files" } };
         const edit = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { file_path: "README.md", old_string: "hi", new_string: "hello" } };
@@ -345,6 +372,9 @@ export function useFakeTranscriptFile(file: string): void {
   if (!existsSync(file)) return;
   for (const [id, uuids] of Object.entries(JSON.parse(readFileSync(file, "utf8")) as Record<string, string[]>)) transcripts.set(id, uuids);
 }
+
+/** A tool result's content: plain text, or content blocks as MCP tools return. */
+type ToolOutput = string | Record<string, unknown>[];
 
 /** The fake account's plan usage, shared by every fake session like a real account's is. */
 interface FakeWindow {

@@ -1,0 +1,317 @@
+import { describe, expect, it, vi } from "vitest";
+// The MCP SDK comes with the Agent SDK, which serves nimis's tools through it.
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { StoredEvent } from "@shared/types";
+import { makeProject, sh, waitFor } from "../test/helpers";
+import { nimisMcp, recentMessages } from "./mcp";
+
+/** A project whose origin is acme/app on GitHub, with one local thread that has finished its first turn. */
+async function setUp(prompt = "hello") {
+  const t = await makeProject();
+  sh(t.repo, "remote", "add", "origin", "https://github.com/acme/app.git");
+  const self = await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local", permissionMode: "bypassPermissions" });
+  await waitFor(() => t.statusOf(self.id) === "idle", "the first turn");
+  const tools = nimisMcp(t.backend, self.id);
+  /** Calls a tool as the thread's session would, and returns its text. Fails the test if the tool reported an error. */
+  const call = async (name: string, input: Record<string, unknown> = {}) => {
+    const result = await tools.call(name, input);
+    if (result.isError) throw new Error(`${name} failed: ${result.content[0].text}`);
+    return result.content[0].text;
+  };
+  const json = async (name: string, input: Record<string, unknown> = {}) => JSON.parse(await call(name, input));
+  /** Calls a tool expecting it to fail, and returns its error text. */
+  const fails = async (name: string, input: Record<string, unknown> = {}) => {
+    const result = await tools.call(name, input);
+    expect(result.isError).toBe(true);
+    return result.content[0].text;
+  };
+  /** Another local thread in the project, finished with its first turn. */
+  const other = async (prompt = "other work") => {
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the other thread's first turn");
+    return thread.id;
+  };
+  const userTexts = (id: string) => t.backend.getEvents(id).flatMap((e) => (e.event.kind === "user" ? [e.event.text] : []));
+  return { ...t, self: self.id, tools, call, json, fails, other, userTexts };
+}
+
+describe("nimis MCP server", () => {
+  it("serves every tool over MCP, as the session sees them", async () => {
+    const t = await setUp();
+    const warn = vi.spyOn(process, "emitWarning");
+    const server = t.tools.server();
+    expect(server).toMatchObject({ type: "sdk", name: "nimis" });
+    // The SDK's own MCP client, connected in memory as the Agent SDK connects the session.
+    const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
+    await server.instance.connect(serverSide);
+    const client = new Client({ name: "test", version: "1" });
+    await client.connect(clientSide);
+    const { tools } = await client.listTools();
+    expect(tools.map((tool) => tool.name)).toEqual([
+      "current_thread",
+      "list_projects",
+      "list_threads",
+      "get_thread",
+      "create_thread",
+      "send_message",
+      "interrupt_thread",
+      "settle_thread",
+      "unsettle_thread",
+      "rename_thread",
+      "link",
+      "unlink",
+      "set_link_role",
+      "get_usage",
+    ]);
+    // A tool whose schema couldn't be converted would be left out, with a warning.
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+    expect(tools.find((tool) => tool.name === "get_thread")).toMatchObject({ inputSchema: { required: ["threadId"] }, annotations: { readOnlyHint: true } });
+    expect(tools.find((tool) => tool.name === "interrupt_thread")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+    expect(client.getInstructions()).toMatch(/nimis is the app running this session/);
+
+    const result = (await client.callTool({ name: "current_thread", arguments: {} })) as { content: { text: string }[] };
+    expect(JSON.parse(result.content[0].text)).toMatchObject({ id: t.self, you: true });
+    expect(await client.callTool({ name: "link", arguments: {} })).toMatchObject({ isError: true });
+    await client.close();
+  });
+
+  it("checks a call's input as the server does", async () => {
+    const t = await setUp();
+    expect(await t.fails("link", {})).toMatch(/target/);
+    expect(await t.fails("set_link_role", { link: "#1", role: "watching" })).toMatch(/role/);
+    expect(await t.fails("delete_thread", { threadId: t.self })).toMatch(/Unknown tool/);
+    expect(await t.fails("get_thread", { threadId: "nope" })).toMatch(/No thread has the id "nope"/);
+  });
+});
+
+describe("reading", () => {
+  it("shows the calling thread, the projects and the threads", async () => {
+    const t = await setUp("Review #12");
+    const second = await t.other();
+    await t.backend.settleThread(second);
+
+    const current = await t.json("current_thread");
+    const title = t.thread(t.self)!.title;
+    expect(current).toMatchObject({ id: t.self, title, project: t.project.name, status: "idle", you: true });
+    expect(current.links).toEqual([{ ref: "acme/app#12", kind: "issue", role: "reviewing", url: "https://github.com/acme/app/issues/12" }]);
+    expect(current.recentMessages).toBeUndefined();
+
+    expect(await t.json("list_projects")).toEqual([{ id: t.project.id, name: t.project.name, path: t.repo, activeThreads: 1 }]);
+
+    // Settled threads only when asked for.
+    expect(await t.json("list_threads")).toEqual([
+      { id: t.self, title, project: t.project.name, status: "idle", you: true, links: ["acme/app#12: issue, reviewing"] },
+    ]);
+    const all = await t.json("list_threads", { includeSettled: true, project: t.project.name.toUpperCase() });
+    expect(all.map((th: { id: string; settled?: boolean }) => [th.id, !!th.settled])).toEqual(
+      expect.arrayContaining([
+        [t.self, false],
+        [second, true],
+      ]),
+    );
+    expect(await t.fails("list_threads", { project: "nope" })).toMatch(/No project is "nope"/);
+  });
+
+  it("shows another thread's last few messages, shortened", async () => {
+    const t = await setUp();
+    const second = await t.other("x".repeat(500));
+    t.backend.sendMessage(second, "fail now");
+    await waitFor(() => t.statusOf(second) === "error", "the failed turn");
+
+    const thread = await t.json("get_thread", { threadId: second });
+    expect(thread).toMatchObject({ id: second, status: "error", error: "error during execution", model: "fake-agent", permissionMode: "bypassPermissions" });
+    expect(thread.you).toBeUndefined();
+    expect(thread.recentMessages).toEqual([
+      { from: "user", text: `${"x".repeat(400)}…` },
+      { from: "assistant", text: `You said: ${"x".repeat(390)}…` },
+      { from: "user", text: "fail now" },
+    ]);
+  });
+
+  it("picks the last messages from the timeline, leaving out tool calls and subagents", () => {
+    const at = (event: StoredEvent["event"], seq: number): StoredEvent => ({ seq, threadId: "t", at: 0, event });
+    const assistant = (content: unknown[], parent: string | null = null) => ({ kind: "sdk" as const, message: { type: "assistant", parent_tool_use_id: parent, message: { content } } });
+    const events = [
+      { kind: "user" as const, text: "first" },
+      assistant([{ type: "text", text: "a reply" }, { type: "tool_use", id: "1", name: "Bash", input: {} }]),
+      assistant([{ type: "tool_use", id: "2", name: "Bash", input: {} }]),
+      assistant([{ type: "text", text: "from a subagent" }], "task"),
+      { kind: "sdk" as const, message: { type: "result", subtype: "success" } },
+      { kind: "error" as const, text: "The session ended." },
+      ...Array.from({ length: 5 }, (_, i) => ({ kind: "user" as const, text: `later ${i}` })),
+    ].map(at);
+    expect(recentMessages(events.slice(0, 6))).toEqual([
+      { from: "user", text: "first" },
+      { from: "assistant", text: "a reply" },
+      { from: "nimis", text: "Error: The session ended." },
+    ]);
+    expect(recentMessages(events).map((m) => m.text)).toEqual(["a reply", "Error: The session ended.", "later 0", "later 1", "later 2", "later 3", "later 4"].slice(1));
+  });
+
+  it("shows plan usage and the thread's cost", async () => {
+    const t = await setUp();
+    const usage = await t.json("get_usage");
+    expect(usage.limits).toEqual([
+      { limit: "5-hour", used: expect.stringMatching(/^\d+%$/), resetsAt: expect.any(String) },
+      { limit: "Weekly", used: expect.stringMatching(/^\d+%$/), resetsAt: expect.any(String) },
+    ]);
+    expect(usage.thisThreadCostUsd).toBe(0.01);
+  });
+});
+
+describe("steering threads", () => {
+  it("starts a thread in this thread's project, in a worktree, at the user's default permission mode", async () => {
+    const t = await setUp();
+    // Creating the worktree fetches from origin, which here is a made-up GitHub repository.
+    sh(t.repo, "remote", "remove", "origin");
+    const created = await t.json("create_thread", { prompt: "Fix the flaky test", title: "Flaky test", effort: "low" });
+    expect(created).toMatchObject({ title: "Flaky test", project: t.project.name, status: "creating" });
+    await waitFor(() => t.statusOf(created.id) === "idle", "the new thread's first turn");
+    const thread = t.thread(created.id)!;
+    expect(thread).toMatchObject({ workspace: "worktree", permissionMode: "default", effort: "low", titleSource: "user" });
+    expect(thread.worktreePath).toBeTruthy();
+    // It says who sent it, so the new thread (and the user) can tell it isn't the user's.
+    expect(t.userTexts(created.id)).toEqual([`Fix the flaky test\n\n(Sent by another nimis thread, id ${t.self}.)`]);
+
+    expect(await t.fails("create_thread", { prompt: "x", project: "nope" })).toMatch(/No project/);
+    // Empty before the note saying who sent it, so not sent.
+    expect(await t.fails("create_thread", { prompt: "  " })).toMatch(/empty/);
+  });
+
+  it("sends messages to other threads, not itself, queueing behind a running turn and taking a settled one back", async () => {
+    const t = await setUp();
+    expect(await t.fails("send_message", { threadId: t.self, text: "hi" })).toMatch(/itself/);
+    expect(await t.fails("send_message", { threadId: t.self, text: " " })).toMatch(/itself/);
+
+    const second = await t.other();
+    expect(await t.fails("send_message", { threadId: second, text: "\n" })).toMatch(/empty/);
+    expect(await t.call("send_message", { threadId: second, text: "run the tests" })).toBe("Sent.");
+    await waitFor(() => t.statusOf(second) === "idle" && t.results(second).length === 2, "the second turn");
+    expect(t.userTexts(second).at(-1)).toBe(`run the tests\n\n(Sent by another nimis thread, id ${t.self}.)`);
+
+    t.backend.sendMessage(second, "slow");
+    expect(await t.call("send_message", { threadId: second, text: "then this" })).toMatch(/Queued/);
+
+    await waitFor(() => t.statusOf(second) === "idle", "the queued turn");
+    await t.backend.settleThread(second);
+    await t.call("send_message", { threadId: second, text: "back to work" });
+    expect(t.thread(second)!.settledAt).toBeNull();
+  });
+
+  it("interrupts other threads' turns, not its own", async () => {
+    const t = await setUp();
+    expect(await t.fails("interrupt_thread", { threadId: t.self })).toMatch(/itself/);
+    const second = await t.other();
+    expect(await t.call("interrupt_thread", { threadId: second })).toMatch(/Nothing to stop: the thread is idle/);
+    t.backend.sendMessage(second, "slow");
+    expect(await t.call("interrupt_thread", { threadId: second })).toBe("Stopped its current turn.");
+    await waitFor(() => t.statusOf(second) === "idle", "the stopped turn");
+    expect(t.eventKinds(second)).toContain("interrupted");
+  });
+
+  it("settles and unsettles other threads at once", async () => {
+    const t = await setUp();
+    const second = await t.other();
+    expect(await t.call("settle_thread", { threadId: second })).toBe("Settled.");
+    expect(t.thread(second)!.settledAt).not.toBeNull();
+    expect(await t.call("settle_thread", { threadId: second })).toBe("Already settled.");
+    expect(await t.call("unsettle_thread", { threadId: second })).toBe("Unsettled.");
+    expect(t.thread(second)!.settledAt).toBeNull();
+    expect(await t.call("unsettle_thread", { threadId: second })).toMatch(/isn't settled/);
+  });
+
+  it("settles its own thread once the turn it asked in ends", async () => {
+    const t = await setUp();
+    t.backend.sendMessage(t.self, "slow");
+    expect(await t.call("settle_thread")).toMatch(/when its current turn ends/);
+    expect(t.thread(t.self)!.settledAt).toBeNull();
+    await waitFor(() => t.thread(t.self)!.settledAt !== null, "the thread to settle");
+    expect(t.statusOf(t.self)).toBe("idle");
+    expect(t.results(t.self)).toHaveLength(2);
+  });
+
+  it("doesn't settle its own thread if the turn fails or is stopped, or a message or an unsettle comes first", async () => {
+    const t = await setUp();
+    const settleDuring = async (text: string, meanwhile: () => unknown | Promise<unknown>) => {
+      const turns = t.results(t.self).length;
+      t.backend.sendMessage(t.self, text);
+      await t.call("settle_thread");
+      await meanwhile();
+      await waitFor(() => !["running", "awaiting-approval"].includes(t.statusOf(t.self)!) && t.results(t.self).length > turns, "the turn");
+      // Long enough for a settle on the turn's end to have happened.
+      await new Promise((r) => setTimeout(r, 50));
+      expect(t.thread(t.self)!.settledAt).toBeNull();
+    };
+    await settleDuring("slow fail", () => {});
+    await settleDuring("slow", () => t.backend.interruptThread(t.self));
+    await settleDuring("slow", () => t.backend.sendMessage(t.self, "one more thing"));
+    await waitFor(() => t.statusOf(t.self) === "idle", "the follow-up");
+    await settleDuring("slow", () => t.backend.unsettleThread(t.self));
+    // Asked again in a later turn, it does.
+    t.backend.sendMessage(t.self, "slow");
+    await t.call("settle_thread");
+    await waitFor(() => t.thread(t.self)!.settledAt !== null, "the thread to settle");
+  });
+
+  it("renames threads, and hands naming back with an empty title", async () => {
+    const t = await setUp();
+    expect(await t.call("rename_thread", { title: "MCP work" })).toBe("Renamed.");
+    expect(t.thread(t.self)).toMatchObject({ title: "MCP work", titleSource: "user" });
+    expect(await t.call("rename_thread", { threadId: t.self, title: " " })).toMatch(/name it again/);
+    expect(t.thread(t.self)!.titleSource).toBe("auto");
+  });
+});
+
+describe("linking", () => {
+  it("links, re-roles and unlinks as the agent, by ref", async () => {
+    const t = await setUp();
+    const second = await t.other();
+    expect(await t.json("link", { target: "#21", role: "reviewing" })).toEqual({
+      ref: "acme/app#21",
+      kind: "issue",
+      role: "reviewing",
+      url: "https://github.com/acme/app/issues/21",
+    });
+    await t.call("link", { target: "https://github.com/acme/app/pull/22", threadId: second });
+    expect(t.thread(second)!.links.map((l) => `${l.ref} ${l.kind} ${l.role} ${l.source}`)).toEqual(["acme/app#22 github-pr implementing agent"]);
+
+    expect(await t.call("set_link_role", { link: "#21", role: "implementing" })).toBe("acme/app#21 is now implementing.");
+    expect(t.thread(t.self)!.links.map((l) => `${l.role} ${l.source}`)).toEqual(["implementing agent"]);
+
+    await t.call("link", { target: "other/lib#21" });
+    expect(await t.fails("unlink", { link: "#21" })).toMatch(/Several links are #21: acme\/app#21, other\/lib#21/);
+    expect(await t.fails("unlink", { link: "#5" })).toMatch(/no link #5/);
+    expect(await t.call("unlink", { link: "ACME/app#21" })).toBe("Removed acme/app#21.");
+    expect(t.thread(t.self)!.links.map((l) => l.ref)).toEqual(["other/lib#21"]);
+    // Removed by the agent, so detection leaves it out.
+    t.backend.sendMessage(t.self, "look at #21");
+    await waitFor(() => t.statusOf(t.self) === "idle" && t.results(t.self).length === 2, "the turn");
+    expect(t.thread(t.self)!.links.map((l) => l.ref)).toEqual(["other/lib#21"]);
+
+    expect(await t.fails("link", { target: "not a link" })).toMatch(/isn't a GitHub issue or PR/);
+  });
+});
+
+describe("the fake agent's mcp trigger", () => {
+  it("calls the link and list_threads tools through the same handlers, each with an approval in Ask mode", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "mcp", workspace: "local", permissionMode: "default" });
+    for (const tool of ["mcp__nimis__link", "mcp__nimis__list_threads"]) {
+      await waitFor(() => t.backend.pendingApprovals().length === 1, `the ${tool} approval`);
+      const [approval] = t.backend.pendingApprovals();
+      expect(approval.toolName).toBe(tool);
+      t.backend.resolveApproval(approval.id, true);
+    }
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
+    expect(t.thread(thread.id)!.links.map((l) => `${l.ref} ${l.role} ${l.source}`)).toEqual(["octo/demo#21 reviewing agent"]);
+    const results = t.backend.getEvents(thread.id).flatMap((e) => {
+      const m = e.event.kind === "sdk" ? (e.event.message as { type: string; message?: { content?: { type: string; content?: unknown; is_error?: boolean }[] } }) : null;
+      return m?.type === "user" ? (m.message?.content ?? []).filter((b) => b.type === "tool_result") : [];
+    });
+    expect(results.map((r) => r.is_error)).toEqual([false, false]);
+    const listed = JSON.parse((results[1].content as { text: string }[])[0].text);
+    expect(listed).toEqual([expect.objectContaining({ id: thread.id, you: true, links: ["octo/demo#21: issue, reviewing"] })]);
+  });
+});

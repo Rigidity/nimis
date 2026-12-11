@@ -63,6 +63,7 @@ import {
   pickGitHubRepo,
   type ToolCall,
 } from "./links";
+import { nimisMcp } from "./mcp";
 import { type AgentRunner, readTranscript, type RunnerFactory, ThreadRunner, type TranscriptReader } from "./runner";
 import { answeredUuids, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost } from "./usage";
@@ -273,6 +274,8 @@ export class Backend {
   private githubRepoLookups = new Map<string, Promise<string | null>>();
   /** Tool calls that may show a link once their result arrives (see mayLink), by thread and tool-use id. */
   private linkCalls = new Map<string, Map<string, ToolCall>>();
+  /** Threads whose agent settled them through nimis's tools: they're settled once their turn ends (see settleWhenTurnEnds). */
+  private settleAfterTurn = new Set<string>();
 
   constructor(
     private store: Store,
@@ -645,6 +648,10 @@ export class Backend {
     return this.store.listThreads(projectId);
   }
 
+  getThread(threadId: string): Thread | undefined {
+    return this.store.getThread(threadId);
+  }
+
   /** Reorders without touching `updatedAt`: moving a thread isn't activity in it. */
   reorderThreads(projectId: string, ids: string[]): void {
     this.store.reorderThreads(projectId, ids);
@@ -891,7 +898,9 @@ export class Backend {
     this.checkCanSend(thread);
     const trimmed = text.trim();
     if (!trimmed) return;
-    // Writing to a settled thread means you're back on it.
+    // Writing to a settled thread means you're back on it, and to one about to settle, that it isn't
+    // done, even if the message waits in the queue.
+    this.settleAfterTurn.delete(threadId);
     if (thread.settledAt !== null) this.unsettleThread(threadId);
     const waiting = this.store.listQueue(threadId).length > 0 && !this.queuePaused.has(threadId);
     if (!this.resumes.has(threadId) && (isBusy(thread.status) || waiting)) {
@@ -1102,6 +1111,7 @@ export class Backend {
       const thread = this.mustThread(threadId);
       const created: AgentRunner = (runner = this.createRunner(thread, {
         onMessage: (m) => this.onSdkMessage(threadId, m),
+        nimis: nimisMcp(this, threadId),
         requestApproval: (toolName, input, toolUseId, reason, signal) =>
           this.requestApproval(threadId, toolName, input, toolUseId, reason, signal),
         onExit: (error) => {
@@ -1176,8 +1186,16 @@ export class Backend {
     }
     // Subagents (reviewers, explorers) read plenty of PRs and tickets that aren't the thread's.
     if ((message.type === "assistant" || message.type === "user") && !message.parent_tool_use_id) this.detectInToolCalls(threadId, message);
-    // A finished turn may have shown what the thread is really about.
-    if (message.type === "result" && !this.pending.has(threadId)) void this.autoRetitle(threadId);
+    if (message.type === "result" && !this.pending.has(threadId)) {
+      // The agent settled its own thread during this turn; a failed turn leaves it for the user to see,
+      // and messages still queued for it mean it isn't done.
+      if (this.settleAfterTurn.delete(threadId) && !resultFailed(message) && !this.store.listQueue(threadId).length) {
+        this.settleThread(threadId).catch((err) => console.warn(`[nimis] Couldn't settle thread ${threadId}: ${errorMessage(err)}`));
+        return;
+      }
+      // A finished turn may have shown what the thread is really about.
+      void this.autoRetitle(threadId);
+    }
     if (message.type === "result") this.afterResult(threadId, resultFailed(message));
   }
 
@@ -1293,6 +1311,8 @@ export class Backend {
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
     this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
     this.interrupted.add(threadId);
+    // Stopped by hand, the thread isn't done; it shouldn't settle when the turn ends.
+    this.settleAfterTurn.delete(threadId);
     await runner.interrupt();
   }
 
@@ -1448,9 +1468,23 @@ export class Backend {
     await this.stopRunner(threadId);
   }
 
+  /**
+   * Settles a thread once its current turn ends, for an agent settling its own thread: settling now
+   * would stop the session in the middle of the tool call. A thread that isn't working settles now.
+   * It doesn't settle if the turn fails or is stopped, the session ends, or a message or an unsettle
+   * arrives first.
+   */
+  settleWhenTurnEnds(threadId: string): Promise<void> {
+    const thread = this.mustThread(threadId);
+    if (!isBusy(thread.status) || !this.runners.has(threadId)) return this.settleThread(threadId);
+    this.settleAfterTurn.add(threadId);
+    return Promise.resolve();
+  }
+
   /** Takes a thread back from the settled threads, to the top of its project. */
   unsettleThread(threadId: string): void {
     const thread = this.mustThread(threadId);
+    this.settleAfterTurn.delete(threadId);
     if (thread.settledAt === null) return;
     // Cleanup may be deleting it right now; taking it back must not leave you a thread about to vanish.
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
@@ -1822,6 +1856,7 @@ export class Backend {
     this.runners.delete(threadId);
     this.pending.delete(threadId);
     this.linkCalls.delete(threadId);
+    this.settleAfterTurn.delete(threadId);
     this.interrupted.delete(threadId);
     this.reportingSessions.delete(threadId);
     this.clearPartial(threadId);
