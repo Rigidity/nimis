@@ -89,7 +89,7 @@ describe("nimis MCP server", () => {
 
 describe("reading", () => {
   it("shows the calling thread, the projects and the threads", async () => {
-    const t = await setUp("Review #12");
+    const t = await setUp("Review PR #12");
     const second = await t.other();
     await t.backend.settleThread(second);
 
@@ -418,7 +418,7 @@ describe("linking", () => {
     expect(await t.call("unlink", { link: "#21" })).toBe("Removed acme/app#21.");
     expect(t.thread(t.self)!.links.map((l) => l.ref)).toEqual(["other/lib#21"]);
     // Removed by the agent, so detection leaves it out.
-    t.backend.sendMessage(t.self, "look at #21");
+    t.backend.sendMessage(t.self, "look at issue #21");
     await waitFor(() => t.statusOf(t.self) === "idle" && t.results(t.self).length === 2, "the turn");
     expect(t.thread(t.self)!.links.map((l) => l.ref)).toEqual(["other/lib#21"]);
 
