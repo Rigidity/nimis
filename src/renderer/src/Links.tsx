@@ -2,7 +2,7 @@
 // row, rows in its timeline, and chips for such URLs in messages. linkView.ts holds the logic.
 
 import { ChevronDown, CircleCheck, CircleCheckBig, CircleDot, Copy, ExternalLink, Eye, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Hammer, Plus, Ticket, X, type LucideIcon } from "lucide-react";
-import { type ComponentProps, createContext, type ReactNode, useContext, useRef, useState } from "react";
+import { type ComponentProps, createContext, isValidElement, type ReactNode, useContext, useRef, useState } from "react";
 import { toast } from "sonner";
 import { defaultComponents, type ExtraProps } from "streamdown";
 import type { GitHubState, LinkKind, ThreadLink } from "@shared/types";
@@ -276,8 +276,15 @@ function ResponseLink(props: ComponentProps<"a"> & ExtraProps) {
   const { jiraSites } = useContext(LinksContext);
   const item = urlItem(props.href, jiraSites);
   if (!item) return <DefaultLink {...props} />;
-  const text = typeof props.children === "string" ? writtenText(props.children, item) : props.children;
-  return <UrlChip item={item} text={text} />;
+  const plain = plainText(props.children);
+  return <UrlChip item={item} text={plain !== null && writtenText(plain, item) === null ? null : props.children} />;
+}
+
+/** A link's text when it's plain, or one element (such as inline code) holding plain text; else null. */
+function plainText(children: ReactNode): string | null {
+  if (typeof children === "string") return children;
+  if (isValidElement<{ children?: ReactNode }>(children) && typeof children.props.children === "string") return children.props.children;
+  return null;
 }
 
 /** Streamdown components for messages: see ResponseLink. */
