@@ -3,17 +3,17 @@
 import {
   createSdkMcpServer,
   getSessionMessages,
+  type McpSdkServerConfigWithInstance,
   type PermissionResult,
   query,
   type Query,
   type SDKUserMessage,
+  tool,
 } from "@anthropic-ai/claude-agent-sdk";
-import { BROWSER_SERVER, type EffortLevel, type PermissionMode, type Thread } from "@shared/types";
+import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import type { ImageMediaType } from "../attachments";
-import { BROWSER_INSTRUCTIONS } from "../browserTools";
-import { NIMIS_SERVER } from "../mcp";
 import type { Transcript } from "../resume";
-import { type AgentInput, type AgentRunner, type ApprovalDecision, forkPrompt, type RunnerHooks, type SafetyCheck } from "../runner";
+import { type AgentInput, type AgentRunner, type ApprovalDecision, forkPrompt, type RunnerHooks, type SafetyCheck, type ToolServer } from "../runner";
 import { claudeEvents } from "./events";
 
 /** A push-based async iterable used as the streaming prompt for a Claude Code session. */
@@ -132,12 +132,7 @@ export class ClaudeRunner implements AgentRunner {
         // Stream text as it is written; the backend relays it without storing it.
         includePartialMessages: true,
         // nimis's tools, and the browser's when the host has one; calls to them go through canUseTool like any other tool's.
-        mcpServers: {
-          [NIMIS_SERVER]: hooks.nimis.server(),
-          ...(hooks.browserTools && {
-            [BROWSER_SERVER]: createSdkMcpServer({ name: BROWSER_SERVER, version: "1.0.0", instructions: BROWSER_INSTRUCTIONS, tools: hooks.browserTools }),
-          }),
-        },
+        mcpServers: Object.fromEntries([hooks.nimis.server(), ...(hooks.browser ? [hooks.browser] : [])].map((server) => [server.name, mcpServer(server)])),
         // Sub-agents' text and thinking too, not only their tool calls, so their whole chat can be shown.
         forwardSubagentText: true,
         canUseTool: (toolName, input, options) => {
@@ -199,6 +194,23 @@ export class ClaudeRunner implements AgentRunner {
     this.q.close();
     return this.exited;
   }
+}
+
+/** What an SDK tool's handler returns, which an AgentToolResult already is. */
+type CallToolResult = Awaited<ReturnType<Parameters<typeof tool>[3]>>;
+
+/** Tools as an in-process MCP server, whose tools Claude Code names `mcp__<server>__<tool>`. */
+export function mcpServer(server: ToolServer): McpSdkServerConfigWithInstance {
+  return createSdkMcpServer({
+    name: server.name,
+    version: "1.0.0",
+    instructions: server.instructions,
+    tools: server.tools.map((t) =>
+      tool(t.name, t.description, t.shape, (args) => t.run(args) as Promise<CallToolResult>, {
+        annotations: { readOnlyHint: !!t.readOnly, destructiveHint: !!t.destructive, openWorldHint: !!t.openWorld },
+      }),
+    ),
+  });
 }
 
 function toPermissionResult(decision: ApprovalDecision): PermissionResult {

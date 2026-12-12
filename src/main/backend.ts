@@ -1950,7 +1950,7 @@ export class Backend {
         nimis: nimisMcp(this, threadId),
         requestApproval: (toolName, input, toolUseId, reason, signal, agentId, safetyCheck) =>
           this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck),
-        browserTools: this.options.browser && browserTools(threadId, thread.projectId, this.options.browser),
+        browser: this.options.browser && browserTools(threadId, thread.projectId, this.options.browser),
         onExit: (error) => {
           // A session stopped earlier can finish exiting after a new one has started; leave that one be.
           if (this.runners.has(threadId) && this.runners.get(threadId) !== created) return;

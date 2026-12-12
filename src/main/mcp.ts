@@ -1,21 +1,21 @@
-// nimis's own MCP server, given to every thread's session so its agent can see and steer other
-// threads and link what it works on. The SDK names the tools `mcp__nimis__<name>`.
+// nimis's own tools, given to every thread's session so its agent can see and steer other threads
+// and link what it works on. Timelines name them `mcp__nimis__<name>`, as Claude Code does.
 //
 // The tools are plain handlers over the Backend (see TOOLS), so tests and the fake agent call the
 // same code the real session does, through `NimisMcp.call`.
 
-import { createSdkMcpServer, type McpSdkServerConfigWithInstance, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import { formatPercent, isBusy, leastPermissive, PERMISSION_MODES, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
 import { allModels, PROVIDER_IDS, type ProviderId } from "@shared/providers";
 import { withSenderNote } from "@shared/threadRefs";
 import type { Backend } from "./backend";
+import type { ToolServer } from "./runner";
 import { truncate } from "./titler";
 
 /** The server's name in `mcpServers`, and so the middle of its tools' names. */
 export const NIMIS_SERVER = "nimis";
 
-/** A tool's result as MCP returns it: text, flagged when the call failed. */
+/** A tool's result: text, flagged when the call failed. */
 export type NimisToolResult = {
   content: { type: "text"; text: string }[];
   isError?: boolean;
@@ -23,8 +23,8 @@ export type NimisToolResult = {
 
 /** nimis's tools for one thread's session. */
 export interface NimisMcp {
-  /** A new in-process MCP server for the session; each session gets its own. */
-  server(): McpSdkServerConfigWithInstance;
+  /** The tools, for a session; each session gets its own. */
+  server(): ToolServer;
   /** Calls a tool by its short name ("list_threads"), validating the input as the server does. */
   call(name: NimisToolName, input: Record<string, unknown>): Promise<NimisToolResult>;
 }
@@ -311,16 +311,18 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
   const caller: Caller = { backend, self: threadId };
   const entries = Object.entries(TOOLS) as [NimisToolName, ToolDef<z.ZodRawShape>][];
   return {
-    server: () =>
-      createSdkMcpServer({
-        name: NIMIS_SERVER,
-        instructions: INSTRUCTIONS,
-        tools: entries.map(([name, d]) =>
-          tool(name, d.description, d.shape, (args) => runTool(d, caller, args), {
-            annotations: { readOnlyHint: !!d.readOnly, destructiveHint: !!d.destructive, openWorldHint: false },
-          }),
-        ),
-      }),
+    server: () => ({
+      name: NIMIS_SERVER,
+      instructions: INSTRUCTIONS,
+      tools: entries.map(([name, d]) => ({
+        name,
+        description: d.description,
+        shape: d.shape,
+        readOnly: d.readOnly,
+        destructive: d.destructive,
+        run: (args) => runTool(d, caller, args),
+      })),
+    }),
     call: async (name, input) => {
       const d: ToolDef<z.ZodRawShape> = TOOLS[name];
       const parsed = z.object(d.shape).safeParse(input);

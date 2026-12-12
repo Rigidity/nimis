@@ -2,7 +2,7 @@
 // has a runner (src/main/claude/runner.ts for Claude Code) that drives its sessions and turns what
 // they report into AgentEvents; the backend never sees a provider's own messages.
 
-import type { SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
+import type { z } from "zod";
 import type { EffortLevel, ForkOrigin, PermissionMode, Thread, ThreadEvent, UsageWindow } from "@shared/types";
 import { shortCommit } from "@shared/types";
 import type { NimisMcp } from "./mcp";
@@ -42,6 +42,33 @@ export type ApprovalDecision = { allow: true; input: Record<string, unknown> } |
  */
 export type SafetyCheck = "check" | "wide-removal";
 
+/** A tool's result, shaped as MCP shapes one: text and images, flagged when the call failed. */
+export interface AgentToolResult {
+  content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[];
+  isError?: boolean;
+}
+
+/** A tool nimis gives a session, which each provider's runner offers its agent in its own way. */
+export interface AgentTool {
+  name: string;
+  description: string;
+  /** Its arguments. A runner validates them against this before calling `run`. */
+  shape: z.ZodRawShape;
+  /** Reads only; otherwise it may change things (destructive if `destructive`). */
+  readOnly?: boolean;
+  destructive?: boolean;
+  /** Reaches outside nimis (the web, say). */
+  openWorld?: boolean;
+  run(args: Record<string, unknown>): Promise<AgentToolResult>;
+}
+
+/** A named set of tools, with instructions for using them: nimis's own, or the browser's. */
+export interface ToolServer {
+  name: string;
+  instructions: string;
+  tools: AgentTool[];
+}
+
 export interface RunnerHooks {
   onEvent(event: AgentEvent): void;
   /** Asks the user to approve a tool call; resolves with their decision. */
@@ -61,10 +88,10 @@ export interface RunnerHooks {
   ): Promise<ApprovalDecision>;
   /** The session ended, either because it was stopped or because it failed. */
   onExit(error: Error | null): void;
-  /** nimis's own tools for this thread, served to the session as the "nimis" MCP server. */
+  /** nimis's own tools for this thread. */
   nimis: NimisMcp;
   /** Tools that drive the thread's embedded browser (see browserTools.ts), if the host has one. */
-  browserTools?: SdkMcpToolDefinition<any>[];
+  browser?: ToolServer;
 }
 
 /** A message as a session is sent it: its text (with any attached files' paths listed), and its images. */

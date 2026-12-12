@@ -12,7 +12,8 @@ const session = vi.hoisted(() => ({
   backgroundTasks: vi.fn(async () => true),
 }));
 
-vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
+vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@anthropic-ai/claude-agent-sdk")>()),
   query: ({ options }: { options: Record<string, unknown> }) => {
     session.options = options;
     let close!: () => void;
@@ -65,12 +66,12 @@ const thread: Thread = {
 
 describe("ClaudeRunner", () => {
   it("starts the session at the thread's model and effort, and changes a live session's effort", async () => {
-    const server = { type: "sdk", name: "nimis" } as unknown as ReturnType<NimisMcp["server"]>;
+    const server = { name: "nimis", instructions: "nimis's tools", tools: [] };
     const nimis: NimisMcp = { server: vi.fn(() => server), call: async () => ({ content: [] }) };
     const runner = new ClaudeRunner(thread, { onEvent: () => {}, requestApproval: async () => ({ allow: false, message: "" }), onExit: () => {}, nimis });
     expect(session.options).toMatchObject({ model: "claude-opus-5-5", effort: "high", permissionMode: "default" });
     // nimis's own tools are served to the session, from a server made for it.
-    expect(session.options?.mcpServers).toEqual({ nimis: server });
+    expect(session.options?.mcpServers).toEqual({ nimis: expect.objectContaining({ type: "sdk", name: "nimis" }) });
     expect(nimis.server).toHaveBeenCalledTimes(1);
 
     await runner.setEffort("low");
@@ -79,7 +80,7 @@ describe("ClaudeRunner", () => {
   });
 
   it("forks a fork's first session from its parent's, cut off after the reply, and resumes its own after that", async () => {
-    const nimis: NimisMcp = { server: vi.fn(() => ({}) as unknown as ReturnType<NimisMcp["server"]>), call: async () => ({ content: [] }) };
+    const nimis: NimisMcp = { server: vi.fn(() => ({ name: "nimis", instructions: "", tools: [] })), call: async () => ({ content: [] }) };
     const hooks = { onEvent: () => {}, requestApproval: async () => ({ allow: false as const, message: "" }), onExit: () => {}, nimis };
     const forkedFrom = { threadId: "parent", seq: 7, sessionId: "parent-session", messageUuid: "reply-uuid", commit: "abcdef0123", cwds: ["/work/parent"] };
     const fork = { ...thread, cwd: "/work/fork", branch: "me/fork", forkedFrom };
@@ -115,7 +116,7 @@ describe("ClaudeRunner", () => {
 
   it("forwards sub-agents' whole chat, their controls, and which sub-agent asks for approval", async () => {
     const requestApproval = vi.fn<RunnerHooks["requestApproval"]>(async () => ({ allow: true, input: { command: "ls -a" } }));
-    const nimis: NimisMcp = { server: vi.fn(() => ({}) as unknown as ReturnType<NimisMcp["server"]>), call: async () => ({ content: [] }) };
+    const nimis: NimisMcp = { server: vi.fn(() => ({ name: "nimis", instructions: "", tools: [] })), call: async () => ({ content: [] }) };
     const runner = new ClaudeRunner(thread, { onEvent: () => {}, requestApproval, onExit: () => {}, nimis });
     expect(session.options).toMatchObject({ forwardSubagentText: true });
 

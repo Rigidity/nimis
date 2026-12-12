@@ -538,14 +538,14 @@ export class FakeRunner implements AgentRunner {
 
     /** Calls one of nimis's browser tools by its short name, with the real handler. Resolves with its text, or null if denied. */
     const browserTool = async (short: string, input: Record<string, unknown>): Promise<string | null> => {
-      const handler = this.hooks.browserTools?.find((t) => t.name === short)?.handler;
+      const handler = this.hooks.browser?.tools.find((t) => t.name === short)?.run;
       if (!handler) throw new Error(`No browser tool ${short}`);
       const id = `toolu_${randomUUID().slice(0, 8)}`;
       const name = `${BROWSER_TOOL_PREFIX}${short}`;
       this.assistant([{ type: "tool_use", id, name, input }]);
       let text = "";
       const ran = await callTool(id, name, input, async () => {
-        const result = await handler(input, undefined);
+        const result = await handler(input);
         text = result.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("\n");
         // Like the SDK, an image comes back as a base64 image block.
         const content = result.content.map((c) =>
@@ -775,7 +775,7 @@ export class FakeRunner implements AgentRunner {
         this.assistant([{ type: "text", text: "I reviewed octo/demo#12, opened octo/demo#13 for DEMO-7." }]);
       } else if (lower.includes("browse")) {
         steps++;
-        if (!this.hooks.browserTools) {
+        if (!this.hooks.browser) {
           this.assistant([{ type: "text", text: "There's no browser in this host." }]);
         } else {
           this.assistant([{ type: "text", text: "I'll open the app in the browser and look around." }]);

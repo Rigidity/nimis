@@ -10,6 +10,7 @@ import { makeProject, makeRepo, sh, waitFor } from "../test/helpers";
 import { parseSenderNote, toolThreadId } from "@shared/threadRefs";
 import { buildItems } from "../renderer/src/timelineItems";
 import { childPermissionMode, nimisMcp, type NimisToolName } from "./mcp";
+import { mcpServer } from "./claude/runner";
 import { claudeRecord } from "./claude/events";
 
 /** A project whose origin is acme/app on GitHub, with one local thread that has finished its first turn. */
@@ -58,7 +59,7 @@ describe("nimis MCP server", () => {
   it("serves every tool over MCP, as the session sees them", async () => {
     const t = await setUp();
     const warn = vi.spyOn(process, "emitWarning");
-    const server = t.tools.server();
+    const server = mcpServer(t.tools.server());
     expect(server).toMatchObject({ type: "sdk", name: "nimis" });
     // The SDK's own MCP client, connected in memory as the Agent SDK connects the session.
     const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();

@@ -1,11 +1,11 @@
-// The browser tools a thread's Claude Code session gets: an in-process MCP server (see runner.ts)
-// whose tools act on that thread's embedded page through a BrowserHost, so the user watches the
-// agent work in the same page they can click into themselves. FakeRunner calls these same handlers.
+// The browser tools a thread's session gets, whose tools act on that thread's embedded page through
+// a BrowserHost, so the user watches the agent work in the same page they can click into themselves.
+// FakeRunner calls these same handlers.
 
-import { type SdkMcpToolDefinition, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
-import { type BrowserNavigation, type BrowserViewport, DESKTOP_VIEWPORT_WIDTH, isBrowserViewport, MAX_VIEWPORT_WIDTH, MIN_VIEWPORT_WIDTH, normalizeUrl, viewportLabel } from "@shared/types";
+import { BROWSER_SERVER, type BrowserNavigation, type BrowserViewport, DESKTOP_VIEWPORT_WIDTH, isBrowserViewport, MAX_VIEWPORT_WIDTH, MIN_VIEWPORT_WIDTH, normalizeUrl, viewportLabel } from "@shared/types";
 import { type BrowserHost, type BrowserTarget, browserPartition } from "./browser";
+import type { AgentTool, AgentToolResult, ToolServer } from "./runner";
 
 export const BROWSER_INSTRUCTIONS = [
   "These tools drive a web browser embedded in nimis next to this conversation. The user sees the same page live and can click and type in it too, so tell them what you're doing there.",
@@ -19,7 +19,18 @@ const NAVIGATE_TIMEOUT_MS = 15_000;
 const WAIT_DEFAULT_MS = 5000;
 const WAIT_LIMIT_MS = 30_000;
 
-type Result = Awaited<ReturnType<SdkMcpToolDefinition["handler"]>>;
+type Result = AgentToolResult;
+
+/** A browser tool; `run` gets arguments already checked against `shape`. */
+function tool<A>(
+  name: string,
+  description: string,
+  shape: z.ZodRawShape,
+  run: (args: A) => Promise<Result>,
+  extras: { annotations?: { readOnlyHint?: boolean; openWorldHint?: boolean } } = {},
+): AgentTool {
+  return { name, description, shape, readOnly: extras.annotations?.readOnlyHint, openWorld: extras.annotations?.openWorldHint, run: (args) => run(args as A) };
+}
 
 const text = (t: string): Result => ({ content: [{ type: "text", text: t }] });
 const failure = (t: string): Result => ({ content: [{ type: "text", text: t }], isError: true });
@@ -46,7 +57,7 @@ function targetOf(input: { ref?: string; selector?: string; x?: number; y?: numb
  * The browser tools for one thread. A tool opens the thread's page if it has none, which (through
  * the host's listener) opens the panel showing it.
  */
-export function browserTools(threadId: string, projectId: string, host: BrowserHost): SdkMcpToolDefinition<any>[] {
+export function browserTools(threadId: string, projectId: string, host: BrowserHost): ToolServer {
   /** Runs a tool against the thread's page, opening one first if it has none, and turns errors into tool errors. */
   const run =
     <A,>(act: (args: A) => Promise<Result>) =>
@@ -63,7 +74,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
     return s ? `${s.title ? `"${s.title}" ` : ""}at ${s.url}${s.loading ? " (still loading)" : ""}` : "no page";
   };
 
-  return [
+  const tools = [
     tool(
       "navigate",
       `Loads a URL in the embedded browser, or goes back, forward or reloads. Waits for the page to load (up to ${NAVIGATE_TIMEOUT_MS / 1000} seconds).`,
@@ -212,4 +223,5 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
       { annotations: { readOnlyHint: true } },
     ),
   ];
+  return { name: BROWSER_SERVER, instructions: BROWSER_INSTRUCTIONS, tools };
 }
