@@ -87,8 +87,9 @@ import { drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } fro
 import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
 import { ancestorIds, descendants, nestThreads, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, composerUploads, useHasAttachments, useSendGuard } from "./ComposerAttachments";
+import { changedSettings, hasUnsavedSettings } from "./settingsDraft";
 import { addSnoozeLength } from "./snoozeLengths";
-import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
+import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow, SettingWarning } from "./FormParts";
 import { SchedulesView } from "./Schedules";
 import { DiskCleanupCard } from "./DiskCleanup";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
@@ -137,7 +138,7 @@ type View =
    */
   | { kind: "new-thread"; projectId: string; workspace?: Workspace; request: number; templateId?: string; fork?: { threadId: string; seq: number } }
   | { kind: "project-settings"; projectId: string }
-  /** `section` is a part of the page to scroll to. */
+  /** `section` is the part of the page to show. */
   | { kind: "settings"; section?: SettingsSection }
   | { kind: "schedules" }
   | { kind: "usage-history" };
@@ -2285,7 +2286,7 @@ const SETTINGS_SECTIONS = [
   { id: "new-threads", label: "New threads", icon: MessageSquarePlus, description: "What new threads start with. Each thread can change them." },
   { id: "threads", label: "Threads", icon: MessagesSquare, description: "Naming, snoozing and cleaning up threads." },
   { id: "github", label: "GitHub & Jira", icon: GitPullRequest, description: "Linking threads to issues, PRs and tickets, and following up on them." },
-  { id: "notifications", label: "Notifications", icon: Bell, description: "When a thread finishes, fails or asks to approve a tool call. Not for the thread you're looking at." },
+  { id: "notifications", label: "Notifications", icon: Bell, description: "When a thread finishes, fails or asks to approve a tool call." },
   { id: "usage", label: "Usage", icon: Gauge, description: "Plan limits, and where usage went." },
   { id: "voice", label: "Voice input", icon: Mic, description: "Talk into the composer. Transcribed on this computer; recordings never leave it." },
   { id: "templates", label: "Templates", icon: FileText, description: "Prompts to start threads from, and snippets to insert into replies. Saved as you change them." },
@@ -2294,16 +2295,6 @@ const SETTINGS_SECTIONS = [
 ] as const;
 
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]["id"];
-
-/** A warning under a setting's description, for a choice with a cost. */
-function SettingWarning({ children }: { children: ReactNode }) {
-  return (
-    <span className="mt-1 flex gap-1.5 text-warning">
-      <TriangleAlert className="mt-px size-3.5 shrink-0" />
-      <span>{children}</span>
-    </span>
-  );
-}
 
 /**
  * `onPlan`: a session has reported plan usage. Without it (an API key login, or none reported yet)
@@ -2329,6 +2320,12 @@ function SettingsView({
   onOpenUsageHistory: () => void;
 }) {
   const [draft, setDraft] = useState(settings);
+  /**
+   * The settings the draft was taken from. Changes are worked out against these rather than the
+   * latest `settings`, so one nimis changed meanwhile (the Jira site, say) isn't counted as the
+   * user's, or put back by Save.
+   */
+  const [base, setBase] = useState(settings);
   /** A snooze length typed but not added yet; Save adds it. */
   const [snoozeText, setSnoozeText] = useState("");
   const [saved, flash] = useFlash();
@@ -2352,12 +2349,13 @@ function SettingsView({
     void window.nimis.getSettings().then((latest) => {
       onSaved(latest);
       setDraft(latest);
+      setBase(latest);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the page opens
   }, []);
 
   /** Changes not saved yet, wherever on the page they were made. */
-  const dirty = snoozeText.trim() !== "" || (Object.keys(draft) as (keyof Settings)[]).some((key) => JSON.stringify(draft[key]) !== JSON.stringify(settings[key]));
+  const dirty = hasUnsavedSettings(draft, base, snoozeText);
 
   const save = async () => {
     let toSave = draft;
@@ -2372,12 +2370,11 @@ function SettingsView({
       setSnoozeText("");
     }
     try {
-      // Only what was changed here, so a setting nimis filled in meanwhile (the Jira site) isn't put back.
-      const changed = Object.fromEntries(Object.entries(toSave).filter(([key, value]) => value !== settings[key as keyof Settings]));
-      const latest = await window.nimis.updateSettings(changed);
+      const latest = await window.nimis.updateSettings(changedSettings(toSave, base));
       onSaved(latest);
       // Shows what was stored, such as the Jira site as nimis normalized it.
       setDraft(latest);
+      setBase(latest);
       flash();
     } catch (err) {
       showError(err);
@@ -2386,10 +2383,11 @@ function SettingsView({
 
   const discard = () => {
     setDraft(settings);
+    setBase(settings);
     setSnoozeText("");
   };
 
-  const current = SETTINGS_SECTIONS.find((s) => s.id === active) ?? SETTINGS_SECTIONS[0];
+  const current = SETTINGS_SECTIONS.find((s) => s.id === active)!;
 
   const content = (() => {
     switch (current.id) {
@@ -2440,7 +2438,10 @@ function SettingsView({
                 <>
                   Risky calls Claude Code still asks about in Bypass permissions.
                   {draft.bypassAsks === "approve" && (
-                    <SettingWarning>A mistaken or prompt-injected command can change files outside the worktree without you seeing it first.</SettingWarning>
+                    <SettingWarning>
+                      A mistaken or prompt-injected command can delete files outside the worktree, rewrite git history or change your shell and Claude Code
+                      settings without you seeing it first.
+                    </SettingWarning>
                   )}
                   {draft.bypassAsks === "reject" && <SettingWarning>Threads that need one of these calls are refused, and have to work around it or stop.</SettingWarning>}
                 </>
@@ -2586,7 +2587,7 @@ function SettingsView({
       case "notifications":
         return (
           <Card className="gap-0 py-0">
-            <SettingRow id="alert-sound" title="Play a sound">
+            <SettingRow id="alert-sound" title="Play a sound" description="Not for the thread you're looking at.">
               <Checkbox id="alert-sound" checked={draft.alertSound} onCheckedChange={(v) => set("alertSound", v === true)} />
             </SettingRow>
             <SettingRow id="alert-bounce" title="Bounce the Dock icon" description="Once, while you're in another app. Flashes the taskbar button on Windows and Linux.">
@@ -2610,12 +2611,12 @@ function SettingsView({
               title="Stop all work near the weekly limit"
               description={
                 onPlan
-                  ? "Stops every thread and starts nothing new until the limit resets."
+                  ? "Stops every thread and starts nothing new until the limit resets. If usage is already past it, work stops when you save."
                   : "Needs a claude.ai plan, once a thread has reported usage. An API key reports none."
               }
               details={
                 onPlan &&
-                "Every thread stops, sub-agents and all, and nothing new starts (your messages, agents' messages and threads, naming) until the limit resets or you raise or turn off this setting. Picking a level usage has already reached stops work when you save. Usage is reported in whole points, so it can stop a point late."
+                "Every thread stops, sub-agents and all, and nothing new starts (your messages, agents' messages and threads, naming) until the limit resets or you raise or turn off this setting. Usage is reported in whole points, so it can stop a point late."
               }
             >
               <OptionSelect
@@ -2685,6 +2686,10 @@ function SettingsView({
         return <DiskCleanupCard projects={projects} onOpenThread={onOpenThread} />;
       case "remote-access":
         return <RemoteAccessCard />;
+      default: {
+        const unhandled: never = current;
+        return unhandled;
+      }
     }
   })();
 
@@ -2910,12 +2915,7 @@ function RelaunchCard() {
                 <p>
                   <span className="font-medium">{state.branch}</span> is built at <code>{state.commit.slice(0, 7)}</code>: {state.subject}
                 </p>
-                {state.warning && (
-                  <p className="mt-1 flex gap-1.5 text-xs text-warning">
-                    <TriangleAlert className="mt-px size-3.5 shrink-0" />
-                    {state.warning}
-                  </p>
-                )}
+                {state.warning && <SettingWarning className="text-xs">{state.warning}</SettingWarning>}
               </div>
               <Button onClick={() => void relaunch()} variant={state.warning ? "outline" : "default"}>
                 {state.warning ? "Relaunch anyway" : "Relaunch now"}

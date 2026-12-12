@@ -1,4 +1,4 @@
-import { Brain, Info, Shield } from "lucide-react";
+import { Brain, Info, Shield, TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { EFFORT_LEVELS, type EffortLevel, modelOptions, PERMISSION_MODES, type PermissionMode } from "@shared/types";
@@ -84,6 +84,16 @@ function SettingDetails({ title, children }: { title: string; children: ReactNod
         {children}
       </PopoverContent>
     </Popover>
+  );
+}
+
+/** A warning under a setting's description, for a choice with a cost. */
+export function SettingWarning({ children, className }: { children: ReactNode; className?: string }) {
+  return (
+    <span className={cn("mt-1 flex gap-1.5 text-warning", className)}>
+      <TriangleAlert className="mt-px size-3.5 shrink-0" />
+      <span>{children}</span>
+    </span>
   );
 }
 
