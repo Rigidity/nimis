@@ -3451,9 +3451,9 @@ describe("link status and auto-settle", () => {
   it("doesn't settle for a PR that was already merged when it was linked", async () => {
     const t = await ghProject();
     t.github.put("acme/app", { kind: "github-pr", number: 7, title: "Old", state: "merged" });
-    const id = await t.start("review PR #7", "local");
+    const id = await t.start("fix PR #7", "local");
     await t.backend.refreshLinks();
-    expect(t.link(id, "acme/app#7")).toMatchObject({ kind: "github-pr", state: "merged" });
+    expect(t.link(id, "acme/app#7")).toMatchObject({ kind: "github-pr", role: "implementing", state: "merged" });
     expect(t.thread(id)!.settledAt).toBeNull();
     // Nor for a branch PR found already merged.
     const branchy = await t.start();
@@ -3641,10 +3641,32 @@ describe("link status and auto-settle", () => {
     await t.send(on, "mergepr");
     await t.backend.refreshLinks();
     await waitFor(() => t.thread(on)!.settledAt !== null, "the thread to settle");
-    // Back to the setting's choice.
-    t.backend.setAutoSettle(on, null);
+    expect(t.thread(on)!.autoSettle).toBe(true);
+    // Matching the setting goes back to following it.
+    t.backend.setAutoSettle(on, false);
     expect(t.thread(on)!.autoSettle).toBeNull();
     expect(() => t.backend.setAutoSettle(on, "yes" as unknown as boolean)).toThrow();
+    t.backend.shutdown();
+  });
+
+  it("doesn't take a reviewing PR's close as the moment to settle, after its implementing PR was merged unsettled", async () => {
+    const t = await ghProject();
+    t.github.put("acme/app", { kind: "github-pr", number: 7, title: "Other", state: "open" });
+    const id = await t.start("openpr");
+    await t.send(id, "review PR #7");
+    await t.backend.refreshLinks();
+    // Its own PR is merged while auto-settle is off for it.
+    t.backend.setAutoSettle(id, false);
+    await t.send(id, "mergepr");
+    await t.backend.refreshLinks();
+    expect(t.thread(id)!.settledAt).toBeNull();
+    // Back on: the reviewed PR closing isn't a merge of its own work.
+    t.backend.setAutoSettle(id, true);
+    t.github.setState("acme/app", 7, "closed");
+    await t.backend.refreshLinks();
+    expect(t.link(id, "acme/app#7")).toMatchObject({ role: "reviewing", state: "closed" });
+    expect(t.thread(id)!.settledAt).toBeNull();
+    expect(t.settledBy(id)).toEqual([]);
     t.backend.shutdown();
   });
 

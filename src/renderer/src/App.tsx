@@ -125,6 +125,7 @@ import {
   settleThreadNow,
   snoozeChoices,
   snoozeThread,
+  threadAutoSettles,
   unsettleThread,
   unsnoozeThread,
 } from "./threadActions";
@@ -521,9 +522,8 @@ function SnoozeSubmenu({ thread, choices, label }: { thread: Thread; choices: re
 
 /** A sidebar row's toggle for settling the thread once the PRs it's implementing are merged or closed. */
 function AutoSettleMenuItem({ thread, fallback }: { thread: Thread; fallback: boolean }) {
-  const on = thread.autoSettle ?? fallback;
   return (
-    <ContextMenuCheckboxItem checked={on} onCheckedChange={(v) => void setAutoSettle(thread.id, v === true, fallback)}>
+    <ContextMenuCheckboxItem checked={threadAutoSettles(thread, fallback)} onCheckedChange={(v) => void setAutoSettle(thread.id, v === true)}>
       Settle when PRs are done
     </ContextMenuCheckboxItem>
   );

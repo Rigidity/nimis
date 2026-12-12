@@ -2750,17 +2750,19 @@ export class Backend {
     this.settleWaiting.delete(threadId);
   }
 
-  /** Takes a thread back from the settled threads, to the top of its project. */
   /**
-   * Sets whether the thread settles on its own once the PRs it's implementing are done, or (null)
-   * leaves it to the setting. Only PRs seen being merged or closed from now on settle it.
+   * Turns settling on its own once the PRs it's implementing are done on or off for the thread. Matching
+   * the setting stores no choice, so the thread follows the setting again. Only PRs seen being merged or
+   * closed from now on settle it.
    */
-  setAutoSettle(threadId: string, autoSettle: boolean | null): void {
+  setAutoSettle(threadId: string, on: boolean): void {
     const thread = this.mustThread(threadId);
-    if (autoSettle !== null && typeof autoSettle !== "boolean") throw new Error("Auto-settle must be on, off or the default.");
-    this.update(threadId, { autoSettle, updatedAt: thread.updatedAt });
+    if (typeof on !== "boolean") throw new Error("Auto-settle must be on or off.");
+    const autoSettle = on === this.getSettings().autoSettleMerged ? null : on;
+    if (thread.autoSettle !== autoSettle) this.update(threadId, { autoSettle, updatedAt: thread.updatedAt });
   }
 
+  /** Takes a thread back from the settled threads, to the top of its project. */
   unsettleThread(threadId: string): void {
     const thread = this.mustThread(threadId);
     this.cancelSettleAfterTurn(threadId);

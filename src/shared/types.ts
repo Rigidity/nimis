@@ -1401,8 +1401,11 @@ export interface NimisApi {
   settleThread(threadId: string): Promise<void>;
   /** Takes a thread back from the settled threads, to the top of its project. Sending it a message does too. */
   unsettleThread(threadId: string): Promise<void>;
-  /** Sets whether the thread settles on its own once its PRs are done: true or false, or null to follow Settings.autoSettleMerged. */
-  setAutoSettle(threadId: string, autoSettle: boolean | null): Promise<void>;
+  /**
+   * Turns settling on its own once its PRs are done on or off for the thread. Matching
+   * Settings.autoSettleMerged has it follow the setting again (Thread.autoSettle null).
+   */
+  setAutoSettle(threadId: string, on: boolean): Promise<void>;
   /**
    * Hides a thread from its project's threads for `minutes`, in the Snoozed section, then brings it
    * back to the top. It keeps running meanwhile. Snoozing a snoozed thread again sets a new time.
