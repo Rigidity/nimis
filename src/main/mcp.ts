@@ -80,6 +80,16 @@ const TOOLS = {
     },
   }),
 
+  add_project: def({
+    description:
+      "Adds a git repository on this Mac as a nimis project, so threads can run in it, and returns it. Takes its folder's full path (~ for the home folder). A repository that's already a project is returned as it is. For when the user asks to add one; the phone they may be using has no folder picker.",
+    shape: { path: z.string().describe("The repository's folder: an absolute path, or one starting with ~/.") },
+    run: async ({ backend }, args) => {
+      const project = await backend.addProject(args.path);
+      return { id: project.id, name: project.name, path: project.path };
+    },
+  }),
+
   list_threads: def({
     description:
       "Lists nimis threads, newest activity first: id, title, project, status (idle, running, awaiting-approval, error, creating, setting-up), branch, links, and the id of the thread that started it through create_thread (startedBy), if one did. Settled threads (ones the user is done with) are left out unless includeSettled is true.",
@@ -281,7 +291,7 @@ const TOOLS = {
 export type NimisToolName = keyof typeof TOOLS;
 
 const INSTRUCTIONS =
-  "nimis is the app running this session: it runs Claude Code threads for the user, each usually in its own git worktree. These tools let you see and steer the user's other threads (list, read, start, message, stop, settle, rename) and link the GitHub issues and PRs and Jira tickets a thread is implementing or reviewing. Threads are named by id; current_thread gives yours.";
+  "nimis is the app running this session: it runs Claude Code threads for the user, each usually in its own git worktree. These tools let you see and steer the user's other threads (list, read, start, message, stop, settle, rename), add projects, and link the GitHub issues and PRs and Jira tickets a thread is implementing or reviewing. Threads are named by id; current_thread gives yours.";
 
 /** nimis's tools for the thread `threadId`'s session. */
 export function nimisMcp(backend: Backend, threadId: string): NimisMcp {

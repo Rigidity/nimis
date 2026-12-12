@@ -37,7 +37,8 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
     sendMessage: vi.fn((threadId: unknown, text: unknown) => ({ threadId, text })),
     openThreadIn: vi.fn(() => undefined),
     addProject: vi.fn(() => null),
-    getRemoteAccess: vi.fn(() => null),
+    getRemoteAccess: vi.fn(() => ({ enabled: true })),
+    placeBrowser: vi.fn(() => undefined),
   };
   const remote = new RemoteAccess({ store, serveApp, onChange: (s) => changes.push(s), now: () => now, ...options });
   running.push(remote);
@@ -210,23 +211,31 @@ describe("RemoteAccess", () => {
     expect(env.remote.state().devices).toEqual([]);
   });
 
-  it("keeps calls that act on the Mac, or manage remote access, to the Mac", async () => {
+  it("lets a paired device do what the Mac can, but not place the Mac's browser view", async () => {
     const env = await setup();
     await env.enable();
     const cookie = await paired(env);
-    for (const name of ["openThreadIn", "addProject", "getRemoteAccess", "constructor", "__proto__", "nothing"]) {
+    for (const name of ["placeBrowser", "constructor", "__proto__", "nothing"]) {
       const res = await call(env, name, [], cookie);
       expect(res.status, name).toBe(403);
     }
-    expect(env.calls.openThreadIn).not.toHaveBeenCalled();
-    expect(env.calls.addProject).not.toHaveBeenCalled();
-    expect(env.calls.getRemoteAccess).not.toHaveBeenCalled();
-    for (const name of ["addProject", "openThreadIn", "openAttachment", "placeBrowser", "relaunch", "buildForRelaunch", "relaunchInfo"] as const) {
-      expect(REMOTE_CALLS[name], name).toBe(false);
-    }
-    for (const name of ["getRemoteAccess", "updateRemoteAccess", "startRemotePairing", "revokeRemoteDevice"] as const) {
-      expect(REMOTE_CALLS[name], name).toBe(false);
-    }
+    expect(env.calls.placeBrowser).not.toHaveBeenCalled();
+    const refused = Object.entries(REMOTE_CALLS).filter(([, ok]) => !ok).map(([name]) => name);
+    expect(refused).toEqual(["placeBrowser"]);
+
+    expect((await call(env, "openThreadIn", ["t1", "finder"], cookie)).status).toBe(200);
+    expect(env.calls.openThreadIn).toHaveBeenCalledWith("t1", "finder");
+    expect((await call(env, "addProject", ["~/code/app"], cookie)).status).toBe(200);
+    expect(env.calls.addProject).toHaveBeenCalledWith("~/code/app");
+  });
+
+  it("tells a paired device which device it is in remote access's state", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    const [device] = env.remote.state().devices;
+    const res = await call(env, "getRemoteAccess", [], cookie);
+    expect(await res.json()).toEqual({ enabled: true, thisDevice: device.id });
   });
 
   it("refuses calls from another site, or that a plain form could send", async () => {
@@ -239,7 +248,7 @@ describe("RemoteAccess", () => {
     expect(env.calls.listProjects).not.toHaveBeenCalled();
   });
 
-  it("streams backend events to paired devices, but not its own or the Mac's notification clicks", async () => {
+  it("streams backend events to paired devices, remote access's own too, but not the Mac's notification clicks", async () => {
     const env = await setup();
     await env.enable();
     const cookie = await paired(env);
@@ -250,7 +259,8 @@ describe("RemoteAccess", () => {
     const event: BackendEvent = { type: "thread-deleted", threadId: "t1" };
     env.remote.broadcast(event);
     await waitFor(() => stream.text().includes("thread-deleted"), "the event");
-    expect(stream.text()).not.toContain("remote-access-updated");
+    expect(stream.text()).toContain("remote-access-updated");
+    expect(stream.text()).not.toContain("thisDevice");
     expect(stream.text()).not.toContain("open-thread");
     // A phone going away leaves nothing behind.
     expect(env.remote.streamCount).toBe(1);

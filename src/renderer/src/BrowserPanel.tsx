@@ -319,8 +319,7 @@ export function BrowserPanel({
             }}
           />
         </form>
-        {/* The viewport sizes the page on the Mac's screen, which a paired device can't change. */}
-        {state && !elsewhere && <ViewportMenu viewport={state.viewport} onChange={(v) => void window.nimis.setBrowserViewport(threadId, v).catch(onError)} />}
+        {state && <ViewportMenu viewport={state.viewport} onChange={(v) => void window.nimis.setBrowserViewport(threadId, v).catch(onError)} />}
         {state && (
           <PanelButton label="Close page" onClick={() => void window.nimis.closeBrowser(threadId).catch(onError)}>
             <X />

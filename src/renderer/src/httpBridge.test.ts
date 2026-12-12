@@ -43,6 +43,7 @@ function setup(reach: Awaited<ReturnType<EventsHost["reach"]>>[]) {
     deliver: (e) => delivered.push(e),
     reach: vi.fn(async () => reach.shift() ?? "down"),
     pair: vi.fn(),
+    reload: vi.fn(),
     later: (fn, ms) => timers.push({ fn, ms }),
   };
   connectEvents(host);
@@ -55,6 +56,28 @@ function setup(reach: Awaited<ReturnType<EventsHost["reach"]>>[]) {
 }
 
 describe("connectEvents", () => {
+  it("reloads the page, rather than resyncing, when it comes back after nimis relaunched", async () => {
+    const t = setup(["paired"]);
+    t.streams[0].open();
+    t.streams[0].send({ type: "relaunch-updated", state: { status: "relaunching", branch: "main" } });
+    t.streams[0].refuse();
+    await t.tick();
+    t.streams[1].open();
+    expect(t.host.reload).toHaveBeenCalledOnce();
+    expect(t.delivered.some((e) => e.type === "resync")).toBe(false);
+  });
+
+  it("resyncs as usual when a relaunch was called off", () => {
+    const t = setup([]);
+    t.streams[0].open();
+    t.streams[0].send({ type: "relaunch-updated", state: { status: "relaunching", branch: "main" } });
+    t.streams[0].send({ type: "relaunch-updated", state: { status: "idle" } });
+    t.streams[0].drop();
+    t.streams[0].open();
+    expect(t.host.reload).not.toHaveBeenCalled();
+    expect(t.delivered.at(-1)).toEqual({ type: "resync" });
+  });
+
   it("delivers events, and asks for a resync only when the stream comes back", () => {
     const t = setup([]);
     const [stream] = t.streams;

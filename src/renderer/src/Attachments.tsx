@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { fileSize } from "./attachmentFiles";
 import { showError } from "./errors";
+import { viaHttp } from "./httpBridge";
 import { ImageLightbox, SavedThumbnail } from "./ToolImages";
 
 /**
@@ -38,13 +39,29 @@ export function AttachmentList({
               {remove && <RemoveButton name={a.name} onRemove={remove} />}
             </SavedThumbnail>
           ) : (
-            <AttachedFile key={i} name={a.name} size={a.kind === "file" ? a.size : base64Bytes(a.kind === "upload" ? a.data : "")} onOpen={a.kind === "file" && !onRemove ? () => void window.nimis.openAttachment(threadId, a.path).catch(showError) : undefined} title={a.kind === "file" ? a.path : undefined} onRemove={remove} />
+            <AttachedFile key={i} name={a.name} size={a.kind === "file" ? a.size : base64Bytes(a.kind === "upload" ? a.data : "")} onOpen={a.kind === "file" && !onRemove ? () => void openAttachment(threadId, a.path, a.name).catch(showError) : undefined} title={a.kind === "file" ? a.path : undefined} onRemove={remove} />
           );
         })}
       </div>
       <ImageLightbox url={open?.url ?? null} alt={open?.name ?? ""} onClose={() => setOpen(null)} />
     </>
   );
+}
+
+/**
+ * Opens a file attached to a message: in its app on the Mac, or, on a device using nimis from afar
+ * (a phone), as a download there, where the browser shows it if it can.
+ */
+async function openAttachment(threadId: string, path: string, name: string): Promise<void> {
+  if (!viaHttp()) return window.nimis.openAttachment(threadId, path);
+  const data = await window.nimis.readAttachment(threadId, path);
+  const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))]));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  // After the browser has started the download, which reads the URL.
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 /** How an attachment shows as an image, or null if it's a file. An upload is only an image if nimis would send it as one. */

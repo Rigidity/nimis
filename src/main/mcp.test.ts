@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 // The MCP SDK comes with the Agent SDK, which serves nimis's tools through it.
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -5,7 +6,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeTitler } from "../sandbox/fakeTitler";
-import { makeProject, sh, waitFor } from "../test/helpers";
+import { makeProject, makeRepo, sh, waitFor } from "../test/helpers";
 import { parseSenderNote, toolThreadId } from "@shared/threadRefs";
 import { buildItems } from "../renderer/src/timelineItems";
 import { childPermissionMode, nimisMcp, type NimisToolName } from "./mcp";
@@ -41,6 +42,18 @@ async function setUp(prompt = "hello") {
 }
 
 describe("nimis MCP server", () => {
+  it("adds a project by its path, for a user with no folder picker at hand", async () => {
+    const t = await setUp();
+    const repo = makeRepo(join(t.dir, "second"));
+    const added = await t.json("add_project", { path: repo + "/" });
+    expect(added).toMatchObject({ name: "second", path: repo });
+    expect(t.backend.listProjects().map((p) => p.path)).toEqual([t.repo, repo]);
+    // Adding it again gives the same project.
+    expect(await t.json("add_project", { path: repo })).toEqual(added);
+    expect(await t.fails("add_project", { path: "second" })).toContain("isn't a full path");
+    expect(await t.fails("add_project", { path: t.dir })).toContain("is not a git repository");
+  });
+
   it("serves every tool over MCP, as the session sees them", async () => {
     const t = await setUp();
     const warn = vi.spyOn(process, "emitWarning");
@@ -55,6 +68,7 @@ describe("nimis MCP server", () => {
     expect(tools.map((tool) => tool.name)).toEqual([
       "current_thread",
       "list_projects",
+      "add_project",
       "list_threads",
       "get_thread",
       "create_thread",

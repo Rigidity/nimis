@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import type { OpenTarget } from "@shared/openIn";
 import type { TemplateInput } from "@shared/templates";
 import type {
@@ -76,9 +76,11 @@ export type Handlers = { [K in Exclude<keyof NimisApi, "onEvent">]: (...args: Pa
 export function createHandlers(backend: Backend, host: HostServices): Handlers {
   return {
     listProjects: () => backend.listProjects(),
-    addProject: async () => {
-      const path = await host.pickDirectory();
-      return path ? backend.addProject(path) : null;
+    addProject: async (path?: string) => {
+      // A path comes from a device that has no folder dialog to show (a phone, the sandbox's page).
+      if (path !== undefined) return backend.addProject(path);
+      const picked = await host.pickDirectory();
+      return picked ? backend.addProject(picked) : null;
     },
     updateProject: (id: string, patch: Partial<Pick<Project, "name" | "setupScript">>) => backend.updateProject(id, patch),
     removeProject: (id: string) => backend.removeProject(id),
@@ -132,6 +134,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       return host.launch(openCommand(target, backend.getSettings(), thread.cwd));
     },
     openAttachment: (threadId: string, path: string) => host.openPath(backend.attachmentPath(threadId, path)),
+    readAttachment: (threadId: string, path: string) => readFileSync(backend.attachmentPath(threadId, path)).toString("base64"),
 
     getChanges: (threadId: string) => backend.getChanges(threadId),
     getFileDiff: (threadId: string, section: ChangeSection, path: string, untracked: boolean) => backend.getFileDiff(threadId, section, path, untracked),
