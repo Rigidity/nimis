@@ -158,15 +158,10 @@
   #root {
     padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   }
-  /* No rubber-band bounce at the ends of the page or of a scrolling list on a phone or tablet. */
+  /* No rubber-band bounce at the ends of the page. The scrollers that fill the screen opt out on touch screens with `pointer-coarse:overscroll-none`; the small ones inside them don't, so they still hand a scroll on to the page. */
   html,
   body {
     overscroll-behavior: none;
-  }
-  @media (pointer: coarse) {
-    * {
-      overscroll-behavior: none;
-    }
   }
   body {
     @apply bg-background text-foreground antialiased;

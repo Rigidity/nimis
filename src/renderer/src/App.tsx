@@ -940,9 +940,10 @@ export function App() {
 
   // On a phone, the sidebar fills the screen until something is opened, which then fills it in turn.
   const showMain = !narrow || view.kind !== "empty";
-  // There, swiping right goes back to the sidebar, like the Threads button.
+  // There, swiping right across a thread goes back to the sidebar, like the Threads button. Only a
+  // thread: Settings and the other forms keep unsaved edits that leaving would throw away.
   const main = useRef<HTMLElement>(null);
-  useSwipeBack(main, narrow && view.kind !== "empty", () => setView({ kind: "empty" }));
+  useSwipeBack(main, narrow && view.kind === "thread", () => setView({ kind: "empty" }));
 
   return (
     <div className="flex h-full">
@@ -981,7 +982,7 @@ export function App() {
         )}
 
         {searching && (
-          <nav className="flex-1 overflow-y-auto px-2 pt-2 pb-3">
+          <nav className="flex-1 overflow-y-auto px-2 pt-2 pb-3 pointer-coarse:overscroll-none">
             <SearchResults found={found} threads={threads} projects={projects} activeThreadId={openThreadId} onOpen={openResult} />
           </nav>
         )}
@@ -1003,7 +1004,7 @@ export function App() {
 
         <nav
           // Hidden rather than unmounted while searching, so the folds and drags in it are kept.
-          className={cn("flex-1 overflow-y-auto px-2 pb-3", searching && "hidden")}
+          className={cn("flex-1 overflow-y-auto px-2 pb-3 pointer-coarse:overscroll-none", searching && "hidden")}
           // Only drags no row accepted get here (accepted ones stop propagating), so hide the drop line.
           onDragOver={() => dropTarget && setDropTarget(null)}
           onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDropTarget(null)}

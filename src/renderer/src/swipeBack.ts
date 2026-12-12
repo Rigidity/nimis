@@ -1,4 +1,5 @@
 import { type RefObject, useEffect, useRef } from "react";
+import { holdsKeys } from "./typeToFocus";
 
 export interface Point {
   x: number;
@@ -16,8 +17,8 @@ export function isBackSwipe(start: Point, end: Point): boolean {
 }
 
 /** Whether something between `target` and `container` scrolls sideways, so a swipe there scrolls it instead. */
-function inSidewaysScroller(target: EventTarget | null, container: Element): boolean {
-  for (let el = target instanceof Element ? target : null; el && el !== container; el = el.parentElement) {
+function inSidewaysScroller(target: Element | null, container: Element): boolean {
+  for (let el = target; el && el !== container; el = el.parentElement) {
     if (el.scrollWidth > el.clientWidth && /auto|scroll/.test(getComputedStyle(el).overflowX)) return true;
   }
   return false;
@@ -25,8 +26,8 @@ function inSidewaysScroller(target: EventTarget | null, container: Element): boo
 
 /**
  * Calls `onBack` when a finger swipes right across `ref`'s element, as on a phone to leave a
- * thread for the list. One finger only, and not starting on something that scrolls sideways
- * (a code block, a wide table).
+ * thread for the list. One finger only, and not starting in a text field (where a drag moves the
+ * cursor) or on something that scrolls sideways (a code block, a wide table).
  */
 export function useSwipeBack(ref: RefObject<HTMLElement | null>, enabled: boolean, onBack: () => void) {
   const back = useRef(onBack);
@@ -36,7 +37,8 @@ export function useSwipeBack(ref: RefObject<HTMLElement | null>, enabled: boolea
     if (!enabled || !el) return;
     let start: Point | null = null;
     const onStart = (e: TouchEvent) => {
-      start = e.touches.length === 1 && !inSidewaysScroller(e.target, el) ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+      const target = e.target instanceof Element ? e.target : null;
+      start = e.touches.length === 1 && !holdsKeys(target) && !inSidewaysScroller(target, el) ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
     };
     const onEnd = (e: TouchEvent) => {
       const touch = e.changedTouches[0];

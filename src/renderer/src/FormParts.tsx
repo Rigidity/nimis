@@ -23,7 +23,7 @@ export function ModelSelect(props: { value: string; onChange: (model: string) =>
 
 export function FormPage({ title, subtitle, children }: { title: string; subtitle: ReactNode; children: ReactNode }) {
   return (
-    <div className="overflow-y-auto">
+    <div className="overflow-y-auto pointer-coarse:overscroll-none">
       <div className="mx-auto flex w-full max-w-170 flex-col gap-5 px-6 pt-13 pb-10 max-md:px-4 max-md:pt-4">
         <header>
           <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
