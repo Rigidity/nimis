@@ -460,7 +460,8 @@ function scanCommands(line: string, from: number, nested: boolean, commands: str
     } else if (c === "\\" && i + 1 < line.length) {
       if (line[i + 1] !== "\n") word = (word ?? "") + line[i + 1];
       i++;
-    } else if (c === "#" && word === null) {
+    } else if (c === "#" && word === null && line[i - 1] !== ")" && line[i - 1] !== "`") {
+      // A comment, unless the `#` goes on a word that a `$(…)` or `…` began (`$(date)#x`).
       const newline = line.indexOf("\n", i);
       i = (newline < 0 ? line.length : newline) - 1;
     } else if (c === "<" && line.startsWith("<<<", i)) {

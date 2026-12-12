@@ -261,6 +261,7 @@ describe("shellCommands", () => {
       ["echo", "a#b"],
     ]);
     expect(shellCommands("cat <<EOF # body's next\nit's\nEOF\necho ok")).toEqual([["cat"], ["echo", "ok"]]);
+    expect(shellCommands("echo $(date)#tag `date`#x; gh pr view 3")).toEqual([["echo"], ["date"], ["#tag"], ["date"], ["#x"], ["gh", "pr", "view", "3"]]);
   });
 
   it("finds commands in a double-quoted $(…), skipping a heredoc in it", () => {
