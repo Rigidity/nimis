@@ -48,6 +48,14 @@ export interface AgentToolResult {
   isError?: boolean;
 }
 
+/** The call a tool runs for, as the session describes it. */
+export interface AgentToolCall {
+  /** The tool call's id in the timeline, when the session says it. */
+  toolUseId?: string;
+  /** Aborts when the session gives up on the call (it was interrupted, or the session stopped). */
+  signal?: AbortSignal;
+}
+
 /** A tool nimis gives a session, which each provider's runner offers its agent in its own way. */
 export interface AgentTool {
   name: string;
@@ -59,7 +67,7 @@ export interface AgentTool {
   destructive?: boolean;
   /** Reaches outside nimis (the web, say). */
   openWorld?: boolean;
-  run(args: Record<string, unknown>): Promise<AgentToolResult>;
+  run(args: Record<string, unknown>, call?: AgentToolCall): Promise<AgentToolResult>;
 }
 
 /** A named set of tools, with instructions for using them: nimis's own, or the browser's. */
@@ -67,6 +75,8 @@ export interface ToolServer {
   name: string;
   instructions: string;
   tools: AgentTool[];
+  /** Some of its calls run long (minutes); a runner shouldn't move them to the background. */
+  keepInForeground?: boolean;
 }
 
 export interface RunnerHooks {

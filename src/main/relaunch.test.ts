@@ -4,7 +4,8 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import type { RelaunchState } from "@shared/types";
-import { commit, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
+import { commit, makeRepo, sh, tempDir, waitFor, waitForPid } from "../test/helpers";
+import { realPath } from "./git";
 import { DEFAULT_SETTINGS } from "./backend";
 import { APPLIED_MIGRATIONS_KEY, MIGRATIONS, migrationHash, Store } from "./db";
 import {
@@ -15,6 +16,9 @@ import {
   type CommandRunner,
   type DatabaseState,
   describeCheckout,
+  describeWorktree,
+  isAlive,
+  launchedFor,
   launchedSlot,
   launchWhenExited,
   loginShell,
@@ -25,7 +29,9 @@ import {
   recordLaunch,
   processesUsing,
   relaunchFromCli,
+  type LaunchOptions,
   Relauncher,
+  type RelauncherOptions,
   verifyBuild,
   removePidFile,
   slotToBuild,
@@ -201,6 +207,45 @@ describe("building a branch", () => {
     expect(slotToBuild(root, join(root, "a"))).toBe(join(root, "b"));
   });
 
+  it("builds a branch as it's committed in a local checkout, keeping the slot's origin on the source", async () => {
+    const source = makeSource();
+    const root = join(tempDir(), "app");
+    await buildBranch(options(root, source));
+    // A worktree of a clone, with a commit the source has never seen.
+    const clone = join(tempDir(), "clone");
+    sh(tempDir(), "clone", "-q", source, clone);
+    const worktree = join(tempDir(), "wt");
+    sh(clone, "worktree", "add", "-q", "-b", "mine", worktree);
+    commit(worktree, "mine.txt", "mine\n", "Add mine.txt");
+
+    const built = await buildBranch(options(root, source, { branch: "mine", from: worktree, running: join(root, "a") }));
+    expect(built).toMatchObject({ dir: join(root, "b"), branch: "mine", commit: sh(worktree, "rev-parse", "HEAD"), subject: "Add mine.txt" });
+    expect(existsSync(join(root, "b", "mine.txt"))).toBe(true);
+    expect(sh(join(root, "b"), "remote", "get-url", "origin")).toBe(source);
+    // The source's own branches are as fetched from it.
+    expect(sh(join(root, "b"), "branch", "-r")).not.toContain("mine");
+
+    // Into a slot used before, which fetches into the one it has.
+    const again = await buildBranch(options(root, source, { branch: "mine", from: worktree, running: join(root, "b") }));
+    expect(again).toMatchObject({ dir: join(root, "a"), subject: "Add mine.txt" });
+    expect(sh(join(root, "a"), "remote", "get-url", "origin")).toBe(source);
+
+    // A fresh run folder: the slot starts from nothing, not from a clone of the checkout.
+    const fresh = join(tempDir(), "app");
+    const first = await buildBranch(options(fresh, source, { branch: "mine", from: worktree }));
+    expect(first.subject).toBe("Add mine.txt");
+    expect(sh(first.dir, "remote", "get-url", "origin")).toBe(source);
+    // Nothing of the checkout's remote came along, and nothing was fetched from the source.
+    expect(sh(first.dir, "branch", "-r")).toBe("");
+
+    // A slot cut off before it had a remote gets one.
+    sh(first.dir, "remote", "remove", "origin");
+    const resumed = await buildBranch(options(fresh, source, { branch: "mine", from: worktree }));
+    expect(sh(resumed.dir, "remote", "get-url", "origin")).toBe(source);
+
+    await expect(buildBranch(options(root, source, { branch: "nope", from: worktree, running: join(root, "a") }))).rejects.toThrow(`There's no branch nope in ${worktree}.`);
+  });
+
   it("leaves the slot that was launched alone when a build fails", async () => {
     const source = makeSource();
     const root = join(tempDir(), "app");
@@ -323,6 +368,95 @@ describe("launching", () => {
     const { dir, record } = fakeSlot();
     launchWhenExited(tempDir(), dir, null);
     await waitFor(() => existsSync(record), "the new app to start");
+  });
+
+  /**
+   * A slot whose "Electron" runs `script` (sh) after recording that it started; $$ is its pid. Its
+   * build writes the pid file, as nimis's has since relaunching existed, unless `old`.
+   */
+  function scriptedSlot(script: string, old = false): { dir: string; record: string } {
+    const { dir, record } = fakeSlot();
+    writeFileSync(join(dir, "node_modules", "electron", "dist", "fake-electron"), `#!/bin/sh\necho "$@" > "${record}"\n${script}\n`);
+    mkdirSync(join(dir, "out", "main"), { recursive: true });
+    writeFileSync(join(dir, "out", "main", "index.js"), old ? "app.whenReady()" : 'writeFileSync(join(root, "nimis.pid"), JSON.stringify(app))');
+    return { dir, record };
+  }
+
+  it("leaves a new app that records itself running, and starts nothing else", async () => {
+    const root = tempDir();
+    const pids = join(tempDir(), "fresh.pid");
+    const fresh = scriptedSlot(`echo $$ > "${pids}"; exec sleep 30`);
+    const old = fakeSlot();
+    launchWhenExited(root, fresh.dir, null, { fallback: old.dir, startTimeoutMs: 2_000 });
+    // The new app records itself the way the app does.
+    const pid = await waitForPid(pids);
+    try {
+      writePidFile(root, { pid, dir: fresh.dir });
+      // Well past the time it had to start.
+      await new Promise((r) => setTimeout(r, 2_500));
+      expect(existsSync(old.record)).toBe(false);
+      expect(isAlive(pid)).toBe(true);
+    } finally {
+      process.kill(pid, "SIGKILL");
+    }
+  });
+
+  it("doesn't fall back from code too old to record itself", async () => {
+    const root = tempDir();
+    const pids = join(tempDir(), "old.pid");
+    const older = scriptedSlot(`echo $$ > "${pids}"; exec sleep 30`, true);
+    const old = fakeSlot();
+    launchWhenExited(root, older.dir, null, { fallback: old.dir, startTimeoutMs: 600 });
+    const pid = await waitForPid(pids);
+    try {
+      await new Promise((r) => setTimeout(r, 1500));
+      expect(isAlive(pid)).toBe(true);
+      expect(existsSync(old.record)).toBe(false);
+    } finally {
+      process.kill(pid, "SIGKILL");
+    }
+  });
+
+  it("starts the old app again as soon as the new one exits without recording itself", async () => {
+    const root = tempDir();
+    // Left by the app that's quitting: another pid's record doesn't count.
+    writePidFile(root, { pid: process.pid, dir: "/old" });
+    // Each says what the launcher told it, which the app reads with launchedFor.
+    const env = 'echo "id=$NIMIS_LAUNCH_ID watched=$NIMIS_LAUNCH_WATCHED fellBack=$NIMIS_LAUNCH_FELL_BACK" >> "$1/launched-with"';
+    const broken = scriptedSlot(`${env}; exit 1`);
+    const old = scriptedSlot(env);
+    // Long enough that only noticing the exit starts it in time. What the launcher told this app isn't passed on.
+    process.env.NIMIS_LAUNCH_FELL_BACK = "1";
+    process.env.NIMIS_LAUNCH_WATCHED = "1";
+    try {
+      launchWhenExited(root, broken.dir, null, { fallback: old.dir, startTimeoutMs: 60_000, relaunchId: "r1" });
+    } finally {
+      delete process.env.NIMIS_LAUNCH_FELL_BACK;
+      delete process.env.NIMIS_LAUNCH_WATCHED;
+    }
+    await waitFor(() => existsSync(old.record) && readFileSync(old.record, "utf8").includes("id="), "the old app to start again", 3_000);
+    expect(readFileSync(broken.record, "utf8")).toBe(`${broken.dir}\nid=r1 watched=1 fellBack=\n`);
+    expect(readFileSync(old.record, "utf8")).toBe(`${old.dir}\nid=r1 watched= fellBack=1\n`);
+    expect(launchedFor({ NIMIS_LAUNCH_ID: "r1", NIMIS_LAUNCH_FELL_BACK: "1" })).toEqual({ id: "r1", fellBack: true });
+    expect(launchedFor({ NIMIS_LAUNCH_ID: "r1", NIMIS_LAUNCH_WATCHED: "1" })).toEqual({ id: "r1", fellBack: false });
+    expect(launchedFor({})).toBeNull();
+    expect(readFileSync(join(root, "launch.log"), "utf8")).toContain(`${broken.dir} didn't start`);
+  });
+
+  it("stops a new app that hangs without recording itself, even one that ignores SIGTERM, then starts the old one", async () => {
+    const root = tempDir();
+    writePidFile(root, { pid: process.pid, dir: "/old" });
+    const pids = join(tempDir(), "hung.pid");
+    const hung = scriptedSlot(`echo $$ > "${pids}"; trap '' TERM; while :; do sleep 0.1; done`);
+    const old = fakeSlot();
+    launchWhenExited(root, hung.dir, null, { fallback: old.dir, startTimeoutMs: 600, killGraceMs: 600 });
+    const pid = await waitForPid(pids);
+    try {
+      await waitFor(() => existsSync(old.record), "the old app to start again");
+      await waitFor(() => !isAlive(pid), "the hung app to be stopped");
+    } finally {
+      if (isAlive(pid)) process.kill(pid, "SIGKILL");
+    }
   });
 
   it("refuses a slot without Electron", () => {
@@ -504,17 +638,50 @@ describe("relaunching from the command line", () => {
   });
 });
 
+describe("finding the code in a checkout", () => {
+  /** A clean nimis-like checkout on branch `mine`. */
+  function checkout(): string {
+    const repo = makeRepo(join(tempDir(), "nimis"));
+    commit(repo, "package.json", '{"name":"nimis"}\n', "Add package.json");
+    sh(repo, "checkout", "-q", "-b", "mine");
+    return repo;
+  }
+
+  it("takes the branch checked out and its commit, from anywhere inside", async () => {
+    const repo = checkout();
+    mkdirSync(join(repo, "src"));
+    expect(await describeWorktree(join(repo, "src"))).toEqual({ dir: realPath(repo), branch: "mine", commit: sh(repo, "rev-parse", "HEAD") });
+  });
+
+  it("refuses uncommitted changes, no branch, other repositories and missing folders", async () => {
+    const repo = checkout();
+    writeFileSync(join(repo, "new.txt"), "new\n");
+    await expect(describeWorktree(repo)).rejects.toThrow(/has uncommitted changes, which the build wouldn't include. Commit them to mine first/);
+    // Whatever the user's git config hides from git status.
+    sh(repo, "config", "status.showUntrackedFiles", "no");
+    await expect(describeWorktree(repo)).rejects.toThrow(/has uncommitted changes/);
+    rmSync(join(repo, "new.txt"));
+    sh(repo, "checkout", "-q", "--detach");
+    await expect(describeWorktree(repo)).rejects.toThrow(/has no branch checked out/);
+    const other = makeRepo(join(tempDir(), "other"));
+    await expect(describeWorktree(other)).rejects.toThrow(/isn't a checkout of nimis/);
+    await expect(describeWorktree(tempDir())).rejects.toThrow(/isn't a git checkout/);
+    await expect(describeWorktree(join(tempDir(), "gone"))).rejects.toThrow(/There's no folder/);
+  });
+});
+
 describe("the app's relauncher", () => {
-  function relauncher(build: (o: BuildOptions) => Promise<BuiltApp>, database: DatabaseState = { version: 3, applied: HASHES }) {
+  function relauncher(build: (o: BuildOptions) => Promise<BuiltApp>, database: DatabaseState = { version: 3, applied: HASHES }, overrides: Partial<RelauncherOptions> = {}) {
     // The app runs from a clone, with an origin to build from.
     const origin = makeSource();
     const source = join(tempDir(), "running");
     sh(tempDir(), "clone", "-q", origin, source);
     const root = tempDir();
     const states: RelaunchState[] = [];
-    const launched: { dir: string; pid: number | null }[] = [];
+    const launched: { dir: string; pid: number | null; fallback?: string | null; relaunchId?: string }[] = [];
     let quits = 0;
-    let launch = (_root: string, dir: string, pid: number | null) => void launched.push({ dir, pid });
+    let launch = (_root: string, dir: string, pid: number | null, o: LaunchOptions) =>
+      void launched.push({ dir, pid, fallback: o.fallback, ...(o.relaunchId ? { relaunchId: o.relaunchId } : {}) });
     const r = new Relauncher({
       root,
       running: source,
@@ -526,6 +693,7 @@ describe("the app's relauncher", () => {
       verify: async (b) => {
         if (b.commit === "changed") throw new Error("The build of main has changed since it finished");
       },
+      ...overrides,
     });
     return { r, root, origin, source, states, launched, quits: () => quits, failLaunch: () => (launch = () => { throw new Error("no Electron"); }) };
   }
@@ -577,7 +745,7 @@ describe("the app's relauncher", () => {
     await ready(t);
     expect(t.quits()).toBe(0);
     await t.r.relaunch(null);
-    expect(t.launched).toEqual([{ dir: "/slot", pid: process.pid }]);
+    expect(t.launched).toEqual([{ dir: "/slot", pid: process.pid, fallback: t.source }]);
     expect(t.quits()).toBe(1);
     expect(t.states.at(-1)).toEqual({ status: "relaunching", branch: "main" });
     expect(launchedSlot(t.root)).toEqual({ dir: "/slot", branch: "main", commit: "c0ffee1234" });
@@ -688,7 +856,95 @@ describe("the app's relauncher", () => {
     finish({ dir: "/slow", branch: "slow", commit: "5101", subject: "Slow", migrations: HASHES });
     await ready(t);
     await t.r.relaunch(null);
-    expect(t.launched).toEqual([{ dir: "/slow", pid: process.pid }]);
+    expect(t.launched).toEqual([{ dir: "/slow", pid: process.pid, fallback: t.source }]);
+  });
+
+  it("prepares the code it runs now without building, and relaunches into it with itself to fall back on", async () => {
+    let builds = 0;
+    const t = relauncher(async (o) => (builds++, built(o)));
+    const prepared = await t.r.prepare({ kind: "current" });
+    expect(builds).toBe(0);
+    expect(prepared).toEqual({
+      label: `the code it runs now (main at ${sh(t.source, "rev-parse", "HEAD").slice(0, 7)})`,
+      built: null,
+      warning: null,
+      migrates: 0,
+      log: join(t.root, "launch.log"),
+    });
+    await t.r.relaunchInto(prepared, "r1");
+    // The relaunch's id goes to whichever app starts.
+    expect(t.launched).toEqual([{ dir: t.source, pid: process.pid, fallback: t.source, relaunchId: "r1" }]);
+    expect(t.quits()).toBe(1);
+    // Nothing new was launched from the slots.
+    expect(launchedSlot(t.root)).toBeNull();
+    await expect(t.r.relaunchInto(prepared, "r1")).rejects.toThrow("nimis is already relaunching.");
+  });
+
+  it("won't restart an app run from a dev server, nor fall back to one", async () => {
+    const t = relauncher(async (o) => built(o), undefined, { cannotRestart: "nimis is running from `npm run dev`." });
+    await expect(t.r.prepare({ kind: "current" })).rejects.toThrow("nimis is running from `npm run dev`.");
+    const prepared = await t.r.prepare({ kind: "branch", branch: "main" });
+    await t.r.relaunchInto(prepared, "r1");
+    expect(t.launched).toEqual([{ dir: "/slot", pid: process.pid, fallback: null, relaunchId: "r1" }]);
+  });
+
+  it("prepares a branch by building it as Settings does, and waits for the build", async () => {
+    const t = relauncher(async (o) => built(o));
+    const prepared = await t.r.prepare({ kind: "branch", branch: "feature" });
+    expect(prepared).toMatchObject({ built: { dir: "/slot" }, label: "feature at c0ffee1 (Do the thing)", warning: null, migrates: 0 });
+    // A build that knows changes the database hasn't had yet makes them as it starts.
+    const newer = relauncher(async (o) => built(o, [...HASHES, "h4", "h5"]));
+    expect((await newer.r.prepare({ kind: "branch", branch: "feature" })).migrates).toBe(2);
+    expect(t.states.at(-1)).toMatchObject({ status: "ready", branch: "feature" });
+    await t.r.relaunchInto(prepared, "r1");
+    expect(launchedSlot(t.root)).toEqual({ dir: "/slot", branch: "feature", commit: "c0ffee1234" });
+  });
+
+  it("prepares a checkout's branch by building it from that checkout", async () => {
+    let options: BuildOptions | undefined;
+    let commitThere = "c0ffee1234";
+    const t = relauncher(async (o) => ((options = o), built(o)), undefined, { describeWorktree: async (path) => ({ dir: path, branch: "mine", commit: commitThere }) });
+    const prepared = await t.r.prepare({ kind: "worktree", path: "/wt" });
+    expect(options).toMatchObject({ source: t.origin, branch: "mine", from: "/wt" });
+    expect(prepared.label).toBe("mine at c0ffee1 (Do the thing), from /wt");
+    // A checkout that moved on while it built isn't what was asked for.
+    commitThere = "newer";
+    await expect(t.r.prepare({ kind: "worktree", path: "/wt" })).rejects.toThrow("/wt moved on to another commit while it was being built.");
+  });
+
+  it("reports a failed build to whoever prepared it, and to Settings", async () => {
+    const t = relauncher(async () => {
+      throw new Error("`npm run build` failed");
+    });
+    await expect(t.r.prepare({ kind: "branch", branch: "broken" })).rejects.toThrow("`npm run build` failed");
+    expect(t.states.at(-1)).toEqual({ status: "failed", branch: "broken", error: "`npm run build` failed" });
+    expect(t.launched).toEqual([]);
+  });
+
+  it("won't relaunch into a prepared build while another is being built", async () => {
+    let release = () => {};
+    const t = relauncher(async (o) => {
+      if (o.branch === "other") await new Promise<void>((r) => (release = r));
+      return built(o);
+    });
+    const prepared = await t.r.prepare({ kind: "branch", branch: "main" });
+    await t.r.build("other");
+    await expect(t.r.relaunchInto(prepared, "r1")).rejects.toThrow("nimis is building other. Try again once that's done.");
+    expect(t.launched).toEqual([]);
+    release();
+  });
+
+  it("relaunches a prepared build only with the warning the user agreed to", async () => {
+    let database: DatabaseState = { version: 2, applied: HASHES.slice(0, 2) };
+    const t = relauncher(async (o) => built(o), undefined, { database: () => database });
+    const prepared = await t.r.prepare({ kind: "branch", branch: "main" });
+    expect(prepared.warning).toBeNull();
+    database = { version: 4, applied: [...HASHES, "h4"] };
+    await expect(t.r.relaunchInto(prepared, "r1")).rejects.toThrow(/main is older than nimis's database/);
+    expect(t.launched).toEqual([]);
+    const again = await t.r.prepare({ kind: "branch", branch: "main" });
+    await t.r.relaunchInto(again, "r2");
+    expect(t.quits()).toBe(1);
   });
 });
 

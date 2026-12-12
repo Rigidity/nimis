@@ -103,13 +103,15 @@ if (args.fake) useFakeTranscriptFile(join(dir, "fake-transcripts.json"));
 // No Electron here to draw pages: the panel shows them in an iframe, and a stand-in answers the tools.
 // The fake agent browses this sandbox's own demo pages; runners are only made once it's listening, so `url` is set.
 const browser = new FakeBrowserHost((threadId, state) => emit({ type: "browser-updated", threadId, state }));
+// Only the fake sandbox can relaunch, and only pretend to (see fakeRelaunch.ts); the real one has nothing to relaunch.
+const relauncher = args.fake ? fakeRelauncher(join(dir, "relaunch"), root, join(dir, "nimis.db"), (state) => emit({ type: "relaunch-updated", state })) : undefined;
 const backend = new Backend(
   store,
   emit,
   args.fake ? (thread, hooks) => new FakeRunner(thread, hooks, { plan: !args["api-key"], github, browseUrl: `${url}/browser-demo/` }) : undefined,
   args.fake ? new FakeTitler() : undefined,
   github,
-  { browser, imagesDir: join(dir, "images"), ...(args.fake ? { githubPollIntervalMs: 10_000, readTranscript: readFakeTranscript, findAgent: () => "fake agent" } : {}) },
+  { browser, imagesDir: join(dir, "images"), relauncher, ...(args.fake ? { githubPollIntervalMs: 10_000, readTranscript: readFakeTranscript, findAgent: () => "fake agent" } : {}) },
 );
 
 // Keep sandbox worktrees inside the sandbox folder unless the user changed the setting.
@@ -149,8 +151,6 @@ if (backend.listProjects().length === 0) {
   backend.updateProject(project.id, { setupScript: 'echo "Setting up $NIMIS_BRANCH"' });
 }
 
-// Only the fake sandbox can relaunch, and only pretend to (see fakeRelaunch.ts); the real one has nothing to relaunch.
-const relauncher = args.fake ? fakeRelauncher(join(dir, "relaunch"), root, join(dir, "nimis.db"), (state) => emit({ type: "relaunch-updated", state })) : null;
 // The fake sandbox pretends to transcribe; the real one runs whisper.cpp, with its models in the data folder.
 const emitSpeech = (state: SpeechState) => emit({ type: "speech-updated", state });
 const speech = args.fake
@@ -163,7 +163,7 @@ const handlers = createHandlers(backend, {
   openPath: async (path) => console.log(`[sandbox] openPath(${path}) ignored`),
   // Nor editors and terminals.
   launch: async (command) => console.log(`[sandbox] ${command.file} ${command.args.join(" ")} ignored`),
-  relaunch: relauncher ?? undefined,
+  relaunch: relauncher,
   speech,
   remote,
 });

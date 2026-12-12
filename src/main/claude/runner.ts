@@ -13,7 +13,7 @@ import {
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import type { ImageMediaType } from "../attachments";
 import type { Transcript } from "../resume";
-import { type AgentInput, type AgentRunner, type ApprovalDecision, forkPrompt, type RunnerHooks, type SafetyCheck, type ToolServer } from "../runner";
+import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, forkPrompt, type RunnerHooks, type SafetyCheck, type ToolServer } from "../runner";
 import { claudeEvents } from "./events";
 
 /** A push-based async iterable used as the streaming prompt for a Claude Code session. */
@@ -201,16 +201,29 @@ type CallToolResult = Awaited<ReturnType<Parameters<typeof tool>[3]>>;
 
 /** Tools as an in-process MCP server, whose tools Claude Code names `mcp__<server>__<tool>`. */
 export function mcpServer(server: ToolServer): McpSdkServerConfigWithInstance {
-  return createSdkMcpServer({
+  const config = createSdkMcpServer({
     name: server.name,
     version: "1.0.0",
     instructions: server.instructions,
     tools: server.tools.map((t) =>
-      tool(t.name, t.description, t.shape, (args) => t.run(args) as Promise<CallToolResult>, {
+      tool(t.name, t.description, t.shape, (args, extra) => t.run(args, toolCallOf(extra)) as Promise<CallToolResult>, {
         annotations: { readOnlyHint: !!t.readOnly, destructiveHint: !!t.destructive, openWorldHint: !!t.openWorld },
       }),
     ),
   });
+  // Otherwise Claude Code moves a call that runs past two minutes to the background, ending the turn
+  // before its answer. (Read by the SDK, not in its types.)
+  return server.keepInForeground ? ({ ...config, disableAutoBackground: true } as McpSdkServerConfigWithInstance) : config;
+}
+
+/** Where Claude Code puts the tool_use id in an MCP tools/call request's _meta. */
+const TOOL_USE_ID_META = "claudecode/toolUseId";
+
+/** The call an MCP handler's `extra` (the SDK's RequestHandlerExtra) describes. */
+export function toolCallOf(extra: unknown): AgentToolCall {
+  const e = (extra ?? {}) as { _meta?: Record<string, unknown>; signal?: unknown };
+  const toolUseId = e._meta?.[TOOL_USE_ID_META];
+  return { ...(typeof toolUseId === "string" ? { toolUseId } : {}), ...(e.signal instanceof AbortSignal ? { signal: e.signal } : {}) };
 }
 
 function toPermissionResult(decision: ApprovalDecision): PermissionResult {

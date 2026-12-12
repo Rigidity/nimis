@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import type { RelaunchState } from "@shared/types";
 import { MIGRATIONS, migrationHash } from "../main/db";
 import { type BuildOptions, type BuiltApp, readDatabaseState, Relauncher } from "../main/relaunch";
@@ -10,7 +11,10 @@ import { type BuildOptions, type BuiltApp, readDatabaseState, Relauncher } from 
  * trigger words:
  * - "fail"  the build fails
  * - "old"   the build's code knows fewer migrations than the database, so relaunching warns
+ * A thread's relaunch tool builds a worktree as the branch named after its folder, without looking at it.
  */
+const FAKE_COMMIT = "4f1c2e9a7b3d5e6f8a9b0c1d2e3f4a5b6c7d8e9f";
+
 export function fakeRelauncher(root: string, running: string, database: string, emit: (state: RelaunchState) => void): Relauncher {
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const build = async (o: BuildOptions): Promise<BuiltApp> => {
@@ -23,7 +27,7 @@ export function fakeRelauncher(root: string, running: string, database: string, 
     return {
       dir: running,
       branch: o.branch,
-      commit: "4f1c2e9a7b3d5e6f8a9b0c1d2e3f4a5b6c7d8e9f",
+      commit: FAKE_COMMIT,
       subject: "Show the branch a thread runs on",
       migrations: o.branch.includes("old") ? migrations.slice(0, -2) : migrations,
     };
@@ -37,5 +41,6 @@ export function fakeRelauncher(root: string, running: string, database: string, 
     build,
     launch: () => {},
     verify: async () => {},
+    describeWorktree: async (path) => ({ dir: path, branch: basename(path), commit: FAKE_COMMIT }),
   });
 }

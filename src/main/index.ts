@@ -7,7 +7,7 @@ import { Store } from "./db";
 import { ElectronBrowserHost } from "./electronBrowser";
 import { Notifier, ThreadOpener, withNotifications } from "./notifications";
 import { launch } from "./openIn";
-import { defaultRunRoot, readDatabaseState, Relauncher, removePidFile, writePidFile } from "./relaunch";
+import { defaultRunRoot, LAUNCH_ENV, launchedFor, readDatabaseState, Relauncher, removePidFile, writePidFile } from "./relaunch";
 import { WhisperCppSpeech } from "./speech";
 import { proxyTo, RemoteAccess, serveStatic, type CallTable } from "./remote";
 
@@ -53,8 +53,16 @@ function createWindow(): void {
   });
   // Until the page has loaded its threads, a thread a notification opens waits (see ThreadOpener).
   mainWindow.webContents.on("did-start-loading", () => opener.loading());
+  mainWindow.webContents.once("did-finish-load", started);
+  // A page that won't load counts as started too, unless a launcher is waiting to see whether this
+  // build works: then it starts the one before it again (see launchWhenExited).
+  mainWindow.webContents.on("did-fail-load", (_e, _code, _description, _url, isMainFrame) => {
+    if (isMainFrame && !process.env[LAUNCH_ENV.watched]) started();
+  });
   mainWindow.on("closed", () => {
     mainWindow = null;
+    // Closed before its page loaded: the app got that far, and the threads shouldn't wait for another window.
+    started();
     // The pages were in the window; a new window starts without them.
     browser.closeAll();
   });
@@ -138,14 +146,21 @@ function requestAttention(): void {
   else mainWindow.flashFrame(true);
 }
 
-function registerIpc(store: Store): void {
-  const relauncher = new Relauncher({
+/** Relaunching nimis, from Settings or a thread's relaunch tool. */
+function createRelauncher(): Relauncher {
+  return new Relauncher({
     root: runRoot,
     running: app.getAppPath(),
     database: () => readDatabaseState(databaseFile()),
     emit: (state) => emit({ type: "relaunch-updated", state }),
     quit: () => app.quit(),
+    launchedFor: launchedFor(process.env),
+    // Its UI comes from electron-vite's dev server, which goes when it quits.
+    cannotRestart: process.env.ELECTRON_RENDERER_URL ? "nimis is running from `npm run dev`, so it can't start itself again as it is. Restart `npm run dev` instead, or relaunch into a branch." : undefined,
   });
+}
+
+function registerIpc(store: Store, relauncher: Relauncher): void {
   // Paired devices get the same UI: from electron-vite's dev server in development, else the built files.
   remote = new RemoteAccess({
     store,
@@ -197,6 +212,20 @@ app.on("second-instance", () => {
   showWindow();
 });
 
+let hasStarted = false;
+/**
+ * Once the first window's page has loaded: records this app in the pid file, which a launcher starting
+ * this build (see launchWhenExited) takes as the sign it works, and resumes the threads a quit cut
+ * off. Not before, so a build that dies on the way leaves both to the one the launcher starts instead.
+ */
+function started(): void {
+  // Not on the way out (a launcher stopping this build closes its window): that's no start.
+  if (hasStarted || !backend || quitting) return;
+  hasStarted = true;
+  writePidFile(runRoot, { pid: process.pid, dir: app.getAppPath() });
+  void backend.resumeInterrupted();
+}
+
 // `npm run relaunch` asks nimis to quit this way; quit as from the menu, so threads resume in the next one.
 process.on("SIGTERM", () => app.quit());
 
@@ -208,17 +237,20 @@ app.whenReady().then(async () => {
   // A notification left from the last run (one that quit before clearing it, or crashed) does nothing now.
   if (process.platform === "darwin") Notification.removeAll();
   const store = new Store(databaseFile());
-  writePidFile(runRoot, { pid: process.pid, dir: app.getAppPath() });
   if (process.platform === "darwin") app.dock?.setIcon(iconFile());
-  backend = new Backend(store, emit, undefined, undefined, undefined, { browser, imagesDir: join(app.getPath("userData"), "images") });
+  const relauncher = createRelauncher();
+  backend = new Backend(store, emit, undefined, undefined, undefined, {
+    browser,
+    imagesDir: join(app.getPath("userData"), "images"),
+    relauncher,
+  });
   // Models are downloaded the first time voice input is used; whisper-server starts with the first recording.
   speech = new WhisperCppSpeech({
     modelsDir: join(app.getPath("userData"), "models"),
     emit: (state) => emit({ type: "speech-updated", state }),
   });
-  registerIpc(store);
+  registerIpc(store, relauncher);
   createWindow();
-  void backend.resumeInterrupted();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });

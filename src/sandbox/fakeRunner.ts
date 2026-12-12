@@ -621,6 +621,26 @@ export class FakeRunner implements AgentRunner {
         }
         await wait(300);
         this.assistant([{ type: "text", text: started.length ? `I started ${started.length} threads.` : "I didn't start any threads." }]);
+      } else if (lower.includes("relaunch")) {
+        steps++;
+        // nimis's relaunch tool, with the fake sandbox's pretend build (see fakeRelaunch.ts): "broken" makes it fail.
+        const input: Record<string, unknown> = lower.includes("broken")
+          ? { branch: "relaunch-fail" }
+          : lower.includes("worktree")
+            ? { worktree: this.worktree ?? "/tmp/nimis" }
+            : lower.includes("main")
+              ? { branch: "main" }
+              : {};
+        const id = `toolu_${randomUUID().slice(0, 8)}`;
+        this.assistant([{ type: "text", text: "I'll relaunch nimis so you can try this on the real app." }, { type: "tool_use", id, name: "mcp__nimis__relaunch_nimis", input }]);
+        let result = "";
+        await callTool(id, "mcp__nimis__relaunch_nimis", input, async () => {
+          const ran = await this.hooks.nimis.call("relaunch_nimis", input, { toolUseId: id, signal: abort.signal });
+          result = ran.content[0]?.text ?? "";
+          return ran;
+        });
+        await wait(300);
+        this.assistant([{ type: "text", text: result ? `The relaunch tool said: ${result}` : "OK, I won't." }]);
       } else if (lower.includes("mcp")) {
         steps++;
         const link = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { target: "octo/demo#21", role: "reviewing" } };
