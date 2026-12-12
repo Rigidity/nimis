@@ -142,7 +142,14 @@ describe("browser tools", () => {
     const { host, call } = setup();
     await call("navigate", { url: `${BASE}browser-demo/` });
     expect(host.state("t1")?.viewport).toBe("desktop");
+    // It doesn't answer until the page has laid out at its new size.
+    let settled = false;
+    host.settle = async () => {
+      await new Promise((r) => setTimeout(r, 10));
+      settled = true;
+    };
     expect((await call("set_viewport", { width: 390 })).text).toBe("The page's viewport is now: 390 px wide.");
+    expect(settled).toBe(true);
     expect(host.state("t1")?.viewport).toBe(390);
     expect((await call("snapshot")).text).toContain("Viewport: 390×800");
     await call("set_viewport", { width: "fit" });

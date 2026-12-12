@@ -52,6 +52,10 @@ describe("viewportLayout", () => {
     // A phone is tall (19.5:9) and a tablet 4:3, in portrait.
     expect(viewportLayout(541, 2000, 390)).toEqual({ x: 75, y: 0, width: 390, height: 845, zoom: 1 });
     expect(viewportLayout(1000, 2000, 768)).toEqual({ x: 116, y: 0, width: 768, height: 1024, zoom: 1 });
+    // A desktop page stays landscape when a tiny panel lays it out narrower than 1024.
+    const tiny = viewportLayout(200, 2000, "desktop");
+    expect(tiny.width / tiny.zoom).toBe(800);
+    expect(tiny.height / tiny.zoom).toBe(640);
     // A shorter panel is the limit, as before.
     expect(viewportLayout(541, 600, 390).height).toBe(600);
   });

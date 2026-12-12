@@ -857,13 +857,14 @@ export function isBrowserViewport(value: unknown): value is BrowserViewport {
 }
 
 /**
- * The tallest a page laid out `width` CSS pixels wide gets, as a real screen of that width would be:
- * a phone in portrait (19.5:9) below 600, a tablet in portrait (4:3) below 1024, and a monitor no
- * squarer than 5:4 from there. Without it a fixed-width page in a tall, narrow panel would lay out
+ * The tallest a fixed-width page laid out `width` CSS pixels wide gets, as a real screen of that width
+ * would be: a phone in portrait (19.5:9) below 600, a tablet in portrait (4:3) below 1024, and a
+ * monitor no squarer than 5:4 from there. A "desktop" page is always a monitor, even when a tiny panel
+ * lays it out narrower than 1024 (at the lowest zoom). Without it a fixed-width page in a tall, narrow panel would lay out
  * far taller than any screen (1280×2058, say), and screenshots of it would be mostly empty.
  */
-export function maxViewportHeight(width: number): number {
-  return Math.round(width * (width < 600 ? 19.5 / 9 : width < 1024 ? 4 / 3 : 4 / 5));
+export function maxViewportHeight(width: number, viewport: BrowserViewport): number {
+  return Math.round(width * (viewport === "desktop" || width >= 1024 ? 4 / 5 : width < 600 ? 19.5 / 9 : 4 / 3));
 }
 
 /**
@@ -877,7 +878,7 @@ export function viewportLayout(width: number, height: number, viewport: BrowserV
   const target = viewport === "desktop" ? DESKTOP_VIEWPORT_WIDTH : viewport;
   const zoom = Math.min(1, Math.max(MIN_PAGE_ZOOM, width / target));
   const shown = viewport === "desktop" ? width : Math.min(width, Math.round(target * zoom));
-  const tallest = Math.round(maxViewportHeight(shown / zoom) * zoom);
+  const tallest = Math.round(maxViewportHeight(shown / zoom, viewport) * zoom);
   return { x: Math.floor((width - shown) / 2), y: 0, width: shown, height: Math.min(height, tallest), zoom };
 }
 

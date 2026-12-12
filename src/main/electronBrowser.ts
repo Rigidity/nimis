@@ -20,7 +20,9 @@ import {
   keyEventParams,
   NO_PAGE,
   popupTarget,
+  laidOut,
   pushConsole,
+  sameShape,
   takeConsole,
 } from "./browser";
 import { pageCall } from "./browserPage";
@@ -59,12 +61,6 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
 }
 
 /** Errors Chromium reports when a load is superseded or turned into a download; not failures. */
-/** Whether an image `size` has the shape of a viewport, give or take rounding. */
-function sameShape(size: { width: number; height: number }, viewport: { width: number; height: number }): boolean {
-  if (!size.height || !viewport.height) return false;
-  return Math.abs(size.width / size.height - viewport.width / viewport.height) <= 0.02 * (viewport.width / viewport.height);
-}
-
 const IGNORED_LOAD_ERRORS = new Set([-3 /* ERR_ABORTED */]);
 
 export class ElectronBrowserHost implements BrowserHost {
@@ -211,16 +207,13 @@ export class ElectronBrowserHost implements BrowserHost {
     const page = this.page(threadId);
     const deadline = Date.now() + SETTLE_TIMEOUT_MS;
     for (;;) {
-      // Where the page lays out once it has the bounds and zoom it was last given.
-      const bounds = page.view.getBounds();
-      const expected = { width: bounds.width / page.zoom, height: bounds.height / page.zoom };
       let size: { width: number; height: number };
       try {
         size = (await withTimeout(this.helper(threadId, "painted"), SETTLE_TIMEOUT_MS, "Drawing the page")) as { width: number; height: number };
       } catch {
         return; // Between documents, say: whatever reads the page next reports that.
       }
-      if ((Math.abs(size.width - expected.width) <= 2 && Math.abs(size.height - expected.height) <= 2) || Date.now() >= deadline) return;
+      if (laidOut(size, page.view.getBounds(), page.zoom) || Date.now() >= deadline) return;
     }
   }
 

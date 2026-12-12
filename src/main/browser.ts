@@ -129,6 +129,26 @@ export function takeConsole(buffer: string[], clear: boolean): string[] {
 }
 
 /** The error for a tool call on a thread whose page is gone. */
+/** Whether an image `size` has the shape of a page's `viewport`, give or take rounding. */
+export function sameShape(size: Size, viewport: Size): boolean {
+  if (!size.height || !viewport.height) return false;
+  const shape = viewport.width / viewport.height;
+  return Math.abs(size.width / size.height - shape) <= 0.02 * shape;
+}
+
+/**
+ * Whether a page whose window reports `size` (innerWidth × innerHeight) has laid out in the `bounds`
+ * and at the `zoom` it was last given, give or take rounding, rather than still at an earlier size.
+ */
+export function laidOut(size: Size, bounds: Size, zoom: number): boolean {
+  return Math.abs(size.width - bounds.width / zoom) <= 2 && Math.abs(size.height - bounds.height / zoom) <= 2;
+}
+
+interface Size {
+  width: number;
+  height: number;
+}
+
 export const NO_PAGE = "The thread has no browser page open.";
 
 /** Console messages a page keeps, newest last. */
