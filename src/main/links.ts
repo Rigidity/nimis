@@ -402,11 +402,29 @@ function ghRepoArg(value: string): string | null {
 /**
  * The simple commands in a shell command line, each as its words with quotes removed. Enough to find
  * `gh` invocations in what agents write (`cd x && gh pr view 12 --json title`), not a full shell parser.
+ * Heredoc bodies (`cat > body.md <<'EOF'` … `EOF`) and comments are text, not commands, so they're
+ * skipped. Commands in `$(…)` count, inside double quotes too (`--body "$(cat <<'EOF' …)"`).
  */
 export function shellCommands(line: string): string[][] {
   const commands: string[][] = [];
+  scanCommands(line, 0, false, commands);
+  return commands;
+}
+
+/**
+ * Adds the commands in `line` from `from` to `commands`, up to the end or, when `nested`, the `)`
+ * that closes the `$(` before `from`. Returns the index after where it stopped.
+ */
+function scanCommands(line: string, from: number, nested: boolean, commands: string[][]): number {
   let words: string[] = [];
   let word: string | null = null;
+  /** Heredocs started on the current line, whose bodies begin after its newline, in order. */
+  let heredocs: { delimiter: string; stripTabs: boolean }[] = [];
+  /** Open parentheses, and how many were open when arithmetic (`$((…))`, `((…))`) began, or -1 outside it. */
+  let depth = 0;
+  let arithmeticAt = -1;
+  /** Commands in a double-quoted `$(…)`, added after the command it's part of. */
+  const inner: string[][] = [];
   const endWord = () => {
     if (word !== null) words.push(word);
     word = null;
@@ -414,9 +432,10 @@ export function shellCommands(line: string): string[][] {
   const endCommand = () => {
     endWord();
     if (words.length) commands.push(words);
+    commands.push(...inner.splice(0));
     words = [];
   };
-  for (let i = 0; i < line.length; i++) {
+  for (let i = from; i < line.length; i++) {
     const c = line[i];
     if (c === "'") {
       const end = line.indexOf("'", i + 1);
@@ -426,6 +445,13 @@ export function shellCommands(line: string): string[][] {
       let j = i + 1;
       let text = "";
       while (j < line.length && line[j] !== '"') {
+        if (line[j] === "$" && line[j + 1] === "(" && line[j + 2] !== "(") {
+          // A command substitution, which can hold quotes and heredocs of its own.
+          const end = scanCommands(line, j + 2, true, inner);
+          text += line.slice(j, end);
+          j = end;
+          continue;
+        }
         if (line[j] === "\\" && j + 1 < line.length) j++;
         text += line[j++];
       }
@@ -434,19 +460,93 @@ export function shellCommands(line: string): string[][] {
     } else if (c === "\\" && i + 1 < line.length) {
       if (line[i + 1] !== "\n") word = (word ?? "") + line[i + 1];
       i++;
-    } else if (c === ";" || c === "&" || c === "|" || c === "\n" || c === "(" || c === ")" || c === "`") {
+    } else if (c === "#" && word === null && line[i - 1] !== ")" && line[i - 1] !== "`") {
+      // A comment, unless the `#` goes on a word that a `$(…)` or `…` began (`$(date)#x`).
+      const newline = line.indexOf("\n", i);
+      i = (newline < 0 ? line.length : newline) - 1;
+    } else if (c === "<" && line.startsWith("<<<", i)) {
+      // A here-string, not a heredoc: its word is read as usual.
+      endWord();
+      i += 2;
+    } else if (c === "<" && line[i + 1] === "<" && arithmeticAt < 0) {
+      // A heredoc (`<<WORD`, `<<-WORD`). In arithmetic, `<<` is a shift.
+      endWord();
+      const stripTabs = line[i + 2] === "-";
+      const heredoc = heredocDelimiter(line, i + (stripTabs ? 3 : 2));
+      if (heredoc.delimiter) heredocs.push({ delimiter: heredoc.delimiter, stripTabs });
+      i = heredoc.end - 1;
+    } else if (c === "\n") {
+      endCommand();
+      i = skipHeredocBodies(line, i + 1, heredocs) - 1;
+      heredocs = [];
+    } else if ((c === "$" && line.startsWith("((", i + 1)) || (c === "(" && line[i + 1] === "(")) {
+      endCommand();
+      if (arithmeticAt < 0) arithmeticAt = depth;
+      depth += 2;
+      i += c === "$" ? 2 : 1;
+    } else if (c === "(" || (c === "$" && line[i + 1] === "(")) {
+      endCommand();
+      depth++;
+      if (c === "$") i++;
+    } else if (c === ")") {
+      endCommand();
+      if (depth === 0 && nested) return i + 1;
+      depth = Math.max(0, depth - 1);
+      if (depth <= arithmeticAt) arithmeticAt = -1;
+    } else if (c === ";" || c === "&" || c === "|" || c === "`") {
       endCommand();
     } else if (c === " " || c === "\t") {
       endWord();
-    } else if (c === "$" && line[i + 1] === "(") {
-      endCommand();
-      i++;
     } else {
       word = (word ?? "") + c;
     }
   }
   endCommand();
-  return commands;
+  return line.length;
+}
+
+/**
+ * A heredoc's delimiter word, starting at `from` (after `<<` or `<<-`), with its quotes removed
+ * (`'EOF'`, `"EOF"` and `\EOF` are all "EOF"), and the index just after it. "" if there's no word.
+ */
+function heredocDelimiter(line: string, from: number): { delimiter: string; end: number } {
+  let i = from;
+  while (line[i] === " " || line[i] === "\t") i++;
+  let delimiter = "";
+  while (i < line.length && !/[\s;&|<>()`]/.test(line[i])) {
+    const c = line[i];
+    if (c === "'" || c === '"') {
+      const close = line.indexOf(c, i + 1);
+      const end = close < 0 ? line.length : close;
+      delimiter += line.slice(i + 1, end);
+      i = end + 1;
+    } else if (c === "\\" && i + 1 < line.length) {
+      delimiter += line[i + 1];
+      i += 2;
+    } else {
+      delimiter += c;
+      i++;
+    }
+  }
+  return { delimiter, end: Math.min(i, line.length) };
+}
+
+/**
+ * The index after the bodies of these heredocs, which start at `from` and follow each other, each
+ * ending at a line that is exactly its delimiter (after leading tabs, for `<<-`), or at the end.
+ */
+function skipHeredocBodies(line: string, from: number, heredocs: { delimiter: string; stripTabs: boolean }[]): number {
+  let at = from;
+  for (const { delimiter, stripTabs } of heredocs) {
+    while (at < line.length) {
+      const newline = line.indexOf("\n", at);
+      const end = newline < 0 ? line.length : newline;
+      const text = line.slice(at, end);
+      at = end + 1;
+      if ((stripTabs ? text.replace(/^\t+/, "") : text) === delimiter) break;
+    }
+  }
+  return Math.min(at, line.length);
 }
 
 function parseJson(text: string): Record<string, unknown> | null {
