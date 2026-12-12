@@ -1,0 +1,22 @@
+import { describe, expect, it } from "vitest";
+import { phoneBack } from "./phoneBack";
+
+describe("phoneBack", () => {
+  it("goes from a section of Settings to the list of sections, by button or swipe", () => {
+    expect(phoneBack({ kind: "settings", section: "notifications" })).toEqual({ label: "Settings", to: "settings", swipe: true });
+  });
+
+  it("goes from the list of sections to the sidebar, by button only", () => {
+    expect(phoneBack({ kind: "settings" })).toEqual({ label: "Threads", to: "sidebar", swipe: false });
+  });
+
+  it("goes from a thread to the sidebar, by button or swipe", () => {
+    expect(phoneBack({ kind: "thread" })).toEqual({ label: "Threads", to: "sidebar", swipe: true });
+  });
+
+  it("goes from other forms to the sidebar, by button only", () => {
+    for (const kind of ["new-thread", "project-settings", "schedules", "usage-history"]) {
+      expect(phoneBack({ kind })).toEqual({ label: "Threads", to: "sidebar", swipe: false });
+    }
+  });
+});

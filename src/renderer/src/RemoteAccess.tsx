@@ -96,12 +96,8 @@ export function RemoteAccessCard() {
       <SettingRow
         id="remote-enabled"
         title="Remote access"
-        description={
-          <>
-            Use nimis from your phone or another computer: follow threads, reply, and answer approvals. Only devices you pair can get in. A paired device can do
-            anything you can here, which includes running commands on this Mac through threads, so pair only your own.
-          </>
-        }
+        description="Follow threads, reply and answer approvals from devices you pair. Pair only your own: a paired device can run commands on this Mac through threads."
+        compact
       >
         <Checkbox id="remote-enabled" checked={state.enabled} disabled={busy} onCheckedChange={(v) => update({ enabled: v === true })} />
       </SettingRow>
