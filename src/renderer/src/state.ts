@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { ApprovalRequest, PlanUsage, Project, Settings, StoredEvent, TaskCounts, Thread, ThreadQueue } from "@shared/types";
 import type { PromptTemplate } from "@shared/templates";
 import { taskCount } from "./activity";
+import { timelineSync } from "./mergeEvents";
 import { bySidebarOrder } from "./reorder";
 import { drafts } from "./drafts";
 
@@ -34,25 +35,33 @@ export function useBackendState() {
         setThreads(threads);
         drafts.prune(new Set(threads.map((t) => t.id)), new Set(projects.map((p) => p.id)));
       });
-    loadProjectsAndThreads();
-    void api.pendingApprovals().then(setApprovals);
-    void api.getSettings().then(setSettings);
-    void api.listTemplates().then(setTemplates);
-    // A report that arrived while this was loading is newer than what it loaded.
-    void api.getUsage().then((loaded) => setUsage((live) => live ?? loaded));
-    void api.titlingThreads().then((ids) => setTitling(new Set(ids)));
     // As with usage, a thread's count that arrived while this was loading is newer than what it loaded.
     const tasksLive = new Set<string>();
-    void api.liveTasks().then((loaded) =>
-      setTasks((live) => {
-        const merged: Record<string, TaskCounts> = {};
-        for (const [id, t] of Object.entries(loaded)) if (!tasksLive.has(id) && taskCount(t)) merged[id] = taskCounts(t);
-        for (const id of tasksLive) if (live[id]) merged[id] = live[id];
-        return merged;
-      }),
-    );
+    /** Loads everything; again after a resync, when events may have been missed. */
+    const load = (resync: boolean) => {
+      loadProjectsAndThreads();
+      void api.pendingApprovals().then(setApprovals);
+      void api.getSettings().then(setSettings);
+      void api.listTemplates().then(setTemplates);
+      // A report that arrived while this was loading is newer than what it loaded (but not one from before a resync).
+      void api.getUsage().then((loaded) => setUsage((live) => (resync ? (loaded ?? live) : (live ?? loaded))));
+      void api.titlingThreads().then((ids) => setTitling(new Set(ids)));
+      tasksLive.clear();
+      void api.liveTasks().then((loaded) =>
+        setTasks((live) => {
+          const merged: Record<string, TaskCounts> = {};
+          for (const [id, t] of Object.entries(loaded)) if (!tasksLive.has(id) && taskCount(t)) merged[id] = taskCounts(t);
+          for (const id of tasksLive) if (live[id]) merged[id] = live[id];
+          return merged;
+        }),
+      );
+    };
+    load(false);
     return api.onEvent((e) => {
       switch (e.type) {
+        case "resync":
+          load(true);
+          break;
         case "projects-changed":
           loadProjectsAndThreads();
           break;
@@ -110,6 +119,8 @@ export function useBackendState() {
           break; // Handled by App.
         case "schedules-changed":
           break; // Handled by useSchedules (Schedules.tsx).
+        case "remote-access-updated":
+          break; // Handled by the settings page's remote access section (RemoteAccess.tsx).
         default: {
           const unhandled: never = e;
           void unhandled;
@@ -154,34 +165,16 @@ export function useThreadEvents(threadId: string, onError: (err: unknown) => voi
   useEffect(() => {
     setEvents([]);
     setLoaded(false);
-    let live: StoredEvent[] = [];
-    let loaded = false;
-    const off = window.nimis.onEvent((e) => {
-      if (e.type !== "thread-event" || e.event.threadId !== threadId) return;
-      if (loaded) setEvents((es) => (es.some((x) => x.seq === e.event.seq) ? es : [...es, e.event]));
-      else live.push(e.event);
+    const sync = timelineSync(threadId, {
+      getEvents: () => window.nimis.getEvents(threadId),
+      setEvents,
+      loaded: () => setLoaded(true),
+      onError,
     });
-    const finishLoading = (initial: StoredEvent[]) => {
-      loaded = true;
-      const seen = new Set(initial.map((e) => e.seq));
-      setEvents([...initial, ...live.filter((e) => !seen.has(e.seq))]);
-      setLoaded(true);
-      live = [];
-    };
-    // On failure, still show the timeline with what has arrived live, so approvals stay answerable.
-    let cancelled = false;
-    window.nimis.getEvents(threadId).then(
-      (initial) => {
-        if (!cancelled) finishLoading(initial);
-      },
-      (err: unknown) => {
-        if (cancelled) return;
-        onError(err);
-        finishLoading([]);
-      },
-    );
+    const off = window.nimis.onEvent((e) => sync.onEvent(e));
+    sync.load();
     return () => {
-      cancelled = true;
+      sync.cancel();
       off();
     };
   }, [threadId]);
@@ -198,6 +191,8 @@ export function useThreadPartial(threadId: string): string | null {
     setPartial(null);
     return window.nimis.onEvent((e) => {
       if (e.type === "thread-partial" && e.threadId === threadId) setPartial(e.text);
+      // The finished message may have arrived while the stream was down; the timeline shows it once loaded again.
+      if (e.type === "resync") setPartial(null);
     });
   }, [threadId]);
   return partial;
@@ -209,15 +204,20 @@ export function useThreadQueue(threadId: string): ThreadQueue | null {
   useEffect(() => {
     setQueue(null);
     let live = false;
+    // An update that arrived while this loaded is newer than what it loaded. Again after a resync.
+    const load = () => {
+      live = false;
+      void window.nimis.getQueue(threadId).then((loaded) => {
+        if (!live) setQueue(loaded);
+      });
+    };
     const off = window.nimis.onEvent((e) => {
+      if (e.type === "resync") return load();
       if (e.type !== "queue-updated" || e.queue.threadId !== threadId) return;
       live = true;
       setQueue(e.queue);
     });
-    // An update that arrived while this loaded is newer than what it loaded.
-    void window.nimis.getQueue(threadId).then((loaded) => {
-      if (!live) setQueue(loaded);
-    });
+    load();
     return off;
   }, [threadId]);
   return queue;
@@ -228,16 +228,21 @@ export function useLiveTasks(threadId: string): ReadonlySet<string> {
   const [tasks, setTasks] = useState<ReadonlySet<string>>(new Set());
   useEffect(() => {
     setTasks(new Set());
-    // A change that arrives while the snapshot loads is newer than it.
+    // A change that arrives while the snapshot loads is newer than it. Loaded again after a resync.
     let changed = false;
+    const load = () => {
+      changed = false;
+      void window.nimis.liveTasks().then((all) => {
+        if (!changed) setTasks(new Set(all[threadId]?.taskIds ?? []));
+      });
+    };
     const off = window.nimis.onEvent((e) => {
+      if (e.type === "resync") return load();
       if (e.type !== "tasks-changed" || e.threadId !== threadId) return;
       changed = true;
       setTasks(new Set(e.taskIds));
     });
-    void window.nimis.liveTasks().then((all) => {
-      if (!changed) setTasks(new Set(all[threadId]?.taskIds ?? []));
-    });
+    load();
     return off;
   }, [threadId]);
   return tasks;

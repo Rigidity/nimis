@@ -1,0 +1,481 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { get, type IncomingMessage } from "node:http";
+import { createConnection, createServer } from "node:net";
+import { networkInterfaces } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { BackendEvent, RemoteAccessState } from "@shared/types";
+import { tempDir, waitFor } from "../test/helpers";
+import { Store } from "./db";
+import { DEVICE_COOKIE, isTailnetAddress, normalizeCode, PAIRING_MS, PAIRING_TRIES, REMOTE_CALLS, RemoteAccess, serveStatic, tailnetAddresses } from "./remote";
+
+function freePort(): Promise<number> {
+  return new Promise((resolve) => {
+    const server = createServer();
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address() as { port: number };
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+const running: RemoteAccess[] = [];
+afterEach(async () => {
+  await Promise.all(running.splice(0).map((r) => r.stop()));
+});
+
+async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryMs?: number } = {}) {
+  const store = new Store(join(tempDir(), "nimis.db"));
+  let now = 1_000_000;
+  const changes: RemoteAccessState[] = [];
+  const serveApp = vi.fn((_req, res) => {
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end("<html>app</html>");
+  });
+  const calls = {
+    listProjects: vi.fn(() => [{ id: "p1" }]),
+    sendMessage: vi.fn((threadId: unknown, text: unknown) => ({ threadId, text })),
+    openThreadIn: vi.fn(() => undefined),
+    addProject: vi.fn(() => null),
+    getRemoteAccess: vi.fn(() => null),
+  };
+  const remote = new RemoteAccess({ store, serveApp, onChange: (s) => changes.push(s), now: () => now, ...options });
+  running.push(remote);
+  await remote.start(calls as never);
+  const port = await freePort();
+  return {
+    store,
+    remote,
+    serveApp,
+    calls,
+    changes,
+    port,
+    base: `http://127.0.0.1:${port}`,
+    advance: (ms: number) => (now += ms),
+    async enable() {
+      const state = await remote.update({ enabled: true, port });
+      expect(state.url).toBe(`http://127.0.0.1:${port}`);
+      return state;
+    },
+  };
+}
+
+type Env = Awaited<ReturnType<typeof setup>>;
+
+function pair(env: Env, code: string, name = "My phone", headers: Record<string, string> = {}) {
+  return fetch(`${env.base}/pair`, {
+    method: "POST",
+    redirect: "manual",
+    headers: { "content-type": "application/x-www-form-urlencoded", ...headers },
+    body: new URLSearchParams({ code, name }).toString(),
+  });
+}
+
+/** Pairs a device and returns its cookie, as `name=value`. */
+async function paired(env: Env, name = "My phone"): Promise<string> {
+  const { pairing } = env.remote.startPairing();
+  const res = await pair(env, pairing!.code, name);
+  expect(res.status).toBe(303);
+  return res.headers.get("set-cookie")!.split(";")[0];
+}
+
+function call(env: Env, name: string, args: unknown[], cookie?: string, headers: Record<string, string> = {}) {
+  return fetch(`${env.base}/api/call/${name}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}), ...headers },
+    body: JSON.stringify(args),
+  });
+}
+
+/** Opens the event stream; `text()` is what has arrived so far, `closed` whether the server ended it. */
+function events(env: Env, cookie: string) {
+  return new Promise<{ status: number; text: () => string; closed: () => boolean; res: IncomingMessage }>((resolve) => {
+    let text = "";
+    let closed = false;
+    get(`${env.base}/api/events`, { headers: { cookie } }, (res) => {
+      res.setEncoding("utf8");
+      res.on("data", (chunk: string) => (text += chunk));
+      res.on("close", () => (closed = true));
+      resolve({ status: res.statusCode!, text: () => text, closed: () => closed, res });
+    });
+  });
+}
+
+describe("RemoteAccess", () => {
+  it("is off until turned on, and listens nowhere", async () => {
+    const env = await setup();
+    expect(env.remote.state()).toMatchObject({ enabled: false, bind: "localhost", url: null, error: null, pairing: null, devices: [] });
+    await expect(fetch(env.base)).rejects.toThrow();
+    expect(() => env.remote.startPairing()).toThrow(/Turn on remote access first/);
+  });
+
+  it("answers nothing but the pairing page without a paired device", async () => {
+    const env = await setup();
+    await env.enable();
+
+    const page = await fetch(`${env.base}/`, { redirect: "manual" });
+    expect(page.status).toBe(303);
+    expect(page.headers.get("location")).toBe("/pair");
+    const asset = await fetch(`${env.base}/assets/index.js`, { redirect: "manual" });
+    expect(asset.status).toBe(303);
+    expect(env.serveApp).not.toHaveBeenCalled();
+
+    const res = await call(env, "listProjects", []);
+    expect(res.status).toBe(401);
+    expect(await res.json()).toMatchObject({ unpaired: true });
+    expect(env.calls.listProjects).not.toHaveBeenCalled();
+
+    expect((await events(env, "")).status).toBe(401);
+    // A made-up or tampered cookie is no better.
+    const cookie = await paired(env);
+    const [id] = cookie.slice(DEVICE_COOKIE.length + 1).split(".");
+    expect((await call(env, "listProjects", [], `${DEVICE_COOKIE}=${id}.wrong`)).status).toBe(401);
+    expect((await call(env, "listProjects", [], `${DEVICE_COOKIE}=nobody.${"x".repeat(43)}`)).status).toBe(401);
+
+    const pairPage = await fetch(`${env.base}/pair`);
+    expect(pairPage.status).toBe(200);
+    expect(pairPage.headers.get("content-security-policy")).toContain("default-src 'none'");
+    expect(pairPage.headers.get("x-frame-options")).toBe("DENY");
+    // no-referrer would make browsers send `Origin: null` on the page's own form and API calls, which are then refused.
+    expect(pairPage.headers.get("referrer-policy")).toBe("same-origin");
+  });
+
+  it("pairs a device with the one-time code, which then works no more", async () => {
+    const env = await setup();
+    await env.enable();
+    const { pairing } = env.remote.startPairing();
+    expect(pairing!.code).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+    expect(env.changes.at(-1)!.pairing).toEqual(pairing);
+
+    // Typed in lower case without the dash still works.
+    const res = await pair(env, pairing!.code.replace("-", "").toLowerCase(), "Pixel");
+    expect(res.status).toBe(303);
+    expect(res.headers.get("location")).toBe("/");
+    const setCookie = res.headers.get("set-cookie")!;
+    expect(setCookie).toMatch(new RegExp(`^${DEVICE_COOKIE}=[\\w-]+\\.[\\w-]{43};`));
+    expect(setCookie).toContain("HttpOnly");
+    expect(setCookie).toContain("SameSite=Lax");
+    // Plain HTTP here, so not Secure, or the browser would drop it.
+    expect(setCookie).not.toContain("Secure");
+    const cookie = setCookie.split(";")[0];
+
+    const state = env.remote.state();
+    expect(state.pairing).toBeNull();
+    expect(state.devices).toEqual([{ id: expect.any(String), name: "Pixel", createdAt: 1_000_000, lastSeenAt: 1_000_000 }]);
+    // Only a hash of the token is kept.
+    const token = cookie.split(".")[1];
+    expect(JSON.stringify(env.store.getValue("remoteDevices"))).not.toContain(token);
+
+    const ok = await call(env, "sendMessage", ["t1", "hi"], cookie, { origin: env.base });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ threadId: "t1", text: "hi" });
+    const app = await fetch(`${env.base}/`, { headers: { cookie } });
+    expect(await app.text()).toBe("<html>app</html>");
+    // A paired device going to the pairing page is sent on to the app.
+    expect((await fetch(`${env.base}/pair`, { headers: { cookie }, redirect: "manual" })).headers.get("location")).toBe("/");
+
+    // Used once, the code is gone.
+    expect((await pair(env, pairing!.code)).status).toBe(401);
+    expect(env.remote.state().devices).toHaveLength(1);
+  });
+
+  it("marks the cookie Secure when it came through HTTPS on this Mac (tailscale serve)", async () => {
+    const env = await setup();
+    await env.enable();
+    const { pairing } = env.remote.startPairing();
+    const res = await pair(env, pairing!.code, "Phone", { "x-forwarded-proto": "https" });
+    expect(res.headers.get("set-cookie")).toContain("Secure");
+  });
+
+  it("burns the code after too many wrong tries, and refuses an expired one", async () => {
+    const env = await setup();
+    await env.enable();
+    const { pairing } = env.remote.startPairing();
+    for (let i = 0; i < PAIRING_TRIES; i++) expect((await pair(env, "AAAA-AAAA")).status).toBe(401);
+    expect(env.remote.state().pairing).toBeNull();
+    expect((await pair(env, pairing!.code)).status).toBe(401);
+
+    const second = env.remote.startPairing().pairing!;
+    env.advance(PAIRING_MS);
+    expect(env.remote.state().pairing).toBeNull();
+    expect((await pair(env, second.code)).status).toBe(401);
+    expect(env.remote.state().devices).toEqual([]);
+  });
+
+  it("refuses pairing from another site's page", async () => {
+    const env = await setup();
+    await env.enable();
+    const { pairing } = env.remote.startPairing();
+    expect((await pair(env, pairing!.code, "x", { origin: "https://evil.example" })).status).toBe(403);
+    expect(env.remote.state().devices).toEqual([]);
+  });
+
+  it("keeps calls that act on the Mac, or manage remote access, to the Mac", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    for (const name of ["openThreadIn", "addProject", "getRemoteAccess", "constructor", "__proto__", "nothing"]) {
+      const res = await call(env, name, [], cookie);
+      expect(res.status, name).toBe(403);
+    }
+    expect(env.calls.openThreadIn).not.toHaveBeenCalled();
+    expect(env.calls.addProject).not.toHaveBeenCalled();
+    expect(env.calls.getRemoteAccess).not.toHaveBeenCalled();
+    for (const name of ["addProject", "openThreadIn", "openAttachment", "placeBrowser", "relaunch", "buildForRelaunch", "relaunchInfo"] as const) {
+      expect(REMOTE_CALLS[name], name).toBe(false);
+    }
+    for (const name of ["getRemoteAccess", "updateRemoteAccess", "startRemotePairing", "revokeRemoteDevice"] as const) {
+      expect(REMOTE_CALLS[name], name).toBe(false);
+    }
+  });
+
+  it("refuses calls from another site, or that a plain form could send", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    expect((await call(env, "listProjects", [], cookie, { origin: "https://evil.example" })).status).toBe(403);
+    expect((await call(env, "listProjects", [], cookie, { "content-type": "text/plain" })).status).toBe(403);
+    expect((await fetch(`${env.base}/api/call/listProjects`, { headers: { cookie } })).status).toBe(405);
+    expect(env.calls.listProjects).not.toHaveBeenCalled();
+  });
+
+  it("streams backend events to paired devices, but not its own or the Mac's notification clicks", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    const stream = await events(env, cookie);
+    expect(stream.status).toBe(200);
+    env.remote.broadcast({ type: "remote-access-updated", state: env.remote.state() });
+    env.remote.broadcast({ type: "open-thread", threadId: "t1" });
+    const event: BackendEvent = { type: "thread-deleted", threadId: "t1" };
+    env.remote.broadcast(event);
+    await waitFor(() => stream.text().includes("thread-deleted"), "the event");
+    expect(stream.text()).not.toContain("remote-access-updated");
+    expect(stream.text()).not.toContain("open-thread");
+    // A phone going away leaves nothing behind.
+    expect(env.remote.streamCount).toBe(1);
+    stream.res.destroy();
+    await waitFor(() => env.remote.streamCount === 0, "the stream to be forgotten");
+  });
+
+  it("cuts a revoked device off at once, open streams included", async () => {
+    const env = await setup();
+    await env.enable();
+    const phone = await paired(env, "Phone");
+    const laptop = await paired(env, "Laptop");
+    const phoneStream = await events(env, phone);
+    const laptopStream = await events(env, laptop);
+    const phoneId = env.remote.state().devices.find((d) => d.name === "Phone")!.id;
+
+    const state = env.remote.revoke(phoneId);
+    expect(state.devices.map((d) => d.name)).toEqual(["Laptop"]);
+    // Before the phone's stream has finished closing: writing to it now would throw in the main process.
+    env.remote.broadcast({ type: "thread-deleted", threadId: "t1" });
+    await waitFor(() => laptopStream.text().includes("thread-deleted"), "the laptop to get the event");
+    expect(phoneStream.text()).not.toContain("thread-deleted");
+    await waitFor(phoneStream.closed, "the phone's stream to close");
+    expect(laptopStream.closed()).toBe(false);
+    expect((await call(env, "listProjects", [], phone)).status).toBe(401);
+    expect((await call(env, "listProjects", [], laptop)).status).toBe(200);
+
+    env.remote.revoke(null);
+    expect(env.remote.state().devices).toEqual([]);
+    await waitFor(laptopStream.closed, "the laptop's stream to close");
+    expect((await call(env, "listProjects", [], laptop)).status).toBe(401);
+  });
+
+  it("stops listening when turned off, and keeps paired devices for next time", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    const stream = await events(env, cookie);
+    env.remote.startPairing();
+
+    const off = await env.remote.update({ enabled: false });
+    expect(off).toMatchObject({ enabled: false, url: null, pairing: null });
+    await waitFor(stream.closed, "the stream to close");
+    await expect(fetch(env.base)).rejects.toThrow();
+
+    await env.enable();
+    expect((await call(env, "listProjects", [], cookie)).status).toBe(200);
+  });
+
+  it("listens again after a restart when it was left on", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    await env.remote.stop();
+
+    const again = new RemoteAccess({ store: env.store, serveApp: env.serveApp, onChange: () => {} });
+    running.push(again);
+    await again.start(env.calls as never);
+    expect(again.state().url).toBe(env.base);
+    expect((await call(env, "listProjects", [], cookie)).status).toBe(200);
+  });
+
+  it("listens on loopback only, not on this machine's other addresses", async () => {
+    const env = await setup();
+    await env.enable();
+    const lan = Object.values(networkInterfaces())
+      .flat()
+      .find((i) => i && i.family === "IPv4" && !i.internal)?.address;
+    if (!lan) return; // No other address to try on this machine.
+    const reached = await new Promise<boolean>((resolve) => {
+      const socket = createConnection({ host: lan, port: env.port }, () => {
+        socket.destroy();
+        resolve(true);
+      });
+      socket.on("error", () => resolve(false));
+    });
+    expect(reached).toBe(false);
+  });
+
+  it("starts listening once a Tailscale address appears", async () => {
+    let addresses: string[] = [];
+    const env = await setup({ tailnetAddresses: () => addresses, tailnetRetryMs: 20 });
+    const state = await env.remote.update({ enabled: true, bind: "tailnet", port: env.port });
+    expect(state.error).toMatch(/no Tailscale address/);
+    addresses = ["127.0.0.1"];
+    await waitFor(() => env.remote.state().url === env.base, "it to listen");
+    expect(env.remote.state().error).toBeNull();
+  });
+
+  it("stops looking for a Tailscale address once it no longer listens there", async () => {
+    let addresses: string[] = [];
+    const env = await setup({ tailnetAddresses: () => addresses, tailnetRetryMs: 20 });
+    await env.remote.update({ enabled: true, bind: "tailnet", port: env.port });
+    await env.remote.update({ bind: "localhost" });
+    const cookie = await paired(env);
+    const stream = await events(env, cookie);
+    const changes = env.changes.length;
+    addresses = ["127.0.0.1"];
+    await new Promise((r) => setTimeout(r, 150));
+    // A retry left running would restart the server, dropping the stream.
+    expect(stream.closed()).toBe(false);
+    expect(env.changes.length).toBe(changes);
+    stream.res.destroy();
+  });
+
+  it("stops listening when a second Tailscale-like address appears after it started", async () => {
+    // Another VPN came up first, then Tailscale: which one is the tailnet is now a guess.
+    let addresses = ["127.0.0.1"];
+    const env = await setup({ tailnetAddresses: () => addresses, tailnetRetryMs: 20 });
+    expect((await env.remote.update({ enabled: true, bind: "tailnet", port: env.port })).url).toBe(env.base);
+    addresses = ["127.0.0.1", "100.101.1.1"];
+    await waitFor(() => env.remote.state().url === null, "it to stop listening");
+    expect(env.remote.state().error).toMatch(/More than one address/);
+  });
+
+  it("won't guess between several addresses that look like Tailscale's", async () => {
+    const env = await setup({ tailnetAddresses: () => ["100.101.1.1", "100.96.0.2"] });
+    const state = await env.remote.update({ enabled: true, bind: "tailnet", port: env.port });
+    expect(state.url).toBeNull();
+    expect(state.error).toMatch(/More than one address.*100\.101\.1\.1, 100\.96\.0\.2/);
+  });
+
+  it("records when a device was last used, at most once a minute", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    const pairedAt = env.remote.state().devices[0].lastSeenAt;
+    env.advance(30_000);
+    await call(env, "listProjects", [], cookie);
+    expect(env.remote.state().devices[0].lastSeenAt).toBe(pairedAt);
+    const changes = env.changes.length;
+    env.advance(31_000);
+    await call(env, "listProjects", [], cookie);
+    expect(env.remote.state().devices[0].lastSeenAt).toBe(pairedAt + 61_000);
+    expect(env.changes.length).toBe(changes + 1);
+  });
+
+  it("refuses an oversized pairing form without reading it all", async () => {
+    const env = await setup();
+    await env.enable();
+    const { pairing } = env.remote.startPairing();
+    const body = new URLSearchParams({ code: pairing!.code, name: "x".repeat(10_000) }).toString();
+    const res = await fetch(`${env.base}/pair`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body }).catch(() => null);
+    // A 413, unless the connection is closed before the answer is read.
+    if (res) expect(res.status).toBe(413);
+    expect(env.remote.state().devices).toEqual([]);
+  });
+
+  it("binds to the tailnet address, and says so when there's none", async () => {
+    const none = await setup({ tailnetAddresses: () => [] });
+    const state = await none.remote.update({ enabled: true, bind: "tailnet", port: none.port });
+    expect(state.url).toBeNull();
+    expect(state.error).toMatch(/no Tailscale address/);
+
+    // Loopback stands in for the Tailscale address, which a test machine doesn't have.
+    const env = await setup({ tailnetAddresses: () => ["127.0.0.1"] });
+    expect((await env.remote.update({ enabled: true, bind: "tailnet", port: env.port })).url).toBe(env.base);
+  });
+
+  it("reports a port that's taken, and refuses bad settings", async () => {
+    const env = await setup();
+    await env.enable();
+    const other = await setup();
+    const state = await other.remote.update({ enabled: true, port: env.port });
+    expect(state.url).toBeNull();
+    expect(state.error).toMatch(/already in use/);
+
+    await expect(env.remote.update({ port: 80 })).rejects.toThrow(/1024 to 65535/);
+    await expect(env.remote.update({ port: 1.5 })).rejects.toThrow();
+    await expect(env.remote.update({ bind: "0.0.0.0" as never })).rejects.toThrow(/Unknown address/);
+    expect(env.remote.state()).toMatchObject({ bind: "localhost", port: env.port });
+  });
+});
+
+describe("remote helpers", () => {
+  it("recognizes Tailscale addresses", () => {
+    expect(isTailnetAddress("100.64.0.1")).toBe(true);
+    expect(isTailnetAddress("100.127.255.254")).toBe(true);
+    expect(isTailnetAddress("100.128.0.1")).toBe(false);
+    expect(isTailnetAddress("100.63.0.1")).toBe(false);
+    expect(isTailnetAddress("192.168.1.5")).toBe(false);
+  });
+
+  it("finds the Tailscale address on Tailscale's interface only", () => {
+    const v4 = (address: string, internal = false) => ({ address, family: "IPv4" as const, internal, netmask: "", mac: "", cidr: null });
+    expect(
+      tailnetAddresses({
+        lo0: [v4("127.0.0.1", true)],
+        en0: [v4("192.168.1.5"), v4("100.70.1.2")], // a carrier or hotspot handing out CGNAT addresses
+        utun4: [v4("100.101.102.103"), { address: "fd7a:115c:a1e0::1", family: "IPv6", internal: false, netmask: "", mac: "", cidr: null, scopeid: 0 }],
+        utun5: [v4("10.0.0.1")],
+        tailscale0: [v4("100.64.0.9")],
+      }),
+    ).toEqual(["100.101.102.103", "100.64.0.9"]);
+  });
+
+  it("normalizes typed codes", () => {
+    expect(normalizeCode(" abcd-ef23 ")).toBe("ABCDEF23");
+  });
+});
+
+describe("serveStatic", () => {
+  it("serves the built files and nothing outside them", async () => {
+    const dir = tempDir();
+    const root = join(dir, "renderer");
+    mkdirSync(join(root, "assets"), { recursive: true });
+    writeFileSync(join(root, "index.html"), "<html></html>");
+    writeFileSync(join(root, "assets", "app.js"), "console.log(1)");
+    writeFileSync(join(dir, "secret.txt"), "secret");
+    const serve = serveStatic(root);
+    const { createServer: createHttp } = await import("node:http");
+    const server = createHttp(serve);
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    try {
+      const index = await fetch(`${base}/`);
+      expect(index.headers.get("content-type")).toContain("text/html");
+      expect(await index.text()).toBe("<html></html>");
+      expect((await fetch(`${base}/assets/app.js`)).headers.get("content-type")).toContain("javascript");
+      expect((await fetch(`${base}/..%2Fsecret.txt`)).status).toBe(404);
+      expect((await fetch(`${base}/assets/..%2F..%2Fsecret.txt`)).status).toBe(404);
+      expect((await fetch(`${base}/assets`)).status).toBe(404);
+      expect((await fetch(`${base}/missing.js`)).status).toBe(404);
+    } finally {
+      server.close();
+    }
+  });
+});

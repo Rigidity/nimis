@@ -1,4 +1,4 @@
-import { AlarmClock, AlarmClockOff, ArrowUp, CalendarClock, ChevronDown, ChevronRight, CircleCheck, Cpu, FileDiff, FolderPlus, GitBranch, GitFork, Globe, HardDrive, MessageSquare, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowUp, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, FileDiff, FolderPlus, GitBranch, GitFork, Globe, HardDrive, MessageSquare, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { type CSSProperties, type DragEvent, Fragment, memo, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { FileUIPart } from "ai";
@@ -92,6 +92,8 @@ import { DiskCleanupCard } from "./DiskCleanup";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { OptionSelect, pillTrigger } from "./OptionSelect";
 import { useBackendState, useThreadEvents } from "./state";
+import { useNarrow } from "./narrow";
+import { RemoteAccessCard } from "./RemoteAccess";
 import { applyPresets, insertAt, type PromptTemplate, templatesFor } from "@shared/templates";
 import { SnippetMenu, TemplateMenu, TemplatesSettings, useTemplateFill } from "./Templates";
 import { clockTime, timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
@@ -136,6 +138,9 @@ type View =
   | { kind: "settings"; section?: "templates" }
   | { kind: "schedules" }
   | { kind: "usage-history" };
+
+/** Where the open thread is kept for the tab (sessionStorage), to open it again after a reload. */
+const OPEN_THREAD_KEY = "nimis:open-thread";
 
 /** A length of time, roughly: "12m", "5h", "3d". */
 function shortDuration(ms: number): string {
@@ -703,6 +708,7 @@ export function App() {
   const { projects, threads, approvals, titling, tasks, settings, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
   const sidebar = useSidebarWidth();
   const [view, setView] = useState<View>({ kind: "empty" });
+  const narrow = useNarrow();
   /** The sidebar thread whose name is being edited. */
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
@@ -727,6 +733,20 @@ export function App() {
   // Not once the last project has gone, which takes the field with it.
   const searching = projects.length > 0 && search.trim() !== "";
   useMinuteTick();
+
+  // The open thread is kept for the tab, so a reload (a phone reloading a tab it put away, pairing
+  // again) opens it again once the threads have loaded.
+  const [reopen, setReopen] = useState(() => sessionStorage.getItem(OPEN_THREAD_KEY));
+  useEffect(() => {
+    if (reopen && threads.some((t) => t.id === reopen)) {
+      setView({ kind: "thread", threadId: reopen });
+      setReopen(null);
+    }
+  }, [threads, reopen]);
+  useEffect(() => {
+    if (view.kind === "thread") sessionStorage.setItem(OPEN_THREAD_KEY, view.threadId);
+    else sessionStorage.removeItem(OPEN_THREAD_KEY);
+  }, [view]);
 
   // Leave views whose thread or project was deleted.
   useEffect(() => {
@@ -917,10 +937,16 @@ export function App() {
   // One object while the choices stay the same, so the memoized rows don't re-render for other settings.
   const openApps = useMemo<OpenApps | null>(() => (settings ? { editor: settings.editor, terminal: settings.terminal } : null), [settings?.editor, settings?.terminal]);
 
+  // On a phone, the sidebar fills the screen until something is opened, which then fills it in turn.
+  const showMain = !narrow || view.kind !== "empty";
+
   return (
     <div className="flex h-full">
-      <aside className="relative flex shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground select-none" style={{ width: sidebar.width }}>
-        <SidebarResizeHandle sidebar={sidebar} />
+      <aside
+        className={cn("relative flex shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground select-none", narrow && "w-full border-r-0", narrow && showMain && "hidden")}
+        style={narrow ? undefined : { width: sidebar.width }}
+      >
+        {!narrow && <SidebarResizeHandle sidebar={sidebar} />}
         <div className="drag flex items-center gap-2 pt-11 pr-2.5 pb-1.5 pl-4">
           <Logo className="-my-1.5 -mr-1 -ml-1.5" />
           <span className="text-sm font-semibold tracking-tight">nimis</span>
@@ -1056,7 +1082,7 @@ export function App() {
                       </Badge>
                     )}
                   </button>
-                  <div className="flex pr-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                  <div className="flex pr-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 max-md:opacity-100">
                     <IconButton label="Project settings" onClick={() => setView({ kind: "project-settings", projectId: p.id })} className="size-6">
                       <SlidersHorizontal />
                     </IconButton>
@@ -1116,7 +1142,14 @@ export function App() {
       </aside>
 
       <ThreadNavContext.Provider value={threadNav}>
-      <main className="relative flex min-w-0 flex-1 flex-col">
+      <main className={cn("relative flex min-w-0 flex-1 flex-col", !showMain && "hidden")}>
+        {narrow && view.kind !== "empty" && (
+          <div className="flex shrink-0 items-center border-b px-1.5 py-1">
+            <Button variant="ghost" size="sm" onClick={() => setView({ kind: "empty" })}>
+              <ChevronLeft /> Threads
+            </Button>
+          </div>
+        )}
         {view.kind === "empty" && (
           <div className="m-auto flex flex-col items-center gap-1.5 p-6 text-center">
             <Logo className="-mt-3 mb-0.5 size-16" />
@@ -1210,7 +1243,7 @@ export function App() {
         applies drag and no-drag areas in document order, whatever the stacking, so the headers
         below, which reach up under the strip, would otherwise mark the usage meter a drag area again.
       */}
-      <div className="drag fixed inset-x-0 top-0 z-10 flex h-8 items-center justify-end gap-2 pr-3">
+      <div className={cn("drag fixed inset-x-0 top-0 z-10 flex h-8 items-center justify-end gap-2 pr-3 max-md:whitespace-nowrap", narrow && showMain && "hidden")}>
         <ActivitySummary threads={threads} projects={projects} tasks={tasks} isSeen={isSeen} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
         <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={() => setView({ kind: "usage-history" })} />
       </div>
@@ -1256,7 +1289,8 @@ function StopButton({ onClick }: { onClick: () => void }) {
 /** The thread's permission mode and effort, under the composer. Memoized, so typing doesn't re-render their menus. */
 const ComposerOptions = memo(function ComposerOptions({ threadId, permissionMode, effort }: { threadId: string; permissionMode: PermissionMode; effort: EffortLevel }) {
   return (
-    <PromptInputTools>
+    // Narrowed (their labels cut short) on a phone rather than pushing the send button out of the box.
+    <PromptInputTools className="min-w-0">
       <PermissionSelect pill value={permissionMode} onChange={(mode) => void setPermissionMode(threadId, mode)} />
       <EffortSelect pill value={effort} onChange={(effort) => void setEffort(threadId, effort)} />
     </PromptInputTools>
@@ -1344,7 +1378,7 @@ const Composer = memo(function Composer({
         </PromptInputBody>
         <PromptInputFooter>
           <ComposerOptions threadId={threadId} permissionMode={permissionMode} effort={effort} />
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             <VoiceInput enabled={voice} disabled={!canSend || guard.sending} context={{ threadId }} onText={insertIntoDraft(textareaRef, draft, setDraft)} />
             <SnippetMenu snippets={snippets} onPick={insertSnippet} returnFocus={focusComposer} disabled={!canSend || guard.sending} />
             <AttachButton disabled={!canSend || guard.sending} />
@@ -1379,9 +1413,10 @@ function ThreadTabs({ tabs, shown, onShow }: { tabs: ThreadTab[]; shown: ThreadT
   return (
     <ToggleGroup type="single" variant="outline" size="sm" className="no-drag" value={shown} onValueChange={(v) => v && onShow(v as ThreadTab)} aria-label="Tabs">
       {tabs.map((t) => (
-        <ToggleGroupItem key={t} value={t} className="h-7 gap-1.5 px-2.5 text-xs [&_svg]:size-3.5!">
+        <ToggleGroupItem key={t} value={t} className="h-7 gap-1.5 px-2.5 text-xs [&_svg]:size-3.5!" title={TAB_LABELS[t].label}>
           {TAB_LABELS[t].icon}
-          {TAB_LABELS[t].label}
+          {/* Icons alone on a phone, to leave room for the buttons beside them. */}
+          <span className="max-md:sr-only">{TAB_LABELS[t].label}</span>
         </ToggleGroupItem>
       ))}
     </ToggleGroup>
@@ -1436,6 +1471,7 @@ const ThreadView = memo(function ThreadView({
     return { forkSeqs: new Set(seqs), latestForkPoint: seqs.at(-1) ?? null };
   }, [events]);
   const forkAt = useCallback((seq: number) => onFork(thread.projectId, thread.id, seq), [onFork, thread.projectId, thread.id]);
+  const narrow = useNarrow();
   const browser = useBrowserPanel(thread.id);
   const [changesOpen, setChangesOpen] = useChangesPanel(thread.id);
   const changeTotals = useChangeTotals(thread.id);
@@ -1443,7 +1479,14 @@ const ThreadView = memo(function ThreadView({
   const [changesPlacement, setChangesPlacement] = usePanelPlacement("changes");
   const [browserPlacement, setBrowserPlacement] = usePanelPlacement("browser");
   const [tab, setTab] = useThreadTab(thread.id);
-  const panelState: PanelState = { changesOpen, browserOpen: browser.open, changes: changesPlacement, browser: browserPlacement, tab };
+  // A phone has no room beside the chat, so there the panels always open in tabs.
+  const panelState: PanelState = {
+    changesOpen,
+    browserOpen: browser.open,
+    changes: narrow ? "tab" : changesPlacement,
+    browser: narrow ? "tab" : browserPlacement,
+    tab,
+  };
   const apply = (change: PanelChange) => {
     if (change.changesOpen !== undefined) setChangesOpen(change.changesOpen);
     if (change.browserOpen !== undefined) browser.setOpen(change.browserOpen);
@@ -1546,8 +1589,9 @@ const ThreadView = memo(function ThreadView({
   return (
     // The browser panel, when open, takes a column beside the timeline and composer.
     <div className="@container grid h-full min-h-0 grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_minmax(0,1fr)_auto]">
-      <header className="drag col-span-2 flex items-center gap-4 border-b pt-9 pr-4 pb-3 pl-6">
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
+      {/* On a phone the title gets a row of its own, with the tabs and buttons on the next. */}
+      <header className="drag col-span-2 flex items-center gap-4 border-b pt-9 pr-4 pb-3 pl-6 max-md:flex-wrap max-md:gap-1 max-md:pt-2 max-md:pr-2 max-md:pl-4">
+        <div className="flex min-w-0 flex-1 flex-col gap-1 max-md:mb-1 max-md:basis-full">
           {renaming ? (
             <TitleInput thread={thread} onDone={() => setRenaming(false)} className="h-7 max-w-140 text-[15px] font-semibold" />
           ) : (
@@ -1670,7 +1714,7 @@ const ThreadView = memo(function ThreadView({
           />
         </LinksContext.Provider>
 
-        <div className="col-start-1 px-6 pb-5">
+        <div className="col-start-1 px-6 pb-5 max-md:px-3 max-md:pb-3">
           <div className="mx-auto max-w-3xl">
             {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
             {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
@@ -1693,13 +1737,13 @@ const ThreadView = memo(function ThreadView({
       {panel && (
         <div className={cn("row-span-2 row-start-2 flex min-h-0", panels.shown === "chat" ? "col-start-2" : "col-span-2 col-start-1")}>
           {panel === "changes" ? (
-            <ChangesPanel thread={thread} tab={panels.shown === "changes"} onPlacement={(inTab) => place("changes", inTab)} onHide={() => showChanges(false)} />
+            <ChangesPanel thread={thread} tab={panels.shown === "changes"} onPlacement={narrow ? undefined : (inTab) => place("changes", inTab)} onHide={() => showChanges(false)} />
           ) : (
             <BrowserPanel
               threadId={thread.id}
               state={browser.state}
               tab={panels.shown === "browser"}
-              onPlacement={(inTab) => place("browser", inTab)}
+              onPlacement={narrow ? undefined : (inTab) => place("browser", inTab)}
               onHide={() => showBrowser(false)}
               onError={showError}
             />
@@ -2477,6 +2521,7 @@ function SettingsView({
       <SaveBar saved={saved} onSave={save} />
       <TemplatesSettings templates={templates} projects={projects} />
       <DiskCleanupCard projects={projects} onOpenThread={onOpenThread} />
+      <RemoteAccessCard />
       <RelaunchCard />
     </FormPage>
   );

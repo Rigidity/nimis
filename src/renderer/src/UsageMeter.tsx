@@ -97,7 +97,8 @@ export function UsageMeter({ usage, stopPercent, onOpenHistory }: { usage: PlanU
       trigger={
         <>
           {stop ? <OctagonPause className="size-3.5 text-destructive" /> : <Gauge className="size-3.5" />}
-          <span>{usageWindowLabel(tightest.id)}</span>
+          {/* Left out on a phone, for room; the card says which limit it is. */}
+          <span className="max-md:hidden">{usageWindowLabel(tightest.id)}</span>
           <Bar window={tightest} pace={pace} className="w-14" />
           <span className={cn("w-8 text-right font-medium", tone(tightest).text)}>{formatPercent(tightest.utilization)}</span>
           {resets && (

@@ -16,13 +16,15 @@ function set(next: Readonly<Record<string, ChangeTotals>>) {
 type Totals = Readonly<Record<string, ChangeTotals>>;
 
 /**
- * The totals once the first load arrives: what it loaded, except for threads whose totals arrived
- * live while it loaded (`live`), which are newer. `current` holds those, less any cleared since.
+ * The totals once a load arrives: what it loaded, except for threads whose totals arrived live while
+ * it loaded (`live`), which are newer and taken from `current` (or left out, if cleared). Whatever else
+ * `current` shows is older than the load (after a resync).
  */
 export function mergeLoaded(loaded: Totals, current: Totals, live: ReadonlySet<string>): Totals {
   const merged: Record<string, ChangeTotals> = {};
   for (const [id, t] of Object.entries(loaded)) if (!live.has(id)) merged[id] = t;
-  return { ...merged, ...current };
+  for (const id of live) if (current[id]) merged[id] = current[id];
+  return merged;
 }
 
 function start() {
@@ -31,13 +33,19 @@ function start() {
   // Threads whose totals arrived while this loaded have newer ones than it.
   const live = new Set<string>();
   // A deleted thread's totals are cleared by a changes-updated event too.
+  // Loaded again after a resync, when updates may have been missed.
+  const load = () => {
+    live.clear();
+    void window.nimis.changeTotals().then((loaded) => set(mergeLoaded(loaded, totals, live)));
+  };
   window.nimis.onEvent((e) => {
+    if (e.type === "resync") return load();
     if (e.type !== "changes-updated") return;
     live.add(e.threadId);
     const { [e.threadId]: _old, ...rest } = totals;
     set(e.totals ? { ...rest, [e.threadId]: e.totals } : rest);
   });
-  void window.nimis.changeTotals().then((loaded) => set(mergeLoaded(loaded, totals, live)));
+  load();
 }
 
 function subscribe(listener: () => void) {

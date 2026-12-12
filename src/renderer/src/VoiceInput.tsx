@@ -300,14 +300,21 @@ export function insertIntoDraft(textarea: RefObject<HTMLTextAreaElement | null>,
 export function useSpeechState(): SpeechState {
   const [state, setState] = useState<SpeechState>({ status: "idle" });
   useEffect(() => {
-    let live = true;
+    // Bumped by each read and each event: an event is newer than whatever an earlier read returns.
+    let version = 0;
+    const load = () => {
+      const mine = ++version;
+      void window.nimis.speechState().then((s) => mine === version && setState(s), () => {});
+    };
     const off = window.nimis.onEvent((e) => {
       if (e.type === "speech-updated") {
-        live = false; // An event is newer than whatever the first read returns.
+        version++;
         setState(e.state);
       }
+      // Events may have been missed while a paired device was disconnected.
+      if (e.type === "resync") load();
     });
-    void window.nimis.speechState().then((s) => live && setState(s), () => {});
+    load();
     return off;
   }, []);
   return state;

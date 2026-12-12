@@ -1053,7 +1053,15 @@ export type BackendEvent =
   /** The voice input model started or finished downloading or loading, or failed. Not persisted. */
   | { type: "speech-updated"; state: SpeechState }
   /** Show this thread: the user clicked its notification (desktop app only; not persisted). */
-  | { type: "open-thread"; threadId: string };
+  | { type: "open-thread"; threadId: string }
+  /** Remote access changed: turned on or off, a device paired or was revoked, a pairing code was used up. Never sent to remote devices. */
+  | { type: "remote-access-updated"; state: RemoteAccessState }
+  /**
+   * Not from the backend: the HTTP bridge (httpBridge.ts) gives this to its own listeners when its event
+   * stream comes back after a drop (a phone waking up), since events sent meanwhile are lost. Anything
+   * kept current from events loads again.
+   */
+  | { type: "resync" };
 
 /**
  * The tasks a thread's session is running now: their ids, and how many of them count as activity,
@@ -1068,6 +1076,38 @@ export interface LiveTasks extends TaskCounts {
 export interface TaskCounts {
   subagents: number;
   otherTasks: number;
+}
+
+/** Where remote access listens: this Mac only (127.0.0.1), or its Tailscale address. Never every interface. */
+export type RemoteBind = "localhost" | "tailnet";
+
+/** A browser that paired with this nimis for remote access. */
+export interface RemoteDevice {
+  id: string;
+  name: string;
+  createdAt: number;
+  /** When it last made a request, to the minute (pairing counts). */
+  lastSeenAt: number;
+}
+
+export interface RemoteAccessPatch {
+  enabled?: boolean;
+  bind?: RemoteBind;
+  port?: number;
+}
+
+/** Remote access as the Settings page shows it. */
+export interface RemoteAccessState {
+  enabled: boolean;
+  bind: RemoteBind;
+  port: number;
+  /** Where it can be opened, while it's listening. */
+  url: string | null;
+  /** Why it isn't listening although it's on (no Tailscale address, the port is taken). */
+  error: string | null;
+  /** The one-time code a new device enters at /pair, while one is offered. */
+  pairing: { code: string; expiresAt: number } | null;
+  devices: RemoteDevice[];
 }
 
 export type AttentionReason = "finished" | "failed" | "approval" | "snooze-ended" | "pr-conflict";
@@ -1319,6 +1359,14 @@ export interface NimisApi {
    * thread or project it's for, whose names (with Settings' vocabulary) help Whisper spell what's said.
    */
   transcribe(audio: string, context?: SpeechContext): Promise<string>;
+  /** Remote access from a phone or another computer (see src/main/remote.ts). Not available to remote devices themselves. */
+  getRemoteAccess(): Promise<RemoteAccessState>;
+  /** Turns remote access on or off, or changes where it listens; the server restarts as needed. */
+  updateRemoteAccess(patch: RemoteAccessPatch): Promise<RemoteAccessState>;
+  /** Shows a new one-time pairing code, replacing any earlier one. */
+  startRemotePairing(): Promise<RemoteAccessState>;
+  /** Signs a paired device out (or every one, with null), closing its connections now. */
+  revokeRemoteDevice(id: string | null): Promise<RemoteAccessState>;
 
   onEvent(listener: (event: BackendEvent) => void): () => void;
 }

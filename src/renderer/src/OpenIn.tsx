@@ -36,7 +36,8 @@ function OpenButton({ thread, target, apps, children }: { thread: Thread; target
 /** The thread header's buttons that open its folder (worktree or project folder) in Finder, the editor and the terminal. */
 export function OpenInButtons({ thread, apps, folderName }: { thread: Thread; apps: OpenApps | null; folderName?: string }) {
   return (
-    <span className="flex items-center gap-2.5">
+    // Not on a phone, which can't open the Mac's apps (nor may a paired device; see remote.ts).
+    <span className="flex items-center gap-2.5 max-md:hidden">
       <OpenButton thread={thread} target="finder" apps={apps}>
         {folderName}
       </OpenButton>

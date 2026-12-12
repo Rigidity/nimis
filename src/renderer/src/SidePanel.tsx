@@ -95,21 +95,25 @@ export function PanelButton({ label, children, ...props }: { label: string } & O
 }
 
 /** The buttons that move a panel between beside the chat and a tab of its own, and that hide it (closing its tab, in a tab). */
-export function PlacementButtons({ tab, name, onPlacement, onHide }: { tab: boolean; name: string; onPlacement: (tab: boolean) => void; onHide: () => void }) {
+export function PlacementButtons({ tab, name, onPlacement, onHide }: { tab: boolean; name: string; onPlacement?: (tab: boolean) => void; onHide: () => void }) {
   return tab ? (
     <>
-      <PanelButton label="Move beside the chat" onClick={() => onPlacement(false)}>
-        <PanelRight />
-      </PanelButton>
+      {onPlacement && (
+        <PanelButton label="Move beside the chat" onClick={() => onPlacement(false)}>
+          <PanelRight />
+        </PanelButton>
+      )}
       <PanelButton label={`Close the ${name} tab`} onClick={onHide}>
         <Minimize2 />
       </PanelButton>
     </>
   ) : (
     <>
-      <PanelButton label="Open in a tab" onClick={() => onPlacement(true)}>
-        <Maximize2 />
-      </PanelButton>
+      {onPlacement && (
+        <PanelButton label="Open in a tab" onClick={() => onPlacement(true)}>
+          <Maximize2 />
+        </PanelButton>
+      )}
       <PanelButton label={`Hide ${name}`} onClick={onHide}>
         <PanelRightClose />
       </PanelButton>

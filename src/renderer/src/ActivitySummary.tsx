@@ -88,8 +88,9 @@ export function ActivitySummary(props: {
         trigger={
           <>
             <span className={cn("size-1.75 shrink-0 rounded-full", busy ? "animate-pulse bg-info ring-3 ring-info/20" : "bg-muted-foreground/40")} />
+            {/* Just the dot on a phone, where the top bar has no room for the words. */}
             {busy ? (
-              <span className="flex items-center gap-1.5">
+              <span className="flex items-center gap-1.5 max-md:hidden">
                 <Stat n={a.running.length} noun="thread" />
                 <span className="text-muted-foreground/50">·</span>
                 <Stat n={a.agents} noun="agent" />
@@ -97,7 +98,7 @@ export function ActivitySummary(props: {
                 <Stat n={a.subagents} noun="subagent" />
               </span>
             ) : (
-              "Nothing running"
+              <span className="max-md:hidden">Nothing running</span>
             )}
           </>
         }
