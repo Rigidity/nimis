@@ -1,0 +1,64 @@
+// The backend process's entry point: an Electron utility process the main process starts (see
+// index.ts), running backendService.ts. It talks to the main process over the utility process's
+// parent port, and to the window over a MessagePort of its own, which the main process hands over
+// but which carries the window's calls and events straight here, past the main process's thread.
+
+import type { BackendEvent } from "@shared/types";
+import { Rpc, type RpcChannel } from "@shared/rpc";
+import type { BrowserHost } from "./browser";
+import { type BackendConfig, type BackendService, startBackend, type WindowState } from "./backendService";
+import { BROWSER_METHODS, WINDOW_PORT } from "./backendProtocol";
+import type { NotificationSpec } from "./notifications";
+
+const parentPort = process.parentPort;
+let receiveFromMain: (message: unknown) => void = () => {};
+parentPort.on("message", (e) => {
+  if (e.data?.kind === WINDOW_PORT && e.ports[0]) connectWindow(e.ports[0]);
+  else receiveFromMain(e.data);
+});
+const toMain: RpcChannel = { send: (m) => parentPort.postMessage(m), listen: (receive) => (receiveFromMain = receive) };
+
+let service: BackendService | null = null;
+const started = () => {
+  if (!service) throw new Error("The backend hasn't started yet.");
+  return service;
+};
+
+const main = new Rpc(toMain, {
+  start(config: BackendConfig) {
+    if (service) return;
+    service = startBackend(config, {
+      pickDirectory: () => main.call<string | null>("pickDirectory"),
+      openPath: (path) => main.call("openPath", path),
+      showNotification: (id: string, spec: NotificationSpec) => main.emit("showNotification", id, spec),
+      closeNotification: (id: string) => main.emit("closeNotification", id),
+      bounce: () => main.emit("bounce"),
+      bringToFront: () => main.emit("bringToFront"),
+      quit: () => main.emit("quit"),
+      browser: Object.fromEntries(BROWSER_METHODS.map((method) => [method, (...args: unknown[]) => main.call("browser", method, args)])) as unknown as BrowserHost,
+    });
+  },
+  windowState: (state: WindowState) => started().windowState(state),
+  windowLoading: () => started().windowLoading(),
+  notificationClicked: (id: string) => started().notificationClicked(id),
+  notificationAction: (id: string, index: number) => started().notificationAction(id, index),
+  browserUpdated: (threadId: string, state: Parameters<BackendService["browserUpdated"]>[1]) => started().browserUpdated(threadId, state),
+  started: () => started().started(),
+  shutdown: () => service?.shutdown(),
+});
+
+/** Answers a window's calls over its port, and sends it every event until it goes. */
+function connectWindow(port: Electron.MessagePortMain): void {
+  let receive: (message: unknown) => void = () => {};
+  const window = new Rpc({ send: (m) => port.postMessage(m), listen: (r) => (receive = r) }, started().handlers);
+  port.on("message", (e) => receive(e.data));
+  const stop = started().addWindow((event: BackendEvent) => window.emit("event", event));
+  port.on("close", () => {
+    stop();
+    window.close("The window has gone.");
+  });
+  port.start();
+}
+
+// The main process waits for this before starting the backend, so its calls never arrive early.
+main.emit("ready");

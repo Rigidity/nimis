@@ -8,6 +8,8 @@ export default defineConfig({
   main: {
     plugins: [externalizeDepsPlugin()],
     resolve: { alias: shared },
+    // The backend runs in a utility process of its own (src/main/backendProcess.ts), started from out/main/backend.js.
+    build: { rollupOptions: { input: { index: "src/main/index.ts", backend: "src/main/backendProcess.ts" } } },
   },
   preload: {
     plugins: [externalizeDepsPlugin()],

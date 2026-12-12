@@ -561,6 +561,11 @@ export interface RelauncherOptions {
    * its UI from a dev server that goes with it. Then it isn't a fallback for a build that won't start either.
    */
   cannotRestart?: string;
+  /**
+   * The app's own process, whose exit the new build waits for (it holds the single-instance lock until
+   * then). This process by default; the backend's process passes the main process's.
+   */
+  appPid?: number;
   /** Overrides for tests. */
   build?: (o: BuildOptions) => Promise<BuiltApp>;
   launch?: (root: string, dir: string, pid: number | null, o: LaunchOptions) => void;
@@ -760,7 +765,7 @@ export class Relauncher {
   private launchAndQuit(dir: string, built: BuiltApp | null, branch: string, id: string | null): void {
     // The launcher waits for this process to exit: until then it holds the single-instance lock. If
     // the new app doesn't start, it starts this one's code again, unless that can't be started as it is.
-    (this.o.launch ?? launchWhenExited)(this.o.root, dir, process.pid, { fallback: this.o.cannotRestart ? null : this.o.running, relaunchId: id });
+    (this.o.launch ?? launchWhenExited)(this.o.root, dir, this.o.appPid ?? process.pid, { fallback: this.o.cannotRestart ? null : this.o.running, relaunchId: id });
     if (built) recordLaunch(this.o.root, built);
     this.set({ status: "relaunching", branch });
     this.o.quit();
