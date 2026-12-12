@@ -754,6 +754,15 @@ describe("the app's relauncher", () => {
     expect(t.launched).toHaveLength(1);
   });
 
+  it("waits for the app's process, not the backend's, when told which it is", async () => {
+    // The backend runs in a process of its own; the main process holds the single-instance lock.
+    const t = relauncher(async (o) => built(o), undefined, { appPid: 4242 });
+    await t.r.build("main");
+    await ready(t);
+    await t.r.relaunch(null);
+    expect(t.launched).toMatchObject([{ dir: "/slot", pid: 4242 }]);
+  });
+
   it("won't relaunch into a slot that was built over since", async () => {
     const t = relauncher(async (o) => ({ ...built(o), commit: "changed" }));
     await t.r.build("main");

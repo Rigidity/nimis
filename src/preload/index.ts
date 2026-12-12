@@ -1,10 +1,40 @@
 import { contextBridge, ipcRenderer } from "electron";
+import { Rpc, type RpcMessage } from "@shared/rpc";
 import type { BackendEvent, NimisApi } from "@shared/types";
 
+// The page talks to the backend process over a MessagePort the main process hands it, so its calls
+// and the backend's events skip the main process, whose thread also draws the window (see
+// src/main/index.ts). Calls made before the port arrives wait for it.
+/** The DOM's MessagePort, which this project's Node-side types don't include. */
+type Port = Electron.IpcRendererEvent["ports"][number];
+let port: Port | null = null;
+const waiting: RpcMessage[] = [];
+let receive: (message: unknown) => void = () => {};
+const listeners = new Set<(event: BackendEvent) => void>();
+const backend = new Rpc(
+  {
+    send: (m) => (port ? port.postMessage(m) : waiting.push(m)),
+    listen: (r) => (receive = r),
+  },
+  {},
+  (name, args) => {
+    if (name !== "event") return;
+    for (const listener of listeners) listener(args[0] as BackendEvent);
+  },
+);
+ipcRenderer.on("nimis:port", (e) => {
+  port = e.ports[0] ?? null;
+  if (!port) return;
+  port.onmessage = (m: { data: unknown }) => receive(m.data);
+  for (const m of waiting.splice(0)) port.postMessage(m);
+});
+ipcRenderer.send("nimis:connect");
+
+// NimisApi types each call's answer; the backend's handlers give it.
 const call =
   (name: string) =>
   (...args: unknown[]) =>
-    ipcRenderer.invoke(`nimis:${name}`, ...args);
+    backend.call<never>(name, ...args);
 
 const api: NimisApi = {
   listProjects: call("listProjects"),
@@ -91,9 +121,8 @@ const api: NimisApi = {
   startRemotePairing: call("startRemotePairing"),
   revokeRemoteDevice: call("revokeRemoteDevice"),
   onEvent(listener) {
-    const handler = (_e: unknown, event: BackendEvent) => listener(event);
-    ipcRenderer.on("nimis:event", handler);
-    return () => ipcRenderer.removeListener("nimis:event", handler);
+    listeners.add(listener);
+    return () => listeners.delete(listener);
   },
 };
 

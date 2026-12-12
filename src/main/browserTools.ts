@@ -63,14 +63,14 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
     <A,>(act: (args: A) => Promise<Result>) =>
     async (args: A): Promise<Result> => {
       try {
-        host.open(threadId, browserPartition(projectId));
+        await host.open(threadId, browserPartition(projectId));
         return await act(args);
       } catch (err) {
         return failure(err instanceof Error ? err.message : String(err));
       }
     };
-  const where = () => {
-    const s = host.state(threadId);
+  const where = async () => {
+    const s = await host.state(threadId);
     return s ? `${s.title ? `"${s.title}" ` : ""}at ${s.url}${s.loading ? " (still loading)" : ""}` : "no page";
   };
 
@@ -93,7 +93,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
           navigation = { kind: action! };
         }
         await host.navigate(threadId, navigation, NAVIGATE_TIMEOUT_MS);
-        return text(`The page is ${where()}.`);
+        return text(`The page is ${await where()}.`);
       }),
       { annotations: { openWorldHint: true } },
     ),
@@ -113,7 +113,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
         return {
           content: [
             { type: "image", data: shot.data, mimeType: shot.mimeType },
-            { type: "text", text: `Screenshot of the page ${where()}, ${shot.width}×${shot.height}.` },
+            { type: "text", text: `Screenshot of the page ${await where()}, ${shot.width}×${shot.height}.` },
           ],
         };
       }),
@@ -131,7 +131,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
         const target = targetOf(input);
         if (!target) return failure("Say what to click: a ref, a selector, or x and y.");
         const clicked = await host.click(threadId, target);
-        return text(`Clicked ${clicked}. The page is ${where()}.`);
+        return text(`Clicked ${clicked}. The page is ${await where()}.`);
       }),
     ),
     tool(
@@ -207,7 +207,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
       },
       run(async ({ width }: { width: BrowserViewport }) => {
         if (!isBrowserViewport(width)) return failure(`The width is "desktop", "fit" or a whole number from ${MIN_VIEWPORT_WIDTH} to ${MAX_VIEWPORT_WIDTH}.`);
-        host.setViewport(threadId, width);
+        await host.setViewport(threadId, width);
         await host.settle(threadId);
         return text(`The page's viewport is now: ${viewportLabel(width)}.`);
       }),
@@ -217,7 +217,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
       "Lists the page's recent console messages and uncaught errors, oldest first.",
       { clear: z.boolean().optional().describe("Empty the list after reading it.") },
       run(async ({ clear }: { clear?: boolean }) => {
-        const lines = host.consoleMessages(threadId, clear ?? false);
+        const lines = await host.consoleMessages(threadId, clear ?? false);
         return text(lines.length ? lines.join("\n") : "No console messages.");
       }),
       { annotations: { readOnlyHint: true } },

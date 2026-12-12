@@ -147,6 +147,9 @@ The fake sandbox also shows Settings → General → Run from a branch, with a b
 src/shared/types.ts       types shared by every layer, including the NimisApi contract
 src/shared/providers.ts   the providers threads can run on: their models and what each supports
 src/main/                 backend: SQLite store, git and worktrees, agent runners, Electron entry
+  index.ts                the Electron main process: the window, browser pages, dialogs, notifications; starts the backend process
+  backendProcess.ts       the backend's own utility process, which the window talks to over a MessagePort
+  backendService.ts       what runs there: the store, backend and handlers, remote access, relaunching, voice input, notification logic
   runner.ts               what the backend needs from a provider's session (AgentRunner) and the events it reports
   providers.ts            starts each provider's sessions and title calls, and reads its transcripts
   claude/                 Claude Code through the Agent SDK: its runner, title calls, and events.ts, which turns its messages into nimis's own
@@ -163,7 +166,7 @@ src/main/                 backend: SQLite store, git and worktrees, agent runner
   electronBrowser.ts      the desktop app's BrowserHost: a WebContentsView per thread, driven over the DevTools protocol
   remote.ts               remote access: the authenticated HTTP server paired devices use, pairing and revoking
   httpApi.ts              window.nimis over HTTP and server-sent events, for the sandbox and remote access
-src/preload/              Electron bridge: window.nimis over IPC
+src/preload/              Electron bridge: window.nimis over a MessagePort to the backend process
 src/renderer/             React UI (shadcn/ui + Tailwind CSS); httpBridge.ts provides window.nimis over HTTP in the sandbox and to paired devices
   src/components/ui/      shadcn/ui components, added with `npx shadcn@latest add <name>`
   src/components/ai-elements/  Vercel AI Elements (conversation, message, tool, prompt input), adapted for nimis

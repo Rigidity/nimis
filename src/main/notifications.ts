@@ -24,7 +24,7 @@ export interface ShownNotification {
   close(): void;
 }
 
-/** What the Notifier needs from the desktop app and the backend; Electron's in src/main/index.ts, a fake in tests. */
+/** What the Notifier needs from the desktop app and the backend; the app's is in backendService.ts, a fake in tests. */
 export interface NotifierHost {
   show(spec: NotificationSpec, handlers: NotificationHandlers): ShownNotification;
   /** Whether nimis is out of the user's sight: no window, or a window without the focus. */

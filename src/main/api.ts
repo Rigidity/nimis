@@ -71,7 +71,8 @@ export type Handlers = { [K in Exclude<keyof NimisApi, "onEvent">]: (...args: Pa
 
 /**
  * The request handlers behind `window.nimis`, independent of transport. Electron serves them
- * over IPC (src/main/index.ts); the sandbox serves them over HTTP (src/sandbox/server.ts).
+ * from its backend process over a MessagePort to the window (backendProcess.ts); the sandbox serves
+ * them over HTTP (src/sandbox/server.ts).
  */
 export function createHandlers(backend: Backend, host: HostServices): Handlers {
   return {

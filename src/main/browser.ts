@@ -17,15 +17,21 @@ export interface BrowserScreenshot {
   height: number;
 }
 
+/**
+ * A host's answer, now or later. In the app the pages live in the main process and the backend in its
+ * own process, so every answer comes back later; the sandbox's stand-in answers at once.
+ */
+export type Awaitable<T> = T | Promise<T>;
+
 export interface BrowserHost {
   /**
    * Opens a blank page for the thread if it has none, and returns its page either way. `partition` names the cookie and storage jar
    * it uses; threads of one project share theirs.
    */
-  open(threadId: string, partition: string): BrowserState;
+  open(threadId: string, partition: string): Awaitable<BrowserState>;
   /** Closes the thread's page, if it has one. */
-  close(threadId: string): void;
-  state(threadId: string): BrowserState | null;
+  close(threadId: string): Awaitable<void>;
+  state(threadId: string): Awaitable<BrowserState | null>;
   /**
    * Navigates the page. Resolves when the page has loaded, or after `timeoutMs` if it's still
    * loading (which isn't an error: slow pages keep loading). Rejects for a URL the page won't open.
@@ -50,11 +56,11 @@ export interface BrowserHost {
   /** Resolves true once the page shows the text or has an element matching the selector, false at the timeout. */
   waitFor(threadId: string, condition: { text?: string; selector?: string }, timeoutMs: number): Promise<boolean>;
   /** The page's recent console messages (and errors), oldest first; `clear` empties the buffer after reading. */
-  consoleMessages(threadId: string, clear: boolean): string[];
+  consoleMessages(threadId: string, clear: boolean): Awaitable<string[]>;
   /** Shows the page at this spot in the window, or hides it. Only hosts that draw the page themselves use it. */
-  place(threadId: string, rect: BrowserRect | null): void;
+  place(threadId: string, rect: BrowserRect | null): Awaitable<void>;
   /** Sets how wide the page lays out (see BrowserViewport). Does nothing without a page. */
-  setViewport(threadId: string, viewport: BrowserViewport): void;
+  setViewport(threadId: string, viewport: BrowserViewport): Awaitable<void>;
   /**
    * Resolves once the page has laid out at the size it's been given and drawn a frame since, so a
    * screenshot or a read of its size after a resize or a click sees the change. Gives up quietly after

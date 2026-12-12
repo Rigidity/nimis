@@ -42,7 +42,7 @@ describe("the embedded browser", () => {
     expect(t.browser.state(thread.id)).toMatchObject({ url: `${BASE}browser-demo/about`, title: "About the demo shop" });
     expect(t.updates.every((u) => u.threadId === thread.id)).toBe(true);
     expect(t.updates[0].state?.url).toBe("about:blank");
-    expect(t.backend.getBrowser(thread.id)?.url).toBe(`${BASE}browser-demo/about`);
+    expect((await t.backend.getBrowser(thread.id))?.url).toBe(`${BASE}browser-demo/about`);
   });
 
   it("asks before each browser tool in 'Ask before tools' mode, and a denial leaves the page alone", async () => {
@@ -192,15 +192,15 @@ describe("the embedded browser", () => {
     expect(t.backend.getBrowser(thread.id)).toBeNull();
 
     await t.backend.navigateBrowser(thread.id, { kind: "url", url: `${BASE}browser-demo/` });
-    await waitFor(() => t.backend.getBrowser(thread.id)?.title === "Demo shop", "the page to load");
+    await waitFor(() => t.browser.state(thread.id)?.title === "Demo shop", "the page to load");
     await expect(t.backend.navigateBrowser(thread.id, { kind: "url", url: "javascript:alert(1)" })).rejects.toThrow(/only opens http/);
     t.backend.placeBrowser(thread.id, { x: 1, y: 2, width: 3, height: 4 });
     expect(t.browser.placement(thread.id)).toEqual({ x: 1, y: 2, width: 3, height: 4 });
 
     // Pages lay out at desktop width until the user (or the agent) picks another.
-    expect(t.backend.getBrowser(thread.id)?.viewport).toBe("desktop");
+    expect((await t.backend.getBrowser(thread.id))?.viewport).toBe("desktop");
     t.backend.setBrowserViewport(thread.id, 390);
-    expect(t.backend.getBrowser(thread.id)?.viewport).toBe(390);
+    expect((await t.backend.getBrowser(thread.id))?.viewport).toBe(390);
     // The panel hears of it (and only once a change is made), so its menu and page follow.
     expect(t.updates.at(-1)?.state?.viewport).toBe(390);
     const sent = t.updates.length;

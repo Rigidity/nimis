@@ -102,7 +102,7 @@ import { nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import type { PromptTemplate, TemplateInput } from "@shared/templates";
 import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, type ProviderUsage, type TaskEvent, type TaskType, MIN_VIEWPORT_WIDTH } from "@shared/types";
-import { type BrowserHost, browserPartition } from "./browser";
+import { type Awaitable, type BrowserHost, browserPartition } from "./browser";
 import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
 import { agentInput, saveAttachments, withAttachments } from "./attachments";
@@ -1410,7 +1410,7 @@ export class Backend {
       this.stopRunner(t.id);
       this.cancelTitling(t.id);
       this.forgetQueue(t.id);
-      this.options.browser?.close(t.id);
+      this.closeBrowserQuietly(t.id);
     }
     this.store.deleteProject(id);
     for (const t of threads) this.images?.removeThread(t.id);
@@ -2756,7 +2756,7 @@ export class Backend {
     if (thread.snoozedUntil !== null) this.scheduleWake();
     this.pauseQueue(threadId, QUEUE_PAUSED.settled);
     await this.stopRunner(threadId);
-    this.options.browser?.close(threadId);
+    this.closeBrowserQuietly(threadId);
   }
 
   /**
@@ -3021,7 +3021,7 @@ export class Backend {
     this.settleWaiting.delete(threadId);
     this.uncheckedSinceSettled.delete(threadId);
     this.lastTurnStopped.delete(threadId);
-    this.options.browser?.close(threadId);
+    this.closeBrowserQuietly(threadId);
     this.images?.removeThread(threadId);
     this.changes.forget(threadId);
     this.emit({ type: "thread-deleted", threadId });
@@ -3324,7 +3324,7 @@ export class Backend {
     return this.changes.idle();
   }
 
-  getBrowser(threadId: string): BrowserState | null {
+  getBrowser(threadId: string): Awaitable<BrowserState | null> {
     return this.options.browser?.state(threadId) ?? null;
   }
 
@@ -3332,23 +3332,32 @@ export class Backend {
   async navigateBrowser(threadId: string, navigation: BrowserNavigation): Promise<void> {
     const thread = this.mustThread(threadId);
     const browser = this.mustBrowser();
-    browser.open(threadId, browserPartition(thread.projectId));
+    await browser.open(threadId, browserPartition(thread.projectId));
     // The user watches it load in the panel, so don't wait for it.
     await browser.navigate(threadId, navigation, 0);
   }
 
-  closeBrowser(threadId: string): void {
-    this.options.browser?.close(threadId);
+  closeBrowser(threadId: string): Awaitable<void> {
+    return this.options.browser?.close(threadId);
   }
 
-  placeBrowser(threadId: string, rect: BrowserRect | null): void {
-    this.options.browser?.place(threadId, rect);
+  placeBrowser(threadId: string, rect: BrowserRect | null): Awaitable<void> {
+    return this.options.browser?.place(threadId, rect);
   }
 
-  setBrowserViewport(threadId: string, viewport: BrowserViewport): void {
+  setBrowserViewport(threadId: string, viewport: BrowserViewport): Awaitable<void> {
     this.mustThread(threadId);
     if (!isBrowserViewport(viewport)) throw new Error(`A viewport is "desktop", "fit" or a width from ${MIN_VIEWPORT_WIDTH} to ${MAX_VIEWPORT_WIDTH}, not ${JSON.stringify(viewport)}.`);
-    this.mustBrowser().setViewport(threadId, viewport);
+    return this.mustBrowser().setViewport(threadId, viewport);
+  }
+
+  /** Closes a thread's page as the thread goes away, without waiting for it (in the app the page is in another process). */
+  private closeBrowserQuietly(threadId: string): void {
+    try {
+      void Promise.resolve(this.options.browser?.close(threadId)).catch((err: unknown) => console.warn(`[nimis] Couldn't close the browser page of thread ${threadId}: ${errorMessage(err)}`));
+    } catch (err) {
+      console.warn(`[nimis] Couldn't close the browser page of thread ${threadId}: ${errorMessage(err)}`);
+    }
   }
 
   private mustBrowser(): BrowserHost {

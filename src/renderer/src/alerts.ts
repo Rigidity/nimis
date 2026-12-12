@@ -53,7 +53,7 @@ export function useWindowFocused(): boolean {
  * Lets the user know when a thread needs them. Plays the chime when a thread starts needing them,
  * unless it's the thread they're looking at. The thread that's open while the window has the focus
  * counts as seen, so what it finished doesn't stay highlighted. (The Electron app also bounces the
- * Dock icon and shows a notification while nimis is in the background; see src/main/index.ts.)
+ * Dock icon and shows a notification while nimis is in the background; see src/main/backendService.ts.)
  */
 export function useAttentionAlerts(openThread: Thread | undefined, settings: Settings | null, focused: boolean): void {
   const latest = useRef({ openThreadId: openThread?.id, settings });
