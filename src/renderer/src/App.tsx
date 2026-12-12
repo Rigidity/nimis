@@ -951,6 +951,13 @@ export function App() {
   const goBack = () => setView(back.to === "settings" ? { kind: "settings" } : { kind: "empty" });
   useSwipeBack(main, narrow && back.swipe, goBack);
 
+  const topStrip = (
+    <>
+      <ActivitySummary threads={threads} projects={projects} tasks={tasks} isSeen={isSeen} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
+      <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={() => setView({ kind: "usage-history" })} />
+    </>
+  );
+
   return (
     <div className="flex h-full">
       <aside
@@ -958,7 +965,14 @@ export function App() {
         style={narrow ? undefined : { width: sidebar.width }}
       >
         {!narrow && <SidebarResizeHandle sidebar={sidebar} />}
-        <div className="drag flex items-center gap-2 pt-11 pr-2.5 pb-1.5 pl-4">
+        {/*
+          On a phone the activity and usage strip is the top row of the thread list. iOS 26 blurs the
+          top of a Home Screen web app unless a full-width, opaque fixed or sticky element sits at the
+          top, whose background it then shows instead; hence sticky and bg-sidebar (as on the back
+          row in <main>). Nothing here scrolls, so sticky doesn't move it.
+        */}
+        {narrow && <div className="sticky top-0 z-10 flex h-8 shrink-0 items-center justify-end gap-2 bg-sidebar pr-3 whitespace-nowrap">{topStrip}</div>}
+        <div className={cn("drag flex items-center gap-2 pr-2.5 pb-1.5 pl-4", narrow ? "pt-3" : "pt-11")}>
           <Logo className="-my-1.5 -mr-1 -ml-1.5" />
           <span className="text-sm font-semibold tracking-tight">nimis</span>
           <span className="flex-1" />
@@ -1155,7 +1169,8 @@ export function App() {
       <ThreadNavContext.Provider value={threadNav}>
       <main ref={main} className={cn("relative flex min-w-0 flex-1 flex-col", !showMain && "hidden")}>
         {narrow && view.kind !== "empty" && (
-          <div className="flex shrink-0 items-center border-b px-1.5 py-1">
+          // Sticky and opaque so iOS 26 shows its colour at the top rather than blurring (see the strip in the sidebar).
+          <div className="sticky top-0 z-10 flex shrink-0 items-center border-b bg-background px-1.5 py-1">
             <Button variant="ghost" size="sm" onClick={goBack}>
               <ChevronLeft /> {back.label}
             </Button>
@@ -1255,11 +1270,9 @@ export function App() {
         Drag strip across the top of the window (Electron). Last in the page on purpose: Electron
         applies drag and no-drag areas in document order, whatever the stacking, so the headers
         below, which reach up under the strip, would otherwise mark the usage meter a drag area again.
+        On a phone it sits in the sidebar instead (above).
       */}
-      <div className={cn("drag fixed inset-x-0 top-[env(safe-area-inset-top)] z-10 flex h-8 items-center justify-end gap-2 pr-[calc(0.75rem+env(safe-area-inset-right))] max-md:whitespace-nowrap", narrow && showMain && "hidden")}>
-        <ActivitySummary threads={threads} projects={projects} tasks={tasks} isSeen={isSeen} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
-        <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={() => setView({ kind: "usage-history" })} />
-      </div>
+      {!narrow && <div className="drag fixed inset-x-0 top-[env(safe-area-inset-top)] z-10 flex h-8 items-center justify-end gap-2 pr-[calc(0.75rem+env(safe-area-inset-right))]">{topStrip}</div>}
 
       <CommandPalette
         open={paletteOpen}
