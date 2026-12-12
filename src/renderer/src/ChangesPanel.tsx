@@ -156,7 +156,7 @@ export function ChangesPanel({ thread, tab, onPlacement, onHide }: { thread: Thr
         </PanelButton>
         <PlacementButtons tab={tab} name="changes" onPlacement={onPlacement} onHide={onHide} />
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-y-auto pointer-coarse:overscroll-none">
         {changes && (
           <p className="px-3 pt-2.5 pb-1 text-xs text-muted-foreground">
             {changes.base ? (

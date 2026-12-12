@@ -36,7 +36,11 @@ createRoot(document.getElementById("root")!).render(
     <ErrorBoundary>
       <TooltipProvider delayDuration={400}>
         <App />
-        <Toaster position="bottom-right" />
+        <Toaster
+          position="bottom-right"
+          offset={{ right: "calc(24px + env(safe-area-inset-right))", bottom: "calc(24px + env(safe-area-inset-bottom))" }}
+          mobileOffset={{ bottom: "calc(16px + env(safe-area-inset-bottom))" }}
+        />
       </TooltipProvider>
     </ErrorBoundary>
   </StrictMode>,

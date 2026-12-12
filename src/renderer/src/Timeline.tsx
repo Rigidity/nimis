@@ -398,7 +398,7 @@ export const Timeline = memo(function Timeline({
         <Conversation className="min-h-0" initial="instant" resize={running ? "instant" : "smooth"}>
           {/* Scrollable from the first render: the library only sets overflow in its own layout effect,
               which runs after ScrollMemory's, so ScrollMemory couldn't set scrollTop yet. */}
-          <ConversationContent scrollClassName="overflow-y-auto" className="mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8 max-md:px-3 max-md:pt-4">
+          <ConversationContent scrollClassName="overflow-y-auto pointer-coarse:overscroll-none" className="mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8 max-md:px-3 max-md:pt-4">
             {from > 0 && <EarlierRows from={from} onMore={showEarlier} />}
             <ItemList items={timeline.items} from={from} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} />
             {ctx.orphanApprovals.map((a) => (
@@ -698,7 +698,7 @@ function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
   const said = agent.items.some((i) => i.kind === "assistant-text");
   return (
     <Conversation className="min-h-0">
-      <ConversationContent className="gap-3.5 px-5 pt-5 pb-8">
+      <ConversationContent scrollClassName="pointer-coarse:overscroll-none" className="gap-3.5 px-5 pt-5 pb-8">
         {agent.prompt && (
           <div className="flex flex-col gap-1">
             <span className="text-[11px] font-medium tracking-wide text-muted-foreground/80 uppercase">Prompt from Claude</span>

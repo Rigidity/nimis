@@ -93,7 +93,8 @@ import { DiskCleanupCard } from "./DiskCleanup";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { OptionSelect, pillTrigger } from "./OptionSelect";
 import { useBackendState, useThreadEvents } from "./state";
-import { useNarrow } from "./narrow";
+import { touchScreen, useNarrow } from "./narrow";
+import { useSwipeBack } from "./swipeBack";
 import { RemoteAccessCard } from "./RemoteAccess";
 import { applyPresets, insertAt, type PromptTemplate, templatesFor } from "@shared/templates";
 import { SnippetMenu, TemplateMenu, TemplatesSettings, useTemplateFill } from "./Templates";
@@ -940,6 +941,10 @@ export function App() {
 
   // On a phone, the sidebar fills the screen until something is opened, which then fills it in turn.
   const showMain = !narrow || view.kind !== "empty";
+  // There, swiping right across a thread goes back to the sidebar, like the Threads button. Only a
+  // thread: Settings and the other forms keep unsaved edits that leaving would throw away.
+  const main = useRef<HTMLElement>(null);
+  useSwipeBack(main, narrow && view.kind === "thread", () => setView({ kind: "empty" }));
 
   return (
     <div className="flex h-full">
@@ -978,7 +983,7 @@ export function App() {
         )}
 
         {searching && (
-          <nav className="flex-1 overflow-y-auto px-2 pt-2 pb-3">
+          <nav className="flex-1 overflow-y-auto px-2 pt-2 pb-3 pointer-coarse:overscroll-none">
             <SearchResults found={found} threads={threads} projects={projects} activeThreadId={openThreadId} onOpen={openResult} />
           </nav>
         )}
@@ -1000,7 +1005,7 @@ export function App() {
 
         <nav
           // Hidden rather than unmounted while searching, so the folds and drags in it are kept.
-          className={cn("flex-1 overflow-y-auto px-2 pb-3", searching && "hidden")}
+          className={cn("flex-1 overflow-y-auto px-2 pb-3 pointer-coarse:overscroll-none", searching && "hidden")}
           // Only drags no row accepted get here (accepted ones stop propagating), so hide the drop line.
           onDragOver={() => dropTarget && setDropTarget(null)}
           onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDropTarget(null)}
@@ -1143,7 +1148,7 @@ export function App() {
       </aside>
 
       <ThreadNavContext.Provider value={threadNav}>
-      <main className={cn("relative flex min-w-0 flex-1 flex-col", !showMain && "hidden")}>
+      <main ref={main} className={cn("relative flex min-w-0 flex-1 flex-col", !showMain && "hidden")}>
         {narrow && view.kind !== "empty" && (
           <div className="flex shrink-0 items-center border-b px-1.5 py-1">
             <Button variant="ghost" size="sm" onClick={() => setView({ kind: "empty" })}>
@@ -1245,7 +1250,7 @@ export function App() {
         applies drag and no-drag areas in document order, whatever the stacking, so the headers
         below, which reach up under the strip, would otherwise mark the usage meter a drag area again.
       */}
-      <div className={cn("drag fixed inset-x-0 top-0 z-10 flex h-8 items-center justify-end gap-2 pr-3 max-md:whitespace-nowrap", narrow && showMain && "hidden")}>
+      <div className={cn("drag fixed inset-x-0 top-[env(safe-area-inset-top)] z-10 flex h-8 items-center justify-end gap-2 pr-[calc(0.75rem+env(safe-area-inset-right))] max-md:whitespace-nowrap", narrow && showMain && "hidden")}>
         <ActivitySummary threads={threads} projects={projects} tasks={tasks} isSeen={isSeen} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
         <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={() => setView({ kind: "usage-history" })} />
       </div>
@@ -1538,9 +1543,10 @@ const ThreadView = memo(function ThreadView({
 
   // Opening the thread, or its worktree finishing setup, puts the cursor in the composer, unless
   // something else is taking keys (a title being renamed, a queued message being edited, a dialog).
+  // Not on a touch screen, where it would bring up the keyboard over the thread you came to read.
   const composer = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
-    if (canSend && composer.current && !holdsKeys(document.activeElement)) focusAtEnd(composer.current);
+    if (canSend && composer.current && !touchScreen() && !holdsKeys(document.activeElement)) focusAtEnd(composer.current);
   }, [canSend]);
 
   // Typing anywhere else in the thread goes to the composer, so you don't have to click it first.
