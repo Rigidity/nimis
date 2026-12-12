@@ -13,3 +13,8 @@ function subscribe(onChange: () => void): () => void {
 export function useNarrow(): boolean {
   return useSyncExternalStore(subscribe, () => window.matchMedia(NARROW).matches);
 }
+
+/** Whether the main pointer is a finger, so a focused text field brings up an on-screen keyboard. */
+export function touchScreen(): boolean {
+  return window.matchMedia("(pointer: coarse)").matches;
+}

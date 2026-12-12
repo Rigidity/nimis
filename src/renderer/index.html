@@ -2,8 +2,12 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <!-- maximum-scale keeps phones from zooming in on a focused field with small text; pinching still zooms. -->
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1" />
+    <!--
+      maximum-scale keeps phones from zooming in on a focused field with small text; pinching still zooms.
+      viewport-fit=cover draws the page under the status bar and home indicator, and #root pads itself
+      clear of them (styles.css), so iOS doesn't blur the top bar under its status bar.
+    -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, viewport-fit=cover" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' blob:" />
     <link rel="icon" type="image/png" href="../../assets/icon.png" />
     <title>nimis</title>

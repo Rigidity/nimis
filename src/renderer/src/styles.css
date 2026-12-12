@@ -154,6 +154,20 @@
   #root {
     @apply h-full;
   }
+  /* Clear of the status bar, home indicator and notch on a phone (viewport-fit=cover in index.html). */
+  #root {
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  /* No rubber-band bounce at the ends of the page or of a scrolling list on a phone or tablet. */
+  html,
+  body {
+    overscroll-behavior: none;
+  }
+  @media (pointer: coarse) {
+    * {
+      overscroll-behavior: none;
+    }
+  }
   body {
     @apply bg-background text-foreground antialiased;
     font-size: 13.5px;
