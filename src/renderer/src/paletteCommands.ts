@@ -47,10 +47,12 @@ import { rankBy, rankThreads, type ThreadTier } from "./paletteSearch";
 import { type PanelAction, panelActionLabel } from "./panelLayout";
 import type { Shortcut } from "./shortcuts";
 import {
+  autoSettleDefault,
   compactThread,
   interruptThread,
   openThreadIn,
   regenerateTitle,
+  setAutoSettle,
   setEffort,
   setModel,
   setPermissionMode,
@@ -223,6 +225,15 @@ function threadItems(t: Thread, { view, titling, compacting, settings }: Palette
       items.push({ id: "unsnooze", label: "Unsnooze thread", icon: AlarmClockOff, run: () => void unsnoozeThread(t.id) });
     }
     items.push({ id: "settle", label: "Settle thread", keywords: ["done", "finish"], icon: CircleCheck, disabled: isSettingUp(t.status), run: () => void settleThread(t.id) });
+    const fallback = autoSettleDefault(settings);
+    const autoSettle = t.autoSettle ?? fallback;
+    items.push({
+      id: "auto-settle",
+      label: autoSettle ? "Don't settle when PRs are done" : "Settle when PRs are done",
+      keywords: ["auto-settle", "automatic", "merged", "closed"],
+      icon: CircleCheck,
+      run: () => void setAutoSettle(t.id, !autoSettle, fallback),
+    });
   } else {
     items.push({ id: "unsettle", label: "Unsettle thread", icon: Undo2, run: () => void unsettleThread(t.id) });
   }

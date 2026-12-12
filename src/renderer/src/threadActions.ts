@@ -2,7 +2,7 @@
 // each reporting a failure as a toast.
 
 import { type OpenApps, openedNote, type OpenTarget } from "@shared/openIn";
-import { COMPACT_COMMAND, DEFAULT_SNOOZE_MINUTES, type EffortLevel, type PermissionMode, type Settings } from "@shared/types";
+import { COMPACT_COMMAND, DEFAULT_SETTLE_MERGED, DEFAULT_SNOOZE_MINUTES, type EffortLevel, type PermissionMode, type Settings } from "@shared/types";
 import { toast } from "sonner";
 import { showError } from "./errors";
 import { viaHttp } from "./httpBridge";
@@ -38,6 +38,18 @@ export const settleThread = async (threadId: string): Promise<void> => {
   else await settleThreadNow(threadId);
 };
 export const unsettleThread = (threadId: string) => window.nimis.unsettleThread(threadId).catch(showError);
+
+/** Whether threads settle on their own once their PRs are done, unless one says otherwise (the default until Settings have loaded). */
+export function autoSettleDefault(settings: Settings | null): boolean {
+  return settings?.autoSettleMerged ?? DEFAULT_SETTLE_MERGED;
+}
+
+/**
+ * Turns the thread's auto-settle on or off, given whether it's on now. Matching the setting goes
+ * back to following it, so a later change to the setting reaches the thread again.
+ */
+export const setAutoSettle = (threadId: string, on: boolean, fallback: boolean) =>
+  window.nimis.setAutoSettle(threadId, on === fallback ? null : on).catch(showError);
 
 export const regenerateTitle = (threadId: string) => window.nimis.regenerateTitle(threadId).catch(showError);
 export const interruptThread = (threadId: string) => window.nimis.interruptThread(threadId).catch(showError);

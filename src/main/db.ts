@@ -273,6 +273,8 @@ export const MIGRATIONS = [
   // An open PR's checks and reviews (PrStatus as JSON), as GitHub last reported them.
   `ALTER TABLE thread_links ADD COLUMN pr_status TEXT;`,
   NEUTRAL_EVENTS,
+  // Whether the thread settles on its own once its PRs are done: 1 or 0, or null to follow the setting.
+  `ALTER TABLE threads ADD COLUMN auto_settle INTEGER;`,
 ];
 
 /**
@@ -480,6 +482,7 @@ function toThread(r: Row, links: ThreadLink[]): Thread {
     attentionAt: (r.attention_at as number | null) ?? null,
     forkedFrom: parseForkOrigin(r.forked_from),
     parentId: (r.parent_id as string | null) ?? null,
+    autoSettle: r.auto_settle === 1 ? true : r.auto_settle === 0 ? false : null,
   };
 }
 
@@ -535,6 +538,7 @@ const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace"
   cleanupBlocked: "cleanup_blocked",
   snoozedUntil: "snoozed_until",
   attentionAt: "attention_at",
+  autoSettle: "auto_settle",
 };
 
 function toSchedule(r: Row): Schedule {
@@ -696,7 +700,7 @@ export class Store {
   }
 
   /** Adds the thread above its project's other threads, not settled. Returns it as stored. */
-  insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked" | "snoozedUntil" | "links" | "attentionAt" | "forkedFrom" | "parentId"> & {
+  insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked" | "snoozedUntil" | "links" | "attentionAt" | "forkedFrom" | "parentId" | "autoSettle"> & {
     forkedFrom?: ForkOrigin | null;
     parentId?: string | null;
   }): Thread {
@@ -727,7 +731,8 @@ export class Store {
     for (const [key, column] of Object.entries(THREAD_COLUMNS)) {
       if (key in full) {
         sets.push(`${column} = ?`);
-        values.push((full as unknown as Record<string, string | number | null>)[key] ?? null);
+        const value = (full as unknown as Record<string, string | number | boolean | null>)[key] ?? null;
+        values.push(typeof value === "boolean" ? Number(value) : value);
       }
     }
     this.db.prepare(`UPDATE threads SET ${sets.join(", ")} WHERE id = ?`).run(...values, id);

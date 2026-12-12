@@ -81,6 +81,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   compactingThreads: true,
   settleThread: true,
   unsettleThread: true,
+  setAutoSettle: true,
   snoozeThread: true,
   unsnoozeThread: true,
   deleteThread: true,

@@ -33,6 +33,8 @@ import {
   type ThreadEvent,
   type ThreadLink,
   type ThreadQueue,
+  autoSettles,
+  DEFAULT_SETTLE_MERGED,
   cleanupDueAt,
   BYPASS_ASKS,
   VOICE_MODELS,
@@ -331,7 +333,7 @@ export const DEFAULT_SETTINGS: Settings = {
   resumeOnLaunch: true,
   jiraSite: "",
   autoLink: true,
-  autoSettleMerged: true,
+  autoSettleMerged: DEFAULT_SETTLE_MERGED,
   notifyPrActivity: false,
   snoozeMinutes: [...DEFAULT_SNOOZE_MINUTES],
   alertSound: true,
@@ -2749,6 +2751,16 @@ export class Backend {
   }
 
   /** Takes a thread back from the settled threads, to the top of its project. */
+  /**
+   * Sets whether the thread settles on its own once the PRs it's implementing are done, or (null)
+   * leaves it to the setting. Only PRs seen being merged or closed from now on settle it.
+   */
+  setAutoSettle(threadId: string, autoSettle: boolean | null): void {
+    const thread = this.mustThread(threadId);
+    if (autoSettle !== null && typeof autoSettle !== "boolean") throw new Error("Auto-settle must be on, off or the default.");
+    this.update(threadId, { autoSettle, updatedAt: thread.updatedAt });
+  }
+
   unsettleThread(threadId: string): void {
     const thread = this.mustThread(threadId);
     this.cancelSettleAfterTurn(threadId);
@@ -3449,7 +3461,8 @@ export class Backend {
       }
       if (change === "added") this.appendEvent(threadId, { kind: "linked", link: publicLink(record) });
       // Seen being merged or closed just now, not linked that way: that's what auto-settle waits for.
-      if (change === "updated" && record.kind === "github-pr" && OPEN_STATES.has(existing!.state) && DONE_STATES.has(record.state) && !this.uncheckedSinceSettled.get(threadId)?.has(record.ref.toLowerCase())) {
+      // Only for a PR the thread is implementing: one it's only reviewing being closed doesn't finish its work.
+      if (change === "updated" && record.kind === "github-pr" && record.role === "implementing" && OPEN_STATES.has(existing!.state) && DONE_STATES.has(record.state) && !this.uncheckedSinceSettled.get(threadId)?.has(record.ref.toLowerCase())) {
         done = true;
       }
       return publicLink(record);
@@ -3786,7 +3799,8 @@ export class Backend {
 
   /**
    * Settles a thread one of whose PRs was seen being merged or closed (see saveLinks), if every PR
-   * linked to it is now merged or closed, automatic settling is on, and it's idle, with a last turn
+   * it's implementing is now merged or closed (PRs it's only reviewing don't count), automatic settling
+   * is on for it (see autoSettles), and it's idle, with a last turn
    * that neither failed nor was stopped. A busy thread, or one with messages still queued for it,
    * waits for that work to end; anything else drops it, so a PR still open settles it when it's merged
    * in turn.
@@ -3794,8 +3808,8 @@ export class Backend {
   private autoSettle(threadId: string): void {
     if (!this.settleWaiting.has(threadId)) return;
     const thread = this.store.getThread(threadId);
-    const prs = thread?.links.filter((l) => l.kind === "github-pr") ?? [];
-    if (!thread || thread.settledAt !== null || this.deleting.has(threadId) || !this.getSettings().autoSettleMerged || !prs.length || !prs.every((l) => DONE_STATES.has(l.state))) {
+    const prs = thread?.links.filter((l) => l.kind === "github-pr" && l.role === "implementing") ?? [];
+    if (!thread || thread.settledAt !== null || this.deleting.has(threadId) || !autoSettles(thread, this.getSettings()) || !prs.length || !prs.every((l) => DONE_STATES.has(l.state))) {
       this.settleWaiting.delete(threadId);
       return;
     }

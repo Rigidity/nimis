@@ -33,6 +33,7 @@ const api: NimisApi = {
   compactingThreads: call("compactingThreads"),
   settleThread: call("settleThread"),
   unsettleThread: call("unsettleThread"),
+  setAutoSettle: call("setAutoSettle"),
   snoozeThread: call("snoozeThread"),
   unsnoozeThread: call("unsnoozeThread"),
   deleteThread: call("deleteThread"),

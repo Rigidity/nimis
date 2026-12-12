@@ -154,6 +154,7 @@ export function installHttpBridge(): void {
     compactingThreads: fn("compactingThreads"),
     settleThread: fn("settleThread"),
     unsettleThread: fn("unsettleThread"),
+    setAutoSettle: fn("setAutoSettle"),
     snoozeThread: fn("snoozeThread"),
     unsnoozeThread: fn("unsnoozeThread"),
     deleteThread: fn("deleteThread"),

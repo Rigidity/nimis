@@ -72,12 +72,13 @@ describe("the thread on screen's commands", () => {
 
   it("offer the idle thread's actions, and Rename and the browser once its view is there", () => {
     const t = thread("a");
-    expect(ids(input({ currentThread: t }), "This thread")).toEqual(["regenerate", "snooze", "settle", "mode", "effort", "model", "open-editor", "open-terminal", "open-finder"]);
+    expect(ids(input({ currentThread: t }), "This thread")).toEqual(["regenerate", "snooze", "settle", "auto-settle", "mode", "effort", "model", "open-editor", "open-terminal", "open-finder"]);
     expect(ids(input({ currentThread: t, view: view("a") }), "This thread")).toEqual([
       "rename",
       "regenerate",
       "snooze",
       "settle",
+      "auto-settle",
       "mode",
       "effort",
       "model",
@@ -113,6 +114,10 @@ describe("the thread on screen's commands", () => {
     expect(settled).not.toContain("snooze");
 
     expect(item(input({ currentThread: thread("a", { status: "setting-up" }) }), "settle")?.disabled).toBe(true);
+    expect(settled).not.toContain("auto-settle");
+    // Auto-settle says what choosing it does: the thread's own choice, else the setting's.
+    expect(item(input({ currentThread: thread("a") }), "auto-settle")?.label).toBe("Don't settle when PRs are done");
+    expect(item(input({ currentThread: thread("a", { autoSettle: false }) }), "auto-settle")?.label).toBe("Settle when PRs are done");
     expect(item(input({ currentThread: thread("a"), titling: new Set(["a"]) }), "regenerate")?.disabled).toBe(true);
   });
 

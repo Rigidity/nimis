@@ -188,6 +188,19 @@ export interface Thread {
   parentId: string | null;
   /** Where the thread was forked from, if it's a fork (see NimisApi.createThread's `fork`). */
   forkedFrom: ForkOrigin | null;
+  /**
+   * Whether the thread settles on its own once the PRs it's implementing are merged or closed, or
+   * null to follow Settings.autoSettleMerged (see autoSettles).
+   */
+  autoSettle: boolean | null;
+}
+
+/** Settings.autoSettleMerged until changed. */
+export const DEFAULT_SETTLE_MERGED = true;
+
+/** Whether a thread settles on its own once the PRs it's implementing are done: its own choice, else the setting's. */
+export function autoSettles(thread: Pick<Thread, "autoSettle">, settings: Pick<Settings, "autoSettleMerged">): boolean {
+  return thread.autoSettle ?? settings.autoSettleMerged;
 }
 
 /**
@@ -524,8 +537,8 @@ export type ThreadEvent =
   /** An issue, PR or ticket was linked to the thread here (as it was then). Not recorded for role changes or removals. */
   | { kind: "linked"; link: ThreadLink }
   /**
-   * nimis settled the thread on its own because every PR linked to it was merged or closed (see
-   * Settings.autoSettleMerged). `links` are the thread's PR links as they were then.
+   * nimis settled the thread on its own because every PR it was implementing was merged or closed (see
+   * autoSettles). `links` are those PR links as they were then.
    */
   | { kind: "auto-settled"; links: ThreadLink[] }
   /**
@@ -695,7 +708,10 @@ export interface Settings {
   jiraSite: string;
   /** Link the issues, PRs and tickets a thread works on or reviews automatically. Linking by hand works either way. */
   autoLink: boolean;
-  /** Settle a thread once every PR linked to it has been merged or closed (seen happen, not already so when linked). */
+  /**
+   * Settle a thread once every PR it's implementing has been merged or closed (seen happen, not
+   * already so when linked). PRs it's only reviewing don't count. A thread can override this (Thread.autoSettle).
+   */
   autoSettleMerged: boolean;
   /**
    * Send a thread a message when checks fail, new review comments arrive, or it starts to conflict
@@ -1385,6 +1401,8 @@ export interface NimisApi {
   settleThread(threadId: string): Promise<void>;
   /** Takes a thread back from the settled threads, to the top of its project. Sending it a message does too. */
   unsettleThread(threadId: string): Promise<void>;
+  /** Sets whether the thread settles on its own once its PRs are done: true or false, or null to follow Settings.autoSettleMerged. */
+  setAutoSettle(threadId: string, autoSettle: boolean | null): Promise<void>;
   /**
    * Hides a thread from its project's threads for `minutes`, in the Snoozed section, then brings it
    * back to the top. It keeps running meanwhile. Snoozing a snoozed thread again sets a new time.
