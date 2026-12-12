@@ -55,6 +55,12 @@ export interface BrowserHost {
   place(threadId: string, rect: BrowserRect | null): void;
   /** Sets how wide the page lays out (see BrowserViewport). Does nothing without a page. */
   setViewport(threadId: string, viewport: BrowserViewport): void;
+  /**
+   * Resolves once the page has laid out at the size it's been given and drawn a frame since, so a
+   * screenshot or a read of its size after a resize or a click sees the change. Gives up quietly after
+   * a second or so (a hidden page draws nothing).
+   */
+  settle(threadId: string): Promise<void>;
 }
 
 /** Called by a host whenever a thread's page changes, opens or closes (null). */

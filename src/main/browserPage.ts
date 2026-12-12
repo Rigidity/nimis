@@ -229,7 +229,15 @@ export const PAGE_SCRIPT = String.raw`
     return !!document.body && document.body.innerText.includes(condition.text);
   };
 
-  globalThis.__nimis = { snapshot, point, focus, scroll, has, viewport: () => ({ width: innerWidth, height: innerHeight }) };
+  // Two animation frames: the first runs before the next frame is drawn, the second once it has been.
+  // A hidden page runs none, so it's given up on after a while.
+  const painted = () =>
+    Promise.race([new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))), new Promise((resolve) => setTimeout(resolve, 300))]).then(() => ({
+      width: innerWidth,
+      height: innerHeight,
+    }));
+
+  globalThis.__nimis = { snapshot, point, focus, scroll, has, painted, viewport: () => ({ width: innerWidth, height: innerHeight }) };
 })();
 `;
 

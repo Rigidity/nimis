@@ -38,8 +38,26 @@ describe("placePage", () => {
 
 describe("viewportLayout", () => {
   it("lays a desktop page out at 1280 or wider, scaled down to fit a narrow panel and filling a wide one", () => {
-    expect(viewportLayout(640, 900, "desktop")).toEqual({ x: 0, y: 0, width: 640, height: 900, zoom: 0.5 });
+    expect(viewportLayout(640, 400, "desktop")).toEqual({ x: 0, y: 0, width: 640, height: 400, zoom: 0.5 });
     expect(viewportLayout(1600, 900, "desktop")).toEqual({ x: 0, y: 0, width: 1600, height: 900, zoom: 1 });
+  });
+
+  it("lays a fixed width out no taller than a screen that wide, at the top of a taller panel", () => {
+    // The panel from the report: 541×870 laid a desktop page out at 1280×2058.
+    const desktop = viewportLayout(541, 870, "desktop");
+    expect(desktop).toMatchObject({ x: 0, y: 0, width: 541 });
+    expect(desktop.width / desktop.zoom).toBeCloseTo(1280, 0);
+    expect(desktop.height / desktop.zoom).toBeCloseTo(1024, 0);
+    expect(viewportLayout(1600, 1800, "desktop")).toEqual({ x: 0, y: 0, width: 1600, height: 1280, zoom: 1 });
+    // A phone is tall (19.5:9) and a tablet 4:3, in portrait.
+    expect(viewportLayout(541, 2000, 390)).toEqual({ x: 75, y: 0, width: 390, height: 845, zoom: 1 });
+    expect(viewportLayout(1000, 2000, 768)).toEqual({ x: 116, y: 0, width: 768, height: 1024, zoom: 1 });
+    // A shorter panel is the limit, as before.
+    expect(viewportLayout(541, 600, 390).height).toBe(600);
+  });
+
+  it("fills a tall panel when fitting it", () => {
+    expect(viewportLayout(500, 2000, "fit")).toEqual({ x: 0, y: 0, width: 500, height: 2000, zoom: 1 });
   });
 
   it("fits the panel at full size", () => {
@@ -48,7 +66,7 @@ describe("viewportLayout", () => {
 
   it("lays a fixed width out exactly, centred in a wider panel and scaled down in a narrower one", () => {
     expect(viewportLayout(1000, 800, 390)).toEqual({ x: 305, y: 0, width: 390, height: 800, zoom: 1 });
-    expect(viewportLayout(384, 800, 768)).toEqual({ x: 0, y: 0, width: 384, height: 800, zoom: 0.5 });
+    expect(viewportLayout(384, 500, 768)).toEqual({ x: 0, y: 0, width: 384, height: 500, zoom: 0.5 });
   });
 
   it("never scales below a quarter, so a tiny panel lays the page out narrower instead", () => {

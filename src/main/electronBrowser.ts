@@ -6,7 +6,7 @@
 // The page is arbitrary web content, so it gets no preload and no Node, runs sandboxed with context
 // isolation, can't open windows or ask for permissions, and can't navigate outside http(s) and file.
 
-import { type BrowserWindow, session, WebContentsView, type WebContents } from "electron";
+import { type BrowserWindow, type NativeImage, session, WebContentsView, type WebContents } from "electron";
 import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, placePage } from "@shared/types";
 import {
   acceptsDialog,
@@ -31,6 +31,8 @@ const HELPER_WORLD = 1717;
 const DEFAULT_SIZE = { width: 1280, height: 800 };
 /** The longest a screenshot or evaluate may take, so a hung page can't hang the tool call. */
 const CALL_TIMEOUT_MS = 20_000;
+/** The longest settle waits for a resized page to lay out and draw. */
+const SETTLE_TIMEOUT_MS = 1000;
 /** What evaluate returns at most. */
 const EVALUATE_LIMIT = 20_000;
 
@@ -57,6 +59,12 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
 }
 
 /** Errors Chromium reports when a load is superseded or turned into a download; not failures. */
+/** Whether an image `size` has the shape of a viewport, give or take rounding. */
+function sameShape(size: { width: number; height: number }, viewport: { width: number; height: number }): boolean {
+  if (!size.height || !viewport.height) return false;
+  return Math.abs(size.width / size.height - viewport.width / viewport.height) <= 0.02 * (viewport.width / viewport.height);
+}
+
 const IGNORED_LOAD_ERRORS = new Set([-3 /* ERR_ABORTED */]);
 
 export class ElectronBrowserHost implements BrowserHost {
@@ -178,14 +186,42 @@ export class ElectronBrowserHost implements BrowserHost {
   }
 
   async screenshot(threadId: string): Promise<BrowserScreenshot> {
-    const wc = this.page(threadId).view.webContents;
-    const viewport = (await this.helper(threadId, "viewport")) as { width: number; height: number };
-    let image = await withTimeout(wc.capturePage(), CALL_TIMEOUT_MS, "Taking the screenshot");
-    if (image.isEmpty()) throw new Error("The page couldn't be captured. Ask the user to show this thread's browser panel, then try again.");
-    // Captured in device pixels; scale to CSS pixels so a point in it is a point to click.
-    if (image.getSize().width !== viewport.width) image = image.resize({ width: viewport.width, height: viewport.height, quality: "good" });
+    let shot = await this.capture(threadId);
+    // A frame drawn before a resize finished has the old shape; take it again once.
+    if (!sameShape(shot.image.getSize(), shot.viewport)) shot = await this.capture(threadId);
+    let { image } = shot;
+    // Captured in device pixels; scaled to CSS pixels so a point in it is a point to click. Scaled by
+    // its width alone, so a frame that still doesn't match the viewport keeps its shape.
+    if (image.getSize().width !== shot.viewport.width) image = image.resize({ width: shot.viewport.width, quality: "good" });
     const { width, height } = image.getSize();
     return { data: image.toJPEG(80).toString("base64"), mimeType: "image/jpeg", width, height };
+  }
+
+  /** The page's next drawn frame, and the size it lays out at. */
+  private async capture(threadId: string): Promise<{ image: NativeImage; viewport: { width: number; height: number } }> {
+    const wc = this.page(threadId).view.webContents;
+    await this.settle(threadId);
+    const viewport = (await this.helper(threadId, "viewport")) as { width: number; height: number };
+    const image = await withTimeout(wc.capturePage(), CALL_TIMEOUT_MS, "Taking the screenshot");
+    if (image.isEmpty()) throw new Error("The page couldn't be captured. Ask the user to show this thread's browser panel, then try again.");
+    return { image, viewport };
+  }
+
+  async settle(threadId: string): Promise<void> {
+    const page = this.page(threadId);
+    const deadline = Date.now() + SETTLE_TIMEOUT_MS;
+    for (;;) {
+      // Where the page lays out once it has the bounds and zoom it was last given.
+      const bounds = page.view.getBounds();
+      const expected = { width: bounds.width / page.zoom, height: bounds.height / page.zoom };
+      let size: { width: number; height: number };
+      try {
+        size = (await withTimeout(this.helper(threadId, "painted"), SETTLE_TIMEOUT_MS, "Drawing the page")) as { width: number; height: number };
+      } catch {
+        return; // Between documents, say: whatever reads the page next reports that.
+      }
+      if ((Math.abs(size.width - expected.width) <= 2 && Math.abs(size.height - expected.height) <= 2) || Date.now() >= deadline) return;
+    }
   }
 
   async click(threadId: string, target: BrowserTarget): Promise<string> {
