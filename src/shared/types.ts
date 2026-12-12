@@ -1263,6 +1263,11 @@ export interface NimisApi {
   markThreadSeen(threadId: string): Promise<void>;
   pendingApprovals(): Promise<ApprovalRequest[]>;
   resolveApproval(id: string, allow: boolean, message?: string): Promise<void>;
+  /**
+   * Answers a pending AskUserQuestion call (see src/shared/questions.ts): question text → answer, for
+   * every question it asks. To dismiss the questions instead, deny it with resolveApproval.
+   */
+  answerQuestion(id: string, answers: Record<string, string>): Promise<void>;
   /** The tasks running right now in each thread's session, by thread id; threads running none are left out. */
   liveTasks(): Promise<Record<string, LiveTasks>>;
   /** Stops one sub-agent (or other task) of the thread's session; the rest of the turn goes on. */

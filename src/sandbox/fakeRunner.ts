@@ -34,6 +34,9 @@ export interface FakeRunnerOptions {
  *
  * - "tools"    calls Bash and Edit in one message (each needs approval in "Ask before tools" mode)
  * - "tool"     calls Bash; in "Ask before tools" mode this raises an approval request
+ * - "question" asks two questions with AskUserQuestion (which library, single choice; which checks,
+ *              several), which asks the user in every permission mode, as Claude Code's does, then
+ *              says what they answered, or that they dismissed them
  * - "safety"   runs two commands that trip Claude Code's safety checks in every mode, as the real CLI's
  *              do in "Bypass permissions": a write to a git hook, then `rm -rf ~/` (a "wide removal").
  *              The "Safety checks in bypass mode" setting answers them in "Bypass permissions"
@@ -644,6 +647,59 @@ export class FakeRunner implements AgentRunner {
           if (allowed) ran++;
         }
         this.assistant([{ type: "text", text: `Ran ${ran} of ${checks.length} commands.` }]);
+      } else if (lower.includes("question")) {
+        steps++;
+        const id = `toolu_${randomUUID().slice(0, 8)}`;
+        const input = {
+          questions: [
+            {
+              question: "Which date library should I use?",
+              header: "Library",
+              multiSelect: false,
+              options: [
+                { label: "date-fns (Recommended)", description: "Small, tree-shakable functions; already used by the sidebar." },
+                { label: "Day.js", description: "Moment-like API in 2 kB, with plugins for time zones." },
+                { label: "Temporal", description: "The built-in API, through a polyfill until every browser ships it." },
+              ],
+            },
+            {
+              question: "Which checks should run before each commit?",
+              header: "Checks",
+              multiSelect: true,
+              options: [
+                { label: "Typecheck", description: "tsc on both projects." },
+                { label: "Unit tests", description: "Vitest, about 20 seconds." },
+                { label: "Lint", description: "ESLint with the repo's config." },
+              ],
+            },
+          ],
+        };
+        this.assistant([{ type: "text", text: "Before I start, a couple of questions." }, { type: "tool_use", id, name: "AskUserQuestion", input }]);
+        // Claude Code asks the user in every permission mode: only they can answer.
+        const decision = await this.hooks.requestApproval("AskUserQuestion", input, id, undefined, abort.signal);
+        if (abort.signal.aborted) throw new Error("interrupted");
+        await wait(300);
+        // Like the CLI, the allowed call runs with its updated input, which must still hold the questions,
+        // and an answer for each of them.
+        const updated = decision.behavior === "allow" ? decision.updatedInput : undefined;
+        const answers = (updated?.answers ?? {}) as Record<string, unknown>;
+        const invalid =
+          decision.behavior === "allow" &&
+          (JSON.stringify(updated?.questions) !== JSON.stringify(input.questions) || input.questions.some((q) => typeof answers[q.question] !== "string" || !String(answers[q.question]).trim()));
+        if (decision.behavior === "deny") this.toolResult(id, decision.message, true);
+        else if (invalid) this.toolResult(id, "InputValidationError: the answers don't match the questions asked.", true);
+        else {
+          const said = input.questions.map((q) => `"${q.question}"="${answers[q.question]}"`).join(", ");
+          this.toolResult(id, `User has answered your questions: ${said}. You can now continue with the user's answers in mind.`, false);
+        }
+        await wait(300);
+        const answered = decision.behavior === "allow" && !invalid;
+        this.assistant([
+          {
+            type: "text",
+            text: answered ? `Thanks. I'll go with ${input.questions.map((q) => `**${answers[q.question]}**`).join(" and ")}.` : "OK, I'll pick sensible defaults myself.",
+          },
+        ]);
       } else if (lower.includes("tools")) {
         steps++;
         const bash = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: "git status --short", description: "Show changed files" } };

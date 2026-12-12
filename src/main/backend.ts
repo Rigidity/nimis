@@ -111,6 +111,7 @@ import { ImageFiles } from "./images";
 import { messageContent, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
 import type { AttentionReason, ChangeSection, ChangeTotals, DiskWorktree, PrStatus, PruneResult, ThreadChanges, WorktreeSize } from "@shared/types";
+import { checkAnswers, questionsIn, type QuestionAnswers } from "@shared/questions";
 import { type AgentRunner, readTranscript, type RunnerFactory, type SafetyCheck, ThreadRunner, type TranscriptReader } from "./runner";
 import { answeredUuids, commandOf, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
@@ -3110,17 +3111,29 @@ export class Backend {
   }
 
   resolveApproval(id: string, allow: boolean, message?: string): void {
+    const pending = this.approvals.get(id);
+    // Allowing a question without its answers would run it with none; it's answered with answerQuestion.
+    if (allow && pending && questionsIn(pending.request.toolName, pending.request.input)) throw new Error("Answer this question rather than allowing it.");
     this.settleApproval(id, allow, message, true);
   }
 
+  /** Answers a pending AskUserQuestion call: Claude Code runs it with the answers added to its input. */
+  answerQuestion(id: string, answers: QuestionAnswers): void {
+    const pending = this.approvals.get(id);
+    if (!pending) throw new Error("This question was already answered or cancelled.");
+    if (!questionsIn(pending.request.toolName, pending.request.input)) throw new Error("This approval isn't a question.");
+    const checked = checkAnswers(pending.request.input, answers);
+    this.settleApproval(id, true, undefined, true, { ...pending.request.input, answers: checked });
+  }
+
   /** `byUser` is false when nimis declines on its own (session ended or cancelled), which isn't a denial. */
-  private settleApproval(id: string, allow: boolean, message: string | undefined, byUser: boolean): void {
+  private settleApproval(id: string, allow: boolean, message: string | undefined, byUser: boolean, updatedInput?: Record<string, unknown>): void {
     const pending = this.approvals.get(id);
     if (!pending) return;
     this.approvals.delete(id);
     const { threadId, input, toolUseId } = pending.request;
     if (!allow && byUser) this.appendEvent(threadId, { kind: "denied", toolUseId });
-    pending.resolve(allow ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: message || "The user denied this tool call." });
+    pending.resolve(allow ? { behavior: "allow", updatedInput: updatedInput ?? input } : { behavior: "deny", message: message || "The user denied this tool call." });
     this.emit({ type: "approval-resolved", id, threadId });
     // A background sub-agent can ask after the turn that started it has ended; then nothing is running.
     if (!this.hasPendingApproval(threadId) && this.store.getThread(threadId)?.status === "awaiting-approval") {

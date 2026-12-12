@@ -45,6 +45,7 @@ const api: NimisApi = {
   markThreadSeen: call("markThreadSeen"),
   pendingApprovals: call("pendingApprovals"),
   resolveApproval: call("resolveApproval"),
+  answerQuestion: call("answerQuestion"),
   liveTasks: call("liveTasks"),
   stopTask: call("stopTask"),
   backgroundTask: call("backgroundTask"),
