@@ -248,7 +248,32 @@ describe("shellCommands", () => {
   it("reads a here-string's word and arithmetic shifts as usual", () => {
     expect(shellCommands("cat <<< 'it''s'\necho ok")).toEqual([["cat", "its"], ["echo", "ok"]]);
     expect(shellCommands("cat <<<$x; echo ok")).toEqual([["cat", "$x"], ["echo", "ok"]]);
-    expect(shellCommands("echo $((1 << 2)) && (( x <<= 1 ))\ngh pr view 3")).toEqual([["echo"], ["gh", "pr", "view", "3"]]);
+    // In arithmetic, `<<` is a shift, not a heredoc that would swallow the next lines.
+    expect(shellCommands("echo $((1 << 2)) && (( x <<= 1 ))\ngh pr view 3")).toEqual([["echo"], ["1", "<<", "2"], ["x", "<<=", "1"], ["gh", "pr", "view", "3"]]);
+    expect(shellCommands("echo $(( $(gh pr view 4 -q .n) << 1 ))\necho ok")).toEqual([["echo"], ["gh", "pr", "view", "4", "-q", ".n"], ["<<", "1"], ["echo", "ok"]]);
+    // `((` that's nested subshells, which bash runs as commands.
+    expect(shellCommands("((cd sub; gh pr view 2) | head)")).toEqual([["cd", "sub"], ["gh", "pr", "view", "2"], ["head"]]);
+  });
+
+  it("skips comments, and the quotes and heredoc markers in them", () => {
+    expect(shellCommands("# it's done, write it with <<EOF\ngh pr view 8 # the PR's state\necho a#b")).toEqual([
+      ["gh", "pr", "view", "8"],
+      ["echo", "a#b"],
+    ]);
+    expect(shellCommands("cat <<EOF # body's next\nit's\nEOF\necho ok")).toEqual([["cat"], ["echo", "ok"]]);
+  });
+
+  it("finds commands in a double-quoted $(…), skipping a heredoc in it", () => {
+    const command = 'git commit -m "$(cat <<\'EOF\'\nA 12" screen, it\'s "done\nEOF\n)" && gh pr edit 4 --body "$(gh pr view 4 -q .body)"';
+    expect(shellCommands(command)).toEqual([
+      ["git", "commit", "-m", "$(cat <<'EOF'\nA 12\" screen, it's \"done\nEOF\n)"],
+      ["cat"],
+      ["gh", "pr", "edit", "4", "--body", "$(gh pr view 4 -q .body)"],
+      ["gh", "pr", "view", "4", "-q", ".body"],
+    ]);
+    // The edit comes first, so its link (implementing) is the one kept.
+    expect(bash(command)).toMatchObject([{ ref: "acme/app#4", role: "implementing", upgrades: true }]);
+    expect(shellCommands('echo "$((1 << 2))"\necho ok')).toEqual([["echo", "$((1 << 2))"], ["echo", "ok"]]);
   });
 });
 
