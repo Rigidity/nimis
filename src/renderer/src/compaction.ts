@@ -12,8 +12,6 @@ export const CACHE_TTL_MS = 60 * 60 * 1000;
 /** Contexts at least this big are worth compacting before going on once their cache has expired. */
 export const LARGE_CONTEXT_TOKENS = 100_000;
 
-/** The message that has Claude Code compact the conversation, as typing it in the terminal would. */
-export const COMPACT_COMMAND = "/compact";
 
 export type ContextSize = {
   /** The context's size in tokens, as the last request (or compaction) left it; null if unknown. */

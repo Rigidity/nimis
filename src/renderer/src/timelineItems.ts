@@ -445,7 +445,8 @@ export function formatTokens(tokens: number): string {
 
 /** What a compaction's divider says: how it came about, and how much it shrank the context. */
 export function compactedLabel(item: Extract<Item, { kind: "compacted" }>): string {
-  const what = item.auto ? "Context full: conversation compacted" : "Conversation compacted";
+  // Claude Code compacts by itself when the context fills up, and also when an idle session's cache has expired.
+  const what = item.auto ? "Conversation compacted automatically" : "Conversation compacted";
   if (item.preTokens === null) return what;
   return `${what} · ${formatTokens(item.preTokens)}${item.postTokens === null ? "" : ` → ${formatTokens(item.postTokens)}`} tokens`;
 }

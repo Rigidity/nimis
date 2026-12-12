@@ -34,7 +34,8 @@ describe("contextSize", () => {
   });
 
   it("skips the message Claude Code makes up when a request fails, which sent nothing", () => {
-    const failed = sdk({ type: "assistant", error: "rate_limit", message: { content: [{ type: "text", text: "API Error" }], usage: { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } });
+    // Usage on it isn't to be trusted: the error alone says it sent nothing.
+    const failed = sdk({ type: "assistant", error: "rate_limit", message: { content: [{ type: "text", text: "API Error" }], usage: { input_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } });
     const zero = reply(0, 0, 0);
     expect(contextSize(stored([10, reply(2, 150_000, 0)], [20, failed], [30, zero]))).toEqual({ tokens: 150_002, lastRequestAt: 10 });
   });

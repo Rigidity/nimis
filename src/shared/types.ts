@@ -1474,3 +1474,6 @@ export function isSettingUp(status: ThreadStatus): boolean {
 /** Environment variables a project's setup script receives. */
 export const SETUP_ENV = ["NIMIS_PROJECT_ROOT", "NIMIS_WORKTREE_PATH", "NIMIS_BRANCH", "NIMIS_THREAD_ID"] as const;
 export type SetupEnv = Record<(typeof SETUP_ENV)[number], string>;
+
+/** The message that has Claude Code compact the conversation, as typing it in the terminal would. */
+export const COMPACT_COMMAND = "/compact";

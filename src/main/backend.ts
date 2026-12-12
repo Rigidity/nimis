@@ -8,6 +8,7 @@ import {
   type ApprovalRequest,
   type AttachmentUpload,
   type BackendEvent,
+  COMPACT_COMMAND,
   type CreateThreadInput,
   type EffortLevel,
   EFFORT_LEVELS,
@@ -224,6 +225,7 @@ const OWN_TURN_WAIT_MS = 30_000;
 
 const QUIT_MID_TURN = "nimis quit during this turn.";
 const QUIT_WITH_TASKS = "nimis quit while this thread's background tasks were running, which ended them.";
+const QUIT_MID_COMPACT = "nimis quit while the conversation was being compacted. Compact it again if it didn't finish.";
 /**
  * How many times in a row a thread is resumed after a restart only for background tasks the restart
  * ended, with nothing else happening in between (see lostTaskResumesInARow), before it's left for the user.
@@ -901,6 +903,14 @@ export class Backend {
     // A turn Claude Code started by itself answers none of the user's messages, so it shows only in
     // its output; a busy thread with neither (one whose session crashed, say) has nothing to pick up.
     const ownTurn = !!plan && inOwnTurn(events);
+    // A turn that was only compacting the conversation isn't picked up: the note would have Claude carry
+    // on with whatever the summary left pending, which nobody asked for. A /compact the session never
+    // received is sent again like any other message.
+    const compactOnly = !!plan && plan.covers.length > 0 && !plan.resend.length && !ownTurn && !lost && plan.covers.every((uuid) => unanswered?.find((m) => m.uuid === uuid)?.text === COMPACT_COMMAND);
+    if (compactOnly) {
+      this.abandonResume(threadId, QUIT_MID_COMPACT);
+      return;
+    }
     if (!plan || (!plan.covers.length && !plan.resend.length && !ownTurn && !lost)) {
       const quit = this.quitNote(threadId);
       this.abandonResume(threadId, reason ? `${quit} It wasn't resumed automatically because ${reason}. Send a message to carry on.` : quit);

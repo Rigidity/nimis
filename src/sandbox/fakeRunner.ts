@@ -228,9 +228,10 @@ export class FakeRunner implements AgentRunner {
   }
 
   private assistant(content: Record<string, unknown>[], parentToolUseId: string | null = null, fields: Record<string, unknown> = {}): void {
-    // Like a real request, the thread's own reports what it sent: the context so far, nearly all of it cached.
-    const usage = parentToolUseId ? undefined : { input_tokens: 3, cache_read_input_tokens: this.contextTokens - 400, cache_creation_input_tokens: 397, output_tokens: 120 };
-    if (!parentToolUseId) this.contextTokens += 520;
+    // Like a real request, the thread's own reports what it sent: the context so far, nearly all of it
+    // cached. The message Claude Code makes up for a failed request sent nothing.
+    const usage = parentToolUseId || fields.error ? undefined : { input_tokens: 3, cache_read_input_tokens: this.contextTokens - 400, cache_creation_input_tokens: 397, output_tokens: 120 };
+    if (usage) this.contextTokens += 520;
     this.emit({ type: "assistant", parent_tool_use_id: parentToolUseId, message: { role: "assistant", content, ...(usage && { usage }) }, ...fields });
   }
 
@@ -803,7 +804,7 @@ export class FakeRunner implements AgentRunner {
       this.totalCost += 0.01;
       if (this.plan && !lower.includes("quiet")) this.reportUsage(lower.includes("burn"));
       if (lower.includes("apierror")) {
-        this.assistant([{ type: "text", text: "API Error: 529 Overloaded" }]);
+        this.assistant([{ type: "text", text: "API Error: 529 Overloaded" }], null, { error: "overloaded" });
         result({ subtype: "success", is_error: true, result: "API Error: 529 Overloaded" });
       } else if (lower.includes("fail")) {
         result({ subtype: "error_during_execution", is_error: true });

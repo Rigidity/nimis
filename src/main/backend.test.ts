@@ -1110,6 +1110,28 @@ describe("resuming after a restart", () => {
     }
   });
 
+  it("doesn't pick up a turn that was only compacting the conversation, which would set Claude working again", async () => {
+    const events: ThreadEvent[] = [
+      { kind: "user", text: "hello", uuid: "u1" },
+      { kind: "sdk", message: { type: "result", subtype: "success", user_message_uuids: ["u1"] } },
+      { kind: "user", text: "/compact", uuid: "c" },
+    ];
+    const { dir, store } = cutOffThreads([{ id: "t", events }]);
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(["u1", "c"]), compactedAt: null }) } });
+    await t.backend.resumeInterrupted();
+    await waitFor(() => t.statusOf("t") === "idle", "the turn to be closed");
+    expect(resumes(t, "t")).toEqual([]);
+    expect(t.runnersCreated()).toBe(0);
+    expect(t.backend.getEvents("t").at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/compacted/), closes: ["c"] });
+
+    // A /compact the session never received is sent again, as any message would be.
+    const again = cutOffThreads([{ id: "t", events }]);
+    const second = await makeBackend(again.dir, { backend: { readTranscript: async () => ({ received: new Set(["u1"]), compactedAt: null }) } });
+    await second.backend.resumeInterrupted();
+    await finishTurn(second, "t");
+    expect(resumes(second, "t")).toEqual([{ kind: "resumed", covers: [], resends: ["c"] }]);
+  });
+
   it("leaves a thread idle with the reason when resuming it fails, and carries on with the rest", async () => {
     const { store } = cutOffThreads(["a", "b"].map((id) => ({ id, sessionId: null, permissionMode: "bypassPermissions" as const })));
     const [failing] = store.listThreads().map((x) => x.id);

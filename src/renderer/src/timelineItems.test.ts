@@ -373,7 +373,7 @@ describe("compaction", () => {
     const [manual, auto] = buildItems(stored(boundary({ trigger: "manual", pre_tokens: 152_400, post_tokens: 11_800 }), boundary({ trigger: "auto", pre_tokens: 190_000 })));
     expect(manual).toEqual({ kind: "compacted", key: "1", auto: false, preTokens: 152_400, postTokens: 11_800 });
     expect(compactedLabel(manual as Extract<typeof manual, { kind: "compacted" }>)).toBe("Conversation compacted · 152k → 12k tokens");
-    expect(compactedLabel(auto as Extract<typeof auto, { kind: "compacted" }>)).toBe("Context full: conversation compacted · 190k tokens");
+    expect(compactedLabel(auto as Extract<typeof auto, { kind: "compacted" }>)).toBe("Conversation compacted automatically · 190k tokens");
   });
 
   it("leaves out a sub-agent's compactions, which don't touch the thread's context", () => {
