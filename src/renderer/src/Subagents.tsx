@@ -11,8 +11,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import type { Subagent, SubagentStatus } from "./timelineItems";
-import { formatTokens } from "./compaction";
+import { formatTokens, type Subagent, type SubagentStatus } from "./timelineItems";
 
 const SUBAGENT_STATUS: Record<SubagentStatus, { label: string; icon: ReactNode }> = {
   // Pulsed through a span, not the <svg>, so the compositor runs it (see TOOL_STATUS in tool.tsx).

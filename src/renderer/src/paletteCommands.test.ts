@@ -35,6 +35,7 @@ function input(patch: Partial<PaletteInput> = {}): PaletteInput {
     currentThread: undefined,
     view: null,
     titling: new Set(),
+    compacting: new Set(),
     attention: [],
     settings: null,
     defaultProjectId: "p1",
@@ -95,6 +96,7 @@ describe("the thread on screen's commands", () => {
     expect(offers({ status: "running" })).toBe(false);
     expect(offers({ status: "setting-up" })).toBe(false);
     expect(offers({ settledAt: 1 })).toBe(false);
+    expect(ids(input({ currentThread: thread("a", { sessionId: "s" }), compacting: new Set(["a"]) }), "This thread")).not.toContain("compact");
 
     const waiting = input({ currentThread: thread("a", { status: "awaiting-approval" }) });
     expect(ids(waiting, "This thread")).toContain("stop");

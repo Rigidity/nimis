@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { CACHE_TTL_MS, contextSize, formatTokens, LARGE_CONTEXT_TOKENS, staleContext } from "./compaction";
+import { CACHE_TTL_MS, contextSize, LARGE_CONTEXT_TOKENS, staleContext } from "./compaction";
 
 function stored(...events: [number, ThreadEvent][]): StoredEvent[] {
   return events.map(([at, event], i) => ({ seq: i + 1, threadId: "t", at, event }));
@@ -72,11 +72,5 @@ describe("staleContext", () => {
   it("doesn't when the size isn't known", () => {
     expect(staleContext({ tokens: null, lastRequestAt: 0 }, 10 * CACHE_TTL_MS)).toBeNull();
     expect(staleContext({ tokens: null, lastRequestAt: null }, 10 * CACHE_TTL_MS)).toBeNull();
-  });
-});
-
-describe("formatTokens", () => {
-  it("rounds to thousands and millions", () => {
-    expect([850, 6_300, 12_345, 142_600, 999_600, 1_000_000, 1_250_000].map(formatTokens)).toEqual(["850", "6.3k", "12k", "143k", "1M", "1M", "1.3M"]);
   });
 });

@@ -24,6 +24,8 @@ export function CommandPalette(props: {
   /** What the thread on screen's view can do; null when none is open. */
   threadCommands: RefObject<ThreadCommands | null>;
   titling: ReadonlySet<string>;
+  /** Threads whose session is compacting its conversation right now. */
+  compacting: ReadonlySet<string>;
   /** What each thread's session is running, by thread id. */
   tasks: Readonly<Record<string, TaskCounts>>;
   /** Threads waiting on the user, the one that has waited longest first. */
@@ -68,6 +70,7 @@ export function CommandPalette(props: {
     // The view's commands, only once it's the view of the thread on screen.
     view: view && view.threadId === thread?.id ? view : null,
     titling: props.titling,
+    compacting: props.compacting,
     attention: props.attention,
     settings: props.settings,
     defaultProjectId: props.defaultProjectId,

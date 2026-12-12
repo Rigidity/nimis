@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { agentChain, buildItems, buildTimeline, compactedLabel, currentTurnStart, placeApprovals, resumedLabel, subagentStatus, toolCallState, turnSpend } from "./timelineItems";
+import { agentChain, buildItems, buildTimeline, compactedLabel, currentTurnStart, formatTokens, placeApprovals, resumedLabel, subagentStatus, toolCallState, turnSpend } from "./timelineItems";
 
 function stored(...events: ThreadEvent[]): StoredEvent[] {
   return events.map((event, i) => ({ seq: i + 1, threadId: "t", at: 0, event }));
@@ -378,5 +378,11 @@ describe("compaction", () => {
 
   it("leaves out a sub-agent's compactions, which don't touch the thread's context", () => {
     expect(buildItems(stored(toolUse("a", "Agent"), boundary({ trigger: "auto", pre_tokens: 1 }, "a"))).some((i) => i.kind === "compacted")).toBe(false);
+  });
+});
+
+describe("formatTokens", () => {
+  it("rounds to thousands and millions", () => {
+    expect([850, 6_300, 12_345, 142_600, 999_600, 1_000_000, 1_250_000].map(formatTokens)).toEqual(["850", "6.3k", "12k", "143k", "1M", "1M", "1.3M"]);
   });
 });

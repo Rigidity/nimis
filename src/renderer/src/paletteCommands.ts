@@ -133,6 +133,8 @@ export interface PaletteInput {
   /** What the thread on screen's view can do, when it's that thread's. */
   view: ThreadCommands | null;
   titling: ReadonlySet<string>;
+  /** Threads whose session is compacting its conversation right now. */
+  compacting: ReadonlySet<string>;
   /** Threads waiting on the user, the one that has waited longest first. */
   attention: Thread[];
   settings: Settings | null;
@@ -203,13 +205,13 @@ function rootGroups(input: PaletteInput): PaletteGroup[] {
 }
 
 /** What can be done to the thread on screen. Rename and the browser need its view. */
-function threadItems(t: Thread, { view, titling, settings }: PaletteInput): PaletteItem[] {
+function threadItems(t: Thread, { view, titling, compacting, settings }: PaletteInput): PaletteItem[] {
   const items: PaletteItem[] = [];
   if (view) items.push({ id: "rename", label: "Rename thread", icon: Pencil, focuses: true, run: view.rename });
   items.push({ id: "regenerate", label: "Regenerate name", icon: Sparkles, disabled: titling.has(t.id), run: () => void regenerateTitle(t.id) });
   if (isBusy(t.status)) items.push({ id: "stop", label: "Stop", keywords: ["interrupt", "cancel"], icon: Square, run: () => void interruptThread(t.id) });
   // Only a conversation that has started has anything to compact; one running would take /compact as its next message.
-  else if (t.sessionId && t.settledAt === null && !isSettingUp(t.status)) {
+  else if (t.sessionId && t.settledAt === null && !isSettingUp(t.status) && !compacting.has(t.id)) {
     items.push({ id: "compact", label: "Compact conversation", keywords: ["summarize", "context", "/compact"], icon: FoldVertical, run: () => void compactThread(t.id) });
   }
   if (t.settledAt === null) {

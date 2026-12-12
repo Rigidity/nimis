@@ -15,7 +15,7 @@ import { cn } from "@/lib/utils";
 import { AttachmentList } from "./Attachments";
 import { AutoSettledRow, LinkedRow, RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
 import { SenderLine, ToolThreadLine } from "./ThreadRefs";
-import { useLiveTasks, useThreadCompacting, useThreadPartial } from "./state";
+import { useLiveTasks, useThreadPartial } from "./state";
 import { EARLIER_ROWS, firstShownRow, rowOfMessage } from "./timelineWindow";
 import { SubagentControls, SubagentList, SubagentSheet, SubagentStats, SubagentStatusBadge, subagentName } from "./Subagents";
 import {
@@ -294,6 +294,7 @@ export const Timeline = memo(function Timeline({
   events,
   approvals,
   running,
+  compacting,
   settingUp,
   onError,
   focus,
@@ -310,6 +311,8 @@ export const Timeline = memo(function Timeline({
   events: StoredEvent[];
   approvals: ApprovalRequest[];
   running: boolean;
+  /** Whether the thread's session is compacting its conversation right now. */
+  compacting: boolean;
   settingUp: boolean;
   /** A message to scroll to and point out (see MessageFocus). */
   focus?: MessageFocus;
@@ -403,7 +406,7 @@ export const Timeline = memo(function Timeline({
                 <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false }} approval={a} live />
               </div>
             ))}
-            <StreamingReply threadId={threadId} working={running && approvals.length === 0} />
+            <StreamingReply threadId={threadId} working={running && approvals.length === 0} compacting={compacting} />
           </ConversationContent>
           <ScrollMemory threadId={threadId} from={from} />
           <ScrollToMessage focus={focus} />
@@ -457,9 +460,8 @@ function ReplyForks({ seq, ctx }: { seq: number; ctx: Ctx }) {
  * The reply Claude is streaming, or "Working…" while a turn runs with nothing to stream. It follows
  * the stream itself, so each streamed update re-renders only this, not the whole timeline.
  */
-function StreamingReply({ threadId, working }: { threadId: string; working: boolean }) {
+function StreamingReply({ threadId, working, compacting }: { threadId: string; working: boolean; compacting: boolean }) {
   const partial = useThreadPartial(threadId);
-  const compacting = useThreadCompacting(threadId);
   if (partial)
     return (
       <Message from="assistant" className="max-w-full">

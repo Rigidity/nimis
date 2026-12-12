@@ -2,8 +2,8 @@ import { FoldVertical, Hourglass, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { StoredEvent } from "@shared/types";
 import { Button } from "@/components/ui/button";
-import { contextSize, formatTokens, staleContext } from "./compaction";
-import { useThreadCompacting } from "./state";
+import { contextSize, staleContext } from "./compaction";
+import { formatTokens } from "./timelineItems";
 import { compactThread } from "./threadActions";
 import { formatDuration, useMinuteTick } from "./time";
 
@@ -13,7 +13,9 @@ const dismissed = new Map<string, number>();
 /**
  * Above the composer of a thread whose context is large and whose prompt cache has expired:
  * suggests compacting before the next message, which would otherwise re-read all of it at full
- * price. Sending without compacting stays as it was.
+ * price. Sending without compacting stays as it was. `show` is false while the thread can't take
+ * the command, or is compacting already (Claude Code may compact a long conversation by itself
+ * once its cache expires).
  */
 export function CompactNotice({ threadId, events, show }: { threadId: string; events: StoredEvent[]; show: boolean }) {
   // Its own tick, so the notice turns up once the cache expires while the thread is on screen.
@@ -21,10 +23,8 @@ export function CompactNotice({ threadId, events, show }: { threadId: string; ev
   const size = useMemo(() => contextSize(events), [events]);
   const [, setDismissals] = useState(0);
   const [sending, setSending] = useState(false);
-  // Claude Code may be compacting by itself already: it does so for a long conversation once the cache expires.
-  const compacting = useThreadCompacting(threadId);
   const stale = staleContext(size, Date.now(), dismissed.get(threadId));
-  if (!show || compacting || !stale) return null;
+  if (!show || !stale) return null;
 
   const compact = async () => {
     setSending(true);

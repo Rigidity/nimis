@@ -17,7 +17,6 @@ import {
   toolResultParts,
   usageWindowLabel,
 } from "@shared/types";
-import { formatTokens } from "./compaction";
 
 type Block = { type: string; [key: string]: unknown };
 type SdkMessage = { type: string; subtype?: string; message?: { content?: string | Block[] }; [key: string]: unknown };
@@ -434,6 +433,14 @@ export function agentChain(timeline: Pick<Timeline, "agents" | "toolOwner">, too
  */
 export function currentTurnStart(items: Item[]): number {
   return items.findLastIndex((i) => i.kind === "result" || i.kind === "resumed" || (i.kind === "error" && !i.setup));
+}
+
+/** A token count, compactly: "850", "6.3k", "142k", "1.2M". */
+export function formatTokens(tokens: number): string {
+  if (tokens < 1000) return String(tokens);
+  // Below 999.5k, which would round up to "1000k".
+  if (tokens < 999_500) return `${(tokens / 1000).toFixed(tokens < 10_000 ? 1 : 0)}k`;
+  return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
 }
 
 /** What a compaction's divider says: how it came about, and how much it shrank the context. */

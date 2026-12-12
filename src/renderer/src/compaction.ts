@@ -65,11 +65,3 @@ export function staleContext(size: ContextSize, now: number, dismissedFor?: numb
   const idleMs = now - size.lastRequestAt;
   return idleMs >= CACHE_TTL_MS ? { tokens: size.tokens, idleMs } : null;
 }
-
-/** A token count, compactly: "850", "6.3k", "142k", "1.2M". */
-export function formatTokens(tokens: number): string {
-  if (tokens < 1000) return String(tokens);
-  // Below 999.5k, which would round up to "1000k".
-  if (tokens < 999_500) return `${(tokens / 1000).toFixed(tokens < 10_000 ? 1 : 0)}k`;
-  return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
-}
