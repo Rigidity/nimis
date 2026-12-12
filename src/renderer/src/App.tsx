@@ -1243,7 +1243,7 @@ export function App() {
         applies drag and no-drag areas in document order, whatever the stacking, so the headers
         below, which reach up under the strip, would otherwise mark the usage meter a drag area again.
       */}
-      <div className={cn("drag fixed inset-x-0 top-0 z-10 flex h-8 items-center justify-end gap-2 pr-3", narrow && showMain && "hidden")}>
+      <div className={cn("drag fixed inset-x-0 top-0 z-10 flex h-8 items-center justify-end gap-2 pr-3 max-md:whitespace-nowrap", narrow && showMain && "hidden")}>
         <ActivitySummary threads={threads} projects={projects} tasks={tasks} isSeen={isSeen} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
         <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={() => setView({ kind: "usage-history" })} />
       </div>
@@ -1289,7 +1289,8 @@ function StopButton({ onClick }: { onClick: () => void }) {
 /** The thread's permission mode and effort, under the composer. Memoized, so typing doesn't re-render their menus. */
 const ComposerOptions = memo(function ComposerOptions({ threadId, permissionMode, effort }: { threadId: string; permissionMode: PermissionMode; effort: EffortLevel }) {
   return (
-    <PromptInputTools>
+    // Narrowed (their labels cut short) on a phone rather than pushing the send button out of the box.
+    <PromptInputTools className="min-w-0">
       <PermissionSelect pill value={permissionMode} onChange={(mode) => void setPermissionMode(threadId, mode)} />
       <EffortSelect pill value={effort} onChange={(effort) => void setEffort(threadId, effort)} />
     </PromptInputTools>
@@ -1377,7 +1378,7 @@ const Composer = memo(function Composer({
         </PromptInputBody>
         <PromptInputFooter>
           <ComposerOptions threadId={threadId} permissionMode={permissionMode} effort={effort} />
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             <VoiceInput enabled={voice} disabled={!canSend || guard.sending} context={{ threadId }} onText={insertIntoDraft(textareaRef, draft, setDraft)} />
             <SnippetMenu snippets={snippets} onPick={insertSnippet} returnFocus={focusComposer} disabled={!canSend || guard.sending} />
             <AttachButton disabled={!canSend || guard.sending} />
@@ -1412,9 +1413,10 @@ function ThreadTabs({ tabs, shown, onShow }: { tabs: ThreadTab[]; shown: ThreadT
   return (
     <ToggleGroup type="single" variant="outline" size="sm" className="no-drag" value={shown} onValueChange={(v) => v && onShow(v as ThreadTab)} aria-label="Tabs">
       {tabs.map((t) => (
-        <ToggleGroupItem key={t} value={t} className="h-7 gap-1.5 px-2.5 text-xs [&_svg]:size-3.5!">
+        <ToggleGroupItem key={t} value={t} className="h-7 gap-1.5 px-2.5 text-xs [&_svg]:size-3.5!" title={TAB_LABELS[t].label}>
           {TAB_LABELS[t].icon}
-          {TAB_LABELS[t].label}
+          {/* Icons alone on a phone, to leave room for the buttons beside them. */}
+          <span className="max-md:sr-only">{TAB_LABELS[t].label}</span>
         </ToggleGroupItem>
       ))}
     </ToggleGroup>
@@ -1477,7 +1479,14 @@ const ThreadView = memo(function ThreadView({
   const [changesPlacement, setChangesPlacement] = usePanelPlacement("changes");
   const [browserPlacement, setBrowserPlacement] = usePanelPlacement("browser");
   const [tab, setTab] = useThreadTab(thread.id);
-  const panelState: PanelState = { changesOpen, browserOpen: browser.open, changes: changesPlacement, browser: browserPlacement, tab };
+  // A phone has no room beside the chat, so there the panels always open in tabs.
+  const panelState: PanelState = {
+    changesOpen,
+    browserOpen: browser.open,
+    changes: narrow ? "tab" : changesPlacement,
+    browser: narrow ? "tab" : browserPlacement,
+    tab,
+  };
   const apply = (change: PanelChange) => {
     if (change.changesOpen !== undefined) setChangesOpen(change.changesOpen);
     if (change.browserOpen !== undefined) browser.setOpen(change.browserOpen);
@@ -1580,8 +1589,9 @@ const ThreadView = memo(function ThreadView({
   return (
     // The browser panel, when open, takes a column beside the timeline and composer.
     <div className="@container grid h-full min-h-0 grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_minmax(0,1fr)_auto]">
-      <header className="drag col-span-2 flex items-center gap-4 border-b pt-9 pr-4 pb-3 pl-6 max-md:gap-1 max-md:pt-2 max-md:pr-2 max-md:pl-4">
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
+      {/* On a phone the title gets a row of its own, with the tabs and buttons on the next. */}
+      <header className="drag col-span-2 flex items-center gap-4 border-b pt-9 pr-4 pb-3 pl-6 max-md:flex-wrap max-md:gap-1 max-md:pt-2 max-md:pr-2 max-md:pl-4">
+        <div className="flex min-w-0 flex-1 flex-col gap-1 max-md:mb-1 max-md:basis-full">
           {renaming ? (
             <TitleInput thread={thread} onDone={() => setRenaming(false)} className="h-7 max-w-140 text-[15px] font-semibold" />
           ) : (
@@ -1727,13 +1737,13 @@ const ThreadView = memo(function ThreadView({
       {panel && (
         <div className={cn("row-span-2 row-start-2 flex min-h-0", panels.shown === "chat" ? "col-start-2" : "col-span-2 col-start-1")}>
           {panel === "changes" ? (
-            <ChangesPanel thread={thread} tab={panels.shown === "changes"} onPlacement={(inTab) => place("changes", inTab)} onHide={() => showChanges(false)} />
+            <ChangesPanel thread={thread} tab={panels.shown === "changes"} onPlacement={narrow ? undefined : (inTab) => place("changes", inTab)} onHide={() => showChanges(false)} />
           ) : (
             <BrowserPanel
               threadId={thread.id}
               state={browser.state}
               tab={panels.shown === "browser"}
-              onPlacement={(inTab) => place("browser", inTab)}
+              onPlacement={narrow ? undefined : (inTab) => place("browser", inTab)}
               onHide={() => showBrowser(false)}
               onError={showError}
             />

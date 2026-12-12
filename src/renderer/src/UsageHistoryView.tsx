@@ -44,7 +44,8 @@ function useTurnHistory(): TurnUsage[] | null {
     };
     const off = window.nimis.onEvent((e) => {
       // A finished turn's row is written before its result updates the thread.
-      if (e.type === "thread-deleted" || e.type === "thread-updated") later();
+      // A paired device that reconnects may have missed some.
+      if (e.type === "thread-deleted" || e.type === "thread-updated" || e.type === "resync") later();
     });
     return () => {
       off();

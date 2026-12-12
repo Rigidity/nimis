@@ -49,7 +49,23 @@ export function useBrowserPanel(threadId: string) {
     let live = false;
     let loaded = false;
     let hadPage = false;
+    let loads = 0;
+    const load = () => {
+      const mine = ++loads;
+      live = false;
+      void window.nimis.getBrowser(threadId).then((s) => {
+        if (mine !== loads) return;
+        loaded = true;
+        // An event that arrived while this loaded is newer.
+        if (live) return;
+        hadPage = s !== null;
+        setState(s);
+        setKnown(true);
+      });
+    };
     const off = window.nimis.onEvent((e) => {
+      // Events may have been missed while a paired device was disconnected.
+      if (e.type === "resync") return load();
       if (e.type !== "browser-updated" || e.threadId !== threadId) return;
       live = true;
       // Hiding the panel lasts as long as the page: a new one (the agent's, say) shows itself. Until
@@ -62,14 +78,7 @@ export function useBrowserPanel(threadId: string) {
       setState(e.state);
       setKnown(true);
     });
-    void window.nimis.getBrowser(threadId).then((s) => {
-      loaded = true;
-      // An event that arrived while this loaded is newer.
-      if (live) return;
-      hadPage = s !== null;
-      setState(s);
-      setKnown(true);
-    });
+    load();
     return off;
   }, [threadId]);
 
@@ -171,7 +180,8 @@ export function BrowserPanel({
   state: BrowserState | null;
   /** Whether it fills a tab of its own rather than sitting beside the chat. */
   tab: boolean;
-  onPlacement: (tab: boolean) => void;
+  /** Moves it beside the chat or into a tab; absent where it can only be a tab (a phone). */
+  onPlacement?: (tab: boolean) => void;
   onHide: () => void;
   onError: (err: unknown) => void;
 }) {

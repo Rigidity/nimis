@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 /** A composer toolbar pill's trigger. */
-export const pillTrigger = "h-7! rounded-full px-2.5 text-xs gap-1.5 shadow-none";
+export const pillTrigger = "h-7! min-w-0 rounded-full px-2.5 text-xs gap-1.5 shadow-none";
 
 /** A select over a fixed list. As a `pill` it shows `icon` and sits in a composer's toolbar. */
 export function OptionSelect<T extends string>(props: {

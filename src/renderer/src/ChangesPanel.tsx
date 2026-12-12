@@ -133,7 +133,7 @@ function useThreadChanges(thread: Thread) {
   return { changes, error, loading, version, refresh };
 }
 
-export function ChangesPanel({ thread, tab, onPlacement, onHide }: { thread: Thread; tab: boolean; onPlacement: (tab: boolean) => void; onHide: () => void }) {
+export function ChangesPanel({ thread, tab, onPlacement, onHide }: { thread: Thread; tab: boolean; onPlacement?: (tab: boolean) => void; onHide: () => void }) {
   const { changes, error, loading, version, refresh } = useThreadChanges(thread);
   const worktree = thread.worktreePath !== null;
 
