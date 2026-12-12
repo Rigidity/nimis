@@ -682,7 +682,7 @@ function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
   const said = agent.items.some((i) => i.kind === "assistant-text");
   return (
     <Conversation className="min-h-0">
-      <ConversationContent className="gap-3.5 px-5 pt-5 pb-8">
+      <ConversationContent scrollClassName="pointer-coarse:overscroll-none" className="gap-3.5 px-5 pt-5 pb-8">
         {agent.prompt && (
           <div className="flex flex-col gap-1">
             <span className="text-[11px] font-medium tracking-wide text-muted-foreground/80 uppercase">Prompt from Claude</span>
