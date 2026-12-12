@@ -1,7 +1,8 @@
-import { AlertCircle, Bot, CircleStop, PanelRightOpen, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, type LucideIcon } from "lucide-react";
+import { AlertCircle, Bot, CircleStop, PanelRightOpen, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, XCircle, type LucideIcon } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, type StoredEvent } from "@shared/types";
+import { questionsOf, QUESTION_TOOL } from "@shared/questions";
 import { toolLabel, toolSummary } from "@shared/tools";
 import { parseSenderNote, toolThreadId } from "@shared/threadRefs";
 import { Conversation, ConversationContent, ConversationScrollButton } from "@/components/ai-elements/conversation";
@@ -37,6 +38,7 @@ import {
   turnSpend,
 } from "./timelineItems";
 import { ToolImages } from "./ToolImages";
+import { QuestionForm, QuestionList } from "./Question";
 import { forkAnchors as anchorsFor, type ForkRef, forksByReply } from "./forkView";
 
 const TOOL_ICONS: Record<string, LucideIcon> = {
@@ -53,6 +55,7 @@ const TOOL_ICONS: Record<string, LucideIcon> = {
   TodoWrite: ListTodo,
   Task: Bot,
   Agent: Bot,
+  [QUESTION_TOOL]: MessageCircleQuestion,
 };
 
 function toolIcon(name: string): LucideIcon | undefined {
@@ -87,8 +90,14 @@ function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?:
   );
 }
 
+/** What a pending tool call asks of the user: answers to a question, or else Allow or Deny. */
+function PendingApproval({ request, who }: { request: ApprovalRequest; who?: string }) {
+  return request.toolName === QUESTION_TOOL && questionsOf(request.input) ? <QuestionForm request={request} who={who} /> : <Approval request={request} who={who} />;
+}
+
 function ToolCall({ item, approval, live, threadId }: { item: ToolItem; approval?: ApprovalRequest; live: boolean; threadId?: string }) {
   const state = toolCallState(item, !!approval, live);
+  const questions = item.name === QUESTION_TOOL ? questionsOf(item.input) : null;
   const command = bashCommand(item.name, item.input);
   const label = toolLabel(item.name);
   const images = item.result?.images ?? [];
@@ -101,23 +110,30 @@ function ToolCall({ item, approval, live, threadId }: { item: ToolItem; approval
     <Tool defaultOpen={!!approval} className="rounded-none border-0 not-first:border-t">
       <ToolHeader
         title={label}
-        summary={toolSummary(item.input)}
+        summary={questions ? questions[0]!.question : toolSummary(item.input)}
         state={state}
         icon={toolIcon(item.name)}
         badge={item.auto === "approved" && <AutoAnsweredBadge auto="approved" />}
         // An auto-rejected call is denied; its badge says so, and by what.
-        status={item.auto === "rejected" && <AutoAnsweredBadge auto="rejected" />}
+        status={(item.auto === "rejected" && <AutoAnsweredBadge auto="rejected" />) || (questions && questionStatus(state))}
       />
       {otherThread && <ToolThreadLine threadId={otherThread} started={item.name === "mcp__nimis__create_thread"} />}
       <ToolContent>
-        <ToolInput input={item.input} code={command} language="bash" />
+        {questions ? <QuestionList questions={questions} /> : <ToolInput input={item.input} code={command} language="bash" />}
         <ToolOutput output={output} errorText={item.result?.isError ? item.result.text : undefined} />
         {(!item.result || (!output && !item.result.isError)) && <div className="h-3" />}
       </ToolContent>
       {images.length > 0 && <ToolImages images={images} label={label} />}
-      {approval && <Approval request={approval} />}
+      {approval && <PendingApproval request={approval} />}
     </Tool>
   );
+}
+
+/** A question waits for an answer, not an approval, and the user dismisses one rather than denying it. */
+function questionStatus(state: ToolState) {
+  if (state === "approval-requested") return <StatusBadge label="Needs answer" icon={<MessageCircleQuestion className="size-3.5 text-warning" />} />;
+  if (state === "output-denied") return <StatusBadge label="Dismissed" icon={<XCircle className="size-3.5 text-muted-foreground" />} />;
+  return null;
 }
 
 /** Marks a call whose safety check the "Safety checks in bypass mode" setting answered, so it ran (or didn't) unseen. */
@@ -685,7 +701,7 @@ function SubagentCard({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
         <SubagentControls threadId={ctx.threadId} agent={agent} status={status} onError={ctx.onError} />
       </div>
       {pending.map(({ request, who }) => (
-        <Approval key={request.id} request={request} who={who ? subagentName(who) : undefined} />
+        <PendingApproval key={request.id} request={request} who={who ? subagentName(who) : undefined} />
       ))}
     </div>
   );

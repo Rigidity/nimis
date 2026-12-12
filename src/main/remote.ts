@@ -89,6 +89,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   markThreadSeen: true,
   pendingApprovals: true,
   resolveApproval: true,
+  answerQuestion: true,
   liveTasks: true,
   stopTask: true,
   backgroundTask: true,

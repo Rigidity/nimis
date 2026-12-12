@@ -1,4 +1,5 @@
 import { type ApprovalRequest, type AttentionReason, type BackendEvent, needsAttention, type Settings, type Thread } from "@shared/types";
+import { questionsOf, QUESTION_TOOL } from "@shared/questions";
 import { toolLabel, toolSubject } from "@shared/tools";
 import type { Handlers } from "./api";
 
@@ -78,22 +79,29 @@ function isWhole(request: ApprovalRequest, subject: string): boolean {
  * notification. A whole call's subject is shown as it is, first, where a banner shows it all; any
  * other is cut short and says to open nimis.
  */
-export function describeApproval(request: ApprovalRequest): { subtitle: string; body: string; whole: boolean } {
+export function describeApproval(request: ApprovalRequest): { subtitle: string; body: string; whole: boolean; question: boolean } {
+  const who = request.agentId ? "A sub-agent" : "Claude";
+  // A question is answered in nimis, where its options are, so its notification only says what it asks.
+  const questions = request.toolName === QUESTION_TOOL ? questionsOf(request.input) : null;
+  if (questions) {
+    const more = questions.length - 1;
+    const lines = [clip(questions[0]!.question), more ? `And ${more} more. Open nimis to answer.` : "Open nimis to answer."];
+    return { subtitle: `${who} has ${more ? "questions" : "a question"}`, body: lines.join("\n"), whole: false, question: true };
+  }
   const subject = toolSubject(request.input).trim();
   const whole = isWhole(request, subject);
-  const who = request.agentId ? "A sub-agent" : "Claude";
   const [first = "", ...more] = subject.split("\n");
   const lines = whole ? [subject] : first ? [clip(more.length ? `${first} …` : first)] : [];
   if (request.reason) lines.push(clip(request.reason));
   if (!whole) lines.push("Open nimis to see all of it.");
-  return { subtitle: clip(`${who} wants to use ${toolLabel(request.toolName)}`), body: lines.join("\n"), whole };
+  return { subtitle: clip(`${who} wants to use ${toolLabel(request.toolName)}`), body: lines.join("\n"), whole, question: false };
 }
 
 /**
  * Shows a system notification when a thread starts needing the user while nimis is in the background,
  * if the alertNotify setting is on: an approval's has Allow and Deny, which answer it from the
- * notification (or Deny and Open, when the notification can't show the whole call); the others have
- * Open. Clicking one opens its thread. A thread has at most one at a time, which goes once the thread
+ * notification (or Deny and Open, when the notification can't show the whole call); a question's and
+ * the others have Open. Clicking one opens its thread. A thread has at most one at a time, which goes once the thread
  * no longer needs the user (it's seen, answered, working again, settled, snoozed or deleted), or is
  * opened in nimis. Notifications are silent: the alertSound setting's chime plays (or doesn't) in the
  * window, as before.
@@ -165,7 +173,7 @@ export class Notifier {
       const described = describeApproval(approval);
       ({ subtitle, body } = described);
       const deny = { label: "Deny", run: () => this.answer(approval.id, false) };
-      actions = described.whole ? [{ label: "Allow", run: () => this.answer(approval.id, true) }, deny] : [deny, open];
+      actions = described.question ? [open] : described.whole ? [{ label: "Allow", run: () => this.answer(approval.id, true) }, deny] : [deny, open];
     } else {
       body = attentionBody(reason, thread);
       actions = [open];
