@@ -102,6 +102,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     regenerateTitle: (threadId: string) => backend.regenerateTitle(threadId),
     regenerateOpenTitles: () => backend.regenerateOpenTitles(),
     titlingThreads: () => backend.titlingThreads(),
+    compactingThreads: () => backend.compactingThreads(),
     settleThread: (threadId: string) => backend.settleThread(threadId),
     unsettleThread: (threadId: string) => backend.unsettleThread(threadId),
     snoozeThread: (threadId: string, minutes: number) => backend.snoozeThread(threadId, minutes),

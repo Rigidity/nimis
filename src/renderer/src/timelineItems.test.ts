@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { agentChain, buildItems, buildTimeline, currentTurnStart, placeApprovals, resumedLabel, subagentStatus, toolCallState, turnSpend } from "./timelineItems";
+import { agentChain, buildItems, buildTimeline, compactedLabel, currentTurnStart, formatTokens, placeApprovals, resumedLabel, subagentStatus, toolCallState, turnSpend } from "./timelineItems";
 
 function stored(...events: ThreadEvent[]): StoredEvent[] {
   return events.map((event, i) => ({ seq: i + 1, threadId: "t", at: 0, event }));
@@ -363,5 +363,26 @@ describe("resumed rows", () => {
   it("says when a cut-off turn also lost background tasks", () => {
     expect(resumedLabel({ lostTasks: [task] })).toBe("nimis restarted during this turn, which also ended its background tasks, and picked it up again");
     expect(resumedLabel({})).toBe("nimis restarted during this turn and picked it up again");
+  });
+});
+
+describe("compaction", () => {
+  const boundary = (meta: Record<string, unknown>, parent: string | null = null) => sdk({ type: "system", subtype: "compact_boundary", parent_tool_use_id: parent, compact_metadata: meta });
+
+  it("marks where the conversation was compacted, and how much it shrank", () => {
+    const [manual, auto] = buildItems(stored(boundary({ trigger: "manual", pre_tokens: 152_400, post_tokens: 11_800 }), boundary({ trigger: "auto", pre_tokens: 190_000 })));
+    expect(manual).toEqual({ kind: "compacted", key: "1", auto: false, preTokens: 152_400, postTokens: 11_800 });
+    expect(compactedLabel(manual as Extract<typeof manual, { kind: "compacted" }>)).toBe("Conversation compacted · 152k → 12k tokens");
+    expect(compactedLabel(auto as Extract<typeof auto, { kind: "compacted" }>)).toBe("Conversation compacted automatically · 190k tokens");
+  });
+
+  it("leaves out a sub-agent's compactions, which don't touch the thread's context", () => {
+    expect(buildItems(stored(toolUse("a", "Agent"), boundary({ trigger: "auto", pre_tokens: 1 }, "a"))).some((i) => i.kind === "compacted")).toBe(false);
+  });
+});
+
+describe("formatTokens", () => {
+  it("rounds to thousands and millions", () => {
+    expect([850, 6_300, 12_345, 142_600, 999_600, 1_000_000, 1_250_000].map(formatTokens)).toEqual(["850", "6.3k", "12k", "143k", "1M", "1M", "1.3M"]);
   });
 });

@@ -138,6 +138,7 @@ export function installHttpBridge(): void {
     regenerateTitle: fn("regenerateTitle"),
     regenerateOpenTitles: fn("regenerateOpenTitles"),
     titlingThreads: fn("titlingThreads"),
+    compactingThreads: fn("compactingThreads"),
     settleThread: fn("settleThread"),
     unsettleThread: fn("unsettleThread"),
     snoozeThread: fn("snoozeThread"),

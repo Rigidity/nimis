@@ -54,6 +54,11 @@ export type Item =
    */
   | { kind: "resumed"; key: string; lostTasks?: LostTask[]; turnEnded?: boolean }
   /**
+   * Claude Code compacted the conversation: summarized it to make room, by itself (`auto`) or when
+   * asked to. `preTokens` and `postTokens` are the context's size before and after, if known.
+   */
+  | { kind: "compacted"; key: string; auto: boolean; preTokens: number | null; postTokens: number | null }
+  /**
    * `usage` is the plan's usage as the turn ended; null for API key sessions, which report cost
    * instead. `shares` is the turn's own estimated share of each limit, by window id.
    */
@@ -315,6 +320,15 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
               if (tool?.result && !started.report) started.report = tool.result.text;
             }
           }
+        } else if (m.type === "system" && m.subtype === "compact_boundary" && !agent) {
+          const meta = (m.compact_metadata ?? {}) as { trigger?: unknown; pre_tokens?: unknown; post_tokens?: unknown };
+          items.push({
+            kind: "compacted",
+            key,
+            auto: meta.trigger === "auto",
+            preTokens: typeof meta.pre_tokens === "number" ? meta.pre_tokens : null,
+            postTokens: typeof meta.post_tokens === "number" ? meta.post_tokens : null,
+          });
         } else if (m.type === "system" && typeof m.task_id === "string") {
           const taskId = m.task_id;
           const toolUseId = typeof m.tool_use_id === "string" ? m.tool_use_id : null;
@@ -419,6 +433,22 @@ export function agentChain(timeline: Pick<Timeline, "agents" | "toolOwner">, too
  */
 export function currentTurnStart(items: Item[]): number {
   return items.findLastIndex((i) => i.kind === "result" || i.kind === "resumed" || (i.kind === "error" && !i.setup));
+}
+
+/** A token count, compactly: "850", "6.3k", "142k", "1.2M". */
+export function formatTokens(tokens: number): string {
+  if (tokens < 1000) return String(tokens);
+  // Below 999.5k, which would round up to "1000k".
+  if (tokens < 999_500) return `${(tokens / 1000).toFixed(tokens < 10_000 ? 1 : 0)}k`;
+  return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+}
+
+/** What a compaction's divider says: how it came about, and how much it shrank the context. */
+export function compactedLabel(item: Extract<Item, { kind: "compacted" }>): string {
+  // Claude Code compacts by itself when the context fills up, and also when an idle session's cache has expired.
+  const what = item.auto ? "Conversation compacted automatically" : "Conversation compacted";
+  if (item.preTokens === null) return what;
+  return `${what} · ${formatTokens(item.preTokens)}${item.postTokens === null ? "" : ` → ${formatTokens(item.postTokens)}`} tokens`;
 }
 
 /** An approval waiting on a sub-agent's card, and the sub-agent whose call it is (none for Claude's own). */

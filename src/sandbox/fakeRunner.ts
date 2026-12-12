@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import { BROWSER_TOOL_PREFIX, type EffortLevel, type ForkOrigin, type PermissionMode, type PrStatus, type Thread } from "@shared/types";
+import { BROWSER_TOOL_PREFIX, type EffortLevel, type ForkOrigin, isCompactCommand, type PermissionMode, type PrStatus, type Thread } from "@shared/types";
 import type { MessageContent } from "../main/attachments";
 import { NIMIS_NOTE } from "../main/prActivity";
 import { RESUME_NUDGE, type Transcript } from "../main/resume";
@@ -109,6 +109,8 @@ export class FakeRunner implements AgentRunner {
   private started = false;
   private stopped = false;
   private totalCost = 0;
+  /** How big the conversation's context is, in tokens: what the fake's replies report it sent. */
+  private contextTokens = FAKE_BASE_CONTEXT;
   private timeScale: number;
   private plan: boolean;
   private reportsTurnCost: boolean;
@@ -226,7 +228,31 @@ export class FakeRunner implements AgentRunner {
   }
 
   private assistant(content: Record<string, unknown>[], parentToolUseId: string | null = null, fields: Record<string, unknown> = {}): void {
-    this.emit({ type: "assistant", parent_tool_use_id: parentToolUseId, message: { role: "assistant", content }, ...fields });
+    // Like a real request, the thread's own reports what it sent: the context so far, nearly all of it
+    // cached. The message Claude Code makes up for a failed request sent nothing.
+    const usage = parentToolUseId || fields.error ? undefined : { input_tokens: 3, cache_read_input_tokens: this.contextTokens - 400, cache_creation_input_tokens: 397, output_tokens: 120 };
+    if (usage) this.contextTokens += 520;
+    this.emit({ type: "assistant", parent_tool_use_id: parentToolUseId, message: { role: "assistant", content, ...(usage && { usage }) }, ...fields });
+  }
+
+  /** Summarizes the conversation, as Claude Code's compaction does: reports it's compacting, then where it compacted. */
+  private async compact(trigger: "auto" | "manual", wait: (ms: number) => Promise<void>): Promise<void> {
+    this.emit({ type: "system", subtype: "status", status: "compacting" });
+    await wait(2500);
+    const pre = this.contextTokens;
+    this.contextTokens = FAKE_BASE_CONTEXT + 2_000;
+    // Then, as a real session does: init again, the boundary, the summary the conversation carries on
+    // from, and for /compact, the command's output.
+    this.emit({ type: "system", subtype: "status", status: null, compact_result: "success" });
+    this.emit({ type: "system", subtype: "init", model: "fake-agent", cwd: "", tools: [], mcp_servers: [] });
+    this.emit({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger, pre_tokens: pre, post_tokens: this.contextTokens, duration_ms: 2500 * this.timeScale } });
+    this.emit({
+      type: "user",
+      parent_tool_use_id: null,
+      isSynthetic: true,
+      message: { role: "user", content: "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\n(The fake agent's summary.)" },
+    });
+    if (trigger === "manual") this.emit({ type: "user", parent_tool_use_id: null, isReplay: true, message: { role: "user", content: "<local-command-stdout>Compacted </local-command-stdout>" } });
   }
 
   /** Reports plan usage like a claude.ai login does, climbing a little with every turn. */
@@ -540,7 +566,11 @@ export class FakeRunner implements AgentRunner {
 
       const ciTrigger = (Object.keys(CI_TRIGGERS) as (keyof typeof CI_TRIGGERS)[]).find((w) => lower.includes(w));
       const prTrigger = (Object.keys(PR_TRIGGERS) as (keyof typeof PR_TRIGGERS)[]).find((w) => lower.includes(w));
-      if (ciTrigger) {
+      if (lower.includes("bigcontext")) this.contextTokens = Math.max(this.contextTokens, 140_000);
+      if (isCompactCommand(lower)) {
+        // Claude Code runs it as a command: no reply, only the compaction.
+        await this.compact("manual", wait);
+      } else if (ciTrigger) {
         this.assistant([{ type: "text", text: this.runCiTrigger(ciTrigger) }]);
       } else if (prTrigger) {
         steps++;
@@ -736,6 +766,13 @@ export class FakeRunner implements AgentRunner {
         const allowed = await callTool(id, "Bash", input, async () => ({ content: this.backgroundCommand(id, input.description, ms) }));
         await wait(300);
         this.assistant([{ type: "text", text: allowed ? "The benchmarks are running in the background. I'll report back when they finish." : "OK, I won't run them." }]);
+      } else if (lower.includes("autocompact")) {
+        // The context filled up partway through the turn: Claude Code compacts it and carries on.
+        this.assistant([{ type: "text", text: "Reading through the codebase first." }]);
+        this.contextTokens = Math.max(this.contextTokens, 160_000);
+        await this.compact("auto", wait);
+        await wait(1500);
+        this.assistant([{ type: "text", text: "Carrying on from the summary of the conversation so far." }]);
       } else if (lower.includes("long") || lower.includes("essay")) {
         const reply = lower.includes("essay") ? ESSAY_REPLY : LONG_REPLY;
         // Stream it in chunks like the real SDK's partial messages, then send the finished block.
@@ -767,7 +804,7 @@ export class FakeRunner implements AgentRunner {
       this.totalCost += 0.01;
       if (this.plan && !lower.includes("quiet")) this.reportUsage(lower.includes("burn"));
       if (lower.includes("apierror")) {
-        this.assistant([{ type: "text", text: "API Error: 529 Overloaded" }]);
+        this.assistant([{ type: "text", text: "API Error: 529 Overloaded" }], null, { error: "overloaded" });
         result({ subtype: "success", is_error: true, result: "API Error: 529 Overloaded" });
       } else if (lower.includes("fail")) {
         result({ subtype: "error_during_execution", is_error: true });
@@ -781,6 +818,9 @@ export class FakeRunner implements AgentRunner {
     }
   }
 }
+
+/** The fake's context before any conversation: the system prompt, tools and CLAUDE.md. */
+const FAKE_BASE_CONTEXT = 14_000;
 
 /** A sub-agent the fake runs. */
 interface FakeTask {

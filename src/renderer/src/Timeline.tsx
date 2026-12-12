@@ -1,4 +1,4 @@
-import { AlertCircle, Bot, CircleStop, PanelRightOpen, FilePen, FileText, FolderGit2, GitFork, Globe, HardDrive, ListTodo, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, type LucideIcon } from "lucide-react";
+import { AlertCircle, Bot, CircleStop, PanelRightOpen, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, type LucideIcon } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, type StoredEvent } from "@shared/types";
@@ -22,6 +22,7 @@ import {
   type AgentApproval,
   agentChain,
   buildTimeline,
+  compactedLabel,
   currentTurnStart,
   isAgentTool,
   type Item,
@@ -293,6 +294,7 @@ export const Timeline = memo(function Timeline({
   events,
   approvals,
   running,
+  compacting,
   settingUp,
   onError,
   focus,
@@ -309,6 +311,8 @@ export const Timeline = memo(function Timeline({
   events: StoredEvent[];
   approvals: ApprovalRequest[];
   running: boolean;
+  /** Whether the thread's session is compacting its conversation right now. */
+  compacting: boolean;
   settingUp: boolean;
   /** A message to scroll to and point out (see MessageFocus). */
   focus?: MessageFocus;
@@ -402,7 +406,7 @@ export const Timeline = memo(function Timeline({
                 <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false }} approval={a} live />
               </div>
             ))}
-            <StreamingReply threadId={threadId} working={running && approvals.length === 0} />
+            <StreamingReply threadId={threadId} working={running && approvals.length === 0} compacting={compacting} />
           </ConversationContent>
           <ScrollMemory threadId={threadId} from={from} />
           <ScrollToMessage focus={focus} />
@@ -456,7 +460,7 @@ function ReplyForks({ seq, ctx }: { seq: number; ctx: Ctx }) {
  * The reply Claude is streaming, or "Working…" while a turn runs with nothing to stream. It follows
  * the stream itself, so each streamed update re-renders only this, not the whole timeline.
  */
-function StreamingReply({ threadId, working }: { threadId: string; working: boolean }) {
+function StreamingReply({ threadId, working, compacting }: { threadId: string; working: boolean; compacting: boolean }) {
   const partial = useThreadPartial(threadId);
   if (partial)
     return (
@@ -466,10 +470,11 @@ function StreamingReply({ threadId, working }: { threadId: string; working: bool
         </MessageContent>
       </Message>
     );
-  if (!working) return null;
+  // Compacting can take a minute; it runs between requests, so it never overlaps streamed text.
+  if (!working && !compacting) return null;
   return (
     <Shimmer className="text-sm" duration={1.6}>
-      Working…
+      {compacting ? "Compacting the conversation…" : "Working…"}
     </Shimmer>
   );
 }
@@ -592,6 +597,17 @@ const ItemList = memo(function ItemList({
           </div>
         );
       }
+      case "compacted":
+        return (
+          <div key={item.key} className="flex items-center gap-2.5 text-xs text-muted-foreground">
+            <Separator className="flex-1" />
+            <span className="flex items-center gap-1.5 tabular-nums">
+              <FoldVertical className="size-3 shrink-0" />
+              {compactedLabel(item)}
+            </span>
+            <Separator className="flex-1" />
+          </div>
+        );
       case "result": {
         const bad = !item.ok && !item.stopped;
         const spend = turnSpend(item);

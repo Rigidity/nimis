@@ -74,6 +74,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   regenerateTitle: true,
   regenerateOpenTitles: true,
   titlingThreads: true,
+  compactingThreads: true,
   settleThread: true,
   unsettleThread: true,
   snoozeThread: true,

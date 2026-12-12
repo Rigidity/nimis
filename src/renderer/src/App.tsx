@@ -68,6 +68,7 @@ import { jiraSites, linksLine } from "./linkView";
 import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
 import { activity, count as countOf, waitingOnUser } from "./activity";
 import { CommandPalette, type ThreadCommands } from "./CommandPalette";
+import { CompactNotice } from "./CompactNotice";
 import { shortcutFor, shortcutLabel } from "./shortcuts";
 import { ChangeCounts, ChangesPanel, useChangesPanel } from "./ChangesPanel";
 import { type PanelChange, type PanelId, type PanelState, panelActionLabel, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelPlacement, useThreadTab } from "./panelLayout";
@@ -705,7 +706,7 @@ function Logo({ className }: { className?: string }) {
 }
 
 export function App() {
-  const { projects, threads, approvals, titling, tasks, settings, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
+  const { projects, threads, approvals, titling, compacting, tasks, settings, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
   const sidebar = useSidebarWidth();
   const [view, setView] = useState<View>({ kind: "empty" });
   const narrow = useNarrow();
@@ -1176,6 +1177,7 @@ export function App() {
             thread={currentThread}
             repo={projects.find((p) => p.id === currentThread.projectId)?.githubRepo ?? null}
             titling={titling.has(view.threadId)}
+            compacting={compacting.has(view.threadId)}
             approvals={threadApprovals}
             tasks={tasks[view.threadId]}
             usage={usage}
@@ -1256,6 +1258,7 @@ export function App() {
         currentThread={currentThread}
         threadCommands={threadCommands}
         titling={titling}
+        compacting={compacting}
         tasks={tasks}
         attention={paletteOpen ? activity(threads, tasks, isSeen).attention : []}
         isSeen={isSeen}
@@ -1430,6 +1433,7 @@ const ThreadView = memo(function ThreadView({
   thread,
   repo,
   titling,
+  compacting,
   approvals,
   tasks,
   usage,
@@ -1445,6 +1449,8 @@ const ThreadView = memo(function ThreadView({
   /** The project's GitHub repository, which links' refs are shown relative to. */
   repo: string | null;
   titling: boolean;
+  /** Whether the thread's session is compacting its conversation right now. */
+  compacting: boolean;
   approvals: ApprovalRequest[];
   /** What the thread's session is running: sub-agents, background commands… */
   tasks: TaskCounts | undefined;
@@ -1705,6 +1711,7 @@ const ThreadView = memo(function ThreadView({
             events={events}
             approvals={approvals}
             running={busy}
+            compacting={compacting}
             settingUp={settingUp}
             focus={focus}
             forkSeqs={forkSeqs}
@@ -1720,6 +1727,7 @@ const ThreadView = memo(function ThreadView({
             {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
             <QueuePanel key={thread.id} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
             <UsageStopBanner usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
+            <CompactNotice threadId={thread.id} events={events} show={!busy && !compacting && canSend && thread.settledAt === null} />
             <Composer
               threadId={thread.id}
               permissionMode={thread.permissionMode}

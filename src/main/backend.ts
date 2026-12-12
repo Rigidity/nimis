@@ -11,6 +11,7 @@ import {
   type CreateThreadInput,
   type EffortLevel,
   EFFORT_LEVELS,
+  isCompactCommand,
   PERMISSION_MODES,
   WORKSPACES,
   type ForkOrigin,
@@ -118,7 +119,7 @@ import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint,
  * The system messages kept in a thread's timeline: the session's start, and its tasks' (sub-agents')
  * lifecycle, which the timeline needs to show their status and totals after a restart.
  */
-const STORED_SYSTEM = new Set(["init", "task_started", "task_progress", "task_updated", "task_notification"]);
+const STORED_SYSTEM = new Set(["init", "task_started", "task_progress", "task_updated", "task_notification", "compact_boundary"]);
 
 /** Where the last reported plan usage is kept, in the settings table. */
 const USAGE_KEY = "planUsage";
@@ -224,6 +225,7 @@ const OWN_TURN_WAIT_MS = 30_000;
 
 const QUIT_MID_TURN = "nimis quit during this turn.";
 const QUIT_WITH_TASKS = "nimis quit while this thread's background tasks were running, which ended them.";
+const QUIT_MID_COMPACT = "nimis quit while the conversation was being compacted. Compact it again if it didn't finish.";
 /**
  * How many times in a row a thread is resumed after a restart only for background tasks the restart
  * ended, with nothing else happening in between (see lostTaskResumesInARow), before it's left for the user.
@@ -472,6 +474,8 @@ export class Backend {
   private setups = new Map<string, Setup>();
   /** Text of the content block each thread is currently streaming, and how much of it the UI was sent. */
   private partials = new Map<string, { text: string; sent: string }>();
+  /** Threads whose session is compacting its conversation right now (not persisted). */
+  private compacting = new Set<string>();
   /** Threads that sent streaming text recently, until PARTIAL_INTERVAL_MS is up and they may send again. */
   private partialTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** The tasks (sub-agents, background commands) running in each thread's session, by task id. */
@@ -899,6 +903,19 @@ export class Backend {
     // A turn Claude Code started by itself answers none of the user's messages, so it shows only in
     // its output; a busy thread with neither (one whose session crashed, say) has nothing to pick up.
     const ownTurn = !!plan && inOwnTurn(events);
+    // A turn that was only compacting the conversation isn't picked up: the note would have Claude carry
+    // on with whatever the summary left pending, which nobody asked for. It's closed instead, and the
+    // messages the session never received (a /compact among them) are sent again as usual.
+    if (plan && unanswered && !ownTurn && !lost && plan.covers.length) {
+      const texts = new Map(unanswered.map((m) => [m.uuid, m.text]));
+      if (plan.covers.every((uuid) => isCompactCommand(texts.get(uuid)))) {
+        this.dropResume(threadId);
+        this.cutOff(threadId, QUIT_MID_COMPACT, plan.resend.map((m) => m.uuid));
+        for (const m of plan.resend) this.startTurn(threadId, m.text, m.uuid, 1, false, m.attachments);
+        this.drainQueue(threadId);
+        return;
+      }
+    }
     if (!plan || (!plan.covers.length && !plan.resend.length && !ownTurn && !lost)) {
       const quit = this.quitNote(threadId);
       this.abandonResume(threadId, reason ? `${quit} It wasn't resumed automatically because ${reason}. Send a message to carry on.` : quit);
@@ -1996,6 +2013,9 @@ export class Backend {
       this.update(threadId, { status, costUsd: message.total_cost_usd, error });
     }
     if (message.type === "system") this.trackTask(threadId, message);
+    // Claude Code reports "compacting" when it starts summarizing the conversation, and another status once it's done.
+    if (message.type === "system" && message.subtype === "status") this.setCompacting(threadId, message.status === "compacting");
+    if (message.type === "result") this.setCompacting(threadId, false);
     // Keep the transcript to what the UI renders; skip high-frequency status chatter.
     if (message.type === "assistant" || message.type === "user" || message.type === "result" || (message.type === "system" && STORED_SYSTEM.has(message.subtype))) {
       // Late output from a session winding down can arrive after its thread is deleted, images and all.
@@ -2303,6 +2323,18 @@ export class Backend {
     }, this.options.partialIntervalMs ?? PARTIAL_INTERVAL_MS);
     timer.unref?.();
     this.partialTimers.set(threadId, timer);
+  }
+
+  private setCompacting(threadId: string, compacting: boolean): void {
+    if (compacting === this.compacting.has(threadId)) return;
+    if (compacting) this.compacting.add(threadId);
+    else this.compacting.delete(threadId);
+    if (this.store.hasThread(threadId)) this.emit({ type: "thread-compacting", threadId, compacting });
+  }
+
+  /** Threads whose session is compacting its conversation right now. */
+  compactingThreads(): string[] {
+    return [...this.compacting];
   }
 
   private clearPartial(threadId: string): void {
@@ -3705,6 +3737,7 @@ export class Backend {
     this.clearOwnTurnWait(threadId);
     this.stoppedWaits.delete(threadId);
     this.clearPartial(threadId);
+    this.setCompacting(threadId, false);
     // The session's tasks, subagents among them, end with it.
     this.setTasks(threadId, null);
   }

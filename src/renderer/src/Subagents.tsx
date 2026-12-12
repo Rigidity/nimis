@@ -11,7 +11,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import type { Subagent, SubagentStatus } from "./timelineItems";
+import { formatTokens, type Subagent, type SubagentStatus } from "./timelineItems";
 
 const SUBAGENT_STATUS: Record<SubagentStatus, { label: string; icon: ReactNode }> = {
   // Pulsed through a span, not the <svg>, so the compositor runs it (see TOOL_STATUS in tool.tsx).
@@ -37,10 +37,6 @@ function formatElapsed(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000));
   if (s < 60) return `${s}s`;
   return `${Math.floor(s / 60)}m ${s % 60}s`;
-}
-
-function formatTokens(n: number): string {
-  return n < 1000 ? `${n}` : `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`;
 }
 
 /** "Explore", or the description's sub-agent type when it has none of its own. */

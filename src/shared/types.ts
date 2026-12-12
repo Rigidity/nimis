@@ -1028,6 +1028,8 @@ export type BackendEvent =
   | { type: "thread-partial"; threadId: string; text: string | null }
   /** A title is being generated for the thread (not persisted). */
   | { type: "thread-titling"; threadId: string; titling: boolean }
+  /** The thread's session started or finished compacting its conversation (not persisted). */
+  | { type: "thread-compacting"; threadId: string; compacting: boolean }
   | { type: "approval-requested"; request: ApprovalRequest }
   | { type: "approval-resolved"; id: string; threadId: string }
   /** The thread's session's tasks that are running now (not persisted). */
@@ -1225,6 +1227,8 @@ export interface NimisApi {
   regenerateOpenTitles(): Promise<BulkTitleResult>;
   /** Threads whose title is being generated right now. */
   titlingThreads(): Promise<string[]>;
+  /** Threads whose session is compacting its conversation right now. */
+  compactingThreads(): Promise<string[]>;
   /** Marks the thread as done for now: stops its session and moves it to its project's settled threads. */
   settleThread(threadId: string): Promise<void>;
   /** Takes a thread back from the settled threads, to the top of its project. Sending it a message does too. */
@@ -1470,3 +1474,11 @@ export function isSettingUp(status: ThreadStatus): boolean {
 /** Environment variables a project's setup script receives. */
 export const SETUP_ENV = ["NIMIS_PROJECT_ROOT", "NIMIS_WORKTREE_PATH", "NIMIS_BRANCH", "NIMIS_THREAD_ID"] as const;
 export type SetupEnv = Record<(typeof SETUP_ENV)[number], string>;
+
+/** The message that has Claude Code compact the conversation, as typing it in the terminal would. */
+export const COMPACT_COMMAND = "/compact";
+
+/** Whether a message is Claude Code's /compact command, with or without instructions for the summary after it. */
+export function isCompactCommand(text: string | null | undefined): boolean {
+  return !!text && /^\/compact(\s|$)/.test(text.trim());
+}

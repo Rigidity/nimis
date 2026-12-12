@@ -22,6 +22,8 @@ export function useBackendState() {
   const [usage, setUsage] = useState<PlanUsage | null>(null);
   /** Threads whose title is being generated right now. */
   const [titling, setTitling] = useState<ReadonlySet<string>>(new Set());
+  /** Threads whose session is compacting its conversation right now. */
+  const [compacting, setCompacting] = useState<ReadonlySet<string>>(new Set());
   /** How many tasks that count as activity each thread is running, by thread id; threads running none are left out. */
   const [tasks, setTasks] = useState<Readonly<Record<string, TaskCounts>>>({});
 
@@ -37,6 +39,9 @@ export function useBackendState() {
       });
     // As with usage, a thread's count that arrived while this was loading is newer than what it loaded.
     const tasksLive = new Set<string>();
+    // Compacting can take a minute, so a thread opened partway through shows it too; as with tasks,
+    // a thread's state that arrived while this was loading is newer than what it loaded.
+    const compactingLive = new Set<string>();
     /** Loads everything; again after a resync, when events may have been missed. */
     const load = (resync: boolean) => {
       loadProjectsAndThreads();
@@ -46,6 +51,10 @@ export function useBackendState() {
       // A report that arrived while this was loading is newer than what it loaded (but not one from before a resync).
       void api.getUsage().then((loaded) => setUsage((live) => (resync ? (loaded ?? live) : (live ?? loaded))));
       void api.titlingThreads().then((ids) => setTitling(new Set(ids)));
+      compactingLive.clear();
+      void api.compactingThreads().then((ids) =>
+        setCompacting((live) => new Set([...ids.filter((id) => !compactingLive.has(id)), ...[...live].filter((id) => compactingLive.has(id))])),
+      );
       tasksLive.clear();
       void api.liveTasks().then((loaded) =>
         setTasks((live) => {
@@ -87,17 +96,16 @@ export function useBackendState() {
           setUsage(e.usage);
           break;
         case "thread-titling":
-          setTitling((s) => {
-            const next = new Set(s);
-            if (e.titling) next.add(e.threadId);
-            else next.delete(e.threadId);
-            return next;
-          });
+          setTitling((s) => toggled(s, e.threadId, e.titling));
           break;
         case "thread-event":
           break; // Per-thread; handled by useThreadEvents.
         case "thread-partial":
           break; // Per-thread; handled by useThreadPartial.
+        case "thread-compacting":
+          compactingLive.add(e.threadId);
+          setCompacting((s) => toggled(s, e.threadId, e.compacting));
+          break;
         case "relaunch-updated":
           break; // Handled by the settings page's relaunch section.
         case "queue-updated":
@@ -155,7 +163,7 @@ export function useBackendState() {
     });
   };
 
-  return { projects, threads, approvals, titling, tasks, settings, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads };
+  return { projects, threads, approvals, titling, compacting, tasks, settings, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads };
 }
 
 /** A thread's timeline, loaded once and then appended to from live events. */
@@ -196,6 +204,14 @@ export function useThreadPartial(threadId: string): string | null {
     });
   }, [threadId]);
   return partial;
+}
+
+/** `ids` with `id` in it or not. */
+function toggled(ids: ReadonlySet<string>, id: string, on: boolean): ReadonlySet<string> {
+  const next = new Set(ids);
+  if (on) next.add(id);
+  else next.delete(id);
+  return next;
 }
 
 /** A thread's queued messages, loaded once and then kept current from queue-updated events. */
