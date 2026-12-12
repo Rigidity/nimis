@@ -107,6 +107,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     compactingThreads: () => backend.compactingThreads(),
     settleThread: (threadId: string) => backend.settleThread(threadId),
     unsettleThread: (threadId: string) => backend.unsettleThread(threadId),
+    setAutoSettle: (threadId: string, on: boolean) => backend.setAutoSettle(threadId, on),
     snoozeThread: (threadId: string, minutes: number) => backend.snoozeThread(threadId, minutes),
     unsnoozeThread: (threadId: string) => backend.unsnoozeThread(threadId),
     deleteThread: (threadId: string, removeWorktree: boolean) => backend.deleteThread(threadId, removeWorktree),

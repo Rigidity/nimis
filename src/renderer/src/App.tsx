@@ -52,7 +52,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Checkbox } from "@/components/ui/checkbox";
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger } from "@/components/ui/context-menu";
+import { ContextMenu, ContextMenuCheckboxItem, ContextMenuContent, ContextMenuItem, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -114,15 +114,18 @@ import { UsageMeter, UsageStopBanner } from "./UsageMeter";
 import { forkPoints } from "@shared/forks";
 import { type ForkRef, replyText, type ThreadFamily, threadFamily } from "./forkView";
 import {
+  autoSettleDefault,
   interruptThread,
   onSettleRequest,
   regenerateTitle,
+  setAutoSettle,
   setEffort,
   setPermissionMode,
   settleThread,
   settleThreadNow,
   snoozeChoices,
   snoozeThread,
+  threadAutoSettles,
   unsettleThread,
   unsnoozeThread,
 } from "./threadActions";
@@ -401,7 +404,7 @@ function SidebarThreadRow(props: {
           </button>
         </ContextMenuTrigger>
         {/* Don't hand focus back to the row: Rename replaces it with a field that needs the focus. */}
-        <ContextMenuContent className="w-44" onCloseAutoFocus={(e) => e.preventDefault()}>
+        <ContextMenuContent className="w-56" onCloseAutoFocus={(e) => e.preventDefault()}>
           {props.menu}
         </ContextMenuContent>
       </ContextMenu>
@@ -517,6 +520,15 @@ function SnoozeSubmenu({ thread, choices, label }: { thread: Thread; choices: re
   );
 }
 
+/** A sidebar row's toggle for settling the thread once the PRs it's implementing are merged or closed. */
+function AutoSettleMenuItem({ thread, fallback }: { thread: Thread; fallback: boolean }) {
+  return (
+    <ContextMenuCheckboxItem checked={threadAutoSettles(thread, fallback)} onCheckedChange={(v) => void setAutoSettle(thread.id, v === true)}>
+      Settle when PRs are done
+    </ContextMenuCheckboxItem>
+  );
+}
+
 /** What the sidebar's thread rows do, as one object that keeps its identity so the rows can be memoized. */
 interface RowActions {
   open: (threadId: string) => void;
@@ -546,6 +558,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   acceptsDrop,
   dropPlace,
   snoozeChoices: choices,
+  autoSettle,
   openApps,
   actions,
   depth,
@@ -569,6 +582,8 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   dropPlace: DropPlace | null;
   /** The lengths its Snooze menu offers. */
   snoozeChoices: readonly number[];
+  /** Whether threads settle on their own once their PRs are done, unless one says otherwise (Settings.autoSettleMerged). */
+  autoSettle: boolean;
   /** The editor and terminal its menu opens the folder in. */
   openApps: OpenApps | null;
   actions: RowActions;
@@ -600,6 +615,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
           <ContextMenuItem disabled={isSettingUp(t.status)} onSelect={() => void settleThread(t.id)}>
             <CircleCheck /> Settle
           </ContextMenuItem>
+          <AutoSettleMenuItem thread={t} fallback={autoSettle} />
           <OpenInMenuItems threadId={t.id} apps={openApps} />
         </>
       }
@@ -629,6 +645,7 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
   wake,
   wakeLong,
   snoozeChoices: choices,
+  autoSettle,
   openApps,
   actions,
 }: {
@@ -641,6 +658,7 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
   wake: string;
   wakeLong: string;
   snoozeChoices: readonly number[];
+  autoSettle: boolean;
   openApps: OpenApps | null;
   actions: RowActions;
 }) {
@@ -668,6 +686,7 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
           <ContextMenuItem disabled={isSettingUp(t.status)} onSelect={() => void settleThread(t.id)}>
             <CircleCheck /> Settle
           </ContextMenuItem>
+          <AutoSettleMenuItem thread={t} fallback={autoSettle} />
           <OpenInMenuItems threadId={t.id} apps={openApps} />
         </>
       }
@@ -1098,6 +1117,7 @@ export function App() {
                       acceptsDrop={acceptsDrop}
                       dropPlace={acceptsDrop && dropTarget?.id === t.id ? dropTarget.place : null}
                       snoozeChoices={snoozeChoices(settings)}
+                      autoSettle={autoSettleDefault(settings)}
                       openApps={openApps}
                       actions={rowActions}
                       depth={depth}
@@ -1159,6 +1179,7 @@ export function App() {
                           wake={wakeText(t)}
                           wakeLong={wakeText(t, true)}
                           snoozeChoices={snoozeChoices(settings)}
+                          autoSettle={autoSettleDefault(settings)}
                           openApps={openApps}
                           actions={rowActions}
                         />
@@ -2619,8 +2640,8 @@ function SettingsView({
             <SettingRow
               id="auto-settle-merged"
               title="Settle threads when their PRs are done"
-              description="Once every linked PR is merged or closed and the thread is idle."
-              details="nimis checks linked issues and PRs with your gh login every minute (every 20 seconds while a PR's checks run) and after each turn. Linking a PR that's already merged doesn't settle a thread."
+              description="Once every PR a thread is implementing is merged or closed and the thread is idle."
+              details="PRs a thread is only reviewing don't count. nimis checks linked issues and PRs with your gh login every minute (every 20 seconds while a PR's checks run) and after each turn. Linking a PR that's already merged doesn't settle a thread. A thread's right-click menu can turn this on or off for that thread alone."
               compact
             >
               <Checkbox id="auto-settle-merged" checked={draft.autoSettleMerged} onCheckedChange={(v) => set("autoSettleMerged", v === true)} />

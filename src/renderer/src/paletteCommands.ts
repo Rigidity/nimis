@@ -12,6 +12,7 @@ import {
   FileText,
   FoldVertical,
   FolderOpen,
+  GitMerge,
   SquareCode,
   SquareTerminal,
   GitBranch,
@@ -47,16 +48,19 @@ import { rankBy, rankThreads, type ThreadTier } from "./paletteSearch";
 import { type PanelAction, panelActionLabel } from "./panelLayout";
 import type { Shortcut } from "./shortcuts";
 import {
+  autoSettleDefault,
   compactThread,
   interruptThread,
   openThreadIn,
   regenerateTitle,
+  setAutoSettle,
   setEffort,
   setModel,
   setPermissionMode,
   settleThread,
   snoozeChoices,
   snoozeThread,
+  threadAutoSettles,
   unsettleThread,
   unsnoozeThread,
 } from "./threadActions";
@@ -223,6 +227,14 @@ function threadItems(t: Thread, { view, titling, compacting, settings }: Palette
       items.push({ id: "unsnooze", label: "Unsnooze thread", icon: AlarmClockOff, run: () => void unsnoozeThread(t.id) });
     }
     items.push({ id: "settle", label: "Settle thread", keywords: ["done", "finish"], icon: CircleCheck, disabled: isSettingUp(t.status), run: () => void settleThread(t.id) });
+    const autoSettle = threadAutoSettles(t, autoSettleDefault(settings));
+    items.push({
+      id: "auto-settle",
+      label: autoSettle ? "Don't settle when PRs are done" : "Settle when PRs are done",
+      keywords: ["auto-settle", "automatic", "merged", "closed"],
+      icon: GitMerge,
+      run: () => void setAutoSettle(t.id, !autoSettle),
+    });
   } else {
     items.push({ id: "unsettle", label: "Unsettle thread", icon: Undo2, run: () => void unsettleThread(t.id) });
   }
