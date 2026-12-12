@@ -1,7 +1,8 @@
-import { Paperclip } from "lucide-react";
+import { Paperclip, Upload } from "lucide-react";
 import type { FileUIPart } from "ai";
 import { toast } from "sonner";
-import { type FormEvent, useRef, useState } from "react";
+import { type FormEvent, type RefObject, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { ATTACHMENT_LIMIT_TEXT, type AttachmentUpload, isShownImageType, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS } from "@shared/types";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { PromptInputButton, PromptInputHeader, type PromptInputProps, usePromptInputAttachments } from "@/components/ai-elements/prompt-input";
@@ -52,6 +53,68 @@ export function ComposerAttachments() {
       </div>
       <ImageLightbox url={open?.url ?? null} alt={open?.name ?? ""} onClose={() => setOpen(null)} />
     </PromptInputHeader>
+  );
+}
+
+/**
+ * Lets files be dropped anywhere on `zone` (an element around the composer, such as the whole chat)
+ * to attach them, with an overlay over it while they're dragged in. `zone` must be positioned
+ * (`relative`) for the overlay to cover it. While `disabled`, drops there are refused.
+ */
+export function ComposerDropZone({ zone, disabled }: { zone: RefObject<HTMLElement | null>; disabled?: boolean }) {
+  const { add } = usePromptInputAttachments();
+  const [over, setOver] = useState(false);
+  const [el, setEl] = useState<HTMLElement | null>(null);
+  // Read when an event comes in, so the listeners don't have to be put back each render.
+  const latest = useRef({ add, disabled });
+  latest.current = { add, disabled };
+
+  useEffect(() => {
+    const target = zone.current;
+    setEl(target);
+    if (!target) return;
+    const hasFiles = (e: DragEvent) => !!e.dataTransfer?.types.includes("Files");
+    const onDragOver = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      // Handled here, so the window's guard (main.tsx) doesn't refuse it.
+      e.preventDefault();
+      e.dataTransfer!.dropEffect = latest.current.disabled ? "none" : "copy";
+      setOver(!latest.current.disabled);
+    };
+    const onDragLeave = (e: DragEvent) => {
+      // Fired as the pointer moves between the zone's own children too: only leaving it counts.
+      if (!(e.relatedTarget instanceof Node && target.contains(e.relatedTarget))) setOver(false);
+    };
+    const onDrop = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      // Captured before the composer's form sees it, which would attach the files a second time.
+      e.preventDefault();
+      e.stopPropagation();
+      setOver(false);
+      const files = e.dataTransfer?.files;
+      if (!latest.current.disabled && files?.length) latest.current.add(files);
+    };
+    target.addEventListener("dragover", onDragOver, true);
+    target.addEventListener("dragleave", onDragLeave, true);
+    target.addEventListener("drop", onDrop, true);
+    return () => {
+      target.removeEventListener("dragover", onDragOver, true);
+      target.removeEventListener("dragleave", onDragLeave, true);
+      target.removeEventListener("drop", onDrop, true);
+      setOver(false);
+    };
+  }, [zone]);
+
+  if (!el || !over) return null;
+  return createPortal(
+    <div aria-hidden className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-background/70 p-3 backdrop-blur-[2px]">
+      <div className="flex size-full flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-primary/50 text-sm text-muted-foreground">
+        <Upload className="size-6" />
+        <span className="font-medium text-foreground">Drop to attach</span>
+        <span>Images and files go with your next message</span>
+      </div>
+    </div>,
+    el,
   );
 }
 
