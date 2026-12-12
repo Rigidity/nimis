@@ -1248,7 +1248,7 @@ export function App() {
         applies drag and no-drag areas in document order, whatever the stacking, so the headers
         below, which reach up under the strip, would otherwise mark the usage meter a drag area again.
       */}
-      <div className={cn("drag fixed inset-x-0 top-[env(safe-area-inset-top)] z-10 flex h-8 items-center justify-end gap-2 pr-3 max-md:whitespace-nowrap", narrow && showMain && "hidden")}>
+      <div className={cn("drag fixed inset-x-0 top-[env(safe-area-inset-top)] z-10 flex h-8 items-center justify-end gap-2 pr-[calc(0.75rem+env(safe-area-inset-right))] max-md:whitespace-nowrap", narrow && showMain && "hidden")}>
         <ActivitySummary threads={threads} projects={projects} tasks={tasks} isSeen={isSeen} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
         <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={() => setView({ kind: "usage-history" })} />
       </div>

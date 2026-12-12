@@ -16,10 +16,13 @@ export function isBackSwipe(start: Point, end: Point): boolean {
   return dx >= MIN_DISTANCE && dy < dx / 2;
 }
 
-/** Whether something between `target` and `container` scrolls sideways, so a swipe there scrolls it instead. */
+/**
+ * Whether something between `target` and `container` is scrolled sideways, so a swipe right there
+ * scrolls it back instead. At its left edge it can't scroll that way, so the swipe goes back.
+ */
 function inSidewaysScroller(target: Element | null, container: Element): boolean {
   for (let el = target; el && el !== container; el = el.parentElement) {
-    if (el.scrollWidth > el.clientWidth && /auto|scroll/.test(getComputedStyle(el).overflowX)) return true;
+    if (el.scrollLeft > 0) return true;
   }
   return false;
 }
@@ -27,7 +30,7 @@ function inSidewaysScroller(target: Element | null, container: Element): boolean
 /**
  * Calls `onBack` when a finger swipes right across `ref`'s element, as on a phone to leave a
  * thread for the list. One finger only, and not starting in a text field (where a drag moves the
- * cursor) or on something that scrolls sideways (a code block, a wide table).
+ * cursor) or on something scrolled sideways (a code block, a wide table).
  */
 export function useSwipeBack(ref: RefObject<HTMLElement | null>, enabled: boolean, onBack: () => void) {
   const back = useRef(onBack);
