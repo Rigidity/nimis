@@ -6,6 +6,18 @@ import { BROWSER_TOOL_PREFIX } from "./types";
  */
 export const PATCH_TOOL = "ApplyPatch";
 
+/** A patch call's diffs, each under a line naming its file and what happens to it; undefined for any other call. */
+export function patchText(name: string, input: unknown): string | undefined {
+  const changes = (input as { changes?: unknown } | undefined)?.changes;
+  if (name !== PATCH_TOOL || !Array.isArray(changes)) return undefined;
+  return changes
+    .map((c: { path?: unknown; kind?: unknown; movePath?: unknown; diff?: unknown }) => {
+      const head = `*** ${c.kind === "add" ? "Add" : c.kind === "delete" ? "Delete" : "Update"} ${String(c.path ?? "")}${typeof c.movePath === "string" ? ` → ${c.movePath}` : ""}`;
+      return typeof c.diff === "string" && c.diff ? `${head}\n${c.diff.replace(/\n$/, "")}` : head;
+    })
+    .join("\n");
+}
+
 /** A tool's name as nimis shows it: "Bash", "Browser · click", "github · get_issue". */
 export function toolLabel(name: string): string {
   // nimis's own browser tools: "Browser · click".

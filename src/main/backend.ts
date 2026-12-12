@@ -1214,10 +1214,19 @@ export class Backend {
 
   /** Which providers' agents are installed: Claude Code comes with nimis; Codex is the user's own install. */
   providerStatus(): ProviderStatus[] {
-    return PROVIDER_IDS.map((provider) => {
-      if (provider === "claude" && !this.options.findAgent) return { provider, installed: true, path: null };
-      const path = this.options.findAgent ? this.options.findAgent(provider) : findCodex();
-      return { provider, installed: path !== null, path };
+    return PROVIDER_IDS.map((provider): ProviderStatus => {
+      if (this.options.findAgent) {
+        const path = this.options.findAgent(provider);
+        return { provider, installed: path !== null, path };
+      }
+      switch (provider) {
+        case "claude":
+          return { provider, installed: true, path: null };
+        case "codex": {
+          const path = findCodex();
+          return { provider, installed: path !== null, path };
+        }
+      }
     });
   }
 

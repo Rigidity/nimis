@@ -284,19 +284,7 @@ export function TemplatesSettings({ templates, projects, providers }: { template
 const KEEP = "__keep";
 const ALL_PROJECTS = "__all";
 
-function TemplateEditor({
-  id,
-  initial,
-  projects,
-  providers,
-  onClose,
-}: {
-  id: string | null;
-  initial: TemplateInput;
-  projects: Project[];
-  providers: readonly ProviderId[];
-  onClose: () => void;
-}) {
+function TemplateEditor({ id, initial, projects, providers, onClose }: { id: string | null; initial: TemplateInput; projects: Project[]; providers: readonly ProviderId[]; onClose: () => void }) {
   const [draft, setDraft] = useState<TemplateInput>(initial);
   const [saving, setSaving] = useState(false);
   const set = <K extends keyof TemplateInput>(key: K, value: TemplateInput[K]) => setDraft((d) => ({ ...d, [key]: value }));

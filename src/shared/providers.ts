@@ -158,10 +158,7 @@ export function modelGroups(current: string | null, providers: readonly Provider
 /** modelGroups as one list for a select, each named with its agent when there's more than one ("Codex · GPT-5.5"). */
 export function modelOptions(current: string | null, providers: readonly ProviderId[] = PROVIDER_IDS): ModelChoice[] {
   return modelGroups(current, providers).flatMap(({ provider, models }) =>
-    models.map(({ value, label }) => ({
-      value,
-      label: providers.length > 1 ? `${agentName(provider)} · ${label}` : label,
-    })),
+    models.map(({ value, label }) => ({ value, label: providers.length > 1 ? `${agentName(provider)} · ${label}` : label })),
   );
 }
 

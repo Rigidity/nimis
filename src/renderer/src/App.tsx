@@ -2506,28 +2506,28 @@ function SettingsView({
                       </SettingWarning>
                     )}
                     {draft.bypassAsks === "reject" && <SettingWarning>Threads that need one of these calls are refused, and have to work around it or stop.</SettingWarning>}
-                </>
-              }
-              details={
-                <>
-                  <p>
-                    Even in Bypass permissions, Claude Code asks before some risky calls: writing to <code>.git</code>, <code>.claude</code> or shell config files, a
-                    dangerous <code>rm</code>, and the like. Calls answered this way are marked in the thread.
-                  </p>
-                  <p>
-                    Everything else still asks: questions Claude asks you, your own <code>permissions.ask</code> rules and your hooks, except when a safety check flags
-                    the same call.
-                  </p>
-                  <p>
-                    Approving them lets a thread delete files outside the worktree, rewrite git history or change your shell and Claude Code settings. Removals Claude
-                    Code recognizes as wiping your home folder, the filesystem root or another top-level folder are still rejected.
-                  </p>
-                </>
-              }
-            >
-              <OptionSelect label="Safety checks in bypass mode" options={BYPASS_ASKS} value={draft.bypassAsks} onChange={(v) => set("bypassAsks", v)} />
-            </SettingRow>
-          </Card>
+                  </>
+                }
+                details={
+                  <>
+                    <p>
+                      Even in Bypass permissions, Claude Code asks before some risky calls: writing to <code>.git</code>, <code>.claude</code> or shell config files, a
+                      dangerous <code>rm</code>, and the like. Calls answered this way are marked in the thread.
+                    </p>
+                    <p>
+                      Everything else still asks: questions Claude asks you, your own <code>permissions.ask</code> rules and your hooks, except when a safety check flags
+                      the same call.
+                    </p>
+                    <p>
+                      Approving them lets a thread delete files outside the worktree, rewrite git history or change your shell and Claude Code settings. Removals Claude
+                      Code recognizes as wiping your home folder, the filesystem root or another top-level folder are still rejected.
+                    </p>
+                  </>
+                }
+              >
+                <OptionSelect label="Safety checks in bypass mode" options={BYPASS_ASKS} value={draft.bypassAsks} onChange={(v) => set("bypassAsks", v)} />
+              </SettingRow>
+            </Card>
           </>
         );
       case "threads":
@@ -2853,7 +2853,6 @@ const OPEN_APP_SETTINGS = {
   terminal: { title: "Terminal", commandKey: "terminalCommand", example: "wezterm start --cwd" },
 } as const;
 
-/** Choosing the editor or terminal a thread's folder opens in: one nimis knows, or a command of your own. */
 /** What each provider's checkbox says about it. */
 const PROVIDER_NOTES: Record<ProviderId, { description: string; missing: string }> = {
   claude: { description: "Claude Code, signed in with your Claude plan or API key.", missing: "Claude Code isn't available." },
@@ -2909,6 +2908,7 @@ function ProvidersCard({ draft, set }: { draft: Settings; set: <K extends keyof 
   );
 }
 
+/** Choosing the editor or terminal a thread's folder opens in: one nimis knows, or a command of your own. */
 function OpenAppSetting({ target, draft, set }: { target: "editor" | "terminal"; draft: Settings; set: <K extends keyof Settings>(key: K, value: Settings[K]) => void }) {
   const { title, commandKey, example } = OPEN_APP_SETTINGS[target];
   const custom = draft[target] === CUSTOM_APP;

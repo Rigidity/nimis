@@ -5,60 +5,50 @@ import { z } from "zod";
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import { isCompactCommand } from "@shared/types";
 import { QUESTION_TOOL } from "@shared/questions";
-import { PATCH_TOOL } from "@shared/tools";
+import { git } from "../git";
 import type { Transcript } from "../resume";
-import {
-  type AgentEvent,
-  type AgentInput,
-  type AgentRunner,
-  type AgentToolResult,
-  type ApprovalDecision,
-  forkPrompt,
-  type RunnerHooks,
-  type ToolServer,
-} from "../runner";
-import { CodexEvents, isObj, type Json, mcpName, rateLimitWindows, shellCommand, toolBlock } from "./events";
+import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResult, type ApprovalDecision, forkPrompt, type RunnerHooks, type ToolServer } from "../runner";
+import { CodexEvents, codexInput, isObj, type Json, mcpName, rateLimitWindows, shellCommand, toolBlock } from "./events";
 import { CodexConnection, CodexRpcError, processTransport, type TransportFactory } from "./rpc";
 
-
-/** How Codex is told to ask and sandbox in each of nimis's permission modes. */
-export function codexPolicy(mode: PermissionMode, cwd: string): { approvalPolicy: string; sandbox: string; sandboxPolicy: Json } {
+/**
+ * How Codex is told to ask and sandbox in each of nimis's permission modes. `writableRoots` are the
+ * folders its commands may write outside a read-only mode: the thread's folder, and the git folders it
+ * commits to (see gitDirs).
+ */
+export function codexPolicy(mode: PermissionMode, writableRoots: string[]): { approvalPolicy: string; sandbox: string; sandboxPolicy: Json } {
   // Claude Code's commands reach the network; Codex's do the same, so a thread behaves alike on either.
-  const workspace = {
-    type: "workspaceWrite",
-    writableRoots: [cwd],
-    networkAccess: true,
-    excludeTmpdirEnvVar: false,
-    excludeSlashTmp: false,
-  };
+  const workspace = { type: "workspaceWrite", writableRoots, networkAccess: true, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
   switch (mode) {
     case "default":
       // Asks before anything that isn't a known-safe read.
-      return {
-        approvalPolicy: "untrusted",
-        sandbox: "workspace-write",
-        sandboxPolicy: workspace,
-      };
+      return { approvalPolicy: "untrusted", sandbox: "workspace-write", sandboxPolicy: workspace };
     case "acceptEdits":
+      // Edits the worktree without asking, but asks before commands, as Claude Code does in this mode.
+      return { approvalPolicy: "untrusted", sandbox: "workspace-write", sandboxPolicy: workspace };
     case "auto":
       // Works in the worktree without asking; asks to go beyond it.
-      return {
-        approvalPolicy: "on-request",
-        sandbox: "workspace-write",
-        sandboxPolicy: workspace,
-      };
+      return { approvalPolicy: "on-request", sandbox: "workspace-write", sandboxPolicy: workspace };
     case "plan":
-      return {
-        approvalPolicy: "on-request",
-        sandbox: "read-only",
-        sandboxPolicy: { type: "readOnly", networkAccess: true },
-      };
+      return { approvalPolicy: "on-request", sandbox: "read-only", sandboxPolicy: { type: "readOnly", networkAccess: true } };
     case "bypassPermissions":
-      return {
-        approvalPolicy: "never",
-        sandbox: "danger-full-access",
-        sandboxPolicy: { type: "dangerFullAccess" },
-      };
+      return { approvalPolicy: "never", sandbox: "danger-full-access", sandboxPolicy: { type: "dangerFullAccess" } };
+  }
+}
+
+/**
+ * The git folders a thread's commits write to. Codex's sandbox keeps `.git` read-only even inside a
+ * writable folder, and a worktree's index and refs live in the main repository's .git besides, so
+ * without these as writable roots of their own commits fail (index.lock: Operation not permitted)
+ * and Codex doesn't ask to escalate. Claude Code's commands can write them too.
+ */
+export async function gitDirs(cwd: string): Promise<string[]> {
+  try {
+    const out = await git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir");
+    return [...new Set(out.split("\n").map((l) => l.trim()).filter(Boolean))];
+  } catch {
+    // Not a git repository: nothing more to write to.
+    return [];
   }
 }
 
@@ -68,12 +58,7 @@ export function dynamicTools(servers: ToolServer[]): Json[] {
     type: "namespace",
     name: server.name,
     description: server.instructions,
-    tools: server.tools.map((t) => ({
-      type: "function",
-      name: t.name,
-      description: t.description,
-      inputSchema: z.toJSONSchema(z.object(t.shape)),
-    })),
+    tools: server.tools.map((t) => ({ type: "function", name: t.name, description: t.description, inputSchema: z.toJSONSchema(z.object(t.shape)) })),
   }));
 }
 
@@ -82,28 +67,10 @@ function developerInstructions(thread: Thread, servers: ToolServer[]): string {
   return [...servers.map((s) => s.instructions), ...(thread.forkedFrom ? [forkPrompt(thread, thread.forkedFrom)] : [])].join("\n\n");
 }
 
-/** A message as Codex's input: its images as data URLs, then its text. */
-export function codexInput(input: AgentInput): Json[] {
-  return [
-    ...input.images.map((image) => ({
-      type: "image",
-      url: `data:${image.mediaType};base64,${image.data}`,
-    })),
-    ...(input.text || !input.images.length ? [{ type: "text", text: input.text, text_elements: [] }] : []),
-  ];
-}
-
 /** An AgentToolResult as a dynamic tool call's response. */
 function toolResponse(result: AgentToolResult): Json {
   return {
-    contentItems: result.content.map((c) =>
-      c.type === "text"
-        ? { type: "inputText", text: c.text }
-        : {
-            type: "inputImage",
-            imageUrl: `data:${c.mimeType};base64,${c.data}`,
-          },
-    ),
+    contentItems: result.content.map((c) => (c.type === "text" ? { type: "inputText", text: c.text } : { type: "inputImage", imageUrl: `data:${c.mimeType};base64,${c.data}` })),
     success: !result.isError,
   };
 }
@@ -120,7 +87,8 @@ interface Queued {
  * thread is resumed from its stored id (Codex's thread id, which nimis keeps as the session id).
  */
 export class CodexRunner implements AgentRunner {
-  private conn: CodexConnection;
+  /** Null when Codex couldn't be started at all. */
+  private conn: CodexConnection | null = null;
   private events: CodexEvents;
   private ready: Promise<string | null>;
   private threadId: string | null = null;
@@ -131,13 +99,17 @@ export class CodexRunner implements AgentRunner {
   private exited = false;
   private exitedPromise: Promise<void>;
   private resolveExited!: () => void;
-  private approvals = new Map<string | number, AbortController>();
+  private approvals = new Map<string, AbortController>();
+  /** Stop was pressed while a turn was starting: it's interrupted once Codex says which turn it is. */
+  private interruptPending = false;
   /** Items as they started, for an approval that needs more than its request says (a patch's files). */
   private items = new Map<string, Json>();
   private model: string | null;
   private effort: EffortLevel;
   private mode: PermissionMode;
   private servers: ToolServer[];
+  /** Where the sandbox lets commands write: the thread's folder and its git folders. */
+  private writableRoots: string[];
 
   constructor(
     private thread: Thread,
@@ -147,6 +119,7 @@ export class CodexRunner implements AgentRunner {
     this.model = thread.model;
     this.effort = thread.effort;
     this.mode = thread.permissionMode;
+    this.writableRoots = [thread.cwd];
     this.servers = [hooks.nimis.server(), ...(hooks.browser ? [hooks.browser] : [])];
     this.events = new CodexEvents(thread.sessionId);
     this.exitedPromise = new Promise((resolve) => (this.resolveExited = resolve));
@@ -155,7 +128,6 @@ export class CodexRunner implements AgentRunner {
       conn = new CodexConnection(transport(thread.cwd));
     } catch (err) {
       // No Codex to run: the session ends at once, saying why.
-      this.conn = null as unknown as CodexConnection;
       this.ready = Promise.resolve(null);
       queueMicrotask(() => this.exit(err instanceof Error ? err : new Error(String(err))));
       return;
@@ -164,15 +136,16 @@ export class CodexRunner implements AgentRunner {
     conn.onNotification((method, params) => this.onNotification(method, params));
     conn.onRequest((method, params, id) => this.onRequest(method, params, String(id)));
     conn.onClose((error) => this.exit(this.stopped ? null : (error ?? new Error("Codex's app server stopped."))));
-    this.ready = this.start().catch((err) => {
+    this.ready = this.start(conn).catch((err) => {
       if (!this.stopped) this.exit(err instanceof Error ? err : new Error(String(err)));
       return null;
     });
   }
 
-  private async start(): Promise<string> {
-    await this.conn.initialize();
-    const policy = codexPolicy(this.mode, this.thread.cwd);
+  private async start(conn: CodexConnection): Promise<string> {
+    await conn.initialize();
+    this.writableRoots = [this.thread.cwd, ...(await gitDirs(this.thread.cwd))];
+    const policy = codexPolicy(this.mode, this.writableRoots);
     const common = {
       cwd: this.thread.cwd,
       ...(this.model && { model: this.model }),
@@ -182,26 +155,17 @@ export class CodexRunner implements AgentRunner {
     };
     // A resumed thread keeps the dynamic tools it was started with.
     const result = this.thread.sessionId
-      ? await this.conn.request<Json>("thread/resume", {
-          threadId: this.thread.sessionId,
-          ...common,
-        })
-      : await this.conn.request<Json>("thread/start", {
-          ...common,
-          dynamicTools: dynamicTools(this.servers),
-        });
+      ? await conn.request<Json>("thread/resume", { threadId: this.thread.sessionId, ...common })
+      : await conn.request<Json>("thread/start", { ...common, dynamicTools: dynamicTools(this.servers) });
     const thread = isObj(result) && isObj(result.thread) ? result.thread : {};
     const threadId = typeof thread.id === "string" ? thread.id : this.thread.sessionId;
     if (!threadId) throw new Error("Codex's app server started a thread without an id.");
     this.threadId = threadId;
     this.events.setThread(threadId);
     const model = isObj(result) && typeof result.model === "string" ? result.model : this.model;
-    this.emit({
-      type: "record",
-      event: { kind: "session", sessionId: threadId, model: model ?? null },
-    });
+    this.emit({ type: "record", event: { kind: "session", sessionId: threadId, model: model ?? null } });
     // The plan's limits as they stand, before the first turn reports them.
-    void this.conn.request<Json>("account/rateLimits/read").then(
+    void conn.request<Json>("account/rateLimits/read").then(
       (r) => {
         const windows = isObj(r) ? rateLimitWindows(r.rateLimits) : [];
         if (windows.length) this.emit({ type: "plan-usage", windows, complete: true });
@@ -212,86 +176,92 @@ export class CodexRunner implements AgentRunner {
   }
 
   send(input: AgentInput, uuid: string, priority?: "next"): void {
-    void this.ready.then((threadId) => {
-      if (!threadId || this.stopped) return;
-      if (isCompactCommand(input.text) && !input.images.length) {
-        this.queue.push({ input, uuid });
-      } else if (priority === "next" && this.turnId) {
-        // Folded into the running turn after its current step; queued if the turn ends first.
-        const turnId = this.turnId;
-        this.conn
-          .request("turn/steer", {
-            threadId,
-            input: codexInput(input),
-            clientUserMessageId: uuid,
-            expectedTurnId: turnId,
-          })
-          .catch(() => {
-            this.queue.unshift({ input, uuid });
-            this.next();
-          });
-        return;
-      } else {
-        this.queue.push({ input, uuid });
-      }
-      this.next();
-    });
+    if (this.stopped) return;
+    const conn = this.conn;
+    if (priority === "next" && this.turnId && this.threadId && conn && !isCompactCommand(input.text)) {
+      // Folded into the running turn after its current step; queued if the turn ends first.
+      const turnId = this.turnId;
+      conn.request("turn/steer", { threadId: this.threadId, input: codexInput(input), clientUserMessageId: uuid, expectedTurnId: turnId }).then(
+        // Answered with the turn, even if it ends before Codex gets to it.
+        () => this.events.steered(uuid),
+        () => {
+          this.queue.unshift({ input, uuid });
+          this.next();
+        },
+      );
+      return;
+    }
+    // Queued at once, so a Stop pressed while the session is still starting finds it.
+    this.queue.push({ input, uuid });
+    void this.ready.then(() => this.next());
   }
 
   /** Starts a turn for the next queued message, unless one is running. */
   private next(): void {
-    if (this.turnId !== null || this.stopped || !this.threadId) return;
+    const conn = this.conn;
+    if (this.turnId !== null || this.stopped || !this.threadId || !conn) return;
     const item = this.queue.shift();
     if (!item) return;
     this.turnId = "";
     const threadId = this.threadId;
-    const request = isCompactCommand(item.input.text)
-      ? ((this.events.compactRequested = item.uuid), this.conn.request("thread/compact/start", { threadId }))
-      : this.conn.request<Json>("turn/start", {
+    const policy = codexPolicy(this.mode, this.writableRoots);
+    const compact = isCompactCommand(item.input.text) && !item.input.images.length;
+    if (compact) this.events.compactRequested = item.uuid;
+    const request = compact
+      ? conn.request("thread/compact/start", { threadId })
+      : conn.request<Json>("turn/start", {
           threadId,
           clientUserMessageId: item.uuid,
           input: codexInput(item.input),
           ...(this.model && { model: this.model }),
           effort: this.effort,
-          approvalPolicy: codexPolicy(this.mode, this.thread.cwd).approvalPolicy,
-          sandboxPolicy: codexPolicy(this.mode, this.thread.cwd).sandboxPolicy,
+          approvalPolicy: policy.approvalPolicy,
+          sandboxPolicy: policy.sandboxPolicy,
           cwd: this.thread.cwd,
         });
     request.then(
       (result) => {
         const turn = isObj(result) && isObj(result.turn) ? result.turn : null;
-        if (this.turnId === "" && turn && typeof turn.id === "string") this.turnId = turn.id;
+        if (this.turnId === "" && turn && typeof turn.id === "string") this.turnStarted(turn.id);
       },
       (err) => {
         if (this.stopped) return;
         // The turn never started: it ends here, failed, answering the message so it isn't sent again.
         this.events.compactRequested = null;
         this.turnId = null;
-        this.emit({ type: "turn-start" });
-        this.emit({
-          type: "record",
-          event: {
-            kind: "turn-end",
-            ok: false,
-            failure: err instanceof Error ? err.message : String(err),
-            durationMs: 0,
-            turns: 0,
-            sessionCostUsd: null,
-            answers: [item.uuid],
-          },
-        });
+        this.interruptPending = false;
+        this.endUnstarted([item.uuid], err instanceof Error ? err.message : String(err));
         this.next();
       },
     );
   }
 
+  /** Codex said which turn is running; one the user already stopped is interrupted now. */
+  private turnStarted(turnId: string): void {
+    this.turnId = turnId;
+    if (!this.interruptPending || !this.threadId || !this.conn) return;
+    this.interruptPending = false;
+    void this.conn.request("turn/interrupt", { threadId: this.threadId, turnId }).catch(() => {});
+  }
+
+  /** Ends messages that never got a turn of their own as a failed turn that answers them. */
+  private endUnstarted(answers: string[], failure: string): void {
+    this.emit({ type: "turn-start" });
+    this.emit({ type: "record", event: { kind: "turn-end", ok: false, failure, durationMs: 0, turns: 0, sessionCostUsd: null, answers } });
+  }
+
   async interrupt(): Promise<void> {
-    const threadId = await this.ready;
-    if (!threadId || !this.turnId) return;
-    await this.conn.request("turn/interrupt", {
-      threadId,
-      turnId: this.turnId,
-    });
+    if (this.turnId === null) {
+      // Nothing running yet (the session is still starting): what's waiting never starts.
+      const waiting = this.queue.splice(0);
+      if (waiting.length) this.endUnstarted(waiting.map((q) => q.uuid), "Interrupted.");
+      return;
+    }
+    if (this.turnId === "" || !this.threadId || !this.conn) {
+      this.interruptPending = true;
+      return;
+    }
+    await this.conn.request("turn/interrupt", { threadId: this.threadId, turnId: this.turnId });
   }
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
@@ -342,7 +312,7 @@ export class CodexRunner implements AgentRunner {
 
   private onNotification(method: string, params: unknown): void {
     if (method === "turn/started" && isObj(params) && isObj(params.turn) && typeof params.turn.id === "string" && params.threadId === this.threadId) {
-      this.turnId = params.turn.id;
+      this.turnStarted(params.turn.id);
     }
     if (method === "item/started" && isObj(params) && isObj(params.item) && typeof params.item.id === "string") this.items.set(params.item.id, params.item);
     if (method === "serverRequest/resolved" && isObj(params)) this.cancelApproval(params.requestId);
@@ -350,6 +320,7 @@ export class CodexRunner implements AgentRunner {
     if (method === "item/completed" && isObj(params) && isObj(params.item) && typeof params.item.id === "string") this.items.delete(params.item.id);
     if (method === "turn/completed" && isObj(params) && params.threadId === this.threadId) {
       this.turnId = null;
+      this.interruptPending = false;
       // Questions and approvals the turn left open are moot now.
       this.cancelApprovals();
       this.next();
@@ -360,21 +331,14 @@ export class CodexRunner implements AgentRunner {
     const p = isObj(params) ? params : {};
     switch (method) {
       case "item/commandExecution/requestApproval":
-        return this.approve(requestId, p, "Bash", {
-          command: shellCommand(String(p.command ?? "")),
-        }).then((d) => ({ decision: d.allow ? "accept" : "decline" }));
+        return this.approve(requestId, p, "Bash", { command: shellCommand(String(p.command ?? "")) }).then((d) => ({ decision: d.allow ? "accept" : "decline" }));
       case "item/fileChange/requestApproval": {
-        const item = this.items.get(String(p.itemId));
-        const block = toolBlock(item ?? { type: "fileChange", id: p.itemId, changes: [] });
-        return this.approve(requestId, p, block?.name ?? PATCH_TOOL, (block?.input as Json) ?? {}).then((d) => ({
-          decision: d.allow ? "accept" : "decline",
-        }));
+        // The patch's files and diffs came with its item's start.
+        const block = toolBlock(this.items.get(String(p.itemId)) ?? { type: "fileChange", id: p.itemId, changes: [] })!;
+        return this.approve(requestId, p, block.name, block.input as Json).then((d) => ({ decision: d.allow ? "accept" : "decline" }));
       }
       case "item/permissions/requestApproval":
-        return this.approve(requestId, p, "RequestPermissions", {
-          permissions: p.permissions,
-          cwd: p.cwd,
-        }).then((d) => ({
+        return this.approve(requestId, p, "RequestPermissions", { permissions: p.permissions, cwd: p.cwd }).then((d) => ({
           permissions: d.allow && isObj(p.permissions) ? Object.fromEntries(Object.entries(p.permissions).filter(([, v]) => v != null)) : {},
           scope: "turn",
         }));
@@ -383,11 +347,7 @@ export class CodexRunner implements AgentRunner {
       case "item/tool/call":
         return this.callTool(requestId, p);
       case "mcpServer/elicitation/request":
-        return Promise.resolve({
-          action: "decline",
-          content: null,
-          _meta: null,
-        });
+        return Promise.resolve({ action: "decline", content: null, _meta: null });
       default:
         return Promise.reject(new CodexRpcError(`nimis doesn't handle ${method}.`, -32601));
     }
@@ -411,22 +371,15 @@ export class CodexRunner implements AgentRunner {
     const questions = raw.map((q) => ({
       question: String(q.question ?? ""),
       header: String(q.header ?? ""),
-      options: (Array.isArray(q.options) ? q.options.filter(isObj) : []).map((o) => ({
-        label: String(o.label ?? ""),
-        description: String(o.description ?? ""),
-      })),
+      options: (Array.isArray(q.options) ? q.options.filter(isObj) : []).map((o) => ({ label: String(o.label ?? ""), description: String(o.description ?? "") })),
       multiSelect: false,
     }));
-    const decision = await this.approve(requestId, p, QUESTION_TOOL, {
-      questions,
-    });
+    const decision = await this.approve(requestId, p, QUESTION_TOOL, { questions });
     const given = decision.allow && isObj(decision.input.answers) ? decision.input.answers : {};
     const answers: Json = {};
     for (const [i, q] of raw.entries()) {
       const text = given[questions[i].question];
-      answers[String(q.id)] = {
-        answers: typeof text === "string" && text ? [text] : [],
-      };
+      answers[String(q.id)] = { answers: typeof text === "string" && text ? [text] : [] };
     }
     return { answers };
   }
@@ -435,15 +388,15 @@ export class CodexRunner implements AgentRunner {
   private async callTool(requestId: string, p: Json): Promise<Json> {
     const namespace = typeof p.namespace === "string" ? p.namespace : null;
     const name = String(p.tool ?? "");
-    const server =
-      this.servers.find((s) => s.name === namespace) ?? (namespace === null ? this.servers.find((s) => s.tools.some((t) => t.name === name)) : undefined);
+    const server = this.servers.find((s) => s.name === namespace) ?? (namespace === null ? this.servers.find((s) => s.tools.some((t) => t.name === name)) : undefined);
     const tool = server?.tools.find((t) => t.name === name);
     if (!server || !tool) return failed(`There's no tool named ${name}.`);
     const parsed = z.object(tool.shape).safeParse(p.arguments ?? {});
     if (!parsed.success) return failed(`Invalid arguments: ${parsed.error.message}`);
     let args = parsed.data as Json;
     const fullName = mcpName(server.name, tool.name);
-    if (!tool.readOnly && (this.mode === "default" || this.mode === "plan")) {
+    // As Claude Code asks before MCP tools in these modes; Auto and Bypass don't ask.
+    if (!tool.readOnly && (this.mode === "default" || this.mode === "acceptEdits" || this.mode === "plan")) {
       const decision = await this.approve(requestId, { itemId: p.callId }, fullName, args);
       if (!decision.allow) return failed(decision.message);
       args = decision.input;
@@ -469,16 +422,22 @@ export class CodexRunner implements AgentRunner {
  * What a Codex thread's history shows it received: the ids nimis sent with its messages, which Codex
  * keeps on them. Read from a short-lived app server; nothing if the thread can't be read.
  */
-export async function readCodexTranscript(threadId: string, cwd: string, transport: TransportFactory = processTransport): Promise<Transcript> {
+export async function readCodexTranscript(threadId: string, cwd: string, transport: TransportFactory = processTransport, timeoutMs = 15_000): Promise<Transcript> {
   const received = new Set<string>();
   let conn: CodexConnection | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     conn = new CodexConnection(transport(cwd));
-    await conn.initialize();
-    const result = await conn.request<Json>("thread/read", {
-      threadId,
-      includeTurns: true,
-    });
+    const connection = conn;
+    // A server that hangs (waiting on a login, say) mustn't hold up resuming the thread.
+    const timedOut = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("timed out")), timeoutMs)));
+    const result = await Promise.race([
+      (async () => {
+        await connection.initialize();
+        return connection.request<Json>("thread/read", { threadId, includeTurns: true });
+      })(),
+      timedOut,
+    ]);
     const thread = isObj(result) && isObj(result.thread) ? result.thread : {};
     for (const turn of Array.isArray(thread.turns) ? thread.turns.filter(isObj) : []) {
       for (const item of Array.isArray(turn.items) ? turn.items.filter(isObj) : []) {
@@ -488,6 +447,7 @@ export async function readCodexTranscript(threadId: string, cwd: string, transpo
   } catch {
     // Nothing known: the backend treats it as a transcript it couldn't read.
   } finally {
+    clearTimeout(timer);
     await conn?.close().catch(() => {});
   }
   return { received, compactedAt: null };

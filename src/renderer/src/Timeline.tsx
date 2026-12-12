@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, type StoredEvent } from "@shared/types";
 import { QUESTION_TOOL, questionsIn } from "@shared/questions";
-import { PATCH_TOOL, toolLabel, toolSummary } from "@shared/tools";
+import { PATCH_TOOL, patchText, toolLabel, toolSummary } from "@shared/tools";
 import { parseSenderNote, toolThreadId } from "@shared/threadRefs";
 import { Conversation, ConversationContent, ConversationScrollButton } from "@/components/ai-elements/conversation";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
@@ -67,18 +67,6 @@ function toolIcon(name: string): LucideIcon | undefined {
 function bashCommand(name: string, input: unknown): string | undefined {
   const command = (input as Record<string, unknown> | undefined)?.command;
   return name === "Bash" && typeof command === "string" ? command : undefined;
-}
-
-/** A Codex patch's diffs, each under its file's path. */
-function patchText(name: string, input: unknown): string | undefined {
-  const changes = (input as { changes?: unknown } | undefined)?.changes;
-  if (name !== PATCH_TOOL || !Array.isArray(changes)) return undefined;
-  return changes
-    .map((c: { path?: unknown; kind?: unknown; movePath?: unknown; diff?: unknown }) => {
-      const head = `*** ${c.kind === "add" ? "Add" : c.kind === "delete" ? "Delete" : "Update"} ${String(c.path ?? "")}${typeof c.movePath === "string" ? ` → ${c.movePath}` : ""}`;
-      return typeof c.diff === "string" && c.diff ? `${head}\n${c.diff.replace(/\n$/, "")}` : head;
-    })
-    .join("\n");
 }
 
 /** Allow/Deny controls for a pending tool call. `who` makes the call: Claude, or one of its sub-agents. */

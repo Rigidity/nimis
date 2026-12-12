@@ -4,7 +4,11 @@ import type { Thread } from "@shared/types";
 import type { NimisMcp } from "../mcp";
 import type { AgentEvent, AgentTool, ApprovalDecision, RunnerHooks } from "../runner";
 import { FakeCodexServer } from "./fakeServer";
-import { CodexRunner, codexInput, readCodexTranscript } from "./runner";
+import { codexInput } from "./events";
+import { CodexRunner, codexPolicy, gitDirs, readCodexTranscript } from "./runner";
+import { realpathSync } from "node:fs";
+import { join } from "node:path";
+import { makeRepo, sh, tempDir } from "../../test/helpers";
 
 const thread: Thread = {
   id: "t",
@@ -218,8 +222,133 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
+  it("doesn't run a nimis tool the user denied", async () => {
+    const { server, runner, tools } = setup({ approve: async () => ({ allow: false, message: "Not now." }) });
+    await tick();
+    const denied = await server.request("item/tool/call", { threadId: "codex-thread", callId: "d1", namespace: "nimis", tool: "send_message", arguments: { threadId: "abc" } }).answer;
+    expect(denied.result).toEqual({ contentItems: [{ type: "inputText", text: "Not now." }], success: false });
+    expect(tools[1]!.run).not.toHaveBeenCalled();
+    await runner.stop();
+  });
+
+  it("asks before nimis's tools that change things in Plan and Accept edits too", async () => {
+    for (const permissionMode of ["plan", "acceptEdits"] as const) {
+      const { server, runner, approvals } = setup({ thread: { permissionMode } });
+      await tick();
+      await server.request("item/tool/call", { threadId: "codex-thread", callId: "d1", namespace: "nimis", tool: "send_message", arguments: { threadId: "abc" } }).answer;
+      expect(approvals.map((a) => a.name), permissionMode).toEqual(["mcp__nimis__send_message"]);
+      await runner.stop();
+    }
+  });
+
+  it("runs Plan threads read-only", async () => {
+    const { server, runner } = setup({ thread: { permissionMode: "plan" } });
+    runner.send({ text: "look around", images: [] }, "m1");
+    await tick();
+    expect(server.last("thread/start")).toMatchObject({ sandbox: "read-only", approvalPolicy: "on-request" });
+    expect(server.last("turn/start")).toMatchObject({ sandboxPolicy: { type: "readOnly" }, approvalPolicy: "on-request" });
+    await runner.stop();
+  });
+
+  it("shows a patch's files and diffs on its approval", async () => {
+    const { server, runner, approvals } = setup();
+    await tick();
+    server.notify("item/started", {
+      threadId: "codex-thread",
+      item: { type: "fileChange", id: "p1", status: "inProgress", changes: [{ path: "/work/tree/a.ts", kind: { type: "update", move_path: null }, diff: "-a\n+b\n" }] },
+    });
+    const { answer } = server.request("item/fileChange/requestApproval", { threadId: "codex-thread", itemId: "p1" });
+    expect((await answer).result).toEqual({ decision: "accept" });
+    expect(approvals).toEqual([expect.objectContaining({ name: "ApplyPatch", toolUseId: "p1", input: { changes: [{ path: "/work/tree/a.ts", kind: "update", diff: "-a\n+b\n" }] } })]);
+    await runner.stop();
+  });
+
+  it("grants the extra permissions Codex asks for only when allowed", async () => {
+    const permissions = { network: { enabled: true }, fileSystem: null };
+    const denied = setup({ approve: async () => ({ allow: false, message: "no" }) });
+    await tick();
+    expect((await denied.server.request("item/permissions/requestApproval", { threadId: "codex-thread", itemId: "x", permissions }).answer).result).toEqual({ permissions: {}, scope: "turn" });
+    await denied.runner.stop();
+    const allowed = setup();
+    await tick();
+    expect((await allowed.server.request("item/permissions/requestApproval", { threadId: "codex-thread", itemId: "x", permissions }).answer).result).toEqual({
+      permissions: { network: { enabled: true } },
+      scope: "turn",
+    });
+    await allowed.runner.stop();
+  });
+
+  it("answers a dismissed question with no answers", async () => {
+    const { server, runner } = setup({ approve: async () => ({ allow: false, message: "Dismissed." }) });
+    await tick();
+    const { answer } = server.request("item/tool/requestUserInput", {
+      threadId: "codex-thread",
+      itemId: "q1",
+      questions: [{ id: "db", header: "Database", question: "Which database?", isOther: false, isSecret: false, options: [{ label: "SQLite", description: "" }] }],
+    });
+    expect((await answer).result).toEqual({ answers: { db: { answers: [] } } });
+    await runner.stop();
+  });
+
+  it("withdraws open approvals when the session stops or its server goes away", async () => {
+    for (const end of ["stop", "crash"] as const) {
+      const signals: AbortSignal[] = [];
+      const t = setup({
+        approve: (_n, _i, signal) => {
+          signals.push(signal);
+          return new Promise(() => {});
+        },
+      });
+      await tick();
+      t.server.request("item/commandExecution/requestApproval", { threadId: "codex-thread", itemId: "c1", command: "ls" });
+      await tick();
+      if (end === "stop") await t.runner.stop();
+      else t.server.crash(new Error("gone"));
+      expect(signals.map((s) => s.aborted), end).toEqual([true]);
+    }
+  });
+
+  it("stops a message sent while the session is still starting, before it starts a turn", async () => {
+    const { server, runner, records } = setup();
+    runner.send({ text: "hi", images: [] }, "m1");
+    await runner.interrupt();
+    await tick();
+    await tick();
+    expect(server.count("turn/start")).toBe(0);
+    expect(records().find((r) => r.kind === "turn-end")).toEqual({ kind: "turn-end", ok: false, failure: "Interrupted.", durationMs: 0, turns: 0, sessionCostUsd: null, answers: ["m1"] });
+    await runner.stop();
+  });
+
+  it("interrupts a turn stopped while it was starting, once Codex says which it is", async () => {
+    const { server, runner } = setup();
+    let respond!: () => void;
+    server.handle("turn/start", () => new Promise((resolve) => (respond = () => resolve({ turn: { id: "turn-z" } }))));
+    runner.send({ text: "hi", images: [] }, "m1");
+    await tick();
+    expect(server.count("turn/start")).toBe(1);
+    await runner.interrupt();
+    expect(server.count("turn/interrupt")).toBe(0);
+    respond();
+    await tick();
+    expect(server.last("turn/interrupt")).toEqual({ threadId: "codex-thread", turnId: "turn-z" });
+    await runner.stop();
+  });
+
+  it("closes a steered message with the turn, even if the turn stopped before Codex got to it", async () => {
+    const { server, runner, records } = setup();
+    runner.send({ text: "go", images: [] }, "m1");
+    await tick();
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "turn-a" } });
+    server.notify("item/started", { threadId: "codex-thread", item: { type: "userMessage", id: "u1", clientId: "m1", content: [] } });
+    runner.send({ text: "also", images: [] }, "m2", "next");
+    await tick();
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn-a", status: "interrupted" } });
+    expect(records().at(-1)).toMatchObject({ kind: "turn-end", answers: ["m1", "m2"] });
+    await runner.stop();
+  });
+
   it("doesn't ask before nimis's tools in a mode that doesn't ask", async () => {
-    const { server, runner, approvals } = setup({ thread: { permissionMode: "acceptEdits" } });
+    const { server, runner, approvals } = setup({ thread: { permissionMode: "auto" } });
     await tick();
     await server.request("item/tool/call", { threadId: "codex-thread", callId: "d1", namespace: "nimis", tool: "send_message", arguments: { threadId: "abc" } }).answer;
     expect(approvals).toEqual([]);
@@ -281,6 +410,34 @@ describe("CodexRunner", () => {
   });
 });
 
+describe("codexPolicy", () => {
+  it("asks before commands in every mode but Auto and Bypass, and writes only the worktree but in Bypass", () => {
+    const table = (["default", "acceptEdits", "auto", "plan", "bypassPermissions"] as const).map((mode) => {
+      const p = codexPolicy(mode, ["/w"]);
+      return [mode, p.approvalPolicy, p.sandbox, p.sandboxPolicy.type];
+    });
+    expect(table).toEqual([
+      ["default", "untrusted", "workspace-write", "workspaceWrite"],
+      ["acceptEdits", "untrusted", "workspace-write", "workspaceWrite"],
+      ["auto", "on-request", "workspace-write", "workspaceWrite"],
+      ["plan", "on-request", "read-only", "readOnly"],
+      ["bypassPermissions", "never", "danger-full-access", "dangerFullAccess"],
+    ]);
+    expect(codexPolicy("default", ["/w"]).sandboxPolicy).toMatchObject({ writableRoots: ["/w"] });
+  });
+});
+
+describe("gitDirs", () => {
+  it("lets a worktree's commands write its own git folder and the main repository's", async () => {
+    const dir = realpathSync(tempDir());
+    const repo = makeRepo(join(dir, "repo"));
+    sh(repo, "worktree", "add", "-q", join(dir, "wt"), "-b", "wt");
+    expect(await gitDirs(repo)).toEqual([join(repo, ".git")]);
+    expect(await gitDirs(join(dir, "wt"))).toEqual([join(repo, ".git"), join(repo, ".git", "worktrees", "wt")]);
+    expect(await gitDirs(dir)).toEqual([]);
+  });
+});
+
 describe("codexInput", () => {
   it("sends an image-only message without an empty text part", () => {
     expect(codexInput({ text: "", images: [{ mediaType: "image/jpeg", data: "QQ==" }] })).toEqual([{ type: "image", url: "data:image/jpeg;base64,QQ==" }]);
@@ -301,6 +458,12 @@ describe("readCodexTranscript", () => {
     });
     expect(await readCodexTranscript("codex-thread", "/work", () => server)).toEqual({ received: new Set(["m1", "m2"]), compactedAt: null });
     expect(server.last("thread/read")).toEqual({ threadId: "codex-thread", includeTurns: true });
+    expect(server.closed).toBe(true);
+  });
+
+  it("gives up on a server that doesn't answer", async () => {
+    const server = new FakeCodexServer({ "thread/read": () => new Promise(() => {}) });
+    expect(await readCodexTranscript("t", "/work", () => server, 10)).toEqual({ received: new Set(), compactedAt: null });
     expect(server.closed).toBe(true);
   });
 

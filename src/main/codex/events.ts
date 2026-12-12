@@ -5,8 +5,7 @@
 
 import { PATCH_TOOL } from "@shared/tools";
 import type { ReplyBlock, ToolResult, UsageWindow } from "@shared/types";
-import type { AgentEvent, AgentRecord } from "../runner";
-
+import type { AgentEvent, AgentInput, AgentRecord } from "../runner";
 
 /** A JSON object from Codex's app server, whose shapes nimis checks as it reads them. */
 export type Json = Record<string, unknown>;
@@ -23,6 +22,14 @@ export function shellCommand(command: string): string {
   if (single) return single[1].replaceAll("'\\''", "'");
   const double = /^\/\S*\/(?:ba|z)?sh -l?c "((?:[^"\\]|\\.)*)"$/s.exec(command);
   return double ? double[1].replace(/\\(.)/g, "$1") : command;
+}
+
+/** A message as Codex's input: its images as data URLs, then its text. */
+export function codexInput(input: AgentInput): Json[] {
+  return [
+    ...input.images.map((image) => ({ type: "image", url: `data:${image.mediaType};base64,${image.data}` })),
+    ...(input.text || !input.images.length ? [{ type: "text", text: input.text, text_elements: [] }] : []),
+  ];
 }
 
 /** A tool name as Claude Code would give it, `mcp__<server>__<tool>`, for a call to an MCP server's or nimis's tool. */
@@ -210,6 +217,8 @@ export class CodexEvents {
   private failure: string | undefined;
   private contextTokens: number | undefined;
   private compactedThisTurn = false;
+  /** Messages steered into the running turn, which it answers whether or not Codex got to them. */
+  private steeredIn: string[] = [];
   /**
    * Set by the runner when the user asked for the compaction that's coming: the uuid of the /compact
    * message, which the compaction's turn answers.
@@ -217,6 +226,11 @@ export class CodexEvents {
   compactRequested: string | null = null;
 
   constructor(private threadId: string | null = null) {}
+
+  /** A message Codex accepted into the running turn (turn/steer). */
+  steered(uuid: string): void {
+    this.steeredIn.push(uuid);
+  }
 
   /** Follows a different thread (once the server has said which). */
   setThread(threadId: string): void {
@@ -229,17 +243,7 @@ export class CodexEvents {
    */
   storeTool(item: unknown): AgentEvent[] {
     const block = toolBlock(item);
-    if (!block || this.stored.has(block.id)) return [];
-    this.stored.add(block.id);
-    return [
-      { type: "stream-start", text: false },
-      this.record({
-        kind: "reply",
-        blocks: [block],
-        id: block.id,
-        ...this.context(),
-      }),
-    ];
+    return block ? this.storeBlock(block) : [];
   }
 
   /** Stores a tool call nimis knows only from a request for it (an approval or a call to one of nimis's tools). */
@@ -387,6 +391,9 @@ export class CodexEvents {
     const status = str(turn.status);
     const error = isObj(turn.error) ? str(turn.error.message) : undefined;
     const ok = status === "completed";
+    // A message steered in just before the turn stopped may never have reached the model; the turn closes it all the same.
+    for (const uuid of this.steeredIn) if (!this.answers.includes(uuid)) this.answers.push(uuid);
+    this.steeredIn = [];
     // A /compact whose turn ended without compacting (stopped, or failed) is answered all the same.
     if (this.compactRequested !== null) {
       if (!this.answers.includes(this.compactRequested)) this.answers.push(this.compactRequested);

@@ -46,14 +46,16 @@ export class FakeCodexServer implements CodexTransport {
     const params = message.params ?? {};
     this.requests.push({ method: message.method, params });
     const handler = this.handlers.get(message.method);
-    queueMicrotask(() => {
-      try {
+    // A handler can return a promise, to answer later (or never).
+    Promise.resolve()
+      .then(() => {
         if (!handler) throw new Error(`No handler for ${message.method}`);
-        this.reply({ id: message.id, result: handler(params) ?? {} });
-      } catch (err) {
-        this.reply({ id: message.id, error: { code: -32000, message: (err as Error).message } });
-      }
-    });
+        return handler(params);
+      })
+      .then(
+        (result) => !this.closed && this.reply({ id: message.id, result: result ?? {} }),
+        (err) => !this.closed && this.reply({ id: message.id, error: { code: -32000, message: (err as Error).message } }),
+      );
   }
 
   onLine(listener: (line: string) => void): void {
