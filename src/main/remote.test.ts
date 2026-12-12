@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackendEvent, RemoteAccessState } from "@shared/types";
 import { tempDir, waitFor } from "../test/helpers";
 import { Store } from "./db";
+import { INSTANCE } from "./httpApi";
 import { DEVICE_COOKIE, isTailnetAddress, normalizeCode, PAIRING_MS, PAIRING_TRIES, REMOTE_CALLS, RemoteAccess, serveStatic, tailnetAddresses } from "./remote";
 
 function freePort(): Promise<number> {
@@ -37,7 +38,10 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
     sendMessage: vi.fn((threadId: unknown, text: unknown) => ({ threadId, text })),
     openThreadIn: vi.fn(() => undefined),
     addProject: vi.fn(() => null),
-    getRemoteAccess: vi.fn(() => null),
+    getRemoteAccess: vi.fn(() => ({ enabled: true })),
+    // A device's change goes to RemoteAccess itself (see handle), as the app's handler would send it.
+    updateRemoteAccess: vi.fn(),
+    placeBrowser: vi.fn(() => undefined),
   };
   const remote = new RemoteAccess({ store, serveApp, onChange: (s) => changes.push(s), now: () => now, ...options });
   running.push(remote);
@@ -210,23 +214,132 @@ describe("RemoteAccess", () => {
     expect(env.remote.state().devices).toEqual([]);
   });
 
-  it("keeps calls that act on the Mac, or manage remote access, to the Mac", async () => {
+  it("lets a paired device do what the Mac can, but not place the Mac's browser view", async () => {
     const env = await setup();
     await env.enable();
     const cookie = await paired(env);
-    for (const name of ["openThreadIn", "addProject", "getRemoteAccess", "constructor", "__proto__", "nothing"]) {
+    for (const name of ["placeBrowser", "constructor", "__proto__", "nothing"]) {
       const res = await call(env, name, [], cookie);
       expect(res.status, name).toBe(403);
     }
-    expect(env.calls.openThreadIn).not.toHaveBeenCalled();
-    expect(env.calls.addProject).not.toHaveBeenCalled();
-    expect(env.calls.getRemoteAccess).not.toHaveBeenCalled();
-    for (const name of ["addProject", "openThreadIn", "openAttachment", "placeBrowser", "relaunch", "buildForRelaunch", "relaunchInfo"] as const) {
-      expect(REMOTE_CALLS[name], name).toBe(false);
+    expect(env.calls.placeBrowser).not.toHaveBeenCalled();
+    const refused = Object.entries(REMOTE_CALLS).filter(([, ok]) => !ok).map(([name]) => name);
+    expect(refused).toEqual(["placeBrowser"]);
+
+    expect((await call(env, "openThreadIn", ["t1", "finder"], cookie)).status).toBe(200);
+    expect(env.calls.openThreadIn).toHaveBeenCalledWith("t1", "finder");
+    expect((await call(env, "addProject", ["~/code/app"], cookie)).status).toBe(200);
+    expect(env.calls.addProject).toHaveBeenCalledWith("~/code/app");
+  });
+
+  it("tells a paired device which device it is in remote access's state, and only that device", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookies = [await paired(env, "A"), await paired(env, "B")];
+    const devices = env.remote.state().devices;
+    const calls = env.calls as Record<string, unknown>;
+    calls.startRemotePairing = () => env.remote.startPairing();
+    calls.revokeRemoteDevice = () => env.remote.state();
+    for (const [i, cookie] of cookies.entries()) {
+      for (const name of ["getRemoteAccess", "updateRemoteAccess", "startRemotePairing", "revokeRemoteDevice"]) {
+        const res = await call(env, name, name === "updateRemoteAccess" ? [{}] : [null], cookie);
+        expect(((await res.json()) as RemoteAccessState).thisDevice, `${name} from ${devices[i].name}`).toBe(devices[i].id);
+      }
     }
-    for (const name of ["getRemoteAccess", "updateRemoteAccess", "startRemotePairing", "revokeRemoteDevice"] as const) {
-      expect(REMOTE_CALLS[name], name).toBe(false);
-    }
+    // The state every page is sent stays the same for all of them.
+    expect(env.changes.at(-1)).not.toHaveProperty("thisDevice");
+  });
+
+  it("answers a device whose call makes nimis quit, as relaunching does, before closing", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    // Relaunching quits the app, which stops remote access while the call is still being answered.
+    (env.calls as Record<string, unknown>).relaunch = async () => void env.remote.stop();
+    const res = await call(env, "relaunch", [null], cookie);
+    expect(res.status).toBe(200);
+    await waitFor(() => env.remote.state().url === null, "remote access to stop");
+  });
+
+  it("finishes a reply it was working on when turned off, then closes its connection, and takes nothing new", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    let finish = () => {};
+    let answering = false;
+    const slow = new Promise<void>((resolve) => (finish = resolve));
+    (env.calls as Record<string, unknown>).getUsage = async () => {
+      answering = true;
+      await slow;
+      return "late";
+    };
+    const pending = call(env, "getUsage", [], cookie);
+    await waitFor(() => answering, "the call to start");
+    const started = Date.now();
+    const off = env.remote.update({ enabled: false });
+    finish();
+    const res = await pending;
+    expect(res.status).toBe(200);
+    expect(await res.json()).toBe("late");
+    expect(res.headers.get("connection")).toBe("close");
+    await off;
+    // Closed once the reply was out, not after the grace period for replies that hang.
+    expect(Date.now() - started).toBeLessThan(500);
+    await expect(call(env, "listProjects", [], cookie)).rejects.toThrow();
+  });
+
+  it("answers a device that revokes itself, then signs it out", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    const [device] = env.remote.state().devices;
+    (env.calls as Record<string, unknown>).revokeRemoteDevice = (id: unknown) => env.remote.revoke(id as string | null);
+    const res = await call(env, "revokeRemoteDevice", [device.id], cookie);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ devices: [], thisDevice: device.id });
+    expect((await call(env, "listProjects", [], cookie)).status).toBe(401);
+  });
+
+  it("leaves the server and its streams alone when a change changes nothing", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    const stream = await events(env, cookie);
+    const changes = env.changes.length;
+    await env.remote.update({});
+    await env.remote.update({ enabled: true, port: env.port, bind: "localhost" });
+    expect(env.changes.length).toBe(changes);
+    expect(env.remote.streamCount).toBe(1);
+    env.remote.broadcast({ type: "thread-deleted", threadId: "t1" });
+    await waitFor(() => stream.text().includes("thread-deleted"), "the event on the same stream");
+    stream.res.destroy();
+  });
+
+  it("answers a device that turns remote access off or moves it before cutting it off", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    const newPort = await freePort();
+    const moved = await call(env, "updateRemoteAccess", [{ port: newPort }], cookie);
+    expect(moved.status).toBe(200);
+    // The address it moves to isn't known until it listens there.
+    expect(await moved.json()).toMatchObject({ enabled: true, port: newPort, url: null });
+    await waitFor(() => env.remote.state().url === `http://127.0.0.1:${newPort}`, "the move");
+    await expect(fetch(`${env.base}/`)).rejects.toThrow();
+
+    const moving = { ...env, base: `http://127.0.0.1:${newPort}` };
+    const off = await call(moving, "updateRemoteAccess", [{ enabled: false }], cookie);
+    expect(off.status).toBe(200);
+    expect(await off.json()).toMatchObject({ enabled: false });
+    await waitFor(() => env.remote.state().url === null, "the server to stop");
+    await expect(fetch(`${moving.base}/`)).rejects.toThrow();
+    expect(env.changes.at(-1)).toMatchObject({ enabled: false, url: null });
+
+    // A change that can't be made is refused without touching anything.
+    await env.remote.update({ enabled: true, port: newPort });
+    const bad = await call(moving, "updateRemoteAccess", [{ port: 80 }], cookie);
+    expect(bad.status).toBe(500);
+    expect(env.remote.state()).toMatchObject({ enabled: true, port: newPort, url: `http://127.0.0.1:${newPort}` });
   });
 
   it("refuses calls from another site, or that a plain form could send", async () => {
@@ -239,21 +352,29 @@ describe("RemoteAccess", () => {
     expect(env.calls.listProjects).not.toHaveBeenCalled();
   });
 
-  it("streams backend events to paired devices, but not its own or the Mac's notification clicks", async () => {
+  it("streams backend events to paired devices, remote access's own too, but not the Mac's notification clicks", async () => {
     const env = await setup();
     await env.enable();
     const cookie = await paired(env);
     const stream = await events(env, cookie);
     expect(stream.status).toBe(200);
+    // Greeted with the run of nimis it came from, the same on every stream, so a page can tell a restart from a dropped connection.
+    await waitFor(() => stream.text().includes("event: hello"), "the greeting");
+    expect(stream.text().startsWith(`event: hello\ndata: ${INSTANCE}\n\n`)).toBe(true);
+    const second = await events(env, cookie);
+    await waitFor(() => second.text().includes("event: hello"), "the second greeting");
+    expect(second.text()).toBe(stream.text());
+    second.res.destroy();
     env.remote.broadcast({ type: "remote-access-updated", state: env.remote.state() });
     env.remote.broadcast({ type: "open-thread", threadId: "t1" });
     const event: BackendEvent = { type: "thread-deleted", threadId: "t1" };
     env.remote.broadcast(event);
     await waitFor(() => stream.text().includes("thread-deleted"), "the event");
-    expect(stream.text()).not.toContain("remote-access-updated");
+    expect(stream.text()).toContain("remote-access-updated");
+    expect(stream.text()).not.toContain("thisDevice");
     expect(stream.text()).not.toContain("open-thread");
     // A phone going away leaves nothing behind.
-    expect(env.remote.streamCount).toBe(1);
+    await waitFor(() => env.remote.streamCount === 1, "the second stream to be forgotten");
     stream.res.destroy();
     await waitFor(() => env.remote.streamCount === 0, "the stream to be forgotten");
   });

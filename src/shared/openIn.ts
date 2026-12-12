@@ -30,9 +30,25 @@ export function openPresets(target: "editor" | "terminal"): readonly OpenAppPres
   return target === "editor" ? EDITORS : TERMINALS;
 }
 
-/** What the open button and menu entry say, for the editor or terminal chosen in Settings (null until they've loaded). */
-export function openLabel(target: OpenTarget, apps: { editor: string; terminal: string } | null): string {
-  if (target === "finder") return "Show in Finder";
+/** The editor and terminal chosen in Settings, which the open buttons and menu entries are named after. */
+export interface OpenApps {
+  editor: string;
+  terminal: string;
+}
+
+/** The app a thread's folder opens in: the editor or terminal chosen in Settings (null until they've loaded), or Finder. */
+function openAppName(target: OpenTarget, apps: OpenApps | null): string {
+  if (target === "finder") return "Finder";
   const preset = openPresets(target).find((p) => p.id === apps?.[target]);
-  return preset ? `Open in ${preset.label}` : `Open in your ${target}`;
+  return preset ? preset.label : `your ${target}`;
+}
+
+/** What the open button and menu entry say, for the editor or terminal chosen in Settings (null until they've loaded). */
+export function openLabel(target: OpenTarget, apps: OpenApps | null): string {
+  return `${target === "finder" ? "Show" : "Open"} in ${openAppName(target, apps)}`;
+}
+
+/** What a device using nimis from afar is told once the folder opened, on the Mac's screen. */
+export function openedNote(target: OpenTarget, apps: OpenApps | null): string {
+  return `${target === "finder" ? "Shown" : "Opened"} in ${openAppName(target, apps)} on the Mac.`;
 }

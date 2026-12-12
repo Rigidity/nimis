@@ -1110,6 +1110,8 @@ export interface RemoteAccessState {
   /** The one-time code a new device enters at /pair, while one is offered. */
   pairing: { code: string; expiresAt: number } | null;
   devices: RemoteDevice[];
+  /** The id of the paired device that asked, when a paired device asked (never in events, which every device gets). */
+  thisDevice?: string;
 }
 
 export type AttentionReason = "finished" | "failed" | "approval" | "snooze-ended" | "pr-conflict";
@@ -1181,7 +1183,11 @@ export function threadMatched(result: Pick<SearchResult, "title" | "links">): bo
 /** The API the preload script exposes to the renderer as `window.nimis`. */
 export interface NimisApi {
   listProjects(): Promise<Project[]>;
-  addProject(): Promise<Project | null>;
+  /**
+   * Adds a git repository as a project: the one at `path` (absolute, or starting with ~), or, without
+   * one, the folder the user picks in the Mac's folder dialog. Null if they cancel the dialog.
+   */
+  addProject(path?: string): Promise<Project | null>;
   updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript">>): Promise<Project>;
   removeProject(id: string): Promise<void>;
   /** Puts the projects in the sidebar in this order. */
@@ -1284,6 +1290,8 @@ export interface NimisApi {
   openThreadIn(threadId: string, target: OpenTarget): Promise<void>;
   /** Opens a file attached to one of the thread's messages (its `path`) in its app. Refuses any other path. */
   openAttachment(threadId: string, path: string): Promise<void>;
+  /** A file attached to one of the thread's messages (its `path`), as base64, for a device that can't open it on the Mac. Refuses any other path. */
+  readAttachment(threadId: string, path: string): Promise<string>;
 
   /**
    * What the thread has changed in its worktree (or, for a thread in the project folder, the

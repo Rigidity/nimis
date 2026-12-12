@@ -157,7 +157,7 @@ const speech = args.fake
   ? new FakeSpeech(emitSpeech, undefined, args["speech-missing"] ? "missing" : args["speech-fail"] ? "fail" : null)
   : new WhisperCppSpeech({ modelsDir: join(dir, "models"), emit: emitSpeech });
 const handlers = createHandlers(backend, {
-  // Browsers can't open a native folder picker; the HTTP bridge asks for a path and calls addProjectAtPath.
+  // Browsers can't open a native folder picker; the HTTP bridge asks for a path and passes it to addProject.
   pickDirectory: async () => null,
   // Don't open Finder windows on the host from a test browser.
   openPath: async (path) => console.log(`[sandbox] openPath(${path}) ignored`),
@@ -167,10 +167,7 @@ const handlers = createHandlers(backend, {
   speech,
   remote,
 });
-const calls: Record<string, (...a: unknown[]) => unknown> = {
-  ...(handlers as Record<string, (...a: unknown[]) => unknown>),
-  addProjectAtPath: (path: unknown) => backend.addProject(resolve(String(path))),
-};
+const calls = handlers as Record<string, (...a: unknown[]) => unknown>;
 
 // HTTP
 

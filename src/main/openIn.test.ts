@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { openLabel } from "@shared/openIn";
-import { makeBackend, makeProject, sh, tempDir, waitFor } from "../test/helpers";
+import { openedNote, openLabel } from "@shared/openIn";
+import { makeBackend, makeProject, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
 import { createHandlers, type HostServices } from "./api";
 import { FakeSpeech } from "../sandbox/fakeSpeech";
 import { DEFAULT_SETTINGS } from "./backend";
@@ -56,6 +56,12 @@ describe("openLabel", () => {
     expect(openLabel("terminal", { editor: "zed", terminal: "custom" })).toBe("Open in your terminal");
     expect(openLabel("editor", null)).toBe("Open in your editor");
     expect(openLabel("finder", null)).toBe("Show in Finder");
+  });
+
+  it("says where the folder opened, for a device away from the Mac", () => {
+    expect(openedNote("editor", { editor: "zed", terminal: "custom" })).toBe("Opened in Zed on the Mac.");
+    expect(openedNote("terminal", null)).toBe("Opened in your terminal on the Mac.");
+    expect(openedNote("finder", null)).toBe("Shown in Finder on the Mac.");
   });
 });
 
@@ -131,6 +137,33 @@ describe("openThreadIn", () => {
     await expect(t.handlers.openThreadIn("nope", "editor")).rejects.toThrow(/no longer exists/);
     expect(t.host.launch).not.toHaveBeenCalled();
     expect(t.host.openPath).not.toHaveBeenCalled();
+  });
+});
+
+describe("from a device without the Mac's screen", () => {
+  it("reads a thread's attached file back, and no other", async () => {
+    const t = await makeProject();
+    const handlers = createHandlers(t.backend, { pickDirectory: async () => null, openPath: vi.fn(async () => {}), launch: vi.fn(async () => {}), speech: new FakeSpeech(() => {}) });
+    const data = Buffer.from("# notes").toString("base64");
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "see", attachments: [{ kind: "upload", name: "notes.md", mediaType: "text/markdown", data }], workspace: "local" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn to end");
+    const first = t.backend.getEvents(thread.id)[0].event;
+    const file = first.kind === "user" ? first.attachments?.[0] : undefined;
+    expect(file?.kind).toBe("file");
+    expect(handlers.readAttachment(thread.id, (file as { path: string }).path)).toBe(data);
+    expect(() => handlers.readAttachment(thread.id, join(t.repo, "README.md"))).toThrow(/isn't attached/);
+  });
+
+  it("adds a project at a typed path instead of opening the folder dialog", async () => {
+    const t = await makeProject();
+    const pickDirectory = vi.fn(async () => null);
+    const handlers = createHandlers(t.backend, { pickDirectory, openPath: vi.fn(async () => {}), launch: vi.fn(async () => {}), speech: new FakeSpeech(() => {}) });
+    const repo = makeRepo(join(t.dir, "typed"));
+    expect(await handlers.addProject(repo)).toMatchObject({ name: "typed", path: repo });
+    expect(pickDirectory).not.toHaveBeenCalled();
+    expect(await handlers.addProject()).toBeNull();
+    expect(pickDirectory).toHaveBeenCalledOnce();
+    await expect(handlers.addProject("typed")).rejects.toThrow(/isn't a full path/);
   });
 });
 

@@ -14,6 +14,7 @@ export interface EventStream {
   onopen: ((e: Event) => void) | null;
   onerror: ((e: Event) => void) | null;
   readonly readyState: number;
+  addEventListener(type: "hello", listener: (e: MessageEvent<string>) => void): void;
   close(): void;
 }
 
@@ -25,6 +26,8 @@ export interface EventsHost {
   reach(): Promise<"paired" | "unpaired" | "down">;
   /** Goes to the pairing page. */
   pair(): void;
+  /** Loads the page again, for the code of a relaunched or restarted nimis. */
+  reload(): void;
   later(fn: () => void, ms: number): void;
 }
 
@@ -37,15 +40,23 @@ const CLOSED = 2;
  * page to load everything again, keeping what's typed in it. The browser reconnects by itself after a
  * network error; a stream answered with an error (a revoked device, a proxy whose nimis is gone) closes
  * for good, so this checks every few seconds until nimis answers, then reconnects, or goes to pairing
- * if this device isn't paired any more.
+ * if this device isn't paired any more. Coming back to another run of nimis (relaunched, perhaps into
+ * another build), it reloads the page, to run that build's code.
  */
 export function connectEvents(host: EventsHost): void {
   // Whether the stream failed since it was last open, so events (or, before it ever opened, the
   // page's first loads) may have been missed.
   let missed = false;
+  // The run of nimis the stream first greeted this page from (see INSTANCE in src/main/httpApi.ts).
+  let instance: string | null = null;
   const connect = () => {
     const source = host.open();
     source.onmessage = (e) => host.deliver(JSON.parse(e.data) as BackendEvent);
+    // Another run answers after a relaunch or restart, maybe of another build, which this page's code may not match.
+    source.addEventListener("hello", (e) => {
+      if (instance !== null && e.data !== instance) host.reload();
+      instance = e.data;
+    });
     source.onopen = () => {
       if (missed) host.deliver({ type: "resync" });
       missed = false;
@@ -103,6 +114,7 @@ export function installHttpBridge(): void {
       }
     },
     pair: () => window.location.assign("/pair"),
+    reload: () => window.location.reload(),
     later: (fn, ms) => setTimeout(fn, ms),
   });
 
@@ -113,9 +125,10 @@ export function installHttpBridge(): void {
 
   const api: NimisApi = {
     listProjects: fn("listProjects"),
+    // There's no folder dialog to show here, so the path is typed (or a thread adds it with its add_project tool).
     async addProject() {
-      const path = window.prompt("Path to a git repository on the sandbox host:");
-      return path ? call("addProjectAtPath", path) : null;
+      const path = window.prompt("The full path of a git repository on the Mac running nimis (like ~/code/app):");
+      return path?.trim() ? call("addProject", path) : null;
     },
     updateProject: fn("updateProject"),
     removeProject: fn("removeProject"),
@@ -159,6 +172,7 @@ export function installHttpBridge(): void {
     backgroundTask: fn("backgroundTask"),
     openThreadIn: fn("openThreadIn"),
     openAttachment: fn("openAttachment"),
+    readAttachment: fn("readAttachment"),
     getChanges: fn("getChanges"),
     getFileDiff: fn("getFileDiff"),
     changeTotals: fn("changeTotals"),

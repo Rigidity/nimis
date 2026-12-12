@@ -1,4 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { basename, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +9,7 @@ import { FakeRunner, type FakeRunnerOptions, resetFakeUsage } from "../sandbox/f
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import { commit, isAlive, makeBackend, makeClone, makeProject, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
-import { Backend, type BackendOptions } from "./backend";
+import { Backend, type BackendOptions, projectPath } from "./backend";
 import { GitHubUnavailable } from "./github";
 import { parseGitHubRef } from "./links";
 import { NIMIS_NOTE } from "./prActivity";
@@ -4121,5 +4122,20 @@ describe("link status and auto-settle", () => {
     await waitFor(() => t.statusOf(id) === "idle", "the turn");
     expect(users()).toBe(before + 1);
     t.backend.shutdown();
+  });
+});
+
+describe("projectPath", () => {
+  it("takes a full path, or one from the home folder, as typed on a phone", () => {
+    expect(projectPath("~")).toBe(homedir());
+    expect(projectPath("~/code/app/")).toBe(join(homedir(), "code", "app"));
+    expect(projectPath("  /x/y  ")).toBe("/x/y");
+    expect(projectPath("/x/../y")).toBe("/y");
+  });
+
+  it("refuses a path it would have to guess the start of", () => {
+    for (const typed of ["app", "./app", "~other/app", "", "   "]) expect(() => projectPath(typed), typed).toThrow(/full path/);
+    // From a device's JSON, anything can arrive.
+    expect(() => projectPath(42 as unknown as string)).toThrow(/full path/);
   });
 });

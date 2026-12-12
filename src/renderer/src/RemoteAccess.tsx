@@ -1,6 +1,7 @@
 import { Smartphone, TriangleAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { RemoteAccessPatch, RemoteAccessState, RemoteBind } from "@shared/types";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -18,13 +19,22 @@ const BINDS: { value: RemoteBind; label: string }[] = [
 /** Settings → Remote access: turning it on, where it listens, pairing a device and revoking them. Changes apply at once. */
 export function RemoteAccessCard() {
   const [state, setState] = useState<RemoteAccessState | null>(null);
-  /** Why it can't be managed here: on a remote device, only the Mac can. */
+  /** Why remote access's state couldn't be loaded. */
   const [unavailable, setUnavailable] = useState<string | null>(null);
+  /** The paired device this page runs on, when it isn't the Mac. Calls say; events (to every device) don't. */
+  const [thisDevice, setThisDevice] = useState<string | null>(null);
+  /** A change that would cut this device off, waiting for the user to confirm it. */
+  const [cutOff, setCutOff] = useState<{ title: string; description: string; confirm: string; action: () => Promise<RemoteAccessState> } | null>(null);
   const [port, setPort] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const loaded = (next: RemoteAccessState) => {
+    if (next.thisDevice) setThisDevice(next.thisDevice);
+    setState(next);
+  };
+
   useEffect(() => {
-    window.nimis.getRemoteAccess().then(setState, (err: unknown) => setUnavailable(errorText(err)));
+    window.nimis.getRemoteAccess().then(loaded, (err: unknown) => setUnavailable(errorText(err)));
     return window.nimis.onEvent((e) => {
       if (e.type === "remote-access-updated") setState(e.state);
     });
@@ -49,17 +59,36 @@ export function RemoteAccessCard() {
   const run = async (action: () => Promise<RemoteAccessState>) => {
     setBusy(true);
     try {
-      setState(await action());
+      loaded(await action());
     } catch (err) {
       showError(err);
     } finally {
       setBusy(false);
     }
   };
-  const update = (patch: RemoteAccessPatch) => run(() => window.nimis.updateRemoteAccess(patch));
+  /** Runs `action`, first asking when it would cut off the device this page is on. */
+  const guarded = (cutsOff: boolean, ask: { title: string; description: string; confirm: string }, action: () => Promise<RemoteAccessState>) => {
+    if (cutsOff && thisDevice) setCutOff({ ...ask, action });
+    else void run(action);
+  };
+  // Turning it off, or moving where it listens, drops this page's connection, which came in where it listened.
+  const update = (patch: RemoteAccessPatch) =>
+    guarded(
+      patch.enabled === false || (patch.bind !== undefined && patch.bind !== state.bind) || (patch.port !== undefined && patch.port !== state.port),
+      patch.enabled === false
+        ? { title: "Turn off remote access?", description: "This device loses its connection at once. Only the Mac can turn remote access on again.", confirm: "Turn off" }
+        : { title: "Move remote access?", description: "This device connects through the current address, so it loses its connection. Open nimis again at the new address.", confirm: "Move it" },
+      () => window.nimis.updateRemoteAccess(patch),
+    );
+  const revoke = (id: string | null) =>
+    guarded(
+      id === null || id === thisDevice,
+      { title: id === null ? "Revoke every device?" : "Revoke this device?", description: "This device is signed out at once, and needs a new pairing code to get back in.", confirm: "Revoke" },
+      () => window.nimis.revokeRemoteDevice(id),
+    );
   const savePort = () => {
     const value = Number(port);
-    if (value !== state.port) void update({ port: value });
+    if (value !== state.port) update({ port: value });
   };
 
   return (
@@ -74,7 +103,7 @@ export function RemoteAccessCard() {
           </>
         }
       >
-        <Checkbox id="remote-enabled" checked={state.enabled} disabled={busy} onCheckedChange={(v) => void update({ enabled: v === true })} />
+        <Checkbox id="remote-enabled" checked={state.enabled} disabled={busy} onCheckedChange={(v) => update({ enabled: v === true })} />
       </SettingRow>
       <SettingRow
         id="remote-bind"
@@ -93,7 +122,7 @@ export function RemoteAccessCard() {
           )
         }
       >
-        <OptionSelect id="remote-bind" label="Listen on" options={BINDS} value={state.bind} onChange={(v) => void update({ bind: v })} disabled={busy} />
+        <OptionSelect id="remote-bind" label="Listen on" options={BINDS} value={state.bind} onChange={(v) => update({ bind: v })} disabled={busy} />
       </SettingRow>
       <SettingRow id="remote-port" title="Port" description="The port it listens on.">
         <form
@@ -131,7 +160,7 @@ export function RemoteAccessCard() {
           <div className="mb-2 flex items-center justify-between">
             <span className="text-sm font-medium">Paired devices</span>
             {state.devices.length > 1 && (
-              <Button size="xs" variant="ghost" className="text-destructive" onClick={() => void run(() => window.nimis.revokeRemoteDevice(null))} disabled={busy}>
+              <Button size="xs" variant="ghost" className="text-destructive" onClick={() => revoke(null)} disabled={busy}>
                 Revoke all
               </Button>
             )}
@@ -141,12 +170,15 @@ export function RemoteAccessCard() {
               <li key={d.id} className="flex items-center gap-3 text-sm">
                 <Smartphone className="size-4 shrink-0 text-muted-foreground" />
                 <div className="min-w-0 flex-1">
-                  <div className="truncate">{d.name}</div>
+                  <div className="truncate">
+                    {d.name}
+                    {d.id === thisDevice && <span className="text-muted-foreground"> (this device)</span>}
+                  </div>
                   <div className="text-xs text-muted-foreground">
                     Paired {timeAgoPhrase(d.createdAt)}, last used {timeAgoPhrase(d.lastSeenAt)}
                   </div>
                 </div>
-                <Button size="sm" variant="outline" onClick={() => void run(() => window.nimis.revokeRemoteDevice(d.id))} disabled={busy}>
+                <Button size="sm" variant="outline" onClick={() => revoke(d.id)} disabled={busy}>
                   Revoke
                 </Button>
               </li>
@@ -155,6 +187,20 @@ export function RemoteAccessCard() {
           <p className="mt-2.5 text-xs text-muted-foreground">Revoking signs a device out at once. Turning remote access off cuts every device off until you turn it on again.</p>
         </div>
       )}
+      <AlertDialog open={cutOff !== null} onOpenChange={(open) => !open && setCutOff(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{cutOff?.title}</AlertDialogTitle>
+            <AlertDialogDescription>{cutOff?.description}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={() => cutOff && void run(cutOff.action)}>
+              {cutOff?.confirm}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </Card>
   );
 }

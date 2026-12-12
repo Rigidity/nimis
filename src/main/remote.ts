@@ -38,6 +38,8 @@ const MAX_FORM_BODY = 4 * 1024;
 const SEEN_EVERY_MS = 60_000;
 /** Proxies (tailscale serve) and phones drop connections that are silent for long. */
 const KEEPALIVE_MS = 25_000;
+/** How long closing waits for replies still being worked on before cutting their connections. */
+const CLOSE_GRACE_MS = 1_000;
 /** How often to look again for a Tailscale address that wasn't there (Tailscale still starting after a reboot). */
 export const TAILNET_RETRY_MS = 15_000;
 const MAX_DEVICE_NAME = 60;
@@ -47,12 +49,14 @@ export type CallTable = Record<string, (...args: unknown[]) => unknown>;
 
 /**
  * Which calls a paired device may make. Every call is listed, so a new one is a type error until it's
- * decided. Left out: those that act on the Mac's screen (a folder dialog, opening Finder or an editor,
- * placing the native browser view), relaunching nimis, and managing remote access itself.
+ * decided. A paired device can do anything the Mac can, including relaunching nimis and managing remote
+ * access; some of it happens on the Mac's screen (opening Finder or an editor). Left out is only
+ * placeBrowser, which draws the native browser view at a spot in the Mac's window: the page on a
+ * device never draws it, and a device's coordinates would put it in the wrong place.
  */
 export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   listProjects: true,
-  addProject: false,
+  addProject: true,
   updateProject: true,
   removeProject: true,
   reorderProjects: true,
@@ -93,8 +97,9 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   liveTasks: true,
   stopTask: true,
   backgroundTask: true,
-  openThreadIn: false,
-  openAttachment: false,
+  openThreadIn: true,
+  openAttachment: true,
+  readAttachment: true,
   getChanges: true,
   getFileDiff: true,
   changeTotals: true,
@@ -115,25 +120,28 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   createTemplate: true,
   updateTemplate: true,
   deleteTemplate: true,
-  relaunchInfo: false,
-  buildForRelaunch: false,
-  relaunch: false,
-  getRemoteAccess: false,
-  updateRemoteAccess: false,
-  startRemotePairing: false,
-  revokeRemoteDevice: false,
+  relaunchInfo: true,
+  buildForRelaunch: true,
+  relaunch: true,
+  getRemoteAccess: true,
+  updateRemoteAccess: true,
+  startRemotePairing: true,
+  revokeRemoteDevice: true,
   listDiskWorktrees: true,
   measureWorktree: true,
   removeDiskWorktree: true,
   pruneMissingWorktrees: true,
   getUsageHistory: true,
-  // Sizes the page on the Mac's screen, like placeBrowser.
-  setBrowserViewport: false,
+  // Sizes the page the agent sees, which a device may want to change too.
+  setBrowserViewport: true,
   // Voice input records on the device and transcribes on the Mac, which works the same from a phone.
   speechState: true,
   prepareSpeech: true,
   transcribe: true,
 };
+
+/** The calls that answer with remote access's state. */
+const REMOTE_ACCESS_CALLS = new Set<string>(["getRemoteAccess", "updateRemoteAccess", "startRemotePairing", "revokeRemoteDevice"] satisfies ApiCall[]);
 
 export function remoteCallAllowed(name: string): boolean {
   return Object.hasOwn(REMOTE_CALLS, name) && REMOTE_CALLS[name as ApiCall];
@@ -162,7 +170,7 @@ export interface RemoteAccessOptions {
   store: RemoteStore;
   /** Serves the UI's page and files to a paired device. */
   serveApp(req: IncomingMessage, res: ServerResponse): void;
-  /** Remote access changed; the Mac's Settings page shows the new state. */
+  /** Remote access changed; Settings pages (the Mac's and paired devices') show the new state. */
   onChange(state: RemoteAccessState): void;
   /** The Mac's Tailscale addresses; read from its network interfaces unless given (tests). */
   tailnetAddresses?: () => string[];
@@ -251,6 +259,8 @@ export class RemoteAccess {
   private pairing: { code: string; expiresAt: number; triesLeft: number; timer: NodeJS.Timeout } | null = null;
   /** Open event streams, by the device they belong to. */
   private readonly streams = new Map<ServerResponse, string>();
+  /** Requests being answered, so closing can have their connections end with the reply. */
+  private readonly answering = new Set<ServerResponse>();
   private keepalive: NodeJS.Timeout | null = null;
   private tailnetRetry: NodeJS.Timeout | null = null;
   private calls: CallTable = {};
@@ -296,7 +306,17 @@ export class RemoteAccess {
   }
 
   async update(patch: RemoteAccessPatch): Promise<RemoteAccessState> {
-    const next = { ...this.config() };
+    if (this.configure(patch)) await this.apply();
+    return this.state();
+  }
+
+  /**
+   * Saves a change to the config, checking it, without applying it yet. Returns whether anything
+   * changed: applying restarts the server, which closes every connection.
+   */
+  private configure(patch: RemoteAccessPatch): boolean {
+    const before = this.config();
+    const next = { ...before };
     if (patch.enabled !== undefined) next.enabled = patch.enabled === true;
     if (patch.bind !== undefined) {
       if (patch.bind !== "localhost" && patch.bind !== "tailnet") throw new Error(`Unknown address ${String(patch.bind)}.`);
@@ -306,10 +326,10 @@ export class RemoteAccess {
       if (!Number.isInteger(patch.port) || patch.port < 1024 || patch.port > 65535) throw new Error("The port must be a whole number from 1024 to 65535.");
       next.port = patch.port;
     }
+    if (next.enabled === before.enabled && next.bind === before.bind && next.port === before.port) return false;
     this.options.store.setSetting(CONFIG_KEY, next);
     if (!next.enabled) this.endPairing(false);
-    await this.apply();
-    return this.state();
+    return true;
   }
 
   /** Offers a new pairing code, replacing any earlier one. */
@@ -337,10 +357,10 @@ export class RemoteAccess {
     return this.changed();
   }
 
-  /** Passes a backend event to paired devices' pages. Remote access's own events stay on the Mac. */
+  /** Passes a backend event to paired devices' pages, all but the Mac's notification clicks. */
   broadcast(event: BackendEvent): void {
-    // Remote access is managed only on the Mac, and open-thread is a notification clicked there.
-    if (event.type === "remote-access-updated" || event.type === "open-thread" || this.streams.size === 0) return;
+    // open-thread is a notification clicked on the Mac, which opens the thread there.
+    if (event.type === "open-thread" || this.streams.size === 0) return;
     this.write(eventData(event));
   }
 
@@ -408,6 +428,13 @@ export class RemoteAccess {
     }
     const server = createServer((req, res) => {
       setSecurityHeaders(res);
+      // A server being closed (turned off, moved, quitting) finishes the replies it was working on, but takes no new requests.
+      if (this.server !== server) {
+        res.shouldKeepAlive = false;
+        return sendJson(res, 503, { error: "Remote access is off or has moved." });
+      }
+      this.answering.add(res);
+      res.once("close", () => this.answering.delete(res));
       this.handle(req, res).catch((err: unknown) => {
         if (!res.headersSent) sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
         else res.destroy();
@@ -445,9 +472,16 @@ export class RemoteAccess {
     this.server = null;
     this.url = null;
     if (!server) return;
+    // Replies already being worked on get a moment to go out, each closing its connection after it: a
+    // device relaunching nimis is answered as it quits. Idle connections close at once.
+    for (const res of this.answering) if (!res.headersSent) res.shouldKeepAlive = false;
     await new Promise<void>((done) => {
-      server.close(() => done());
-      server.closeAllConnections();
+      const timer = setTimeout(() => server.closeAllConnections(), CLOSE_GRACE_MS);
+      timer.unref();
+      server.close(() => {
+        clearTimeout(timer);
+        done();
+      });
     });
   }
 
@@ -498,6 +532,21 @@ export class RemoteAccess {
       if (!sameOrigin(req) || !req.headers["content-type"]?.startsWith("application/json")) return sendJson(res, 403, { error: "Refused." });
       const fn = this.calls[call[1]];
       if (!fn || !remoteCallAllowed(call[1])) return sendJson(res, 403, { error: "That can only be done on the Mac running nimis." });
+      // Remote access's state says which device is asking, so its page can warn before cutting itself off.
+      if (REMOTE_ACCESS_CALLS.has(call[1])) {
+        // Applying a change closes every connection, this request's included, so a device's own change is
+        // answered first and applied once the answer is out. (The app's handler for it is this.update.)
+        const answer =
+          call[1] === "updateRemoteAccess"
+            ? (patch: unknown) => {
+                if (!this.configure(patch as RemoteAccessPatch)) return this.state();
+                res.once("close", () => void this.apply());
+                // Where it will listen isn't known until it does, and this device won't hear of it.
+                return { ...this.state(), url: null };
+              }
+            : fn;
+        return serveCall(req, res, async (...args) => ({ ...((await answer(...args)) as RemoteAccessState), thisDevice: device.id }), MAX_CALL_BODY);
+      }
       return serveCall(req, res, fn, MAX_CALL_BODY);
     }
     if (path.startsWith("/api/")) return sendJson(res, 404, { error: "Not found." });
@@ -529,7 +578,7 @@ export class RemoteAccess {
     const typed = normalizeCode(form.get("code") ?? "");
     if (!pairing || pairing.expiresAt <= this.now() || !sameText(typed, pairing.code)) {
       if (pairing && --pairing.triesLeft <= 0) this.endPairing();
-      return sendPairPage(res, 401, "That code isn't right, or it's no longer valid. Get a new one in nimis on your Mac: Settings → Remote access → Pair a device.");
+      return sendPairPage(res, 401, "That code isn't right, or it's no longer valid. Get a new one in nimis (on the Mac or a paired device): Settings → Remote access → Pair a device.");
     }
 
     this.endPairing(false);
@@ -579,7 +628,7 @@ function sendPairPage(res: ServerResponse, status: number, error: string | null)
 <body>
 <form method="post" action="/pair">
   <h1>Pair with nimis</h1>
-  <p>On the Mac running nimis, open Settings → Remote access and choose Pair a device, then enter the code it shows.</p>
+  <p>In nimis, on the Mac or a device already paired, open Settings → Remote access and choose Pair a device, then enter the code it shows.</p>
   ${error ? `<p class="error">${error}</p>` : ""}
   <label>Pairing code <input id="code" name="code" required autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX" maxlength="12" autofocus></label>
   <label>Name this device <input name="name" maxlength="${MAX_DEVICE_NAME}" placeholder="My phone"></label>

@@ -8,6 +8,14 @@ class FakeStream implements EventStream {
   onerror: EventStream["onerror"] = null;
   readyState = 0;
   closed = false;
+  private hellos: ((e: MessageEvent<string>) => void)[] = [];
+  addEventListener(_type: "hello", listener: (e: MessageEvent<string>) => void) {
+    this.hellos.push(listener);
+  }
+  /** The server's greeting, naming its run of nimis. */
+  hello(instance: string) {
+    for (const listener of this.hellos) listener(new MessageEvent("hello", { data: instance }));
+  }
   open() {
     this.readyState = 1;
     this.onopen?.(new Event("open"));
@@ -43,6 +51,7 @@ function setup(reach: Awaited<ReturnType<EventsHost["reach"]>>[]) {
     deliver: (e) => delivered.push(e),
     reach: vi.fn(async () => reach.shift() ?? "down"),
     pair: vi.fn(),
+    reload: vi.fn(),
     later: (fn, ms) => timers.push({ fn, ms }),
   };
   connectEvents(host);
@@ -55,6 +64,28 @@ function setup(reach: Awaited<ReturnType<EventsHost["reach"]>>[]) {
 }
 
 describe("connectEvents", () => {
+  it("reloads the page when the stream comes back from another run of nimis", async () => {
+    const t = setup(["paired"]);
+    t.streams[0].open();
+    t.streams[0].hello("run-1");
+    t.streams[0].refuse();
+    await t.tick();
+    t.streams[1].open();
+    t.streams[1].hello("run-2");
+    expect(t.host.reload).toHaveBeenCalledOnce();
+  });
+
+  it("doesn't reload when the stream comes back from the same run, even after the network dropped", () => {
+    const t = setup([]);
+    t.streams[0].open();
+    t.streams[0].hello("run-1");
+    t.streams[0].drop();
+    t.streams[0].open();
+    t.streams[0].hello("run-1");
+    expect(t.host.reload).not.toHaveBeenCalled();
+    expect(t.delivered.at(-1)).toEqual({ type: "resync" });
+  });
+
   it("delivers events, and asks for a resync only when the stream comes back", () => {
     const t = setup([]);
     const [stream] = t.streams;

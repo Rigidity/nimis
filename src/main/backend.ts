@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { PermissionResult, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import {
@@ -1299,7 +1299,9 @@ export class Backend {
     return { ...project, githubRepo: this.githubRepos.get(project.path) ?? null };
   }
 
-  async addProject(path: string): Promise<Project> {
+  /** Adds the git repository at `input` (absolute, or starting with ~) as a project, or returns the project it already is. */
+  async addProject(input: string): Promise<Project> {
+    const path = projectPath(input);
     const existing = this.store.findProjectByPath(path);
     if (existing) return this.withGitHubRepo(existing);
     if (!(await isGitRepo(path))) throw new Error(`${path} is not a git repository.`);
@@ -3876,4 +3878,12 @@ export function withoutImageData(message: SDKMessage, save?: (mediaType: string,
   };
   const stripped = strip(message);
   return changed ? (stripped as SDKMessage) : message;
+}
+
+/** A project's folder as given: absolute, or starting with ~ for the home folder. Throws for a relative path. */
+export function projectPath(input: string): string {
+  const typed = typeof input === "string" ? input.trim() : "";
+  const expanded = typed === "~" ? homedir() : typed.startsWith("~/") ? join(homedir(), typed.slice(2)) : typed;
+  if (!isAbsolute(expanded)) throw new Error(typed ? `${typed} isn't a full path. Give the repository's full path, like ~/code/app.` : "Give the repository's full path, like ~/code/app.");
+  return resolve(expanded);
 }

@@ -2,6 +2,7 @@
 // backend's events as server-sent events. Shared by the browser sandbox (src/sandbox/server.ts) and
 // remote access (remote.ts), whose bridge in the page is src/renderer/src/httpBridge.ts.
 
+import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { BackendEvent } from "@shared/types";
 
@@ -44,10 +45,16 @@ export async function serveCall(req: IncomingMessage, res: ServerResponse, fn: (
   }
 }
 
-/** Starts a stream of server-sent events on `res`; `onClose` runs when the client goes. */
+/** Names this run of nimis, so a page can tell, when its event stream comes back, that nimis was restarted or relaunched since. */
+export const INSTANCE = randomUUID();
+
+/**
+ * Starts a stream of server-sent events on `res`; `onClose` runs when the client goes. It opens with
+ * a `hello` event carrying INSTANCE.
+ */
 export function openEventStream(req: IncomingMessage, res: ServerResponse, onClose: () => void): void {
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache, no-store", connection: "keep-alive" });
-  res.write(": connected\n\n");
+  res.write(`event: hello\ndata: ${INSTANCE}\n\n`);
   req.on("close", onClose);
 }
 

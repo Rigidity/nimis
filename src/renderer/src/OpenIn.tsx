@@ -2,18 +2,12 @@ import { FolderOpen, SquareCode, SquareTerminal } from "lucide-react";
 import type { ReactNode } from "react";
 import { ContextMenuItem, ContextMenuSeparator } from "@/components/ui/context-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { openLabel, type OpenTarget } from "@shared/openIn";
-import type { Settings, Thread } from "@shared/types";
-import { showError } from "./errors";
+import { type OpenApps, openLabel, type OpenTarget } from "@shared/openIn";
+import type { Thread } from "@shared/types";
+import { openThreadIn } from "./threadActions";
 
-/** The editor and terminal chosen in Settings, which the buttons and menu entries are named after. */
-export type OpenApps = Pick<Settings, "editor" | "terminal">;
 
 const ICONS: Record<OpenTarget, ReactNode> = { editor: <SquareCode />, terminal: <SquareTerminal />, finder: <FolderOpen /> };
-
-function openThreadIn(threadId: string, target: OpenTarget): void {
-  window.nimis.openThreadIn(threadId, target).catch(showError);
-}
 
 /** One of the thread header's open buttons: an icon, and the folder's name on the project folder's Finder button. */
 function OpenButton({ thread, target, apps, children }: { thread: Thread; target: OpenTarget; apps: OpenApps | null; children?: ReactNode }) {
@@ -21,7 +15,7 @@ function OpenButton({ thread, target, apps, children }: { thread: Thread; target
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <button className="flex items-center gap-1.5 hover:text-foreground" aria-label={text} onClick={() => openThreadIn(thread.id, target)}>
+        <button className="flex items-center gap-1.5 hover:text-foreground" aria-label={text} onClick={() => openThreadIn(thread.id, target, apps)}>
           {ICONS[target]}
           {children}
         </button>
@@ -36,8 +30,8 @@ function OpenButton({ thread, target, apps, children }: { thread: Thread; target
 /** The thread header's buttons that open its folder (worktree or project folder) in Finder, the editor and the terminal. */
 export function OpenInButtons({ thread, apps, folderName }: { thread: Thread; apps: OpenApps | null; folderName?: string }) {
   return (
-    // Not on a phone, which can't open the Mac's apps (nor may a paired device; see remote.ts).
-    <span className="flex items-center gap-2.5 max-md:hidden">
+    // From a phone too: they open on the Mac's screen.
+    <span className="flex items-center gap-2.5">
       <OpenButton thread={thread} target="finder" apps={apps}>
         {folderName}
       </OpenButton>
@@ -53,7 +47,7 @@ export function OpenInMenuItems({ threadId, apps }: { threadId: string; apps: Op
     <>
       <ContextMenuSeparator />
       {(["editor", "terminal", "finder"] as const).map((target) => (
-        <ContextMenuItem key={target} onSelect={() => openThreadIn(threadId, target)}>
+        <ContextMenuItem key={target} onSelect={() => openThreadIn(threadId, target, apps)}>
           {ICONS[target]} {openLabel(target, apps)}
         </ContextMenuItem>
       ))}
