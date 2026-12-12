@@ -53,9 +53,9 @@ function PerfPanel({ context }: { context: () => string }) {
   const topEvent = s.events[0];
   const topProcess = s.processes[0];
   const stat = (label: string, value: string, bad = false) => (
-    <div className="flex justify-between gap-3">
-      <span className="text-muted-foreground">{label}</span>
-      <span className={cn("truncate tabular-nums", bad && "font-medium text-destructive")}>{value}</span>
+    <div className="flex min-w-0 justify-between gap-3">
+      <span className="shrink-0 text-muted-foreground">{label}</span>
+      <span className={cn("min-w-0 truncate tabular-nums", bad && "font-medium text-destructive")} title={value}>{value}</span>
     </div>
   );
 
