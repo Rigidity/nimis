@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { StoredEvent, ThreadEvent } from "@shared/types";
+import { isCompactCommand, type StoredEvent, type ThreadEvent } from "@shared/types";
 import { CACHE_TTL_MS, contextSize, LARGE_CONTEXT_TOKENS, staleContext } from "./compaction";
 
 function stored(...events: [number, ThreadEvent][]): StoredEvent[] {
@@ -73,5 +73,12 @@ describe("staleContext", () => {
   it("doesn't when the size isn't known", () => {
     expect(staleContext({ tokens: null, lastRequestAt: 0 }, 10 * CACHE_TTL_MS)).toBeNull();
     expect(staleContext({ tokens: null, lastRequestAt: null }, 10 * CACHE_TTL_MS)).toBeNull();
+  });
+});
+
+describe("isCompactCommand", () => {
+  it("takes /compact with or without instructions, and nothing else", () => {
+    expect(["/compact", " /compact ", "/compact keep the test plan", "/compact\nfocus on the API"].every(isCompactCommand)).toBe(true);
+    expect(["/compaction", "please /compact", "compact", "", null].some(isCompactCommand)).toBe(false);
   });
 });

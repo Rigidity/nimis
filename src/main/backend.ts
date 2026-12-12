@@ -8,10 +8,10 @@ import {
   type ApprovalRequest,
   type AttachmentUpload,
   type BackendEvent,
-  COMPACT_COMMAND,
   type CreateThreadInput,
   type EffortLevel,
   EFFORT_LEVELS,
+  isCompactCommand,
   PERMISSION_MODES,
   WORKSPACES,
   type ForkOrigin,
@@ -904,12 +904,17 @@ export class Backend {
     // its output; a busy thread with neither (one whose session crashed, say) has nothing to pick up.
     const ownTurn = !!plan && inOwnTurn(events);
     // A turn that was only compacting the conversation isn't picked up: the note would have Claude carry
-    // on with whatever the summary left pending, which nobody asked for. A /compact the session never
-    // received is sent again like any other message.
-    const compactOnly = !!plan && plan.covers.length > 0 && !plan.resend.length && !ownTurn && !lost && plan.covers.every((uuid) => unanswered?.find((m) => m.uuid === uuid)?.text === COMPACT_COMMAND);
-    if (compactOnly) {
-      this.abandonResume(threadId, QUIT_MID_COMPACT);
-      return;
+    // on with whatever the summary left pending, which nobody asked for. It's closed instead, and the
+    // messages the session never received (a /compact among them) are sent again as usual.
+    if (plan && unanswered && !ownTurn && !lost && plan.covers.length) {
+      const texts = new Map(unanswered.map((m) => [m.uuid, m.text]));
+      if (plan.covers.every((uuid) => isCompactCommand(texts.get(uuid)))) {
+        this.dropResume(threadId);
+        this.cutOff(threadId, QUIT_MID_COMPACT, plan.resend.map((m) => m.uuid));
+        for (const m of plan.resend) this.startTurn(threadId, m.text, m.uuid, 1, false, m.attachments);
+        this.drainQueue(threadId);
+        return;
+      }
     }
     if (!plan || (!plan.covers.length && !plan.resend.length && !ownTurn && !lost)) {
       const quit = this.quitNote(threadId);

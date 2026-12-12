@@ -1477,3 +1477,8 @@ export type SetupEnv = Record<(typeof SETUP_ENV)[number], string>;
 
 /** The message that has Claude Code compact the conversation, as typing it in the terminal would. */
 export const COMPACT_COMMAND = "/compact";
+
+/** Whether a message is Claude Code's /compact command, with or without instructions for the summary after it. */
+export function isCompactCommand(text: string | null | undefined): boolean {
+  return !!text && /^\/compact(\s|$)/.test(text.trim());
+}

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import { BROWSER_TOOL_PREFIX, type EffortLevel, type ForkOrigin, type PermissionMode, type PrStatus, type Thread } from "@shared/types";
+import { BROWSER_TOOL_PREFIX, type EffortLevel, type ForkOrigin, isCompactCommand, type PermissionMode, type PrStatus, type Thread } from "@shared/types";
 import type { MessageContent } from "../main/attachments";
 import { NIMIS_NOTE } from "../main/prActivity";
 import { RESUME_NUDGE, type Transcript } from "../main/resume";
@@ -567,7 +567,7 @@ export class FakeRunner implements AgentRunner {
       const ciTrigger = (Object.keys(CI_TRIGGERS) as (keyof typeof CI_TRIGGERS)[]).find((w) => lower.includes(w));
       const prTrigger = (Object.keys(PR_TRIGGERS) as (keyof typeof PR_TRIGGERS)[]).find((w) => lower.includes(w));
       if (lower.includes("bigcontext")) this.contextTokens = Math.max(this.contextTokens, 140_000);
-      if (lower.trim() === "/compact") {
+      if (isCompactCommand(lower)) {
         // Claude Code runs it as a command: no reply, only the compaction.
         await this.compact("manual", wait);
       } else if (ciTrigger) {

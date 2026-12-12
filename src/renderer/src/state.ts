@@ -96,12 +96,7 @@ export function useBackendState() {
           setUsage(e.usage);
           break;
         case "thread-titling":
-          setTitling((s) => {
-            const next = new Set(s);
-            if (e.titling) next.add(e.threadId);
-            else next.delete(e.threadId);
-            return next;
-          });
+          setTitling((s) => toggled(s, e.threadId, e.titling));
           break;
         case "thread-event":
           break; // Per-thread; handled by useThreadEvents.
@@ -109,12 +104,7 @@ export function useBackendState() {
           break; // Per-thread; handled by useThreadPartial.
         case "thread-compacting":
           compactingLive.add(e.threadId);
-          setCompacting((s) => {
-            const next = new Set(s);
-            if (e.compacting) next.add(e.threadId);
-            else next.delete(e.threadId);
-            return next;
-          });
+          setCompacting((s) => toggled(s, e.threadId, e.compacting));
           break;
         case "relaunch-updated":
           break; // Handled by the settings page's relaunch section.
@@ -214,6 +204,14 @@ export function useThreadPartial(threadId: string): string | null {
     });
   }, [threadId]);
   return partial;
+}
+
+/** `ids` with `id` in it or not. */
+function toggled(ids: ReadonlySet<string>, id: string, on: boolean): ReadonlySet<string> {
+  const next = new Set(ids);
+  if (on) next.add(id);
+  else next.delete(id);
+  return next;
 }
 
 /** A thread's queued messages, loaded once and then kept current from queue-updated events. */
