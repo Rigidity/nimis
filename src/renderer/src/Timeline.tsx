@@ -2,7 +2,7 @@ import { AlertCircle, Bot, CircleStop, PanelRightOpen, FilePen, FileText, FoldVe
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, type StoredEvent } from "@shared/types";
-import { questionsOf, QUESTION_TOOL } from "@shared/questions";
+import { QUESTION_TOOL, questionsIn } from "@shared/questions";
 import { toolLabel, toolSummary } from "@shared/tools";
 import { parseSenderNote, toolThreadId } from "@shared/threadRefs";
 import { Conversation, ConversationContent, ConversationScrollButton } from "@/components/ai-elements/conversation";
@@ -92,12 +92,13 @@ function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?:
 
 /** What a pending tool call asks of the user: answers to a question, or else Allow or Deny. */
 function PendingApproval({ request, who }: { request: ApprovalRequest; who?: string }) {
-  return request.toolName === QUESTION_TOOL && questionsOf(request.input) ? <QuestionForm request={request} who={who} /> : <Approval request={request} who={who} />;
+  const questions = questionsIn(request.toolName, request.input);
+  return questions ? <QuestionForm request={request} questions={questions} who={who} /> : <Approval request={request} who={who} />;
 }
 
 function ToolCall({ item, approval, live, threadId }: { item: ToolItem; approval?: ApprovalRequest; live: boolean; threadId?: string }) {
   const state = toolCallState(item, !!approval, live);
-  const questions = item.name === QUESTION_TOOL ? questionsOf(item.input) : null;
+  const questions = questionsIn(item.name, item.input);
   const command = bashCommand(item.name, item.input);
   const label = toolLabel(item.name);
   const images = item.result?.images ?? [];
@@ -106,8 +107,9 @@ function ToolCall({ item, approval, live, threadId }: { item: ToolItem; approval
   const named = toolThreadId(item.name, item.input, item.result?.text, item.result?.isError);
   const otherThread = named !== threadId ? named : null;
   return (
-    // Open while waiting for approval so the full input is visible before deciding.
-    <Tool defaultOpen={!!approval} className="rounded-none border-0 not-first:border-t">
+    // Open while waiting for approval so the full input is visible before deciding. A question's form
+    // below shows all of it already.
+    <Tool defaultOpen={!!approval && !questions} className="rounded-none border-0 not-first:border-t">
       <ToolHeader
         title={label}
         summary={questions ? questions[0]!.question : toolSummary(item.input)}

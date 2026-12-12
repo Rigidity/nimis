@@ -679,16 +679,25 @@ export class FakeRunner implements AgentRunner {
         const decision = await this.hooks.requestApproval("AskUserQuestion", input, id, undefined, abort.signal);
         if (abort.signal.aborted) throw new Error("interrupted");
         await wait(300);
-        const answers = decision.behavior === "allow" ? ((decision.updatedInput?.answers ?? {}) as Record<string, string>) : null;
-        if (answers) {
-          const said = Object.entries(answers).map(([q, a]) => `"${q}"="${a}"`).join(", ");
+        // Like the CLI, the allowed call runs with its updated input, which must still hold the questions,
+        // and an answer for each of them.
+        const updated = decision.behavior === "allow" ? decision.updatedInput : undefined;
+        const answers = (updated?.answers ?? {}) as Record<string, unknown>;
+        const invalid =
+          decision.behavior === "allow" &&
+          (JSON.stringify(updated?.questions) !== JSON.stringify(input.questions) || input.questions.some((q) => typeof answers[q.question] !== "string" || !String(answers[q.question]).trim()));
+        if (decision.behavior === "deny") this.toolResult(id, decision.message, true);
+        else if (invalid) this.toolResult(id, "InputValidationError: the answers don't match the questions asked.", true);
+        else {
+          const said = input.questions.map((q) => `"${q.question}"="${answers[q.question]}"`).join(", ");
           this.toolResult(id, `User has answered your questions: ${said}. You can now continue with the user's answers in mind.`, false);
-        } else this.toolResult(id, decision.behavior === "deny" ? decision.message : "", true);
+        }
         await wait(300);
+        const answered = decision.behavior === "allow" && !invalid;
         this.assistant([
           {
             type: "text",
-            text: answers ? `Thanks. I'll go with ${Object.values(answers).map((a) => `**${a}**`).join(" and ")}.` : "OK, I'll pick sensible defaults myself.",
+            text: answered ? `Thanks. I'll go with ${input.questions.map((q) => `**${answers[q.question]}**`).join(" and ")}.` : "OK, I'll pick sensible defaults myself.",
           },
         ]);
       } else if (lower.includes("tools")) {

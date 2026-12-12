@@ -1,16 +1,18 @@
-import { Check, MessageCircleQuestion } from "lucide-react";
-import { useState } from "react";
+import { MessageCircleQuestion } from "lucide-react";
+import { type ReactNode, useState } from "react";
 import type { ApprovalRequest } from "@shared/types";
-import { answerText, DISMISSED_MESSAGE, type Question, type QuestionChoice, questionsOf } from "@shared/questions";
+import { answerText, DISMISSED_MESSAGE, type Question, type QuestionChoice, type QuestionOption } from "@shared/questions";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { cn } from "@/lib/utils";
 import { showError } from "./errors";
 
 /** Claude's questions as a form: an option (or several) or the user's own text for each, then Submit or Dismiss. */
-export function QuestionForm({ request, who = "Claude" }: { request: ApprovalRequest; who?: string }) {
-  const questions = questionsOf(request.input) ?? [];
+export function QuestionForm({ request, questions, who = "Claude" }: { request: ApprovalRequest; questions: Question[]; who?: string }) {
   const [choices, setChoices] = useState<Record<string, QuestionChoice>>({});
   const [sending, setSending] = useState(false);
   const answers = Object.fromEntries(questions.map((q) => [q.question, answerText(q, choices[q.question])]));
@@ -56,46 +58,44 @@ export function QuestionForm({ request, who = "Claude" }: { request: ApprovalReq
                 {q.multiSelect && <span className="text-muted-foreground"> (pick any)</span>}
               </span>
             </legend>
-            <div role={q.multiSelect ? "group" : "radiogroup"} aria-label={q.question} className="grid gap-1.5 sm:grid-cols-2">
-              {q.options.map((o) => {
-                const on = !!choice?.picked.includes(o.label) && (q.multiSelect || !choice.other.trim());
-                return (
-                  <button
-                    key={o.label}
-                    type="button"
-                    role={q.multiSelect ? "checkbox" : "radio"}
-                    aria-checked={on}
-                    disabled={sending}
-                    onClick={() =>
-                      change(q, (c) =>
-                        q.multiSelect
-                          ? { ...c, picked: on ? c.picked.filter((l) => l !== o.label) : [...c.picked, o.label] }
-                          : // One answer: picking an option replaces the user's own text.
-                            { picked: [o.label], other: "" },
-                      )
-                    }
-                    className={cn(
-                      "flex min-w-0 items-start gap-2 rounded-md border bg-background px-2.5 py-2 text-left text-sm transition-colors hover:bg-accent/60 disabled:opacity-60",
-                      on && "border-primary ring-1 ring-primary",
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        "mt-0.5 flex size-4 shrink-0 items-center justify-center border border-muted-foreground/50",
-                        q.multiSelect ? "rounded-sm" : "rounded-full",
-                        on && "border-primary bg-primary text-primary-foreground",
-                      )}
-                    >
-                      {on && <Check className="size-3" strokeWidth={3} />}
-                    </span>
-                    <span className="flex min-w-0 flex-col gap-0.5">
-                      <span className="font-medium">{o.label}</span>
-                      {o.description && <span className="text-xs text-muted-foreground">{o.description}</span>}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+            {q.multiSelect ? (
+              <div role="group" aria-label={q.question} className="grid gap-1.5 sm:grid-cols-2">
+                {q.options.map((o) => {
+                  const on = !!choice?.picked.includes(o.label);
+                  return (
+                    <OptionCard key={o.label} option={o} on={on}>
+                      <Checkbox
+                        className="mt-0.5 bg-background"
+                        checked={on}
+                        disabled={sending}
+                        onCheckedChange={(checked) =>
+                          change(q, (c) => ({ ...c, picked: checked === true ? [...c.picked, o.label] : c.picked.filter((l) => l !== o.label) }))
+                        }
+                      />
+                    </OptionCard>
+                  );
+                })}
+              </div>
+            ) : (
+              <RadioGroup
+                aria-label={q.question}
+                className="grid gap-1.5 sm:grid-cols-2"
+                disabled={sending}
+                // The user's own text is the answer while there is any, so no option shows as picked.
+                value={choice && !choice.other.trim() ? (choice.picked[0] ?? "") : ""}
+                // Picking an option replaces the user's own text.
+                onValueChange={(label) => change(q, () => ({ picked: [label], other: "" }))}
+              >
+                {q.options.map((o) => {
+                  const on = !!choice && !choice.other.trim() && choice.picked[0] === o.label;
+                  return (
+                    <OptionCard key={o.label} option={o} on={on}>
+                      <RadioGroupItem value={o.label} className="mt-0.5 bg-background" />
+                    </OptionCard>
+                  );
+                })}
+              </RadioGroup>
+            )}
             <Input
               className="h-8 bg-background"
               placeholder={q.multiSelect ? "Other (added to what you pick)" : "Other: your own answer"}
@@ -120,6 +120,24 @@ export function QuestionForm({ request, who = "Claude" }: { request: ApprovalReq
         </Button>
       </div>
     </form>
+  );
+}
+
+/** One option as a card: its control (a radio button or a checkbox), label and description, all clickable. */
+function OptionCard({ option, on, children }: { option: QuestionOption; on: boolean; children: ReactNode }) {
+  return (
+    <Label
+      className={cn(
+        "flex min-w-0 cursor-pointer items-start gap-2 rounded-md border bg-background px-2.5 py-2 text-sm font-normal transition-colors hover:bg-accent/60 has-disabled:cursor-default has-disabled:opacity-60",
+        on && "border-primary ring-1 ring-primary",
+      )}
+    >
+      {children}
+      <span className="flex min-w-0 flex-col gap-0.5">
+        <span className="font-medium">{option.label}</span>
+        {option.description && <span className="text-xs text-muted-foreground">{option.description}</span>}
+      </span>
+    </Label>
   );
 }
 

@@ -1,5 +1,5 @@
 import { type ApprovalRequest, type AttentionReason, type BackendEvent, needsAttention, type Settings, type Thread } from "@shared/types";
-import { questionsOf, QUESTION_TOOL } from "@shared/questions";
+import { questionsIn } from "@shared/questions";
 import { toolLabel, toolSubject } from "@shared/tools";
 import type { Handlers } from "./api";
 
@@ -79,14 +79,14 @@ function isWhole(request: ApprovalRequest, subject: string): boolean {
  * notification. A whole call's subject is shown as it is, first, where a banner shows it all; any
  * other is cut short and says to open nimis.
  */
-export function describeApproval(request: ApprovalRequest): { subtitle: string; body: string; whole: boolean; question: boolean } {
+export function describeApproval(request: ApprovalRequest): { subtitle: string; body: string; whole: boolean } {
   const who = request.agentId ? "A sub-agent" : "Claude";
   // A question is answered in nimis, where its options are, so its notification only says what it asks.
-  const questions = request.toolName === QUESTION_TOOL ? questionsOf(request.input) : null;
+  const questions = questionsIn(request.toolName, request.input);
   if (questions) {
     const more = questions.length - 1;
     const lines = [clip(questions[0]!.question), more ? `And ${more} more. Open nimis to answer.` : "Open nimis to answer."];
-    return { subtitle: `${who} has ${more ? "questions" : "a question"}`, body: lines.join("\n"), whole: false, question: true };
+    return { subtitle: `${who} has ${more ? "questions" : "a question"}`, body: lines.join("\n"), whole: false };
   }
   const subject = toolSubject(request.input).trim();
   const whole = isWhole(request, subject);
@@ -94,7 +94,7 @@ export function describeApproval(request: ApprovalRequest): { subtitle: string; 
   const lines = whole ? [subject] : first ? [clip(more.length ? `${first} …` : first)] : [];
   if (request.reason) lines.push(clip(request.reason));
   if (!whole) lines.push("Open nimis to see all of it.");
-  return { subtitle: clip(`${who} wants to use ${toolLabel(request.toolName)}`), body: lines.join("\n"), whole, question: false };
+  return { subtitle: clip(`${who} wants to use ${toolLabel(request.toolName)}`), body: lines.join("\n"), whole };
 }
 
 /**
@@ -173,7 +173,9 @@ export class Notifier {
       const described = describeApproval(approval);
       ({ subtitle, body } = described);
       const deny = { label: "Deny", run: () => this.answer(approval.id, false) };
-      actions = described.question ? [open] : described.whole ? [{ label: "Allow", run: () => this.answer(approval.id, true) }, deny] : [deny, open];
+      // A question is answered in nimis, where its options are.
+      if (questionsIn(approval.toolName, approval.input)) actions = [open];
+      else actions = described.whole ? [{ label: "Allow", run: () => this.answer(approval.id, true) }, deny] : [deny, open];
     } else {
       body = attentionBody(reason, thread);
       actions = [open];

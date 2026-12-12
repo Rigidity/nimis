@@ -29,6 +29,7 @@ describe("questions", () => {
     await waitFor(() => t.statusOf(thread.id) === "idle", "the turn to finish");
     const tool = questionTool(t, thread.id);
     expect(toolCallState(tool, false, false)).toBe("output-available");
+    expect(tool.result?.isError).toBe(false);
     expect(tool.result?.text).toContain('"Which date library should I use?"="Day.js"');
     expect(tool.result?.text).toContain('"Which checks should run before each commit?"="Typecheck, Lint"');
   });
@@ -44,6 +45,12 @@ describe("questions", () => {
     const tool = questionTool(t, thread.id);
     expect(toolCallState(tool, false, false)).toBe("output-denied");
     expect(tool.result?.text).toBe(DISMISSED_MESSAGE);
+  });
+
+  it("won't allow a question without its answers", async () => {
+    const { t, request } = await asking();
+    expect(() => t.backend.resolveApproval(request.id, true)).toThrow(/Answer this question/);
+    expect(t.backend.pendingApprovals()).toHaveLength(1);
   });
 
   it("only answers questions", async () => {

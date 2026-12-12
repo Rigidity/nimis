@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answerText, checkAnswers, isQuestion, type Question, questionsOf } from "./questions";
+import { answerText, checkAnswers, type Question, questionsIn, questionsOf } from "./questions";
 
 const options = [
   { label: "A", description: "First" },
@@ -24,8 +24,10 @@ describe("questionsOf", () => {
     expect(questionsOf({ questions: [{ ...single, options: [{ description: "no label" }] }] })).toBeNull();
     // Answers are keyed by question text.
     expect(questionsOf({ questions: [single, single] })).toBeNull();
-    expect(isQuestion("AskUserQuestion", { questions: [single] })).toBe(true);
-    expect(isQuestion("Bash", { questions: [single] })).toBe(false);
+    // Picks are keyed by label.
+    expect(questionsOf({ questions: [{ ...single, options: [options[0], options[0]] }] })).toBeNull();
+    expect(questionsIn("AskUserQuestion", { questions: [single] })).toEqual([single]);
+    expect(questionsIn("Bash", { questions: [single] })).toBeNull();
   });
 });
 

@@ -38,6 +38,8 @@ export function questionsOf(input: unknown): Question[] | null {
       if (typeof label !== "string" || !label.trim()) return null;
       parsed.push({ label, description: typeof description === "string" ? description : "" });
     }
+    // A pick is recorded by its label, so two options with the same label couldn't be told apart.
+    if (new Set(parsed.map((o) => o.label)).size !== parsed.length) return null;
     questions.push({ question, header: typeof header === "string" ? header : "", options: parsed, multiSelect: multiSelect === true });
   }
   // The answers are keyed by question text, so two questions with the same text couldn't both be answered.
@@ -45,9 +47,9 @@ export function questionsOf(input: unknown): Question[] | null {
   return questions;
 }
 
-/** Whether a tool call is a question nimis can show the user as one. */
-export function isQuestion(toolName: string, input: unknown): boolean {
-  return toolName === QUESTION_TOOL && questionsOf(input) !== null;
+/** The questions a tool call asks, if it's an AskUserQuestion call nimis can show as one; otherwise null. */
+export function questionsIn(toolName: string, input: unknown): Question[] | null {
+  return toolName === QUESTION_TOOL ? questionsOf(input) : null;
 }
 
 /** One question's answer as the user gave it: the options picked, and their own text ("Other"). */

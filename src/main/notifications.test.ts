@@ -239,19 +239,16 @@ describe("describeApproval", () => {
       subtitle: "Claude wants to use Bash",
       body: "npm test",
       whole: true,
-      question: false,
     });
     expect(describeApproval(request({ input: { command: "printf 'a    b'" }, reason: "Writes inside .git" }))).toEqual({
       subtitle: "Claude wants to use Bash",
       body: "printf 'a    b'\nWrites inside .git",
       whole: true,
-      question: false,
     });
     expect(describeApproval(request({ agentId: "x", toolName: "Read", input: { file_path: "/a/b", limit: 10 } }))).toEqual({
       subtitle: "A sub-agent wants to use Read",
       body: "/a/b",
       whole: true,
-      question: false,
     });
     const long = "echo " + "a".repeat(64) + " && rm -r x";
     expect(long).toHaveLength(80);
@@ -263,7 +260,6 @@ describe("describeApproval", () => {
       subtitle: "Claude wants to use Bash",
       body: "git status …\nOpen nimis to see all of it.",
       whole: false,
-      question: false,
     });
     expect(describeApproval(request({ input: { command: "x".repeat(81) } })).whole).toBe(false);
     const long = describeApproval(request({ input: { command: "x".repeat(300) } }));
@@ -282,7 +278,6 @@ describe("describeApproval", () => {
       subtitle: "Claude wants to use AskUserQuestion",
       body: "Open nimis to see all of it.",
       whole: false,
-      question: false,
     });
     expect(describeApproval(request({ toolName: "mcp__github__merge_pull_request", input: { owner: "o", repo: "r", pullNumber: 1 } })).whole).toBe(false);
   });
@@ -293,13 +288,11 @@ describe("describeApproval", () => {
       subtitle: "Claude has a question",
       body: "Which library?\nOpen nimis to answer.",
       whole: false,
-      question: true,
     });
     expect(describeApproval(request({ agentId: "x", toolName: "AskUserQuestion", input: { questions: [ask("Which library?"), ask("Which port?"), ask("Tests?")] } }))).toEqual({
       subtitle: "A sub-agent has questions",
       body: "Which library?\nAnd 2 more. Open nimis to answer.",
       whole: false,
-      question: true,
     });
   });
 });

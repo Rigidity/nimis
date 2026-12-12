@@ -111,7 +111,7 @@ import { ImageFiles } from "./images";
 import { messageContent, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
 import type { AttentionReason, ChangeSection, ChangeTotals, DiskWorktree, PrStatus, PruneResult, ThreadChanges, WorktreeSize } from "@shared/types";
-import { checkAnswers, QUESTION_TOOL, type QuestionAnswers } from "@shared/questions";
+import { checkAnswers, questionsIn, type QuestionAnswers } from "@shared/questions";
 import { type AgentRunner, readTranscript, type RunnerFactory, type SafetyCheck, ThreadRunner, type TranscriptReader } from "./runner";
 import { answeredUuids, commandOf, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
@@ -3111,6 +3111,9 @@ export class Backend {
   }
 
   resolveApproval(id: string, allow: boolean, message?: string): void {
+    const pending = this.approvals.get(id);
+    // Allowing a question without its answers would run it with none; it's answered with answerQuestion.
+    if (allow && pending && questionsIn(pending.request.toolName, pending.request.input)) throw new Error("Answer this question rather than allowing it.");
     this.settleApproval(id, allow, message, true);
   }
 
@@ -3118,7 +3121,7 @@ export class Backend {
   answerQuestion(id: string, answers: QuestionAnswers): void {
     const pending = this.approvals.get(id);
     if (!pending) throw new Error("This question was already answered or cancelled.");
-    if (pending.request.toolName !== QUESTION_TOOL) throw new Error("This approval isn't a question.");
+    if (!questionsIn(pending.request.toolName, pending.request.input)) throw new Error("This approval isn't a question.");
     const checked = checkAnswers(pending.request.input, answers);
     this.settleApproval(id, true, undefined, true, { ...pending.request.input, answers: checked });
   }
