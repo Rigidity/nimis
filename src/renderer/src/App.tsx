@@ -61,7 +61,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { PromptInput, PromptInputBody, PromptInputFooter, PromptInputSubmit, PromptInputTextarea, PromptInputTools } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
-import { agentName, allModels, capabilities, PROVIDER_IDS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
+import { agentName, capabilities, modelGroups, PROVIDER_IDS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import { showError } from "./errors";
 import { LinkChips, LinksContext, RowLinks } from "./Links";
 import { jiraSites, linksLine } from "./linkView";
@@ -270,11 +270,8 @@ function ModelEffortMenu(props: {
  * A dropdown menu's model choices, grouped by provider when there's more than one, keeping a model
  * that isn't listed (set before the list changed) selectable under its provider.
  */
-export function ModelRadioGroups({ value, onChange, providers = PROVIDER_IDS }: { value: string; onChange: (model: string) => void; providers?: readonly ProviderId[] }) {
-  const unlisted = !allModels().some((m) => m.value === value);
-  return providers.map((provider, i) => {
-    const models = allModels([provider]);
-    if (unlisted && providerOfModel(value) === provider) models.push({ value, label: value, provider });
+function ModelRadioGroups({ value, onChange, providers = PROVIDER_IDS }: { value: string; onChange: (model: string) => void; providers?: readonly ProviderId[] }) {
+  return modelGroups(value, providers).map(({ provider, models }, i) => {
     return (
       <Fragment key={provider}>
         {i > 0 && <DropdownMenuSeparator />}

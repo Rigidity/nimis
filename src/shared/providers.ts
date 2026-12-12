@@ -13,16 +13,8 @@ export interface ModelChoice {
 export interface ProviderCapabilities {
   /** Fork a thread from one of its replies (see src/shared/forks.ts). */
   fork: boolean;
-  /** Sub-agents and background tasks the session reports, which can be stopped or moved to the background. */
-  tasks: boolean;
-  /** Fold a message into the running turn (steering) rather than waiting for it to end. */
-  steer: boolean;
-  /** Change the permission mode of a live session. */
-  livePermissionMode: boolean;
   /** Compact the conversation when asked (the /compact command). */
   compact: boolean;
-  /** Read the session's own transcript, so a turn cut off by a restart resumes without repeating messages. */
-  transcript: boolean;
 }
 
 export interface ProviderInfo {
@@ -53,7 +45,7 @@ export const PROVIDERS: Record<ProviderId, ProviderInfo> = {
     ],
     defaultModel: "claude-opus-5-5",
     utilityModel: "claude-haiku-5-5",
-    capabilities: { fork: true, tasks: true, steer: true, livePermissionMode: true, compact: true, transcript: true },
+    capabilities: { fork: true, compact: true },
   },
 };
 
@@ -67,7 +59,7 @@ export function isProviderId(value: unknown): value is ProviderId {
 }
 
 /** The provider that lists a model, or null for a model none of them lists. */
-export function listingProvider(model: string): ProviderId | null {
+function listingProvider(model: string): ProviderId | null {
   return PROVIDER_IDS.find((id) => PROVIDERS[id].models.some((m) => m.value === model)) ?? null;
 }
 
@@ -101,13 +93,24 @@ export function allModels(providers: readonly ProviderId[] = PROVIDER_IDS): (Mod
 }
 
 /**
- * Model choices for a picker: those of `providers` (every provider by default), each named with its
- * agent when there's more than one ("Codex · GPT-5.5"), keeping `current` selectable when it isn't
- * in the list (set before the list changed, say).
+ * Each of `providers`' models (every provider by default), by provider, keeping `current` selectable
+ * when no provider lists it (set before the list changed, say): it goes with the provider it belongs
+ * to, or the first one shown.
  */
-export function modelOptions(current: string | null, providers: readonly ProviderId[] = PROVIDER_IDS): { value: string; label: string }[] {
-  const models = allModels(providers).map(({ value, label, provider }) => ({ value, label: providers.length > 1 ? `${agentName(provider)} · ${label}` : label }));
-  return !current || models.some((m) => m.value === current) ? models : [...models, { value: current, label: current }];
+export function modelGroups(current: string | null, providers: readonly ProviderId[] = PROVIDER_IDS): { provider: ProviderId; models: ModelChoice[] }[] {
+  const unlisted = current && !listingProvider(current) ? current : null;
+  const home = providers.includes(providerOfModel(unlisted)) ? providerOfModel(unlisted) : providers[0];
+  return providers.map((provider) => ({
+    provider,
+    models: [...PROVIDERS[provider].models, ...(unlisted && provider === home ? [{ value: unlisted, label: unlisted }] : [])],
+  }));
+}
+
+/** modelGroups as one list for a select, each named with its agent when there's more than one ("Codex · GPT-5.5"). */
+export function modelOptions(current: string | null, providers: readonly ProviderId[] = PROVIDER_IDS): ModelChoice[] {
+  return modelGroups(current, providers).flatMap(({ provider, models }) =>
+    models.map(({ value, label }) => ({ value, label: providers.length > 1 ? `${agentName(provider)} · ${label}` : label })),
+  );
 }
 
 /** A readable name for a model id, falling back to the id itself. */

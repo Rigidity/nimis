@@ -17,7 +17,7 @@ export const MAX_IMAGE_BASE64 = 5 * 1024 * 1024;
 export const MAX_MESSAGE_IMAGES_BASE64 = 20 * 1024 * 1024;
 
 /** The image formats the Messages API takes, which are the ones nimis saves (IMAGE_EXTENSIONS). */
-type ImageMediaType = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+export type ImageMediaType = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
 
 /**
  * The image format base64 data really is, from its first bytes, or null if it's none the Messages

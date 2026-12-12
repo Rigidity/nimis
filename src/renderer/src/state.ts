@@ -48,7 +48,6 @@ export function useBackendState() {
       void api.pendingApprovals().then(setApprovals);
       void api.getSettings().then(setSettings);
       void api.listTemplates().then(setTemplates);
-      // A report that arrived while this was loading is newer than what it loaded (but not one from before a resync).
       // Per provider: one that reported while this was loading is newer than what it loaded (but not one from before a resync).
       void api.getUsage().then((loaded) => setUsage((live) => (resync ? { ...live, ...loaded } : { ...loaded, ...live })));
       void api.titlingThreads().then((ids) => setTitling(new Set(ids)));

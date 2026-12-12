@@ -1,11 +1,12 @@
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { BROWSER_TOOL_PREFIX, type BrowserState, type StoredEvent } from "@shared/types";
 import { DEMO_PAGES, FakeBrowserHost } from "../sandbox/fakeBrowser";
 import { makeProject, waitFor } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
 import { browserPartition } from "./browser";
+import { ImageFiles } from "./images";
 
 const BASE = "http://127.0.0.1:9/";
 
@@ -127,6 +128,26 @@ describe("the embedded browser", () => {
     };
     feedSdk(t.backend, thread.id, late);
     expect(existsSync(join(t.dir, "images", thread.id))).toBe(false);
+  });
+
+  it("stores an image it couldn't save as a placeholder, never as its data", async () => {
+    const t = await browsing();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
+    const save = vi.spyOn(ImageFiles.prototype, "save").mockReturnValue(null);
+    try {
+      const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } };
+      feedSdk(t.backend, thread.id, {
+        type: "user",
+        parent_tool_use_id: null,
+        message: { role: "user", content: [{ type: "tool_result", tool_use_id: "x", content: [{ type: "text", text: "Saved page.png" }, image] }] },
+      });
+    } finally {
+      save.mockRestore();
+    }
+    const stored = t.backend.getEvents(thread.id).at(-1)!.event;
+    expect(stored).toEqual({ kind: "tool-results", results: [{ toolId: "x", text: "Saved page.png\n[image]", isError: false }] });
+    expect(JSON.stringify(stored)).not.toContain("iVBORw0KGgo=");
   });
 
   it("closes the thread's page when the thread is settled or deleted", async () => {

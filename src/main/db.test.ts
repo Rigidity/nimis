@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -108,6 +108,28 @@ describe("Store", () => {
       const db = new DatabaseSync(copy);
       expect(db.prepare("SELECT count(*) AS n FROM events WHERE json_extract(json, '$.kind') = 'sdk'").get()).toEqual({ n: 5 });
       db.close();
+    });
+
+    it("rewrites a message nested deeper than SQLite's JSON functions read", () => {
+      const file = oldDatabase();
+      const before = new Store(file, MIGRATIONS.slice(0, neutral));
+      let deep: unknown = "z";
+      for (let i = 0; i < 1100; i++) deep = [deep];
+      const message = { type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id: "d", name: "Bash", input: { deep } }] } };
+      before.appendEvent("t", { kind: "sdk", message } as unknown as ThreadEvent);
+      const store = new Store(file);
+      expect(store.listEvents("t").at(-1)!.event).toMatchObject({ kind: "reply", blocks: [{ type: "tool", id: "d", name: "Bash" }] });
+      expect(store.listEvents("t").some((e) => (e.event.kind as string) === "sdk")).toBe(false);
+    });
+
+    it("runs again after a failed attempt, keeping the copy that attempt made", () => {
+      const file = oldDatabase();
+      // The copy a failed attempt left: the next one must neither fail on it nor replace it.
+      const copy = `${file}.before-migration-${neutral + 1}`;
+      writeFileSync(copy, "the first attempt's copy");
+      const store = new Store(file);
+      expect(store.listEvents("t").map((e) => e.event.kind)).toContain("turn-end");
+      expect(readFileSync(copy, "utf8")).toBe("the first attempt's copy");
     });
 
     it("makes no copy of a database with no events", () => {

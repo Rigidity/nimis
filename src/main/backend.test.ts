@@ -4160,3 +4160,19 @@ describe("threadModel", () => {
     expect(() => threadModel({ provider: "nope" as never }, settings)).toThrow(/isn't a provider nimis can run threads with/);
   });
 });
+
+describe("the utility model", () => {
+  it("names threads with the model Settings give, Haiku until they say otherwise", async () => {
+    const titler = new FakeTitler({ timeScale: 0.02 });
+    const generate = vi.spyOn(titler, "generate");
+    const t = await makeProject({ titler });
+    const first = await t.backend.createThread({ projectId: t.project.id, prompt: "fix the flaky test", workspace: "local" });
+    await waitFor(() => t.thread(first.id)?.titleSource === "auto", "the first name");
+    expect((generate.mock.calls.at(-1) as unknown[])[2]).toEqual({ provider: "claude", model: "claude-haiku-5-5" });
+    await t.backend.updateSettings({ utilityModel: "claude-sonnet-5-5" });
+    generate.mockClear();
+    await t.backend.regenerateTitle(first.id);
+    expect((generate.mock.calls.at(-1) as unknown[])[2]).toEqual({ provider: "claude", model: "claude-sonnet-5-5" });
+    t.backend.shutdown();
+  });
+});

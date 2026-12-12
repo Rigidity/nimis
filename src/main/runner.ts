@@ -78,7 +78,7 @@ export interface AgentRunner {
   /**
    * Sends a user message; `uuid` comes back in the `answers` of the turn-end that answered it.
    * Priority "next" asks the session to fold it into the running turn after the current step
-   * (steering), for a provider that can (see ProviderCapabilities.steer).
+   * (steering).
    */
   send(input: AgentInput, uuid: string, priority?: "next"): void;
   interrupt(): Promise<void>;

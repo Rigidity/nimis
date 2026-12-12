@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { DEFAULT_PROVIDER, isProviderId } from "@shared/providers";
-import { claudeRecord } from "./claude/events";
+import { claudeRecord, taskType } from "./claude/events";
 import type {
   TaskType,
   EffortLevel,
@@ -316,7 +316,7 @@ function replyText(json: string): string {
 function neutralTaskType(type: unknown): TaskType | undefined {
   if (typeof type !== "string") return undefined;
   if (type === "agent" || type === "command" || type === "workflow" || type === "other") return type;
-  return type === "local_agent" ? "agent" : type === "local_bash" ? "command" : type === "local_workflow" ? "workflow" : "other";
+  return taskType(type);
 }
 
 function neutralLostTasks<T extends { type?: unknown }>(tasks: T[]): T[] {
@@ -339,7 +339,11 @@ const NEUTRALIZE_BATCH = 500;
  */
 export function neutralizeEvents(db: DatabaseSync): void {
   const select = db.prepare(
-    `SELECT rowid AS n, json FROM events WHERE rowid > ? AND json_valid(json) AND json_extract(json, '$.kind') IN ('sdk', 'resumed') ORDER BY rowid LIMIT ${NEUTRALIZE_BATCH}`,
+    // SQLite's JSON functions refuse JSON nested past its depth limit (a tool's input can be), so
+    // those rows are read here and parsed in JS, where they're fine.
+    `SELECT rowid AS n, json FROM events
+     WHERE rowid > ? AND CASE WHEN json_valid(json) THEN json_extract(json, '$.kind') IN ('sdk', 'resumed') ELSE 1 END
+     ORDER BY rowid LIMIT ${NEUTRALIZE_BATCH}`,
   );
   const update = db.prepare("UPDATE events SET json = ? WHERE rowid = ?");
   const remove = db.prepare("DELETE FROM events WHERE rowid = ?");
@@ -348,7 +352,13 @@ export function neutralizeEvents(db: DatabaseSync): void {
     if (!rows.length) break;
     for (const row of rows) {
       last = row.n as number;
-      const event = JSON.parse(row.json as string) as { kind: string; message?: unknown; lostTasks?: { type?: unknown }[] };
+      let event: { kind?: unknown; message?: unknown; lostTasks?: { type?: unknown }[] };
+      try {
+        event = JSON.parse(row.json as string);
+      } catch {
+        continue;
+      }
+      if (event?.kind !== "sdk" && event?.kind !== "resumed") continue;
       if (event.kind === "resumed") {
         if (event.lostTasks?.length) update.run(JSON.stringify({ ...event, lostTasks: neutralLostTasks(event.lostTasks) }), last);
         continue;

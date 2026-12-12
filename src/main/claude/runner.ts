@@ -9,6 +9,7 @@ import {
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { BROWSER_SERVER, type EffortLevel, type PermissionMode, type Thread } from "@shared/types";
+import type { ImageMediaType } from "../attachments";
 import { BROWSER_INSTRUCTIONS } from "../browserTools";
 import { NIMIS_SERVER } from "../mcp";
 import type { Transcript } from "../resume";
@@ -206,8 +207,6 @@ function toPermissionResult(decision: ApprovalDecision): PermissionResult {
 
 type MessageContent = SDKUserMessage["message"]["content"];
 type ContentBlock = Exclude<MessageContent, string>[number];
-/** The image formats the Messages API takes, which are the ones nimis saves (IMAGE_EXTENSIONS). */
-type ImageMediaType = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
 
 /** A message as Claude Code is sent it: its text alone, or its images as image blocks, then its text. */
 export function claudeContent(input: AgentInput): MessageContent {

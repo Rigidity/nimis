@@ -1527,35 +1527,11 @@ export function replyText(event: ThreadEvent | null | undefined, separator = "\n
   return event.blocks.flatMap((b) => (b.type === "text" && b.text ? [b.text] : [])).join(separator);
 }
 
-/** The text of a tool_result block's content: its text blocks, "[image]" for images, JSON for anything else. */
-export function toolResultText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    return content
-      .map((c: { type?: unknown; text?: unknown }) => (c?.type === "text" ? String(c.text) : c?.type === "image" ? "[image]" : JSON.stringify(c)))
-      .join("\n");
-  }
-  return content == null ? "" : JSON.stringify(content, null, 2);
-}
-
 /** The image formats the timeline shows (raster only: no SVG), and the extension nimis saves each as. */
 export const IMAGE_EXTENSIONS: Readonly<Record<string, string>> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
 
 export function isShownImageType(mediaType: unknown): mediaType is string {
   return typeof mediaType === "string" && Object.hasOwn(IMAGE_EXTENSIONS, mediaType);
-}
-
-/**
- * An image block's media type and base64 data: in the Messages API's shape (`source: { type:
- * "base64", media_type, data }`) or MCP's (`data`, `mimeType`). Null for anything else, including
- * images given by URL. Stored blocks have empty data (see `withoutImageData`).
- */
-export function imageBlockData(block: unknown): { shape: "source" | "mcp"; mediaType: unknown; data: string } | null {
-  const b = block as { type?: unknown; source?: { type?: unknown; media_type?: unknown; data?: unknown }; data?: unknown; mimeType?: unknown } | null;
-  if (b?.type !== "image") return null;
-  if (b.source?.type === "base64" && typeof b.source.data === "string") return { shape: "source", mediaType: b.source.media_type, data: b.source.data };
-  if (typeof b.data === "string") return { shape: "mcp", mediaType: b.mimeType, data: b.data };
-  return null;
 }
 
 /**

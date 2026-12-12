@@ -6,7 +6,6 @@ import {
   snoozeLabel,
   replyText,
   toolResultImages,
-  toolResultText,
   usageAt,
   placePage,
   viewportLayout,
@@ -115,14 +114,6 @@ describe("toolResultImages", () => {
       { kind: "inline", url: "data:image/jpeg;base64,BBB" },
     ]);
     expect(toolResultImages({}, "t")).toEqual([]);
-  });
-
-  it("leaves a placeholder in the text the backend's link detection reads", () => {
-    const content = [
-      { type: "text", text: "Saved page.png" },
-      { type: "image", source: { type: "base64", media_type: "image/png", data: "AAA" } },
-    ];
-    expect(toolResultText(content)).toBe("Saved page.png\n[image]");
   });
 });
 

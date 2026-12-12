@@ -4,14 +4,12 @@
 
 import {
   isShownImageType,
-  imageBlockData,
   type ReplyBlock,
   type StoredImage,
   type TaskEvent,
   type TaskStatus,
   type TaskType,
   type ToolResult,
-  toolResultText,
   type UsageWindow,
 } from "@shared/types";
 import type { AgentEvent, AgentRecord } from "../runner";
@@ -23,6 +21,30 @@ const str = (v: unknown): string | undefined => (typeof v === "string" ? v : und
 const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 /** A non-empty string, or undefined. */
 const id = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
+
+/** The text of a tool_result block's content: its text blocks, "[image]" for images, JSON for anything else. */
+export function toolResultText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((c: { type?: unknown; text?: unknown }) => (c?.type === "text" ? String(c.text) : c?.type === "image" ? "[image]" : JSON.stringify(c)))
+      .join("\n");
+  }
+  return content == null ? "" : JSON.stringify(content, null, 2);
+}
+
+/**
+ * An image block's media type and base64 data: in the Messages API's shape (`source: { type:
+ * "base64", media_type, data }`) or MCP's (`data`, `mimeType`). Null for anything else, including
+ * images given by URL.
+ */
+export function imageBlockData(block: unknown): { shape: "source" | "mcp"; mediaType: unknown; data: string } | null {
+  const b = block as { type?: unknown; source?: { type?: unknown; media_type?: unknown; data?: unknown }; data?: unknown; mimeType?: unknown } | null;
+  if (b?.type !== "image") return null;
+  if (b.source?.type === "base64" && typeof b.source.data === "string") return { shape: "source", mediaType: b.source.media_type, data: b.source.data };
+  if (typeof b.data === "string") return { shape: "mcp", mediaType: b.mimeType, data: b.data };
+  return null;
+}
 
 /** Fields set only when they have a value, so stored events stay small. */
 function defined<T extends object>(o: T): T {
@@ -55,7 +77,7 @@ function reportedTurnCost(result: Obj): number | undefined {
 }
 
 /** Claude Code's task types, as nimis's. Remote agents and anything newer are "other". */
-function taskType(type: unknown): TaskType | undefined {
+export function taskType(type: unknown): TaskType | undefined {
   if (type === undefined) return undefined;
   if (type === "local_agent") return "agent";
   if (type === "local_bash") return "command";

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Thread } from "@shared/types";
 import type { NimisMcp } from "../mcp";
+import type { RunnerHooks } from "../runner";
 
 // ClaudeRunner is the only code that hands a thread's settings to Claude Code, so pin what it
 // passes to the SDK. A stand-in session records the options and the calls it gets.
@@ -113,7 +114,7 @@ describe("ClaudeRunner", () => {
   });
 
   it("forwards sub-agents' whole chat, their controls, and which sub-agent asks for approval", async () => {
-    const requestApproval = vi.fn(async () => ({ allow: true as const, input: { command: "ls -a" } }));
+    const requestApproval = vi.fn<RunnerHooks["requestApproval"]>(async () => ({ allow: true, input: { command: "ls -a" } }));
     const nimis: NimisMcp = { server: vi.fn(() => ({}) as unknown as ReturnType<NimisMcp["server"]>), call: async () => ({ content: [] }) };
     const runner = new ClaudeRunner(thread, { onEvent: () => {}, requestApproval, onExit: () => {}, nimis });
     expect(session.options).toMatchObject({ forwardSubagentText: true });
@@ -125,6 +126,9 @@ describe("ClaudeRunner", () => {
     expect(requestApproval).toHaveBeenCalledWith("Bash", { command: "ls" }, "toolu_1", "asks", signal, "task_1", null);
     await canUseTool("Bash", { command: "rm -rf x" }, { signal, toolUseID: "toolu_3", decisionReason: "dangerous rm", decisionReasonType: "safetyCheck" });
     expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "rm -rf x" }, "toolu_3", "dangerous rm", signal, undefined, "check");
+    // A denial goes back with its reason, so the tool doesn't run and Claude is told why.
+    requestApproval.mockResolvedValueOnce({ allow: false, message: "The user said no." });
+    expect(await canUseTool("Bash", { command: "rm -rf y" }, { signal, toolUseID: "toolu_4" })).toEqual({ behavior: "deny", message: "The user said no." });
 
     await runner.stopTask("task_1");
     expect(session.stopTask).toHaveBeenCalledWith("task_1");
