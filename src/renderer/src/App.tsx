@@ -97,6 +97,7 @@ import { OptionSelect, pillTrigger } from "./OptionSelect";
 import { useBackendState, useThreadEvents } from "./state";
 import { touchScreen, useNarrow } from "./narrow";
 import { useSwipeBack } from "./swipeBack";
+import { phoneBack } from "./phoneBack";
 import { RemoteAccessCard } from "./RemoteAccess";
 import { applyPresets, insertAt, type PromptTemplate, templatesFor } from "@shared/templates";
 import { SnippetMenu, TemplateMenu, TemplatesSettings, useTemplateFill } from "./Templates";
@@ -138,7 +139,7 @@ type View =
    */
   | { kind: "new-thread"; projectId: string; workspace?: Workspace; request: number; templateId?: string; fork?: { threadId: string; seq: number } }
   | { kind: "project-settings"; projectId: string }
-  /** `section` is the part of the page to show. */
+  /** `section` is the part of the page to show. Without one, it's General, or on a phone the list of sections. */
   | { kind: "settings"; section?: SettingsSection }
   | { kind: "schedules" }
   | { kind: "usage-history" };
@@ -943,12 +944,12 @@ export function App() {
 
   // On a phone, the sidebar fills the screen until something is opened, which then fills it in turn.
   const showMain = !narrow || view.kind !== "empty";
-  // There, swiping right across a thread goes back to the sidebar, like the Threads button. Only a
-  // thread: Settings and the other forms keep unsaved edits that leaving would throw away.
+  // There, the back button (and, where it's safe, a swipe right) goes back to the sidebar, or from a
+  // section of Settings to the list of them.
   const main = useRef<HTMLElement>(null);
-  // On a phone, swiping right leaves a thread for the list, or a section of Settings for the list of sections.
-  const settingsSection = view.kind === "settings" && view.section !== undefined;
-  useSwipeBack(main, narrow && (view.kind === "thread" || settingsSection), () => setView(settingsSection ? { kind: "settings" } : { kind: "empty" }));
+  const back = phoneBack(view);
+  const goBack = () => setView(back.to === "settings" ? { kind: "settings" } : { kind: "empty" });
+  useSwipeBack(main, narrow && back.swipe, goBack);
 
   return (
     <div className="flex h-full">
@@ -1155,16 +1156,9 @@ export function App() {
       <main ref={main} className={cn("relative flex min-w-0 flex-1 flex-col", !showMain && "hidden")}>
         {narrow && view.kind !== "empty" && (
           <div className="flex shrink-0 items-center border-b px-1.5 py-1">
-            {view.kind === "settings" && view.section ? (
-              // A section of Settings goes back to the list of them.
-              <Button variant="ghost" size="sm" onClick={() => setView({ kind: "settings" })}>
-                <ChevronLeft /> Settings
-              </Button>
-            ) : (
-              <Button variant="ghost" size="sm" onClick={() => setView({ kind: "empty" })}>
-                <ChevronLeft /> Threads
-              </Button>
-            )}
+            <Button variant="ghost" size="sm" onClick={goBack}>
+              <ChevronLeft /> {back.label}
+            </Button>
           </div>
         )}
         {view.kind === "empty" && (
