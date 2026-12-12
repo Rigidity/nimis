@@ -56,7 +56,7 @@ export function SettingRow({
   stacked?: boolean;
 }) {
   return (
-    <div className={cn("flex gap-6 px-4.5 py-3.5 not-first:border-t max-md:flex-col max-md:gap-2.5", stacked ? "flex-col gap-2.5" : "items-center")}>
+    <div className={cn("flex gap-6 px-4.5 py-3.5 not-first:border-t max-md:flex-col max-md:gap-2.5", stacked ? "flex-col gap-2.5" : "items-center max-md:items-stretch")}>
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1">
           <Label htmlFor={id} className="font-medium">

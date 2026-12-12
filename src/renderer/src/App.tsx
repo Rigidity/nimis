@@ -2331,6 +2331,7 @@ function SettingsView({
   const [saved, flash] = useFlash();
   const [active, setActive] = useState<SettingsSection>(section ?? "general");
   const scroller = useRef<HTMLDivElement>(null);
+  const nav = useRef<HTMLUListElement>(null);
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setDraft((d) => ({ ...d, [key]: value }));
   /** To warn when voice input can't work: whisper.cpp isn't installed. */
   const speech = useSpeechState();
@@ -2338,6 +2339,11 @@ function SettingsView({
   useEffect(() => {
     if (section) setActive(section);
   }, [section]);
+
+  // On a narrow screen the menu is a row that scrolls sideways; keep the open section in it.
+  useEffect(() => {
+    nav.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [active]);
 
   const show = (id: SettingsSection) => {
     setActive(id);
@@ -2698,7 +2704,7 @@ function SettingsView({
       <div className="mx-auto flex w-full max-w-236 items-start gap-10 px-6 pt-13 pb-10 max-md:flex-col max-md:items-stretch max-md:gap-4 max-md:px-4 max-md:pt-4">
         <nav aria-label="Settings sections" className="w-48 shrink-0 md:sticky md:top-13 max-md:w-full">
           <h1 className="mb-4 px-2.5 text-xl font-semibold tracking-tight max-md:mb-3 max-md:px-0">Settings</h1>
-          <ul className="flex flex-col gap-0.5 max-md:-mx-4 max-md:flex-row max-md:overflow-x-auto max-md:px-4 max-md:pb-1">
+          <ul ref={nav} className="flex flex-col gap-0.5 max-md:-mx-4 max-md:flex-row max-md:overflow-x-auto max-md:px-4 max-md:pb-1">
             {SETTINGS_SECTIONS.map(({ id, label, icon: Icon }) => (
               <li key={id} className="shrink-0">
                 <button
