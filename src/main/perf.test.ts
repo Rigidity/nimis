@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { MainPerfSampler } from "./perf";
+import { MainPerfSampler, startCpuProfile } from "./perf";
 
 describe("MainPerfSampler", () => {
   let sampler: MainPerfSampler | undefined;
@@ -25,5 +25,18 @@ describe("MainPerfSampler", () => {
     const stats = sampler.stats();
     expect(stats.eventLoop.max).toBeGreaterThan(100);
     expect(stats.processes).toBeNull();
+  });
+});
+
+describe("startCpuProfile", () => {
+  it("names the function that kept the process busy", async () => {
+    const stop = await startCpuProfile();
+    (function busyForAWhile() {
+      const until = Date.now() + 60;
+      while (Date.now() < until);
+    })();
+    const profile = (await stop()) as { nodes: { callFrame: { functionName: string } }[]; samples: number[] };
+    expect(profile.samples.length).toBeGreaterThan(10);
+    expect(profile.nodes.map((n) => n.callFrame.functionName)).toContain("busyForAWhile");
   });
 });

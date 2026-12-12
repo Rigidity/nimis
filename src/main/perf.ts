@@ -57,3 +57,26 @@ export class MainPerfSampler {
     this.idle = null;
   }
 }
+
+/**
+ * Starts a CPU profile of this process's JavaScript (the backend, in the app's main process), for
+ * the performance monitor's trace. Resolves with a function that stops it and returns the profile,
+ * in the .cpuprofile format Chrome's DevTools and speedscope open.
+ */
+export async function startCpuProfile(): Promise<() => Promise<object>> {
+  const { Session } = await import("node:inspector/promises");
+  const session = new Session();
+  session.connect();
+  await session.post("Profiler.enable");
+  // Every 1 ms, so a 50 ms stall shows as about 50 samples of whatever caused it.
+  await session.post("Profiler.setSamplingInterval", { interval: 1000 });
+  await session.post("Profiler.start");
+  return async () => {
+    try {
+      const { profile } = await session.post("Profiler.stop");
+      return profile;
+    } finally {
+      session.disconnect();
+    }
+  };
+}
