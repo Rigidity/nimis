@@ -1,4 +1,4 @@
-import { AlarmClock, AlarmClockOff, ArrowUp, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, FileDiff, FolderPlus, GitBranch, GitFork, Globe, HardDrive, MessageSquare, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, FileDiff, FileText, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, MessageSquare, MessageSquarePlus, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { type CSSProperties, type DragEvent, Fragment, memo, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { FileUIPart } from "ai";
@@ -138,7 +138,7 @@ type View =
   | { kind: "new-thread"; projectId: string; workspace?: Workspace; request: number; templateId?: string; fork?: { threadId: string; seq: number } }
   | { kind: "project-settings"; projectId: string }
   /** `section` is a part of the page to scroll to. */
-  | { kind: "settings"; section?: "templates" }
+  | { kind: "settings"; section?: SettingsSection }
   | { kind: "schedules" }
   | { kind: "usage-history" };
 
@@ -2279,6 +2279,32 @@ function ProjectSettings({ project }: { project: Project }) {
   );
 }
 
+/** The parts of the Settings page, in the order its side menu lists them. */
+const SETTINGS_SECTIONS = [
+  { id: "general", label: "General", icon: SlidersHorizontal, description: "Where worktrees go and what opens them." },
+  { id: "new-threads", label: "New threads", icon: MessageSquarePlus, description: "What new threads start with. Each thread can change them." },
+  { id: "threads", label: "Threads", icon: MessagesSquare, description: "Naming, snoozing and cleaning up threads." },
+  { id: "github", label: "GitHub & Jira", icon: GitPullRequest, description: "Linking threads to issues, PRs and tickets, and following up on them." },
+  { id: "notifications", label: "Notifications", icon: Bell, description: "When a thread finishes, fails or asks to approve a tool call. Not for the thread you're looking at." },
+  { id: "usage", label: "Usage", icon: Gauge, description: "Plan limits, and where usage went." },
+  { id: "voice", label: "Voice input", icon: Mic, description: "Talk into the composer. Transcribed on this computer; recordings never leave it." },
+  { id: "templates", label: "Templates", icon: FileText, description: "Prompts to start threads from, and snippets to insert into replies. Saved as you change them." },
+  { id: "disk", label: "Disk", icon: HardDrive, description: "The worktrees nimis made, and the space they take." },
+  { id: "remote-access", label: "Remote access", icon: Smartphone, description: "Use nimis from your phone or another computer. Changes apply at once." },
+] as const;
+
+export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]["id"];
+
+/** A warning under a setting's description, for a choice with a cost. */
+function SettingWarning({ children }: { children: ReactNode }) {
+  return (
+    <span className="mt-1 flex gap-1.5 text-warning">
+      <TriangleAlert className="mt-px size-3.5 shrink-0" />
+      <span>{children}</span>
+    </span>
+  );
+}
+
 /**
  * `onPlan`: a session has reported plan usage. Without it (an API key login, or none reported yet)
  * there's nothing to stop work at.
@@ -2298,7 +2324,7 @@ function SettingsView({
   onSaved: (s: Settings) => void;
   templates: PromptTemplate[];
   projects: Project[];
-  section?: "templates";
+  section?: SettingsSection;
   onOpenThread: (threadId: string) => void;
   onOpenUsageHistory: () => void;
 }) {
@@ -2306,13 +2332,20 @@ function SettingsView({
   /** A snooze length typed but not added yet; Save adds it. */
   const [snoozeText, setSnoozeText] = useState("");
   const [saved, flash] = useFlash();
+  const [active, setActive] = useState<SettingsSection>(section ?? "general");
+  const scroller = useRef<HTMLDivElement>(null);
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setDraft((d) => ({ ...d, [key]: value }));
   /** To warn when voice input can't work: whisper.cpp isn't installed. */
   const speech = useSpeechState();
 
   useEffect(() => {
-    if (section) document.getElementById(section)?.scrollIntoView({ block: "start" });
+    if (section) setActive(section);
   }, [section]);
+
+  const show = (id: SettingsSection) => {
+    setActive(id);
+    scroller.current?.scrollTo({ top: 0 });
+  };
 
   // nimis may have filled in a setting since the app loaded them (the Jira site, say).
   useEffect(() => {
@@ -2323,12 +2356,18 @@ function SettingsView({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the page opens
   }, []);
 
+  /** Changes not saved yet, wherever on the page they were made. */
+  const dirty = snoozeText.trim() !== "" || (Object.keys(draft) as (keyof Settings)[]).some((key) => JSON.stringify(draft[key]) !== JSON.stringify(settings[key]));
+
   const save = async () => {
     let toSave = draft;
     // A length typed and not added is meant to be saved too; one that won't do stops the save.
     if (snoozeText.trim()) {
       const added = addSnoozeLength(draft.snoozeMinutes, snoozeText);
-      if ("problem" in added && !/already there/.test(added.problem)) return showError(added.problem);
+      if ("problem" in added && !/already there/.test(added.problem)) {
+        show("threads");
+        return showError(added.problem);
+      }
       if ("lengths" in added) toSave = { ...draft, snoozeMinutes: added.lengths };
       setSnoozeText("");
     }
@@ -2345,236 +2384,358 @@ function SettingsView({
     }
   };
 
-  return (
-    <FormPage title="Settings" subtitle="Defaults for new threads and worktrees.">
-      <Card className="gap-0 py-0">
-        <SettingRow id="branch-prefix" title="Branch prefix" description="Prepended to the branch nimis creates for each worktree.">
-          <Input id="branch-prefix" className="font-mono text-xs" value={draft.branchPrefix} onChange={(e) => set("branchPrefix", e.target.value)} />
-        </SettingRow>
-        <SettingRow id="worktrees-dir" title="Worktrees folder" description="Each project gets a subfolder here.">
-          <Input id="worktrees-dir" className="font-mono text-xs" value={draft.worktreesDir} onChange={(e) => set("worktreesDir", e.target.value)} />
-        </SettingRow>
-        <SettingRow title="Default model" description="The model new threads start with. You can pick another per thread.">
-          <ModelSelect value={draft.defaultModel} onChange={(v) => set("defaultModel", v)} />
-        </SettingRow>
-        <SettingRow title="Default permissions" description="How new threads handle tool calls. You can change it per thread.">
-          <PermissionSelect value={draft.defaultPermissionMode} onChange={(v) => set("defaultPermissionMode", v)} />
-        </SettingRow>
-        <SettingRow
-          title="Safety checks in bypass mode"
-          description={
-            <>
-              Even in Bypass permissions, Claude Code still asks before some risky calls: writing to <code>.git</code>, <code>.claude</code> or shell
-              config files, a dangerous <code>rm</code>, and the like. Choose whether nimis asks you, approves them or rejects them. Everything else
-              still asks: questions Claude asks you, your own <code>permissions.ask</code> rules and your hooks, except when a safety check flags the same
-              call. Calls answered this way are marked in the thread.
-              {draft.bypassAsks === "approve" && (
-                <span className="mt-1.5 flex gap-1.5 text-warning">
-                  <TriangleAlert className="mt-px size-3.5 shrink-0" />
-                  <span>
-                    Claude Code's own safety checks will no longer stop a thread in Bypass permissions: a mistaken or prompt-injected command can delete
-                    files outside the worktree, rewrite git history or change your shell and Claude Code settings without you seeing it first. Removals Claude
+  const discard = () => {
+    setDraft(settings);
+    setSnoozeText("");
+  };
+
+  const current = SETTINGS_SECTIONS.find((s) => s.id === active) ?? SETTINGS_SECTIONS[0];
+
+  const content = (() => {
+    switch (current.id) {
+      case "general":
+        return (
+          <>
+            <Card className="gap-0 py-0">
+              <SettingRow id="branch-prefix" title="Branch prefix" description="Starts the name of the branch each worktree gets.">
+                <Input id="branch-prefix" className="font-mono text-xs" value={draft.branchPrefix} onChange={(e) => set("branchPrefix", e.target.value)} />
+              </SettingRow>
+              <SettingRow id="worktrees-dir" title="Worktrees folder" description="Where worktrees go, in a subfolder per project.">
+                <Input id="worktrees-dir" className="font-mono text-xs" value={draft.worktreesDir} onChange={(e) => set("worktreesDir", e.target.value)} />
+              </SettingRow>
+              <OpenAppSetting target="editor" draft={draft} set={set} />
+              <OpenAppSetting target="terminal" draft={draft} set={set} />
+              <SettingRow
+                id="resume-on-launch"
+                title="Resume interrupted threads"
+                description="Threads that were working when nimis quit carry on when it starts."
+                details={
+                  <>
+                    <p>Also threads waiting on background tasks the quit ended. They carry on without waiting for a message.</p>
+                    <p>Turns they finish use your plan or API credit as usual.</p>
+                  </>
+                }
+              >
+                <Checkbox id="resume-on-launch" checked={draft.resumeOnLaunch} onCheckedChange={(v) => set("resumeOnLaunch", v === true)} />
+              </SettingRow>
+            </Card>
+            <RelaunchCard />
+          </>
+        );
+      case "new-threads":
+        return (
+          <Card className="gap-0 py-0">
+            <SettingRow title="Model">
+              <ModelSelect value={draft.defaultModel} onChange={(v) => set("defaultModel", v)} />
+            </SettingRow>
+            <SettingRow title="Permissions" description="How tool calls are handled.">
+              <PermissionSelect value={draft.defaultPermissionMode} onChange={(v) => set("defaultPermissionMode", v)} />
+            </SettingRow>
+            <SettingRow title="Reasoning effort" description="How much threads think before answering.">
+              <EffortSelect value={draft.defaultEffort} onChange={(v) => set("defaultEffort", v)} />
+            </SettingRow>
+            <SettingRow
+              title="Safety checks in bypass mode"
+              description={
+                <>
+                  Risky calls Claude Code still asks about in Bypass permissions.
+                  {draft.bypassAsks === "approve" && (
+                    <SettingWarning>A mistaken or prompt-injected command can change files outside the worktree without you seeing it first.</SettingWarning>
+                  )}
+                  {draft.bypassAsks === "reject" && <SettingWarning>Threads that need one of these calls are refused, and have to work around it or stop.</SettingWarning>}
+                </>
+              }
+              details={
+                <>
+                  <p>
+                    Even in Bypass permissions, Claude Code asks before some risky calls: writing to <code>.git</code>, <code>.claude</code> or shell config files, a
+                    dangerous <code>rm</code>, and the like. Calls answered this way are marked in the thread.
+                  </p>
+                  <p>
+                    Everything else still asks: questions Claude asks you, your own <code>permissions.ask</code> rules and your hooks, except when a safety check flags
+                    the same call.
+                  </p>
+                  <p>
+                    Approving them lets a thread delete files outside the worktree, rewrite git history or change your shell and Claude Code settings. Removals Claude
                     Code recognizes as wiping your home folder, the filesystem root or another top-level folder are still rejected.
-                  </span>
-                </span>
-              )}
-              {draft.bypassAsks === "reject" && (
-                <span className="mt-1.5 flex gap-1.5 text-warning">
-                  <TriangleAlert className="mt-px size-3.5 shrink-0" />
-                  <span>
-                    Threads that need one of these calls (editing a git hook or <code>.claude</code> settings, say) will be refused and have to work around
-                    it or stop.
-                  </span>
-                </span>
-              )}
-            </>
-          }
-        >
-          <OptionSelect label="Safety checks in bypass mode" options={BYPASS_ASKS} value={draft.bypassAsks} onChange={(v) => set("bypassAsks", v)} />
-        </SettingRow>
-        <SettingRow title="Default reasoning effort" description="How much new threads think before answering. You can change it per thread at any time.">
-          <EffortSelect value={draft.defaultEffort} onChange={(v) => set("defaultEffort", v)} />
-        </SettingRow>
-        <SettingRow
-          id="auto-title"
-          title="Name threads automatically"
-          description="Haiku names each thread from what it's about and renames it as the work moves on. Names you set yourself are never changed. Regenerating a name works either way."
-        >
-          <Checkbox id="auto-title" checked={draft.autoTitle} onCheckedChange={(v) => set("autoTitle", v === true)} />
-        </SettingRow>
-        <SettingRow title="Rename open threads" description="Generates a new name now for every thread that isn't settled. Names you set yourself are kept.">
-          <RenameOpenThreadsButton />
-        </SettingRow>
-        <SettingRow
-          title="Name length"
-          description="The most words a generated name may have. Branch names for new worktrees are shorter still. Applies the next time a thread is named."
-        >
-          <OptionSelect label="Name length" options={TITLE_LENGTHS} value={String(draft.titleMaxWords)} onChange={(v) => set("titleMaxWords", Number(v))} />
-        </SettingRow>
-        <SettingRow
-          id="auto-link"
-          title="Link issues and PRs automatically"
-          description="Links the GitHub issues and PRs and Jira tickets a thread works on or reviews, from your messages and the gh, GitHub and Atlassian tools it uses. Links you add, change or remove yourself are left alone."
-        >
-          <Checkbox id="auto-link" checked={draft.autoLink} onCheckedChange={(v) => set("autoLink", v === true)} />
-        </SettingRow>
-        <SettingRow
-          id="auto-settle-merged"
-          title="Settle threads when their PRs are done"
-          description="Settles a thread once every PR linked to it has been merged or closed, when it isn't working on anything. nimis checks linked issues and PRs with your gh login every minute (every 20 seconds while a PR's checks run) and after each turn. Linking a PR that's already merged doesn't settle a thread."
-        >
-          <Checkbox id="auto-settle-merged" checked={draft.autoSettleMerged} onCheckedChange={(v) => set("autoSettleMerged", v === true)} />
-        </SettingRow>
-        <SettingRow
-          id="notify-pr-activity"
-          title="Tell threads about failed checks, review comments and conflicts"
-          description="When checks fail, a reviewer requests changes, new review comments arrive or the base branch moves on and conflicts with a PR a thread is implementing (opened from its branch, or marked as implementing by you or an agent), nimis sends the thread a message about it, so it can fix them. Each message starts a turn. Checks, reviews and conflicts show on linked PRs either way, and a new conflict calls you over to the thread when this is off."
-        >
-          <Checkbox id="notify-pr-activity" checked={draft.notifyPrActivity} onCheckedChange={(v) => set("notifyPrActivity", v === true)} />
-        </SettingRow>
-        <SettingRow
-          id="jira-site"
-          title="Jira site"
-          description="Where Jira tickets open, and what lets nimis recognize ticket keys like ABC-123 in your messages. Filled in from the first Atlassian link nimis sees."
-        >
-          <Input
-            id="jira-site"
-            className="font-mono text-xs"
-            placeholder="https://acme.atlassian.net"
-            value={draft.jiraSite}
-            onChange={(e) => set("jiraSite", e.target.value)}
-          />
-        </SettingRow>
-        <SettingRow
-          id="clean-up-settled"
-          title="Clean up settled threads"
-          description="Deletes a settled thread, with its worktree and branch, once it has been settled this long. A thread whose worktree has work that would be lost is kept, as is a branch with unmerged commits. Changing the delay applies to threads already settled."
-        >
-          <div className="flex items-center gap-3">
-            <Checkbox id="clean-up-settled" checked={draft.cleanUpSettled} onCheckedChange={(v) => set("cleanUpSettled", v === true)} />
-            <Select
-              value={String(draft.cleanUpSettledAfterHours)}
-              onValueChange={(v) => set("cleanUpSettledAfterHours", Number(v))}
-              disabled={!draft.cleanUpSettled}
+                  </p>
+                </>
+              }
             >
-              <SelectTrigger className="flex-1" aria-label="Clean up after">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {(CLEANUP_DELAYS.some((d) => d.value === draft.cleanUpSettledAfterHours)
-                  ? CLEANUP_DELAYS
-                  : // A delay set outside these options (through the API) is still shown, in hours.
-                    [...CLEANUP_DELAYS, { value: draft.cleanUpSettledAfterHours, label: `${draft.cleanUpSettledAfterHours} hours` }]
-                ).map((d) => (
-                  <SelectItem key={d.value} value={String(d.value)}>
-                    After {d.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </SettingRow>
-        <SettingRow
-          id="snooze-length"
-          title="Snooze lengths"
-          description="The choices Snooze offers. A snoozed thread keeps working, out of the way in its project's Snoozed section, and comes back to the top when the time is up, when it needs an approval, or when you write to it."
-          stacked
-        >
-          <SnoozeLengths value={draft.snoozeMinutes} onChange={(v) => set("snoozeMinutes", v)} text={snoozeText} onTextChange={setSnoozeText} />
-        </SettingRow>
-        <OpenAppSetting target="editor" draft={draft} set={set} />
-        <OpenAppSetting target="terminal" draft={draft} set={set} />
-        <SettingRow
-          id="resume-on-launch"
-          title="Resume interrupted threads"
-          description="When nimis starts, threads that were working when it quit, or waiting on background tasks the quit ended, carry on where they left off, without waiting for a message. Turns they finish use your plan or API credit as usual."
-        >
-          <Checkbox id="resume-on-launch" checked={draft.resumeOnLaunch} onCheckedChange={(v) => set("resumeOnLaunch", v === true)} />
-        </SettingRow>
-        <SettingRow
-          id="usage-stop"
-          title="Stop all work near the weekly limit"
-          description={
-            onPlan
-              ? "Once a weekly plan limit reaches this, nimis stops every thread, sub-agents and all, and starts nothing new (your messages, agents' messages and threads, naming) until the limit resets or you raise or turn off this setting. Picking a level usage has already reached stops work when you save. Usage is reported in whole points, so it can stop a point late."
-              : "Not available with an API key, which reports no plan usage. On a claude.ai plan, it's available once a thread has reported usage."
-          }
-        >
-          <OptionSelect
-            id="usage-stop"
-            label="Stop all work at"
-            options={usageStopOptions(draft.usageStopPercent)}
-            value={draft.usageStopPercent === null ? "off" : String(draft.usageStopPercent)}
-            onChange={(v) => set("usageStopPercent", v === "off" ? null : Number(v))}
-            disabled={!onPlan}
-          />
-        </SettingRow>
-        <SettingRow title="Usage history" description="What threads have used, per day, by project and by thread, from what nimis recorded as their turns finished.">
-          <Button variant="outline" size="sm" onClick={onOpenUsageHistory}>
-            Open
-          </Button>
-        </SettingRow>
-        <SettingRow
-          id="alert-sound"
-          title="Play a sound when a thread needs you"
-          description="When a thread finishes, fails or asks to approve a tool call. Not for the thread you're looking at."
-        >
-          <Checkbox id="alert-sound" checked={draft.alertSound} onCheckedChange={(v) => set("alertSound", v === true)} />
-        </SettingRow>
-        <SettingRow
-          id="alert-bounce"
-          title="Bounce the Dock icon when a thread needs you"
-          description="Once, while you're in another app. On Windows and Linux, the taskbar button flashes instead."
-        >
-          <Checkbox id="alert-bounce" checked={draft.alertBounce} onCheckedChange={(v) => set("alertBounce", v === true)} />
-        </SettingRow>
-        <SettingRow
-          id="alert-notify"
-          title="Show a notification when a thread needs you"
-          description="While you're in another app. An approval's has Allow and Deny (Deny and Open when it can't show the whole call); a question's and the others have Open. Click one to open its thread; it goes once you open the thread in nimis."
-        >
-          <Checkbox id="alert-notify" checked={draft.alertNotify} onCheckedChange={(v) => set("alertNotify", v === true)} />
-        </SettingRow>
-        <SettingRow
-          id="voice-model"
-          title="Voice input"
-          description={
-            <>
-              The microphone in the composer ({voiceShortcutLabel()}, or hold it to talk) puts what you say in the draft, to edit before sending. OpenAI's Whisper transcribes it on
-              this computer, run by whisper.cpp (install it with <code>brew install whisper-cpp</code>): the model is downloaded from Hugging Face the first time you use it, and
-              your recordings never leave the computer. Turbo is Whisper Large v3 Turbo, its most accurate model for the size.
-              {draft.voiceModel !== "off" && speech.status === "unavailable" && (
-                <span className="mt-1.5 flex gap-1.5 text-warning">
-                  <TriangleAlert className="mt-px size-3.5 shrink-0" />
-                  <span>whisper.cpp isn't installed, so voice input won't work until it is.</span>
-                </span>
+              <OptionSelect label="Safety checks in bypass mode" options={BYPASS_ASKS} value={draft.bypassAsks} onChange={(v) => set("bypassAsks", v)} />
+            </SettingRow>
+          </Card>
+        );
+      case "threads":
+        return (
+          <>
+            <Card className="gap-0 py-0">
+              <SettingRow
+                id="auto-title"
+                title="Name threads automatically"
+                description="Haiku names each thread, and renames it as the work moves on."
+                details="Names you set yourself are never changed. Regenerating a name works either way."
+              >
+                <Checkbox id="auto-title" checked={draft.autoTitle} onCheckedChange={(v) => set("autoTitle", v === true)} />
+              </SettingRow>
+              <SettingRow
+                title="Name length"
+                description="The most words a generated name may have."
+                details="Branch names for new worktrees are shorter still. Applies the next time a thread is named."
+              >
+                <OptionSelect label="Name length" options={TITLE_LENGTHS} value={String(draft.titleMaxWords)} onChange={(v) => set("titleMaxWords", Number(v))} />
+              </SettingRow>
+              <SettingRow title="Rename open threads" description="Names every thread that isn't settled again, now. Names you set are kept.">
+                <RenameOpenThreadsButton />
+              </SettingRow>
+            </Card>
+            <Card className="gap-0 py-0">
+              <SettingRow
+                id="snooze-length"
+                title="Snooze lengths"
+                description="The choices Snooze offers."
+                details="A snoozed thread keeps working, out of the way in its project's Snoozed section. It comes back to the top when the time is up, when it needs an approval, or when you write to it."
+                stacked
+              >
+                <SnoozeLengths value={draft.snoozeMinutes} onChange={(v) => set("snoozeMinutes", v)} text={snoozeText} onTextChange={setSnoozeText} />
+              </SettingRow>
+              <SettingRow
+                id="clean-up-settled"
+                title="Clean up settled threads"
+                description="Deletes a settled thread, its worktree and its branch after a while."
+                details="A thread whose worktree has work that would be lost is kept, as is a branch with unmerged commits. Changing the delay applies to threads already settled."
+              >
+                <div className="flex items-center gap-3">
+                  <Checkbox id="clean-up-settled" checked={draft.cleanUpSettled} onCheckedChange={(v) => set("cleanUpSettled", v === true)} />
+                  <Select
+                    value={String(draft.cleanUpSettledAfterHours)}
+                    onValueChange={(v) => set("cleanUpSettledAfterHours", Number(v))}
+                    disabled={!draft.cleanUpSettled}
+                  >
+                    <SelectTrigger className="flex-1" aria-label="Clean up after">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(CLEANUP_DELAYS.some((d) => d.value === draft.cleanUpSettledAfterHours)
+                        ? CLEANUP_DELAYS
+                        : // A delay set outside these options (through the API) is still shown, in hours.
+                          [...CLEANUP_DELAYS, { value: draft.cleanUpSettledAfterHours, label: `${draft.cleanUpSettledAfterHours} hours` }]
+                      ).map((d) => (
+                        <SelectItem key={d.value} value={String(d.value)}>
+                          After {d.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </SettingRow>
+            </Card>
+          </>
+        );
+      case "github":
+        return (
+          <Card className="gap-0 py-0">
+            <SettingRow
+              id="auto-link"
+              title="Link issues and PRs automatically"
+              description="The ones a thread works on or reviews, from your messages and the tools it uses."
+              details="Covers GitHub issues and PRs and Jira tickets, found in your messages and in the gh, GitHub and Atlassian tools a thread uses. Links you add, change or remove yourself are left alone."
+            >
+              <Checkbox id="auto-link" checked={draft.autoLink} onCheckedChange={(v) => set("autoLink", v === true)} />
+            </SettingRow>
+            <SettingRow
+              id="auto-settle-merged"
+              title="Settle threads when their PRs are done"
+              description="Once every linked PR is merged or closed and the thread is idle."
+              details="nimis checks linked issues and PRs with your gh login every minute (every 20 seconds while a PR's checks run) and after each turn. Linking a PR that's already merged doesn't settle a thread."
+            >
+              <Checkbox id="auto-settle-merged" checked={draft.autoSettleMerged} onCheckedChange={(v) => set("autoSettleMerged", v === true)} />
+            </SettingRow>
+            <SettingRow
+              id="notify-pr-activity"
+              title="Tell threads about PR problems"
+              description="Failed checks, review comments and conflicts start a turn to fix them."
+              details={
+                <>
+                  <p>
+                    For PRs a thread is implementing (opened from its branch, or marked as implementing): when checks fail, a reviewer requests changes, new review
+                    comments arrive or the base branch moves on and conflicts, nimis sends the thread a message about it. Each message starts a turn.
+                  </p>
+                  <p>Checks, reviews and conflicts show on linked PRs either way, and when this is off a new conflict calls you over to the thread.</p>
+                </>
+              }
+            >
+              <Checkbox id="notify-pr-activity" checked={draft.notifyPrActivity} onCheckedChange={(v) => set("notifyPrActivity", v === true)} />
+            </SettingRow>
+            <SettingRow
+              id="jira-site"
+              title="Jira site"
+              description="Where tickets open, and what recognizes keys like ABC-123."
+              details="Filled in from the first Atlassian link nimis sees."
+            >
+              <Input
+                id="jira-site"
+                className="font-mono text-xs"
+                placeholder="https://acme.atlassian.net"
+                value={draft.jiraSite}
+                onChange={(e) => set("jiraSite", e.target.value)}
+              />
+            </SettingRow>
+          </Card>
+        );
+      case "notifications":
+        return (
+          <Card className="gap-0 py-0">
+            <SettingRow id="alert-sound" title="Play a sound">
+              <Checkbox id="alert-sound" checked={draft.alertSound} onCheckedChange={(v) => set("alertSound", v === true)} />
+            </SettingRow>
+            <SettingRow id="alert-bounce" title="Bounce the Dock icon" description="Once, while you're in another app. Flashes the taskbar button on Windows and Linux.">
+              <Checkbox id="alert-bounce" checked={draft.alertBounce} onCheckedChange={(v) => set("alertBounce", v === true)} />
+            </SettingRow>
+            <SettingRow
+              id="alert-notify"
+              title="Show a notification"
+              description="While you're in another app. Approvals can be answered from it."
+              details="An approval's has Allow and Deny (Deny and Open when it can't show the whole call); a question's and the others have Open. Click one to open its thread; it goes once you open the thread in nimis."
+            >
+              <Checkbox id="alert-notify" checked={draft.alertNotify} onCheckedChange={(v) => set("alertNotify", v === true)} />
+            </SettingRow>
+          </Card>
+        );
+      case "usage":
+        return (
+          <Card className="gap-0 py-0">
+            <SettingRow
+              id="usage-stop"
+              title="Stop all work near the weekly limit"
+              description={
+                onPlan
+                  ? "Stops every thread and starts nothing new until the limit resets."
+                  : "Needs a claude.ai plan, once a thread has reported usage. An API key reports none."
+              }
+              details={
+                onPlan &&
+                "Every thread stops, sub-agents and all, and nothing new starts (your messages, agents' messages and threads, naming) until the limit resets or you raise or turn off this setting. Picking a level usage has already reached stops work when you save. Usage is reported in whole points, so it can stop a point late."
+              }
+            >
+              <OptionSelect
+                id="usage-stop"
+                label="Stop all work at"
+                options={usageStopOptions(draft.usageStopPercent)}
+                value={draft.usageStopPercent === null ? "off" : String(draft.usageStopPercent)}
+                onChange={(v) => set("usageStopPercent", v === "off" ? null : Number(v))}
+                disabled={!onPlan}
+              />
+            </SettingRow>
+            <SettingRow title="Usage history" description="Per day, by project and by thread, as recorded when turns finished.">
+              <Button variant="outline" size="sm" onClick={onOpenUsageHistory}>
+                Open
+              </Button>
+            </SettingRow>
+          </Card>
+        );
+      case "voice":
+        return (
+          <Card className="gap-0 py-0">
+            <SettingRow
+              id="voice-model"
+              title="Model"
+              description={
+                <>
+                  The microphone in the composer ({voiceShortcutLabel()}, or hold it to talk) puts what you say in the draft.
+                  {draft.voiceModel !== "off" && speech.status === "unavailable" && (
+                    <SettingWarning>
+                      whisper.cpp isn't installed. Install it with <code>brew install whisper-cpp</code>.
+                    </SettingWarning>
+                  )}
+                </>
+              }
+              details={
+                <>
+                  <p>
+                    OpenAI's Whisper transcribes it on this computer, run by whisper.cpp (<code>brew install whisper-cpp</code>). The model is downloaded from Hugging
+                    Face the first time you use it, and your recordings never leave the computer.
+                  </p>
+                  <p>Turbo is Whisper Large v3 Turbo, its most accurate model for the size.</p>
+                </>
+              }
+            >
+              <OptionSelect id="voice-model" label="Voice input" options={VOICE_MODELS} value={draft.voiceModel} onChange={(v) => set("voiceModel", v)} />
+            </SettingRow>
+            {draft.voiceModel !== "off" && (
+              <SettingRow
+                id="voice-vocabulary"
+                title="Words to listen for"
+                description="Names and terms to spell your way, separated by commas."
+                details="People, products, libraries. The thread's and project's names are added on their own."
+              >
+                <Input
+                  id="voice-vocabulary"
+                  placeholder="nimis, Tailwind, shadcn, SQLite"
+                  value={draft.voiceVocabulary}
+                  onChange={(e) => set("voiceVocabulary", e.target.value)}
+                />
+              </SettingRow>
+            )}
+          </Card>
+        );
+      case "templates":
+        return <TemplatesSettings templates={templates} projects={projects} />;
+      case "disk":
+        return <DiskCleanupCard projects={projects} onOpenThread={onOpenThread} />;
+      case "remote-access":
+        return <RemoteAccessCard />;
+    }
+  })();
+
+  return (
+    <div ref={scroller} className="overflow-y-auto pointer-coarse:overscroll-none">
+      <div className="mx-auto flex w-full max-w-236 items-start gap-10 px-6 pt-13 pb-10 max-md:flex-col max-md:items-stretch max-md:gap-4 max-md:px-4 max-md:pt-4">
+        <nav aria-label="Settings sections" className="w-48 shrink-0 md:sticky md:top-13 max-md:w-full">
+          <h1 className="mb-4 px-2.5 text-xl font-semibold tracking-tight max-md:mb-3 max-md:px-0">Settings</h1>
+          <ul className="flex flex-col gap-0.5 max-md:-mx-4 max-md:flex-row max-md:overflow-x-auto max-md:px-4 max-md:pb-1">
+            {SETTINGS_SECTIONS.map(({ id, label, icon: Icon }) => (
+              <li key={id} className="shrink-0">
+                <button
+                  type="button"
+                  aria-current={id === active ? "page" : undefined}
+                  onClick={() => show(id)}
+                  className={cn(
+                    "flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground max-md:border max-md:py-1",
+                    id === active && "bg-accent font-medium text-foreground",
+                  )}
+                >
+                  <Icon className="size-4 shrink-0" />
+                  {label}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </nav>
+        <div className="flex min-w-0 flex-1 flex-col gap-4 md:pt-11">
+          <header>
+            <h2 className="text-base font-semibold">{current.label}</h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">{current.description}</p>
+          </header>
+          {content}
+          {(dirty || saved) && (
+            <div className="sticky bottom-4 z-10 flex items-center gap-2.5 rounded-lg border bg-card py-2 pr-2 pl-4 shadow-md">
+              <span className={cn("flex-1 text-sm", dirty ? "text-muted-foreground" : "text-success")}>{dirty ? "Unsaved changes" : "Saved"}</span>
+              {dirty && (
+                <>
+                  <Button variant="ghost" size="sm" onClick={discard}>
+                    Discard
+                  </Button>
+                  <Button size="sm" onClick={() => void save()}>
+                    Save changes
+                  </Button>
+                </>
               )}
-            </>
-          }
-        >
-          <OptionSelect id="voice-model" label="Voice input" options={VOICE_MODELS} value={draft.voiceModel} onChange={(v) => set("voiceModel", v)} />
-        </SettingRow>
-        {draft.voiceModel !== "off" && (
-          <SettingRow
-            id="voice-vocabulary"
-            title="Words to listen for"
-            description="Names and terms voice input should spell your way, separated by commas: people, products, libraries. The thread's and project's names are added on their own."
-          >
-            <Input
-              id="voice-vocabulary"
-              placeholder="nimis, Tailwind, shadcn, SQLite"
-              value={draft.voiceVocabulary}
-              onChange={(e) => set("voiceVocabulary", e.target.value)}
-            />
-          </SettingRow>
-        )}
-      </Card>
-      <SaveBar saved={saved} onSave={save} />
-      <TemplatesSettings templates={templates} projects={projects} />
-      <DiskCleanupCard projects={projects} onOpenThread={onOpenThread} />
-      <RemoteAccessCard />
-      <RelaunchCard />
-    </FormPage>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -2594,15 +2755,13 @@ function OpenAppSetting({ target, draft, set }: { target: "editor" | "terminal";
       id={`${target}-command`}
       title={title}
       description={
-        <>
-          What a thread's folder opens in from its header and its right-click menu.
-          {custom && (
-            <>
-              {" "}
-              The command runs in your login shell, in the folder, with the folder's path added as its last argument, like <code>{example}</code>.
-            </>
-          )}
-        </>
+        custom ? (
+          <>
+            Runs in your login shell with the folder's path added, like <code>{example}</code>.
+          </>
+        ) : (
+          "Where a thread's folder opens from its header and menu."
+        )
       }
     >
       <div className="flex flex-col gap-2">
@@ -2717,10 +2876,10 @@ function RelaunchCard() {
         title="Run from a branch"
         description={
           <>
-            Builds nimis from the latest commit of a branch on its remote, in a separate copy, then relaunches into it. Nothing changes if the build fails, and threads that were
-            working carry on after the relaunch. Running {running.branch ?? "a detached commit"} at <code>{running.commit.slice(0, 7)}</code>.
+            Builds a branch and relaunches into it. Running {running.branch ?? "a detached commit"} at <code>{running.commit.slice(0, 7)}</code>.
           </>
         }
+        details="Builds nimis from the latest commit of a branch on its remote, in a separate copy, then relaunches into it. Nothing changes if the build fails, and threads that were working carry on after the relaunch."
       >
         <form
           className="flex gap-2"

@@ -1,9 +1,10 @@
-import { Brain, Shield } from "lucide-react";
+import { Brain, Info, Shield } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { EFFORT_LEVELS, type EffortLevel, modelOptions, PERMISSION_MODES, type PermissionMode } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { OptionSelect } from "./OptionSelect";
 
@@ -35,18 +36,54 @@ export function FormPage({ title, subtitle, children }: { title: string; subtitl
   );
 }
 
-/** One labelled setting inside a card. */
-export function SettingRow({ id, title, description, children, stacked }: { id?: string; title: string; description: ReactNode; children: ReactNode; stacked?: boolean }) {
+/**
+ * One labelled setting inside a card. `description` is a line or two; `details`, the fine print,
+ * opens from an info button beside the title, so it doesn't take up the page.
+ */
+export function SettingRow({
+  id,
+  title,
+  description,
+  details,
+  children,
+  stacked,
+}: {
+  id?: string;
+  title: string;
+  description?: ReactNode;
+  details?: ReactNode;
+  children: ReactNode;
+  stacked?: boolean;
+}) {
   return (
-    <div className={cn("flex gap-6 px-4.5 py-4 not-first:border-t max-md:flex-col max-md:gap-2.5", stacked ? "flex-col gap-2.5" : "items-start")}>
+    <div className={cn("flex gap-6 px-4.5 py-3.5 not-first:border-t max-md:flex-col max-md:gap-2.5", stacked ? "flex-col gap-2.5" : "items-center")}>
       <div className="min-w-0 flex-1">
-        <Label htmlFor={id} className="font-medium">
-          {title}
-        </Label>
-        <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>
+        <div className="flex items-center gap-1">
+          <Label htmlFor={id} className="font-medium">
+            {title}
+          </Label>
+          {details && <SettingDetails title={title}>{details}</SettingDetails>}
+        </div>
+        {description && <div className="mt-0.5 text-xs text-muted-foreground">{description}</div>}
       </div>
       <div className={stacked ? "w-full" : "w-70 shrink-0 max-md:w-full"}>{children}</div>
     </div>
+  );
+}
+
+/** The info button that shows a setting's fine print. A popover, not a tooltip, so it opens with a tap on a phone too. */
+function SettingDetails({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button variant="ghost" size="icon" className="size-5 text-muted-foreground" aria-label={`More about ${title}`}>
+          <Info className="size-3.5" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-80 text-xs leading-relaxed text-muted-foreground [&_p+p]:mt-1.5">
+        {children}
+      </PopoverContent>
+    </Popover>
   );
 }
 

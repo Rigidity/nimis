@@ -130,10 +130,7 @@ export function DiskCleanupCard({ projects, onOpenThread }: { projects: Project[
       <div className="flex items-start gap-6 px-4.5 py-4">
         <div className="min-w-0 flex-1">
           <div className="font-medium">Worktrees on disk</div>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            The worktrees nimis made, by project: every thread's, and any other in the worktrees folder. Removing one never loses work: a worktree with uncommitted changes
-            is left alone, and a branch with unmerged commits is kept.
-          </p>
+          <p className="mt-0.5 text-xs text-muted-foreground">Removing one never loses work: uncommitted changes and unmerged branches are kept.</p>
           {list && total && (
             <p className="mt-1.5 text-xs">
               {worktreeCount(list.length)} · {fileSize(total.bytes)}
