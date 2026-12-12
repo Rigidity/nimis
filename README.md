@@ -55,7 +55,7 @@ Planned next: snoozing, and other cleanup tools.
 ## Running it
 
 ```sh
-npm install          # also downloads the Electron binary
+npm install          # also downloads the Electron binary and, on macOS, names its app bundle nimis
 npm run dev          # the desktop app, with hot reload
 npm run build        # production build into out/
 npm run typecheck
