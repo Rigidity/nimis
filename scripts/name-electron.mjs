@@ -1,4 +1,4 @@
-// Names the Electron app bundle "nimis" on macOS. nimis runs unpackaged from
+// Names the Electron app bundle "Nimis" on macOS. nimis runs unpackaged from
 // node_modules/electron/dist/Electron.app, and macOS takes the name in the menu bar, the Dock,
 // the app switcher and Activity Monitor from that bundle's Info.plist, not from anything the app
 // can set at runtime. Runs after Electron's own postinstall downloads the bundle.
@@ -7,7 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const NAME = "nimis";
+const NAME = "Nimis";
 
 if (process.platform === "darwin") {
   const electron = join(dirname(fileURLToPath(import.meta.url)), "..", "node_modules", "electron");
