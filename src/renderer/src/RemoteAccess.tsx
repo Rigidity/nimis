@@ -97,6 +97,7 @@ export function RemoteAccessCard() {
         id="remote-enabled"
         title="Remote access"
         description="Follow threads, reply and answer approvals from devices you pair. Pair only your own: a paired device can run commands on this Mac through threads."
+        compact
       >
         <Checkbox id="remote-enabled" checked={state.enabled} disabled={busy} onCheckedChange={(v) => update({ enabled: v === true })} />
       </SettingRow>

@@ -47,16 +47,27 @@ export function SettingRow({
   details,
   children,
   stacked,
+  compact,
 }: {
   id?: string;
   title: string;
   description?: ReactNode;
   details?: ReactNode;
   children: ReactNode;
+  /** The control goes under the title and description, full width. */
   stacked?: boolean;
+  /** The control is small (a checkbox), so it stays beside the title on a phone too, at the right. */
+  compact?: boolean;
 }) {
   return (
-    <div className={cn("flex gap-6 px-4.5 py-3.5 not-first:border-t max-md:flex-col max-md:gap-2.5", stacked ? "flex-col gap-2.5" : "items-center max-md:items-stretch")}>
+    <div
+      className={cn(
+        "flex gap-6 px-4.5 py-3.5 not-first:border-t",
+        stacked ? "flex-col gap-2.5" : "items-center",
+        !stacked && !compact && "max-md:flex-col max-md:items-stretch max-md:gap-2.5",
+        compact && "max-md:gap-4",
+      )}
+    >
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1">
           <Label htmlFor={id} className="font-medium">
@@ -66,7 +77,7 @@ export function SettingRow({
         </div>
         {description && <div className="mt-0.5 text-xs text-muted-foreground">{description}</div>}
       </div>
-      <div className={stacked ? "w-full" : "w-70 shrink-0 max-md:w-full"}>{children}</div>
+      <div className={stacked ? "w-full" : compact ? "w-70 shrink-0 max-md:w-auto" : "w-70 shrink-0 max-md:w-full"}>{children}</div>
     </div>
   );
 }

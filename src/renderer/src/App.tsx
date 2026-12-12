@@ -946,7 +946,9 @@ export function App() {
   // There, swiping right across a thread goes back to the sidebar, like the Threads button. Only a
   // thread: Settings and the other forms keep unsaved edits that leaving would throw away.
   const main = useRef<HTMLElement>(null);
-  useSwipeBack(main, narrow && view.kind === "thread", () => setView({ kind: "empty" }));
+  // On a phone, swiping right leaves a thread for the list, or a section of Settings for the list of sections.
+  const settingsSection = view.kind === "settings" && view.section !== undefined;
+  useSwipeBack(main, narrow && (view.kind === "thread" || settingsSection), () => setView(settingsSection ? { kind: "settings" } : { kind: "empty" }));
 
   return (
     <div className="flex h-full">
@@ -1153,9 +1155,16 @@ export function App() {
       <main ref={main} className={cn("relative flex min-w-0 flex-1 flex-col", !showMain && "hidden")}>
         {narrow && view.kind !== "empty" && (
           <div className="flex shrink-0 items-center border-b px-1.5 py-1">
-            <Button variant="ghost" size="sm" onClick={() => setView({ kind: "empty" })}>
-              <ChevronLeft /> Threads
-            </Button>
+            {view.kind === "settings" && view.section ? (
+              // A section of Settings goes back to the list of them.
+              <Button variant="ghost" size="sm" onClick={() => setView({ kind: "settings" })}>
+                <ChevronLeft /> Settings
+              </Button>
+            ) : (
+              <Button variant="ghost" size="sm" onClick={() => setView({ kind: "empty" })}>
+                <ChevronLeft /> Threads
+              </Button>
+            )}
           </div>
         )}
         {view.kind === "empty" && (
@@ -1234,6 +1243,7 @@ export function App() {
             templates={templates}
             projects={projects}
             section={view.section}
+            onSection={(section) => setView({ kind: "settings", section })}
             onOpenThread={(threadId) => setView({ kind: "thread", threadId })}
             onOpenUsageHistory={() => setView({ kind: "usage-history" })}
           />
@@ -2307,6 +2317,7 @@ function SettingsView({
   templates,
   projects,
   section,
+  onSection,
   onOpenThread,
   onOpenUsageHistory,
 }: {
@@ -2315,7 +2326,9 @@ function SettingsView({
   onSaved: (s: Settings) => void;
   templates: PromptTemplate[];
   projects: Project[];
+  /** The section to show, from the view; none shows General, or on a phone the list of sections. */
   section?: SettingsSection;
+  onSection: (section: SettingsSection | undefined) => void;
   onOpenThread: (threadId: string) => void;
   onOpenUsageHistory: () => void;
 }) {
@@ -2329,26 +2342,18 @@ function SettingsView({
   /** A snooze length typed but not added yet; Save adds it. */
   const [snoozeText, setSnoozeText] = useState("");
   const [saved, flash] = useFlash();
-  const [active, setActive] = useState<SettingsSection>(section ?? "general");
+  const narrow = useNarrow();
   const scroller = useRef<HTMLDivElement>(null);
-  const nav = useRef<HTMLUListElement>(null);
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setDraft((d) => ({ ...d, [key]: value }));
   /** To warn when voice input can't work: whisper.cpp isn't installed. */
   const speech = useSpeechState();
 
-  useEffect(() => {
-    if (section) setActive(section);
-  }, [section]);
+  /** The section shown. On a phone, none at first: the page is a list of them to pick from, like a phone's settings app. */
+  const active: SettingsSection | null = section ?? (narrow ? null : "general");
 
-  // On a narrow screen the menu is a row that scrolls sideways; keep the open section in it.
   useEffect(() => {
-    nav.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [active]);
-
-  const show = (id: SettingsSection) => {
-    setActive(id);
     scroller.current?.scrollTo({ top: 0 });
-  };
+  }, [active]);
 
   // nimis may have filled in a setting since the app loaded them (the Jira site, say).
   useEffect(() => {
@@ -2369,7 +2374,7 @@ function SettingsView({
     if (snoozeText.trim()) {
       const added = addSnoozeLength(draft.snoozeMinutes, snoozeText);
       if ("problem" in added && !/already there/.test(added.problem)) {
-        show("threads");
+        onSection("threads");
         return showError(added.problem);
       }
       if ("lengths" in added) toSave = { ...draft, snoozeMinutes: added.lengths };
@@ -2393,9 +2398,10 @@ function SettingsView({
     setSnoozeText("");
   };
 
-  const current = SETTINGS_SECTIONS.find((s) => s.id === active)!;
+  const current = SETTINGS_SECTIONS.find((s) => s.id === active);
 
   const content = (() => {
+    if (!current) return null;
     switch (current.id) {
       case "general":
         return (
@@ -2419,6 +2425,7 @@ function SettingsView({
                     <p>Turns they finish use your plan or API credit as usual.</p>
                   </>
                 }
+                compact
               >
                 <Checkbox id="resume-on-launch" checked={draft.resumeOnLaunch} onCheckedChange={(v) => set("resumeOnLaunch", v === true)} />
               </SettingRow>
@@ -2482,6 +2489,7 @@ function SettingsView({
                 title="Name threads automatically"
                 description="Haiku names each thread, and renames it as the work moves on."
                 details="Names you set yourself are never changed. Regenerating a name works either way."
+                compact
               >
                 <Checkbox id="auto-title" checked={draft.autoTitle} onCheckedChange={(v) => set("autoTitle", v === true)} />
               </SettingRow>
@@ -2547,6 +2555,7 @@ function SettingsView({
               title="Link issues and PRs automatically"
               description="The ones a thread works on or reviews, from your messages and the tools it uses."
               details="Covers GitHub issues and PRs and Jira tickets, found in your messages and in the gh, GitHub and Atlassian tools a thread uses. Links you add, change or remove yourself are left alone."
+              compact
             >
               <Checkbox id="auto-link" checked={draft.autoLink} onCheckedChange={(v) => set("autoLink", v === true)} />
             </SettingRow>
@@ -2555,6 +2564,7 @@ function SettingsView({
               title="Settle threads when their PRs are done"
               description="Once every linked PR is merged or closed and the thread is idle."
               details="nimis checks linked issues and PRs with your gh login every minute (every 20 seconds while a PR's checks run) and after each turn. Linking a PR that's already merged doesn't settle a thread."
+              compact
             >
               <Checkbox id="auto-settle-merged" checked={draft.autoSettleMerged} onCheckedChange={(v) => set("autoSettleMerged", v === true)} />
             </SettingRow>
@@ -2571,6 +2581,7 @@ function SettingsView({
                   <p>Checks, reviews and conflicts show on linked PRs either way, and when this is off a new conflict calls you over to the thread.</p>
                 </>
               }
+              compact
             >
               <Checkbox id="notify-pr-activity" checked={draft.notifyPrActivity} onCheckedChange={(v) => set("notifyPrActivity", v === true)} />
             </SettingRow>
@@ -2593,10 +2604,10 @@ function SettingsView({
       case "notifications":
         return (
           <Card className="gap-0 py-0">
-            <SettingRow id="alert-sound" title="Play a sound" description="Not for the thread you're looking at.">
+            <SettingRow id="alert-sound" title="Play a sound" description="Not for the thread you're looking at." compact>
               <Checkbox id="alert-sound" checked={draft.alertSound} onCheckedChange={(v) => set("alertSound", v === true)} />
             </SettingRow>
-            <SettingRow id="alert-bounce" title="Bounce the Dock icon" description="Once, while you're in another app. Flashes the taskbar button on Windows and Linux.">
+            <SettingRow id="alert-bounce" title="Bounce the Dock icon" description="Once, while you're in another app. Flashes the taskbar button on Windows and Linux." compact>
               <Checkbox id="alert-bounce" checked={draft.alertBounce} onCheckedChange={(v) => set("alertBounce", v === true)} />
             </SettingRow>
             <SettingRow
@@ -2604,6 +2615,7 @@ function SettingsView({
               title="Show a notification"
               description="While you're in another app. Approvals can be answered from it."
               details="An approval's has Allow and Deny (Deny and Open when it can't show the whole call); a question's and the others have Open. Click one to open its thread; it goes once you open the thread in nimis."
+              compact
             >
               <Checkbox id="alert-notify" checked={draft.alertNotify} onCheckedChange={(v) => set("alertNotify", v === true)} />
             </SettingRow>
@@ -2702,33 +2714,61 @@ function SettingsView({
   return (
     <div ref={scroller} className="overflow-y-auto pointer-coarse:overscroll-none">
       <div className="mx-auto flex w-full max-w-236 items-start gap-10 px-6 pt-13 pb-10 max-md:flex-col max-md:items-stretch max-md:gap-4 max-md:px-4 max-md:pt-4">
-        <nav aria-label="Settings sections" className="w-48 shrink-0 md:sticky md:top-13 max-md:w-full">
-          <h1 className="mb-4 px-2.5 text-xl font-semibold tracking-tight max-md:mb-3 max-md:px-0">Settings</h1>
-          <ul ref={nav} className="flex flex-col gap-0.5 max-md:-mx-4 max-md:flex-row max-md:overflow-x-auto max-md:px-4 max-md:pb-1">
-            {SETTINGS_SECTIONS.map(({ id, label, icon: Icon }) => (
-              <li key={id} className="shrink-0">
-                <button
-                  type="button"
-                  aria-current={id === active ? "page" : undefined}
-                  onClick={() => show(id)}
-                  className={cn(
-                    "flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground max-md:border max-md:py-1",
-                    id === active && "bg-accent font-medium text-foreground",
-                  )}
-                >
-                  <Icon className="size-4 shrink-0" />
-                  {label}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </nav>
+        {!narrow && (
+          <nav aria-label="Settings sections" className="sticky top-13 w-48 shrink-0">
+            <h1 className="mb-4 px-2.5 text-xl font-semibold tracking-tight">Settings</h1>
+            <ul className="flex flex-col gap-0.5">
+              {SETTINGS_SECTIONS.map(({ id, label, icon: Icon }) => (
+                <li key={id}>
+                  <button
+                    type="button"
+                    aria-current={id === active ? "page" : undefined}
+                    onClick={() => onSection(id)}
+                    className={cn(
+                      "flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
+                      id === active && "bg-accent font-medium text-foreground",
+                    )}
+                  >
+                    <Icon className="size-4 shrink-0" />
+                    {label}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </nav>
+        )}
         <div className="flex min-w-0 flex-1 flex-col gap-4 md:pt-11">
-          <header>
-            <h2 className="text-base font-semibold">{current.label}</h2>
-            <p className="mt-0.5 text-xs text-muted-foreground">{current.description}</p>
-          </header>
-          {content}
+          {current ? (
+            <>
+              <header>
+                <h2 className={cn("font-semibold", narrow ? "text-xl tracking-tight" : "text-base")}>{current.label}</h2>
+                <p className="mt-0.5 text-xs text-muted-foreground">{current.description}</p>
+              </header>
+              {content}
+            </>
+          ) : (
+            <>
+              <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
+              <Card className="gap-0 py-0">
+                <ul>
+                  {SETTINGS_SECTIONS.map(({ id, label, icon: Icon, description }) => (
+                    <li key={id} className="not-first:border-t">
+                      <button type="button" onClick={() => onSection(id)} className="flex w-full items-center gap-3 px-4 py-3 text-left active:bg-accent">
+                        <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted text-foreground">
+                          <Icon className="size-4" />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block font-medium">{label}</span>
+                          <span className="block truncate text-xs text-muted-foreground">{description}</span>
+                        </span>
+                        <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </Card>
+            </>
+          )}
           {(dirty || saved) && (
             <div className="sticky bottom-4 z-10 flex items-center gap-2.5 rounded-lg border bg-card py-2 pr-2 pl-4 shadow-md">
               <span className={cn("flex-1 text-sm", dirty ? "text-muted-foreground" : "text-success")}>{dirty ? "Unsaved changes" : "Saved"}</span>
