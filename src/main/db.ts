@@ -4,7 +4,6 @@ import { DatabaseSync } from "node:sqlite";
 import { DEFAULT_PROVIDER, isProviderId } from "@shared/providers";
 import { claudeRecord, taskType } from "./claude/events";
 import type {
-  TaskType,
   EffortLevel,
   ForkOrigin,
   LinkKind,
@@ -312,16 +311,10 @@ function replyText(json: string): string {
    END`;
 }
 
-/** Claude Code's task types, as the neutral events name them (see taskType in claude/events.ts). */
-function neutralTaskType(type: unknown): TaskType | undefined {
-  if (typeof type !== "string") return undefined;
-  if (type === "agent" || type === "command" || type === "workflow" || type === "other") return type;
-  return taskType(type);
-}
-
 function neutralLostTasks<T extends { type?: unknown }>(tasks: T[]): T[] {
   return tasks.map((t) => {
-    const type = neutralTaskType(t.type);
+    // Claude Code's task types, as the neutral events name them.
+    const type = taskType(typeof t.type === "string" ? t.type : undefined);
     const { type: _, ...rest } = t;
     return (type ? { ...rest, type } : rest) as T;
   });

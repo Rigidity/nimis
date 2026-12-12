@@ -87,19 +87,19 @@ export function capabilities(id: ProviderId): ProviderCapabilities {
   return PROVIDERS[id].capabilities;
 }
 
-/** Every listed model of the given providers, labelled with its provider when there's more than one. */
-export function allModels(providers: readonly ProviderId[] = PROVIDER_IDS): (ModelChoice & { provider: ProviderId })[] {
-  return providers.flatMap((id) => PROVIDERS[id].models.map((m) => ({ ...m, provider: id })));
+/** Every provider's listed models. */
+export function allModels(): ModelChoice[] {
+  return PROVIDER_IDS.flatMap((id) => PROVIDERS[id].models);
 }
 
 /**
  * Each of `providers`' models (every provider by default), by provider, keeping `current` selectable
- * when no provider lists it (set before the list changed, say): it goes with the provider it belongs
- * to, or the first one shown.
+ * when no provider lists it (set before the list changed, say): it goes with the default provider's,
+ * or the first one shown.
  */
 export function modelGroups(current: string | null, providers: readonly ProviderId[] = PROVIDER_IDS): { provider: ProviderId; models: ModelChoice[] }[] {
   const unlisted = current && !listingProvider(current) ? current : null;
-  const home = providers.includes(providerOfModel(unlisted)) ? providerOfModel(unlisted) : providers[0];
+  const home = providers.includes(DEFAULT_PROVIDER) ? DEFAULT_PROVIDER : providers[0];
   return providers.map((provider) => ({
     provider,
     models: [...PROVIDERS[provider].models, ...(unlisted && provider === home ? [{ value: unlisted, label: unlisted }] : [])],

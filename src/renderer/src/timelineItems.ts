@@ -97,7 +97,7 @@ export type SubagentStatus = SubagentEnd | "running" | "interrupted";
 
 /** A sub-agent started by an Agent (or Task) tool call, with its own chat. */
 export type Subagent = {
-  /** The Agent tool call that started it; its traffic carries this as `parent_tool_use_id`. */
+  /** The Agent tool call that started it; its traffic carries this as `agent`. */
   toolUseId: string;
   /** The sub-agent that started this one, if it's nested. */
   parentToolUseId: string | null;

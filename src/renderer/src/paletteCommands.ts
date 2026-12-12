@@ -40,6 +40,7 @@ import {
   type Thread,
   type Workspace,
 } from "@shared/types";
+import { capabilities } from "@shared/providers";
 import { openLabel, type OpenTarget } from "@shared/openIn";
 import type { PromptTemplate } from "@shared/templates";
 import { rankBy, rankThreads, type ThreadTier } from "./paletteSearch";
@@ -211,7 +212,7 @@ function threadItems(t: Thread, { view, titling, compacting, settings }: Palette
   items.push({ id: "regenerate", label: "Regenerate name", icon: Sparkles, disabled: titling.has(t.id), run: () => void regenerateTitle(t.id) });
   if (isBusy(t.status)) items.push({ id: "stop", label: "Stop", keywords: ["interrupt", "cancel"], icon: Square, run: () => void interruptThread(t.id) });
   // Only a conversation that has started has anything to compact; one running would take /compact as its next message.
-  else if (t.sessionId && t.settledAt === null && !isSettingUp(t.status) && !compacting.has(t.id)) {
+  else if (capabilities(t.provider).compact && t.sessionId && t.settledAt === null && !isSettingUp(t.status) && !compacting.has(t.id)) {
     items.push({ id: "compact", label: "Compact conversation", keywords: ["summarize", "context", "/compact"], icon: FoldVertical, run: () => void compactThread(t.id) });
   }
   if (t.settledAt === null) {

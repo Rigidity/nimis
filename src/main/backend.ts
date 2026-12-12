@@ -1710,6 +1710,7 @@ export class Backend {
     this.checkCanSend(thread);
     const trimmed = text.trim();
     if (!trimmed && !uploads?.length) return;
+    if (isCompactCommand(trimmed) && !capabilities(thread.provider).compact) throw new Error(`${providerLabel(thread.provider)} threads can't be compacted.`);
     this.checkUsageStop(thread.provider, fromThread);
     const attachments = saveAttachments(this.images, threadId, uploads);
     // Writing to a settled thread means you're back on it, and to one about to settle, that it isn't

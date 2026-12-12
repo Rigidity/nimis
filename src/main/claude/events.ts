@@ -23,7 +23,7 @@ const num = (v: unknown): number | undefined => (typeof v === "number" && Number
 const id = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
 
 /** The text of a tool_result block's content: its text blocks, "[image]" for images, JSON for anything else. */
-export function toolResultText(content: unknown): string {
+function toolResultText(content: unknown): string {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
     return content
@@ -38,11 +38,11 @@ export function toolResultText(content: unknown): string {
  * "base64", media_type, data }`) or MCP's (`data`, `mimeType`). Null for anything else, including
  * images given by URL.
  */
-export function imageBlockData(block: unknown): { shape: "source" | "mcp"; mediaType: unknown; data: string } | null {
+function imageBlockData(block: unknown): { mediaType: unknown; data: string } | null {
   const b = block as { type?: unknown; source?: { type?: unknown; media_type?: unknown; data?: unknown }; data?: unknown; mimeType?: unknown } | null;
   if (b?.type !== "image") return null;
-  if (b.source?.type === "base64" && typeof b.source.data === "string") return { shape: "source", mediaType: b.source.media_type, data: b.source.data };
-  if (typeof b.data === "string") return { shape: "mcp", mediaType: b.mimeType, data: b.data };
+  if (b.source?.type === "base64" && typeof b.source.data === "string") return { mediaType: b.source.media_type, data: b.source.data };
+  if (typeof b.data === "string") return { mediaType: b.mimeType, data: b.data };
   return null;
 }
 
@@ -52,12 +52,12 @@ function defined<T extends object>(o: T): T {
 }
 
 /** Whether a result message reports a failed turn: an error subtype, or a "success" flagged as an error. */
-export function resultFailed(result: { subtype?: unknown; is_error?: unknown }): boolean {
+function resultFailed(result: { subtype?: unknown; is_error?: unknown }): boolean {
   return result.subtype !== "success" || result.is_error === true;
 }
 
 /** Why a failed turn failed, in words: "API error: …" or e.g. "error during execution". */
-export function resultFailure(result: { subtype?: unknown; result?: unknown }): string {
+function resultFailure(result: { subtype?: unknown; result?: unknown }): string {
   if (result.subtype === "success") return `API error${typeof result.result === "string" && result.result ? `: ${result.result.replace(/^API Error:\s*/i, "")}` : ""}`;
   return String(result.subtype).replaceAll("_", " ");
 }

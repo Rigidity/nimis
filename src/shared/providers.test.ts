@@ -14,7 +14,7 @@ describe("providers", () => {
   });
 
   it("offers the providers' models, keeping a current one that isn't listed", () => {
-    expect(allModels(["claude"]).map((m) => m.value)).toEqual(PROVIDERS.claude.models.map((m) => m.value));
+    expect(allModels()).toEqual(PROVIDERS.claude.models);
     const options = modelOptions("claude-old-1", ["claude"]);
     expect(options.at(-1)).toEqual({ value: "claude-old-1", label: "claude-old-1" });
     expect(modelGroups("claude-old-1", ["claude"])).toEqual([{ provider: "claude", models: [...PROVIDERS.claude.models, { value: "claude-old-1", label: "claude-old-1" }] }]);
