@@ -4,6 +4,7 @@
 import { FileText, MessageSquareQuote, Pencil, Plus, Trash2 } from "lucide-react";
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
 import { EFFORT_LEVELS, modelOptions, PERMISSION_MODES, type Project, WORKSPACES } from "@shared/types";
+import type { ProviderId } from "@shared/providers";
 import { fillTemplate, presetSummary, type PromptTemplate, type TemplateInput, type TemplateKind, templateFields } from "@shared/templates";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
@@ -203,7 +204,7 @@ export function SnippetMenu(props: { snippets: PromptTemplate[]; onPick: (t: Pro
 }
 
 /** The Settings card that lists, adds, edits and deletes templates and snippets. Each change is saved at once. */
-export function TemplatesSettings({ templates, projects }: { templates: PromptTemplate[]; projects: Project[] }) {
+export function TemplatesSettings({ templates, projects, providers }: { templates: PromptTemplate[]; projects: Project[]; providers: readonly ProviderId[] }) {
   const [editing, setEditing] = useState<{ id: string | null; input: TemplateInput } | null>(null);
   const [deleting, setDeleting] = useState<PromptTemplate | null>(null);
   const projectName = (id: string | null) => (id === null ? "All projects" : (projects.find((p) => p.id === id)?.name ?? ""));
@@ -260,7 +261,7 @@ export function TemplatesSettings({ templates, projects }: { templates: PromptTe
         {section("template")}
         {section("snippet")}
       </Card>
-      {editing && <TemplateEditor key={editing.id ?? "new"} id={editing.id} initial={editing.input} projects={projects} onClose={() => setEditing(null)} />}
+      {editing && <TemplateEditor key={editing.id ?? "new"} id={editing.id} initial={editing.input} projects={projects} providers={providers} onClose={() => setEditing(null)} />}
       <AlertDialog open={deleting !== null} onOpenChange={(open) => !open && setDeleting(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -283,7 +284,7 @@ export function TemplatesSettings({ templates, projects }: { templates: PromptTe
 const KEEP = "__keep";
 const ALL_PROJECTS = "__all";
 
-function TemplateEditor({ id, initial, projects, onClose }: { id: string | null; initial: TemplateInput; projects: Project[]; onClose: () => void }) {
+function TemplateEditor({ id, initial, projects, providers, onClose }: { id: string | null; initial: TemplateInput; projects: Project[]; providers: readonly ProviderId[]; onClose: () => void }) {
   const [draft, setDraft] = useState<TemplateInput>(initial);
   const [saving, setSaving] = useState(false);
   const set = <K extends keyof TemplateInput>(key: K, value: TemplateInput[K]) => setDraft((d) => ({ ...d, [key]: value }));
@@ -361,7 +362,7 @@ function TemplateEditor({ id, initial, projects, onClose }: { id: string | null;
             <div className="grid grid-cols-2 gap-3">
               {preset("Where it runs", draft.workspace, WORKSPACES, (v) => set("workspace", v))}
               {preset("Permission mode", draft.permissionMode, PERMISSION_MODES, (v) => set("permissionMode", v))}
-              {preset("Model", draft.model, modelOptions(draft.model), (v) => set("model", v))}
+              {preset("Model", draft.model, modelOptions(draft.model, providers), (v) => set("model", v))}
               {preset("Reasoning effort", draft.effort, EFFORT_LEVELS, (v) => set("effort", v))}
             </div>
           )}

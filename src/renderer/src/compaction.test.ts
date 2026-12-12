@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { isCompactCommand, type StoredEvent, type ThreadEvent } from "@shared/types";
 import { CACHE_TTL_MS, contextSize, LARGE_CONTEXT_TOKENS, staleContext } from "./compaction";
+import { fromSdk } from "../../test/sdkEvents";
 
 function stored(...events: [number, ThreadEvent][]): StoredEvent[] {
   return events.map(([at, event], i) => ({ seq: i + 1, threadId: "t", at, event }));
 }
 
-const sdk = (message: Record<string, unknown>): ThreadEvent => ({ kind: "sdk", message: { parent_tool_use_id: null, ...message } });
+const sdk = (message: Record<string, unknown>): ThreadEvent => (fromSdk({ parent_tool_use_id: null, ...message }));
 const reply = (input: number, cacheRead: number, cacheWrite: number, parent: string | null = null) =>
   sdk({
     type: "assistant",

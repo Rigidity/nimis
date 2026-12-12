@@ -12,6 +12,7 @@ import { FakeRunner, type FakeRunnerOptions, readFakeTranscript } from "../sandb
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import type { Titler } from "../main/titler";
+import type { AgentRunner, RunnerHooks } from "../main/runner";
 
 const identity = ["-c", "user.name=nimis test", "-c", "user.email=test@localhost", "-c", "commit.gpgsign=false"];
 
@@ -115,6 +116,8 @@ export interface BackendTestOptions {
   github?: FakeGitHub;
   backend?: BackendOptions;
   fake?: FakeRunnerOptions;
+  /** Runs sessions with another runner than the fake agent (a Codex runner on a fake app server, say). */
+  runner?: (thread: Thread, hooks: RunnerHooks) => AgentRunner;
   /** Called with every event the backend emits, after it's recorded in `events`. */
   onEvent?: (event: BackendEvent) => void;
 }
@@ -139,6 +142,7 @@ export async function makeBackend(dir: string, options: BackendTestOptions = {})
     options.onEvent?.(e);
   }, (thread, hooks) => {
     runnerThreads.push(thread);
+    if (options.runner) return options.runner(thread, hooks);
     const runner = new FakeRunner(thread, hooks, { timeScale: 0.02, github, ...options.fake });
     runners.push(runner);
     return runner;
@@ -155,12 +159,8 @@ export async function makeBackend(dir: string, options: BackendTestOptions = {})
     runnersCreated: () => runnerThreads.length,
     thread: (id: string) => store.getThread(id),
     statusOf: (id: string) => store.getThread(id)?.status,
-    /** The SDK result messages stored for a thread, oldest first. */
-    results: (id: string) =>
-      backend.getEvents(id).flatMap((e) => {
-        const m = e.event.kind === "sdk" ? (e.event.message as { type: string; user_message_uuids?: string[] }) : null;
-        return m?.type === "result" ? [m] : [];
-      }),
+    /** The turn-ends stored for a thread, oldest first. */
+    results: (id: string) => backend.getEvents(id).flatMap((e) => (e.event.kind === "turn-end" ? [e.event] : [])),
     /** Every status a thread changed to, in order (updates that keep its status, like marking it seen, aren't listed again). */
     statuses: (id: string) =>
       events

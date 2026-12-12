@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { describeCron, WEEKDAYS } from "@shared/schedule";
 import type { Project, Schedule, Settings, Thread } from "@shared/types";
+import type { ProviderId } from "@shared/providers";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -93,6 +94,7 @@ export function SchedulesView({
           scheduleId={editingSchedule?.id ?? null}
           projects={projects}
           threads={threads}
+          providers={settings.providers}
           onDone={() => setEditing(null)}
         />
       )}
@@ -229,12 +231,14 @@ function ScheduleEditor({
   scheduleId,
   projects,
   threads,
+  providers,
   onDone,
 }: {
   initial: ScheduleDraft;
   scheduleId: string | null;
   projects: Project[];
   threads: Thread[];
+  providers: readonly ProviderId[];
   onDone: () => void;
 }) {
   const [draft, setDraft] = useState(initial);
@@ -296,7 +300,7 @@ function ScheduleEditor({
                 <HardDrive className="size-3.5" /> Local
               </ToggleGroupItem>
             </ToggleGroup>
-            <ModelSelect value={draft.model} onChange={(v) => set("model", v)} />
+            <ModelSelect value={draft.model} onChange={(v) => set("model", v)} providers={providers} />
             <PermissionSelect value={draft.permissionMode} onChange={(v) => set("permissionMode", v)} />
             <EffortSelect value={draft.effort} onChange={(v) => set("effort", v)} />
           </div>

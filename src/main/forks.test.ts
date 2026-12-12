@@ -74,7 +74,7 @@ describe("forking a thread", { timeout: 60_000 }, () => {
     expect(runner.id).toBe(fork.id);
     expect(runner.sessionId).toBeNull();
     expect(runner.forkedFrom).toMatchObject({ sessionId: points[0].sessionId, messageUuid: points[0].uuid });
-    const reply = t.backend.getEvents(fork.id).flatMap((e) => (e.event.kind === "sdk" && (e.event.message as { type: string }).type === "assistant" ? [e.event.message] : []));
+    const reply = t.backend.getEvents(fork.id).flatMap((e) => (e.event.kind === "reply" ? [e.event] : []));
     expect(JSON.stringify(reply)).toContain(`carrying on from session ${points[0].sessionId}`);
     // It's a session of its own from then on.
     expect(t.thread(fork.id)!.sessionId).toBeTruthy();

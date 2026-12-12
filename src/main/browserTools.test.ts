@@ -16,11 +16,11 @@ async function demoFetch(url: string) {
 function setup() {
   const updates: { threadId: string; state: BrowserState | null }[] = [];
   const host = new FakeBrowserHost((threadId, state) => updates.push({ threadId, state }), { fetch: demoFetch });
-  const tools = browserTools("t1", "p1", host);
+  const { tools } = browserTools("t1", "p1", host);
   const call = async (name: string, input: Record<string, unknown> = {}) => {
     const t = tools.find((x) => x.name === name);
     if (!t) throw new Error(`no tool ${name}`);
-    const result = await t.handler(input, undefined);
+    const result = await t.run(input);
     const text = result.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("\n");
     return { result, text, isError: result.isError === true };
   };
@@ -29,7 +29,7 @@ function setup() {
 
 describe("browser tools", () => {
   it("offers the tools the agent needs", () => {
-    expect(browserTools("t1", "p1", new FakeBrowserHost(() => {})).map((x) => x.name)).toEqual([
+    expect(browserTools("t1", "p1", new FakeBrowserHost(() => {})).tools.map((x) => x.name)).toEqual([
       "navigate",
       "snapshot",
       "screenshot",
@@ -58,7 +58,7 @@ describe("browser tools", () => {
 
   it("opens the page in the project's partition", async () => {
     const host = new FakeBrowserHost(() => {}, { fetch: demoFetch });
-    await browserTools("t1", "p1", host)[1].handler({}, undefined);
+    await browserTools("t1", "p1", host).tools[1].run({});
     expect(host.partitions.get("t1")).toBe(browserPartition("p1"));
   });
 

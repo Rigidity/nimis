@@ -1,6 +1,20 @@
 import { describe, expect, it } from "vitest";
 import type { PlanUsage } from "@shared/types";
-import { applyRateLimitInfo, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
+import { claudeRecord, rateLimitWindows } from "./claude/events";
+import { applyPlanUsage, calibrate, estimateShares, taint, turnCost as neutralTurnCost, withoutReadings } from "./usage";
+
+/** Folds a Claude Code rate_limit_info into usage, as a live session's report is. */
+function applyRateLimitInfo(previous: PlanUsage | null, info: unknown, at: number): PlanUsage | null {
+  const report = rateLimitWindows(info);
+  return report ? applyPlanUsage(previous, report, at) : null;
+}
+
+/** What a Claude Code result says the turn cost. */
+function turnCost(result: Record<string, unknown>, previousTotal: number): number | null {
+  const end = claudeRecord({ type: "result", subtype: "success", ...result });
+  if (end?.kind !== "turn-end") throw new Error("Not a turn's end.");
+  return neutralTurnCost(end, previousTotal);
+}
 
 describe("applyRateLimitInfo", () => {
   it("takes every window from unifiedWindows, replacing what was known", () => {

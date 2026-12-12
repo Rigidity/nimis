@@ -188,6 +188,7 @@ export function installHttpBridge(): void {
     getUsage: fn("getUsage"),
     getUsageHistory: fn("getUsageHistory"),
     getSettings: fn("getSettings"),
+    providerStatus: fn("providerStatus"),
     updateSettings: fn("updateSettings"),
     listSchedules: fn("listSchedules"),
     createSchedule: fn("createSchedule"),

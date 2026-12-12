@@ -1,15 +1,5 @@
 import { type PlanUsage, USAGE_READINGS_MS, type UsageWindow } from "@shared/types";
 
-/** Seconds since the epoch, as Claude Code sends them, to milliseconds; null if absent. */
-function toMs(seconds: unknown): number | null {
-  return typeof seconds === "number" && Number.isFinite(seconds) ? seconds * 1000 : null;
-}
-
-function toWindow(id: string, raw: Record<string, unknown>): UsageWindow | null {
-  if (typeof raw.utilization !== "number" || !Number.isFinite(raw.utilization)) return null;
-  return { id, utilization: raw.utilization, resetsAt: toMs(raw.resetsAt), status: typeof raw.status === "string" ? raw.status : "allowed" };
-}
-
 /** A window whose reset time moved by more than this has started a new period. */
 const RESET_TOLERANCE_MS = 10 * 60_000;
 
@@ -39,26 +29,16 @@ export function withoutReadings(usage: PlanUsage): PlanUsage {
 }
 
 /**
- * Folds the `rate_limit_info` of a Claude Code `rate_limit_event` into the last known usage.
- * Recent CLIs list every window in `unifiedWindows`, which replaces what was known; older ones
- * report only the window that matters most, which updates that one window. Returns null when
- * the event says nothing about utilization (API key sessions, for example). Each window keeps its
- * recent readings (see withReadings).
+ * Folds a report of plan usage into the last known usage. A `complete` report lists every window,
+ * replacing what was known; otherwise each window it has replaces the one of the same id. Returns
+ * null for a report with no windows. Each window keeps its recent readings (see withReadings).
  */
-export function applyRateLimitInfo(previous: PlanUsage | null, info: unknown, at: number): PlanUsage | null {
-  if (!info || typeof info !== "object") return null;
-  const i = info as Record<string, unknown>;
-  if (i.unifiedWindows && typeof i.unifiedWindows === "object") {
-    const windows = Object.entries(i.unifiedWindows as Record<string, unknown>)
-      .map(([id, w]) => (w && typeof w === "object" ? toWindow(id, w as Record<string, unknown>) : null))
-      .filter((w) => w !== null);
-    if (windows.length) return { windows: windows.map((w) => withReadings(w, previousWindow(previous, w.id), at)), at };
-  }
-  if (typeof i.rateLimitType !== "string") return null;
-  const window = toWindow(i.rateLimitType, i);
-  if (!window) return null;
-  const rest = (previous?.windows ?? []).filter((w) => w.id !== window.id);
-  return { windows: [...rest, withReadings(window, previousWindow(previous, window.id), at)], at };
+export function applyPlanUsage(previous: PlanUsage | null, report: { windows: UsageWindow[]; complete: boolean }, at: number): PlanUsage | null {
+  if (!report.windows.length) return null;
+  const windows = report.windows.map((w) => withReadings(w, previousWindow(previous, w.id), at));
+  if (report.complete) return { windows, at };
+  const ids = new Set(windows.map((w) => w.id));
+  return { windows: [...(previous?.windows ?? []).filter((w) => !ids.has(w.id)), ...windows], at };
 }
 
 const previousWindow = (usage: PlanUsage | null, id: string) => usage?.windows.find((w) => w.id === id);
@@ -68,13 +48,9 @@ const previousWindow = (usage: PlanUsage | null, id: string) => usage?.windows.f
  * in the session's running total since the last result (`previousTotal`). Null when that can't be
  * trusted: a running total that went down was reset, by a crash result or a fresh session.
  */
-export function turnCost(result: Record<string, unknown>, previousTotal: number): number | null {
-  const since = result.model_usage_since_last_result;
-  if (since && typeof since === "object") {
-    const costs = Object.values(since as Record<string, { costUSD?: unknown }>).map((m) => m?.costUSD);
-    if (costs.length && costs.every((c) => typeof c === "number" && Number.isFinite(c))) return (costs as number[]).reduce((a, b) => a + b, 0);
-  }
-  const total = result.total_cost_usd;
+export function turnCost(end: { turnCostUsd?: number; sessionCostUsd: number | null }, previousTotal: number): number | null {
+  if (typeof end.turnCostUsd === "number" && Number.isFinite(end.turnCostUsd)) return end.turnCostUsd;
+  const total = end.sessionCostUsd;
   if (typeof total !== "number" || !Number.isFinite(total) || total < previousTotal) return null;
   return total - previousTotal;
 }

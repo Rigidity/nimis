@@ -3,19 +3,20 @@ import { homedir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { basename, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { MAX_SNOOZE_MINUTES, type StoredEvent, type Thread, type ThreadEvent } from "@shared/types";
+import { MAX_SNOOZE_MINUTES, replyText, type StoredEvent, type Thread, type ThreadEvent } from "@shared/types";
 import { buildItems, currentTurnStart, toolCallState } from "../renderer/src/timelineItems";
 import { FakeRunner, type FakeRunnerOptions, resetFakeUsage } from "../sandbox/fakeRunner";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import { commit, isAlive, makeBackend, makeClone, makeProject, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
-import { Backend, type BackendOptions, projectPath } from "./backend";
+import { Backend, type BackendOptions, projectPath, threadModel } from "./backend";
 import { GitHubUnavailable } from "./github";
 import { parseGitHubRef } from "./links";
 import { NIMIS_NOTE } from "./prActivity";
 import { threadLinkFor } from "../renderer/src/linkView";
 import { MIGRATIONS, Store } from "./db";
 import { type Calibration, withoutReadings } from "./usage";
+import { fromSdk } from "../test/sdkEvents";
 
 describe("worktree threads", () => {
   it("won't run a worktree thread whose worktree was never created", async () => {
@@ -418,7 +419,7 @@ describe("turns", () => {
     await waitFor(() => t.statusOf(t.created.id) === "idle", "the turn to end");
     // The fake folds both into the running turn, like Claude Code, so one result answers all three.
     expect(t.results(t.created.id)).toHaveLength(1);
-    expect(t.results(t.created.id)[0].user_message_uuids).toHaveLength(3);
+    expect(t.results(t.created.id)[0].answers).toHaveLength(3);
     const statuses = t.statuses(t.created.id);
     const afterStart = statuses.slice(statuses.indexOf("running"));
     expect(afterStart.filter((s) => s === "idle")).toHaveLength(1);
@@ -459,12 +460,10 @@ describe("turns", () => {
     await waitFor(() => t.statusOf(created.id) === "idle", "the turn");
     const partials = t.events.flatMap((e, i) => (e.type === "thread-partial" ? [{ i, text: e.text }] : []));
     const texts = partials.map((p) => p.text).filter((x): x is string => x !== null);
-    const finishedAt = t.events.findIndex(
-      (e) => e.type === "thread-event" && e.event.event.kind === "sdk" && (e.event.event.message as { type: string }).type === "assistant",
-    );
+    const finishedAt = t.events.findIndex((e) => e.type === "thread-event" && e.event.event.kind === "reply");
     const finished = t.events[finishedAt];
-    if (finished.type !== "thread-event" || finished.event.event.kind !== "sdk") throw new Error("Not the finished message.");
-    const reply = (finished.event.event.message as { message: { content: { text: string }[] } }).message.content[0].text;
+    if (finished.type !== "thread-event" || finished.event.event.kind !== "reply") throw new Error("Not the finished message.");
+    const reply = replyText(finished.event.event);
     const chunks = Math.ceil(reply.length / 24);
 
     // It streams as it goes, but far less often than once per chunk, and each update adds to the last.
@@ -489,7 +488,7 @@ describe("turns", () => {
     // The stop cut the reply off: it was never finished and stored.
     const replied = t.backend
       .getEvents(created.id)
-      .some((e) => e.event.kind === "sdk" && JSON.stringify(e.event.message).includes("## Plan") && (e.event.message as { type: string }).type === "assistant");
+      .some((e) => replyText(e.event).includes("## Plan"));
     expect(replied).toBe(false);
     const partials = t.events.flatMap((e) => (e.type === "thread-partial" ? [e.text] : []));
     expect(partials).toHaveLength(2);
@@ -554,6 +553,7 @@ describe("restarts", () => {
       worktreePath: null,
       branch: null,
       sessionId: "s",
+      provider: "claude",
       model: null,
       permissionMode: "default",
       effort: "medium",
@@ -569,7 +569,7 @@ describe("restarts", () => {
     // The running thread was partway through a tool call. Its message has no uuid (it's from before
     // nimis stored them), so there's no telling what the session had received, and it can't be resumed.
     store.appendEvent("running", { kind: "user", text: "go" });
-    store.appendEvent("running", { kind: "sdk", message: { type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: {} }] } } });
+    store.appendEvent("running", fromSdk({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: {} }] } }));
 
     const backend = new Backend(store, () => {}, undefined, undefined, undefined, { readTranscript: async () => ({ received: new Set(["some-uuid"]), compactedAt: null }), githubPollIntervalMs: 0 });
     await backend.resumeInterrupted();
@@ -732,7 +732,7 @@ describe("resuming after a restart", () => {
   }
 
   /** Every message the thread's results answered, in order. */
-  const answered = (t: Awaited<ReturnType<typeof makeBackend>>, threadId: string) => t.results(threadId).flatMap((r) => r.user_message_uuids ?? []);
+  const answered = (t: Awaited<ReturnType<typeof makeBackend>>, threadId: string) => t.results(threadId).flatMap((r) => r.answers ?? []);
 
   /** The thread's resume markers, oldest first. */
   const resumes = (t: Awaited<ReturnType<typeof makeBackend>>, threadId: string) =>
@@ -772,7 +772,7 @@ describe("resuming after a restart", () => {
     await waitFor(() => second.backend.pendingApprovals().length === 1, "the approval to be asked again");
     second.backend.resolveApproval(second.backend.pendingApprovals()[0].id, true);
     await waitFor(() => second.statusOf(thread.id) === "idle", "the resumed turn");
-    expect(second.results(thread.id).at(-1)!.user_message_uuids).toEqual([(resumed as { uuid: string }).uuid]);
+    expect(second.results(thread.id).at(-1)!.answers).toEqual([(resumed as { uuid: string }).uuid]);
     // The turn ended, so a later crash wouldn't count against resuming it again.
     expect(second.store.getValue("autoResumed")).toEqual([]);
     // The old turn's unfinished tool call isn't live; the resumed turn's calls are its own.
@@ -811,7 +811,7 @@ describe("resuming after a restart", () => {
     await t.backend.resumeInterrupted();
     await waitFor(() => t.statusOf("t") === "idle", "the resumed turn");
     expect(resumes(t, "t")).toEqual([{ kind: "resumed", covers: [], resends: ["u-t"] }]);
-    expect(t.results("t").at(-1)!.user_message_uuids).toEqual(["u-t"]);
+    expect(t.results("t").at(-1)!.answers).toEqual(["u-t"]);
   });
 
   it("doesn't resume a thread whose session's transcript can't be read", async () => {
@@ -1021,7 +1021,7 @@ describe("resuming after a restart", () => {
   });
 
   it("resumes a turn Claude Code started by itself, which answers none of the user's messages", async () => {
-    const said = (text: string): ThreadEvent => ({ kind: "sdk", message: { type: "assistant", parent_tool_use_id: null, message: { role: "assistant", content: [{ type: "text", text }] } } });
+    const said = (text: string): ThreadEvent => (fromSdk({ type: "assistant", parent_tool_use_id: null, message: { role: "assistant", content: [{ type: "text", text }] } }));
     // The user's message was answered; then a background task finished and the session took a turn of its own.
     const { dir } = cutOffThreads([
       {
@@ -1029,8 +1029,8 @@ describe("resuming after a restart", () => {
         events: [
           { kind: "user", text: "hello", uuid: "u-t" },
           said("Started a background task."),
-          { kind: "sdk", message: { type: "result", subtype: "success", is_error: false, result: "", total_cost_usd: 0, user_message_uuids: ["u-t"] } },
-          { kind: "sdk", message: { type: "system", subtype: "task_notification", task_id: "b1", status: "completed" } },
+          fromSdk({ type: "result", subtype: "success", is_error: false, result: "", total_cost_usd: 0, user_message_uuids: ["u-t"] }),
+          fromSdk({ type: "system", subtype: "task_notification", task_id: "b1", status: "completed" }),
           said("The background task finished."),
         ],
       },
@@ -1096,7 +1096,7 @@ describe("resuming after a restart", () => {
     const events: ThreadEvent[] = [
       { kind: "user", text: "first", uuid: "u1" },
       { kind: "user", text: "second", uuid: "u2" },
-      { kind: "sdk", message: { type: "result", subtype: "success", user_message_uuids: ["u1"] } },
+      fromSdk({ type: "result", subtype: "success", user_message_uuids: ["u1"] }),
     ];
     for (const [compactedAt, nudged] of [[2500, false], [4000, true]] as const) {
       const { dir, store } = cutOffThreads([{ id: "t", permissionMode: "bypassPermissions", events: [] }]);
@@ -1114,7 +1114,7 @@ describe("resuming after a restart", () => {
   it("doesn't pick up a turn that was only compacting the conversation, which would set Claude working again", async () => {
     const events: ThreadEvent[] = [
       { kind: "user", text: "hello", uuid: "u1" },
-      { kind: "sdk", message: { type: "result", subtype: "success", user_message_uuids: ["u1"] } },
+      fromSdk({ type: "result", subtype: "success", user_message_uuids: ["u1"] }),
       { kind: "user", text: "/compact", uuid: "c" },
     ];
     const { dir, store } = cutOffThreads([{ id: "t", events }]);
@@ -1136,7 +1136,7 @@ describe("resuming after a restart", () => {
   it("after a cut-off /compact, still sends what the session hadn't received, and picks up what else it had", async () => {
     const base: ThreadEvent[] = [
       { kind: "user", text: "hello", uuid: "u1" },
-      { kind: "sdk", message: { type: "result", subtype: "success", user_message_uuids: ["u1"] } },
+      fromSdk({ type: "result", subtype: "success", user_message_uuids: ["u1"] }),
       { kind: "user", text: "/compact keep the test plan", uuid: "c" },
       { kind: "user", text: "then fix the bug", uuid: "q" },
     ];
@@ -1151,7 +1151,7 @@ describe("resuming after a restart", () => {
     const compacting = await run(["u1", "c"]);
     expect(resumes(compacting, "t")).toEqual([]);
     expect(compacting.backend.getEvents("t").find((e) => e.event.kind === "error")?.event).toMatchObject({ text: expect.stringMatching(/compacted/), closes: ["c"] });
-    expect(compacting.results("t").at(-1)!.user_message_uuids).toEqual(["q"]);
+    expect(compacting.results("t").at(-1)!.answers).toEqual(["q"]);
     // It had the follow-up too, which is a turn worth picking up.
     const both = await run(["u1", "c", "q"]);
     expect(resumes(both, "t")).toEqual([{ kind: "resumed", uuid: expect.any(String), covers: ["c", "q"] }]);
@@ -1188,7 +1188,7 @@ describe("resuming after a restart", () => {
         ],
       })),
     );
-    const t = await makeBackend(dir, { backend: { readTranscript: async (sid) => ({ received: new Set(sid === "s-a" ? ["a1", "a2", "an"] : ["b1", "b2", "bn"]), compactedAt: null }), resumeGapMs: 300 } });
+    const t = await makeBackend(dir, { backend: { readTranscript: async ({ sessionId: sid }) => ({ received: new Set(sid === "s-a" ? ["a1", "a2", "an"] : ["b1", "b2", "bn"]), compactedAt: null }), resumeGapMs: 300 } });
     const [first, second] = t.backend.listThreads().map((x) => x.id);
     const resuming = t.backend.resumeInterrupted();
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the first resume");
@@ -1230,6 +1230,7 @@ function threadBase(dir: string): Omit<Thread, "id" | "status" | "position"> {
     worktreePath: null,
     branch: null,
     sessionId: "s",
+    provider: "claude",
     model: null,
     permissionMode: "default",
     effort: "medium",
@@ -1295,7 +1296,7 @@ describe("setting up again after a restart", () => {
     // Same worktree and branch; the message went with its original uuid, once.
     expect(second.thread(thread.id)).toMatchObject({ worktreePath, branch });
     expect(second.runnerThreads.map((r) => r.cwd)).toEqual([worktreePath]);
-    expect(second.results(thread.id).map((r) => r.user_message_uuids)).toEqual([[uuid]]);
+    expect(second.results(thread.id).map((r) => r.answers)).toEqual([[uuid]]);
     expect(second.eventKinds(thread.id).filter((k) => k === "user")).toHaveLength(1);
     expect(turns(second, thread.id)).toBe(1);
     // The guard is cleared once the first turn ends.
@@ -1326,7 +1327,7 @@ describe("setting up again after a restart", () => {
     expect(sh(t.repo, "branch", "--list", "test/old-name-c0ffee")).toBe("");
     expect(second.thread(ID)).toMatchObject({ branch: "test/hello", worktreePath: join(t.worktrees, "hello") });
     expect(second.runnerThreads.map((r) => r.cwd)).toEqual([join(t.worktrees, "hello")]);
-    expect(second.results(ID).map((r) => r.user_message_uuids)).toEqual([["u-1"]]);
+    expect(second.results(ID).map((r) => r.answers)).toEqual([["u-1"]]);
     expect(setupLines(second, ID)).toEqual(
       expect.arrayContaining([expect.stringMatching(/while the worktree was being created/), `Removed the unfinished worktree ${listed} and its branch test/old-name-c0ffee.`]),
     );
@@ -1346,7 +1347,7 @@ describe("setting up again after a restart", () => {
     expect(sh(t.repo, "branch", "--list", "test/old-name-c0ffee")).toBe("");
     expect(setupLines(second, ID)).toContain("Removed the unfinished branch test/old-name-c0ffee.");
     expect(second.thread(ID)!.worktreePath).toBe(join(t.worktrees, "hello"));
-    expect(second.results(ID).map((r) => r.user_message_uuids)).toEqual([["u-1"]]);
+    expect(second.results(ID).map((r) => r.answers)).toEqual([["u-1"]]);
   });
 
   it("sets up from the start a thread cut off with nothing left behind", async () => {
@@ -1570,17 +1571,17 @@ describe("plan usage", () => {
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
 
-    const usage = t.backend.getUsage();
+    const usage = t.backend.getUsage().claude;
     expect(usage?.windows.map((w) => w.id)).toEqual(["five_hour", "seven_day"]);
-    expect(t.events).toContainEqual({ type: "usage-updated", usage });
+    expect(t.events).toContainEqual({ type: "usage-updated", provider: "claude", usage });
     // The usage event comes just before the result it belongs to.
-    expect(t.eventKinds(thread.id).slice(-2)).toEqual(["usage", "sdk"]);
+    expect(t.eventKinds(thread.id).slice(-2)).toEqual(["usage", "turn-end"]);
     const result = buildItems(t.backend.getEvents(thread.id)).find((i) => i.kind === "result");
     // The turn keeps usage as it stood, without the readings the meter tells the pace from.
     expect(usage?.windows[0].readings).toHaveLength(1);
     expect(result).toMatchObject({ usage: withoutReadings(usage!) });
 
-    expect(new Backend(t.store, () => {}).getUsage()).toEqual(usage);
+    expect(new Backend(t.store, () => {}).getUsage()).toEqual({ claude: usage });
   });
 
   /**
@@ -1673,13 +1674,13 @@ describe("plan usage", () => {
     const t = await onPlan();
     t.backend.sendMessage(t.first.id, "quiet please");
     await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the quiet turn");
-    const shown = withoutReadings(t.backend.getUsage()!);
+    const shown = withoutReadings(t.backend.getUsage().claude!);
     expect(t.usageOf(t.first.id)).toEqual([shown, shown]);
   });
 
   it("stamps a limit that has reset since the last report as empty", async () => {
     const t = await onPlan();
-    const fiveHour = t.backend.getUsage()!.windows.find((w) => w.id === "five_hour")!;
+    const fiveHour = t.backend.getUsage().claude!.windows.find((w) => w.id === "five_hour")!;
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       vi.setSystemTime(fiveHour.resetsAt! + 1000);
@@ -1745,7 +1746,7 @@ describe("plan usage", () => {
     await waitFor(() => t.statusOf(t.first.id) === "error", "the crash");
     t.backend.sendMessage(t.first.id, "quiet");
     await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the new session's turn");
-    expect(t.usageOf(t.first.id)).toEqual([withoutReadings(t.backend.getUsage()!), null]);
+    expect(t.usageOf(t.first.id)).toEqual([withoutReadings(t.backend.getUsage().claude!), null]);
   });
 
   it("doesn't let a session that never reported usage hold up a sample", async () => {
@@ -2784,16 +2785,15 @@ describe("links", () => {
     const events = t.backend.getEvents(t.thread).map((e) => e.event);
     const commandOf = new Map<string, string>();
     for (const e of events) {
-      const content = e.kind === "sdk" ? (e.message as { message?: { content?: unknown } }).message?.content : null;
-      for (const b of Array.isArray(content) ? (content as { type: string; id?: string; input?: Record<string, unknown> }[]) : []) {
-        if (b.type === "tool_use") commandOf.set(String(b.id), String(b.input?.command ?? b.input?.issueIdOrKey));
+      for (const b of e.kind === "reply" ? e.blocks : []) {
+        const input = b.type === "tool" ? (b.input as Record<string, unknown>) : null;
+        if (b.type === "tool") commandOf.set(b.id, String(input?.command ?? input?.issueIdOrKey));
       }
     }
     const shownBy = events.flatMap((e, i) => {
       if (e.kind !== "linked") return [];
       const before = events[i - 1];
-      const content = before.kind === "sdk" ? (before.message as { message?: { content?: { type: string; tool_use_id?: string }[] } }).message?.content : [];
-      return [[e.link.ref, commandOf.get(String(content?.find((b) => b.type === "tool_result")?.tool_use_id))]];
+      return [[e.link.ref, commandOf.get(String(before.kind === "tool-results" ? before.results[0]?.toolId : undefined))]];
     });
     expect(shownBy).toEqual([
       ["octo/demo#12", "gh pr view 12 -R octo/demo --json title,state,isDraft"],
@@ -3222,7 +3222,7 @@ describe("link status and auto-settle", () => {
     // `gh pr view` showed it merged mid-turn, but the thread was settled only once the turn was over.
     const events = t.backend.getEvents(id);
     const settledAt = events.findIndex((e) => e.event.kind === "auto-settled");
-    const lastResult = events.findLastIndex((e) => e.event.kind === "sdk" && (e.event.message as { type: string }).type === "result");
+    const lastResult = events.findLastIndex((e) => e.event.kind === "turn-end");
     expect(lastResult).toBeGreaterThan(-1);
     expect(settledAt).toBeGreaterThan(lastResult);
     expect(t.results(id)).toHaveLength(2);
@@ -3439,7 +3439,7 @@ describe("link status and auto-settle", () => {
     await waitFor(() => t.thread(merged)!.settledAt !== null, "the thread to settle");
     expect(t.settledBy(merged)).toEqual([[`${t.pr(merged).ref} merged`]]);
     // The row comes after the turn that merged it.
-    expect(t.eventKinds(merged).slice(-2)).toEqual(["sdk", "auto-settled"]);
+    expect(t.eventKinds(merged).slice(-2)).toEqual(["turn-end", "auto-settled"]);
     const closed = await t.start("openpr");
     await t.send(closed, "closepr");
     await waitFor(() => t.thread(closed)!.settledAt !== null, "the thread to settle");
@@ -3560,7 +3560,7 @@ describe("link status and auto-settle", () => {
     expect(t.thread(id)!.settledAt).toBeNull();
     t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
     await waitFor(() => t.thread(id)!.settledAt !== null, "the thread to settle after its turn");
-    expect(t.results(id).at(-1)).toMatchObject({ subtype: "success" });
+    expect(t.results(id).at(-1)).toMatchObject({ kind: "turn-end", ok: true });
     t.backend.shutdown();
   });
 
@@ -4137,5 +4137,83 @@ describe("projectPath", () => {
     for (const typed of ["app", "./app", "~other/app", "", "   "]) expect(() => projectPath(typed), typed).toThrow(/full path/);
     // From a device's JSON, anything can arrive.
     expect(() => projectPath(42 as unknown as string)).toThrow(/full path/);
+  });
+});
+
+describe("threadModel", () => {
+  const settings = { defaultModel: "claude-sonnet-5-5" };
+
+  it("takes the model asked for, or Settings' default, with the provider it belongs to", () => {
+    expect(threadModel({}, settings)).toEqual({ provider: "claude", model: "claude-sonnet-5-5" });
+    expect(threadModel({ model: "claude-haiku-5-5" }, settings)).toEqual({ provider: "claude", model: "claude-haiku-5-5" });
+    expect(threadModel({ provider: "claude" }, settings)).toEqual({ provider: "claude", model: "claude-sonnet-5-5" });
+    // A model nimis doesn't list yet is the default provider's.
+    expect(threadModel({ model: "claude-next-1" }, settings)).toEqual({ provider: "claude", model: "claude-next-1" });
+  });
+
+  it("keeps a fork on its parent's provider and model", () => {
+    expect(threadModel({}, settings, { provider: "claude", model: "claude-opus-5-5" })).toEqual({ provider: "claude", model: "claude-opus-5-5" });
+    expect(threadModel({ model: "claude-haiku-5-5" }, settings, { provider: "claude", model: "claude-opus-5-5" })).toEqual({ provider: "claude", model: "claude-haiku-5-5" });
+  });
+
+  it("refuses a provider nimis doesn't have", () => {
+    expect(() => threadModel({ provider: "nope" as never }, settings)).toThrow(/isn't a provider nimis can run threads with/);
+  });
+});
+
+describe("the utility model", () => {
+  it("names threads with the model Settings give, Haiku until they say otherwise", async () => {
+    const titler = new FakeTitler({ timeScale: 0.02 });
+    const generate = vi.spyOn(titler, "generate");
+    const t = await makeProject({ titler });
+    const first = await t.backend.createThread({ projectId: t.project.id, prompt: "fix the flaky test", workspace: "local" });
+    await waitFor(() => t.thread(first.id)?.titleSource === "auto", "the first name");
+    expect((generate.mock.calls.at(-1) as unknown[])[2]).toEqual({ provider: "claude", model: "claude-haiku-5-5" });
+    await t.backend.updateSettings({ utilityModel: "claude-sonnet-5-5" });
+    generate.mockClear();
+    await t.backend.regenerateTitle(first.id);
+    expect((generate.mock.calls.at(-1) as unknown[])[2]).toEqual({ provider: "claude", model: "claude-sonnet-5-5" });
+    t.backend.shutdown();
+  });
+});
+
+describe("the providers turned on", () => {
+  it("starts with Claude Code alone, and won't start threads of a provider that's off", async () => {
+    const t = await makeProject({ backend: { findAgent: (p) => (p === "codex" ? "/opt/codex" : null) } });
+    expect(t.backend.getSettings().providers).toEqual(["claude"]);
+    expect(t.backend.providerStatus()).toEqual([
+      { provider: "claude", installed: false, path: null },
+      { provider: "codex", installed: true, path: "/opt/codex" },
+    ]);
+    await expect(t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local", model: "gpt-6-sol" })).rejects.toThrow(/Codex is turned off/);
+    await expect(t.backend.updateSettings({ defaultModel: "gpt-6-sol" })).rejects.toThrow(/turned off/);
+
+    await t.backend.updateSettings({ providers: ["codex", "claude"] });
+    expect(t.backend.getSettings().providers).toEqual(["claude", "codex"]);
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local", model: "gpt-6-sol" });
+    expect(thread).toMatchObject({ provider: "codex", model: "gpt-6-sol" });
+    t.backend.shutdown();
+  });
+
+  it("moves the default and utility models to a provider that's on, and keeps one on", async () => {
+    const t = await makeProject();
+    await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    await t.backend.updateSettings({ providers: ["codex"] });
+    expect(t.backend.getSettings()).toMatchObject({ providers: ["codex"], defaultModel: "gpt-6.3-astra", utilityModel: "gpt-6-luna" });
+    await expect(t.backend.updateSettings({ providers: [] })).rejects.toThrow(/at least one/);
+    await expect(t.backend.updateSettings({ providers: ["nope" as never] })).rejects.toThrow(/at least one/);
+    t.backend.shutdown();
+  });
+
+  it("refuses to fork a Codex thread", async () => {
+    const t = await makeProject();
+    await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local", provider: "codex" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    const reply = t.backend.getEvents(thread.id).findLast((e) => e.event.kind === "reply");
+    await expect(t.backend.createThread({ projectId: t.project.id, prompt: "carry on", workspace: "worktree", fork: { threadId: thread.id, seq: reply!.seq } })).rejects.toThrow(
+      /Codex threads can't be forked/,
+    );
+    t.backend.shutdown();
   });
 });

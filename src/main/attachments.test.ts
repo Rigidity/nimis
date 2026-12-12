@@ -5,7 +5,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AttachmentUpload, MessageAttachment } from "@shared/types";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
-import { MAX_IMAGE_BASE64, MAX_MESSAGE_IMAGES_BASE64, type MessageContent, messageContent, saveAttachments, sniffImageType } from "./attachments";
+import { agentInput, MAX_IMAGE_BASE64, MAX_MESSAGE_IMAGES_BASE64, saveAttachments, sniffImageType } from "./attachments";
+import { claudeContent } from "./claude/runner";
+import type { AgentInput } from "./runner";
 import { ImageFiles, safeFileName } from "./images";
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGO4c+cOAAWAAr+nwcFpAAAAAElFTkSuQmCC";
@@ -111,36 +113,47 @@ describe("saveAttachments", () => {
   });
 });
 
-describe("messageContent", () => {
+describe("agentInput", () => {
   it("is the text alone without attachments", () => {
-    expect(messageContent("hi", undefined, null, "t1")).toBe("hi");
-    expect(messageContent("hi", [], null, "t1")).toBe("hi");
+    expect(agentInput("hi", undefined, null, "t1")).toEqual({ text: "hi", images: [] });
+    expect(agentInput("hi", [], null, "t1")).toEqual({ text: "hi", images: [] });
   });
 
-  it("sends images as image blocks, then the text with the files' paths", () => {
+  it("sends images as images, and the text with the files' paths", () => {
     const { images: files } = images();
     const attachments = saveAttachments(files, "t1", [png(), text("a.txt", "one")]);
     const path = (attachments[1] as Extract<MessageAttachment, { kind: "file" }>).path;
-    expect(messageContent("look", attachments, files, "t1")).toEqual([
-      { type: "image", source: { type: "base64", media_type: "image/png", data: PNG } },
-      { type: "text", text: `look\n\nAttached file (read it from here):\n- ${path}` },
-    ]);
+    expect(agentInput("look", attachments, files, "t1")).toEqual({
+      text: `look\n\nAttached file (read it from here):\n- ${path}`,
+      images: [{ mediaType: "image/png", data: PNG }],
+    });
     // An image alone needs no text.
-    expect(messageContent("", attachments.slice(0, 1), files, "t1")).toEqual([{ type: "image", source: { type: "base64", media_type: "image/png", data: PNG } }]);
+    expect(agentInput("", attachments.slice(0, 1), files, "t1")).toEqual({ text: "", images: [{ mediaType: "image/png", data: PNG }] });
   });
 
   it("says which images it no longer has, rather than sending nothing", () => {
     const { images: files } = images();
     const attachments = saveAttachments(files, "t1", [png()]);
     files.removeThread("t1");
-    expect(messageContent("", attachments, files, "t1")).toEqual([{ type: "text", text: "(Attached an image that nimis no longer has: shot.png.)" }]);
+    expect(agentInput("", attachments, files, "t1")).toEqual({ text: "(Attached an image that nimis no longer has: shot.png.)", images: [] });
+  });
+});
+
+describe("claudeContent", () => {
+  it("sends text alone as a string, and images as image blocks before the text", () => {
+    expect(claudeContent({ text: "hi", images: [] })).toBe("hi");
+    expect(claudeContent({ text: "look", images: [{ mediaType: "image/png", data: PNG }] })).toEqual([
+      { type: "image", source: { type: "base64", media_type: "image/png", data: PNG } },
+      { type: "text", text: "look" },
+    ]);
+    expect(claudeContent({ text: "", images: [{ mediaType: "image/png", data: PNG }] })).toEqual([{ type: "image", source: { type: "base64", media_type: "image/png", data: PNG } }]);
   });
 });
 
 describe("attachments in a thread", () => {
   /** What each session was sent, in order. */
   const spySends = () => {
-    const sent: MessageContent[] = [];
+    const sent: AgentInput[] = [];
     const original = FakeRunner.prototype.send;
     vi.spyOn(FakeRunner.prototype, "send").mockImplementation(function (this: FakeRunner, content, uuid, priority) {
       sent.push(content);
@@ -148,7 +161,7 @@ describe("attachments in a thread", () => {
     });
     return sent;
   };
-  const blockTypes = (content: MessageContent | undefined) => (typeof content === "string" ? "text" : content?.map((b) => b.type).join(","));
+  const blockTypes = (input: AgentInput | undefined) => (input ? [...input.images.map(() => "image"), ...(input.text ? ["text"] : [])].join(",") : undefined);
 
   it("sends a new thread's attachments with its first message, and shows them on it", async () => {
     const sent = spySends();
@@ -201,8 +214,7 @@ describe("attachments in a thread", () => {
     await waitFor(() => t.results(thread.id).length === 1, "the first turn");
     t.backend.sendMessage(thread.id, "  ", undefined, [text("log.txt", "boom")]);
     await waitFor(() => t.results(thread.id).length === 2, "the second turn");
-    const content = sent[1] as Exclude<MessageContent, string>;
-    expect(content).toEqual([{ type: "text", text: expect.stringMatching(/^Attached file \(read it from here\):\n- .*\/log\.txt$/) }]);
+    expect(sent[1]).toEqual({ text: expect.stringMatching(/^Attached file \(read it from here\):\n- .*\/log\.txt$/), images: [] });
     t.backend.sendMessage(thread.id, "  ");
     expect(t.backend.getEvents(thread.id).filter((e) => e.event.kind === "user")).toHaveLength(2);
   });

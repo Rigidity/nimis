@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ForkOrigin, StoredEvent, Thread } from "@shared/types";
 import { forkAnchors, forksByReply, replyText, threadFamily } from "./forkView";
+import { fromSdk } from "../../test/sdkEvents";
 
 const origin = (threadId: string, seq: number): ForkOrigin => ({ threadId, seq, sessionId: "s", messageUuid: "m", commit: "c", cwds: ["/p"] });
 const thread = (id: string, createdAt: number, forkedFrom: ForkOrigin | null = null) => ({ id, title: `T ${id}`, createdAt, forkedFrom }) as Thread;
@@ -63,7 +64,7 @@ describe("replyText", () => {
   it("is the text of the reply at that seq", () => {
     const events: StoredEvent[] = [
       { seq: 1, threadId: "t", at: 0, event: { kind: "user", text: "hi" } },
-      { seq: 2, threadId: "t", at: 0, event: { kind: "sdk", message: { type: "assistant", message: { content: [{ type: "thinking" }, { type: "text", text: "One." }, { type: "text", text: "Two." }] } } } },
+      { seq: 2, threadId: "t", at: 0, event: fromSdk({ type: "assistant", message: { content: [{ type: "thinking" }, { type: "text", text: "One." }, { type: "text", text: "Two." }] } }) },
     ];
     expect(replyText(events, 2)).toBe("One.\n\nTwo.");
     expect(replyText(events, 1)).toBeNull();

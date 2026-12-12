@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { ApprovalRequest, PlanUsage, Project, Settings, StoredEvent, TaskCounts, Thread, ThreadQueue } from "@shared/types";
+import type { ApprovalRequest, Project, ProviderUsage, Settings, StoredEvent, TaskCounts, Thread, ThreadQueue } from "@shared/types";
 import type { PromptTemplate } from "@shared/templates";
 import { taskCount } from "./activity";
 import { timelineSync } from "./mergeEvents";
@@ -19,7 +19,7 @@ export function useBackendState() {
   const [settings, setSettings] = useState<Settings | null>(null);
   /** Every template and snippet, global and per project. */
   const [templates, setTemplates] = useState<PromptTemplate[]>([]);
-  const [usage, setUsage] = useState<PlanUsage | null>(null);
+  const [usage, setUsage] = useState<ProviderUsage>({});
   /** Threads whose title is being generated right now. */
   const [titling, setTitling] = useState<ReadonlySet<string>>(new Set());
   /** Threads whose session is compacting its conversation right now. */
@@ -48,8 +48,8 @@ export function useBackendState() {
       void api.pendingApprovals().then(setApprovals);
       void api.getSettings().then(setSettings);
       void api.listTemplates().then(setTemplates);
-      // A report that arrived while this was loading is newer than what it loaded (but not one from before a resync).
-      void api.getUsage().then((loaded) => setUsage((live) => (resync ? (loaded ?? live) : (live ?? loaded))));
+      // Per provider: one that reported while this was loading is newer than what it loaded (but not one from before a resync).
+      void api.getUsage().then((loaded) => setUsage((live) => (resync ? { ...live, ...loaded } : { ...loaded, ...live })));
       void api.titlingThreads().then((ids) => setTitling(new Set(ids)));
       compactingLive.clear();
       void api.compactingThreads().then((ids) =>
@@ -93,7 +93,7 @@ export function useBackendState() {
           setApprovals((as) => as.filter((a) => a.id !== e.id));
           break;
         case "usage-updated":
-          setUsage(e.usage);
+          setUsage((u) => ({ ...u, [e.provider]: e.usage }));
           break;
         case "thread-titling":
           setTitling((s) => toggled(s, e.threadId, e.titling));

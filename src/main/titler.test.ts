@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, Thread, ThreadEvent } from "@shared/types";
 import { buildTitleContext, parseBranchReply, parseTitleReply, renderTitlePrompt, titleDue, titleSystemPrompt } from "./titler";
+import { fromSdk } from "../test/sdkEvents";
 
 const thread = {
   id: "t",
@@ -15,10 +16,8 @@ function stored(events: ThreadEvent[]): StoredEvent[] {
 }
 
 const user = (text: string): ThreadEvent => ({ kind: "user", text });
-const assistant = (content: Record<string, unknown>[], parent: string | null = null): ThreadEvent => ({
-  kind: "sdk",
-  message: { type: "assistant", parent_tool_use_id: parent, message: { role: "assistant", content } },
-});
+const assistant = (content: Record<string, unknown>[], parent: string | null = null): ThreadEvent =>
+  fromSdk({ type: "assistant", parent_tool_use_id: parent, message: { role: "assistant", content } });
 const tool = (name: string, input: Record<string, unknown>) => ({ type: "tool_use", id: name, name, input });
 const text = (t: string) => ({ type: "text", text: t });
 
@@ -37,7 +36,7 @@ describe("buildTitleContext", () => {
         assistant([tool("Edit", { file_path: "/repo/wt/secret.ts" }), text("subagent chatter")], "Task"),
         assistant([tool("mcp__github__get_issue", { n: 1 }), tool("WebSearch", { query: "sqlite json_extract" })]),
         assistant([text("Done: threads are named by Haiku now.")]),
-        { kind: "sdk", message: { type: "result", subtype: "success", result: "x" } },
+        fromSdk({ type: "result", subtype: "success", result: "x" }),
         user("also add a regenerate button"),
         assistant([tool("Write", { file_path: "/elsewhere/notes.md" }), tool("Edit", { file_path: "/repo/wt/src/main/titler.ts" })]),
       ]),

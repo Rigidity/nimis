@@ -1,0 +1,206 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import type { AgentEvent } from "../runner";
+import { CodexEvents, rateLimitWindows, shellCommand, toolBlock, toolResult } from "./events";
+
+/** A real turn's notifications, recorded from Codex's app server: a command, a call to nimis's list_threads, and two messages. */
+const recorded = readFileSync(join(__dirname, "fixtures", "turn.jsonl"), "utf8")
+  .trim()
+  .split("\n")
+  .map((line) => JSON.parse(line) as { method: string; params: unknown });
+
+const THREAD = "01a26bea-e8cd-78d2-8f03-05bb9016f655";
+
+function play(events: CodexEvents, notifications: { method: string; params: unknown }[]): AgentEvent[] {
+  return notifications.flatMap(({ method, params }) => events.notification(method, params));
+}
+
+const records = (events: AgentEvent[]) => events.flatMap((e) => (e.type === "record" ? [e.event] : []));
+
+describe("CodexEvents on a recorded turn", () => {
+  const events = play(new CodexEvents(THREAD), recorded);
+
+  it("stores what the turn did, in order", () => {
+    expect(records(events)).toEqual([
+      { kind: "reply", blocks: [{ type: "text", text: "I’ll read `a.txt`, then check the available threads, and summarize both in one sentence." }], id: expect.any(String) },
+      { kind: "reply", blocks: [{ type: "tool", id: "exec-31f05447-bc2d-4893-8cef-b951571be83d", name: "Bash", input: { command: "cat a.txt" } }], id: "exec-31f05447-bc2d-4893-8cef-b951571be83d" },
+      { kind: "tool-results", results: [{ toolId: "exec-31f05447-bc2d-4893-8cef-b951571be83d", text: "hello\n", isError: false }] },
+      {
+        kind: "reply",
+        blocks: [{ type: "tool", id: "exec-1bec30f8-55ff-416f-968e-cf6d02b0bda3", name: "mcp__nimis__list_threads", input: {} }],
+        id: "exec-1bec30f8-55ff-416f-968e-cf6d02b0bda3",
+        contextTokens: 11238,
+      },
+      { kind: "tool-results", results: [{ toolId: "exec-1bec30f8-55ff-416f-968e-cf6d02b0bda3", text: "nimis says: 3 threads are running.", isError: false }] },
+      { kind: "reply", blocks: [{ type: "text", text: "`a.txt` said “hello,” and the thread list said 3 threads are running." }], id: expect.any(String), contextTokens: 11416 },
+      { kind: "turn-end", ok: true, durationMs: 9141, turns: 3, sessionCostUsd: null, answers: ["nimis-uuid-1"] },
+    ]);
+  });
+
+  it("starts the turn, then streams each message's text as it's written", () => {
+    expect(events[0]).toEqual({ type: "turn-start" });
+    const streamed = events.filter((e) => e.type === "stream-text").map((e) => (e as { text: string }).text);
+    expect(streamed.join("")).toBe(
+      "I’ll read `a.txt`, then check the available threads, and summarize both in one sentence." + "`a.txt` said “hello,” and the thread list said 3 threads are running.",
+    );
+    expect(events.filter((e) => e.type === "stream-start" && e.text)).toHaveLength(2);
+  });
+
+  it("reports the plan's limits as nimis's 5-hour and weekly windows", () => {
+    const usage = events.find((e) => e.type === "plan-usage");
+    expect(usage).toEqual({
+      type: "plan-usage",
+      complete: false,
+      windows: [
+        { id: "five_hour", utilization: 0, resetsAt: 1797124888000, status: "allowed" },
+        { id: "seven_day", utilization: 0, resetsAt: 1797711688000, status: "allowed" },
+      ],
+    });
+  });
+
+  it("ignores another thread's notifications, but not the account's limits", () => {
+    expect(play(new CodexEvents("some-other-thread"), recorded).every((e) => e.type === "plan-usage")).toBe(true);
+  });
+});
+
+describe("CodexEvents", () => {
+  const turn = (status: string, extra: Record<string, unknown> = {}) => ({ method: "turn/completed", params: { threadId: "t", turn: { id: "u", status, durationMs: 5, ...extra } } });
+
+  it("ends a failed turn with Codex's error, and a stopped one as interrupted", () => {
+    const events = new CodexEvents("t");
+    expect(records(play(events, [{ method: "turn/started", params: { threadId: "t", turn: { id: "u" } } }, turn("failed", { error: { message: "Usage limit reached." } })]))).toEqual([
+      expect.objectContaining({ kind: "turn-end", ok: false, failure: "Usage limit reached." }),
+    ]);
+    expect(records(play(events, [turn("interrupted")]))).toEqual([expect.objectContaining({ kind: "turn-end", ok: false, failure: "Interrupted." })]);
+  });
+
+  it("falls back to the error notification that wasn't going to be retried", () => {
+    const events = new CodexEvents("t");
+    const out = play(events, [
+      { method: "error", params: { threadId: "t", willRetry: true, error: { message: "Reconnecting…" } } },
+      { method: "error", params: { threadId: "t", willRetry: false, error: { message: "Stream disconnected." } } },
+      turn("failed"),
+    ]);
+    expect(records(out)).toEqual([expect.objectContaining({ ok: false, failure: "Stream disconnected." })]);
+  });
+
+  it("doesn't fail a turn with an error Codex was going to retry", () => {
+    const events = new CodexEvents("t");
+    const out = play(events, [{ method: "error", params: { threadId: "t", willRetry: true, error: { message: "Reconnecting…" } } }, turn("failed")]);
+    expect(records(out)).toEqual([expect.objectContaining({ ok: false, failure: "The turn failed." })]);
+  });
+
+  it("stores a tool call once, whether an approval or its start comes first", () => {
+    const events = new CodexEvents("t");
+    const item = { type: "commandExecution", id: "c1", command: "/bin/zsh -lc 'rm -rf build'", status: "inProgress" };
+    expect(records(events.storeBlock(toolBlock(item)!))).toHaveLength(1);
+    expect(records(play(events, [{ method: "item/started", params: { threadId: "t", item } }]))).toEqual([]);
+    const done = play(events, [{ method: "item/completed", params: { threadId: "t", item: { ...item, status: "declined", aggregatedOutput: null, exitCode: null } } }]);
+    expect(records(done)).toEqual([{ kind: "tool-results", results: [{ toolId: "c1", text: "The command was declined.", isError: true }] }]);
+  });
+
+  it("counts a compaction the user asked for as answering their /compact", () => {
+    const events = new CodexEvents("t");
+    events.compactRequested = "compact-uuid";
+    const out = play(events, [
+      { method: "turn/started", params: { threadId: "t", turn: { id: "u" } } },
+      { method: "thread/tokenUsage/updated", params: { threadId: "t", tokenUsage: { last: { inputTokens: 0 } } } },
+      { method: "item/started", params: { threadId: "t", item: { type: "contextCompaction", id: "k" } } },
+      { method: "item/completed", params: { threadId: "t", item: { type: "contextCompaction", id: "k" } } },
+      { method: "thread/compacted", params: { threadId: "t" } },
+      turn("completed"),
+    ]);
+    expect(out.filter((e) => e.type === "compacting")).toEqual([
+      { type: "compacting", active: true },
+      { type: "compacting", active: false },
+    ]);
+    expect(records(out)).toEqual([
+      { kind: "compacted", auto: false, preTokens: null, postTokens: null },
+      expect.objectContaining({ kind: "turn-end", ok: true, answers: ["compact-uuid"] }),
+    ]);
+  });
+
+  it("stores reasoning summaries, and leaves out reasoning without one", () => {
+    const events = new CodexEvents("t");
+    const out = play(events, [
+      { method: "item/completed", params: { threadId: "t", item: { type: "reasoning", id: "r1", summary: [], content: [] } } },
+      { method: "item/completed", params: { threadId: "t", item: { type: "reasoning", id: "r2", summary: ["**Planning**", "Read the file first."], content: [] } } },
+    ]);
+    expect(records(out)).toEqual([{ kind: "reply", blocks: [{ type: "reasoning", text: "**Planning**\n\nRead the file first." }] }]);
+  });
+});
+
+describe("toolBlock and toolResult", () => {
+  it("shows a patch as one ApplyPatch call with each file's diff", () => {
+    const item = {
+      type: "fileChange",
+      id: "p1",
+      status: "completed",
+      changes: [
+        { path: "/w/a.ts", kind: { type: "update", move_path: "/w/b.ts" }, diff: "@@ -1 +1 @@\n-a\n+b\n" },
+        { path: "/w/new.ts", kind: { type: "add" }, diff: "hello\n" },
+      ],
+    };
+    expect(toolBlock(item)).toEqual({
+      type: "tool",
+      id: "p1",
+      name: "ApplyPatch",
+      input: {
+        changes: [
+          { path: "/w/a.ts", kind: "update", movePath: "/w/b.ts", diff: "@@ -1 +1 @@\n-a\n+b\n" },
+          { path: "/w/new.ts", kind: "add", diff: "hello\n" },
+        ],
+      },
+    });
+    expect(toolResult(item)).toEqual({ toolId: "p1", text: "Applied the patch to /w/a.ts, /w/new.ts.", isError: false });
+  });
+
+  it("flags a command that exited with an error", () => {
+    expect(toolResult({ type: "commandExecution", id: "c", status: "failed", aggregatedOutput: "nope", exitCode: 2 })).toEqual({ toolId: "c", text: "nope\nExit code 2", isError: true });
+  });
+
+  it("keeps an MCP tool's images, and its error", () => {
+    expect(toolResult({ type: "mcpToolCall", id: "m", status: "completed", result: { content: [{ type: "text", text: "hi" }, { type: "image", data: "AAAA", mimeType: "image/png" }] }, error: null })).toEqual({
+      toolId: "m",
+      text: "hi",
+      images: [{ mediaType: "image/png", data: "AAAA" }],
+      isError: false,
+    });
+    expect(toolResult({ type: "mcpToolCall", id: "m", status: "failed", result: null, error: { message: "Timed out." } })).toEqual({ toolId: "m", text: "Timed out.", isError: true });
+    expect(toolBlock({ type: "mcpToolCall", id: "m", server: "github", tool: "get_issue", arguments: { n: 1 } })).toMatchObject({ name: "mcp__github__get_issue", input: { n: 1 } });
+  });
+
+  it("reads a nimis tool's image from its data URL", () => {
+    expect(toolResult({ type: "dynamicToolCall", id: "d", success: true, contentItems: [{ type: "inputImage", imageUrl: "data:image/jpeg;base64,QUJD" }] })).toEqual({
+      toolId: "d",
+      text: "",
+      images: [{ mediaType: "image/jpeg", data: "QUJD" }],
+      isError: false,
+    });
+  });
+});
+
+describe("shellCommand", () => {
+  it("shows the command inside the login shell Codex wraps it in", () => {
+    expect(shellCommand("/bin/zsh -lc 'cat a.txt'")).toBe("cat a.txt");
+    expect(shellCommand(`/bin/bash -lc 'echo '\\''hi'\\'''`)).toBe("echo 'hi'");
+    expect(shellCommand('/bin/zsh -lc "echo \\"hi\\""')).toBe('echo "hi"');
+    expect(shellCommand("git status")).toBe("git status");
+  });
+});
+
+describe("rateLimitWindows", () => {
+  it("marks a window that hit its limit as rejected", () => {
+    expect(
+      rateLimitWindows({
+        primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: 10 },
+        secondary: { usedPercent: 40, windowDurationMins: 10080, resetsAt: null },
+        rateLimitReachedType: "primary",
+      }),
+    ).toEqual([
+      { id: "five_hour", utilization: 1, resetsAt: 10_000, status: "rejected" },
+      { id: "seven_day", utilization: 0.4, resetsAt: null, status: "allowed" },
+    ]);
+  });
+});

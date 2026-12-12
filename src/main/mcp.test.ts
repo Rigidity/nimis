@@ -10,6 +10,8 @@ import { makeProject, makeRepo, sh, waitFor } from "../test/helpers";
 import { parseSenderNote, toolThreadId } from "@shared/threadRefs";
 import { buildItems } from "../renderer/src/timelineItems";
 import { childPermissionMode, nimisMcp, type NimisToolName } from "./mcp";
+import { mcpServer } from "./claude/runner";
+import { claudeRecord } from "./claude/events";
 
 /** A project whose origin is acme/app on GitHub, with one local thread that has finished its first turn. */
 async function setUp(prompt = "hello") {
@@ -57,7 +59,7 @@ describe("nimis MCP server", () => {
   it("serves every tool over MCP, as the session sees them", async () => {
     const t = await setUp();
     const warn = vi.spyOn(process, "emitWarning");
-    const server = t.tools.server();
+    const server = mcpServer(t.tools.server());
     expect(server).toMatchObject({ type: "sdk", name: "nimis" });
     // The SDK's own MCP client, connected in memory as the Agent SDK connects the session.
     const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
@@ -187,7 +189,11 @@ describe("reading", () => {
   it("reads messages from every shape of stored event", async () => {
     const t = await setUp();
     const second = await t.other("first");
-    const sdk = (message: unknown) => t.store.appendEvent(second, { kind: "sdk", message });
+    // Stored as the live session would store them; a message with nothing worth keeping isn't stored at all.
+    const sdk = (message: unknown) => {
+      const record = claudeRecord(message);
+      if (record) t.store.appendEvent(second, record);
+    };
     const assistant = (content: unknown, parent: string | null = null) => sdk({ type: "assistant", parent_tool_use_id: parent, message: { content } });
     assistant("plain string content");
     assistant(["not a block", 3]);
@@ -211,7 +217,8 @@ describe("reading", () => {
   it("shows plan usage and the thread's cost", async () => {
     const t = await setUp();
     const usage = await t.json("get_usage");
-    expect(usage.limits).toEqual([
+    expect(usage.thisThreadProvider).toBe("Claude Code");
+    expect(usage.plans["Claude Code"].limits).toEqual([
       { limit: "5-hour", used: expect.stringMatching(/^\d+%$/), resetsAt: expect.any(String) },
       { limit: "Weekly", used: expect.stringMatching(/^\d+%$/), resetsAt: expect.any(String) },
     ]);
@@ -356,7 +363,7 @@ describe("steering threads", () => {
     await t.steer(thread.id, "one more thing");
     await waitFor(() => t.statusOf(thread.id) === "idle", "the turn, which answers both");
     expect(t.results(thread.id)).toHaveLength(1);
-    expect(t.results(thread.id)[0].user_message_uuids).toHaveLength(2);
+    expect(t.results(thread.id)[0].answers).toHaveLength(2);
     await new Promise((r) => setTimeout(r, 50));
     expect(t.thread(thread.id)!.settledAt).toBeNull();
   });
@@ -521,12 +528,9 @@ describe("the fake agent's mcp trigger", () => {
     }
     await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
     expect(t.thread(thread.id)!.links.map((l) => `${l.ref} ${l.role} ${l.source}`)).toEqual(["octo/demo#21 reviewing agent"]);
-    const results = t.backend.getEvents(thread.id).flatMap((e) => {
-      const m = e.event.kind === "sdk" ? (e.event.message as { type: string; message?: { content?: { type: string; content?: unknown; is_error?: boolean }[] } }) : null;
-      return m?.type === "user" ? (m.message?.content ?? []).filter((b) => b.type === "tool_result") : [];
-    });
-    expect(results.map((r) => r.is_error)).toEqual([false, false]);
-    const listed = JSON.parse((results[1].content as { text: string }[])[0].text);
+    const results = t.backend.getEvents(thread.id).flatMap(({ event }) => (event.kind === "tool-results" ? event.results : []));
+    expect(results.map((r) => r.isError)).toEqual([false, false]);
+    const listed = JSON.parse(results[1].text);
     expect(listed).toEqual([expect.objectContaining({ id: thread.id, you: true, links: ["octo/demo#21: issue, reviewing"] })]);
   });
 
@@ -539,12 +543,9 @@ describe("the fake agent's mcp trigger", () => {
     }
     await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
     expect(t.thread(thread.id)!.links).toEqual([]);
-    const results = t.backend.getEvents(thread.id).flatMap((e) => {
-      const m = e.event.kind === "sdk" ? (e.event.message as { type: string; message?: { content?: { type: string; content?: unknown; is_error?: boolean }[] } }) : null;
-      return m?.type === "user" ? (m.message?.content ?? []).filter((b) => b.type === "tool_result") : [];
-    });
-    expect(results.map((r) => r.is_error)).toEqual([true, false]);
-    expect(JSON.parse((results[1].content as { text: string }[])[0].text)).toEqual([expect.not.objectContaining({ links: expect.anything() })]);
+    const results = t.backend.getEvents(thread.id).flatMap(({ event }) => (event.kind === "tool-results" ? event.results : []));
+    expect(results.map((r) => r.isError)).toEqual([true, false]);
+    expect(JSON.parse(results[1].text)).toEqual([expect.not.objectContaining({ links: expect.anything() })]);
   });
 });
 

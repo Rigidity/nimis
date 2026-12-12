@@ -109,6 +109,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   placeBrowser: false,
   getUsage: true,
   getSettings: true,
+  providerStatus: true,
   updateSettings: true,
   listSchedules: true,
   createSchedule: true,

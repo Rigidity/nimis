@@ -161,6 +161,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     runScheduleNow: (id: string) => backend.runScheduleNow(id),
 
     getSettings: () => backend.getSettings(),
+    providerStatus: () => backend.providerStatus(),
     updateSettings: (patch: Partial<Settings>) => backend.updateSettings(patch),
 
     listTemplates: () => backend.listTemplates(),

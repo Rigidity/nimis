@@ -6,7 +6,7 @@ const NOW = new Date(2026, 11, 11, 15, 0).getTime();
 const HOUR = 3_600_000;
 
 function turn(patch: Partial<TurnUsage>): TurnUsage {
-  return { threadId: "t1", projectId: "p1", threadTitle: "Thread", threadExists: true, projectName: "Project", at: NOW, costUsd: 0.1, shares: {}, ...patch };
+  return { threadId: "t1", projectId: "p1", threadTitle: "Thread", threadExists: true, projectName: "Project", at: NOW, costUsd: 0.1, shares: {}, provider: "claude", ...patch };
 }
 
 describe("usageMeasures", () => {

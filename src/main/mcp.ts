@@ -1,20 +1,21 @@
-// nimis's own MCP server, given to every thread's session so its agent can see and steer other
-// threads and link what it works on. The SDK names the tools `mcp__nimis__<name>`.
+// nimis's own tools, given to every thread's session so its agent can see and steer other threads
+// and link what it works on. Timelines name them `mcp__nimis__<name>`, as Claude Code does.
 //
 // The tools are plain handlers over the Backend (see TOOLS), so tests and the fake agent call the
 // same code the real session does, through `NimisMcp.call`.
 
-import { createSdkMcpServer, type McpSdkServerConfigWithInstance, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
-import { assistantText, formatPercent, isBusy, leastPermissive, PERMISSION_MODES, type PermissionMode, permissionWithin, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
+import { formatPercent, isBusy, leastPermissive, PERMISSION_MODES, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
+import { allModels, PROVIDER_IDS, type ProviderId } from "@shared/providers";
 import { withSenderNote } from "@shared/threadRefs";
 import type { Backend } from "./backend";
+import type { ToolServer } from "./runner";
 import { truncate } from "./titler";
 
 /** The server's name in `mcpServers`, and so the middle of its tools' names. */
 export const NIMIS_SERVER = "nimis";
 
-/** A tool's result as MCP returns it: text, flagged when the call failed. */
+/** A tool's result: text, flagged when the call failed. */
 export type NimisToolResult = {
   content: { type: "text"; text: string }[];
   isError?: boolean;
@@ -22,8 +23,8 @@ export type NimisToolResult = {
 
 /** nimis's tools for one thread's session. */
 export interface NimisMcp {
-  /** A new in-process MCP server for the session; each session gets its own. */
-  server(): McpSdkServerConfigWithInstance;
+  /** The tools, for a session; each session gets its own. */
+  server(): ToolServer;
   /** Calls a tool by its short name ("list_threads"), validating the input as the server does. */
   call(name: NimisToolName, input: Record<string, unknown>): Promise<NimisToolResult>;
 }
@@ -122,7 +123,7 @@ const TOOLS = {
 
   create_thread: def({
     description:
-      "Starts a new thread: a separate Claude Code session that works on `prompt` on its own, by default in a new git worktree and branch. Its permission mode can't allow more than this thread's own; without one it gets the user's default, lowered to this thread's if that's higher. Returns its id; follow it with get_thread. It spends the user's usage like any session, so start one only when the work calls for it.",
+      "Starts a new thread: a separate coding agent session that works on `prompt` on its own, by default in a new git worktree and branch. Its permission mode can't allow more than this thread's own; without one it gets the user's default, lowered to this thread's if that's higher. Returns its id; follow it with get_thread. It spends the user's usage like any session, so start one only when the work calls for it.",
     shape: {
       prompt: z.string().describe("The first message: what the new thread should do. Make it self-contained; the new thread can't see this one."),
       project: z.string().optional().describe("The project (id or name) to start it in. Defaults to this thread's project."),
@@ -131,7 +132,11 @@ const TOOLS = {
         .enum(["worktree", "local"])
         .optional()
         .describe('"worktree" (default) gives it its own branch and worktree; "local" runs it in the project\'s main checkout, next to the user\'s own work.'),
-      model: z.string().optional().describe("A Claude model id, like claude-sonnet-5-5. Defaults to the user's default model."),
+      provider: z
+        .enum(PROVIDER_IDS as [ProviderId, ...ProviderId[]])
+        .optional()
+        .describe(`The coding agent to run it with: ${PROVIDER_IDS.map((p) => `"${p}" (${providerLabel(p)})`).join(", ")}. Defaults to the provider of \`model\`, else of the user's default model.`),
+      model: z.string().optional().describe(`A model id of the provider's, like ${allModels().map((m) => m.value).slice(0, 2).join(" or ")}. Defaults to the user's default model, if it's the provider's.`),
       effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional().describe("Reasoning effort. Defaults to the user's default."),
       permissionMode: z
         .enum(["plan", "default", "acceptEdits", "auto", "bypassPermissions"])
@@ -150,13 +155,14 @@ const TOOLS = {
           prompt: withSender(args.prompt, self),
           title: args.title,
           workspace: args.workspace ?? "worktree",
+          provider: args.provider,
           model: args.model,
           effort: args.effort,
           permissionMode,
         },
         self,
       );
-      return { id: thread.id, title: thread.title, project: project.name, status: thread.status, permissionMode: thread.permissionMode };
+      return { id: thread.id, title: thread.title, project: project.name, status: thread.status, provider: providerLabel(thread.provider), model: thread.model, permissionMode: thread.permissionMode };
     },
   }),
 
@@ -264,14 +270,15 @@ const TOOLS = {
 
   get_usage: def({
     description:
-      "Shows the Claude plan's usage limits (how much of each is used and when it resets) as last reported, the weekly usage at which the user has nimis stop all work (if they set one), and what the calling thread has cost so far. With an API key there are no plan limits, only cost.",
+      "Shows each provider's plan usage limits (how much of each is used and when it resets) as last reported, the weekly usage at which the user has nimis stop a provider's threads (if they set one), and what the calling thread has cost so far. With an API key there are no plan limits, only cost.",
     shape: {},
     readOnly: true,
     run: ({ backend, self }) => {
-      const usage = backend.getUsage();
+      const all = backend.getUsage();
       const stopAt = backend.getSettings().usageStopPercent;
       const now = Date.now();
-      return {
+      const thread = mustThread(backend, self);
+      const plan = (usage: PlanUsage | undefined) => ({
         limits: usage
           ? usageAt(usage, now).windows.map((w) => ({
               limit: usageWindowLabel(w.id),
@@ -281,8 +288,14 @@ const TOOLS = {
             }))
           : "None reported yet (an API key login has none).",
         ...(usage ? { reportedAt: new Date(usage.at).toISOString() } : {}),
-        ...(stopAt !== null ? { stopsAllWorkAtWeekly: `${stopAt}%` } : {}),
-        thisThreadCostUsd: usd(mustThread(backend, self).costUsd),
+      });
+      // The calling thread's provider first, then any other that has reported usage.
+      const providers = [thread.provider, ...(Object.keys(all) as (keyof typeof all)[]).filter((p) => p !== thread.provider)];
+      return {
+        plans: Object.fromEntries(providers.map((p) => [providerLabel(p), plan(all[p])])),
+        ...(stopAt !== null ? { stopsProviderAtWeekly: `${stopAt}%` } : {}),
+        thisThreadProvider: providerLabel(thread.provider),
+        thisThreadCostUsd: usd(thread.costUsd),
       };
     },
   }),
@@ -291,23 +304,25 @@ const TOOLS = {
 export type NimisToolName = keyof typeof TOOLS;
 
 const INSTRUCTIONS =
-  "nimis is the app running this session: it runs Claude Code threads for the user, each usually in its own git worktree. These tools let you see and steer the user's other threads (list, read, start, message, stop, settle, rename), add projects, and link the GitHub issues and PRs and Jira tickets a thread is implementing or reviewing. Threads are named by id; current_thread gives yours.";
+  "nimis is the app running this session: it runs coding agent threads (Claude Code and others) for the user, each usually in its own git worktree. These tools let you see and steer the user's other threads (list, read, start, message, stop, settle, rename), add projects, and link the GitHub issues and PRs and Jira tickets a thread is implementing or reviewing. Threads are named by id; current_thread gives yours.";
 
 /** nimis's tools for the thread `threadId`'s session. */
 export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
   const caller: Caller = { backend, self: threadId };
   const entries = Object.entries(TOOLS) as [NimisToolName, ToolDef<z.ZodRawShape>][];
   return {
-    server: () =>
-      createSdkMcpServer({
-        name: NIMIS_SERVER,
-        instructions: INSTRUCTIONS,
-        tools: entries.map(([name, d]) =>
-          tool(name, d.description, d.shape, (args) => runTool(d, caller, args), {
-            annotations: { readOnlyHint: !!d.readOnly, destructiveHint: !!d.destructive, openWorldHint: false },
-          }),
-        ),
-      }),
+    server: () => ({
+      name: NIMIS_SERVER,
+      instructions: INSTRUCTIONS,
+      tools: entries.map(([name, d]) => ({
+        name,
+        description: d.description,
+        shape: d.shape,
+        readOnly: d.readOnly,
+        destructive: d.destructive,
+        run: (args) => runTool(d, caller, args),
+      })),
+    }),
     call: async (name, input) => {
       const d: ToolDef<z.ZodRawShape> = TOOLS[name];
       const parsed = z.object(d.shape).safeParse(input);
@@ -392,6 +407,7 @@ function threadDetails(backend: Backend, t: Thread, self: string) {
     ...threadSummary(t, self, projectNames(backend)),
     ...(t.error ? { error: t.error } : {}),
     cwd: t.cwd,
+    provider: providerLabel(t.provider),
     model: t.model,
     permissionMode: t.permissionMode,
     costUsd: usd(t.costUsd),
@@ -408,8 +424,8 @@ export function recentMessages(events: StoredEvent[]): { from: "user" | "assista
         ? (["user", e.text] as const)
         : e.kind === "error"
           ? (["nimis", `Error: ${e.text}`] as const)
-          : e.kind === "sdk"
-            ? (["assistant", assistantText(e.message)] as const)
+          : e.kind === "reply"
+            ? (["assistant", replyText(e)] as const)
             : [null, ""];
     return from && text.trim() ? [{ from, text: truncate(text, RECENT_CHARS) }] : [];
   });

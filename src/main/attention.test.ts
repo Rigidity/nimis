@@ -5,6 +5,7 @@ import { type AttentionReason, type BackendEvent, needsAttention } from "@shared
 import type { Backend } from "./backend";
 import { MIGRATIONS, Store } from "./db";
 import { makeBackend, makeProject, tempDir, waitFor } from "../test/helpers";
+import { feedSdk } from "../test/sdkEvents";
 
 type Project = Awaited<ReturnType<typeof makeProject>>;
 
@@ -24,8 +25,7 @@ const running = (t: Project): Record<string, number> =>
 
 /** Hands the backend a message as if the thread's session had sent it. */
 function feed(t: Project, threadId: string, message: Record<string, unknown>): void {
-  const backend = t.backend as unknown as { onSdkMessage(id: string, m: unknown): void };
-  backend.onSdkMessage(threadId, { uuid: "fed", session_id: "s", ...message });
+  feedSdk(t.backend, threadId, { uuid: "fed", session_id: "s", ...message });
 }
 
 /** Feeds the backend a result that lists no message, like one ending a turn Claude Code started by itself. */
@@ -213,7 +213,7 @@ describe("attention", () => {
     expect(t.statusOf(thread.id)).toBe("running");
     expect(alerts(t, thread.id)).toHaveLength(1);
     await waitFor(() => alerts(t, thread.id).length === 2, "the message's turn");
-    expect(t.results(thread.id).at(-1)!.user_message_uuids).toHaveLength(1);
+    expect(t.results(thread.id).at(-1)!.answers).toHaveLength(1);
   });
 
   it("still takes a result without uuids as the answer to the oldest message from a CLI that never sends them", async () => {
@@ -269,10 +269,10 @@ describe("attention", () => {
     denyAll();
 
     await t.backend.setPermissionMode(thread.id, "bypassPermissions");
-    expect(await ask("toolu_2")).toMatchObject({ behavior: "allow" });
+    expect(await ask("toolu_2")).toMatchObject({ allow: true });
     expect(t.statusOf(thread.id)).toBe("idle");
     // Removing the home folder or the filesystem root is never approved unseen.
-    expect(await ask("toolu_3", "wide-removal")).toMatchObject({ behavior: "deny", message: expect.stringMatching(/never approves/) });
+    expect(await ask("toolu_3", "wide-removal")).toMatchObject({ allow: false, message: expect.stringMatching(/never approves/) });
     // Not a safety check (an ask rule, a hook, a question for the user): it asks.
     void ask("toolu_4", null);
     expect(pending()).toEqual(["toolu_4"]);
@@ -280,8 +280,8 @@ describe("attention", () => {
 
     await t.backend.updateSettings({ bypassAsks: "reject" });
     const alertsBefore = alerts(t, thread.id).length;
-    expect(await ask("toolu_5")).toMatchObject({ behavior: "deny", message: expect.stringMatching(/settings reject/) });
-    expect(await ask("toolu_5b", "wide-removal")).toMatchObject({ behavior: "deny", message: expect.stringMatching(/settings reject/) });
+    expect(await ask("toolu_5")).toMatchObject({ allow: false, message: expect.stringMatching(/settings reject/) });
+    expect(await ask("toolu_5b", "wide-removal")).toMatchObject({ allow: false, message: expect.stringMatching(/settings reject/) });
     expect(pending()).toEqual([]);
     expect(t.statusOf(thread.id)).toBe("idle");
     expect(alerts(t, thread.id)).toHaveLength(alertsBefore);

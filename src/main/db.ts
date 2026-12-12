@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { DEFAULT_PROVIDER, isProviderId } from "@shared/providers";
+import { claudeRecord, taskType } from "./claude/events";
 import type {
   EffortLevel,
   ForkOrigin,
@@ -39,6 +42,21 @@ export const APPLIED_MIGRATIONS_KEY = "appliedMigrations";
 export function migrationHash(sql: string): string {
   return createHash("sha256").update(sql).digest("hex").slice(0, 16);
 }
+
+/**
+ * Threads run with a provider (Claude Code, until there were others), and so does each turn in the
+ * usage history. Events stored as Claude Code's own messages (`kind: "sdk"`) become nimis's
+ * provider-neutral events: its data step, neutralizeEvents, rewrites them after this SQL, and the
+ * search index reads the new replies. Part of a shipped migration once released: don't edit.
+ */
+const NEUTRAL_EVENTS = `-- Provider-neutral events, v1 (data step: neutralizeEvents)
+   ALTER TABLE threads ADD COLUMN provider TEXT NOT NULL DEFAULT 'claude';
+   ALTER TABLE turn_usage ADD COLUMN provider TEXT NOT NULL DEFAULT 'claude';
+   DROP TRIGGER events_message_text;
+   CREATE TRIGGER events_message_text AFTER INSERT ON events BEGIN
+     INSERT INTO message_text (thread_id, seq, text)
+     SELECT new.thread_id, new.seq, text FROM (SELECT ${replyText("new.json")} AS text) WHERE trim(text, char(32, 9, 10, 13)) <> '';
+   END;`;
 
 /** Schema migrations, in order. Append new ones; never edit one that has shipped. */
 export const MIGRATIONS = [
@@ -254,6 +272,7 @@ export const MIGRATIONS = [
    ORDER BY r.at, r.n;`,
   // An open PR's checks and reviews (PrStatus as JSON), as GitHub last reported them.
   `ALTER TABLE thread_links ADD COLUMN pr_status TEXT;`,
+  NEUTRAL_EVENTS,
 ];
 
 /**
@@ -275,6 +294,91 @@ function messageText(json: string): string {
        WHERE CASE WHEN block.type = 'object' THEN json_extract(block.value, '$.type') = 'text' AND json_type(block.value, '$.text') = 'text' ELSE 0 END)
    END`;
 }
+
+/**
+ * SQL for the searchable text of a provider-neutral event whose JSON is `json`: a user message's
+ * text, or the text blocks of a reply of the thread's own (not a sub-agent's, which has an `agent`),
+ * joined by blank lines. NULL for anything else, guarded like messageText. Part of a shipped
+ * migration once released: don't edit.
+ */
+function replyText(json: string): string {
+  return `CASE
+     WHEN NOT json_valid(${json}) THEN NULL
+     WHEN json_extract(${json}, '$.kind') = 'user' AND json_type(${json}, '$.text') = 'text' THEN json_extract(${json}, '$.text')
+     WHEN json_extract(${json}, '$.kind') = 'reply' AND json_extract(${json}, '$.agent') IS NULL AND json_type(${json}, '$.blocks') = 'array'
+     THEN (SELECT group_concat(json_extract(block.value, '$.text'), char(10, 10)) FROM json_each(${json}, '$.blocks') AS block
+       WHERE CASE WHEN block.type = 'object' THEN json_extract(block.value, '$.type') = 'text' AND json_type(block.value, '$.text') = 'text' ELSE 0 END)
+   END`;
+}
+
+function neutralLostTasks<T extends { type?: unknown }>(tasks: T[]): T[] {
+  return tasks.map((t) => {
+    // Claude Code's task types, as the neutral events name them.
+    const type = taskType(typeof t.type === "string" ? t.type : undefined);
+    const { type: _, ...rest } = t;
+    return (type ? { ...rest, type } : rest) as T;
+  });
+}
+
+/** How many events neutralizeEvents reads at a time. */
+const NEUTRALIZE_BATCH = 500;
+
+/**
+ * NEUTRAL_EVENTS's data step: rewrites each event stored as a Claude Code message into the neutral
+ * event it stands for (see claudeRecord), keeping its seq, so forks, turn commits and search rows
+ * that point at it still do. A message with nothing worth keeping (none of those point at one) is
+ * deleted. The task types named in resumed events, and in the record of background tasks a quit
+ * ended, become neutral ones too.
+ */
+export function neutralizeEvents(db: DatabaseSync): void {
+  const select = db.prepare(
+    // SQLite's JSON functions refuse JSON nested past its depth limit (a tool's input can be), so
+    // those rows are read here and parsed in JS, where they're fine.
+    `SELECT rowid AS n, json FROM events
+     WHERE rowid > ? AND CASE WHEN json_valid(json) THEN json_extract(json, '$.kind') IN ('sdk', 'resumed') ELSE 1 END
+     ORDER BY rowid LIMIT ${NEUTRALIZE_BATCH}`,
+  );
+  const update = db.prepare("UPDATE events SET json = ? WHERE rowid = ?");
+  const remove = db.prepare("DELETE FROM events WHERE rowid = ?");
+  for (let last = 0; ; ) {
+    const rows = select.all(last) as Row[];
+    if (!rows.length) break;
+    for (const row of rows) {
+      last = row.n as number;
+      let event: { kind?: unknown; message?: unknown; lostTasks?: { type?: unknown }[] };
+      try {
+        event = JSON.parse(row.json as string);
+      } catch {
+        continue;
+      }
+      if (event?.kind !== "sdk" && event?.kind !== "resumed") continue;
+      if (event.kind === "resumed") {
+        if (event.lostTasks?.length) update.run(JSON.stringify({ ...event, lostTasks: neutralLostTasks(event.lostTasks) }), last);
+        continue;
+      }
+      const record = claudeRecord(event.message);
+      if (record) update.run(JSON.stringify(record), last);
+      else remove.run(last);
+    }
+  }
+  const tasks = db.prepare("SELECT value FROM settings WHERE key = 'backgroundTasks'").get() as Row | undefined;
+  if (tasks) {
+    try {
+      const record = JSON.parse(tasks.value as string) as Record<string, { tasks: { type?: unknown }[] }>;
+      for (const entry of Object.values(record)) entry.tasks = neutralLostTasks(entry.tasks ?? []);
+      db.prepare("UPDATE settings SET value = ? WHERE key = 'backgroundTasks'").run(JSON.stringify(record));
+    } catch {
+      // A record that can't be read names no tasks to resume either way.
+    }
+  }
+}
+
+/**
+ * Migrations that rewrite data as well, which SQL alone can't: by the migration's SQL, the step run
+ * after it in the same transaction. The database is copied beside itself first (see Store), since
+ * the rewrite can't be undone.
+ */
+const DATA_STEPS = new Map<string, (db: DatabaseSync) => void>([[NEUTRAL_EVENTS, neutralizeEvents]]);
 
 /** How many of the most recent matching messages a search looks at. */
 const MAX_MESSAGE_HITS = 500;
@@ -360,6 +464,7 @@ function toThread(r: Row, links: ThreadLink[]): Thread {
     worktreePath: (r.worktree_path as string | null) ?? null,
     branch: (r.branch as string | null) ?? null,
     sessionId: (r.session_id as string | null) ?? null,
+    provider: isProviderId(r.provider) ? r.provider : DEFAULT_PROVIDER,
     model: (r.model as string | null) ?? null,
     permissionMode: r.permission_mode as PermissionMode,
     effort: r.effort as EffortLevel,
@@ -410,7 +515,8 @@ function toQueued(r: Row): StoredQueuedMessage {
   };
 }
 
-const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId">, string> = {
+// A thread's provider is fixed when it's created, so it isn't one of the columns an update can change.
+const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId">, string> = {
   title: "title",
   titleSource: "title_source",
   titledAtTurn: "titled_at_turn",
@@ -472,8 +578,11 @@ export class Store {
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;");
     const version = (this.db.prepare("PRAGMA user_version").get() as Row).user_version as number;
     for (let i = version; i < migrations.length; i++) {
+      const step = DATA_STEPS.get(migrations[i]);
+      if (step) this.backUp(file, i + 1);
       this.db.exec("BEGIN");
       this.db.exec(migrations[i]);
+      step?.(this.db);
       this.db.exec(`PRAGMA user_version = ${i + 1}`);
       // Noted with the migration itself (the settings table exists from the first one on), keeping
       // what earlier code noted, so nothing runs without its record.
@@ -481,6 +590,19 @@ export class Store {
       this.setSetting(APPLIED_MIGRATIONS_KEY, Array.from({ length: i + 1 }, (_, j) => (j === i ? migrationHash(migrations[i]) : (applied[j] ?? null))));
       this.db.exec("COMMIT");
     }
+  }
+
+  /**
+   * Copies the database to `<file>.before-migration-<n>` before migration `n` rewrites its data, unless
+   * it has no events yet or a copy is already there (a run that failed partway, which rolled back).
+   */
+  private backUp(file: string, n: number): void {
+    if (file === ":memory:") return;
+    if (!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'events'").get()) return;
+    if (!this.db.prepare("SELECT 1 FROM events LIMIT 1").get()) return;
+    const copy = `${file}.before-migration-${n}`;
+    if (existsSync(copy)) return;
+    this.db.prepare("VACUUM INTO ?").run(copy);
   }
 
   // Projects
@@ -582,16 +704,17 @@ export class Store {
     // schema forward can still add threads.
     const fork = t.forkedFrom ? { column: ", forked_from", value: ", ?", params: [JSON.stringify(t.forkedFrom)] } : { column: "", value: "", params: [] };
     const parent = t.parentId ? { column: ", parent_id", value: ", ?", params: [t.parentId] } : { column: "", value: "", params: [] };
+    const provider = t.provider !== DEFAULT_PROVIDER ? { column: ", provider", value: ", ?", params: [t.provider] } : { column: "", value: "", params: [] };
     this.db
       .prepare(
         `INSERT INTO threads (id, project_id, title, title_source, titled_at_turn, status, workspace, cwd, worktree_path, branch, session_id, model,
-           permission_mode, effort, cost_usd, error${fork.column}${parent.column}, position, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${fork.value}${parent.value},
+           permission_mode, effort, cost_usd, error${fork.column}${parent.column}${provider.column}, position, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${fork.value}${parent.value}${provider.value},
            (SELECT COALESCE(MIN(position), 1) - 1 FROM threads WHERE project_id = ?), ?, ?)`,
       )
       .run(
         t.id, t.projectId, t.title, t.titleSource, t.titledAtTurn, t.status, t.workspace, t.cwd, t.worktreePath, t.branch, t.sessionId, t.model,
-        t.permissionMode, t.effort, t.costUsd, t.error, ...fork.params, ...parent.params, t.projectId, t.createdAt, t.updatedAt,
+        t.permissionMode, t.effort, t.costUsd, t.error, ...fork.params, ...parent.params, ...provider.params, t.projectId, t.createdAt, t.updatedAt,
       );
     return this.getThread(t.id)!;
   }
@@ -734,10 +857,8 @@ export class Store {
       .prepare(
         `SELECT seq, at, json FROM events WHERE thread_id = ? AND (
           json_extract(json, '$.kind') IN ('user', 'error')
-          OR (json_extract(json, '$.kind') = 'sdk' AND json_extract(json, '$.message.type') = 'assistant'
-            AND json_extract(json, '$.message.parent_tool_use_id') IS NULL
-            AND json_type(json, '$.message.message.content') = 'array'
-            AND EXISTS (SELECT 1 FROM json_each(events.json, '$.message.message.content') AS block
+          OR (json_extract(json, '$.kind') = 'reply' AND json_extract(json, '$.agent') IS NULL AND json_type(json, '$.blocks') = 'array'
+            AND EXISTS (SELECT 1 FROM json_each(events.json, '$.blocks') AS block
               WHERE block.type = 'object' AND json_extract(block.value, '$.type') = 'text' AND trim(json_extract(block.value, '$.text'), char(32, 9, 10, 13)) <> ''))
         ) ORDER BY seq DESC LIMIT ?`,
       )
@@ -938,8 +1059,8 @@ export class Store {
   /** Records a finished turn's usage (see the turn_usage migration). */
   insertTurnUsage(usage: Omit<TurnUsage, "projectName" | "threadExists">): void {
     this.db
-      .prepare("INSERT INTO turn_usage (thread_id, project_id, thread_title, at, cost_usd, shares) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(usage.threadId, usage.projectId, usage.threadTitle, usage.at, usage.costUsd, usage.shares === null ? null : JSON.stringify(usage.shares));
+      .prepare("INSERT INTO turn_usage (thread_id, project_id, thread_title, provider, at, cost_usd, shares) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(usage.threadId, usage.projectId, usage.threadTitle, usage.provider, usage.at, usage.costUsd, usage.shares === null ? null : JSON.stringify(usage.shares));
   }
 
   /**
@@ -950,7 +1071,7 @@ export class Store {
     return this.db
       .prepare(
         `SELECT u.thread_id, u.project_id, coalesce(t.title, u.thread_title) AS title, t.id IS NOT NULL AS thread_exists, p.name AS project_name,
-           u.at, u.cost_usd, u.shares
+           u.provider, u.at, u.cost_usd, u.shares
          FROM turn_usage AS u LEFT JOIN threads AS t ON t.id = u.thread_id LEFT JOIN projects AS p ON p.id = u.project_id
          WHERE u.at >= ? ORDER BY u.at, u.id`,
       )
@@ -963,6 +1084,7 @@ export class Store {
           threadTitle: r.title as string,
           threadExists: r.thread_exists === 1,
           projectName: (r.project_name as string | null) ?? null,
+          provider: isProviderId(r.provider) ? r.provider : DEFAULT_PROVIDER,
           at: r.at as number,
           costUsd: r.cost_usd as number,
           shares: parseShares(r.shares),

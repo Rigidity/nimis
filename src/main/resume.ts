@@ -1,29 +1,29 @@
 // Works out how to pick up a turn that was cut off when nimis quit, from the thread's stored events
 // and the session's transcript. Kept free of the backend's state so it can be unit tested.
 
-import type { LostTask, MessageAttachment, StoredEvent } from "@shared/types";
+import type { LostTask, MessageAttachment, StoredEvent, TaskType } from "@shared/types";
 import { withAttachments } from "./attachments";
 
 /**
  * Sent, hidden from the timeline, when nimis resumes a turn the session had already started on. The
- * session's last step may have been cut off partway, so Claude is told to check before redoing it.
+ * session's last step may have been cut off partway, so the agent is told to check before redoing it.
  */
 export const RESUME_NUDGE =
   "nimis, the app running this session, was restarted while you were working, so your last step may have been cut off: " +
   "a tool call may not have finished, or may have finished without you seeing its result. " +
   "Check the current state before repeating anything, then carry on where you left off.";
 
-/** What kind of background task a Claude Code task type is, as the resume note names it. */
-function taskKind(type: string | undefined): string {
-  if (type === "local_bash") return "background command";
-  if (type === "local_agent") return "background sub-agent";
-  if (type === "local_workflow") return "workflow";
+/** What kind of background task a task type is, as the resume note names it. */
+function taskKind(type: TaskType | undefined): string {
+  if (type === "command") return "background command";
+  if (type === "agent") return "background sub-agent";
+  if (type === "workflow") return "workflow";
   return "background task";
 }
 
 /**
  * Sent, hidden from the timeline, when nimis resumes a session whose background tasks a restart ended,
- * naming them so Claude can start again the ones still needed. `turnEnded`: no turn was cut off, so
+ * naming them so the agent can start again the ones still needed. `turnEnded`: no turn was cut off, so
  * this is all the session is told; otherwise it follows RESUME_NUDGE.
  */
 export function lostTasksNote(tasks: LostTask[], turnEnded: boolean): string {
@@ -48,7 +48,7 @@ export function lostTaskResumesInARow(events: StoredEvent[]): number {
   for (let i = events.length - 1; i >= 0; i--) {
     const { event } = events[i];
     if (event.kind === "user") break;
-    if (event.kind === "sdk" && (event.message as ResultMessage).type === "result") results++;
+    if (event.kind === "turn-end") results++;
     if (event.kind !== "resumed") continue;
     if (!event.turnEnded || results > 1) break;
     count++;
@@ -60,11 +60,10 @@ export function lostTaskResumesInARow(events: StoredEvent[]): number {
 /** The command of the Bash call `toolUseId` among the thread's stored events, if it's there. */
 export function commandOf(events: StoredEvent[], toolUseId: string): string | undefined {
   for (const { event } of events) {
-    if (event.kind !== "sdk") continue;
-    const m = event.message as { type?: string; message?: { content?: unknown } };
-    if (m.type !== "assistant" || !Array.isArray(m.message?.content)) continue;
-    for (const block of m.message.content as { type?: string; id?: string; input?: { command?: unknown } }[]) {
-      if (block.type === "tool_use" && block.id === toolUseId && typeof block.input?.command === "string") return block.input.command;
+    if (event.kind !== "reply") continue;
+    for (const block of event.blocks) {
+      const command = block.type === "tool" && block.id === toolUseId ? (block.input as { command?: unknown } | null)?.command : undefined;
+      if (typeof command === "string") return command;
     }
   }
   return undefined;
@@ -102,15 +101,8 @@ export function userMessageCount(messages: Pick<Unanswered, "userMessages">[]): 
 
 /** When the thread's last result was stored, or 0 if it has none. */
 export function lastResultAt(events: StoredEvent[]): number {
-  const last = events.findLast(({ event }) => event.kind === "sdk" && (event.message as ResultMessage).type === "result");
+  const last = events.findLast(({ event }) => event.kind === "turn-end");
   return last?.at ?? 0;
-}
-
-type ResultMessage = { type?: string; user_message_uuids?: string[]; user_message_uuid?: string };
-
-/** The messages a result answered, or undefined for an older CLI's result that doesn't say. */
-export function answeredUuids(result: ResultMessage): string[] | undefined {
-  return result.user_message_uuids ?? (result.user_message_uuid ? [result.user_message_uuid] : undefined);
 }
 
 /**
@@ -119,12 +111,8 @@ export function answeredUuids(result: ResultMessage): string[] | undefined {
  * output comes after the last turn ended, with a result or an error.
  */
 export function inOwnTurn(events: StoredEvent[]): boolean {
-  const ended = events.findLastIndex(({ event }) => event.kind === "error" || (event.kind === "sdk" && (event.message as ResultMessage).type === "result"));
-  const output = events.findLastIndex(({ event }) => {
-    if (event.kind !== "sdk") return false;
-    const m = event.message as { type?: string; parent_tool_use_id?: string | null };
-    return m.type === "assistant" && !m.parent_tool_use_id;
-  });
+  const ended = events.findLastIndex(({ event }) => event.kind === "error" || event.kind === "turn-end");
+  const output = events.findLastIndex(({ event }) => event.kind === "reply" && !event.agent);
   return output > ended;
 }
 
@@ -146,11 +134,9 @@ export function unansweredMessages(events: StoredEvent[]): Unanswered[] | null {
   const resentAt = new Map<string, number>();
   let lastResult = -1;
   events.forEach(({ event }, i) => {
-    if (event.kind === "sdk") {
-      const m = event.message as ResultMessage;
-      if (m.type !== "result") return;
+    if (event.kind === "turn-end") {
       lastResult = i;
-      for (const uuid of answeredUuids(m) ?? []) answered.add(uuid);
+      for (const uuid of event.answers ?? []) answered.add(uuid);
     } else if (event.kind === "error") {
       for (const uuid of event.closes ?? []) answered.add(uuid);
       // A failed setup never sent the first message; a later turn starts from the user's next one.

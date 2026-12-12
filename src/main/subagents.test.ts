@@ -2,10 +2,10 @@
 // controls, and approvals a sub-agent asks for.
 
 import { describe, expect, it } from "vitest";
-import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { buildItems, buildTimeline, type Subagent, subagentStatus } from "../renderer/src/timelineItems";
 import type { RunnerHooks } from "./runner";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
+import { claudeEvents } from "./claude/events";
 
 type T = Awaited<ReturnType<typeof makeProject>>;
 
@@ -112,7 +112,9 @@ describe("sub-agents", () => {
     const thread = await start(t, "hello");
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
     const { hooks } = t.runners[0] as unknown as { hooks: RunnerHooks };
-    const send = (m: Record<string, unknown>) => hooks.onMessage({ uuid: "u", session_id: "s", type: "system", ...m } as unknown as SDKMessage);
+    const send = (m: Record<string, unknown>) => {
+      for (const event of claudeEvents({ uuid: "u", session_id: "s", type: "system", ...m })) hooks.onEvent(event);
+    };
     send({ subtype: "task_started", task_id: "k", tool_use_id: "toolu_k", description: "d" });
     send({ subtype: "task_started", task_id: "f", tool_use_id: "toolu_f", description: "d" });
     expect(t.backend.liveTasks()[thread.id]?.taskIds.sort()).toEqual(["f", "k"]);
@@ -137,7 +139,7 @@ describe("sub-agents", () => {
     await t.backend.stopTask(thread.id, agent(t, thread.id, "Survey the repo")!.taskId!);
 
     await waitFor(() => t.results(thread.id).length === 1, "the turn's result");
-    expect(t.results(thread.id)[0]).toMatchObject({ subtype: "success", is_error: false });
+    expect(t.results(thread.id)[0]).toMatchObject({ kind: "turn-end", ok: true });
     expect(statusOf(t, thread.id, "Survey the repo")).toBe("stopped");
     // The agent it had started is stopped with it; the background one carries on.
     await waitFor(() => statusOf(t, thread.id, "Check the test setup") === "completed", "the background agent");

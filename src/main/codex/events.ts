@@ -1,0 +1,423 @@
+// Turns what Codex's app server reports about a thread into nimis's provider-neutral AgentEvents.
+// The server reports each step of a turn as an item (a message, a command, a patch, a tool call),
+// first when it starts and again when it completes; nimis stores a tool call when it starts, so an
+// approval can show it, and its result when it completes.
+
+import { PATCH_TOOL } from "@shared/tools";
+import type { ReplyBlock, ToolResult, UsageWindow } from "@shared/types";
+import type { AgentEvent, AgentInput, AgentRecord } from "../runner";
+
+/** A JSON object from Codex's app server, whose shapes nimis checks as it reads them. */
+export type Json = Record<string, unknown>;
+
+export const isObj = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
+const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+
+/**
+ * Codex runs each command through the user's login shell (`/bin/zsh -lc 'cat a.txt'`); the timeline
+ * shows the command inside.
+ */
+export function shellCommand(command: string): string {
+  const single = /^\/\S*\/(?:ba|z)?sh -l?c '((?:[^']|'\\'')*)'$/s.exec(command);
+  if (single) return single[1].replaceAll("'\\''", "'");
+  const double = /^\/\S*\/(?:ba|z)?sh -l?c "((?:[^"\\]|\\.)*)"$/s.exec(command);
+  return double ? double[1].replace(/\\(.)/g, "$1") : command;
+}
+
+/** A message as Codex's input: its images as data URLs, then its text. */
+export function codexInput(input: AgentInput): Json[] {
+  return [
+    ...input.images.map((image) => ({ type: "image", url: `data:${image.mediaType};base64,${image.data}` })),
+    ...(input.text || !input.images.length ? [{ type: "text", text: input.text, text_elements: [] }] : []),
+  ];
+}
+
+/** A tool name as Claude Code would give it, `mcp__<server>__<tool>`, for a call to an MCP server's or nimis's tool. */
+export const mcpName = (server: string, tool: string): string => `mcp__${server}__${tool}`;
+
+/** A Codex item that is a tool call, as a reply's tool block; null for any other item. */
+export function toolBlock(item: unknown): Extract<ReplyBlock, { type: "tool" }> | null {
+  if (!isObj(item)) return null;
+  const id = str(item.id) ?? "";
+  switch (item.type) {
+    case "commandExecution":
+      return {
+        type: "tool",
+        id,
+        name: "Bash",
+        input: { command: shellCommand(str(item.command) ?? "") },
+      };
+    case "fileChange":
+      return {
+        type: "tool",
+        id,
+        name: PATCH_TOOL,
+        input: {
+          changes: (Array.isArray(item.changes) ? item.changes : []).filter(isObj).map((c) => {
+            const kind = isObj(c.kind) ? c.kind : {};
+            return {
+              path: str(c.path) ?? "",
+              kind: str(kind.type) ?? "update",
+              ...(str(kind.move_path) && { movePath: kind.move_path }),
+              diff: str(c.diff) ?? "",
+            };
+          }),
+        },
+      };
+    case "mcpToolCall":
+      return {
+        type: "tool",
+        id,
+        name: mcpName(str(item.server) ?? "mcp", str(item.tool) ?? ""),
+        input: item.arguments ?? {},
+      };
+    case "dynamicToolCall":
+      // nimis's own tools, in the namespace nimis gave them (its server's name).
+      return {
+        type: "tool",
+        id,
+        name: mcpName(str(item.namespace) ?? "nimis", str(item.tool) ?? ""),
+        input: item.arguments ?? {},
+      };
+    case "webSearch": {
+      const action = isObj(item.action) ? item.action : {};
+      const query = str(item.query) || str(action.query) || str(action.url) || "";
+      return { type: "tool", id, name: "WebSearch", input: { query } };
+    }
+    case "imageView":
+      return {
+        type: "tool",
+        id,
+        name: "Read",
+        input: { file_path: str(item.path) ?? "" },
+      };
+    default:
+      return null;
+  }
+}
+
+/** A completed tool-call item's result. */
+export function toolResult(item: Json): ToolResult | null {
+  const toolId = str(item.id) ?? "";
+  switch (item.type) {
+    case "commandExecution": {
+      const exit = typeof item.exitCode === "number" ? item.exitCode : null;
+      const status = str(item.status);
+      const output = str(item.aggregatedOutput) ?? "";
+      const text =
+        status === "declined"
+          ? output || "The command was declined."
+          : exit !== null && exit !== 0
+            ? `${output}${output && !output.endsWith("\n") ? "\n" : ""}Exit code ${exit}`
+            : output;
+      return {
+        toolId,
+        text,
+        isError: status === "failed" || status === "declined" || (exit !== null && exit !== 0),
+      };
+    }
+    case "fileChange": {
+      const status = str(item.status);
+      const changes = Array.isArray(item.changes) ? item.changes.filter(isObj) : [];
+      const files = changes
+        .map((c) => str(c.path))
+        .filter(Boolean)
+        .join(", ");
+      if (status === "completed")
+        return {
+          toolId,
+          text: `Applied the patch to ${files || "no files"}.`,
+          isError: false,
+        };
+      return {
+        toolId,
+        text: status === "declined" ? "The patch was declined." : "The patch failed to apply.",
+        isError: true,
+      };
+    }
+    case "mcpToolCall": {
+      const error = isObj(item.error) ? str(item.error.message) : undefined;
+      if (error) return { toolId, text: error, isError: true };
+      const result = isObj(item.result) ? item.result : {};
+      return contentResult(toolId, Array.isArray(result.content) ? result.content : [], str(item.status) === "failed");
+    }
+    case "dynamicToolCall": {
+      const items = Array.isArray(item.contentItems) ? item.contentItems.filter(isObj) : [];
+      const content = items.map((c) =>
+        c.type === "inputText" ? { type: "text", text: c.text } : c.type === "inputImage" ? dataUrlImage(str(c.imageUrl)) : null,
+      );
+      return contentResult(toolId, content, item.success === false || str(item.status) === "failed");
+    }
+    case "webSearch":
+      return { toolId, text: "Searched the web.", isError: false };
+    case "imageView":
+      return { toolId, text: "Viewed the image.", isError: false };
+    default:
+      return null;
+  }
+}
+
+/** An image in a data URL as an MCP image block, or null for one that isn't. */
+function dataUrlImage(url: string | undefined): Json | null {
+  const m = url && /^data:([^;,]+);base64,(.*)$/s.exec(url);
+  return m ? { type: "image", mimeType: m[1], data: m[2] } : null;
+}
+
+/** MCP content (text and image blocks) as a tool result; images carry their data until the backend saves them. */
+function contentResult(toolId: string, content: unknown[], isError: boolean): ToolResult {
+  const texts: string[] = [];
+  const images: { mediaType: string; data: string }[] = [];
+  for (const block of content) {
+    if (!isObj(block)) continue;
+    if (block.type === "text" && typeof block.text === "string") texts.push(block.text);
+    else if (block.type === "image" && typeof block.data === "string")
+      images.push({
+        mediaType: str(block.mimeType) ?? "image/png",
+        data: block.data,
+      });
+  }
+  return {
+    toolId,
+    text: texts.join("\n"),
+    ...(images.length && { images }),
+    isError,
+  };
+}
+
+/** Codex's rate limits as nimis's usage windows: its 5-hour and weekly windows take Claude's ids. */
+export function rateLimitWindows(rateLimits: unknown): UsageWindow[] {
+  if (!isObj(rateLimits)) return [];
+  const reached = rateLimits.rateLimitReachedType != null;
+  const windows: UsageWindow[] = [];
+  for (const window of [rateLimits.primary, rateLimits.secondary]) {
+    if (!isObj(window) || typeof window.usedPercent !== "number") continue;
+    const minutes = typeof window.windowDurationMins === "number" ? window.windowDurationMins : null;
+    const id = minutes === 300 ? "five_hour" : minutes === 10080 ? "seven_day" : minutes ? `${minutes}_minutes` : "unknown";
+    const utilization = Math.max(0, Math.min(1, window.usedPercent / 100));
+    windows.push({
+      id,
+      utilization,
+      resetsAt: typeof window.resetsAt === "number" ? window.resetsAt * 1000 : null,
+      status: reached && utilization >= 1 ? "rejected" : "allowed",
+    });
+  }
+  return windows;
+}
+
+/**
+ * Follows one Codex thread's notifications and turns them into AgentEvents. It keeps what a turn
+ * needs to report as it ends (the messages it answered, how many requests it made) and which tool
+ * calls it has already stored.
+ */
+export class CodexEvents {
+  private streaming: string | null = null;
+  private stored = new Set<string>();
+  private answers: string[] = [];
+  private requests = 0;
+  private failure: string | undefined;
+  private contextTokens: number | undefined;
+  private compactedThisTurn = false;
+  /** Messages steered into the running turn, which it answers whether or not Codex got to them. */
+  private steeredIn: string[] = [];
+  /**
+   * Set by the runner when the user asked for the compaction that's coming: the uuid of the /compact
+   * message, which the compaction's turn answers.
+   */
+  compactRequested: string | null = null;
+
+  constructor(private threadId: string | null = null) {}
+
+  /** A message Codex accepted into the running turn (turn/steer). */
+  steered(uuid: string): void {
+    this.steeredIn.push(uuid);
+  }
+
+  /** Follows a different thread (once the server has said which). */
+  setThread(threadId: string): void {
+    this.threadId = threadId;
+  }
+
+  /** Stores an item's tool call, unless an approval or its start already did. */
+  private storeTool(item: unknown): AgentEvent[] {
+    const block = toolBlock(item);
+    return block ? this.storeBlock(block) : [];
+  }
+
+  /** Stores a tool call nimis knows only from a request for it (an approval or a call to one of nimis's tools). */
+  storeBlock(block: Extract<ReplyBlock, { type: "tool" }>): AgentEvent[] {
+    if (this.stored.has(block.id)) return [];
+    this.stored.add(block.id);
+    return [
+      { type: "stream-start", text: false },
+      this.record({
+        kind: "reply",
+        blocks: [block],
+        id: block.id,
+        ...this.context(),
+      }),
+    ];
+  }
+
+  notification(method: string, params: unknown): AgentEvent[] {
+    if (!isObj(params)) return [];
+    // Notifications about other threads (a sub-agent's, say) aren't this one's.
+    if (typeof params.threadId === "string" && this.threadId && params.threadId !== this.threadId) return [];
+    switch (method) {
+      case "turn/started":
+        this.answers = [];
+        this.requests = 0;
+        this.failure = undefined;
+        this.compactedThisTurn = false;
+        this.streaming = null;
+        return [{ type: "turn-start" }];
+      case "item/started":
+        return this.itemStarted(params.item);
+      case "item/agentMessage/delta":
+        return this.streaming !== null && params.itemId === this.streaming && typeof params.delta === "string"
+          ? [{ type: "stream-text", text: params.delta }]
+          : [];
+      case "item/completed":
+        return this.itemCompleted(params.item);
+      case "thread/tokenUsage/updated": {
+        this.requests++;
+        const usage = isObj(params.tokenUsage) && isObj(params.tokenUsage.last) ? params.tokenUsage.last : null;
+        // A compaction reports a request with no input; the context is still the size it was.
+        if (usage && typeof usage.inputTokens === "number" && usage.inputTokens > 0) this.contextTokens = usage.inputTokens;
+        return [];
+      }
+      case "account/rateLimits/updated": {
+        const windows = rateLimitWindows(params.rateLimits);
+        return windows.length ? [{ type: "plan-usage", windows, complete: false }] : [];
+      }
+      case "thread/compacted":
+        return this.compacted();
+      case "error":
+        // The turn's end reports it, unless Codex is retrying.
+        if (params.willRetry !== true && isObj(params.error)) this.failure = str(params.error.message);
+        return [];
+      case "turn/completed":
+        return this.turnCompleted(params.turn);
+      default:
+        return [];
+    }
+  }
+
+  private itemStarted(item: unknown): AgentEvent[] {
+    if (!isObj(item)) return [];
+    switch (item.type) {
+      case "userMessage":
+        if (typeof item.clientId === "string") this.answers.push(item.clientId);
+        return [];
+      case "agentMessage":
+        this.streaming = str(item.id) ?? null;
+        return [{ type: "stream-start", text: true }];
+      case "reasoning":
+        return [{ type: "stream-start", text: false }];
+      case "contextCompaction":
+        return [{ type: "compacting", active: true }];
+      default:
+        return this.storeTool(item);
+    }
+  }
+
+  private itemCompleted(item: unknown): AgentEvent[] {
+    if (!isObj(item)) return [];
+    switch (item.type) {
+      case "userMessage":
+        // A message that started before nimis followed the thread still counts as answered.
+        if (typeof item.clientId === "string" && !this.answers.includes(item.clientId)) this.answers.push(item.clientId);
+        return [];
+      case "agentMessage": {
+        if (this.streaming === item.id) this.streaming = null;
+        const text = str(item.text) ?? "";
+        return text
+          ? [
+              this.record({
+                kind: "reply",
+                blocks: [{ type: "text", text }],
+                ...(str(item.id) && { id: item.id as string }),
+                ...this.context(),
+              }),
+            ]
+          : [];
+      }
+      case "reasoning": {
+        const summary = (Array.isArray(item.summary) ? item.summary : [])
+          .filter((s): s is string => typeof s === "string")
+          .join("\n\n")
+          .trim();
+        return summary
+          ? [
+              this.record({
+                kind: "reply",
+                blocks: [{ type: "reasoning", text: summary }],
+                ...this.context(),
+              }),
+            ]
+          : [];
+      }
+      case "contextCompaction":
+        return [{ type: "compacting", active: false }, ...this.compacted()];
+      default: {
+        const events = this.storeTool(item);
+        const result = toolResult(item);
+        if (result) events.push(this.record({ kind: "tool-results", results: [result] }));
+        return events;
+      }
+    }
+  }
+
+  private compacted(): AgentEvent[] {
+    if (this.compactedThisTurn) return [];
+    this.compactedThisTurn = true;
+    const auto = this.compactRequested === null;
+    if (this.compactRequested !== null && !this.answers.includes(this.compactRequested)) this.answers.push(this.compactRequested);
+    this.compactRequested = null;
+    return [
+      this.record({
+        kind: "compacted",
+        auto,
+        preTokens: this.contextTokens ?? null,
+        postTokens: null,
+      }),
+    ];
+  }
+
+  private turnCompleted(turn: unknown): AgentEvent[] {
+    if (!isObj(turn)) return [];
+    const status = str(turn.status);
+    const error = isObj(turn.error) ? str(turn.error.message) : undefined;
+    const ok = status === "completed";
+    // A message steered in just before the turn stopped may never have reached the model; the turn closes it all the same.
+    for (const uuid of this.steeredIn) if (!this.answers.includes(uuid)) this.answers.push(uuid);
+    this.steeredIn = [];
+    // A /compact whose turn ended without compacting (stopped, or failed) is answered all the same.
+    if (this.compactRequested !== null) {
+      if (!this.answers.includes(this.compactRequested)) this.answers.push(this.compactRequested);
+      this.compactRequested = null;
+    }
+    const failure = ok ? undefined : status === "interrupted" ? "Interrupted." : (error ?? this.failure ?? "The turn failed.");
+    const events: AgentEvent[] = [
+      this.record({
+        kind: "turn-end",
+        ok,
+        ...(failure !== undefined && { failure }),
+        durationMs: typeof turn.durationMs === "number" ? turn.durationMs : 0,
+        turns: Math.max(1, this.requests),
+        sessionCostUsd: null,
+        answers: this.answers,
+      }),
+    ];
+    this.answers = [];
+    this.streaming = null;
+    return events;
+  }
+
+  private context(): { contextTokens?: number } {
+    return this.contextTokens === undefined ? {} : { contextTokens: this.contextTokens };
+  }
+
+  private record(event: AgentRecord): AgentEvent {
+    return { type: "record", event };
+  }
+}

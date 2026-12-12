@@ -4,8 +4,8 @@ import {
   isBrowserViewport,
   parseSnoozeLength,
   snoozeLabel,
-  toolResultParts,
-  toolResultText,
+  replyText,
+  toolResultImages,
   usageAt,
   placePage,
   viewportLayout,
@@ -102,43 +102,33 @@ describe("usageAt", () => {
   });
 });
 
-describe("toolResultParts", () => {
-  it("splits images out of the text, in either content shape, and leaves a placeholder for ones it won't show", () => {
-    const content = [
-      { type: "text", text: "Saved page.png" },
-      { type: "image", source: { type: "base64", media_type: "image/png", data: "AAA" } },
-      { type: "image", data: "BBB", mimeType: "image/jpeg" },
-      { type: "image", source: { type: "base64", media_type: "image/svg+xml", data: "CCC" } },
-      { type: "image", source: { type: "url", url: "https://example.com/a.png" } },
+describe("toolResultImages", () => {
+  it("shows a stored image from the file nimis saved it to, an inline one from its data, and drops one with neither", () => {
+    const images = [
+      { mediaType: "image/png", file: "abc.png" },
+      { mediaType: "image/jpeg", data: "BBB" },
+      { mediaType: "image/png" },
     ];
-    expect(toolResultParts(content, "t")).toEqual({
-      text: "Saved page.png\n[image]\n[image]",
-      images: [
-        { kind: "inline", url: "data:image/png;base64,AAA" },
-        { kind: "inline", url: "data:image/jpeg;base64,BBB" },
-      ],
-    });
-    // The backend's link detection still sees a placeholder.
-    expect(toolResultText(content.slice(0, 2))).toBe("Saved page.png\n[image]");
+    expect(toolResultImages({ images }, "t")).toEqual([
+      { kind: "file", threadId: "t", name: "abc.png" },
+      { kind: "inline", url: "data:image/jpeg;base64,BBB" },
+    ]);
+    expect(toolResultImages({}, "t")).toEqual([]);
   });
+});
 
-  it("shows a stored image from the file nimis saved it to, and a placeholder for one stored without", () => {
-    const content = [
-      { type: "image", source: { type: "base64", media_type: "image/png", data: "" }, nimisImage: "abc.png" },
-      { type: "image", data: "", mimeType: "image/webp", nimisImage: "def.webp" },
-      { type: "image", source: { type: "base64", media_type: "image/png", data: "" } },
-    ];
-    expect(toolResultParts(content, "t")).toEqual({
-      text: "[image]",
-      images: [
-        { kind: "file", threadId: "t", name: "abc.png" },
-        { kind: "file", threadId: "t", name: "def.webp" },
+describe("replyText", () => {
+  it("joins a reply's text blocks, skipping reasoning and tool calls", () => {
+    const reply = {
+      kind: "reply" as const,
+      blocks: [
+        { type: "reasoning" as const, text: "hmm" },
+        { type: "text" as const, text: "One" },
+        { type: "tool" as const, id: "x", name: "Bash", input: {} },
+        { type: "text" as const, text: "Two" },
       ],
-    });
-  });
-
-  it("passes plain text through", () => {
-    expect(toolResultParts("ok", "t")).toEqual({ text: "ok", images: [] });
+    };
+    expect(replyText(reply, "\n")).toBe("One\nTwo");
   });
 });
 

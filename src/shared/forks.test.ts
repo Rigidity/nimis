@@ -1,16 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { forkPoints } from "./forks";
 import type { StoredEvent, ThreadEvent } from "./types";
+import { fromSdk } from "../test/sdkEvents";
 
 const events = (...list: ThreadEvent[]): StoredEvent[] => list.map((event, i) => ({ seq: i + 1, threadId: "t", at: i, event }));
 const user = (text: string): ThreadEvent => ({ kind: "user", text, uuid: `u-${text}` });
-const assistant = (uuid: string, content: unknown[], parent: string | null = null): ThreadEvent => ({
-  kind: "sdk",
-  message: { type: "assistant", uuid, session_id: "s", parent_tool_use_id: parent, message: { content } },
-});
+const assistant = (uuid: string, content: unknown[], parent: string | null = null): ThreadEvent =>
+  fromSdk({ type: "assistant", uuid, session_id: "s", parent_tool_use_id: parent, message: { content } });
 const text = (t: string) => ({ type: "text", text: t });
 const toolUse = { type: "tool_use", id: "toolu_1", name: "Bash", input: {} };
-const result = (ok = true): ThreadEvent => ({ kind: "sdk", message: { type: "result", subtype: ok ? "success" : "error_during_execution", is_error: !ok } });
+const result = (ok = true): ThreadEvent => (fromSdk({ type: "result", subtype: ok ? "success" : "error_during_execution", is_error: !ok }));
 
 describe("forkPoints", () => {
   it("is the last reply of each turn that finished", () => {
@@ -19,7 +18,7 @@ describe("forkPoints", () => {
         user("one"),
         assistant("a1", [text("Looking.")]),
         assistant("a2", [toolUse]),
-        { kind: "sdk", message: { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "toolu_1" }] } } },
+        fromSdk({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "toolu_1" }] } }),
         assistant("a3", [{ type: "thinking", thinking: "hm" }]),
         assistant("a4", [text("Done.")]),
         assistant("a5", [{ type: "thinking", thinking: "after" }]),
@@ -50,6 +49,6 @@ describe("forkPoints", () => {
     const points = forkPoints(events(user("a"), assistant("x", [text("hi")]), assistant("sub", [text("report")], "toolu_9"), result()));
     expect(points.map((p) => p.uuid)).toEqual(["x"]);
     // A sub-agent's result doesn't end the thread's turn.
-    expect(forkPoints(events(user("a"), assistant("x", [text("hi")]), { kind: "sdk", message: { type: "result", subtype: "success", parent_tool_use_id: "toolu_9" } }))).toEqual([]);
+    expect(forkPoints(events(user("a"), assistant("x", [text("hi")]), fromSdk({ type: "result", subtype: "success", parent_tool_use_id: "toolu_9" })))).toEqual([]);
   });
 });
