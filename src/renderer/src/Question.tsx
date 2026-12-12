@@ -11,20 +11,32 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { cn } from "@/lib/utils";
 import { showError } from "./errors";
 
+/**
+ * Half-given answers by approval id, so switching threads (or the card moving into its tool call once
+ * that arrives) doesn't lose them. An entry goes once its answers are sent; one for a question answered
+ * elsewhere or cancelled stays until the window reloads, which costs a few strings.
+ */
+const drafts = new Map<string, Record<string, QuestionChoice>>();
+
 /** Claude's questions as a form: an option (or several) or the user's own text for each, then Submit or Dismiss. */
 export function QuestionForm({ request, questions, who = "Claude" }: { request: ApprovalRequest; questions: Question[]; who?: string }) {
-  const [choices, setChoices] = useState<Record<string, QuestionChoice>>({});
+  const [choices, setChoices] = useState<Record<string, QuestionChoice>>(() => drafts.get(request.id) ?? {});
   const [sending, setSending] = useState(false);
   const answers = Object.fromEntries(questions.map((q) => [q.question, answerText(q, choices[q.question])]));
   const unanswered = questions.filter((q) => !answers[q.question]).length;
 
   const change = (question: Question, next: (c: QuestionChoice) => QuestionChoice) =>
-    setChoices((all) => ({ ...all, [question.question]: next(all[question.question] ?? { picked: [], other: "" }) }));
+    setChoices((all) => {
+      const updated = { ...all, [question.question]: next(all[question.question] ?? { picked: [], other: "" }) };
+      drafts.set(request.id, updated);
+      return updated;
+    });
 
   const send = async (run: () => Promise<void>) => {
     setSending(true);
     try {
       await run();
+      drafts.delete(request.id);
     } catch (err) {
       showError(err);
       setSending(false);

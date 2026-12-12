@@ -2494,7 +2494,7 @@ function SettingsView({
         <SettingRow
           id="alert-notify"
           title="Show a notification when a thread needs you"
-          description="While you're in another app. An approval's has Allow and Deny (Deny and Open when it can't show the whole call); the others have Open. Click one to open its thread; it goes once you open the thread in nimis."
+          description="While you're in another app. An approval's has Allow and Deny (Deny and Open when it can't show the whole call); a question's and the others have Open. Click one to open its thread; it goes once you open the thread in nimis."
         >
           <Checkbox id="alert-notify" checked={draft.alertNotify} onCheckedChange={(v) => set("alertNotify", v === true)} />
         </SettingRow>
