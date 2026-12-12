@@ -219,6 +219,57 @@ describe("shellCommands", () => {
       ["gh", "issue", "view", "3"],
     ]);
   });
+
+  it("skips heredoc bodies, whatever quotes they hold", () => {
+    expect(shellCommands("cat > /tmp/a.md <<EOF\nthe thread's \"body\nEOF\ngh pr view 1")).toEqual([
+      ["cat", ">", "/tmp/a.md"],
+      ["gh", "pr", "view", "1"],
+    ]);
+    expect(shellCommands("cat <<'EOF' > a\nit's $(x)\nEOF\necho ok")).toEqual([["cat", ">", "a"], ["echo", "ok"]]);
+    expect(shellCommands('cat <<"END" | wc -l\ndon\'t\nEND\necho ok')).toEqual([["cat"], ["wc", "-l"], ["echo", "ok"]]);
+    expect(shellCommands("cat<<\\EOF\n'\nEOF\necho ok")).toEqual([["cat"], ["echo", "ok"]]);
+  });
+
+  it("ends a heredoc only at a line that is exactly its delimiter, after leading tabs for <<-", () => {
+    expect(shellCommands("cat <<EOF\n EOF\nEOF \nEOFX\nEOF\necho ok")).toEqual([["cat"], ["echo", "ok"]]);
+    expect(shellCommands("cat <<-EOF\n\tit's\n\t\tEOF\necho ok")).toEqual([["cat"], ["echo", "ok"]]);
+    // Without the dash, a tabbed delimiter is body text, and an unclosed heredoc runs to the end.
+    expect(shellCommands("cat <<EOF\n\tEOF\necho no")).toEqual([["cat"]]);
+  });
+
+  it("skips several heredocs started on one line, in order", () => {
+    expect(shellCommands("paste <<A /dev/stdin 3<<-'B' && echo after\na's\nB\nA\nb's\n\tB\necho next")).toEqual([
+      ["paste", "/dev/stdin", "3"],
+      ["echo", "after"],
+      ["echo", "next"],
+    ]);
+  });
+
+  it("reads a here-string's word and arithmetic shifts as usual", () => {
+    expect(shellCommands("cat <<< 'it''s'\necho ok")).toEqual([["cat", "its"], ["echo", "ok"]]);
+    expect(shellCommands("cat <<<$x; echo ok")).toEqual([["cat", "$x"], ["echo", "ok"]]);
+    expect(shellCommands("echo $((1 << 2)) && (( x <<= 1 ))\ngh pr view 3")).toEqual([["echo"], ["gh", "pr", "view", "3"]]);
+  });
+});
+
+describe("gh commands after heredocs", () => {
+  it("links a PR edited after a heredoc whose body has unbalanced quotes", () => {
+    const command = [
+      'C=85ce86b; U="https://github.com/acme/app/blob/$C"; cat > /tmp/pr109.md <<EOF',
+      "First of a stack: the thread's provider moves behind an interface.",
+      "",
+      "## What changed",
+      "![Shot]($U/shot.png?raw=true)",
+      "EOF",
+      "gh pr edit 109 --title \"Add a provider\" --body-file /tmp/pr109.md >/dev/null && gh pr view 109 --json isDraft,baseRefName,title -q '.title'",
+    ].join("\n");
+    expect(bash(command).map((l) => `${l.ref} ${l.role}`)).toEqual(["acme/app#109 implementing"]);
+  });
+
+  it("never links a gh command inside a heredoc body", () => {
+    expect(bash("cat > notes.md <<'EOF'\ngh pr edit 5\ngh issue develop 6\nEOF\n")).toEqual([]);
+    expect(bash("git commit -F - <<-EOF\n\tgh pr merge 5\n\tEOF\ngh pr view 7")).toMatchObject([{ ref: "acme/app#7" }]);
+  });
 });
 
 describe("gh commands", () => {
