@@ -86,7 +86,7 @@ import { QueuePanel } from "./QueuePanel";
 import { drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
 import { ancestorIds, descendants, nestThreads, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
-import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, composerUploads, useHasAttachments, useSendGuard } from "./ComposerAttachments";
+import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, composerUploads, useHasAttachments, useSendGuard } from "./ComposerAttachments";
 import { addSnoozeLength } from "./snoozeLengths";
 import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
 import { SchedulesView } from "./Schedules";
@@ -1320,6 +1320,7 @@ const Composer = memo(function Composer({
   textareaRef,
   voice,
   snippets,
+  dropZone,
 }: {
   threadId: string;
   permissionMode: PermissionMode;
@@ -1332,6 +1333,8 @@ const Composer = memo(function Composer({
   voice: boolean;
   /** The snippets offered in the thread's project. */
   snippets: PromptTemplate[];
+  /** Where files can be dropped to attach them (see ComposerDropZone). */
+  dropZone: RefObject<HTMLElement | null>;
 }) {
   const [draft, setDraft] = useDraft(threadDraftKey(threadId));
   const guard = useSendGuard();
@@ -1381,6 +1384,7 @@ const Composer = memo(function Composer({
     <>
       {fillDialog}
       <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => send(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
+        <ComposerDropZone zone={dropZone} disabled={!canSend || guard.sending} />
         <ComposerAttachments />
         <PromptInputBody>
           <PromptInputTextarea ref={textareaRef} className="min-h-13" placeholder={placeholder} value={draft} disabled={!canSend} readOnly={guard.sending} onChange={(e) => setDraft(e.target.value)} />
@@ -1561,6 +1565,7 @@ const ThreadView = memo(function ThreadView({
   // something else is taking keys (a title being renamed, a queued message being edited, a dialog).
   // Not on a touch screen, where it would bring up the keyboard over the thread you came to read.
   const composer = useRef<HTMLTextAreaElement>(null);
+  const chat = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (canSend && composer.current && !touchScreen() && !holdsKeys(document.activeElement)) focusAtEnd(composer.current);
   }, [canSend]);
@@ -1723,8 +1728,8 @@ const ThreadView = memo(function ThreadView({
         </IconButton>
       </header>
 
-      {/* Kept mounted (its scroll, the composer's draft) while another tab hides it. */}
-      <div className={panels.shown === "chat" ? "contents" : "hidden"}>
+      {/* Kept mounted (its scroll, the composer's draft) while another tab hides it. Files dropped anywhere on it go to the composer. */}
+      <div ref={chat} className={cn("relative col-start-1 row-span-2 row-start-2 grid min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto]", panels.shown !== "chat" && "hidden")}>
         <LinksContext.Provider value={linksContext}>
           <Timeline
             threadId={thread.id}
@@ -1746,7 +1751,7 @@ const ThreadView = memo(function ThreadView({
           />
         </LinksContext.Provider>
 
-        <div className="col-start-1 px-6 pb-5 max-md:px-3 max-md:pb-3">
+        <div className="px-6 pb-5 max-md:px-3 max-md:pb-3">
           <div className="mx-auto max-w-3xl">
             {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
             {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
@@ -1763,6 +1768,7 @@ const ThreadView = memo(function ThreadView({
               textareaRef={composer}
               voice={!!settings && settings.voiceModel !== "off"}
               snippets={snippets}
+              dropZone={chat}
             />
           </div>
         </div>
@@ -1974,6 +1980,7 @@ function NewThread({
   const reply = useForkReply(parent?.id, fork?.seq);
   // Set from the submit on, while the files are read and the thread is made.
   const { sending: submitting, ...guard } = useSendGuard();
+  const page = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const focusPrompt = () => promptRef.current?.focus({ preventScroll: true });
   const { fill, dialog: fillDialog } = useTemplateFill(focusPrompt);
@@ -2027,90 +2034,94 @@ function NewThread({
   };
 
   return (
-    <div className="m-auto flex w-full max-w-180 flex-col gap-4.5 px-6 py-10">
-      {fork ? (
-        <div className="flex flex-col items-center gap-2 text-center">
-          <h1 className="text-[22px] font-semibold tracking-tight">
-            {parent ? (
-              <>
-                What should the fork of <span className="text-muted-foreground">{parent.title}</span> try?
-              </>
-            ) : (
-              "The thread to fork has been deleted"
-            )}
-          </h1>
-          {parent && (
-            <p className="flex max-w-full items-start gap-1.5 text-xs text-muted-foreground">
-              <GitFork className="mt-px size-3.5 shrink-0" />
-              <span className="line-clamp-2 text-left">Carries on from Claude's reply{reply ? <>: “{reply}”</> : "."}</span>
-            </p>
-          )}
-        </div>
-      ) : (
-        <h1 className="text-center text-[22px] font-semibold tracking-tight">
-          What should Claude work on in <span className="text-muted-foreground">{project.name}</span>?
-        </h1>
-      )}
-      <UsageStopBanner usage={usage} stopPercent={settings.usageStopPercent} />
-      <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
-        <ComposerAttachments />
-        <PromptInputBody>
-          <PromptInputTextarea ref={promptRef} autoFocus className="min-h-30" placeholder={fork ? "What to do differently from here…" : "Describe the task…"} value={prompt} readOnly={submitting} onChange={(e) => setPrompt(e.target.value)} />
-        </PromptInputBody>
-        <PromptInputFooter>
-          <PromptInputTools className="min-w-0 flex-wrap gap-2">
-            {/* A fork always gets a worktree of its own, so it can't change the original's files. */}
-            {!fork && (
-              <ToggleGroup
-                type="single"
-                variant="outline"
-                size="sm"
-                value={workspace}
-                onValueChange={(v) => v && choose({ workspace: v as Workspace })}
-                aria-label="Where the thread runs"
-              >
-                <ToggleGroupItem value="worktree" className="h-7 gap-1.5 px-2.5 text-xs">
-                  <GitBranch className="size-3.5" /> Worktree
-                </ToggleGroupItem>
-                <ToggleGroupItem value="local" className="h-7 gap-1.5 px-2.5 text-xs">
-                  <HardDrive className="size-3.5" /> Local
-                </ToggleGroupItem>
-              </ToggleGroup>
-            )}
-            <PermissionSelect pill value={mode} onChange={(permissionMode) => choose({ permissionMode })} />
-            <ModelEffortMenu model={model} onModelChange={(model) => choose({ model })} effort={effort} onEffortChange={(effort) => choose({ effort })} />
-          </PromptInputTools>
-          <div className="flex items-center gap-1">
-            <VoiceInput enabled={settings.voiceModel !== "off"} disabled={submitting} context={{ projectId: project.id }} onText={insertIntoDraft(promptRef, prompt, setPrompt)} />
-            <TemplateMenu templates={offered} onPick={applyTemplate} onManage={onManageTemplates} returnFocus={focusPrompt} disabled={submitting} />
-            <AttachButton disabled={submitting} />
-            <PromptInputSubmit
-              className="rounded-full"
-              disabled={!prompt.trim() || submitting || (fork && !parent)}
-              status={submitting ? "submitted" : undefined}
-              aria-label={fork ? "Start fork" : "Start thread"}
-            >
-              {submitting ? undefined : <ArrowUp />}
-            </PromptInputSubmit>
-          </div>
-        </PromptInputFooter>
-      </PromptInput>
-      {/* Outside the form: see Composer. */}
-      {fillDialog}
-      <p className="text-center text-xs text-muted-foreground/80">
+    // Files dropped anywhere on the page, not only on the composer, are attached.
+    <div ref={page} className="relative flex min-h-0 flex-1 flex-col">
+      <div className="m-auto flex w-full max-w-180 flex-col gap-4.5 px-6 py-10">
         {fork ? (
-          <>
-            Creates a <code className="font-mono">{settings.branchPrefix}…</code> branch from the commit the original was on at that reply. The original thread is left as it is.{" "}
-          </>
-        ) : workspace === "worktree" ? (
-          <>
-            Creates a <code className="font-mono">{settings.branchPrefix}…</code> branch from the latest default branch.{" "}
-          </>
+          <div className="flex flex-col items-center gap-2 text-center">
+            <h1 className="text-[22px] font-semibold tracking-tight">
+              {parent ? (
+                <>
+                  What should the fork of <span className="text-muted-foreground">{parent.title}</span> try?
+                </>
+              ) : (
+                "The thread to fork has been deleted"
+              )}
+            </h1>
+            {parent && (
+              <p className="flex max-w-full items-start gap-1.5 text-xs text-muted-foreground">
+                <GitFork className="mt-px size-3.5 shrink-0" />
+                <span className="line-clamp-2 text-left">Carries on from Claude's reply{reply ? <>: “{reply}”</> : "."}</span>
+              </p>
+            )}
+          </div>
         ) : (
-          <>Runs directly in {project.path}. </>
+          <h1 className="text-center text-[22px] font-semibold tracking-tight">
+            What should Claude work on in <span className="text-muted-foreground">{project.name}</span>?
+          </h1>
         )}
-        <Kbd>↩</Kbd> to start, <Kbd>⇧</Kbd> <Kbd>↩</Kbd> for a new line
-      </p>
+        <UsageStopBanner usage={usage} stopPercent={settings.usageStopPercent} />
+        <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
+          <ComposerDropZone zone={page} disabled={submitting} />
+          <ComposerAttachments />
+          <PromptInputBody>
+            <PromptInputTextarea ref={promptRef} autoFocus className="min-h-30" placeholder={fork ? "What to do differently from here…" : "Describe the task…"} value={prompt} readOnly={submitting} onChange={(e) => setPrompt(e.target.value)} />
+          </PromptInputBody>
+          <PromptInputFooter>
+            <PromptInputTools className="min-w-0 flex-wrap gap-2">
+              {/* A fork always gets a worktree of its own, so it can't change the original's files. */}
+              {!fork && (
+                <ToggleGroup
+                  type="single"
+                  variant="outline"
+                  size="sm"
+                  value={workspace}
+                  onValueChange={(v) => v && choose({ workspace: v as Workspace })}
+                  aria-label="Where the thread runs"
+                >
+                  <ToggleGroupItem value="worktree" className="h-7 gap-1.5 px-2.5 text-xs">
+                    <GitBranch className="size-3.5" /> Worktree
+                  </ToggleGroupItem>
+                  <ToggleGroupItem value="local" className="h-7 gap-1.5 px-2.5 text-xs">
+                    <HardDrive className="size-3.5" /> Local
+                  </ToggleGroupItem>
+                </ToggleGroup>
+              )}
+              <PermissionSelect pill value={mode} onChange={(permissionMode) => choose({ permissionMode })} />
+              <ModelEffortMenu model={model} onModelChange={(model) => choose({ model })} effort={effort} onEffortChange={(effort) => choose({ effort })} />
+            </PromptInputTools>
+            <div className="flex items-center gap-1">
+              <VoiceInput enabled={settings.voiceModel !== "off"} disabled={submitting} context={{ projectId: project.id }} onText={insertIntoDraft(promptRef, prompt, setPrompt)} />
+              <TemplateMenu templates={offered} onPick={applyTemplate} onManage={onManageTemplates} returnFocus={focusPrompt} disabled={submitting} />
+              <AttachButton disabled={submitting} />
+              <PromptInputSubmit
+                className="rounded-full"
+                disabled={!prompt.trim() || submitting || (fork && !parent)}
+                status={submitting ? "submitted" : undefined}
+                aria-label={fork ? "Start fork" : "Start thread"}
+              >
+                {submitting ? undefined : <ArrowUp />}
+              </PromptInputSubmit>
+            </div>
+          </PromptInputFooter>
+        </PromptInput>
+        {/* Outside the form: see Composer. */}
+        {fillDialog}
+        <p className="text-center text-xs text-muted-foreground/80">
+          {fork ? (
+            <>
+              Creates a <code className="font-mono">{settings.branchPrefix}…</code> branch from the commit the original was on at that reply. The original thread is left as it is.{" "}
+            </>
+          ) : workspace === "worktree" ? (
+            <>
+              Creates a <code className="font-mono">{settings.branchPrefix}…</code> branch from the latest default branch.{" "}
+            </>
+          ) : (
+            <>Runs directly in {project.path}. </>
+          )}
+          <Kbd>↩</Kbd> to start, <Kbd>⇧</Kbd> <Kbd>↩</Kbd> for a new line
+        </p>
+      </div>
     </div>
   );
 }
