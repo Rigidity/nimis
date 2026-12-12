@@ -259,6 +259,8 @@ export class RemoteAccess {
   private pairing: { code: string; expiresAt: number; triesLeft: number; timer: NodeJS.Timeout } | null = null;
   /** Open event streams, by the device they belong to. */
   private readonly streams = new Map<ServerResponse, string>();
+  /** Requests being answered, so closing can have their connections end with the reply. */
+  private readonly answering = new Set<ServerResponse>();
   private keepalive: NodeJS.Timeout | null = null;
   private tailnetRetry: NodeJS.Timeout | null = null;
   private calls: CallTable = {};
@@ -426,6 +428,13 @@ export class RemoteAccess {
     }
     const server = createServer((req, res) => {
       setSecurityHeaders(res);
+      // A server being closed (turned off, moved, quitting) finishes the replies it was working on, but takes no new requests.
+      if (this.server !== server) {
+        res.shouldKeepAlive = false;
+        return sendJson(res, 503, { error: "Remote access is off or has moved." });
+      }
+      this.answering.add(res);
+      res.once("close", () => this.answering.delete(res));
       this.handle(req, res).catch((err: unknown) => {
         if (!res.headersSent) sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
         else res.destroy();
@@ -463,8 +472,9 @@ export class RemoteAccess {
     this.server = null;
     this.url = null;
     if (!server) return;
-    // Replies already being worked on get a moment to go out: a device relaunching nimis is answered
-    // as it quits. Idle connections (the event streams ended above) close now.
+    // Replies already being worked on get a moment to go out, each closing its connection after it: a
+    // device relaunching nimis is answered as it quits. Idle connections close at once.
+    for (const res of this.answering) if (!res.headersSent) res.shouldKeepAlive = false;
     await new Promise<void>((done) => {
       const timer = setTimeout(() => server.closeAllConnections(), CLOSE_GRACE_MS);
       timer.unref();
@@ -472,7 +482,6 @@ export class RemoteAccess {
         clearTimeout(timer);
         done();
       });
-      server.closeIdleConnections();
     });
   }
 
@@ -530,8 +539,10 @@ export class RemoteAccess {
         const answer =
           call[1] === "updateRemoteAccess"
             ? (patch: unknown) => {
-                if (this.configure(patch as RemoteAccessPatch)) res.once("close", () => void this.apply());
-                return this.state();
+                if (!this.configure(patch as RemoteAccessPatch)) return this.state();
+                res.once("close", () => void this.apply());
+                // Where it will listen isn't known until it does, and this device won't hear of it.
+                return { ...this.state(), url: null };
               }
             : fn;
         return serveCall(req, res, async (...args) => ({ ...((await answer(...args)) as RemoteAccessState), thisDevice: device.id }), MAX_CALL_BODY);

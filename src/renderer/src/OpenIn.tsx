@@ -6,7 +6,6 @@ import { type OpenApps, openLabel, type OpenTarget } from "@shared/openIn";
 import type { Thread } from "@shared/types";
 import { openThreadIn } from "./threadActions";
 
-export type { OpenApps };
 
 const ICONS: Record<OpenTarget, ReactNode> = { editor: <SquareCode />, terminal: <SquareTerminal />, finder: <FolderOpen /> };
 

@@ -261,6 +261,45 @@ describe("RemoteAccess", () => {
     await waitFor(() => env.remote.state().url === null, "remote access to stop");
   });
 
+  it("finishes a reply it was working on when turned off, then closes its connection, and takes nothing new", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    let finish = () => {};
+    let answering = false;
+    const slow = new Promise<void>((resolve) => (finish = resolve));
+    (env.calls as Record<string, unknown>).getUsage = async () => {
+      answering = true;
+      await slow;
+      return "late";
+    };
+    const pending = call(env, "getUsage", [], cookie);
+    await waitFor(() => answering, "the call to start");
+    const started = Date.now();
+    const off = env.remote.update({ enabled: false });
+    finish();
+    const res = await pending;
+    expect(res.status).toBe(200);
+    expect(await res.json()).toBe("late");
+    expect(res.headers.get("connection")).toBe("close");
+    await off;
+    // Closed once the reply was out, not after the grace period for replies that hang.
+    expect(Date.now() - started).toBeLessThan(500);
+    await expect(call(env, "listProjects", [], cookie)).rejects.toThrow();
+  });
+
+  it("answers a device that revokes itself, then signs it out", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    const [device] = env.remote.state().devices;
+    (env.calls as Record<string, unknown>).revokeRemoteDevice = (id: unknown) => env.remote.revoke(id as string | null);
+    const res = await call(env, "revokeRemoteDevice", [device.id], cookie);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ devices: [], thisDevice: device.id });
+    expect((await call(env, "listProjects", [], cookie)).status).toBe(401);
+  });
+
   it("leaves the server and its streams alone when a change changes nothing", async () => {
     const env = await setup();
     await env.enable();
@@ -283,7 +322,8 @@ describe("RemoteAccess", () => {
     const newPort = await freePort();
     const moved = await call(env, "updateRemoteAccess", [{ port: newPort }], cookie);
     expect(moved.status).toBe(200);
-    expect(await moved.json()).toMatchObject({ enabled: true, port: newPort });
+    // The address it moves to isn't known until it listens there.
+    expect(await moved.json()).toMatchObject({ enabled: true, port: newPort, url: null });
     await waitFor(() => env.remote.state().url === `http://127.0.0.1:${newPort}`, "the move");
     await expect(fetch(`${env.base}/`)).rejects.toThrow();
 
