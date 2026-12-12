@@ -88,6 +88,14 @@ describe("the thread on screen's commands", () => {
     expect(ids(input({ currentThread: thread("a", { status: "running" }) }), "This thread")).toContain("stop");
     expect(ids(input({ currentThread: thread("a") }), "This thread")).not.toContain("stop");
 
+    // Compacting needs a conversation, and one that isn't running (it would be its next message).
+    const offers = (patch: Partial<Thread>) => ids(input({ currentThread: thread("a", { sessionId: "s", ...patch }) }), "This thread").includes("compact");
+    expect(offers({})).toBe(true);
+    expect(offers({ sessionId: null })).toBe(false);
+    expect(offers({ status: "running" })).toBe(false);
+    expect(offers({ status: "setting-up" })).toBe(false);
+    expect(offers({ settledAt: 1 })).toBe(false);
+
     const waiting = input({ currentThread: thread("a", { status: "awaiting-approval" }) });
     expect(ids(waiting, "This thread")).toContain("stop");
     expect(item(waiting, "snooze")?.disabled).toBe(true);

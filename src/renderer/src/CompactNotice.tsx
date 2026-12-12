@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import type { StoredEvent } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { contextSize, formatTokens, staleContext } from "./compaction";
+import { useThreadCompacting } from "./state";
 import { compactThread } from "./threadActions";
 import { formatDuration, useMinuteTick } from "./time";
 
@@ -20,8 +21,10 @@ export function CompactNotice({ threadId, events, show }: { threadId: string; ev
   const size = useMemo(() => contextSize(events), [events]);
   const [, setDismissals] = useState(0);
   const [sending, setSending] = useState(false);
-  const stale = staleContext(size, Date.now());
-  if (!show || !stale || dismissed.get(threadId) === size.lastRequestAt) return null;
+  // Claude Code may be compacting by itself already: it does so for a long conversation once the cache expires.
+  const compacting = useThreadCompacting(threadId);
+  const stale = staleContext(size, Date.now(), dismissed.get(threadId));
+  if (!show || compacting || !stale) return null;
 
   const compact = async () => {
     setSending(true);

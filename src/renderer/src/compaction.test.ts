@@ -33,6 +33,17 @@ describe("contextSize", () => {
     expect(contextSize(stored([10, reply(2, 150_000, 0)], [20, boundary(150_002, 12_000)], [30, reply(1, 0, 13_000)]))).toEqual({ tokens: 13_001, lastRequestAt: 30 });
   });
 
+  it("skips the message Claude Code makes up when a request fails, which sent nothing", () => {
+    const failed = sdk({ type: "assistant", error: "rate_limit", message: { content: [{ type: "text", text: "API Error" }], usage: { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } });
+    const zero = reply(0, 0, 0);
+    expect(contextSize(stored([10, reply(2, 150_000, 0)], [20, failed], [30, zero]))).toEqual({ tokens: 150_002, lastRequestAt: 10 });
+  });
+
+  it("leaves out a sub-agent's compaction", () => {
+    const subagent = sdk({ type: "system", subtype: "compact_boundary", parent_tool_use_id: "toolu_agent", compact_metadata: { trigger: "auto", pre_tokens: 1, post_tokens: 1 } });
+    expect(contextSize(stored([10, reply(2, 150_000, 0)], [20, subagent]))).toEqual({ tokens: 150_002, lastRequestAt: 10 });
+  });
+
   it("doesn't guess the size after a compaction that didn't say what it left", () => {
     expect(contextSize(stored([10, reply(2, 150_000, 0)], [20, boundary(150_002)])).tokens).toBeNull();
   });
@@ -43,6 +54,11 @@ describe("staleContext", () => {
 
   it("suggests compacting a large context once its cache has expired", () => {
     expect(staleContext(big, CACHE_TTL_MS)).toEqual({ tokens: LARGE_CONTEXT_TOKENS, idleMs: CACHE_TTL_MS });
+  });
+
+  it("stays away once turned down, until a later request goes stale too", () => {
+    expect(staleContext(big, CACHE_TTL_MS, 0)).toBeNull();
+    expect(staleContext({ ...big, lastRequestAt: 5 }, 5 + CACHE_TTL_MS, 0)).toEqual({ tokens: LARGE_CONTEXT_TOKENS, idleMs: CACHE_TTL_MS });
   });
 
   it("doesn't while the cache is still warm", () => {
@@ -61,6 +77,6 @@ describe("staleContext", () => {
 
 describe("formatTokens", () => {
   it("rounds to thousands and millions", () => {
-    expect([850, 12_345, 142_600, 1_000_000, 1_250_000].map(formatTokens)).toEqual(["850", "12k", "143k", "1M", "1.3M"]);
+    expect([850, 6_300, 12_345, 142_600, 999_600, 1_000_000, 1_250_000].map(formatTokens)).toEqual(["850", "6.3k", "12k", "143k", "1M", "1M", "1.3M"]);
   });
 });

@@ -22,6 +22,8 @@ describe("compaction", () => {
     expect(t.backend.compactingThreads()).toEqual([]);
     expect(t.compacting()).toEqual([true, false]);
     const events = t.backend.getEvents(t.id);
+    // The summary and the command's output, which the session sends as user messages, aren't shown as the user's.
+    expect(buildItems(events).filter((i) => i.kind === "user").map((i) => (i.kind === "user" ? i.text : ""))).toEqual(["hello", "/compact"]);
     expect(buildItems(events).find((i) => i.kind === "compacted")).toMatchObject({ kind: "compacted", auto: false, preTokens: expect.any(Number), postTokens: expect.any(Number) });
     // The context is the summary now, so the thread no longer looks worth compacting.
     const boundary = buildItems(events).find((i) => i.kind === "compacted");
@@ -32,6 +34,9 @@ describe("compaction", () => {
     const t = await idleThread();
     t.backend.sendMessage(t.id, "autocompact");
     await waitFor(() => t.compacting().length === 2, "the compaction");
+    // It stops showing as soon as the compaction is done, while the turn carries on.
+    expect(t.statusOf(t.id)).toBe("running");
+    expect(t.backend.compactingThreads()).toEqual([]);
     await waitFor(() => t.statusOf(t.id) === "idle", "the turn");
     const items = buildItems(t.backend.getEvents(t.id));
     const at = items.findIndex((i) => i.kind === "compacted");

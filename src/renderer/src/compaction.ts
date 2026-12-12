@@ -23,12 +23,13 @@ export type ContextSize = {
 };
 
 type Usage = { input_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
-type Message = { type?: string; subtype?: string; parent_tool_use_id?: unknown; message?: { usage?: Usage }; compact_metadata?: { post_tokens?: number } };
+type Message = { type?: string; subtype?: string; parent_tool_use_id?: unknown; error?: unknown; message?: { usage?: Usage }; compact_metadata?: { post_tokens?: number } };
 
 /**
  * The thread's context as its stored events leave it. A request's context is everything it sent,
  * cached or not, so it's the sum of its input token counts. Sub-agents' requests are left out: their
- * contexts are their own. A compaction replaces the context with its summary.
+ * contexts are their own. So are the messages Claude Code makes up when a request fails, which send
+ * nothing. A compaction replaces the context with its summary.
  */
 export function contextSize(events: StoredEvent[]): ContextSize {
   let tokens: number | null = null;
@@ -36,9 +37,12 @@ export function contextSize(events: StoredEvent[]): ContextSize {
   for (const { at, event } of events) {
     if (event.kind !== "sdk") continue;
     const m = event.message as Message;
-    if (m.type === "assistant" && !m.parent_tool_use_id && m.message?.usage) {
+    if (m.parent_tool_use_id) continue;
+    if (m.type === "assistant" && m.message?.usage && !m.error) {
       const u = m.message.usage;
-      tokens = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+      const sent = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+      if (!sent) continue;
+      tokens = sent;
       lastRequestAt = at;
     } else if (m.type === "system" && m.subtype === "compact_boundary") {
       tokens = m.compact_metadata?.post_tokens ?? null;
@@ -52,17 +56,20 @@ export function contextSize(events: StoredEvent[]): ContextSize {
 /**
  * Whether to suggest compacting before the next message: the context is large and its cache has
  * expired, so the next message would re-read all of it at full price. Null when not; otherwise the
- * context's size and how long the thread has been idle.
+ * context's size and how long the thread has been idle. `dismissedFor` is the request the user last
+ * turned the suggestion down for: it stays away until a later request goes stale too.
  */
-export function staleContext(size: ContextSize, now: number): { tokens: number; idleMs: number } | null {
+export function staleContext(size: ContextSize, now: number, dismissedFor?: number): { tokens: number; idleMs: number } | null {
   if (size.tokens === null || size.lastRequestAt === null || size.tokens < LARGE_CONTEXT_TOKENS) return null;
+  if (dismissedFor === size.lastRequestAt) return null;
   const idleMs = now - size.lastRequestAt;
   return idleMs >= CACHE_TTL_MS ? { tokens: size.tokens, idleMs } : null;
 }
 
-/** A token count, compactly: "850", "12k", "1.2M". */
+/** A token count, compactly: "850", "6.3k", "142k", "1.2M". */
 export function formatTokens(tokens: number): string {
   if (tokens < 1000) return String(tokens);
-  if (tokens < 1_000_000) return `${Math.round(tokens / 1000)}k`;
+  // Below 999.5k, which would round up to "1000k".
+  if (tokens < 999_500) return `${(tokens / 1000).toFixed(tokens < 10_000 ? 1 : 0)}k`;
   return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
 }

@@ -240,8 +240,18 @@ export class FakeRunner implements AgentRunner {
     await wait(2500);
     const pre = this.contextTokens;
     this.contextTokens = FAKE_BASE_CONTEXT + 2_000;
+    // Then, as a real session does: init again, the boundary, the summary the conversation carries on
+    // from, and for /compact, the command's output.
     this.emit({ type: "system", subtype: "status", status: null, compact_result: "success" });
+    this.emit({ type: "system", subtype: "init", model: "fake-agent", cwd: "", tools: [], mcp_servers: [] });
     this.emit({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger, pre_tokens: pre, post_tokens: this.contextTokens, duration_ms: 2500 * this.timeScale } });
+    this.emit({
+      type: "user",
+      parent_tool_use_id: null,
+      isSynthetic: true,
+      message: { role: "user", content: "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\n(The fake agent's summary.)" },
+    });
+    if (trigger === "manual") this.emit({ type: "user", parent_tool_use_id: null, isReplay: true, message: { role: "user", content: "<local-command-stdout>Compacted </local-command-stdout>" } });
   }
 
   /** Reports plan usage like a claude.ai login does, climbing a little with every turn. */
@@ -760,6 +770,7 @@ export class FakeRunner implements AgentRunner {
         this.assistant([{ type: "text", text: "Reading through the codebase first." }]);
         this.contextTokens = Math.max(this.contextTokens, 160_000);
         await this.compact("auto", wait);
+        await wait(1500);
         this.assistant([{ type: "text", text: "Carrying on from the summary of the conversation so far." }]);
       } else if (lower.includes("long") || lower.includes("essay")) {
         const reply = lower.includes("essay") ? ESSAY_REPLY : LONG_REPLY;
