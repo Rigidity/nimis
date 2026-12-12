@@ -1,14 +1,18 @@
-// Where a thread's changes and browser show: in a panel beside the chat, or full size in a tab of
-// their own, which the thread's header switches between (Chat, Changes, Browser).
+// Where a thread's changes, browser and open sub-agent show: in a panel beside the chat, or full size
+// in a tab of their own, which the thread's header switches between (Chat, Changes, Browser, Sub-agent).
 
 import { useState } from "react";
 
-export type PanelId = "changes" | "browser";
+export type PanelId = "changes" | "browser" | "agent";
 /** Beside the chat, or in a tab of its own. */
 export type Placement = "side" | "tab";
 export type ThreadTab = "chat" | PanelId;
 
-const PLACEMENT_KEY: Record<PanelId, string> = { changes: "nimis.changesPlacement", browser: "nimis.browserPlacement" };
+const PLACEMENT_KEY: Record<PanelId, string> = { changes: "nimis.changesPlacement", browser: "nimis.browserPlacement", agent: "nimis.agentPlacement" };
+/** The order their tabs come in. */
+const TAB_ORDER: PanelId[] = ["changes", "browser", "agent"];
+/** Which one sits beside the chat when several could: the browser first, as it's the one that opens by itself. */
+const SIDE_ORDER: PanelId[] = ["browser", "agent", "changes"];
 
 /** Where the panel opens, the user's choice from last time, kept across threads and restarts. */
 export function usePanelPlacement(panel: PanelId) {
@@ -37,8 +41,11 @@ export function useThreadTab(threadId: string) {
 export interface PanelState {
   changesOpen: boolean;
   browserOpen: boolean;
+  /** Whether a sub-agent's chat is open. */
+  agentOpen: boolean;
   changes: Placement;
   browser: Placement;
+  agent: Placement;
   /** The tab the user last picked. */
   tab: ThreadTab;
 }
@@ -46,18 +53,12 @@ export interface PanelState {
 /**
  * The thread's tabs (Chat, then each open panel that's in a tab), the one on screen, and the panel
  * beside the chat, if any. A tab whose panel has closed falls back to the chat. Only one panel sits
- * beside the chat, so it keeps its room; the browser wins, as it's the one that opens by itself.
+ * beside the chat, so it keeps its room (see SIDE_ORDER).
  */
 export function panelLayout(s: PanelState): { tabs: ThreadTab[]; shown: ThreadTab; side: PanelId | null } {
-  const tabs: ThreadTab[] = ["chat"];
-  if (s.changesOpen && s.changes === "tab") tabs.push("changes");
-  if (s.browserOpen && s.browser === "tab") tabs.push("browser");
+  const tabs: ThreadTab[] = ["chat", ...TAB_ORDER.filter((p) => s[OPEN_KEY[p]] && s[p] === "tab")];
   const shown = tabs.includes(s.tab) ? s.tab : "chat";
-  let side: PanelId | null = null;
-  if (shown === "chat") {
-    if (s.browserOpen && s.browser === "side") side = "browser";
-    else if (s.changesOpen && s.changes === "side") side = "changes";
-  }
+  const side = shown === "chat" ? (SIDE_ORDER.find((p) => s[OPEN_KEY[p]] && s[p] === "side") ?? null) : null;
   return { tabs, shown, side };
 }
 
@@ -65,15 +66,15 @@ export function panelLayout(s: PanelState): { tabs: ThreadTab[]; shown: ThreadTa
 export interface PanelChange {
   changesOpen?: boolean;
   browserOpen?: boolean;
+  agentOpen?: boolean;
   tab?: ThreadTab;
 }
 
-const OPEN_KEY = { changes: "changesOpen", browser: "browserOpen" } as const;
-const OTHER: Record<PanelId, PanelId> = { changes: "browser", browser: "changes" };
+const OPEN_KEY = { changes: "changesOpen", browser: "browserOpen", agent: "agentOpen" } as const;
 
 /**
  * Opens or closes a panel. Opening one goes to where it shows (its tab, or the chat beside it) and,
- * beside the chat, hides the other panel there. Closing one whose tab is the one picked goes back to
+ * beside the chat, hides the others there. Closing one whose tab is the one picked goes back to
  * the chat, so the tab doesn't come back on screen when the panel reopens by itself.
  */
 export function showPanel(s: PanelState, panel: PanelId, open: boolean): PanelChange {
@@ -82,8 +83,9 @@ export function showPanel(s: PanelState, panel: PanelId, open: boolean): PanelCh
     if (s.tab === panel) change.tab = "chat";
     return change;
   }
-  const other = OTHER[panel];
-  if (s[panel] === "side" && s[other] === "side" && s[OPEN_KEY[other]]) change[OPEN_KEY[other]] = false;
+  if (s[panel] === "side") {
+    for (const other of TAB_ORDER) if (other !== panel && s[other] === "side" && s[OPEN_KEY[other]]) change[OPEN_KEY[other]] = false;
+  }
   change.tab = s[panel] === "tab" ? panel : "chat";
   return change;
 }

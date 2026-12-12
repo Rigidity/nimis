@@ -1,4 +1,4 @@
-import { AlarmClock, AlarmClockOff, ArrowUp, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, FileDiff, FolderPlus, GitBranch, GitFork, Globe, HardDrive, MessageSquare, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowUp, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, FileDiff, FolderPlus, GitBranch, GitFork, Globe, HardDrive, MessageSquare, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { type CSSProperties, type DragEvent, Fragment, memo, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { FileUIPart } from "ai";
@@ -66,6 +66,7 @@ import { showError } from "./errors";
 import { LinkChips, LinksContext, RowLinks } from "./Links";
 import { jiraSites, linksLine } from "./linkView";
 import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
+import { SubagentPanel, type SubagentPanelTargets, useOpenSubagent } from "./Subagents";
 import { activity, count as countOf, waitingOnUser } from "./activity";
 import { CommandPalette, type ThreadCommands } from "./CommandPalette";
 import { CompactNotice } from "./CompactNotice";
@@ -1414,6 +1415,7 @@ const TAB_LABELS: Record<ThreadTab, { label: string; icon: ReactNode }> = {
   chat: { label: "Chat", icon: <MessageSquare /> },
   changes: { label: "Changes", icon: <FileDiff /> },
   browser: { label: "Browser", icon: <Globe /> },
+  agent: { label: "Sub-agent", icon: <Bot /> },
 };
 
 /** Switches the thread between its chat and the panels open in tabs of their own. */
@@ -1489,26 +1491,40 @@ const ThreadView = memo(function ThreadView({
   // Each panel sits beside the chat or in a tab of its own (see panelLayout).
   const [changesPlacement, setChangesPlacement] = usePanelPlacement("changes");
   const [browserPlacement, setBrowserPlacement] = usePanelPlacement("browser");
+  const [agentPlacement, setAgentPlacement] = usePanelPlacement("agent");
+  const [openAgent, setOpenAgent] = useOpenSubagent(thread.id);
+  // Where Timeline renders the open sub-agent, once its panel is on screen.
+  const [agentTargets, setAgentTargets] = useState<SubagentPanelTargets | null>(null);
   const [tab, setTab] = useThreadTab(thread.id);
   // A phone has no room beside the chat, so there the panels always open in tabs.
   const panelState: PanelState = {
     changesOpen,
     browserOpen: browser.open,
+    agentOpen: openAgent !== null,
     changes: narrow ? "tab" : changesPlacement,
     browser: narrow ? "tab" : browserPlacement,
+    agent: narrow ? "tab" : agentPlacement,
     tab,
   };
   const apply = (change: PanelChange) => {
     if (change.changesOpen !== undefined) setChangesOpen(change.changesOpen);
     if (change.browserOpen !== undefined) browser.setOpen(change.browserOpen);
+    if (change.agentOpen === false) setOpenAgent(null);
     if (change.tab !== undefined) setTab(change.tab);
   };
   const showChanges = (open: boolean) => apply(showPanel(panelState, "changes", open));
   const showBrowser = (open: boolean) => apply(showPanel(panelState, "browser", open));
+  /** Opens a sub-agent's chat in its panel. Kept stable through a ref, so the memoized Timeline doesn't re-render. */
+  const openSubagentNow = useRef((_toolUseId: string) => {});
+  openSubagentNow.current = (toolUseId: string) => {
+    setOpenAgent(toolUseId);
+    apply(showPanel(panelState, "agent", true));
+  };
+  const onOpenAgent = useCallback((toolUseId: string) => openSubagentNow.current(toolUseId), []);
   /** Moves a panel beside the chat or into a tab, showing it there. */
   const place = (id: PanelId, inTab: boolean) => {
     const placement = inTab ? "tab" : "side";
-    (id === "changes" ? setChangesPlacement : setBrowserPlacement)(placement);
+    ({ changes: setChangesPlacement, browser: setBrowserPlacement, agent: setAgentPlacement })[id](placement);
     apply(showPanel({ ...panelState, [id]: placement }, id, true));
   };
   const toggle = (id: PanelId) => apply(togglePanel(panelState, id).change);
@@ -1724,6 +1740,9 @@ const ThreadView = memo(function ThreadView({
             forks={family?.forks ?? NO_FORKS}
             onFork={forkAt}
             onOpenThread={onOpenThread}
+            openAgent={openAgent}
+            onOpenAgent={onOpenAgent}
+            agentPanel={panel === "agent" ? agentTargets : null}
           />
         </LinksContext.Provider>
 
@@ -1752,6 +1771,13 @@ const ThreadView = memo(function ThreadView({
         <div className={cn("row-span-2 row-start-2 flex min-h-0", panels.shown === "chat" ? "col-start-2" : "col-span-2 col-start-1")}>
           {panel === "changes" ? (
             <ChangesPanel thread={thread} tab={panels.shown === "changes"} onPlacement={narrow ? undefined : (inTab) => place("changes", inTab)} onHide={() => showChanges(false)} />
+          ) : panel === "agent" ? (
+            <SubagentPanel
+              tab={panels.shown === "agent"}
+              onTargets={setAgentTargets}
+              onPlacement={narrow ? undefined : (inTab) => place("agent", inTab)}
+              onHide={() => apply(showPanel(panelState, "agent", false))}
+            />
           ) : (
             <BrowserPanel
               threadId={thread.id}
