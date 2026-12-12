@@ -1,16 +1,17 @@
-// Sub-agents in a thread: their status, totals and controls, the list of them, and the side sheet
-// that shows one's whole chat. Timeline.tsx renders the chat itself and the card in the timeline.
+// Sub-agents in a thread: their status, totals and controls, the list of them, and the panel that
+// shows one's whole chat (beside the thread's chat or in a tab, like the changes and the browser).
+// Timeline.tsx renders the chat itself and the card in the timeline.
 
 import { Bot, CheckCircle, ChevronRight, CircleStop, Clock, Square, SquareArrowDown, XCircle } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { useNow } from "./time";
 import { StatusBadge } from "@/components/ai-elements/tool";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { PlacementButtons, SidePanel } from "./SidePanel";
 import { formatTokens, type Subagent, type SubagentStatus } from "./timelineItems";
 
 const SUBAGENT_STATUS: Record<SubagentStatus, { label: string; icon: ReactNode }> = {
@@ -39,9 +40,18 @@ function formatElapsed(ms: number): string {
   return `${Math.floor(s / 60)}m ${s % 60}s`;
 }
 
-/** "Explore", or the description's sub-agent type when it has none of its own. */
+/**
+ * What kind of sub-agent it is: "Agent", or "Agent · Explore" for a specialized one. Claude Code
+ * calls one Claude started without picking a kind "general-purpose", which says nothing; and before
+ * the kind is known it's the tool's own name.
+ */
+export function subagentKind(agent: Subagent): string {
+  return agent.type === "general-purpose" || agent.type === "Agent" || agent.type === "Task" ? "Agent" : `Agent · ${agent.type}`;
+}
+
+/** What a sub-agent is called: its description, or its kind when it has none. */
 export function subagentName(agent: Subagent): string {
-  return agent.description ? `${agent.type} · ${agent.description}` : agent.type;
+  return agent.description || subagentKind(agent);
 }
 
 /** Tool calls, elapsed time and tokens, e.g. "4 tool calls · 12s · 6.3k tokens". */
@@ -166,12 +176,12 @@ export function SubagentList({
               >
                 <span className="flex w-full items-center gap-2">
                   <span title={SUBAGENT_STATUS[status].label}>{SUBAGENT_STATUS[status].icon}</span>
-                  <span className="shrink-0 font-medium">{agent.type}</span>
+                  <span className="shrink-0 font-medium">{subagentKind(agent)}</span>
                   <span className="min-w-0 flex-1 truncate text-muted-foreground">{agent.description}</span>
                 </span>
                 <span className="flex items-center gap-1 pl-5.5 text-xs text-muted-foreground">
                   <SubagentStats agent={agent} status={status} />
-                  {parent && <span className="truncate">· in {parent.description || parent.type}</span>}
+                  {parent && <span className="truncate">· in {subagentName(parent)}</span>}
                 </span>
               </button>
             );
@@ -182,63 +192,103 @@ export function SubagentList({
   );
 }
 
-/** A side sheet with one sub-agent's whole chat (`children`), its status, totals and controls. */
-export function SubagentSheet({
+/** The sub-agent each thread has open, kept while the app runs so switching threads doesn't lose it. */
+const openAgents = new Map<string, string>();
+
+/** The tool use id of the sub-agent the thread has open, if any. The setter never changes. */
+export function useOpenSubagent(threadId: string) {
+  const [open, setState] = useState<string | null>(() => openAgents.get(threadId) ?? null);
+  const setOpen = useCallback(
+    (toolUseId: string | null) => {
+      if (toolUseId) openAgents.set(threadId, toolUseId);
+      else openAgents.delete(threadId);
+      setState(toolUseId);
+    },
+    [threadId],
+  );
+  return [open, setOpen] as const;
+}
+
+/** Where the timeline puts the open sub-agent's header and chat, in the panel ThreadView lays out. */
+export type SubagentPanelTargets = { head: HTMLElement; body: HTMLElement };
+
+/**
+ * The panel a sub-agent's chat shows in, beside the thread's chat or in a tab of its own. It's only
+ * the frame: the timeline, which knows the sub-agents, renders into `targets` (see SubagentPanelHead).
+ */
+export function SubagentPanel({
+  tab,
+  onTargets,
+  onPlacement,
+  onHide,
+}: {
+  tab: boolean;
+  onTargets: (targets: SubagentPanelTargets | null) => void;
+  onPlacement?: (tab: boolean) => void;
+  onHide: () => void;
+}) {
+  const [head, setHead] = useState<HTMLElement | null>(null);
+  const [body, setBody] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    onTargets(head && body ? { head, body } : null);
+    return () => onTargets(null);
+  }, [head, body, onTargets]);
+  return (
+    <SidePanel widthKey="nimis.agentPanelWidth" label="Resize the sub-agent" tab={tab}>
+      <div className="flex items-start gap-2 border-b py-1.5 pr-2 pl-3">
+        <div ref={setHead} className="min-w-0 flex-1" />
+        <span className="flex shrink-0 items-center">
+          <PlacementButtons tab={tab} name="sub-agent" onPlacement={onPlacement} onHide={onHide} />
+        </span>
+      </div>
+      <div ref={setBody} className="flex min-h-0 flex-1 flex-col" />
+    </SidePanel>
+  );
+}
+
+/** The top of the sub-agent panel: the sub-agents it runs inside, its name and status, its totals and controls. */
+export function SubagentPanelHead({
   threadId,
   agent,
   status,
   chain,
   onOpen,
-  onClose,
   onError,
-  children,
 }: {
   threadId: string;
   onError: (err: unknown) => void;
-  agent: Subagent | undefined;
+  agent: Subagent;
   status: SubagentStatus;
   /** The sub-agents this one runs inside, outermost first. */
   chain: Subagent[];
   onOpen: (toolUseId: string) => void;
-  onClose: () => void;
-  children: ReactNode;
 }) {
   return (
-    <Sheet open={!!agent} onOpenChange={(open) => !open && onClose()}>
-      {/* Focus stays put rather than landing on (and showing the tooltip of) the first control. */}
-      <SheetContent className="w-full gap-0 sm:max-w-2xl" onOpenAutoFocus={(e) => e.preventDefault()}>
-        {agent && (
-          <>
-            <SheetHeader className="gap-1 border-b pr-10">
-              {chain.length > 0 && (
-                <nav className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
-                  {chain.map((a) => (
-                    <span key={a.toolUseId} className="flex items-center gap-1">
-                      <button type="button" className="hover:text-foreground hover:underline" onClick={() => onOpen(a.toolUseId)}>
-                        {a.description || a.type}
-                      </button>
-                      <ChevronRight className="size-3" />
-                    </span>
-                  ))}
-                </nav>
-              )}
-              <div className="flex min-w-0 items-center gap-2">
-                <Bot className="size-4 shrink-0 text-muted-foreground" />
-                <SheetTitle className="truncate">{subagentName(agent)}</SheetTitle>
-                <SubagentStatusBadge status={status} />
-              </div>
-              <SheetDescription asChild>
-                <div className="flex min-h-7 items-center gap-2 text-xs">
-                  <SubagentStats agent={agent} status={status} className="flex-1" />
-                  <SubagentControls threadId={threadId} agent={agent} status={status} onError={onError} />
-                </div>
-              </SheetDescription>
-            </SheetHeader>
-            {children}
-          </>
-        )}
-      </SheetContent>
-    </Sheet>
+    <div className="flex flex-col gap-0.5 pt-0.5">
+      {chain.length > 0 && (
+        <nav className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+          {chain.map((a) => (
+            <span key={a.toolUseId} className="flex items-center gap-1">
+              <button type="button" className="hover:text-foreground hover:underline" onClick={() => onOpen(a.toolUseId)}>
+                {subagentName(a)}
+              </button>
+              <ChevronRight className="size-3" />
+            </span>
+          ))}
+        </nav>
+      )}
+      <div className="flex min-h-6 min-w-0 items-center gap-2 text-sm">
+        <Bot className="size-4 shrink-0 text-muted-foreground" />
+        <span className="shrink-0 font-medium">{subagentKind(agent)}</span>
+        <span className="min-w-0 truncate text-muted-foreground" title={agent.description}>
+          {agent.description}
+        </span>
+        <SubagentStatusBadge status={status} />
+      </div>
+      <div className="flex min-h-7 items-center gap-2 text-xs text-muted-foreground">
+        <SubagentStats agent={agent} status={status} className="flex-1" />
+        <SubagentControls threadId={threadId} agent={agent} status={status} onError={onError} />
+      </div>
+    </div>
   );
 }
-

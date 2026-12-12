@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { type PanelAction, type PanelState, panelActionLabel, panelLayout, showPanel, togglePanel } from "./panelLayout";
 
-const closed: PanelState = { changesOpen: false, browserOpen: false, changes: "side", browser: "side", tab: "chat" };
+const closed: PanelState = { changesOpen: false, browserOpen: false, agentOpen: false, changes: "side", browser: "side", agent: "side", tab: "chat" };
 
 describe("panelLayout", () => {
   it("shows only the chat when no panel is open", () => {
@@ -13,9 +13,16 @@ describe("panelLayout", () => {
     expect(panelLayout({ ...closed, changesOpen: true, browserOpen: true })).toEqual({ tabs: ["chat"], shown: "chat", side: "browser" });
   });
 
+  it("puts a sub-agent beside the chat over the changes, but under the browser", () => {
+    expect(panelLayout({ ...closed, changesOpen: true, agentOpen: true })).toEqual({ tabs: ["chat"], shown: "chat", side: "agent" });
+    expect(panelLayout({ ...closed, browserOpen: true, agentOpen: true })).toEqual({ tabs: ["chat"], shown: "chat", side: "browser" });
+  });
+
   it("gives each open panel placed in a tab a tab of its own, in a fixed order", () => {
     const both = { ...closed, changesOpen: true, browserOpen: true, changes: "tab", browser: "tab" } as const;
     expect(panelLayout({ ...both, tab: "browser" })).toEqual({ tabs: ["chat", "changes", "browser"], shown: "browser", side: null });
+    const all = { ...both, agentOpen: true, agent: "tab" } as const;
+    expect(panelLayout({ ...all, tab: "agent" })).toEqual({ tabs: ["chat", "changes", "browser", "agent"], shown: "agent", side: null });
   });
 
   it("keeps a side panel beside the chat while another panel has a tab, and hides it on that tab", () => {
@@ -34,6 +41,11 @@ describe("showPanel", () => {
   it("opens a panel beside the chat, hiding the other one there and going back to the chat", () => {
     const s: PanelState = { ...closed, browserOpen: true, tab: "chat" };
     expect(showPanel(s, "changes", true)).toEqual({ changesOpen: true, browserOpen: false, tab: "chat" });
+  });
+
+  it("hides every other panel beside the chat when a sub-agent opens there", () => {
+    const s: PanelState = { ...closed, changesOpen: true, browserOpen: true };
+    expect(showPanel(s, "agent", true)).toEqual({ agentOpen: true, changesOpen: false, browserOpen: false, tab: "chat" });
   });
 
   it("leaves the other panel open when either of them is in a tab", () => {

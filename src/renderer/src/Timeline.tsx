@@ -1,5 +1,6 @@
-import { AlertCircle, Bot, CircleStop, PanelRightOpen, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, XCircle, type LucideIcon } from "lucide-react";
+import { AlertCircle, Bot, ChevronRight, CircleStop, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, XCircle, type LucideIcon } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, type StoredEvent } from "@shared/types";
 import { QUESTION_TOOL, questionsIn } from "@shared/questions";
@@ -18,7 +19,7 @@ import { AutoSettledRow, LinkedRow, RESPONSE_COMPONENTS, TextWithLinks } from ".
 import { SenderLine, ToolThreadLine } from "./ThreadRefs";
 import { useLiveTasks, useThreadPartial } from "./state";
 import { EARLIER_ROWS, firstShownRow, rowOfMessage } from "./timelineWindow";
-import { SubagentControls, SubagentList, SubagentSheet, SubagentStats, SubagentStatusBadge, subagentName } from "./Subagents";
+import { SubagentControls, SubagentList, SubagentPanelHead, type SubagentPanelTargets, SubagentStats, SubagentStatusBadge, subagentKind, subagentName } from "./Subagents";
 import {
   type AgentApproval,
   agentChain,
@@ -320,6 +321,9 @@ export const Timeline = memo(function Timeline({
   forks,
   onFork,
   onOpenThread,
+  openAgent,
+  onOpenAgent,
+  agentPanel,
 }: {
   threadId: string;
   /** Whether the thread's stored events have arrived yet. */
@@ -341,9 +345,14 @@ export const Timeline = memo(function Timeline({
   /** Starts a fork after the reply at `seq`. */
   onFork: (seq: number) => void;
   onOpenThread: (threadId: string) => void;
+  /** The tool use id of the sub-agent whose chat is open in its panel. */
+  openAgent: string | null;
+  /** Opens a sub-agent's chat in its panel. Stable, like the other callbacks. */
+  onOpenAgent: (toolUseId: string) => void;
+  /** Where the open sub-agent's header and chat go, once its panel is on screen. */
+  agentPanel: SubagentPanelTargets | null;
 }) {
   const liveTasks = useLiveTasks(threadId);
-  const [openAgent, setOpenAgent] = useState<string | null>(null);
   // Derived once per change of events or approvals, not on every streamed chunk.
   const { timeline, lastSetupKey, turnStart, turnStartSeq } = useMemo(() => {
     const timeline = buildTimeline(events);
@@ -374,14 +383,15 @@ export const Timeline = memo(function Timeline({
       approvalFor: new Map(approvals.map((a) => [a.toolUseId, a])),
       approvalsOn: (agent) => placed.byAgent.get(agent.toolUseId) ?? [],
       statusOf: (agent) => statuses.get(agent) ?? "interrupted",
-      open: setOpenAgent,
+      open: onOpenAgent,
+      openAgent,
       orphanApprovals: placed.orphans,
       forkAnchors,
       forksAt: forksByReply(forks),
       onFork,
       onOpenThread,
     };
-  }, [threadId, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, forks, onFork, onOpenThread]);
+  }, [threadId, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, forks, onFork, onOpenThread, onOpenAgent, openAgent]);
 
   // The first row mounted. Opening a long thread used to build every message and tool call in it at
   // once, freezing the window for a second or more; only the latest rows go in at first, and the
@@ -402,7 +412,7 @@ export const Timeline = memo(function Timeline({
     <div className="flex min-h-0 flex-1 flex-col">
       {agents.length > 0 && (
         <div className="mx-auto flex w-full max-w-3xl justify-end px-6 pt-3 max-md:px-3">
-          <SubagentList agents={agents} statusOf={ctx.statusOf} parentOf={(a) => (a.parentToolUseId ? timeline.agents.get(a.parentToolUseId) : undefined)} onOpen={setOpenAgent} />
+          <SubagentList agents={agents} statusOf={ctx.statusOf} parentOf={(a) => (a.parentToolUseId ? timeline.agents.get(a.parentToolUseId) : undefined)} onOpen={onOpenAgent} />
         </div>
       )}
       {/* Mounted only once the history is in, so it opens already full and ScrollMemory can place
@@ -431,17 +441,22 @@ export const Timeline = memo(function Timeline({
           <ConversationScrollButton />
         </Conversation>
       )}
-      <SubagentSheet
-        threadId={threadId}
-        agent={shown}
-        status={shown ? ctx.statusOf(shown) : "running"}
-        chain={shown ? agentChain(timeline, shown.toolUseId) : []}
-        onOpen={setOpenAgent}
-        onClose={() => setOpenAgent(null)}
-        onError={onError}
-      >
-        {shown && <SubagentChat agent={shown} ctx={ctx} />}
-      </SubagentSheet>
+      {/* The panel is ThreadView's, laid out with the changes and the browser; what's in it is rendered
+          here, where the sub-agents are known. */}
+      {shown &&
+        agentPanel &&
+        createPortal(
+          <SubagentPanelHead
+            threadId={threadId}
+            agent={shown}
+            status={ctx.statusOf(shown)}
+            chain={agentChain(timeline, shown.toolUseId)}
+            onOpen={onOpenAgent}
+            onError={onError}
+          />,
+          agentPanel.head,
+        )}
+      {shown && agentPanel && createPortal(<SubagentChat key={shown.toolUseId} agent={shown} ctx={ctx} />, agentPanel.body)}
     </div>
   );
 });
@@ -507,6 +522,8 @@ type Ctx = {
   approvalsOn: (agent: Subagent) => AgentApproval[];
   statusOf: (agent: Subagent) => SubagentStatus;
   open: (toolUseId: string) => void;
+  /** The sub-agent open in its panel, if any. */
+  openAgent: string | null;
   /** Approvals with nowhere else to show: their tool call isn't in the timeline (yet), and no sub-agent made it. */
   orphanApprovals: ApprovalRequest[];
   /** The rows a fork can start after (the last block of a turn's last reply), with the reply's seq. */
@@ -678,29 +695,45 @@ function subagentActivity(agent: Subagent, status: SubagentStatus): string {
   return agent.report?.split("\n").find((l) => l.trim())?.replaceAll("`", "") ?? "";
 }
 
-/** A sub-agent's tool call in a chat: what it is, how it's doing, its controls, and approvals it's waiting on. */
+/**
+ * A sub-agent's tool call in a chat, laid out like a tool call's header: what it is and how it's
+ * doing, then what it's doing now (or came back with), its totals and controls, and approvals it's
+ * waiting on. Clicking it opens its whole chat in the sub-agent panel.
+ */
 function SubagentCard({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
   const status = ctx.statusOf(agent);
   const pending = ctx.approvalsOn(agent);
   const activity = subagentActivity(agent, status);
+  const open = () => ctx.open(agent.toolUseId);
+  const approval = pending.length > 0 && !agent.ended;
   return (
     <div className="not-first:border-t">
-      <div className="flex min-h-9 items-center gap-2.5 px-3 pt-1.5 text-sm">
-        <Bot className="size-4 shrink-0 text-muted-foreground" />
-        <button type="button" className="flex min-w-0 flex-1 items-center gap-2.5 text-left" onClick={() => ctx.open(agent.toolUseId)}>
-          <span className="shrink-0 font-medium">{agent.type}</span>
+      {/* The whole row opens it, apart from its own buttons (Background, Stop). */}
+      <div
+        className={cn("cursor-pointer hover:bg-accent/50", ctx.openAgent === agent.toolUseId && "bg-accent/50")}
+        onClick={(e) => {
+          if (!(e.target as Element).closest("button")) open();
+        }}
+      >
+        <button type="button" className="flex min-h-9 w-full items-center gap-2.5 px-3 pt-1.5 text-left text-sm" onClick={open}>
+          <Bot className="size-4 shrink-0 text-muted-foreground" />
+          <span className="shrink-0 font-medium">{subagentKind(agent)}</span>
           <span className="min-w-0 flex-1 truncate text-muted-foreground">{agent.description}</span>
+          {approval ? (
+            <StatusBadge {...TOOL_STATUS["approval-requested"]} />
+          ) : status === "completed" ? (
+            // A finished sub-agent only needs a check mark, like a finished tool call.
+            <span title="Done">{TOOL_STATUS["output-available"].icon}</span>
+          ) : (
+            <SubagentStatusBadge status={status} />
+          )}
+          <ChevronRight className="size-3.5 shrink-0 text-muted-foreground/60" />
         </button>
-        {pending.length > 0 && !agent.ended ? <StatusBadge {...TOOL_STATUS["approval-requested"]} /> : <SubagentStatusBadge status={status} />}
-        <Button size="xs" variant="ghost" onClick={() => ctx.open(agent.toolUseId)}>
-          <PanelRightOpen />
-          Open
-        </Button>
-      </div>
-      <div className="flex min-h-7 items-center gap-2 pr-3 pb-1.5 pl-9.5 text-xs text-muted-foreground">
-        <span className={cn("min-w-0 flex-1 truncate", status === "running" ? "font-mono" : "", status === "failed" && "text-destructive")}>{activity}</span>
-        <SubagentStats agent={agent} status={status} className="shrink-0" />
-        <SubagentControls threadId={ctx.threadId} agent={agent} status={status} onError={ctx.onError} />
+        <div className="flex min-h-7 items-center gap-2 pr-3 pb-1.5 pl-9.5 text-xs text-muted-foreground">
+          <span className={cn("min-w-0 flex-1 truncate", status === "running" ? "font-mono" : "", status === "failed" && "text-destructive")}>{activity}</span>
+          <SubagentStats agent={agent} status={status} className="shrink-0" />
+          <SubagentControls threadId={ctx.threadId} agent={agent} status={status} onError={ctx.onError} />
+        </div>
       </div>
       {pending.map(({ request, who }) => (
         <PendingApproval key={request.id} request={request} who={who ? subagentName(who) : undefined} />
