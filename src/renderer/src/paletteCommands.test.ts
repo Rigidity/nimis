@@ -63,6 +63,10 @@ describe("places to go", () => {
     expect(i.openUsageHistory).toHaveBeenCalled();
     expect(i.openSettings).not.toHaveBeenCalled();
   });
+
+  it("include the performance monitor, off at first", () => {
+    expect(item(input(), "perf-monitor")?.label).toBe("Show performance monitor");
+  });
 });
 
 describe("the thread on screen's commands", () => {

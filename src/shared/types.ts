@@ -4,6 +4,7 @@ import type { OpenTarget } from "./openIn";
 import { type ProviderId, providerLabel } from "./providers";
 import type { ScheduleWhen } from "./schedule";
 import type { PromptTemplate, TemplateInput } from "./templates";
+import type { MainPerfStats } from "./perf";
 
 export type PermissionMode = "default" | "acceptEdits" | "auto" | "plan" | "bypassPermissions";
 
@@ -1553,6 +1554,14 @@ export interface NimisApi {
   startRemotePairing(): Promise<RemoteAccessState>;
   /** Signs a paired device out (or every one, with null), closing its connections now. */
   revokeRemoteDevice(id: string | null): Promise<RemoteAccessState>;
+
+  /** The main process's and the machine's numbers since the last call, for the performance monitor. */
+  perfStats(): Promise<MainPerfStats>;
+  /**
+   * Records a Chromium trace of the whole app (every process) for `seconds`, saves it and shows it in
+   * Finder, resolving with its path. Open it in https://ui.perfetto.dev. Only the Electron app can.
+   */
+  recordPerfTrace(seconds: number): Promise<string>;
 
   onEvent(listener: (event: BackendEvent) => void): () => void;
 }

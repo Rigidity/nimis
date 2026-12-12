@@ -27,6 +27,8 @@ import { openCommand, type OpenCommand } from "./openIn";
 import type { Relauncher } from "./relaunch";
 import type { SpeechEngine } from "./speech";
 import type { RemoteAccess } from "./remote";
+import { MainPerfSampler } from "./perf";
+import type { PerfProcess } from "@shared/perf";
 
 /** What differs between hosts: the Electron app uses native dialogs, the browser sandbox does not. */
 export interface HostServices {
@@ -38,6 +40,10 @@ export interface HostServices {
   relaunch?: Pick<Relauncher, "info" | "build" | "relaunch">;
   /** What transcribes voice input: whisper.cpp, or a stand-in in the fake sandbox. */
   speech: SpeechEngine;
+  /** Every process of the app with its CPU and memory, for the performance monitor; the Electron app only. */
+  processMetrics?: () => PerfProcess[];
+  /** Records a trace of every process for the performance monitor and saves it; the Electron app only. */
+  recordTrace?: (seconds: number) => Promise<string>;
   /** Remote access to this nimis from paired devices (see remote.ts). */
   remote?: Pick<RemoteAccess, "state" | "update" | "startPairing" | "revoke">;
 }
@@ -75,6 +81,7 @@ export type Handlers = { [K in Exclude<keyof NimisApi, "onEvent">]: (...args: Pa
  * them over HTTP (src/sandbox/server.ts).
  */
 export function createHandlers(backend: Backend, host: HostServices): Handlers {
+  const perf = new MainPerfSampler(() => host.processMetrics?.() ?? null);
   return {
     listProjects: () => backend.listProjects(),
     addProject: async (path?: string) => {
@@ -183,5 +190,11 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     updateRemoteAccess: (patch: RemoteAccessPatch) => (host.remote ?? noRemote()).update(patch),
     startRemotePairing: () => (host.remote ?? noRemote()).startPairing(),
     revokeRemoteDevice: (id: string | null) => (host.remote ?? noRemote()).revoke(id),
+    perfStats: async () => perf.stats(),
+    recordPerfTrace: (seconds: number) => {
+      if (!host.recordTrace) return Promise.reject(new Error("Recording a trace is only possible in the nimis app."));
+      if (!Number.isFinite(seconds) || seconds < 1 || seconds > 60) return Promise.reject(new Error("A trace lasts 1 to 60 seconds."));
+      return host.recordTrace(seconds);
+    },
   };
 }

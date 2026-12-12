@@ -1,5 +1,5 @@
 import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, FileDiff, FileText, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, MessageSquare, MessageSquarePlus, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
-import { type CSSProperties, type DragEvent, Fragment, memo, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { FileUIPart } from "ai";
 import {
@@ -111,6 +111,8 @@ import { voiceShortcutLabel } from "./voice";
 import { insertIntoDraft, useSpeechState, VoiceInput } from "./VoiceInput";
 import { UsageHistoryView } from "./UsageHistoryView";
 import { UsageMeter, UsageStopBanner } from "./UsageMeter";
+import { onProfilerRender } from "./perfMonitor";
+import { PerfOverlay } from "./PerfOverlay";
 import { forkPoints } from "@shared/forks";
 import { type ForkRef, replyText, type ThreadFamily, threadFamily } from "./forkView";
 import {
@@ -1005,6 +1007,7 @@ export function App() {
 
   return (
     <div className="flex h-full">
+      <Profiler id="sidebar" onRender={onProfilerRender}>
       <aside
         className={cn("relative flex shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground select-none", narrow && "w-full border-r-0", narrow && showMain && "hidden")}
         style={narrow ? undefined : { width: sidebar.width }}
@@ -1212,8 +1215,10 @@ export function App() {
           })}
         </nav>
       </aside>
+      </Profiler>
 
       <ThreadNavContext.Provider value={threadNav}>
+      <Profiler id="main" onRender={onProfilerRender}>
       <main ref={main} className={cn("relative flex min-w-0 flex-1 flex-col", !showMain && "hidden")}>
         {narrow && view.kind !== "empty" && (
           // Sticky and opaque so iOS 26 shows its colour at the top rather than blurring (see the strip in the sidebar).
@@ -1310,6 +1315,7 @@ export function App() {
           </FormPage>
         )}
       </main>
+      </Profiler>
       </ThreadNavContext.Provider>
       <SettleChildrenDialog request={settleAsk} onSettle={answerSettle} onCancel={() => setSettleAsk(null)} />
 
@@ -1321,6 +1327,9 @@ export function App() {
       */}
       {!narrow && <div className="drag fixed inset-x-0 top-[env(safe-area-inset-top)] z-10 flex h-8 items-center justify-end gap-2 pr-[calc(0.75rem+env(safe-area-inset-right))]">{topStrip}</div>}
 
+      <PerfOverlay context={() => `${threads.filter((t) => isBusy(t.status)).length} of ${threads.length} threads working, ${view.kind} view.`} />
+
+      <Profiler id="palette" onRender={onProfilerRender}>
       <CommandPalette
         open={paletteOpen}
         onOpenChange={setPaletteOpen}
@@ -1342,6 +1351,7 @@ export function App() {
         openSettings={() => setView({ kind: "settings" })}
         openUsageHistory={() => setView({ kind: "usage-history" })}
       />
+      </Profiler>
     </div>
   );
 }
@@ -1798,6 +1808,7 @@ const ThreadView = memo(function ThreadView({
       {/* Kept mounted (its scroll, the composer's draft) while another tab hides it. Files dropped anywhere on it go to the composer. */}
       <div ref={chat} className={cn("relative col-start-1 row-span-2 row-start-2 grid min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto]", panels.shown !== "chat" && "hidden")}>
         <LinksContext.Provider value={linksContext}>
+          <Profiler id="timeline" onRender={onProfilerRender}>
           <Timeline
             threadId={thread.id}
             agent={agentName(thread.provider)}
@@ -1817,6 +1828,7 @@ const ThreadView = memo(function ThreadView({
             onOpenAgent={onOpenAgent}
             agentPanel={panel === "agent" ? agentTargets : null}
           />
+          </Profiler>
         </LinksContext.Provider>
 
         <div className="px-6 pb-5 max-md:px-3 max-md:pb-3">
@@ -1826,6 +1838,7 @@ const ThreadView = memo(function ThreadView({
             <QueuePanel key={thread.id} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
             <UsageStopBanner provider={thread.provider} usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
             <CompactNotice threadId={thread.id} events={events} show={capabilities(thread.provider).compact && !busy && !compacting && canSend && thread.settledAt === null} />
+            <Profiler id="composer" onRender={onProfilerRender}>
             <Composer
               threadId={thread.id}
               permissionMode={thread.permissionMode}
@@ -1838,6 +1851,7 @@ const ThreadView = memo(function ThreadView({
               snippets={snippets}
               dropZone={chat}
             />
+            </Profiler>
           </div>
         </div>
       </div>

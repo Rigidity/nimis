@@ -205,6 +205,8 @@ export function installHttpBridge(): void {
     buildForRelaunch: fn("buildForRelaunch"),
     relaunch: fn("relaunch"),
     speechState: fn("speechState"),
+    perfStats: fn("perfStats"),
+    recordPerfTrace: fn("recordPerfTrace"),
     prepareSpeech: fn("prepareSpeech"),
     transcribe: fn("transcribe"),
     getRemoteAccess: fn("getRemoteAccess"),

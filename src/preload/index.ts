@@ -114,6 +114,8 @@ const api: NimisApi = {
   buildForRelaunch: call("buildForRelaunch"),
   relaunch: call("relaunch"),
   speechState: call("speechState"),
+  perfStats: call("perfStats"),
+  recordPerfTrace: call("recordPerfTrace"),
   prepareSpeech: call("prepareSpeech"),
   transcribe: call("transcribe"),
   getRemoteAccess: call("getRemoteAccess"),
