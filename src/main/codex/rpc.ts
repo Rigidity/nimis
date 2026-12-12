@@ -41,7 +41,7 @@ type RequestHandler = (method: string, params: unknown, id: number | string) => 
 type NotificationHandler = (method: string, params: unknown) => void;
 
 /** The places Codex installs its CLI, in the order nimis looks: the app's own copy, then the standalone installer's, then PATH. */
-export function codexCandidates(env: NodeJS.ProcessEnv = process.env): string[] {
+function codexCandidates(env: NodeJS.ProcessEnv = process.env): string[] {
   const home = homedir();
   const fromPath = (env.PATH ?? "")
     .split(delimiter)

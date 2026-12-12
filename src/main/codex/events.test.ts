@@ -85,10 +85,16 @@ describe("CodexEvents", () => {
     expect(records(out)).toEqual([expect.objectContaining({ ok: false, failure: "Stream disconnected." })]);
   });
 
+  it("doesn't fail a turn with an error Codex was going to retry", () => {
+    const events = new CodexEvents("t");
+    const out = play(events, [{ method: "error", params: { threadId: "t", willRetry: true, error: { message: "Reconnecting…" } } }, turn("failed")]);
+    expect(records(out)).toEqual([expect.objectContaining({ ok: false, failure: "The turn failed." })]);
+  });
+
   it("stores a tool call once, whether an approval or its start comes first", () => {
     const events = new CodexEvents("t");
     const item = { type: "commandExecution", id: "c1", command: "/bin/zsh -lc 'rm -rf build'", status: "inProgress" };
-    expect(records(events.storeTool(item))).toHaveLength(1);
+    expect(records(events.storeBlock(toolBlock(item)!))).toHaveLength(1);
     expect(records(play(events, [{ method: "item/started", params: { threadId: "t", item } }]))).toEqual([]);
     const done = play(events, [{ method: "item/completed", params: { threadId: "t", item: { ...item, status: "declined", aggregatedOutput: null, exitCode: null } } }]);
     expect(records(done)).toEqual([{ kind: "tool-results", results: [{ toolId: "c1", text: "The command was declined.", isError: true }] }]);

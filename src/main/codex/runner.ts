@@ -1,6 +1,7 @@
 // Runs a thread's Codex session through Codex's app server (`codex app-server`), one server process
 // per thread, signed in the way the user's Codex CLI is.
 
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import { isCompactCommand } from "@shared/types";
@@ -21,10 +22,8 @@ export function codexPolicy(mode: PermissionMode, writableRoots: string[]): { ap
   const workspace = { type: "workspaceWrite", writableRoots, networkAccess: true, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
   switch (mode) {
     case "default":
-      // Asks before anything that isn't a known-safe read.
-      return { approvalPolicy: "untrusted", sandbox: "workspace-write", sandboxPolicy: workspace };
     case "acceptEdits":
-      // Edits the worktree without asking, but asks before commands, as Claude Code does in this mode.
+      // Asks before anything that isn't a known-safe read (Accept edits takes edits in the worktree itself: see onRequest).
       return { approvalPolicy: "untrusted", sandbox: "workspace-write", sandboxPolicy: workspace };
     case "auto":
       // Works in the worktree without asking; asks to go beyond it.
@@ -37,19 +36,36 @@ export function codexPolicy(mode: PermissionMode, writableRoots: string[]): { ap
 }
 
 /**
- * The git folders a thread's commits write to. Codex's sandbox keeps `.git` read-only even inside a
- * writable folder, and a worktree's index and refs live in the main repository's .git besides, so
- * without these as writable roots of their own commits fail (index.lock: Operation not permitted)
- * and Codex doesn't ask to escalate. Claude Code's commands can write them too.
+ * The git folders a worktree thread's commits write to, outside its own folder: the worktree's git
+ * folder (its index and HEAD) and the main repository's objects, refs and logs. Without them Codex's
+ * sandbox can't commit (index.lock: Operation not permitted) and doesn't ask to. The rest of the
+ * repository's .git (config, hooks), which git runs outside the sandbox, stays read-only. A thread
+ * in the project folder gets nothing: its index sits at the top of .git, which can't be opened
+ * without its config and hooks, so committing there asks to leave the sandbox.
  */
 export async function gitDirs(cwd: string): Promise<string[]> {
+  let common: string;
+  let own: string;
   try {
-    const out = await git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir");
-    return [...new Set(out.split("\n").map((l) => l.trim()).filter(Boolean))];
+    [common, own] = (await git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir")).split("\n").map((l) => l.trim());
   } catch {
     // Not a git repository: nothing more to write to.
     return [];
   }
+  if (!common || !own || common === own) return [];
+  return [own, join(common, "objects"), join(common, "refs"), join(common, "logs")];
+}
+
+/** Whether every file a patch changes (or moves to) is inside `folder`. */
+export function patchInside(input: unknown, folder: string): boolean {
+  const changes = (input as { changes?: { path?: unknown; movePath?: unknown }[] } | undefined)?.changes;
+  if (!Array.isArray(changes) || !changes.length) return false;
+  const inside = (path: unknown) => {
+    if (typeof path !== "string") return false;
+    const rel = relative(folder, resolve(folder, path));
+    return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+  };
+  return changes.every((c) => inside(c.path) && (c.movePath === undefined || inside(c.movePath)));
 }
 
 /** A tool server's tools as Codex's dynamic tools, in a namespace named after the server. */
@@ -102,6 +118,8 @@ export class CodexRunner implements AgentRunner {
   private approvals = new Map<string, AbortController>();
   /** Stop was pressed while a turn was starting: it's interrupted once Codex says which turn it is. */
   private interruptPending = false;
+  /** How many times Stop was pressed, so a steer that comes back afterwards knows. */
+  private interrupts = 0;
   /** Items as they started, for an approval that needs more than its request says (a patch's files). */
   private items = new Map<string, Json>();
   private model: string | null;
@@ -115,6 +133,8 @@ export class CodexRunner implements AgentRunner {
     private thread: Thread,
     private hooks: RunnerHooks,
     transport: TransportFactory = processTransport,
+    /** Finds the thread's git folders (see gitDirs); tests pass their own. */
+    private findGitDirs: (cwd: string) => Promise<string[]> = gitDirs,
   ) {
     this.model = thread.model;
     this.effort = thread.effort;
@@ -144,7 +164,7 @@ export class CodexRunner implements AgentRunner {
 
   private async start(conn: CodexConnection): Promise<string> {
     await conn.initialize();
-    this.writableRoots = [this.thread.cwd, ...(await gitDirs(this.thread.cwd))];
+    this.writableRoots = [this.thread.cwd, ...(await this.findGitDirs(this.thread.cwd))];
     const policy = codexPolicy(this.mode, this.writableRoots);
     const common = {
       cwd: this.thread.cwd,
@@ -181,13 +201,21 @@ export class CodexRunner implements AgentRunner {
     if (priority === "next" && this.turnId && this.threadId && conn && !isCompactCommand(input.text)) {
       // Folded into the running turn after its current step; queued if the turn ends first.
       const turnId = this.turnId;
-      conn.request("turn/steer", { threadId: this.threadId, input: codexInput(input), clientUserMessageId: uuid, expectedTurnId: turnId }).then(
-        // Answered with the turn, even if it ends before Codex gets to it.
-        () => this.events.steered(uuid),
-        () => {
+      const interrupts = this.interrupts;
+      // A Stop since the steer was sent means the message isn't wanted any more.
+      const settle = () => {
+        if (this.stopped) return;
+        if (this.interrupts !== interrupts) this.endUnstarted([uuid], "Interrupted.");
+        else {
           this.queue.unshift({ input, uuid });
           this.next();
-        },
+        }
+      };
+      conn.request("turn/steer", { threadId: this.threadId, input: codexInput(input), clientUserMessageId: uuid, expectedTurnId: turnId }).then(
+        // Answered with the turn, even if it ends before Codex gets to it. A turn that ended before
+        // Codex accepted it never saw it: it's sent again (or, after a Stop, ended).
+        () => (this.turnId === turnId ? this.events.steered(uuid) : settle()),
+        settle,
       );
       return;
     }
@@ -251,6 +279,7 @@ export class CodexRunner implements AgentRunner {
   }
 
   async interrupt(): Promise<void> {
+    this.interrupts++;
     if (this.turnId === null) {
       // Nothing running yet (the session is still starting): what's waiting never starts.
       const waiting = this.queue.splice(0);
@@ -335,6 +364,11 @@ export class CodexRunner implements AgentRunner {
       case "item/fileChange/requestApproval": {
         // The patch's files and diffs came with its item's start.
         const block = toolBlock(this.items.get(String(p.itemId)) ?? { type: "fileChange", id: p.itemId, changes: [] })!;
+        // Accept edits takes edits inside the thread's folder without asking, as Claude Code does.
+        if (this.mode === "acceptEdits" && patchInside(block.input, this.thread.cwd)) {
+          this.emitAll(this.events.storeBlock(block));
+          return Promise.resolve({ decision: "accept" });
+        }
         return this.approve(requestId, p, block.name, block.input as Json).then((d) => ({ decision: d.allow ? "accept" : "decline" }));
       }
       case "item/permissions/requestApproval":

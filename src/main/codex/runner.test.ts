@@ -5,7 +5,7 @@ import type { NimisMcp } from "../mcp";
 import type { AgentEvent, AgentTool, ApprovalDecision, RunnerHooks } from "../runner";
 import { FakeCodexServer } from "./fakeServer";
 import { codexInput } from "./events";
-import { CodexRunner, codexPolicy, gitDirs, readCodexTranscript } from "./runner";
+import { CodexRunner, codexPolicy, gitDirs, patchInside, readCodexTranscript } from "./runner";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { makeRepo, sh, tempDir } from "../../test/helpers";
@@ -46,7 +46,9 @@ function tool(name: string, extras: Partial<AgentTool> = {}): AgentTool {
   return { name, description: `The ${name} tool.`, shape: { threadId: z.string() }, run: vi.fn(async (args: Record<string, unknown>) => ({ content: [{ type: "text" as const, text: `${name} ran on ${String(args.threadId)}` }] })), ...extras };
 }
 
-function setup(options: { thread?: Partial<Thread>; approve?: (name: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<ApprovalDecision> } = {}) {
+function setup(
+  options: { thread?: Partial<Thread>; approve?: (name: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<ApprovalDecision>; gitDirs?: (cwd: string) => Promise<string[]> } = {},
+) {
   const server = new FakeCodexServer();
   const events: AgentEvent[] = [];
   const exits: (Error | null)[] = [];
@@ -62,7 +64,8 @@ function setup(options: { thread?: Partial<Thread>; approve?: (name: string, inp
     },
     nimis,
   };
-  const runner = new CodexRunner({ ...thread, ...options.thread }, hooks, () => server);
+  // No git to ask by default, so a test's ticks don't race a git process.
+  const runner = new CodexRunner({ ...thread, ...options.thread }, hooks, () => server, options.gitDirs ?? (async () => []));
   const records = () => events.flatMap((e) => (e.type === "record" ? [e.event] : []));
   return { server, runner, events, records, exits, approvals, tools };
 }
@@ -347,6 +350,107 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
+  it("sends a steered message again when the turn ended before Codex took it, or ends it after a Stop", async () => {
+    for (const stop of [false, true]) {
+      const { server, runner, records } = setup();
+      let accept!: () => void;
+      server.handle("turn/steer", () => new Promise((resolve) => (accept = () => resolve({}))));
+      runner.send({ text: "go", images: [] }, "m1");
+      await tick();
+      server.notify("turn/started", { threadId: "codex-thread", turn: { id: "turn-a" } });
+      runner.send({ text: "also", images: [] }, "m2", "next");
+      await tick();
+      if (stop) await runner.interrupt();
+      server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn-a", status: stop ? "interrupted" : "completed" } });
+      accept();
+      await tick();
+      await tick();
+      if (stop) {
+        expect(server.count("turn/start")).toBe(1);
+        expect(records().at(-1)).toMatchObject({ kind: "turn-end", failure: "Interrupted.", answers: ["m2"] });
+      } else {
+        expect(server.last("turn/start")).toMatchObject({ clientUserMessageId: "m2" });
+      }
+      await runner.stop();
+    }
+  });
+
+  it("takes patches inside the thread's folder without asking in Accept edits, and asks about others", async () => {
+    const { server, runner, approvals, records } = setup({ thread: { permissionMode: "acceptEdits" } });
+    await tick();
+    const patch = (id: string, path: string) => {
+      server.notify("item/started", { threadId: "codex-thread", item: { type: "fileChange", id, status: "inProgress", changes: [{ path, kind: { type: "add" }, diff: "x\n" }] } });
+      return server.request("item/fileChange/requestApproval", { threadId: "codex-thread", itemId: id }).answer;
+    };
+    expect((await patch("p1", "/work/tree/a.ts")).result).toEqual({ decision: "accept" });
+    expect(approvals).toEqual([]);
+    expect(records()).toContainEqual(expect.objectContaining({ kind: "reply", blocks: [expect.objectContaining({ id: "p1", name: "ApplyPatch" })] }));
+    expect((await patch("p2", "/home/me/.zshrc")).result).toEqual({ decision: "accept" });
+    expect(approvals.map((a) => a.toolUseId)).toEqual(["p2"]);
+    await runner.stop();
+  });
+
+  it("lets a worktree thread's commands write its git folders", async () => {
+    const dir = realpathSync(tempDir());
+    const repo = makeRepo(join(dir, "repo"));
+    sh(repo, "worktree", "add", "-q", join(dir, "wt"), "-b", "wt");
+    const { server, runner, records } = setup({ thread: { cwd: join(dir, "wt") }, gitDirs });
+    await vi.waitFor(() => expect(records()).toHaveLength(1));
+    runner.send({ text: "commit", images: [] }, "m1");
+    await tick();
+    expect((server.last("turn/start")?.sandboxPolicy as { writableRoots: string[] }).writableRoots).toEqual([join(dir, "wt"), ...(await gitDirs(join(dir, "wt")))]);
+    await runner.stop();
+  });
+
+  it("doesn't let a Stop meant for a turn that failed to start interrupt the next one", async () => {
+    const { server, runner } = setup();
+    let fail!: () => void;
+    server.handle("turn/start", () => new Promise((_, reject) => (fail = () => reject(new Error("Nope.")))));
+    runner.send({ text: "a", images: [] }, "m1");
+    await tick();
+    await runner.interrupt();
+    fail();
+    await tick();
+    server.handle("turn/start", () => ({ turn: { id: "turn-b" } }));
+    runner.send({ text: "b", images: [] }, "m2");
+    await tick();
+    await tick();
+    expect(server.count("turn/interrupt")).toBe(0);
+    await runner.stop();
+  });
+
+  it("forgets a /compact that failed to start, so the next turn doesn't answer it", async () => {
+    const { server, runner, records } = setup();
+    server.handle("thread/compact/start", () => {
+      throw new Error("Can't compact now.");
+    });
+    runner.send({ text: "/compact", images: [] }, "c1");
+    await tick();
+    await tick();
+    expect(records().at(-1)).toMatchObject({ kind: "turn-end", ok: false, answers: ["c1"] });
+    runner.send({ text: "hi", images: [] }, "m1");
+    await tick();
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "x", status: "completed" } });
+    expect(records().at(-1)).toMatchObject({ kind: "turn-end", answers: [] });
+    await runner.stop();
+  });
+
+  it("ignores other threads' turns, and queues a /compact sent to go next rather than steering it in", async () => {
+    const { server, runner } = setup();
+    runner.send({ text: "go", images: [] }, "m1");
+    await tick();
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "turn-a" } });
+    runner.send({ text: "/compact", images: [] }, "c1", "next");
+    server.notify("turn/completed", { threadId: "a-sub-agent", turn: { id: "other", status: "completed" } });
+    await tick();
+    expect(server.count("turn/steer")).toBe(0);
+    expect(server.count("thread/compact/start")).toBe(0);
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn-a", status: "completed" } });
+    await tick();
+    expect(server.count("thread/compact/start")).toBe(1);
+    await runner.stop();
+  });
+
   it("doesn't ask before nimis's tools in a mode that doesn't ask", async () => {
     const { server, runner, approvals } = setup({ thread: { permissionMode: "auto" } });
     await tick();
@@ -428,13 +532,24 @@ describe("codexPolicy", () => {
 });
 
 describe("gitDirs", () => {
-  it("lets a worktree's commands write its own git folder and the main repository's", async () => {
+  it("lets a worktree's commits write its own git folder and the repository's objects, refs and logs, but not its config or hooks", async () => {
     const dir = realpathSync(tempDir());
     const repo = makeRepo(join(dir, "repo"));
     sh(repo, "worktree", "add", "-q", join(dir, "wt"), "-b", "wt");
-    expect(await gitDirs(repo)).toEqual([join(repo, ".git")]);
-    expect(await gitDirs(join(dir, "wt"))).toEqual([join(repo, ".git"), join(repo, ".git", "worktrees", "wt")]);
+    const git = join(repo, ".git");
+    expect(await gitDirs(join(dir, "wt"))).toEqual([join(git, "worktrees", "wt"), join(git, "objects"), join(git, "refs"), join(git, "logs")]);
+    expect(await gitDirs(repo)).toEqual([]);
     expect(await gitDirs(dir)).toEqual([]);
+  });
+});
+
+describe("patchInside", () => {
+  it("is true only when every file, and where it moves to, is inside the folder", () => {
+    expect(patchInside({ changes: [{ path: "/w/a.ts" }, { path: "src/b.ts", movePath: "/w/c.ts" }] }, "/w")).toBe(true);
+    expect(patchInside({ changes: [{ path: "/w/a.ts" }, { path: "/etc/hosts" }] }, "/w")).toBe(false);
+    expect(patchInside({ changes: [{ path: "/w/a.ts", movePath: "/w/../x.ts" }] }, "/w")).toBe(false);
+    expect(patchInside({ changes: [{ path: "/w2/a.ts" }] }, "/w")).toBe(false);
+    expect(patchInside({ changes: [] }, "/w")).toBe(false);
   });
 });
 

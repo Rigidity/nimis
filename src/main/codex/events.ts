@@ -237,11 +237,8 @@ export class CodexEvents {
     this.threadId = threadId;
   }
 
-  /**
-   * The tool block for an item an approval is about, if it wasn't stored yet: an approval can come
-   * before its item's start is reported, and the timeline shows the call it asks about.
-   */
-  storeTool(item: unknown): AgentEvent[] {
+  /** Stores an item's tool call, unless an approval or its start already did. */
+  private storeTool(item: unknown): AgentEvent[] {
     const block = toolBlock(item);
     return block ? this.storeBlock(block) : [];
   }

@@ -52,6 +52,11 @@ describe("CodexTitler", () => {
     expect(server.closed).toBe(true);
   });
 
+  it("doesn't take a stopped turn's text as the title", async () => {
+    const server = answering("NAME: Half a", "interrupted");
+    await expect(new CodexTitler(() => server).generate(context, new AbortController().signal, { model: "gpt-6-luna" })).rejects.toThrow("Couldn't generate a title");
+  });
+
   it("stops when cancelled", async () => {
     const server = new FakeCodexServer({ "turn/start": () => ({ turn: { id: "u" } }) });
     const abort = new AbortController();
