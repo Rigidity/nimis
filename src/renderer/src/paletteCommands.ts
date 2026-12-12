@@ -10,6 +10,7 @@ import {
   CircleCheck,
   Cpu,
   FileText,
+  FoldVertical,
   FolderOpen,
   SquareCode,
   SquareTerminal,
@@ -45,6 +46,7 @@ import { rankBy, rankThreads, type ThreadTier } from "./paletteSearch";
 import { type PanelAction, panelActionLabel } from "./panelLayout";
 import type { Shortcut } from "./shortcuts";
 import {
+  compactThread,
   interruptThread,
   openThreadIn,
   regenerateTitle,
@@ -206,6 +208,10 @@ function threadItems(t: Thread, { view, titling, settings }: PaletteInput): Pale
   if (view) items.push({ id: "rename", label: "Rename thread", icon: Pencil, focuses: true, run: view.rename });
   items.push({ id: "regenerate", label: "Regenerate name", icon: Sparkles, disabled: titling.has(t.id), run: () => void regenerateTitle(t.id) });
   if (isBusy(t.status)) items.push({ id: "stop", label: "Stop", keywords: ["interrupt", "cancel"], icon: Square, run: () => void interruptThread(t.id) });
+  // Only a conversation that has started has anything to compact; one running would take /compact as its next message.
+  else if (t.sessionId && t.settledAt === null && !isSettingUp(t.status)) {
+    items.push({ id: "compact", label: "Compact conversation", keywords: ["summarize", "context", "/compact"], icon: FoldVertical, run: () => void compactThread(t.id) });
+  }
   if (t.settledAt === null) {
     if (t.snoozedUntil === null) {
       // One waiting for an approval can't go on without you, so it can't be snoozed.

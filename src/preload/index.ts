@@ -30,6 +30,7 @@ const api: NimisApi = {
   regenerateTitle: call("regenerateTitle"),
   regenerateOpenTitles: call("regenerateOpenTitles"),
   titlingThreads: call("titlingThreads"),
+  compactingThreads: call("compactingThreads"),
   settleThread: call("settleThread"),
   unsettleThread: call("unsettleThread"),
   snoozeThread: call("snoozeThread"),

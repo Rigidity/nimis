@@ -1028,6 +1028,8 @@ export type BackendEvent =
   | { type: "thread-partial"; threadId: string; text: string | null }
   /** A title is being generated for the thread (not persisted). */
   | { type: "thread-titling"; threadId: string; titling: boolean }
+  /** The thread's session started or finished compacting its conversation (not persisted). */
+  | { type: "thread-compacting"; threadId: string; compacting: boolean }
   | { type: "approval-requested"; request: ApprovalRequest }
   | { type: "approval-resolved"; id: string; threadId: string }
   /** The thread's session's tasks that are running now (not persisted). */
@@ -1225,6 +1227,8 @@ export interface NimisApi {
   regenerateOpenTitles(): Promise<BulkTitleResult>;
   /** Threads whose title is being generated right now. */
   titlingThreads(): Promise<string[]>;
+  /** Threads whose session is compacting its conversation right now. */
+  compactingThreads(): Promise<string[]>;
   /** Marks the thread as done for now: stops its session and moves it to its project's settled threads. */
   settleThread(threadId: string): Promise<void>;
   /** Takes a thread back from the settled threads, to the top of its project. Sending it a message does too. */

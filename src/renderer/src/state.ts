@@ -98,6 +98,8 @@ export function useBackendState() {
           break; // Per-thread; handled by useThreadEvents.
         case "thread-partial":
           break; // Per-thread; handled by useThreadPartial.
+        case "thread-compacting":
+          break; // Per-thread; handled by useThreadCompacting.
         case "relaunch-updated":
           break; // Handled by the settings page's relaunch section.
         case "queue-updated":
@@ -196,6 +198,27 @@ export function useThreadPartial(threadId: string): string | null {
     });
   }, [threadId]);
   return partial;
+}
+
+/** Whether the thread's session is compacting its conversation right now. */
+export function useThreadCompacting(threadId: string): boolean {
+  const [compacting, setCompacting] = useState(false);
+  useEffect(() => {
+    setCompacting(false);
+    let live = false;
+    const off = window.nimis.onEvent((e) => {
+      if (e.type !== "thread-compacting" || e.threadId !== threadId) return;
+      live = true;
+      setCompacting(e.compacting);
+    });
+    // Compacting can take a minute, so a thread opened partway through shows it too. A change that
+    // arrived while this loaded is newer than what it loaded.
+    void window.nimis.compactingThreads().then((ids) => {
+      if (!live) setCompacting(ids.includes(threadId));
+    });
+    return off;
+  }, [threadId]);
+  return compacting;
 }
 
 /** A thread's queued messages, loaded once and then kept current from queue-updated events. */

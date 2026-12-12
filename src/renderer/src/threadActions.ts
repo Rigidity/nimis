@@ -3,6 +3,7 @@
 
 import type { OpenTarget } from "@shared/openIn";
 import { DEFAULT_SNOOZE_MINUTES, type EffortLevel, type PermissionMode, type Settings } from "@shared/types";
+import { COMPACT_COMMAND } from "./compaction";
 import { showError } from "./errors";
 
 /** The lengths a thread can be snoozed for, in minutes, from Settings (the defaults until they've loaded). */
@@ -39,6 +40,9 @@ export const unsettleThread = (threadId: string) => window.nimis.unsettleThread(
 
 export const regenerateTitle = (threadId: string) => window.nimis.regenerateTitle(threadId).catch(showError);
 export const interruptThread = (threadId: string) => window.nimis.interruptThread(threadId).catch(showError);
+
+/** Has Claude Code summarize the thread's conversation so far, as /compact does, to shrink its context. */
+export const compactThread = (threadId: string) => window.nimis.sendMessage(threadId, COMPACT_COMMAND).catch(showError);
 
 export const setPermissionMode = (threadId: string, mode: PermissionMode) => window.nimis.setPermissionMode(threadId, mode).catch(showError);
 export const setEffort = (threadId: string, effort: EffortLevel) => window.nimis.setEffort(threadId, effort).catch(showError);

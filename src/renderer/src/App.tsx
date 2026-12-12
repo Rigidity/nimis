@@ -68,6 +68,7 @@ import { jiraSites, linksLine } from "./linkView";
 import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
 import { activity, count as countOf, waitingOnUser } from "./activity";
 import { CommandPalette, type ThreadCommands } from "./CommandPalette";
+import { CompactNotice } from "./CompactNotice";
 import { shortcutFor, shortcutLabel } from "./shortcuts";
 import { ChangeCounts, ChangesPanel, useChangesPanel } from "./ChangesPanel";
 import { type PanelChange, type PanelId, type PanelState, panelActionLabel, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelPlacement, useThreadTab } from "./panelLayout";
@@ -1720,6 +1721,7 @@ const ThreadView = memo(function ThreadView({
             {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
             <QueuePanel key={thread.id} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
             <UsageStopBanner usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
+            <CompactNotice threadId={thread.id} events={events} show={!busy && canSend && thread.settledAt === null} />
             <Composer
               threadId={thread.id}
               permissionMode={thread.permissionMode}

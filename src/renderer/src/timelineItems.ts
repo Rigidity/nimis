@@ -17,6 +17,7 @@ import {
   toolResultParts,
   usageWindowLabel,
 } from "@shared/types";
+import { formatTokens } from "./compaction";
 
 type Block = { type: string; [key: string]: unknown };
 type SdkMessage = { type: string; subtype?: string; message?: { content?: string | Block[] }; [key: string]: unknown };
@@ -53,6 +54,11 @@ export type Item =
    * restart ended; with `turnEnded`, no turn was cut off and the thread was resumed only for them.
    */
   | { kind: "resumed"; key: string; lostTasks?: LostTask[]; turnEnded?: boolean }
+  /**
+   * Claude Code compacted the conversation: summarized it to make room, by itself (`auto`) or when
+   * asked to. `preTokens` and `postTokens` are the context's size before and after, if known.
+   */
+  | { kind: "compacted"; key: string; auto: boolean; preTokens: number | null; postTokens: number | null }
   /**
    * `usage` is the plan's usage as the turn ended; null for API key sessions, which report cost
    * instead. `shares` is the turn's own estimated share of each limit, by window id.
@@ -315,6 +321,15 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
               if (tool?.result && !started.report) started.report = tool.result.text;
             }
           }
+        } else if (m.type === "system" && m.subtype === "compact_boundary" && !agent) {
+          const meta = (m.compact_metadata ?? {}) as { trigger?: unknown; pre_tokens?: unknown; post_tokens?: unknown };
+          items.push({
+            kind: "compacted",
+            key,
+            auto: meta.trigger === "auto",
+            preTokens: typeof meta.pre_tokens === "number" ? meta.pre_tokens : null,
+            postTokens: typeof meta.post_tokens === "number" ? meta.post_tokens : null,
+          });
         } else if (m.type === "system" && typeof m.task_id === "string") {
           const taskId = m.task_id;
           const toolUseId = typeof m.tool_use_id === "string" ? m.tool_use_id : null;
@@ -419,6 +434,13 @@ export function agentChain(timeline: Pick<Timeline, "agents" | "toolOwner">, too
  */
 export function currentTurnStart(items: Item[]): number {
   return items.findLastIndex((i) => i.kind === "result" || i.kind === "resumed" || (i.kind === "error" && !i.setup));
+}
+
+/** What a compaction's divider says: how it came about, and how much it shrank the context. */
+export function compactedLabel(item: Extract<Item, { kind: "compacted" }>): string {
+  const what = item.auto ? "Context full: conversation compacted" : "Conversation compacted";
+  if (item.preTokens === null) return what;
+  return `${what} · ${formatTokens(item.preTokens)}${item.postTokens === null ? "" : ` → ${formatTokens(item.postTokens)}`} tokens`;
 }
 
 /** An approval waiting on a sub-agent's card, and the sub-agent whose call it is (none for Claude's own). */

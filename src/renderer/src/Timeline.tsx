@@ -1,4 +1,4 @@
-import { AlertCircle, Bot, CircleStop, PanelRightOpen, FilePen, FileText, FolderGit2, GitFork, Globe, HardDrive, ListTodo, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, type LucideIcon } from "lucide-react";
+import { AlertCircle, Bot, CircleStop, PanelRightOpen, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, type LucideIcon } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, type StoredEvent } from "@shared/types";
@@ -15,13 +15,14 @@ import { cn } from "@/lib/utils";
 import { AttachmentList } from "./Attachments";
 import { AutoSettledRow, LinkedRow, RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
 import { SenderLine, ToolThreadLine } from "./ThreadRefs";
-import { useLiveTasks, useThreadPartial } from "./state";
+import { useLiveTasks, useThreadCompacting, useThreadPartial } from "./state";
 import { EARLIER_ROWS, firstShownRow, rowOfMessage } from "./timelineWindow";
 import { SubagentControls, SubagentList, SubagentSheet, SubagentStats, SubagentStatusBadge, subagentName } from "./Subagents";
 import {
   type AgentApproval,
   agentChain,
   buildTimeline,
+  compactedLabel,
   currentTurnStart,
   isAgentTool,
   type Item,
@@ -458,6 +459,7 @@ function ReplyForks({ seq, ctx }: { seq: number; ctx: Ctx }) {
  */
 function StreamingReply({ threadId, working }: { threadId: string; working: boolean }) {
   const partial = useThreadPartial(threadId);
+  const compacting = useThreadCompacting(threadId);
   if (partial)
     return (
       <Message from="assistant" className="max-w-full">
@@ -466,10 +468,11 @@ function StreamingReply({ threadId, working }: { threadId: string; working: bool
         </MessageContent>
       </Message>
     );
-  if (!working) return null;
+  // Compacting can take a minute; it runs between requests, so it never overlaps streamed text.
+  if (!working && !compacting) return null;
   return (
     <Shimmer className="text-sm" duration={1.6}>
-      Working…
+      {compacting ? "Compacting the conversation…" : "Working…"}
     </Shimmer>
   );
 }
@@ -592,6 +595,17 @@ const ItemList = memo(function ItemList({
           </div>
         );
       }
+      case "compacted":
+        return (
+          <div key={item.key} className="flex items-center gap-2.5 text-xs text-muted-foreground">
+            <Separator className="flex-1" />
+            <span className="flex items-center gap-1.5 tabular-nums">
+              <FoldVertical className="size-3 shrink-0" />
+              {compactedLabel(item)}
+            </span>
+            <Separator className="flex-1" />
+          </div>
+        );
       case "result": {
         const bad = !item.ok && !item.stopped;
         const spend = turnSpend(item);
