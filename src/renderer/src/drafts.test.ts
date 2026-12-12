@@ -1,0 +1,105 @@
+import { describe, expect, it } from "vitest";
+import { DRAFT_PREFIX, DraftStore, forkDraftKey, newThreadDraftKey, threadDraftKey } from "./drafts";
+
+function memoryStorage(initial: Record<string, string> = {}) {
+  const items = new Map(Object.entries(initial));
+  return {
+    items,
+    get length() {
+      return items.size;
+    },
+    key: (i: number) => [...items.keys()][i] ?? null,
+    getItem: (key: string) => items.get(key) ?? null,
+    setItem: (key: string, value: string) => void items.set(key, value),
+    removeItem: (key: string) => void items.delete(key),
+    clear: () => items.clear(),
+  };
+}
+
+describe("DraftStore", () => {
+  it("keeps a draft in storage and reads it back after a restart", () => {
+    const storage = memoryStorage();
+    new DraftStore(() => storage).set(threadDraftKey("t1"), "half a thought");
+    expect(storage.items.get(DRAFT_PREFIX + "thread:t1")).toBe("half a thought");
+    expect(new DraftStore(() => storage).get(threadDraftKey("t1"))).toBe("half a thought");
+  });
+
+  it("removes a draft once it's emptied, as when it's sent", () => {
+    const storage = memoryStorage();
+    const store = new DraftStore(() => storage);
+    store.set(threadDraftKey("t1"), "hello");
+    store.set(threadDraftKey("t1"), "");
+    expect(store.get(threadDraftKey("t1"))).toBe("");
+    expect(storage.items.size).toBe(0);
+  });
+
+  it("still keeps drafts in memory when storage throws", () => {
+    const broken = {
+      ...memoryStorage(),
+      getItem: () => {
+        throw new Error("disabled");
+      },
+      setItem: () => {
+        throw new Error("full");
+      },
+    };
+    const store = new DraftStore(() => broken);
+    store.set(threadDraftKey("t1"), "kept");
+    expect(store.get(threadDraftKey("t1"))).toBe("kept");
+    expect(store.get(threadDraftKey("t2"))).toBe("");
+  });
+
+  it("works without any storage", () => {
+    const store = new DraftStore(() => undefined);
+    store.set(newThreadDraftKey("p1"), "kept");
+    expect(store.get(newThreadDraftKey("p1"))).toBe("kept");
+  });
+
+  it("prunes drafts of deleted threads and projects, in memory and in storage", () => {
+    const storage = memoryStorage({ unrelated: "x" });
+    const store = new DraftStore(() => storage);
+    store.set(threadDraftKey("live"), "a");
+    store.set(threadDraftKey("gone"), "b");
+    store.set(forkDraftKey("gone", 4), "c");
+    store.set(forkDraftKey("live", 4), "d");
+    store.set(newThreadDraftKey("p-live"), "e");
+    store.set(newThreadDraftKey("p-gone"), "f");
+    store.prune(new Set(["live"]), new Set(["p-live"]));
+    expect([...storage.items.keys()].sort()).toEqual([DRAFT_PREFIX + "fork:live:4", DRAFT_PREFIX + "new:p-live", DRAFT_PREFIX + "thread:live", "unrelated"]);
+    expect(store.get(threadDraftKey("gone"))).toBe("");
+    expect(store.get(threadDraftKey("live"))).toBe("a");
+  });
+
+  it("discards a deleted thread's drafts and its forks', leaving others with a similar id", () => {
+    const storage = memoryStorage();
+    const store = new DraftStore(() => storage);
+    store.set(threadDraftKey("t1"), "a");
+    store.set(forkDraftKey("t1", 2), "b");
+    store.set(threadDraftKey("t10"), "c");
+    store.set(forkDraftKey("t10", 2), "d");
+    store.discardThread("t1");
+    expect([...storage.items.keys()].sort()).toEqual([DRAFT_PREFIX + "fork:t10:2", DRAFT_PREFIX + "thread:t10"]);
+    expect(store.get(forkDraftKey("t1", 2))).toBe("");
+  });
+
+  it("tells subscribers to a key when its draft is saved, and stops once unsubscribed", () => {
+    const store = new DraftStore(() => memoryStorage());
+    const seen: string[] = [];
+    const stop = store.subscribe(threadDraftKey("t1"), () => seen.push(store.get(threadDraftKey("t1"))));
+    store.set(threadDraftKey("t2"), "other thread");
+    store.set(threadDraftKey("t1"), "typed");
+    store.set(threadDraftKey("t1"), "");
+    stop();
+    store.set(threadDraftKey("t1"), "after");
+    expect(seen).toEqual(["typed", ""]);
+  });
+
+  it("doesn't bring back an emptied draft that storage failed to remove", () => {
+    const storage = { ...memoryStorage({ [DRAFT_PREFIX + "thread:t1"]: "sent already" }), removeItem: () => {
+      throw new Error("disabled");
+    } };
+    const store = new DraftStore(() => storage);
+    store.set(threadDraftKey("t1"), "");
+    expect(store.get(threadDraftKey("t1"))).toBe("");
+  });
+});

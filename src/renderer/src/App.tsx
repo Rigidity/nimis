@@ -81,6 +81,7 @@ import { type DropPlace, moveId } from "./reorder";
 import { CUSTOM_APP, openPresets } from "@shared/openIn";
 import { type OpenApps, OpenInButtons, OpenInMenuItems } from "./OpenIn";
 import { QueuePanel } from "./QueuePanel";
+import { drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
 import { ancestorIds, descendants, nestThreads, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, composerUploads, useHasAttachments, useSendGuard } from "./ComposerAttachments";
@@ -785,6 +786,8 @@ export function App() {
   const familyKey = currentThread ? JSON.stringify(threadFamily(threads, currentThread)) : "";
   const family = useMemo((): ThreadFamily | null => (familyKey ? JSON.parse(familyKey) : null), [familyKey]);
   const forkParent = view.kind === "new-thread" && view.fork ? threads.find((t) => t.id === view.fork!.threadId) : undefined;
+  // The new-thread page is remounted, with its own draft, per project and per fork.
+  const newThreadKey = view.kind === "new-thread" ? (view.fork ? forkDraftKey(view.fork.threadId, view.fork.seq) : newThreadDraftKey(view.projectId)) : "";
   const newThreadFromTemplate = (projectId: string, templateId: string) =>
     setView({ kind: "new-thread", projectId, request: ++newThreadRequests.current, templateId });
   const openTemplateSettings = () => setView({ kind: "settings", section: "templates" });
@@ -1154,7 +1157,8 @@ export function App() {
         )}
         {view.kind === "new-thread" && settings && currentProject && (
           <NewThread
-            key={view.fork ? `fork:${view.fork.threadId}:${view.fork.seq}` : view.projectId}
+            key={newThreadKey}
+            draftKey={newThreadKey}
             project={currentProject}
             workspace={view.workspace}
             request={view.request}
@@ -1261,7 +1265,7 @@ const ComposerOptions = memo(function ComposerOptions({ threadId, permissionMode
 
 /**
  * The reply box under a thread. It holds the draft itself, so a keystroke re-renders only the
- * composer, not the thread view and its timeline.
+ * composer, not the thread view and its timeline. The draft is saved as it's typed (see drafts.ts).
  */
 const Composer = memo(function Composer({
   threadId,
@@ -1286,7 +1290,7 @@ const Composer = memo(function Composer({
   /** The snippets offered in the thread's project. */
   snippets: PromptTemplate[];
 }) {
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useDraft(threadDraftKey(threadId));
   const guard = useSendGuard();
   const focusComposer = () => textareaRef.current?.focus({ preventScroll: true });
   const { fill, dialog: fillDialog } = useTemplateFill(focusComposer);
@@ -1317,7 +1321,9 @@ const Composer = memo(function Composer({
       try {
         await window.nimis.sendMessage(threadId, text, composerUploads(files));
       } catch (err) {
-        setDraft(text);
+        // Back where it was, ahead of anything typed since (the user may have switched threads and back while it was sending).
+        const since = drafts.get(threadDraftKey(threadId));
+        setDraft(since.trim() ? `${text}\n\n${since}` : text);
         showError(err);
         throw err;
       }
@@ -1837,6 +1843,7 @@ function SettledBanner({ thread, settings }: { thread: Thread; settings: Setting
 }
 
 function NewThread({
+  draftKey,
   project,
   workspace: requested,
   request,
@@ -1852,6 +1859,8 @@ function NewThread({
   /** Where the thread was asked to run; asking again (a new `request`) applies it again, keeping the prompt. Without one, the page keeps its own. */
   workspace: Workspace | undefined;
   request: number;
+  /** Where the prompt's draft is saved (see drafts.ts): one per project, and one per fork. */
+  draftKey: string;
   /** Makes the thread a fork of `thread` (undefined once it's deleted) after the reply at `seq`. */
   fork?: { thread: Thread | undefined; seq: number };
   /** A template to fill the composer with, applied again with each new `request`. */
@@ -1864,7 +1873,8 @@ function NewThread({
 }) {
   // A fork starts out like the thread it's forked from.
   const parent = fork?.thread;
-  const [prompt, setPrompt] = useState("");
+  // Saved as it's typed (see drafts.ts), so leaving the page or quitting doesn't lose it.
+  const [prompt, setPrompt] = useDraft(draftKey);
   // What the thread will run with: one state, so a template's presets apply to the latest choices.
   const [choices, setChoices] = useState<{ workspace: Workspace; permissionMode: PermissionMode; model: string; effort: EffortLevel }>(() => ({
     workspace: requested ?? "worktree",
@@ -1886,10 +1896,16 @@ function NewThread({
   const offered = useMemo(() => templatesFor(templates, "template", project.id), [templates, project.id]);
 
   // Fills in the prompt (replacing what's there) and whatever settings the template sets, once its
-  // blanks are filled in; cancelling leaves the page as it was.
+  // blanks are filled in; cancelling leaves the page as it was. A replaced draft can be put back:
+  // one picked from the palette may replace a draft saved earlier that the user hadn't seen yet.
   const applyTemplate = (t: PromptTemplate) =>
     fill(t, (text) => {
+      // From the store, not `prompt`: the user may have typed while the blanks were being filled in.
+      const replaced = drafts.get(draftKey);
       setPrompt(text);
+      if (replaced.trim() && replaced !== text) {
+        toast.info("Replaced your draft with the template.", { duration: 15_000, action: { label: "Undo", onClick: () => setPrompt(replaced) } });
+      }
       // From the choices as they are now: they may have changed while the template's blanks were being filled in.
       setChoices((c) => applyPresets(c, t));
       setTimeout(() => promptRef.current && focusAtEnd(promptRef.current), 0);
@@ -1905,18 +1921,19 @@ function NewThread({
     try {
       if (!prompt.trim()) return;
       if (fork && !parent) throw new Error("The thread to fork has been deleted.");
-      onCreated(
-        await window.nimis.createThread({
-          projectId: project.id,
-          prompt,
-          attachments: composerUploads(files),
-          workspace,
-          permissionMode: mode,
-          model,
-          effort,
-          ...(fork && parent && { fork: { threadId: parent.id, seq: fork.seq } }),
-        }),
-      );
+      const created = await window.nimis.createThread({
+        projectId: project.id,
+        prompt,
+        attachments: composerUploads(files),
+        workspace,
+        permissionMode: mode,
+        model,
+        effort,
+        ...(fork && parent && { fork: { threadId: parent.id, seq: fork.seq } }),
+      });
+      // Unless it was changed while the thread was being made (from this page opened again): that's a new draft.
+      if (drafts.get(draftKey) === prompt) setPrompt("");
+      onCreated(created);
     } catch (err) {
       showError(err);
       throw err;
