@@ -3,7 +3,6 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { PermissionResult, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import {
   type ApprovalRequest,
   type AttachmentUpload,
@@ -43,11 +42,7 @@ import {
   TITLE_WORDS_RANGE,
   isBusy,
   isSettingUp,
-  resultFailed,
   shortCommit,
-  resultFailure,
-  imageBlockData,
-  toolResultText,
   usageAt,
   describeUsageStop,
   type UsageStop,
@@ -104,31 +99,32 @@ import { NIMIS_NOTE, prActivity, prActivityMessage, withKnownConflicts } from ".
 import { nimisMcp } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import type { PromptTemplate, TemplateInput } from "@shared/templates";
-import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, MIN_VIEWPORT_WIDTH } from "@shared/types";
+import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, type ProviderUsage, type TaskEvent, type TaskType, MIN_VIEWPORT_WIDTH } from "@shared/types";
 import { type BrowserHost, browserPartition } from "./browser";
 import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
-import { messageContent, saveAttachments, withAttachments } from "./attachments";
+import { agentInput, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
 import type { AttentionReason, ChangeSection, ChangeTotals, DiskWorktree, PrStatus, PruneResult, ThreadChanges, WorktreeSize } from "@shared/types";
 import { checkAnswers, questionsIn, type QuestionAnswers } from "@shared/questions";
-import { type AgentRunner, readTranscript, type RunnerFactory, type SafetyCheck, ThreadRunner, type TranscriptReader } from "./runner";
-import { answeredUuids, commandOf, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
-import { applyRateLimitInfo, type Calibration, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
+import type { AgentEvent, AgentRecord, AgentRunner, ApprovalDecision, RunnerFactory, SafetyCheck, TranscriptReader } from "./runner";
+import { createRunner as providerRunner, ProviderTitler, readTranscript } from "./providers";
+import { agentName, capabilities, DEFAULT_PROVIDER, isProviderId, modelFits, modelLabel, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
+import { commandOf, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
+import { applyPlanUsage, type Calibration, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
 
-/**
- * The system messages kept in a thread's timeline: the session's start, and its tasks' (sub-agents')
- * lifecycle, which the timeline needs to show their status and totals after a restart.
- */
-const STORED_SYSTEM = new Set(["init", "task_started", "task_progress", "task_updated", "task_notification", "compact_boundary"]);
 
-/** Where the last reported plan usage is kept, in the settings table. */
-const USAGE_KEY = "planUsage";
+/** Where each provider's last reported plan usage is kept, in the settings table (Claude's under the key nimis first used). */
+function usageKey(provider: ProviderId): string {
+  return provider === "claude" ? "planUsage" : `planUsage.${provider}`;
+}
 /**
  * Where what nimis has learned about each usage window's cost is kept. The first version kept it
  * under "usageCalibration", learning from turns this one leaves out; those samples are dropped.
  */
-const CALIBRATION_KEY = "planUsageCalibration";
+function calibrationKey(provider: ProviderId): string {
+  return provider === "claude" ? "planUsageCalibration" : `planUsageCalibration.${provider}`;
+}
 /**
  * Where the threads resumed automatically after a restart are kept, until their resumed turn ends.
  * One still listed at the next start means nimis didn't quit cleanly during it (see resumeInterrupted).
@@ -160,7 +156,6 @@ import {
   buildTitleContext,
   parseBranchReply,
   parseTitleReply,
-  SdkTitler,
   type TitleReply,
   titleDue,
   type Titler,
@@ -242,8 +237,9 @@ const QUEUE_PAUSED = {
   crashed: "The session ended with an error.",
   ended: "The session ended before the turn finished.",
   settled: "The thread was settled.",
-  usage: "nimis stopped all work at the weekly usage limit set in Settings.",
 };
+/** Why a thread's queue stopped at the weekly usage limit set in Settings. */
+const usagePaused = (provider: ProviderId) => `nimis stopped ${providerLabel(provider)}'s threads at the weekly usage limit set in Settings.`;
 /** How often unsettled threads' GitHub links are checked (they're checked after each turn too). */
 const GITHUB_POLL_MS = 60_000;
 /**
@@ -319,7 +315,8 @@ function checkSnoozeMinutes(value: unknown): number[] {
 export const DEFAULT_SETTINGS: Settings = {
   branchPrefix: "nimis/",
   worktreesDir: join(homedir(), ".nimis", "worktrees"),
-  defaultModel: "claude-opus-5-5",
+  defaultModel: PROVIDERS[DEFAULT_PROVIDER].defaultModel,
+  utilityModel: PROVIDERS[DEFAULT_PROVIDER].utilityModel,
   defaultPermissionMode: "default",
   bypassAsks: "ask",
   defaultEffort: "medium",
@@ -351,8 +348,8 @@ export const DEFAULT_SETTINGS: Settings = {
  */
 interface Task {
   subagent: boolean;
-  /** Claude Code's task type and description, and the tool call that started it, kept to name it after a restart. */
-  type?: string;
+  /** The task's type and description, and the tool call that started it, kept to name it after a restart. */
+  type?: TaskType;
   description: string;
   toolUseId?: string;
   /** Whether it counts as activity: any task but housekeeping ("ambient") ones, such as watchers. */
@@ -385,7 +382,7 @@ function anyActive(tasks: Map<string, Task> | null | undefined): boolean {
 
 interface PendingApproval {
   request: ApprovalRequest;
-  resolve: (result: PermissionResult) => void;
+  resolve: (result: ApprovalDecision) => void;
 }
 
 /** Where setUpWorktree starts. */
@@ -499,15 +496,15 @@ export class Backend {
    * worktree, and a second delete of the same thread shares the first one's outcome.
    */
   private deleting = new Map<string, Promise<{ keptBranch: string | null }>>();
-  /** The plan's usage limits as last reported by any session. */
-  private usage: PlanUsage | null;
-  /** How usage tracks cost, learned from turns over time; turns a turn's cost into a share of each limit. */
-  private calibration: Calibration;
+  /** Each provider's plan usage limits as last reported by any of its sessions. */
+  private usage: ProviderUsage = {};
+  /** How usage tracks cost, by provider, learned from turns over time; turns a turn's cost into a share of each limit. */
+  private calibrations: Partial<Record<ProviderId, Calibration>> = {};
   /**
-   * Why all work is stopped, while it is (see usageStopFor and stopAllWork): no turn starts and no
-   * title is generated. Kept up to date by updateUsageStop.
+   * Why a provider's work is stopped, while it is (see usageStopFor and stopProviderWork): none of its
+   * threads start a turn, and no title is generated with it. Kept up to date by updateUsageStop.
    */
-  private usageStop: UsageStop | null = null;
+  private usageStops: Partial<Record<ProviderId, UsageStop>> = {};
   /**
    * Threads whose current session has reported plan usage. Claude Code reports it on a session's
    * first request and then only when a limit moves by a whole percentage point, so a turn with no
@@ -658,16 +655,19 @@ export class Backend {
   constructor(
     private store: Store,
     private emit: (event: BackendEvent) => void,
-    private createRunner: RunnerFactory = (thread, hooks) => new ThreadRunner(thread, hooks),
-    private titler: Titler = new SdkTitler(),
+    private createRunner: RunnerFactory = providerRunner,
+    private titler: Titler = new ProviderTitler(),
     github: GitHub = new GhCli(),
     private options: BackendOptions = {},
   ) {
     this.githubAsker = new GitHubAsker(github, () => this.now());
     this.images = options.imagesDir ? new ImageFiles(options.imagesDir) : null;
     this.changes = new ChangeTracker(store, emit, options.changesDelayMs);
-    this.usage = store.getValue<PlanUsage>(USAGE_KEY);
-    this.calibration = store.getValue<Calibration>(CALIBRATION_KEY) ?? {};
+    for (const provider of PROVIDER_IDS) {
+      const usage = store.getValue<PlanUsage>(usageKey(provider));
+      if (usage) this.usage[provider] = usage;
+      this.calibrations[provider] = store.getValue<Calibration>(calibrationKey(provider)) ?? {};
+    }
     // Threads resumed after the last start whose resumed turn never ended: nimis didn't quit cleanly
     // during it (a clean quit clears these), so resuming again could crash it again.
     const resumedBefore = new Set(store.getValue<string[]>(AUTO_RESUMED_KEY) ?? []);
@@ -687,7 +687,7 @@ export class Backend {
       if (isBusy(t.status) && !waitedOnTasks) {
         // The turn ended without a result, so its usage was reported but its cost never will be,
         // even if it's resumed: the resumed turn's result only covers what it does.
-        this.turnCutOff();
+        this.turnCutOff(t.provider);
         // Settled as nimis quit, before its session had stopped: it's done, so it isn't resumed.
         if (t.settledAt !== null) this.cutOff(t.id, QUIT_MID_TURN);
         else if (resumeOnLaunch && !resumedBefore.has(t.id)) {
@@ -886,7 +886,7 @@ export class Backend {
     else if (!existsSync(thread.cwd)) reason = `its folder ${thread.cwd} no longer exists`;
     else if (thread.sessionId) {
       try {
-        transcript = await this.readTranscript(thread.sessionId, thread.cwd);
+        transcript = await this.readTranscript(thread);
       } catch (err) {
         console.warn(`[nimis] Couldn't read the transcript of session ${thread.sessionId}: ${errorMessage(err)}`);
       }
@@ -934,7 +934,7 @@ export class Backend {
     const turnEnded = !!lost && (lost.turnEnded || (!plan.covers.length && !ownTurn));
     const resends = plan.resend.map((m) => m.uuid);
     const lostTasks = lost?.tasks.map(({ toolUseId, ...t }): LostTask => {
-      const command = toolUseId && t.type === "local_bash" ? commandOf(events, toolUseId) : undefined;
+      const command = toolUseId && t.type === "command" ? commandOf(events, toolUseId) : undefined;
       return { ...t, ...(command ? { command } : {}) };
     });
     this.appendEvent(threadId, {
@@ -1082,8 +1082,8 @@ export class Backend {
 
   // Usage
 
-  getUsage(): PlanUsage | null {
-    return this.usage;
+  getUsage(): ProviderUsage {
+    return { ...this.usage };
   }
 
   /** The usage history since `since`, oldest first (see TurnUsage). */
@@ -1091,46 +1091,62 @@ export class Backend {
     return this.store.listTurnUsage(since);
   }
 
-  /**
-   * Works out again whether work is stopped, after usage was reported, the threshold changed or a
-   * weekly limit reset. Stops all work when it has just been crossed.
-   */
-  private updateUsageStop(): void {
-    const was = this.usageStop;
-    this.usageStop = usageStopFor(this.usage, this.getSettings().usageStopPercent, this.now());
-    if (this.usageStop && !was) this.stopAllWork(this.usageStop);
+  /** The provider and model nimis's own one-shot calls use (Settings.utilityModel). */
+  private utilityModel(): { provider: ProviderId; model: string } {
+    const model = this.getSettings().utilityModel;
+    return { provider: providerOfModel(model), model };
   }
 
   /**
-   * Why work is stopped, if it is. Every check comes through here, so a stop lifts the moment
-   * the limits that caused it have reset, with no timer: nothing can start in between anyway.
+   * Works out again whether a provider's work is stopped (every provider's, without one), after usage
+   * was reported, the threshold changed or a weekly limit reset. Stops its work when it has just been crossed.
    */
-  private stopped(): UsageStop | null {
-    const liftsAt = this.usageStop?.liftsAt;
-    if (liftsAt != null && liftsAt <= this.now()) this.updateUsageStop();
-    return this.usageStop;
+  private updateUsageStop(provider?: ProviderId): void {
+    for (const id of provider ? [provider] : PROVIDER_IDS) {
+      const was = this.usageStops[id];
+      const stop = usageStopFor(id, this.usage[id], this.getSettings().usageStopPercent, this.now());
+      if (stop) this.usageStops[id] = stop;
+      else delete this.usageStops[id];
+      if (stop && !was) this.stopProviderWork(stop);
+    }
   }
 
-  /** Throws while work is stopped. `fromThread` is the thread whose agent asked, through nimis's tools, if one did. */
-  private checkUsageStop(fromThread?: string): void {
-    const stop = this.stopped();
+  /**
+   * Why a provider's work is stopped, if it is. Every check comes through here, so a stop lifts the
+   * moment the limits that caused it have reset, with no timer: nothing can start in between anyway.
+   */
+  private stopped(provider: ProviderId): UsageStop | null {
+    const liftsAt = this.usageStops[provider]?.liftsAt;
+    if (liftsAt != null && liftsAt <= this.now()) this.updateUsageStop(provider);
+    return this.usageStops[provider] ?? null;
+  }
+
+  /**
+   * Throws while a provider's work is stopped. `fromThread` is the thread whose agent asked, through
+   * nimis's tools, if one did.
+   */
+  private checkUsageStop(provider: ProviderId, fromThread?: string): void {
+    const stop = this.stopped(provider);
     if (!stop) return;
     const why = describeUsageStop(stop);
     throw new Error(fromThread === undefined ? why : `${why} Don't try again: end your turn and tell the user.`);
   }
 
   /**
-   * Stops every session, which cuts off running turns along with their sub-agents and background
-   * tasks (an interrupt would leave those running), cancels title generation and pauses every
-   * queue. Threads that were working, and ones waiting to be resumed after a restart, say why in
-   * their timeline. A session stopped this way is resumed by the next message, as after a settle.
+   * Stops every session of the provider, which cuts off running turns along with their sub-agents and
+   * background tasks (an interrupt would leave those running), cancels title generation if the utility
+   * model is the provider's, and pauses its threads' queues. Threads that were working, and ones
+   * waiting to be resumed after a restart, say why in their timeline. A session stopped this way is
+   * resumed by the next message, as after a settle. Other providers' threads carry on.
    */
-  private stopAllWork(stop: UsageStop): void {
+  private stopProviderWork(stop: UsageStop): void {
     const why = describeUsageStop(stop);
+    const titles = this.utilityModel().provider === stop.provider;
     for (const thread of this.store.listThreads()) {
       const id = thread.id;
       // A branch name already suggested still names a worktree being set up.
-      this.cancelTitling(id, true);
+      if (titles) this.cancelTitling(id, true);
+      if (thread.provider !== stop.provider) continue;
       if (this.resumes.has(id)) {
         this.dropResume(id);
         this.cutOff(id, why);
@@ -1141,7 +1157,7 @@ export class Backend {
         this.stopRunner(id).catch((err) => console.warn(`[nimis] Couldn't stop thread ${id}'s session: ${errorMessage(err)}`));
         if (working) this.cutOff(id, why);
       }
-      this.pauseQueue(id, QUEUE_PAUSED.usage);
+      this.pauseQueue(id, usagePaused(stop.provider));
     }
   }
 
@@ -1184,6 +1200,7 @@ export class Backend {
       ...settings,
       // "" meant "Claude Code's default", which is no longer offered.
       defaultModel: settings.defaultModel || DEFAULT_SETTINGS.defaultModel,
+      utilityModel: settings.utilityModel || DEFAULT_SETTINGS.utilityModel,
       // A speech model nimis no longer offers falls back to the default.
       voiceModel: VOICE_MODELS.some((o) => o.value === settings.voiceModel) ? settings.voiceModel : DEFAULT_SETTINGS.voiceModel,
     };
@@ -1386,11 +1403,13 @@ export class Backend {
   async createThread(input: CreateThreadInput, fromThread?: string): Promise<Thread> {
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A thread needs a first message.");
-    this.checkUsageStop(fromThread);
+    const settings = this.getSettings();
+    // A fork runs with its parent's provider: it carries on the parent's session.
+    const { provider, model } = threadModel(input, settings, input.fork ? this.store.getThread(input.fork.threadId) : undefined);
+    this.checkUsageStop(provider, fromThread);
     const fork = input.fork ? await this.prepareFork(input.fork.threadId, input.fork.seq) : null;
     const project = fork?.project ?? this.store.getProject(input.projectId);
     if (!project) throw new Error("Unknown project.");
-    const settings = this.getSettings();
     const workspace = fork ? "worktree" : input.workspace;
     // Up to date before the thread's first links are found, so they land where they were found. A
     // stuck filesystem mustn't hold up the thread, though; detection waits for it then.
@@ -1401,7 +1420,7 @@ export class Backend {
       throw new Error("The thread that asked for this one has stopped.");
     }
     // Work may have stopped while waiting.
-    this.checkUsageStop(fromThread);
+    this.checkUsageStop(provider, fromThread);
 
     const now = Date.now();
     const id = randomUUID();
@@ -1426,7 +1445,8 @@ export class Backend {
       worktreePath: null,
       branch: null,
       sessionId: null,
-      model: input.model || settings.defaultModel,
+      provider,
+      model,
       permissionMode: input.permissionMode ?? settings.defaultPermissionMode,
       effort: input.effort ?? settings.defaultEffort,
       costUsd: 0,
@@ -1465,11 +1485,12 @@ export class Backend {
     const parent = this.mustThread(threadId);
     const project = this.store.getProject(parent.projectId);
     if (!project) throw new Error("Unknown project.");
+    if (!capabilities(parent.provider).fork) throw new Error(`${providerLabel(parent.provider)} threads can't be forked.`);
     const point = forkPoints(this.store.listEvents(threadId)).find((p) => p.seq === seq);
-    if (!point) throw new Error("A thread can only be forked from Claude's last reply in a turn that finished.");
+    if (!point) throw new Error(`A thread can only be forked from ${agentName(parent.provider)}'s last reply in a turn that finished.`);
     // Claude Code deletes old sessions' transcripts (after cleanupPeriodDays), and a fork can't carry
     // on from one that's gone; say so before making anything.
-    const transcript = await this.readTranscript(point.sessionId, parent.cwd).catch(() => null);
+    const transcript = await this.readTranscript({ provider: parent.provider, sessionId: point.sessionId, cwd: parent.cwd }).catch(() => null);
     if (!transcript || (!transcript.received.size && transcript.compactedAt === null)) {
       throw new Error("Claude Code no longer has this thread's session (it deletes old ones after a while), so there's nothing for a fork to carry on from.");
     }
@@ -1689,7 +1710,7 @@ export class Backend {
     this.checkCanSend(thread);
     const trimmed = text.trim();
     if (!trimmed && !uploads?.length) return;
-    this.checkUsageStop(fromThread);
+    this.checkUsageStop(thread.provider, fromThread);
     const attachments = saveAttachments(this.images, threadId, uploads);
     // Writing to a settled thread means you're back on it, and to one about to settle, that it isn't
     // done, even if the message waits in the queue.
@@ -1814,7 +1835,7 @@ export class Backend {
     const thread = this.mustThread(threadId);
     if (!this.queuePaused.has(threadId)) return;
     this.checkCanSend(thread);
-    this.checkUsageStop();
+    this.checkUsageStop(thread.provider);
     if (thread.settledAt !== null) this.unsettleThread(threadId);
     if (thread.snoozedUntil !== null) this.unsnoozeThread(threadId);
     this.queuePaused.delete(threadId);
@@ -1830,9 +1851,9 @@ export class Backend {
   async sendQueuedMessage(id: string, how: QueueSend): Promise<void> {
     const item = this.mustQueued(id);
     if (this.queueEditing.has(id)) throw new Error("Finish editing this message first.");
-    this.checkUsageStop();
     const threadId = item.threadId;
     const thread = this.mustThread(threadId);
+    this.checkUsageStop(thread.provider);
     this.checkCanSend(thread);
     const forcing = this.forcing.get(threadId);
     if (forcing === id) return;
@@ -1883,7 +1904,7 @@ export class Backend {
     if (!thread || this.quitting || this.queuePaused.has(threadId) || this.forcing.has(threadId)) return;
     if (isBusy(thread.status) || isSettingUp(thread.status) || thread.settledAt !== null || this.resumes.has(threadId) || this.deleting.has(threadId)) return;
     const head = this.store.listQueue(threadId)[0];
-    if (!head || this.queueEditing.has(head.id) || this.stopped()) return;
+    if (!head || this.queueEditing.has(head.id) || this.stopped(thread.provider)) return;
     try {
       this.checkCanSend(thread);
     } catch (err) {
@@ -1913,7 +1934,7 @@ export class Backend {
    * `userMessages` is how many of the user's messages it stands for (see `pending`).
    */
   private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[]): void {
-    const stop = this.stopped();
+    const stop = this.stopped(this.mustThread(threadId).provider);
     if (stop) {
       // Messages are refused before they get here while work is stopped; this is a turn starting by
       // itself, such as a new thread's first once its setup finishes. It isn't sent.
@@ -1924,7 +1945,7 @@ export class Backend {
     if (!runner) {
       const thread = this.mustThread(threadId);
       const created: AgentRunner = (runner = this.createRunner(thread, {
-        onMessage: (m) => this.onSdkMessage(threadId, m),
+        onEvent: (event) => this.onAgentEvent(threadId, event),
         nimis: nimisMcp(this, threadId),
         requestApproval: (toolName, input, toolUseId, reason, signal, agentId, safetyCheck) =>
           this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck),
@@ -1936,7 +1957,7 @@ export class Backend {
           this.endSession(threadId);
           const current = this.store.getThread(threadId);
           if (!current || this.quitting) return;
-          if (onPlan && isBusy(current.status)) this.turnCutOff();
+          if (onPlan && isBusy(current.status)) this.turnCutOff(current.provider);
           this.endAutoResume(threadId);
           if (error) {
             this.endTurnWithError(threadId, error.message);
@@ -1962,78 +1983,79 @@ export class Backend {
     this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages }]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
-    runner.send(messageContent(text, attachments, this.images, threadId), uuid, steer ? "next" : undefined);
+    runner.send(agentInput(text, attachments, this.images, threadId), uuid, steer ? "next" : undefined);
   }
 
-  private onSdkMessage(threadId: string, message: SDKMessage): void {
-    if ((message as { user_message_uuids?: unknown }).user_message_uuids !== undefined) this.stampsUuids.add(threadId);
-    // Where a turn begins: its first streamed event, or its first message when nothing streams.
-    const begins = message.type === "assistant" || (message.type === "stream_event" && message.event.type === "message_start");
-    if (begins && !message.parent_tool_use_id) {
-      this.clearOwnTurnWait(threadId);
-      this.noticeOwnTurn(threadId);
-      this.stopIfStoppedWait(threadId);
-    }
-    if (message.type === "stream_event") {
-      if (!message.parent_tool_use_id) this.onStreamEvent(threadId, message.event);
-      return;
-    }
-    // A finished message replaces whatever was streaming.
-    if ((message.type === "assistant" && !message.parent_tool_use_id) || message.type === "result") this.clearPartial(threadId);
-    if (message.type === "system" && message.subtype === "init") {
-      this.update(threadId, { sessionId: message.session_id, model: message.model });
-    }
-    if (message.type === "rate_limit_event") {
-      const usage = applyRateLimitInfo(this.usage, message.rate_limit_info, Date.now());
-      if (usage) {
-        this.usage = usage;
-        this.reportingSessions.add(threadId);
-        this.store.setSetting(USAGE_KEY, usage);
-        this.emit({ type: "usage-updated", usage });
-        this.updateUsageStop();
+  private onAgentEvent(threadId: string, event: AgentEvent): void {
+    switch (event.type) {
+      case "turn-start":
+        this.clearOwnTurnWait(threadId);
+        this.noticeOwnTurn(threadId);
+        this.stopIfStoppedWait(threadId);
+        return;
+      case "stream-start":
+        if (event.text) this.partials.set(threadId, { text: "", sent: "" });
+        else this.clearPartial(threadId);
+        return;
+      case "stream-text": {
+        const partial = this.partials.get(threadId);
+        if (!partial) return;
+        partial.text += event.text;
+        // The first text goes out right away; what follows within the interval waits for its end.
+        if (!this.partialTimers.has(threadId)) this.sendPartial(threadId);
+        return;
+      }
+      case "plan-usage":
+        this.onPlanUsage(threadId, event);
+        return;
+      case "compacting":
+        this.setCompacting(threadId, event.active);
+        return;
+      case "record":
+        this.onRecord(threadId, event.event);
+        return;
+      default: {
+        const unhandled: never = event;
+        void unhandled;
       }
     }
-    if (message.type === "result") {
-      this.clearOwnTurnWait(threadId);
-      // A report turn stopped before its first output arrived (see stoppedWaits) ends here.
-      const stoppedUntil = this.stoppedWaits.get(threadId);
-      this.stoppedWaits.delete(threadId);
-      if (stoppedUntil !== undefined && Date.now() <= stoppedUntil && !this.pending.has(threadId)) this.interrupted.add(threadId);
-      this.endForegroundTasks(threadId);
-      this.ownTurns.delete(threadId);
-      this.recordTurnUsage(threadId, message);
-      const wasInterrupted = this.interrupted.delete(threadId);
-      const failed = resultFailed(message);
-      if (wasInterrupted && failed) this.appendEvent(threadId, { kind: "interrupted" });
-      if (wasInterrupted) this.lastTurnStopped.add(threadId);
-      else this.lastTurnStopped.delete(threadId);
-      const stillBusy = this.answered(threadId, answeredUuids(message));
-      const error = failed && !wasInterrupted ? resultFailure(message) : null;
-      // A queued follow-up is still running even if this turn failed; the failure stays in the timeline.
-      // A background sub-agent can still be waiting for an approval once the turn is over.
-      const status = this.hasPendingApproval(threadId) ? "awaiting-approval" : stillBusy ? "running" : error ? "error" : "idle";
-      if (!stillBusy) this.endAutoResume(threadId);
-      this.update(threadId, { status, costUsd: message.total_cost_usd, error });
+  }
+
+  /** A provider's session reported its plan usage. */
+  private onPlanUsage(threadId: string, report: Extract<AgentEvent, { type: "plan-usage" }>): void {
+    const provider = this.store.getThread(threadId)?.provider;
+    if (!provider) return;
+    const usage = applyPlanUsage(this.usage[provider] ?? null, report, Date.now());
+    if (!usage) return;
+    this.usage[provider] = usage;
+    this.reportingSessions.add(threadId);
+    this.store.setSetting(usageKey(provider), usage);
+    this.emit({ type: "usage-updated", provider, usage });
+    this.updateUsageStop(provider);
+  }
+
+  /** Something the session did that goes in the thread's timeline. */
+  private onRecord(threadId: string, record: AgentRecord): void {
+    const own = !("agent" in record && record.agent);
+    // A finished message replaces whatever was streaming.
+    if ((record.kind === "reply" && own) || record.kind === "turn-end") this.clearPartial(threadId);
+    if (record.kind === "session") {
+      this.update(threadId, { sessionId: record.sessionId, ...(record.model ? { model: record.model } : {}) });
     }
-    if (message.type === "system") this.trackTask(threadId, message);
-    // Claude Code reports "compacting" when it starts summarizing the conversation, and another status once it's done.
-    if (message.type === "system" && message.subtype === "status") this.setCompacting(threadId, message.status === "compacting");
-    if (message.type === "result") this.setCompacting(threadId, false);
-    // Keep the transcript to what the UI renders; skip high-frequency status chatter.
-    if (message.type === "assistant" || message.type === "user" || message.type === "result" || (message.type === "system" && STORED_SYSTEM.has(message.subtype))) {
-      // Late output from a session winding down can arrive after its thread is deleted, images and all.
-      const images = this.store.hasThread(threadId) ? this.images : null;
-      const stored = this.appendEvent(threadId, { kind: "sdk", message: withoutImageData(message, images ? (type, data) => images.save(threadId, type, data) : undefined) });
-      // Where the thread's code was as the turn ended, for a fork from it to start from.
-      if (stored && message.type === "result" && !resultFailed(message)) void this.recordTurnCommit(threadId, stored.seq);
-    }
+    if (record.kind === "turn-end") this.onTurnEnd(threadId, record);
+    if (record.kind === "task") this.trackTask(threadId, record);
+    if (record.kind === "turn-end") this.setCompacting(threadId, false);
+    // Late output from a session winding down can arrive after its thread is deleted, images and all.
+    const stored = this.appendEvent(threadId, this.withSavedImages(threadId, record));
+    // Where the thread's code was as the turn ended, for a fork from it to start from.
+    if (stored && record.kind === "turn-end" && record.ok) void this.recordTurnCommit(threadId, stored.seq);
     // Subagents (reviewers, explorers) read plenty of PRs and tickets that aren't the thread's.
-    if ((message.type === "assistant" || message.type === "user") && !message.parent_tool_use_id) this.detectInToolCalls(threadId, message);
-    if (message.type === "result") {
+    if ((record.kind === "reply" || record.kind === "tool-results") && own) this.detectInToolCalls(threadId, record);
+    if (record.kind === "turn-end") {
       const waiting = this.pending.has(threadId) || this.store.listQueue(threadId).length > 0;
       // The agent settled its own thread during this turn. A failed turn, or a message waiting for the
       // next one (sent to the session or still queued), means it isn't done after all.
-      if (this.settleAfterTurn.delete(threadId) && !waiting && !resultFailed(message)) {
+      if (this.settleAfterTurn.delete(threadId) && !waiting && record.ok) {
         this.settleQuietly(threadId);
         return;
       }
@@ -2044,8 +2066,58 @@ export class Backend {
       }
     }
     // A tool call (the thread's own or a sub-agent's) may have changed files, and so may a turn.
-    if (message.type === "user" || message.type === "result") this.changes.schedule(threadId);
-    if (message.type === "result") this.afterResult(threadId, resultFailed(message));
+    if (record.kind === "tool-results" || record.kind === "turn-end") this.changes.schedule(threadId);
+    if (record.kind === "turn-end") this.afterResult(threadId, !record.ok);
+  }
+
+  /** A turn ended: what it answered, what it cost, and where the thread stands now. Runs before the turn-end is stored. */
+  private onTurnEnd(threadId: string, end: Extract<AgentRecord, { kind: "turn-end" }>): void {
+    if (end.answers !== undefined) this.stampsUuids.add(threadId);
+    this.clearOwnTurnWait(threadId);
+    // A report turn stopped before its first output arrived (see stoppedWaits) ends here.
+    const stoppedUntil = this.stoppedWaits.get(threadId);
+    this.stoppedWaits.delete(threadId);
+    if (stoppedUntil !== undefined && Date.now() <= stoppedUntil && !this.pending.has(threadId)) this.interrupted.add(threadId);
+    this.endForegroundTasks(threadId);
+    this.ownTurns.delete(threadId);
+    this.recordTurnUsage(threadId, end);
+    const wasInterrupted = this.interrupted.delete(threadId);
+    if (wasInterrupted && !end.ok) this.appendEvent(threadId, { kind: "interrupted" });
+    if (wasInterrupted) this.lastTurnStopped.add(threadId);
+    else this.lastTurnStopped.delete(threadId);
+    const stillBusy = this.answered(threadId, end.answers);
+    const error = !end.ok && !wasInterrupted ? (end.failure ?? "the turn failed") : null;
+    // A queued follow-up is still running even if this turn failed; the failure stays in the timeline.
+    // A background sub-agent can still be waiting for an approval once the turn is over.
+    const status = this.hasPendingApproval(threadId) ? "awaiting-approval" : stillBusy ? "running" : error ? "error" : "idle";
+    if (!stillBusy) this.endAutoResume(threadId);
+    this.update(threadId, { status, error, ...(end.sessionCostUsd !== null ? { costUsd: end.sessionCostUsd } : {}) });
+  }
+
+  /**
+   * A record as stored: tool results' image data is saved to files beside the database, keeping the
+   * file's name, so the timeline can show it without the database holding every screenshot. For a
+   * thread that's gone (late output from a session winding down) the data is dropped.
+   */
+  private withSavedImages(threadId: string, record: AgentRecord): AgentRecord {
+    if (record.kind !== "tool-results" || !record.results.some((r) => r.images?.some((i) => i.data))) return record;
+    const images = this.store.hasThread(threadId) ? this.images : null;
+    return {
+      ...record,
+      results: record.results.map((r) => {
+        if (!r.images?.length) return r;
+        const kept = r.images.flatMap((image) => {
+          if (!image.data) return [image];
+          const file = images?.save(threadId, image.mediaType, image.data);
+          return file ? [{ mediaType: image.mediaType, file }] : [];
+        });
+        const lost = r.images.length - kept.length;
+        // An image that couldn't be kept still says there was one.
+        const text = lost ? [r.text, ...Array.from({ length: lost }, () => "[image]")].filter(Boolean).join("\n") : r.text;
+        const { images: _, ...rest } = r;
+        return { ...rest, text, ...(kept.length ? { images: kept } : {}) };
+      }),
+    };
   }
 
   /**
@@ -2081,58 +2153,65 @@ export class Backend {
    * session that reports usage (one on a plan) is stamped or counted toward calibration. Runs
    * before the thread's running cost is updated from this result.
    */
-  private recordTurnUsage(threadId: string, result: Extract<SDKMessage, { type: "result" }>): void {
+  private recordTurnUsage(threadId: string, end: Extract<AgentRecord, { kind: "turn-end" }>): void {
     const thread = this.store.getThread(threadId);
-    const cost = turnCost(result as unknown as Record<string, unknown>, thread?.costUsd ?? 0);
+    const cost = turnCost(end, thread?.costUsd ?? 0);
+    const provider = thread?.provider;
+    const usage = provider && this.usage[provider];
     // A session that never reported usage is on an API key, so what it spends isn't plan usage.
     let shares: Record<string, number> | null = null;
-    if (this.usage && this.reportingSessions.has(threadId)) {
-      this.calibration = calibrate(this.calibration, this.usage, cost, this.usageInFlight(threadId, "turn"));
-      this.store.setSetting(CALIBRATION_KEY, this.calibration);
-      shares = cost === null ? {} : estimateShares(this.calibration, cost);
+    if (provider && usage && this.reportingSessions.has(threadId)) {
+      const calibration = calibrate(this.calibrations[provider] ?? {}, usage, cost, this.usageInFlight(provider, threadId, "turn"));
+      this.setCalibration(provider, calibration);
+      shares = cost === null ? {} : estimateShares(calibration, cost);
       // A limit that has reset since the last report shows as empty, as the meter shows it. The
       // readings are only for the meter's pace, so they stay out of the stored event.
-      this.appendEvent(threadId, { kind: "usage", usage: withoutReadings(usageAt(this.usage, Date.now())), shares });
+      this.appendEvent(threadId, { kind: "usage", usage: withoutReadings(usageAt(usage, Date.now())), shares });
     }
     // A turn of unknown cost has nothing to add to the history. Late results from a deleted thread aren't kept either.
     if (cost === null || !thread) return;
-    this.store.insertTurnUsage({ threadId, projectId: thread.projectId, threadTitle: thread.title, at: Date.now(), costUsd: cost, shares });
+    this.store.insertTurnUsage({ threadId, projectId: thread.projectId, threadTitle: thread.title, provider: thread.provider, at: Date.now(), costUsd: cost, shares });
+  }
+
+  private setCalibration(provider: ProviderId, calibration: Calibration): void {
+    this.calibrations[provider] = calibration;
+    this.store.setSetting(calibrationKey(provider), calibration);
   }
 
   /**
-   * Whether anything else is using the plan while `threadId`'s turn or title call (`finishing`)
-   * ends: a plan session's turn, or a title call for a plan session's thread (counted too, see
-   * countTitleCost). That includes the same thread's other one: a thread is often named while its
-   * turn runs.
+   * Whether anything else is using the provider's plan while `threadId`'s turn or title call
+   * (`finishing`) ends: a turn of a session of the provider's that reports usage, or a title call when
+   * the utility model is the provider's. That includes the same thread's other one: a thread is often
+   * named while its turn runs.
    */
-  private usageInFlight(threadId: string, finishing: "turn" | "title"): boolean {
-    if ([...this.titling.keys()].some((id) => (id !== threadId || finishing === "turn") && this.reportingSessions.has(id))) return true;
+  private usageInFlight(provider: ProviderId, threadId: string, finishing: "turn" | "title"): boolean {
+    if (this.utilityModel().provider === provider && [...this.titling.keys()].some((id) => id !== threadId || finishing === "turn")) return true;
     return [...this.reportingSessions].some((id) => {
-      const status = (id !== threadId || finishing === "title") && this.store.getThread(id)?.status;
-      return status && isBusy(status);
+      const thread = (id !== threadId || finishing === "title") && this.store.getThread(id);
+      return thread && thread.provider === provider && isBusy(thread.status);
     });
   }
 
   /**
-   * Counts a title call's cost toward calibration like a turn's: the title model runs on the same
-   * login, so on a plan it raises plan usage too. As with turns, only a call for a thread whose
-   * session reports usage counts. A call whose cost isn't known (it failed or was cancelled) drops
-   * the count.
+   * Counts a title call's cost toward calibration like a turn's: the utility model runs on the same
+   * login as the provider's threads, so on a plan it raises plan usage too. Only once the provider has
+   * reported plan usage (a login on an API key never does). A call whose cost isn't known (it failed or
+   * was cancelled) drops the count.
    */
-  private countTitleCost(threadId: string, cost: number | null): void {
+  private countTitleCost(threadId: string, provider: ProviderId, cost: number | null): void {
     // Shutdown already dropped the count for calls it cancelled; the store may be closed by now.
-    if (!this.usage || this.quitting || !this.reportingSessions.has(threadId)) return;
-    this.calibration = calibrate(this.calibration, this.usage, cost, this.usageInFlight(threadId, "title"));
-    this.store.setSetting(CALIBRATION_KEY, this.calibration);
+    // Only when the thread's own session is on the same plan, as its usage reports show.
+    const usage = this.usage[provider];
+    if (!usage || this.quitting || !this.reportingSessions.has(threadId) || this.store.getThread(threadId)?.provider !== provider) return;
+    this.setCalibration(provider, calibrate(this.calibrations[provider] ?? {}, usage, cost, this.usageInFlight(provider, threadId, "title")));
   }
 
   /**
    * A plan session's turn ended without a result, so its usage was reported but its cost never
    * will be. After a quit, whether the session was on a plan isn't known, so that counts too.
    */
-  private turnCutOff(): void {
-    this.calibration = taint(this.calibration);
-    this.store.setSetting(CALIBRATION_KEY, this.calibration);
+  private turnCutOff(provider: ProviderId): void {
+    this.setCalibration(provider, taint(this.calibrations[provider] ?? {}));
   }
 
   /**
@@ -2152,37 +2231,37 @@ export class Backend {
    * Keeps track of which of the session's tasks are running, from their start and end messages. A
    * paused task isn't running; resuming it starts it again with a new task_started.
    */
-  private trackTask(threadId: string, message: Extract<SDKMessage, { type: "system" }>): void {
-    if (message.subtype !== "task_started" && message.subtype !== "task_updated" && message.subtype !== "task_notification") return;
+  private trackTask(threadId: string, event: TaskEvent): void {
+    if (event.change === "progress") return;
     const tasks = new Map(this.tasks.get(threadId));
-    // Whether the task ended in a way the session reports to Claude in a turn it starts by itself: it
-    // finished or failed. Not one stopped or paused, nor one a resumed process closed while tidying up
-    // (a notification with a `reason`). Claude Code sends task_updated before task_notification, so
-    // the task usually ends with the first.
+    // Whether the task ended in a way the session reports to the agent in a turn it starts by itself:
+    // it finished or failed. Not one stopped or paused, nor one a resumed process closed while tidying
+    // up (an end with a `reason`). Claude Code sends an update before the end, so the task usually ends
+    // with the first.
     let reported = false;
-    if (message.subtype === "task_started") {
-      tasks.set(message.task_id, {
-        subagent: message.task_type === "local_agent",
-        type: message.task_type,
-        description: message.description,
-        toolUseId: message.tool_use_id,
-        active: !message.ambient,
+    if (event.change === "started") {
+      tasks.set(event.taskId, {
+        subagent: event.type === "agent",
+        type: event.type,
+        description: event.description ?? "",
+        toolUseId: event.toolId,
+        active: !event.ambient,
         // Only sub-agents and commands say: either can run in the foreground. Other tasks (workflows,
         // backgrounded MCP tasks…) always run in the background.
-        backgrounded: message.is_backgrounded ?? (message.task_type !== undefined && message.task_type !== "local_agent" && message.task_type !== "local_bash"),
-        parent: message.parent_task_id ?? null,
+        backgrounded: event.background ?? (event.type !== undefined && event.type !== "agent" && event.type !== "command"),
+        parent: event.parentTaskId ?? null,
       });
-    } else if (message.subtype === "task_updated") {
-      const task = tasks.get(message.task_id);
+    } else if (event.change === "updated") {
+      const task = tasks.get(event.taskId);
       if (!task) return;
-      const { status, is_backgrounded } = message.patch;
-      if (status === "completed" || status === "failed" || status === "killed" || status === "paused") {
-        tasks.delete(message.task_id);
+      const { status, background } = event;
+      if (status === "completed" || status === "failed" || status === "stopped" || status === "paused") {
+        tasks.delete(event.taskId);
         reported = status === "completed" || status === "failed";
-      } else if (is_backgrounded !== undefined) tasks.set(message.task_id, { ...task, backgrounded: is_backgrounded });
+      } else if (background !== undefined) tasks.set(event.taskId, { ...task, backgrounded: background });
       else return;
-    } else if (tasks.delete(message.task_id)) {
-      reported = message.status !== "stopped" && !message.reason;
+    } else if (tasks.delete(event.taskId)) {
+      reported = event.status !== "stopped" && !event.reason;
     } else {
       return;
     }
@@ -2299,20 +2378,6 @@ export class Backend {
     return runner.backgroundTask(toolUseId);
   }
 
-  private onStreamEvent(threadId: string, event: Extract<SDKMessage, { type: "stream_event" }>["event"]): void {
-    if (event.type === "content_block_start") {
-      // Each text block streams separately; tool calls and thinking aren't streamed to the UI.
-      if (event.content_block.type === "text") this.partials.set(threadId, { text: "", sent: "" });
-      else this.clearPartial(threadId);
-    } else if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
-      const partial = this.partials.get(threadId);
-      if (!partial) return;
-      partial.text += event.delta.text;
-      // The first text goes out right away; what follows within the interval waits for its end.
-      if (!this.partialTimers.has(threadId)) this.sendPartial(threadId);
-    }
-  }
-
   /** Sends a thread's streaming text if there's more than it last sent, then holds off for PARTIAL_INTERVAL_MS. */
   private sendPartial(threadId: string): void {
     const partial = this.partials.get(threadId);
@@ -2406,7 +2471,9 @@ export class Backend {
   async setModel(threadId: string, model: string): Promise<void> {
     const trimmed = model.trim();
     if (!trimmed) throw new Error("Choose a model.");
-    this.mustThread(threadId);
+    const thread = this.mustThread(threadId);
+    // A thread's provider is fixed: its session can't move to another's model.
+    if (!modelFits(trimmed, thread.provider)) throw new Error(`${modelLabel(trimmed)} isn't one of ${providerLabel(thread.provider)}'s models, and a thread keeps the provider it started with.`);
     // Like effort: a model the live session refused isn't shown as the thread's.
     await this.runners.get(threadId)?.setModel(trimmed);
     this.update(threadId, { model: trimmed });
@@ -2428,7 +2495,7 @@ export class Backend {
   async regenerateTitle(threadId: string): Promise<void> {
     this.mustThread(threadId);
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
-    this.checkUsageStop();
+    this.checkUsageStop(this.utilityModel().provider);
     await this.retitle(threadId, true);
   }
 
@@ -2440,7 +2507,7 @@ export class Backend {
   regenerateOpenTitles(): Promise<BulkTitleResult> {
     // Not async: a call while a run is going returns that run's own promise.
     try {
-      this.checkUsageStop();
+      this.checkUsageStop(this.utilityModel().provider);
     } catch (err) {
       return Promise.reject(err);
     }
@@ -2454,7 +2521,7 @@ export class Backend {
     // Checked as each thread's turn comes, so one settled, deleted or renamed by hand meanwhile is skipped, as is the rest once work stops.
     const due = (id: string) => {
       const thread = this.store.getThread(id);
-      return !!thread && thread.settledAt === null && thread.titleSource !== "user" && !this.deleting.has(id) && !this.titling.has(id) && !this.stopped();
+      return !!thread && thread.settledAt === null && thread.titleSource !== "user" && !this.deleting.has(id) && !this.titling.has(id) && !this.stopped(this.utilityModel().provider);
     };
     const worker = async () => {
       for (let id = queue.shift(); id !== undefined && !this.quitting; id = queue.shift()) {
@@ -2470,7 +2537,7 @@ export class Backend {
     };
     await Promise.all(Array.from({ length: BULK_TITLE_CONCURRENCY }, worker));
     // Cut short: the calls in flight were cancelled and the rest skipped.
-    const stop = this.stopped();
+    const stop = this.stopped(this.utilityModel().provider);
     if (stop) throw new Error(`Renamed ${result.renamed} ${result.renamed === 1 ? "thread" : "threads"} before ${describeUsageStop(stop)}`);
     return result;
   }
@@ -2483,7 +2550,7 @@ export class Backend {
   private autoRetitle(threadId: string): Promise<void> {
     const thread = this.store.getThread(threadId);
     // Settling cancels naming and stops the session; this guards a result that arrives anyway.
-    if (!thread || thread.settledAt !== null || this.quitting || this.deleting.has(threadId) || this.stopped() || !this.getSettings().autoTitle) return Promise.resolve();
+    if (!thread || thread.settledAt !== null || this.quitting || this.deleting.has(threadId) || this.stopped(this.utilityModel().provider) || !this.getSettings().autoTitle) return Promise.resolve();
     const current = this.titling.get(threadId);
     if (current) {
       this.retitleAfter.add(threadId);
@@ -2528,14 +2595,15 @@ export class Backend {
     let branchName: string | null;
     try {
       let reply: TitleReply;
+      const utility = this.utilityModel();
       try {
-        reply = await this.titler.generate(context, signal);
+        reply = await this.titler.generate(context, signal, utility);
       } catch (err) {
         // A call that failed or was cancelled may still have used some of the plan.
-        this.countTitleCost(threadId, null);
+        this.countTitleCost(threadId, utility.provider, null);
         throw err;
       }
-      this.countTitleCost(threadId, reply.costUsd);
+      this.countTitleCost(threadId, utility.provider, reply.costUsd);
       signal.throwIfAborted();
       title = parseTitleReply(reply.text, thread.title);
       branchName = parseBranchReply(reply.text);
@@ -3073,15 +3141,15 @@ export class Backend {
     signal: AbortSignal,
     agentId?: string,
     safetyCheck: SafetyCheck | null = null,
-  ): Promise<PermissionResult> {
+  ): Promise<ApprovalDecision> {
     const answer = safetyCheck ? this.bypassAnswer(threadId) : null;
     if (answer) {
       // Removing the home folder, the filesystem root or another top-level path is never approved unseen.
       const allowed = answer === "approve" && safetyCheck !== "wide-removal";
       this.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed });
-      if (allowed) return Promise.resolve({ behavior: "allow", updatedInput: input });
+      if (allowed) return Promise.resolve({ allow: true, input });
       return Promise.resolve({
-        behavior: "deny",
+        allow: false,
         message:
           answer === "approve"
             ? "Denied by nimis: it never approves removing the filesystem root, the home folder or another top-level path while the user is away. Don't retry it; tell the user what you needed it for."
@@ -3135,7 +3203,7 @@ export class Backend {
     this.approvals.delete(id);
     const { threadId, input, toolUseId } = pending.request;
     if (!allow && byUser) this.appendEvent(threadId, { kind: "denied", toolUseId });
-    pending.resolve(allow ? { behavior: "allow", updatedInput: updatedInput ?? input } : { behavior: "deny", message: message || "The user denied this tool call." });
+    pending.resolve(allow ? { allow: true, input: updatedInput ?? input } : { allow: false, message: message || "The user denied this tool call." });
     this.emit({ type: "approval-resolved", id, threadId });
     // A background sub-agent can ask after the turn that started it has ended; then nothing is running.
     if (!this.hasPendingApproval(threadId) && this.store.getThread(threadId)?.status === "awaiting-approval") {
@@ -3247,7 +3315,8 @@ export class Backend {
     }
     for (const id of [...this.runners.keys()]) this.stopRunner(id);
     // Cancelled title calls never report their cost.
-    if ([...this.titling.keys()].some((id) => this.reportingSessions.has(id))) this.turnCutOff();
+    const utility = this.utilityModel().provider;
+    if (this.titling.size && this.usage[utility]) this.turnCutOff(utility);
     for (const { abort } of this.titling.values()) abort.abort();
     this.retitleAfter.clear();
     // A clean quit: whatever was resumed automatically can be resumed again at the next start.
@@ -3379,25 +3448,25 @@ export class Backend {
   }
 
   /** Remembers this message's tool calls that may link something, and checks the results of earlier ones. */
-  private detectInToolCalls(threadId: string, message: Extract<SDKMessage, { type: "assistant" | "user" }>): void {
-    const content = message.message.content;
-    if (!Array.isArray(content)) return;
+  private detectInToolCalls(threadId: string, record: Extract<AgentRecord, { kind: "reply" | "tool-results" }>): void {
     // Whether automatic linking is on is checked when a result arrives (see detectLinks).
-    for (const block of content as unknown as { type: string; [key: string]: unknown }[]) {
-      if (block.type === "tool_use" && typeof block.name === "string" && mayLink(block.name)) {
+    if (record.kind === "reply") {
+      for (const block of record.blocks) {
+        if (block.type !== "tool" || !mayLink(block.name)) continue;
         const calls = this.linkCalls.get(threadId) ?? new Map<string, ToolCall>();
-        calls.set(String(block.id), { name: block.name, input: (block.input ?? {}) as Record<string, unknown> });
+        calls.set(block.id, { name: block.name, input: (block.input ?? {}) as Record<string, unknown> });
         this.linkCalls.set(threadId, calls);
-      } else if (block.type === "tool_result") {
-        const calls = this.linkCalls.get(threadId);
-        const call = calls?.get(String(block.tool_use_id));
-        if (!call) continue;
-        calls!.delete(String(block.tool_use_id));
-        // A call that failed (or was denied) didn't show anything about what it named.
-        if (block.is_error) continue;
-        const result = toolResultText(block.content);
-        this.detectLinks(threadId, (ctx) => linksInToolCall(call, result, ctx));
       }
+      return;
+    }
+    for (const result of record.results) {
+      const calls = this.linkCalls.get(threadId);
+      const call = calls?.get(result.toolId);
+      if (!call) continue;
+      calls!.delete(result.toolId);
+      // A call that failed (or was denied) didn't show anything about what it named.
+      if (result.isError) continue;
+      this.detectLinks(threadId, (ctx) => linksInToolCall(call, result.text, ctx));
     }
   }
 
@@ -3662,7 +3731,7 @@ export class Backend {
     if (this.queuePaused.has(thread.id) && this.store.listQueue(thread.id).length) return false;
     try {
       this.checkCanSend(thread);
-      this.checkUsageStop();
+      this.checkUsageStop(thread.provider);
       return true;
     } catch {
       return false;
@@ -3723,7 +3792,8 @@ export class Backend {
   private stopRunner(threadId: string): Promise<void> {
     const runner = this.runners.get(threadId);
     const status = this.store.getThread(threadId)?.status;
-    if (runner && status && isBusy(status) && this.reportingSessions.has(threadId) && !this.onlyAwaitingOwnTurn(threadId)) this.turnCutOff();
+    const provider = this.store.getThread(threadId)?.provider;
+    if (runner && provider && status && isBusy(status) && this.reportingSessions.has(threadId) && !this.onlyAwaitingOwnTurn(threadId)) this.turnCutOff(provider);
     this.endSession(threadId);
     return runner?.stop() ?? Promise.resolve();
   }
@@ -3843,47 +3913,24 @@ export class Backend {
   }
 }
 
-/**
- * An SDK message as stored: image data in tool results (a browser screenshot, a Read of a picture) is
- * dropped, keeping the blocks and their type, so the timeline still shows there was an image without
- * the database holding every screenshot. With `save`, each image is handed to it first, and the
- * file name it returns is kept on the block as `nimisImage`, for the timeline to show. The whole
- * message is walked, since the tool's own output (`tool_use_result`) repeats the image too.
- */
-export function withoutImageData(message: SDKMessage, save?: (mediaType: string, data: string) => string | null): SDKMessage {
-  if (message.type !== "user") return message;
-  let changed = false;
-  const saved = (mediaType: unknown, data: string) => {
-    const name = save && typeof mediaType === "string" ? save(mediaType, data) : null;
-    return name ? { nimisImage: name } : {};
-  };
-  const strip = (value: unknown): unknown => {
-    if (Array.isArray(value)) return value.map(strip);
-    if (!value || typeof value !== "object") return value;
-    const v = value as Record<string, unknown> & { source?: Record<string, unknown>; file?: Record<string, unknown> };
-    if (v.type === "image") {
-      // Messages API blocks carry the data in `source`, MCP results directly, Read's output in `file`.
-      const image = imageBlockData(v);
-      if (image?.data) {
-        changed = true;
-        const blanked = image.shape === "source" ? { ...v, source: { ...v.source, data: "" } } : { ...v, data: "" };
-        return { ...blanked, ...saved(image.mediaType, image.data) };
-      }
-      if (typeof v.file?.base64 === "string" && v.file.base64) {
-        changed = true;
-        return { ...v, file: { ...v.file, base64: "" } };
-      }
-    }
-    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, strip(x)]));
-  };
-  const stripped = strip(message);
-  return changed ? (stripped as SDKMessage) : message;
-}
-
 /** A project's folder as given: absolute, or starting with ~ for the home folder. Throws for a relative path. */
 export function projectPath(input: string): string {
   const typed = typeof input === "string" ? input.trim() : "";
   const expanded = typed === "~" ? homedir() : typed.startsWith("~/") ? join(homedir(), typed.slice(2)) : typed;
   if (!isAbsolute(expanded)) throw new Error(typed ? `${typed} isn't a full path. Give the repository's full path, like ~/code/app.` : "Give the repository's full path, like ~/code/app.");
   return resolve(expanded);
+}
+
+/**
+ * The provider and model a new thread runs with: a fork's parent's provider; else the one asked for,
+ * or the asked-for model's, or the default model's. The model is the one asked for, or the default
+ * model if it's the provider's, or the provider's own default.
+ */
+export function threadModel(input: Pick<CreateThreadInput, "provider" | "model">, settings: Pick<Settings, "defaultModel">, parent?: Pick<Thread, "provider" | "model">): { provider: ProviderId; model: string } {
+  if (input.provider !== undefined && !isProviderId(input.provider)) throw new Error(`"${input.provider}" isn't a provider nimis can run threads with.`);
+  const provider = parent?.provider ?? input.provider ?? (input.model ? providerOfModel(input.model) : providerOfModel(settings.defaultModel));
+  const fallback = parent?.model && modelFits(parent.model, provider) ? parent.model : modelFits(settings.defaultModel, provider) ? settings.defaultModel : PROVIDERS[provider].defaultModel;
+  const model = input.model || fallback;
+  if (!modelFits(model, provider)) throw new Error(`${modelLabel(model)} isn't one of ${providerLabel(provider)}'s models.`);
+  return { provider, model };
 }

@@ -33,8 +33,8 @@ describe("message queue", () => {
     expect(t.userTexts()).toEqual(["slow one", "two", "three"]);
     expect(t.queued(t.id)).toEqual([]);
     // Each went as its own turn, after the one before it had ended.
-    expect(t.results(t.id).map((r) => r.user_message_uuids?.length)).toEqual([1, 1, 1]);
-    const kinds = t.backend.getEvents(t.id).flatMap((e) => (e.event.kind === "user" ? ["user"] : e.event.kind === "sdk" && (e.event.message as { type: string }).type === "result" ? ["result"] : []));
+    expect(t.results(t.id).map((r) => r.answers?.length)).toEqual([1, 1, 1]);
+    const kinds = t.backend.getEvents(t.id).flatMap((e) => (e.event.kind === "user" ? ["user"] : e.event.kind === "turn-end" ? ["result"] : []));
     expect(kinds).toEqual(["user", "result", "user", "result", "user", "result"]);
   });
 
@@ -102,7 +102,7 @@ describe("message queue", () => {
     await waitFor(() => t.results(t.id).length === 2, "both turns");
     await t.idle();
     // The running turn took the steered message in; the other one waited for its own turn.
-    expect(t.results(t.id)[0].user_message_uuids).toHaveLength(2);
+    expect(t.results(t.id)[0].answers).toHaveLength(2);
     expect(t.eventKinds(t.id)).not.toContain("interrupted");
     expect(t.userTexts()).toEqual(["slow one", "steer me", "later"]);
   });
@@ -312,7 +312,7 @@ describe("message queue", () => {
     await waitFor(() => t.results(t.id).length === 2, "its turn");
     await t.idle();
     expect(t.userTexts()).toEqual(["slow one", "one"]);
-    expect(t.results(t.id)[1].user_message_uuids).toHaveLength(1);
+    expect(t.results(t.id)[1].answers).toHaveLength(1);
     expect(t.queued(t.id)).toEqual(["two"]);
   });
 

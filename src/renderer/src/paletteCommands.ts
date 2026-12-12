@@ -335,7 +335,8 @@ function pageGroup(page: ThreadPage, t: Thread, settings: Settings | null): Pale
       case "effort":
         return EFFORT_LEVELS.map((e) => ({ id: `effort:${e.value}`, label: e.label, checked: e.value === t.effort, run: () => void setEffort(t.id, e.value) }));
       case "model":
-        return modelOptions(t.model).map((m) => ({ id: `model:${m.value}`, label: m.label, checked: m.value === t.model, run: () => void setModel(t.id, m.value) }));
+        // A thread keeps its provider, so only that provider's models.
+        return modelOptions(t.model, [t.provider]).map((m) => ({ id: `model:${m.value}`, label: m.label, checked: m.value === t.model, run: () => void setModel(t.id, m.value) }));
     }
   };
   return { heading: PAGE_TITLES[page], items: choices() };

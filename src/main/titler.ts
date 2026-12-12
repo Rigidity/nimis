@@ -1,5 +1,4 @@
-import { tmpdir } from "node:os";
-import { query } from "@anthropic-ai/claude-agent-sdk";
+import type { ProviderId } from "@shared/providers";
 import type { StoredEvent, Thread } from "@shared/types";
 import { wordSlug } from "./git";
 
@@ -8,9 +7,6 @@ import { wordSlug } from "./git";
  * what the work is, and checks the name now and then as the thread goes on (see titleDue). Each
  * name comes from a separate one-shot call to a small model, never from the thread's own session.
  */
-
-/** The model that writes titles: fast and cheap, and good enough for a few words. */
-export const TITLE_MODEL = "claude-haiku-5-5";
 
 /** The most words, and characters, of the branch name the title model suggests alongside a title. */
 export const BRANCH_WORDS = 3;
@@ -27,7 +23,7 @@ export interface TitleContext {
   allowKeep: boolean;
   /** The message that started the thread. */
   firstMessage: string;
-  /** Later messages, oldest first: what the user asked, and how Claude ended each turn. */
+  /** Later messages, oldest first: what the user asked, and how the agent ended each turn. */
   conversation: { role: "user" | "assistant"; text: string }[];
   /** How many earlier conversation entries didn't fit and were left out. */
   omitted: number;
@@ -38,7 +34,7 @@ export interface TitleContext {
   tasks: string[];
   /** Searches of the code and the web, and pages fetched. */
   lookups: string[];
-  /** The latest todo list Claude wrote, if any. */
+  /** The latest todo list the agent wrote, if any. */
   todos: { content: string; status: string }[];
   /** Other tools used (MCP tools, for example), by name. */
   otherTools: string[];
@@ -47,27 +43,27 @@ export interface TitleContext {
 /** The title model's raw reply, which parseTitleReply turns into a title, and what the call cost. */
 export interface TitleReply {
   text: string;
-  /** At API list prices, as Claude Code reports it; null if it didn't. On a plan it counts toward plan usage. */
+  /** At API list prices, as the provider reports it; null if it didn't. On a plan it counts toward plan usage. */
   costUsd: number | null;
 }
 
-/** Writes a title. */
+/** Writes a title with `model` (the utility model setting), a fast and cheap one, good enough for a few words. */
 export interface Titler {
-  generate(context: TitleContext, signal: AbortSignal): Promise<TitleReply>;
+  generate(context: TitleContext, signal: AbortSignal, model: { provider: ProviderId; model: string }): Promise<TitleReply>;
 }
 
 /** The title model's instructions, for titles of at most `maxWords` words. */
 export function titleSystemPrompt(maxWords: number): string {
   const words = maxWords <= 2 ? "1 or 2 words" : `2 to ${maxWords} words`;
-  return `You name threads in a desktop app where each thread is a Claude Code session working on a software task in a git repository. The name is shown in a narrow sidebar, so it must say at a glance what the thread is for.
+  return `You name threads in a desktop app where each thread is a coding agent session (Claude Code or another) working on a software task in a git repository. The name is shown in a narrow sidebar, so it must say at a glance what the thread is for.
 
 Rules for the name:
 - ${words}, at most ${maxWords * 8} characters, in sentence case (capitalise only the first word and proper nouns or identifiers). Shorter is better: drop articles, filler and anything the reader can infer.
 - Name the task or goal, not the activity: "Fix login redirect loop", not "Debugging session" or "Working on auth".
-- Be specific. Use the feature, component, file, error or concept the work is about, taken from the request and from what Claude actually did. Code identifiers may keep their own casing.
+- Be specific. Use the feature, component, file, error or concept the work is about, taken from the request and from what the agent actually did. Code identifiers may keep their own casing.
 - Start with a verb when the thread is changing something ("Add", "Fix", "Refactor", "Speed up"), or use a noun phrase when it's a question or an investigation ("Why CI fails on Windows").
 - The conversation is in order, so the end shows what the thread is doing now. If the recent messages are mostly about a different task than the first one, the thread has moved on: name the current task. A brief detour that the thread then returned from doesn't count.
-- Don't mention the project name, the branch, Claude, "thread" or "task". No quotes, emoji, or trailing punctuation.
+- Don't mention the project name, the branch, the agent, "thread" or "task". No quotes, emoji, or trailing punctuation.
 
 Also suggest a git branch name for the work: 1 to ${BRANCH_WORDS} lowercase words joined by hyphens, at most ${BRANCH_CHARS} characters, naming the core of the task even more tersely than the name ("fix-login-loop", "titler-length"). No prefix, slashes or issue numbers unless the user gave one.
 
@@ -110,7 +106,6 @@ function pushRecent(list: string[], item: string): void {
   list.push(item);
 }
 
-type Block = { type?: string; text?: string; name?: string; input?: Record<string, unknown> };
 
 /** Distills a thread's stored events into what the title model needs. */
 export function buildTitleContext(
@@ -147,7 +142,7 @@ export function buildTitleContext(
 
   /** Every entry after the first message; trimmed to the budget below. */
   const entries: TitleContext["conversation"] = [];
-  /** The last thing Claude said in the current turn; a turn's final text usually sums it up. */
+  /** The last thing the agent said in the current turn; a turn's final text usually sums it up. */
   let lastAssistant: string | null = null;
   const endTurn = () => {
     if (lastAssistant) entries.push({ role: "assistant", text: truncate(lastAssistant, LIMITS.assistantMessage) });
@@ -161,15 +156,12 @@ export function buildTitleContext(
       else entries.push({ role: "user", text: truncate(event.text, LIMITS.userMessage) });
       continue;
     }
-    if (event.kind !== "sdk") continue;
-    const message = event.message as { type?: string; parent_tool_use_id?: string | null; message?: { content?: unknown } };
-    // Subagents' own steps are detail; the Task that started them is recorded below.
-    if (message.type !== "assistant" || message.parent_tool_use_id) continue;
-    const content = Array.isArray(message.message?.content) ? (message.message.content as Block[]) : [];
-    for (const block of content) {
-      if (block.type === "text" && block.text?.trim()) lastAssistant = block.text;
-      if (block.type !== "tool_use" || !block.name) continue;
-      const input = block.input ?? {};
+    // Sub-agents' own steps are detail; the Task that started them is recorded below.
+    if (event.kind !== "reply" || event.agent) continue;
+    for (const block of event.blocks) {
+      if (block.type === "text" && block.text.trim()) lastAssistant = block.text;
+      if (block.type !== "tool" || !block.name) continue;
+      const input = (block.input ?? {}) as Record<string, unknown>;
       const name = block.name;
       if (EDIT_TOOLS[name]) {
         const path = str(input[EDIT_TOOLS[name]]);
@@ -232,7 +224,7 @@ export function renderTitlePrompt(ctx: TitleContext): string {
   section("project", ctx.branch ? `${ctx.project} (branch ${ctx.branch})` : ctx.project);
   section("first_message", ctx.firstMessage);
   if (ctx.conversation.length) {
-    const lines = ctx.conversation.map((m) => `[${m.role === "user" ? "User" : "Claude"}] ${m.text}`);
+    const lines = ctx.conversation.map((m) => `[${m.role === "user" ? "User" : "Agent"}] ${m.text}`);
     if (ctx.omitted) lines.unshift(`(${ctx.omitted} earlier messages left out)`);
     section("later_conversation", lines.join("\n\n"));
   }
@@ -299,56 +291,4 @@ export function titleDue(thread: Pick<Thread, "titleSource" | "titledAtTurn">, t
   let next = 3;
   while (next <= thread.titledAtTurn) next *= 2;
   return turns >= next;
-}
-
-/** Names threads with a one-shot call to TITLE_MODEL through Claude Code, using the user's own login. */
-export class SdkTitler implements Titler {
-  async generate(context: TitleContext, signal: AbortSignal): Promise<TitleReply> {
-    const abortController = new AbortController();
-    const abort = () => abortController.abort();
-    signal.addEventListener("abort", abort, { once: true });
-    // A title isn't worth waiting long for.
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      abort();
-    }, 60_000);
-    try {
-      const q = query({
-        prompt: renderTitlePrompt(context),
-        options: {
-          model: TITLE_MODEL,
-          systemPrompt: titleSystemPrompt(context.maxWords),
-          thinking: { type: "disabled" },
-          // No tools, no MCP servers, no hooks, no project settings, and nothing saved to the user's
-          // session history: just one answer. Their user settings still load, so the call signs in
-          // the way their threads do (an env block, an apiKeyHelper, a provider).
-          tools: [],
-          mcpServers: {},
-          strictMcpConfig: true,
-          settingSources: ["user"],
-          settings: { disableAllHooks: true },
-          persistSession: false,
-          maxTurns: 1,
-          cwd: tmpdir(),
-          abortController,
-        },
-      });
-      for await (const message of q) {
-        if (message.type !== "result") continue;
-        if (message.subtype !== "success" || message.is_error) {
-          throw new Error(`Couldn't generate a title: ${message.subtype === "success" ? message.result : message.subtype.replaceAll("_", " ")}`);
-        }
-        const cost = message.total_cost_usd;
-        return { text: message.result, costUsd: typeof cost === "number" && Number.isFinite(cost) ? cost : null };
-      }
-      throw new Error("Couldn't generate a title: the session ended without an answer.");
-    } catch (err) {
-      if (timedOut) throw new Error("Couldn't generate a title: the title model took too long to answer.");
-      throw err;
-    } finally {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", abort);
-    }
-  }
 }

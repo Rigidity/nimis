@@ -5,21 +5,17 @@ import {
   type ApprovalRequest,
   formatPercent,
   formatShare,
+  isAgentTask,
   type LostTask,
   type MessageAttachment,
   type PlanUsage,
-  resultFailed,
-  resultFailure,
   type StoredEvent,
   type ThreadLink,
   tightestWindow,
   type ToolImage,
-  toolResultParts,
+  toolResultImages,
   usageWindowLabel,
 } from "@shared/types";
-
-type Block = { type: string; [key: string]: unknown };
-type SdkMessage = { type: string; subtype?: string; message?: { content?: string | Block[] }; [key: string]: unknown };
 
 export type ToolItem = {
   key: string;
@@ -144,8 +140,6 @@ export function buildItems(events: StoredEvent[]): Item[] {
   return buildTimeline(events).items;
 }
 
-type TaskUsage = { total_tokens?: number };
-
 /** Text said to a sub-agent: shown in its chat, unless it's the prompt, which its view shows anyway. */
 function addAgentUserText(agent: Subagent, key: string, text: string): void {
   if (text.trim() && text.trim() !== agent.prompt.trim()) agent.items.push({ kind: "user", key, text });
@@ -259,125 +253,122 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
         else items.push({ kind: "setup", key, lines: [{ stream: event.stream, text: event.text }], failed: false });
         break;
       }
-      case "sdk": {
-        const m = event.message as SdkMessage;
+      case "session":
+        break;
+      case "reply": {
         // A sub-agent's traffic goes to its own chat, so it doesn't interleave with the thread's.
-        const parent = typeof m.parent_tool_use_id === "string" && m.parent_tool_use_id ? m.parent_tool_use_id : null;
+        const parent = event.agent ?? null;
         const agent = parent ? agentFor(parent, seq, at) : null;
         if (agent && !agent.ended) agent.lastAt = at;
         const scope = agent ? agent.items : items;
-        if (m.type === "assistant" && Array.isArray(m.message?.content)) {
-          m.message.content.forEach((block, i) => {
-            if (block.type === "text" && String(block.text).trim()) {
-              scope.push({ kind: "assistant-text", key: `${key}.${i}`, text: String(block.text) });
-            } else if (block.type === "tool_use") {
-              const id = String(block.id);
-              const tool: ToolItem = { key: `${key}.${i}`, id, name: String(block.name), input: block.input, denied: denied.has(id) };
-              const auto = autoAnswered.get(id);
-              if (auto) tool.auto = auto;
-              tools.set(id, tool);
-              toolOwner.set(id, parent);
-              pushTool(scope, tool);
-              if (agent) {
-                agent.toolCalls++;
-                agent.lastTool = tool;
-              }
-              if (isAgentTool(tool.name)) {
-                const input = (block.input ?? {}) as Record<string, unknown>;
-                const started = agentFor(id, seq, at);
-                Object.assign(started, {
-                  parentToolUseId: parent,
-                  seq,
-                  startedAt: at,
-                  lastAt: at,
-                  type: typeof input.subagent_type === "string" && input.subagent_type ? input.subagent_type : started.type,
-                  description: typeof input.description === "string" ? input.description : started.description,
-                  prompt: typeof input.prompt === "string" ? input.prompt : started.prompt,
-                  background: started.background || input.run_in_background === true,
-                });
-              }
+        event.blocks.forEach((block, i) => {
+          if (block.type === "text" && block.text.trim()) {
+            scope.push({ kind: "assistant-text", key: `${key}.${i}`, text: block.text });
+          } else if (block.type === "tool") {
+            const id = block.id;
+            const tool: ToolItem = { key: `${key}.${i}`, id, name: block.name, input: block.input, denied: denied.has(id) };
+            const auto = autoAnswered.get(id);
+            if (auto) tool.auto = auto;
+            tools.set(id, tool);
+            toolOwner.set(id, parent);
+            pushTool(scope, tool);
+            if (agent) {
+              agent.toolCalls++;
+              agent.lastTool = tool;
             }
-          });
-        } else if (m.type === "user" && agent && typeof m.message?.content === "string") {
-          addAgentUserText(agent, key, m.message.content);
-        } else if (m.type === "user" && Array.isArray(m.message?.content)) {
-          for (const [i, block] of m.message.content.entries()) {
-            if (block.type === "text" && agent) addAgentUserText(agent, `${key}.${i}`, String(block.text));
-            if (block.type !== "tool_result") continue;
-            const id = String(block.tool_use_id);
-            const tool = tools.get(id);
-            if (tool) tool.result = { ...toolResultParts(block.content, threadId), isError: Boolean(block.is_error) };
-            const started = agents.get(id);
-            if (!started) continue;
-            const output = (m.tool_use_result ?? {}) as { status?: unknown; totalTokens?: unknown };
-            if (output.status !== undefined && output.status !== "completed") {
-              // A background (or remote) agent's call returns at once, "launched"; it ends later, with
-              // its task_notification.
-              started.background = true;
-            } else {
-              if (typeof output.totalTokens === "number") started.tokens = output.totalTokens;
-              end(started, block.is_error ? "failed" : "completed", at);
-              if (tool?.result && !started.report) started.report = tool.result.text;
+            if (isAgentTool(tool.name)) {
+              const input = (block.input ?? {}) as Record<string, unknown>;
+              const started = agentFor(id, seq, at);
+              Object.assign(started, {
+                parentToolUseId: parent,
+                seq,
+                startedAt: at,
+                lastAt: at,
+                type: typeof input.subagent_type === "string" && input.subagent_type ? input.subagent_type : started.type,
+                description: typeof input.description === "string" ? input.description : started.description,
+                prompt: typeof input.prompt === "string" ? input.prompt : started.prompt,
+                background: started.background || input.run_in_background === true,
+              });
             }
           }
-        } else if (m.type === "system" && m.subtype === "compact_boundary" && !agent) {
-          const meta = (m.compact_metadata ?? {}) as { trigger?: unknown; pre_tokens?: unknown; post_tokens?: unknown };
-          items.push({
-            kind: "compacted",
-            key,
-            auto: meta.trigger === "auto",
-            preTokens: typeof meta.pre_tokens === "number" ? meta.pre_tokens : null,
-            postTokens: typeof meta.post_tokens === "number" ? meta.post_tokens : null,
-          });
-        } else if (m.type === "system" && typeof m.task_id === "string") {
-          const taskId = m.task_id;
-          const toolUseId = typeof m.tool_use_id === "string" ? m.tool_use_id : null;
-          const task = byTask.get(taskId) ?? (toolUseId ? agents.get(toolUseId) : undefined);
-          // A sub-agent's task (local, or remote for one launched in the cloud); a background command's isn't.
-          const agentTask = m.task_type === undefined || m.task_type === "local_agent" || (toolUseId !== null && isAgentTool(tools.get(toolUseId)?.name ?? ""));
-          if (m.subtype === "task_started" && toolUseId && agentTask) {
-            const started = agentFor(toolUseId, seq, at);
-            started.taskId = taskId;
-            byTask.set(taskId, started);
-            if (m.is_backgrounded === true) started.background = true;
-            if (!started.description && typeof m.description === "string") started.description = m.description;
-            if (!started.prompt && typeof m.prompt === "string") started.prompt = m.prompt;
-            if (typeof m.subagent_type === "string" && started.type === "Agent") started.type = m.subagent_type;
-          } else if (task) {
-            const taskUsage = m.usage as TaskUsage | undefined;
-            if (typeof taskUsage?.total_tokens === "number") task.tokens = taskUsage.total_tokens;
-            if (!task.ended) task.lastAt = at;
-            if (m.subtype === "task_notification") {
-              const status = m.status === "completed" || m.status === "failed" ? m.status : "stopped";
-              end(task, status, at);
-              if (typeof m.summary === "string" && m.summary && status === "failed") task.error ??= m.summary;
-            } else if (m.subtype === "task_updated") {
-              const patch = (m.patch ?? {}) as { status?: string; is_backgrounded?: boolean; error?: string };
-              if (patch.is_backgrounded) task.background = true;
-              if (patch.error) task.error = patch.error;
-              if (patch.status === "completed" || patch.status === "failed") end(task, patch.status, at);
-              else if (patch.status === "killed") end(task, "stopped", at);
-            }
+        });
+        break;
+      }
+      case "tool-results": {
+        const agent = event.agent ? agentFor(event.agent, seq, at) : null;
+        if (agent && !agent.ended) agent.lastAt = at;
+        if (agent) event.texts?.forEach((text, i) => addAgentUserText(agent, `${key}.t${i}`, text));
+        for (const result of event.results) {
+          const tool = tools.get(result.toolId);
+          if (tool) tool.result = { text: result.text, images: toolResultImages(result, threadId), isError: result.isError };
+          const started = agents.get(result.toolId);
+          if (!started) continue;
+          if (result.subagent?.launched) {
+            // A background (or remote) agent's call returns at once, "launched"; it ends later, with
+            // its task's end.
+            started.background = true;
+          } else {
+            if (result.subagent?.tokens !== undefined) started.tokens = result.subagent.tokens;
+            end(started, result.isError ? "failed" : "completed", at);
+            if (tool?.result && !started.report) started.report = tool.result.text;
           }
-        } else if (m.type === "result" && !agent) {
-          const ok = !resultFailed(m);
-          const label = ok ? "Done" : stopped ? "Stopped" : `Failed (${resultFailure(m)})`;
-          items.push({
-            kind: "result",
-            key,
-            ok,
-            stopped: stopped && !ok,
-            label,
-            durationMs: Number(m.duration_ms ?? 0),
-            costUsd: Number(m.total_cost_usd ?? 0),
-            turns: Number(m.num_turns ?? 0),
-            usage,
-            shares,
-          });
-          stopped = false;
-          usage = null;
-          shares = {};
         }
+        break;
+      }
+      case "compacted":
+        if (event.agent) break;
+        items.push({ kind: "compacted", key, auto: event.auto, preTokens: event.preTokens, postTokens: event.postTokens });
+        break;
+      case "task": {
+        const agent = event.agent ? agentFor(event.agent, seq, at) : null;
+        if (agent && !agent.ended) agent.lastAt = at;
+        const toolUseId = event.toolId ?? null;
+        const task = byTask.get(event.taskId) ?? (toolUseId ? agents.get(toolUseId) : undefined);
+        // A sub-agent's task (local, or remote for one launched in the cloud); a background command's isn't.
+        const agentTask = isAgentTask(event) || (toolUseId !== null && isAgentTool(tools.get(toolUseId)?.name ?? ""));
+        if (event.change === "started" && toolUseId && agentTask) {
+          const started = agentFor(toolUseId, seq, at);
+          started.taskId = event.taskId;
+          byTask.set(event.taskId, started);
+          if (event.background === true) started.background = true;
+          if (!started.description && event.description) started.description = event.description;
+          if (!started.prompt && event.prompt) started.prompt = event.prompt;
+          if (event.agentType && started.type === "Agent") started.type = event.agentType;
+        } else if (task) {
+          if (event.tokens !== undefined) task.tokens = event.tokens;
+          if (!task.ended) task.lastAt = at;
+          if (event.change === "ended") {
+            const status = event.status === "completed" || event.status === "failed" ? event.status : "stopped";
+            end(task, status, at);
+            if (event.summary && status === "failed") task.error ??= event.summary;
+          } else if (event.change === "updated") {
+            if (event.background) task.background = true;
+            if (event.error) task.error = event.error;
+            if (event.status === "completed" || event.status === "failed") end(task, event.status, at);
+            else if (event.status === "stopped") end(task, "stopped", at);
+          }
+        }
+        break;
+      }
+      case "turn-end": {
+        if (event.agent) break;
+        const ok = event.ok;
+        const label = ok ? "Done" : stopped ? "Stopped" : `Failed (${event.failure ?? "the turn failed"})`;
+        items.push({
+          kind: "result",
+          key,
+          ok,
+          stopped: stopped && !ok,
+          label,
+          durationMs: event.durationMs,
+          costUsd: event.sessionCostUsd ?? 0,
+          turns: event.turns,
+          usage,
+          shares,
+        });
+        stopped = false;
+        usage = null;
+        shares = {};
         break;
       }
       default: {

@@ -1,10 +1,10 @@
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { BROWSER_TOOL_PREFIX, type BrowserState } from "@shared/types";
+import { BROWSER_TOOL_PREFIX, type BrowserState, type StoredEvent } from "@shared/types";
 import { DEMO_PAGES, FakeBrowserHost } from "../sandbox/fakeBrowser";
 import { makeProject, waitFor } from "../test/helpers";
-import { withoutImageData } from "./backend";
+import { feedSdk } from "../test/sdkEvents";
 import { browserPartition } from "./browser";
 
 const BASE = "http://127.0.0.1:9/";
@@ -23,14 +23,11 @@ async function browsing() {
   return { ...t, browser, updates };
 }
 
-type Block = { type: string; name?: string; content?: unknown };
 /** The browser tool calls the thread's session made, by short name, in order. */
-function browserCalls(events: { event: { kind: string; message?: unknown } }[]): string[] {
-  return events.flatMap((e) => {
-    const m = e.event.kind === "sdk" ? (e.event.message as { type: string; message?: { content?: Block[] } }) : null;
-    if (m?.type !== "assistant") return [];
-    return (m.message?.content ?? []).flatMap((b) => (b.type === "tool_use" && b.name?.startsWith(BROWSER_TOOL_PREFIX) ? [b.name.slice(BROWSER_TOOL_PREFIX.length)] : []));
-  });
+function browserCalls(events: StoredEvent[]): string[] {
+  return events.flatMap(({ event }) =>
+    event.kind !== "reply" ? [] : event.blocks.flatMap((b) => (b.type === "tool" && b.name.startsWith(BROWSER_TOOL_PREFIX) ? [b.name.slice(BROWSER_TOOL_PREFIX.length)] : [])),
+  );
 }
 
 describe("the embedded browser", () => {
@@ -82,15 +79,11 @@ describe("the embedded browser", () => {
     const t = await browsing();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "browse", workspace: "local", permissionMode: "bypassPermissions" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
-    const images = t.backend.getEvents(thread.id).flatMap((e) => {
-      const m = e.event.kind === "sdk" ? (e.event.message as { type: string; message?: { content?: Block[] } }) : null;
-      if (m?.type !== "user") return [];
-      return (m.message?.content ?? []).flatMap((b) => (b.type === "tool_result" && Array.isArray(b.content) ? (b.content as { type: string; source?: { data: string } }[]) : [])).filter((c) => c.type === "image");
-    });
+    const images = t.backend.getEvents(thread.id).flatMap(({ event }) => (event.kind === "tool-results" ? event.results.flatMap((r) => r.images ?? []) : []));
     expect(images).toHaveLength(1);
-    expect(images[0].source?.data).toBe("");
+    expect(images[0].data).toBeUndefined();
     // But saved to a file the timeline shows it from, which goes with the thread.
-    const name = (images[0] as { nimisImage?: string }).nimisImage!;
+    const name = images[0].file!;
     expect(name).toMatch(/^[0-9a-f]{64}\.png$/);
     expect(t.backend.toolImage(thread.id, name)).toMatch(/^data:image\/png;base64,iVBORw0KGgo/);
     await t.backend.deleteThread(thread.id, false);
@@ -101,7 +94,7 @@ describe("the embedded browser", () => {
   async function browseAndShoot(t: Awaited<ReturnType<typeof browsing>>, workspace: "local" | "worktree") {
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "browse", workspace, permissionMode: "bypassPermissions" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
-    const name = JSON.stringify(t.backend.getEvents(thread.id)).match(/"nimisImage":"([^"]+)"/)?.[1];
+    const name = JSON.stringify(t.backend.getEvents(thread.id)).match(/"file":"([^"]+)"/)?.[1];
     expect(name).toBeDefined();
     expect(t.backend.toolImage(thread.id, name!)).not.toBeNull();
     return { thread, name: name! };
@@ -132,7 +125,7 @@ describe("the embedded browser", () => {
       parent_tool_use_id: null,
       message: { role: "user", content: [{ type: "tool_result", tool_use_id: "x", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } }] }] },
     };
-    (t.backend as unknown as { onSdkMessage(threadId: string, message: unknown): void }).onSdkMessage(thread.id, late);
+    feedSdk(t.backend, thread.id, late);
     expect(existsSync(join(t.dir, "images", thread.id))).toBe(false);
   });
 
@@ -210,72 +203,5 @@ describe("the embedded browser", () => {
     expect(browserCalls(t.backend.getEvents(thread.id))).toEqual([]);
     expect(t.backend.getBrowser(thread.id)).toBeNull();
     await expect(t.backend.navigateBrowser(thread.id, { kind: "reload" })).rejects.toThrow(/no browser/);
-  });
-});
-
-describe("withoutImageData", () => {
-  it("drops image data from tool results and leaves other messages as they are", () => {
-    const message = {
-      type: "user",
-      message: {
-        role: "user",
-        content: [
-          { type: "tool_result", tool_use_id: "x", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } }, { type: "text", text: "hi" }] },
-        ],
-      },
-    } as never;
-    const stored = withoutImageData(message) as unknown as { message: { content: { content: unknown[] }[] } };
-    expect(stored.message.content[0].content).toEqual([{ type: "image", source: { type: "base64", media_type: "image/png", data: "" } }, { type: "text", text: "hi" }]);
-    // The original isn't changed (the SDK may still hold it).
-    expect(JSON.stringify(message)).toContain("AAAA");
-    const plain = { type: "user", message: { role: "user", content: "text" } } as never;
-    expect(withoutImageData(plain)).toBe(plain);
-  });
-
-  it("hands each image to `save` first and keeps the name it gives", () => {
-    const message = {
-      type: "user",
-      message: {
-        role: "user",
-        content: [
-          {
-            type: "tool_result",
-            tool_use_id: "x",
-            content: [
-              { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } },
-              { type: "image", data: "BBBB", mimeType: "image/svg+xml" },
-            ],
-          },
-        ],
-      },
-    } as never;
-    const saved: string[] = [];
-    const stored = withoutImageData(message, (type, data) => {
-      saved.push(`${type} ${data}`);
-      return type === "image/png" ? "a.png" : null;
-    }) as unknown as { message: { content: { content: unknown[] }[] } };
-    expect(saved).toEqual(["image/png AAAA", "image/svg+xml BBBB"]);
-    expect(stored.message.content[0].content).toEqual([
-      { type: "image", source: { type: "base64", media_type: "image/png", data: "" }, nimisImage: "a.png" },
-      { type: "image", data: "", mimeType: "image/svg+xml" },
-    ]);
-  });
-
-  it("drops image data from the tool's own output too, which for MCP tools repeats the content", () => {
-    const message = {
-      type: "user",
-      message: { role: "user", content: [{ type: "tool_result", tool_use_id: "x", content: [{ type: "text", text: "shot" }] }] },
-      tool_use_result: [
-        { type: "image", source: { type: "base64", media_type: "image/jpeg", data: "BBBB" } },
-        { type: "image", data: "CCCC", mimeType: "image/jpeg" },
-        // A Read of a picture.
-        { type: "image", file: { base64: "DDDD", type: "image/png" } },
-      ],
-    } as never;
-    const stored = JSON.stringify(withoutImageData(message));
-    expect(stored).not.toContain("BBBB");
-    expect(stored).not.toContain("CCCC");
-    expect(stored).not.toContain("DDDD");
-    expect(stored).toContain('"text":"shot"');
   });
 });

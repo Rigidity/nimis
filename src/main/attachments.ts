@@ -1,9 +1,9 @@
 // Images and files attached to the user's messages: saving what the composer uploads, and turning a
 // message with attachments into what the session is sent.
 
-import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { ATTACHMENT_LIMIT_TEXT, type AttachmentInput, base64Bytes, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, type MessageAttachment } from "@shared/types";
 import type { ImageFiles } from "./images";
+import type { AgentInput } from "./runner";
 
 /**
  * The largest image sent to the session as an image, as base64: the Messages API refuses bigger
@@ -16,9 +16,6 @@ export const MAX_IMAGE_BASE64 = 5 * 1024 * 1024;
  */
 export const MAX_MESSAGE_IMAGES_BASE64 = 20 * 1024 * 1024;
 
-/** A message's content as the session gets it: its text, or content blocks when it has attachments. */
-export type MessageContent = SDKUserMessage["message"]["content"];
-type ContentBlock = Exclude<MessageContent, string>[number];
 /** The image formats the Messages API takes, which are the ones nimis saves (IMAGE_EXTENSIONS). */
 type ImageMediaType = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
 
@@ -91,13 +88,12 @@ function sameAttachment(a: MessageAttachment, b: unknown): boolean {
 }
 
 /**
- * What the session is sent for a message: its text alone when it has no attachments. Otherwise its
- * images as image blocks, then the text, with the files' paths listed after it for Claude to read.
- * An image whose file is gone is mentioned rather than sent.
+ * What the session is sent for a message: its text, and its images. The attached files' paths are
+ * listed after the text for the agent to read; an image whose file is gone is mentioned rather than sent.
  */
-export function messageContent(text: string, attachments: MessageAttachment[] | undefined, images: ImageFiles | null, threadId: string): MessageContent {
-  if (!attachments?.length) return text;
-  const blocks: ContentBlock[] = [];
+export function agentInput(text: string, attachments: MessageAttachment[] | undefined, images: ImageFiles | null, threadId: string): AgentInput {
+  if (!attachments?.length) return { text, images: [] };
+  const sent: AgentInput["images"] = [];
   const files: string[] = [];
   const missing: string[] = [];
   for (const a of attachments) {
@@ -106,16 +102,14 @@ export function messageContent(text: string, attachments: MessageAttachment[] | 
       continue;
     }
     const image = images?.readBase64(threadId, a.file);
-    if (image) blocks.push({ type: "image", source: { type: "base64", media_type: image.mediaType as ImageMediaType, data: image.data } });
+    if (image) sent.push({ mediaType: image.mediaType, data: image.data });
     else missing.push(a.name);
   }
   const notes = [
     files.length ? `Attached ${files.length === 1 ? "file" : "files"} (read ${files.length === 1 ? "it" : "them"} from here):\n${files.map((f) => `- ${f}`).join("\n")}` : "",
     missing.length ? `(Attached ${missing.length === 1 ? "an image" : "images"} that nimis no longer has: ${missing.join(", ")}.)` : "",
   ].filter(Boolean);
-  const full = [text, ...notes].filter((part) => part.trim()).join("\n\n");
-  if (full) blocks.push({ type: "text", text: full });
-  return blocks;
+  return { text: [text, ...notes].filter((part) => part.trim()).join("\n\n"), images: sent };
 }
 
 /** `{ attachments }` when there are any, to spread into a stored event; nothing when there are none. */

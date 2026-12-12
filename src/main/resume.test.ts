@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
 import { commandOf, inOwnTurn, lostTaskResumesInARow, lostTasksNote, planResume, RESUME_NUDGE, type Unanswered, unansweredMessages } from "./resume";
+import { fromSdk } from "../test/sdkEvents";
 
 /** Events stored one millisecond apart, starting at 1. */
 function stored(...events: ThreadEvent[]): StoredEvent[] {
@@ -8,7 +9,7 @@ function stored(...events: ThreadEvent[]): StoredEvent[] {
 }
 
 const user = (uuid: string | undefined, text = uuid ?? "text"): ThreadEvent => ({ kind: "user", text, ...(uuid ? { uuid } : {}) });
-const result = (...uuids: string[]): ThreadEvent => ({ kind: "sdk", message: { type: "result", subtype: "success", user_message_uuids: uuids } });
+const result = (...uuids: string[]): ThreadEvent => (fromSdk({ type: "result", subtype: "success", user_message_uuids: uuids }));
 const uuids = (events: StoredEvent[]) => unansweredMessages(events)?.map((m) => m.uuid);
 
 describe("unansweredMessages", () => {
@@ -24,7 +25,7 @@ describe("unansweredMessages", () => {
   });
 
   it("reads results from older CLIs that only report the last message", () => {
-    expect(unansweredMessages(stored(user("a"), { kind: "sdk", message: { type: "result", user_message_uuid: "a" } }))).toEqual([]);
+    expect(unansweredMessages(stored(user("a"), fromSdk({ type: "result", user_message_uuid: "a" })))).toEqual([]);
   });
 
   it("can't tell for a message stored without a uuid that no result followed", () => {
@@ -76,8 +77,8 @@ const transcript = (received: string[], compactedAt: number | null = null) => ({
 const message = (uuid: string, sentAt = 10): Unanswered => ({ uuid, text: uuid, userMessages: 1, sentAt });
 
 describe("inOwnTurn", () => {
-  const said = (parent: string | null = null): ThreadEvent => ({ kind: "sdk", message: { type: "assistant", parent_tool_use_id: parent, message: { content: [] } } });
-  const task: ThreadEvent = { kind: "sdk", message: { type: "system", subtype: "task_notification" } };
+  const said = (parent: string | null = null): ThreadEvent => (fromSdk({ type: "assistant", parent_tool_use_id: parent, message: { content: [{ type: "text", text: "hi" }] } }));
+  const task: ThreadEvent = fromSdk({ type: "system", subtype: "task_notification", task_id: "x", status: "completed" });
 
   it("sees the session's own output after the last turn ended as a turn it started by itself", () => {
     expect(inOwnTurn(stored(user("a"), said(), result("a"), task, said()))).toBe(true);
@@ -155,9 +156,9 @@ describe("planResume", () => {
 
 describe("lostTasksNote", () => {
   const tasks = [
-    { id: "b1", type: "local_bash", description: "Watch CI", command: "gh run watch" },
-    { id: "a1", type: "local_agent", description: "Review the diff" },
-    { id: "w1", type: "local_workflow", description: "spec" },
+    { id: "b1", type: "command" as const, description: "Watch CI", command: "gh run watch" },
+    { id: "a1", type: "agent" as const, description: "Review the diff" },
+    { id: "w1", type: "workflow" as const, description: "spec" },
     { id: "m1", description: "Tail the log" },
   ];
 
@@ -177,7 +178,7 @@ describe("lostTasksNote", () => {
 
 describe("commandOf", () => {
   it("finds the command of a stored Bash call", () => {
-    const events = stored({ kind: "sdk", message: { type: "assistant", message: { content: [{ type: "text", text: "hi" }, { type: "tool_use", id: "t1", name: "Bash", input: { command: "npm run dev" } }] } } });
+    const events = stored(fromSdk({ type: "assistant", message: { content: [{ type: "text", text: "hi" }, { type: "tool_use", id: "t1", name: "Bash", input: { command: "npm run dev" } }] } }));
     expect(commandOf(events, "t1")).toBe("npm run dev");
     expect(commandOf(events, "t2")).toBeUndefined();
   });

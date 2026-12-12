@@ -215,7 +215,7 @@ describe("schedules", () => {
     const reopened = await makeBackend(t.dir, { backend: { sweepIntervalMs: 0, scheduleTimer: false, now: () => s.nextRunAt! } });
     await waitFor(() => reopened.backend.listSchedules()[0].lastRunAt !== null, "the run at launch");
     expect(reopened.backend.listThreads(t.project.id)).toHaveLength(0);
-    expect(reopened.backend.listSchedules()[0]).toMatchObject({ paused: false, nextRunAt: s.nextRunAt! + HOUR, lastError: expect.stringMatching(/nimis stopped all work/) });
+    expect(reopened.backend.listSchedules()[0]).toMatchObject({ paused: false, nextRunAt: s.nextRunAt! + HOUR, lastError: expect.stringMatching(/nimis stopped Claude Code's threads/) });
   });
 
   it("is refused while work is stopped when it writes to an existing thread", async () => {
@@ -228,7 +228,7 @@ describe("schedules", () => {
     t.store.setSetting("usageStopPercent", 90);
     const reopened = await makeBackend(t.dir, { backend: { sweepIntervalMs: 0, scheduleTimer: false, now: () => s.nextRunAt! } });
     await waitFor(() => reopened.backend.listSchedules()[0].lastRunAt !== null, "the run at launch");
-    expect(reopened.backend.listSchedules()[0].lastError).toMatch(/nimis stopped all work/);
+    expect(reopened.backend.listSchedules()[0].lastError).toMatch(/nimis stopped Claude Code's threads/);
     expect(reopened.eventKinds(thread.id).filter((k) => k === "user")).toHaveLength(1);
   });
 

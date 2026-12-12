@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -43,6 +43,82 @@ describe("Store", () => {
     expect(store.getThread("c")!.parentId).toBeNull();
   });
 
+  describe("provider-neutral events", () => {
+    const neutral = MIGRATIONS.findIndex((m) => m.includes("Provider-neutral events, v1"));
+
+    /** A database from before the migration, holding Claude Code's messages as nimis stored them. */
+    function oldDatabase() {
+      const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+      dirs.push(dir);
+      const file = join(dir, "nimis.db");
+      const before = new Store(file, MIGRATIONS.slice(0, neutral));
+      before.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });
+      before.insertThread({
+        id: "t", projectId: "p", title: "t", titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp", worktreePath: null,
+        branch: null, sessionId: "s", provider: "claude", model: "claude-opus-5-5", permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
+      });
+      const sdk = (message: Record<string, unknown>) => before.appendEvent("t", { kind: "sdk", message: { parent_tool_use_id: null, ...message } } as unknown as ThreadEvent);
+      before.appendEvent("t", { kind: "user", text: "hi there" });
+      sdk({ type: "system", subtype: "init", session_id: "s", model: "claude-opus-5-5" });
+      sdk({ type: "assistant", uuid: "a1", session_id: "s", message: { content: [{ type: "text", text: "Hello from the session" }, { type: "tool_use", id: "x", name: "Bash", input: { command: "ls" } }] } });
+      // Nothing worth keeping: a status message.
+      sdk({ type: "system", subtype: "status", status: null });
+      sdk({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "x", content: "file.txt" }] } });
+      sdk({ type: "result", subtype: "success", is_error: false, total_cost_usd: 0.5, duration_ms: 10, num_turns: 1 });
+      before.appendEvent("t", { kind: "resumed", uuid: "n", covers: [], lostTasks: [{ id: "b1", type: "local_bash", description: "Watch CI" }], turnEnded: true } as unknown as ThreadEvent);
+      before.setSetting("backgroundTasks", { t: { tasks: [{ id: "a1", type: "local_agent", description: "Review" }] } });
+      return file;
+    }
+
+    it("rewrites Claude Code's stored messages as nimis's own events, keeping their places", () => {
+      const file = oldDatabase();
+      const store = new Store(file);
+      expect(store.listEvents("t").map(({ seq, event }) => ({ seq, kind: event.kind }))).toEqual([
+        { seq: 1, kind: "user" },
+        { seq: 2, kind: "session" },
+        { seq: 3, kind: "reply" },
+        // The status message (seq 4) is gone.
+        { seq: 5, kind: "tool-results" },
+        { seq: 6, kind: "turn-end" },
+        { seq: 7, kind: "resumed" },
+      ]);
+      const events = store.listEvents("t").map((e) => e.event);
+      expect(events[2]).toEqual({
+        kind: "reply",
+        id: "a1",
+        sessionId: "s",
+        blocks: [{ type: "text", text: "Hello from the session" }, { type: "tool", id: "x", name: "Bash", input: { command: "ls" } }],
+      });
+      expect(events[3]).toMatchObject({ kind: "tool-results", results: [{ toolId: "x", text: "file.txt", isError: false }] });
+      expect(events[4]).toMatchObject({ kind: "turn-end", ok: true, sessionCostUsd: 0.5 });
+      expect(events[5]).toMatchObject({ lostTasks: [{ id: "b1", type: "command" }] });
+      expect(store.getValue("backgroundTasks")).toEqual({ t: { tasks: [{ id: "a1", type: "agent", description: "Review" }] } });
+      expect(store.getThread("t")!.provider).toBe("claude");
+      // Search still finds the reply, and new replies are indexed as they're stored.
+      expect(store.search("session")[0].hitCount).toBe(1);
+      store.appendEvent("t", { kind: "reply", blocks: [{ type: "text", text: "another session reply" }] });
+      expect(store.search("session")[0].hitCount).toBe(2);
+    });
+
+    it("keeps a copy of the database as it was before the rewrite", () => {
+      const file = oldDatabase();
+      new Store(file);
+      const copy = `${file}.before-migration-${neutral + 1}`;
+      expect(existsSync(copy)).toBe(true);
+      const db = new DatabaseSync(copy);
+      expect(db.prepare("SELECT count(*) AS n FROM events WHERE json_extract(json, '$.kind') = 'sdk'").get()).toEqual({ n: 5 });
+      db.close();
+    });
+
+    it("makes no copy of a database with no events", () => {
+      const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+      dirs.push(dir);
+      const file = join(dir, "nimis.db");
+      new Store(file);
+      expect(existsSync(`${file}.before-migration-${neutral + 1}`)).toBe(false);
+    });
+  });
+
   describe("usage history", () => {
     function makeStore(migrations?: readonly string[]) {
       const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
@@ -54,10 +130,12 @@ describe("Store", () => {
       if (!store.getProject("p1")) store.insertProject({ id: "p1", name: "Project", path: "/tmp/p1", setupScript: "", createdAt: 1 });
       store.insertThread({
         id, projectId: "p1", title, titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp", worktreePath: null,
-        branch: null, sessionId: null, model: null, permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 1, updatedAt: 1,
+        branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 1, updatedAt: 1,
       });
     }
-    const result = (message: Record<string, unknown>): ThreadEvent => ({ kind: "sdk", message: { type: "result", subtype: "success", is_error: false, ...message } });
+    // As nimis stored a result before its events were provider-neutral.
+    const result = (message: Record<string, unknown>): ThreadEvent =>
+      ({ kind: "sdk", message: { type: "result", subtype: "success", is_error: false, ...message } }) as unknown as ThreadEvent;
     const usage = (shares?: Record<string, number>): ThreadEvent => ({ kind: "usage", usage: { windows: [], at: 1 }, ...(shares ? { shares } : {}) });
 
     it("fills in the turns stored before it existed, from their results and usage events", () => {
@@ -100,8 +178,8 @@ describe("Store", () => {
       const { store } = makeStore();
       addThread(store, "t1", "Old title");
       addThread(store, "t2", "Other");
-      store.insertTurnUsage({ threadId: "t1", projectId: "p1", threadTitle: "Old title", at: 5, costUsd: 0.1, shares: { seven_day: 0.01 } });
-      store.insertTurnUsage({ threadId: "t2", projectId: "p1", threadTitle: "Other", at: 6, costUsd: 0.2, shares: null });
+      store.insertTurnUsage({ threadId: "t1", projectId: "p1", threadTitle: "Old title", at: 5, costUsd: 0.1, shares: { seven_day: 0.01 }, provider: "claude" });
+      store.insertTurnUsage({ threadId: "t2", projectId: "p1", threadTitle: "Other", at: 6, costUsd: 0.2, shares: null, provider: "claude" });
       // Renamed after its last turn, as naming does once a turn ends.
       store.updateThread("t1", { title: "New title" });
       store.updateThread("t2", { title: "Other, renamed" });
@@ -111,8 +189,8 @@ describe("Store", () => {
       // Its project's removal deletes t2 along with it.
       store.deleteProject("p1");
       expect(store.listTurnUsage(0)).toEqual([
-        { threadId: "t1", projectId: "p1", threadTitle: "New title", threadExists: false, projectName: null, at: 5, costUsd: 0.1, shares: { seven_day: 0.01 } },
-        { threadId: "t2", projectId: "p1", threadTitle: "Other, renamed", threadExists: false, projectName: null, at: 6, costUsd: 0.2, shares: null },
+        { threadId: "t1", projectId: "p1", threadTitle: "New title", threadExists: false, projectName: null, at: 5, costUsd: 0.1, shares: { seven_day: 0.01 }, provider: "claude" },
+        { threadId: "t2", projectId: "p1", threadTitle: "Other, renamed", threadExists: false, projectName: null, at: 6, costUsd: 0.2, shares: null, provider: "claude" },
       ]);
     });
   });

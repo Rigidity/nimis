@@ -1,10 +1,11 @@
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { Thread, ThreadEvent } from "@shared/types";
+import { replyText, type Thread, type ThreadEvent } from "@shared/types";
 import { makeProject, tempDir, waitFor } from "../test/helpers";
 import { MIGRATIONS, Store } from "./db";
 import { parseQuery, snippet } from "./search";
+import { fromSdk } from "../test/sdkEvents";
 
 /** The migration that added search; databases from before it ran the ones before. */
 const SEARCH_MIGRATION = 11;
@@ -20,15 +21,16 @@ function addThread(store: Store, title: string, projectId = "p1"): Thread {
   const now = ++n;
   return store.insertThread({
     id: `t${now}`, projectId, title, titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp", worktreePath: null,
-    branch: null, sessionId: null, model: null, permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: now, updatedAt: now,
+    branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: now, updatedAt: now,
   });
 }
 
 const user = (text: string): ThreadEvent => ({ kind: "user", text });
-const assistant = (content: unknown, parent: string | null = null): ThreadEvent => ({
-  kind: "sdk",
-  message: { type: "assistant", parent_tool_use_id: parent, message: { role: "assistant", content } },
-});
+const assistant = (content: unknown, parent: string | null = null): ThreadEvent =>
+  fromSdk({ type: "assistant", parent_tool_use_id: parent, message: { role: "assistant", content } });
+/** An assistant message as nimis stored it before its events were provider-neutral. */
+const storedSdk = (content: unknown, parent: string | null = null): ThreadEvent =>
+  ({ kind: "sdk", message: { type: "assistant", parent_tool_use_id: parent, message: { role: "assistant", content } } }) as unknown as ThreadEvent;
 
 describe("parseQuery", () => {
   it("matches each word as a prefix, quoted so nothing is read as FTS syntax", () => {
@@ -129,12 +131,12 @@ describe("Store.search", () => {
     store.appendEvent(t.id, { kind: "error", text: "zebra" });
     store.appendEvent(t.id, assistant([{ type: "text", text: "zebra" }], "toolu_1"));
     store.appendEvent(t.id, assistant([{ type: "tool_use", id: "x", name: "Bash", input: { command: "zebra" } }]));
-    store.appendEvent(t.id, { kind: "sdk", message: { type: "user", message: { content: [{ type: "tool_result", content: "zebra" }] } } });
+    store.appendEvent(t.id, fromSdk({ type: "user", message: { content: [{ type: "tool_result", content: "zebra" }] } }));
     expect(store.search("zebra")).toEqual([]);
     // Odd shapes are stored without being indexed, never refused.
-    store.appendEvent(t.id, assistant("zebra as a string"));
-    store.appendEvent(t.id, assistant(["zebra", 3, null, { type: "text" }, { type: "text", text: 5 }]));
-    store.appendEvent(t.id, { kind: "sdk", message: null });
+    store.appendEvent(t.id, { kind: "reply", blocks: "zebra as a string" } as unknown as ThreadEvent);
+    store.appendEvent(t.id, { kind: "reply", blocks: ["zebra", 3, null, { type: "text" }, { type: "text", text: 5 }] } as unknown as ThreadEvent);
+    store.appendEvent(t.id, { kind: "reply", blocks: null } as unknown as ThreadEvent);
     store.appendEvent(t.id, { kind: "user", text: 12 } as unknown as ThreadEvent);
     // Nested past SQLite's JSON depth limit, which its JSON functions refuse to read.
     let deep: unknown = "zebra";
@@ -246,8 +248,8 @@ describe("Store.search", () => {
     const { file, store: before } = makeStore(MIGRATIONS.slice(0, SEARCH_MIGRATION));
     const t = addThread(before, "Old");
     before.appendEvent(t.id, user("an old message about capybaras"));
-    before.appendEvent(t.id, assistant([{ type: "text", text: "Capybaras, noted." }]));
-    before.appendEvent(t.id, assistant([{ type: "text", text: "capybaras from a sub-agent" }], "toolu_1"));
+    before.appendEvent(t.id, storedSdk([{ type: "text", text: "Capybaras, noted." }]));
+    before.appendEvent(t.id, storedSdk([{ type: "text", text: "capybaras from a sub-agent" }], "toolu_1"));
     const after = new Store(file);
     expect(after.search("capybara")[0].hitCount).toBe(2);
     // New messages are indexed too, after the old ones.
@@ -282,9 +284,8 @@ describe("Backend.searchThreads", () => {
     const first = t.store.listEvents(thread.id).find((e) => e.event.kind === "user")!;
     expect(result).toMatchObject({ threadId: thread.id, hits: expect.arrayContaining([expect.objectContaining({ seq: first.seq, from: "user" })]) });
     // The fake agent's reply is indexed too.
-    const reply = t.store.listMessageEvents(thread.id, 10).find((e) => e.event.kind === "sdk")!;
-    const content = (reply.event as { message: { message: { content: { type: string; text?: string }[] } } }).message.message.content;
-    const word = content.find((b) => b.type === "text")!.text!.match(/[A-Za-z]{4,}/)![0];
+    const reply = t.store.listMessageEvents(thread.id, 10).find((e) => e.event.kind === "reply")!;
+    const word = replyText(reply.event).match(/[A-Za-z]{4,}/)![0];
     expect(t.backend.searchThreads(word)[0].hits.some((h) => h.seq === reply.seq && h.from === "assistant")).toBe(true);
   });
 });

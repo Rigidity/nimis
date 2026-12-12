@@ -5,7 +5,7 @@ import { FakeTitler } from "../sandbox/fakeTitler";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { nimisMcp } from "./mcp";
 
-const STOPPED = /nimis stopped all work: the weekly limit is at \d+%, and Settings say to stop at \d+%/;
+const STOPPED = /nimis stopped Claude Code's threads: Claude Code's weekly limit is at \d+%, and Settings say to stop at \d+%/;
 
 const usage = (windows: [string, number, number | null][], at = Date.now()): PlanUsage => ({
   windows: windows.map(([id, utilization, resetsAt]) => ({ id, utilization, resetsAt, status: "allowed" })),
@@ -20,23 +20,23 @@ describe("usageStopFor", () => {
       ["seven_day", 0.5, now + 5000],
       ["seven_day_opus", 0.9, now + 9000],
     ]);
-    expect(usageStopFor(u, null, now)).toBeNull();
-    expect(usageStopFor(null, 90, now)).toBeNull();
+    expect(usageStopFor("claude", u, null, now)).toBeNull();
+    expect(usageStopFor("claude", null, 90, now)).toBeNull();
     // The 5-hour window doesn't count, however full.
-    expect(usageStopFor(u, 95, now)).toBeNull();
-    expect(usageStopFor(u, 90, now)).toMatchObject({ percent: 90, window: { id: "seven_day_opus" }, liftsAt: now + 9000 });
+    expect(usageStopFor("claude", u, 95, now)).toBeNull();
+    expect(usageStopFor("claude", u, 90, now)).toMatchObject({ percent: 90, window: { id: "seven_day_opus" }, liftsAt: now + 9000 });
     // Lifts when every window past the threshold has reset.
-    expect(usageStopFor(u, 50, now)).toMatchObject({ window: { id: "seven_day_opus" }, liftsAt: now + 9000 });
-    expect(usageStopFor(u, 50, now + 9000)).toBeNull();
-    expect(usageStopFor(u, 50, now + 6000)).toMatchObject({ window: { id: "seven_day_opus" } });
+    expect(usageStopFor("claude", u, 50, now)).toMatchObject({ window: { id: "seven_day_opus" }, liftsAt: now + 9000 });
+    expect(usageStopFor("claude", u, 50, now + 9000)).toBeNull();
+    expect(usageStopFor("claude", u, 50, now + 6000)).toMatchObject({ window: { id: "seven_day_opus" } });
   });
 
   it("doesn't know when it lifts if a window past the threshold has no reset time, and says only the setting lifts it", () => {
-    const stop = usageStopFor(usage([["seven_day", 0.95, null]]), 90, 0)!;
+    const stop = usageStopFor("claude", usage([["seven_day", 0.95, null]]), 90, 0)!;
     expect(stop).toMatchObject({ liftsAt: null });
-    expect(describeUsageStop(stop)).toMatch(/Work can start again when you raise or turn off that setting \(Claude Code didn't say when the limit resets\)\.$/);
-    const known = usageStopFor(usage([["seven_day", 0.95, 5000]]), 90, 0)!;
-    expect(describeUsageStop(known, "3d 4h")).toMatch(/Work can start again when the weekly limit resets in 3d 4h, or when you raise or turn off that setting\.$/);
+    expect(describeUsageStop(stop)).toMatch(/Its threads can start again when you raise or turn off that setting \(Claude Code didn't say when the limit resets\)\.$/);
+    const known = usageStopFor("claude", usage([["seven_day", 0.95, 5000]]), 90, 0)!;
+    expect(describeUsageStop(known, "3d 4h")).toMatch(/Its threads can start again when Claude Code's weekly limit resets in 3d 4h, or when you raise or turn off that setting\.$/);
   });
 });
 
@@ -91,7 +91,7 @@ describe("stopping all work at a weekly usage threshold", () => {
     // Its session stops too, but it wasn't working, so it says nothing.
     expect(t.backend.getEvents(first.id)).toHaveLength(idleEvents);
     expect(t.statusOf(thread.id)).toBe("idle");
-    expect(t.backend.getQueue(thread.id).paused).toMatch(/stopped all work/);
+    expect(t.backend.getQueue(thread.id).paused).toMatch(/stopped Claude Code's threads/);
     expect(() => t.backend.resumeQueue(thread.id)).toThrow(STOPPED);
     await expect(t.backend.sendQueuedMessage(t.backend.getQueue(thread.id).items[0].id, "now")).rejects.toThrow(STOPPED);
 
@@ -182,7 +182,7 @@ describe("stopping all work at a weekly usage threshold", () => {
     const renaming = t.backend.regenerateOpenTitles();
     await waitFor(() => titler.requests.length === 3, "the first few names");
     await t.backend.updateSettings({ usageStopPercent: 10 });
-    await expect(renaming).rejects.toThrow(/^Renamed 0 threads before nimis stopped all work/);
+    await expect(renaming).rejects.toThrow(/^Renamed 0 threads before nimis stopped Claude Code's threads/);
     // The two still waiting are skipped.
     expect(titler.requests).toHaveLength(3);
   });

@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Thread } from "@shared/types";
-import type { NimisMcp } from "./mcp";
+import type { NimisMcp } from "../mcp";
 
-// ThreadRunner is the only code that hands a thread's settings to Claude Code, so pin what it
+// ClaudeRunner is the only code that hands a thread's settings to Claude Code, so pin what it
 // passes to the SDK. A stand-in session records the options and the calls it gets.
 const session = vi.hoisted(() => ({
   options: undefined as Record<string, unknown> | undefined,
@@ -30,7 +30,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
 
 // The test setup file already loaded the backend (and the real SDK) through the test helpers.
 vi.resetModules();
-const { safetyCheckOf, ThreadRunner } = await import("./runner");
+const { safetyCheckOf, ClaudeRunner } = await import("./runner");
 
 const thread: Thread = {
   id: "t",
@@ -45,6 +45,7 @@ const thread: Thread = {
   worktreePath: null,
   branch: null,
   sessionId: null,
+  provider: "claude",
   model: "claude-opus-5-5",
   permissionMode: "default",
   effort: "high",
@@ -61,11 +62,11 @@ const thread: Thread = {
   parentId: null,
 };
 
-describe("ThreadRunner", () => {
+describe("ClaudeRunner", () => {
   it("starts the session at the thread's model and effort, and changes a live session's effort", async () => {
     const server = { type: "sdk", name: "nimis" } as unknown as ReturnType<NimisMcp["server"]>;
     const nimis: NimisMcp = { server: vi.fn(() => server), call: async () => ({ content: [] }) };
-    const runner = new ThreadRunner(thread, { onMessage: () => {}, requestApproval: async () => ({ behavior: "deny", message: "" }), onExit: () => {}, nimis });
+    const runner = new ClaudeRunner(thread, { onEvent: () => {}, requestApproval: async () => ({ allow: false, message: "" }), onExit: () => {}, nimis });
     expect(session.options).toMatchObject({ model: "claude-opus-5-5", effort: "high", permissionMode: "default" });
     // nimis's own tools are served to the session, from a server made for it.
     expect(session.options?.mcpServers).toEqual({ nimis: server });
@@ -78,10 +79,10 @@ describe("ThreadRunner", () => {
 
   it("forks a fork's first session from its parent's, cut off after the reply, and resumes its own after that", async () => {
     const nimis: NimisMcp = { server: vi.fn(() => ({}) as unknown as ReturnType<NimisMcp["server"]>), call: async () => ({ content: [] }) };
-    const hooks = { onMessage: () => {}, requestApproval: async () => ({ behavior: "deny" as const, message: "" }), onExit: () => {}, nimis };
+    const hooks = { onEvent: () => {}, requestApproval: async () => ({ allow: false as const, message: "" }), onExit: () => {}, nimis };
     const forkedFrom = { threadId: "parent", seq: 7, sessionId: "parent-session", messageUuid: "reply-uuid", commit: "abcdef0123", cwds: ["/work/parent"] };
     const fork = { ...thread, cwd: "/work/fork", branch: "me/fork", forkedFrom };
-    const first = new ThreadRunner(fork, hooks);
+    const first = new ClaudeRunner(fork, hooks);
     expect(session.options).toMatchObject({ resume: "parent-session", forkSession: true, resumeSessionAt: "reply-uuid" });
     // Told where it works now, since the conversation's paths are the parent's.
     const prompt = session.options?.systemPrompt as { append?: string };
@@ -92,7 +93,7 @@ describe("ThreadRunner", () => {
     expect(prompt.append).toContain("only what was committed at abcdef0");
     await first.stop();
 
-    const later = new ThreadRunner({ ...fork, sessionId: "own-session" }, hooks);
+    const later = new ClaudeRunner({ ...fork, sessionId: "own-session" }, hooks);
     expect(session.options?.resume).toBe("own-session");
     expect(session.options).not.toHaveProperty("forkSession");
     expect(session.options).not.toHaveProperty("resumeSessionAt");
@@ -101,25 +102,26 @@ describe("ThreadRunner", () => {
     await later.stop();
 
     // A fork of a fork is warned off every earlier thread's folder, not only its parent's.
-    const grandchild = new ThreadRunner({ ...fork, cwd: "/work/grandchild", forkedFrom: { ...forkedFrom, cwds: ["/work/parent", "/work/fork"] } }, hooks);
+    const grandchild = new ClaudeRunner({ ...fork, cwd: "/work/grandchild", forkedFrom: { ...forkedFrom, cwds: ["/work/parent", "/work/fork"] } }, hooks);
     expect((session.options?.systemPrompt as { append?: string }).append).toContain("happened in the folders /work/parent, /work/fork, which belong to other threads");
     await grandchild.stop();
 
     // A thread that isn't a fork gets the plain preset.
-    const plain = new ThreadRunner(thread, hooks);
+    const plain = new ClaudeRunner(thread, hooks);
     expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code" });
     await plain.stop();
   });
 
   it("forwards sub-agents' whole chat, their controls, and which sub-agent asks for approval", async () => {
-    const requestApproval = vi.fn(async () => ({ behavior: "allow" as const, updatedInput: {} }));
+    const requestApproval = vi.fn(async () => ({ allow: true as const, input: { command: "ls -a" } }));
     const nimis: NimisMcp = { server: vi.fn(() => ({}) as unknown as ReturnType<NimisMcp["server"]>), call: async () => ({ content: [] }) };
-    const runner = new ThreadRunner(thread, { onMessage: () => {}, requestApproval, onExit: () => {}, nimis });
+    const runner = new ClaudeRunner(thread, { onEvent: () => {}, requestApproval, onExit: () => {}, nimis });
     expect(session.options).toMatchObject({ forwardSubagentText: true });
 
     const canUseTool = session.options!.canUseTool as (name: string, input: unknown, options: Record<string, unknown>) => Promise<unknown>;
     const signal = new AbortController().signal;
-    await canUseTool("Bash", { command: "ls" }, { signal, toolUseID: "toolu_1", agentID: "task_1", decisionReason: "asks" });
+    // nimis's decision goes back to Claude Code as a permission result.
+    expect(await canUseTool("Bash", { command: "ls" }, { signal, toolUseID: "toolu_1", agentID: "task_1", decisionReason: "asks" })).toEqual({ behavior: "allow", updatedInput: { command: "ls -a" } });
     expect(requestApproval).toHaveBeenCalledWith("Bash", { command: "ls" }, "toolu_1", "asks", signal, "task_1", null);
     await canUseTool("Bash", { command: "rm -rf x" }, { signal, toolUseID: "toolu_3", decisionReason: "dangerous rm", decisionReasonType: "safetyCheck" });
     expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "rm -rf x" }, "toolu_3", "dangerous rm", signal, undefined, "check");

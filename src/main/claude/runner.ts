@@ -1,0 +1,218 @@
+// Runs a thread's Claude Code session through the Claude Agent SDK.
+
+import {
+  createSdkMcpServer,
+  getSessionMessages,
+  type PermissionResult,
+  query,
+  type Query,
+  type SDKUserMessage,
+} from "@anthropic-ai/claude-agent-sdk";
+import { BROWSER_SERVER, type EffortLevel, type PermissionMode, type Thread } from "@shared/types";
+import { BROWSER_INSTRUCTIONS } from "../browserTools";
+import { NIMIS_SERVER } from "../mcp";
+import type { Transcript } from "../resume";
+import { type AgentInput, type AgentRunner, type ApprovalDecision, forkPrompt, type RunnerHooks, type SafetyCheck } from "../runner";
+import { claudeEvents } from "./events";
+
+/** A push-based async iterable used as the streaming prompt for a Claude Code session. */
+class MessageQueue implements AsyncIterable<SDKUserMessage> {
+  private items: SDKUserMessage[] = [];
+  private waiting: ((r: IteratorResult<SDKUserMessage>) => void) | null = null;
+  private closed = false;
+
+  push(item: SDKUserMessage): void {
+    if (this.closed) return;
+    if (this.waiting) {
+      const resolve = this.waiting;
+      this.waiting = null;
+      resolve({ value: item, done: false });
+    } else {
+      this.items.push(item);
+    }
+  }
+
+  close(): void {
+    this.closed = true;
+    this.waiting?.({ value: undefined, done: true });
+    this.waiting = null;
+  }
+
+  [Symbol.asyncIterator](): AsyncIterator<SDKUserMessage> {
+    return {
+      next: () => {
+        const item = this.items.shift();
+        if (item) return Promise.resolve({ value: item, done: false });
+        if (this.closed) return Promise.resolve({ value: undefined, done: true });
+        return new Promise((resolve) => (this.waiting = resolve));
+      },
+    };
+  }
+}
+
+/**
+ * The transcript keeps the uuid nimis sent with each user message. It's read as a chain from the
+ * latest message back, which stops at a compaction: the summary that starts the chain stands in for
+ * everything before it.
+ */
+export async function readClaudeTranscript(sessionId: string, cwd: string): Promise<Transcript> {
+  const received = new Set<string>();
+  let compactedAt: number | null = null;
+  for (const m of await getSessionMessages(sessionId, { dir: cwd })) {
+    if (m.type !== "user") continue;
+    const row = m as { isCompactSummary?: boolean; timestamp?: string };
+    // The chain starts at the latest compaction's summary. Without a time, count it as recent.
+    if (row.isCompactSummary) compactedAt = row.timestamp ? Date.parse(row.timestamp) : Date.now();
+    else received.add(m.uuid);
+  }
+  return { received, compactedAt };
+}
+
+/**
+ * The fields the SDK passes to canUseTool at run time but leaves out of its CanUseTool type (sdk.mjs
+ * copies them from the control request; sdk.d.ts documents them there as decision_reason_type,
+ * decision_reason_code, requires_user_interaction and ask_rule_source).
+ */
+interface AskDetails {
+  decisionReason?: string;
+  decisionReasonType?: string;
+  decisionReasonCode?: string;
+  requiresUserInteraction?: boolean;
+  matchedAskRule?: unknown;
+  askRuleSource?: string;
+}
+
+/**
+ * Whether Claude Code asks only because of one of its safety checks, and which kind. A compound Bash
+ * command reports "subcommandResults", whose reason is the nested safety check's warning; without one,
+ * a subcommand hit something else (an ask rule), so it doesn't count. An ask with a matched ask rule,
+ * one the user has to answer on the card, one with any other reason code (such as the user's own
+ * permissions.blockReadsOutsideWorkingDirectories), or one from an older CLI that doesn't give the
+ * type never counts.
+ */
+export function safetyCheckOf(options: AskDetails): SafetyCheck | null {
+  if (options.requiresUserInteraction || options.matchedAskRule !== undefined || options.askRuleSource !== undefined) return null;
+  const isCheck =
+    options.decisionReasonType === "safetyCheck" || (options.decisionReasonType === "subcommandResults" && !!options.decisionReason?.trim());
+  if (!isCheck) return null;
+  if (options.decisionReasonCode === undefined) return "check";
+  return options.decisionReasonCode === "wide_removal" ? "wide-removal" : null;
+}
+
+/**
+ * Owns one live Claude Code session for a thread. The session stays open between turns,
+ * so follow-up messages go to the same process; after an app restart the thread resumes
+ * from its stored session id.
+ */
+export class ClaudeRunner implements AgentRunner {
+  private queue = new MessageQueue();
+  private q: Query;
+  private stopped = false;
+  private exited: Promise<void>;
+
+  constructor(thread: Thread, hooks: RunnerHooks) {
+    // A fork's first session continues its parent's, cut off after the reply it was forked from, as a
+    // session of its own (whose transcript is kept under the fork's folder); later ones resume that.
+    const fork = !thread.sessionId ? thread.forkedFrom : null;
+    const q = query({
+      prompt: this.queue,
+      options: {
+        cwd: thread.cwd,
+        resume: thread.sessionId ?? fork?.sessionId ?? undefined,
+        ...(fork && { forkSession: true, resumeSessionAt: fork.messageUuid }),
+        model: thread.model ?? undefined,
+        permissionMode: thread.permissionMode,
+        effort: thread.effort,
+        // Lets the user switch a live session into bypass mode later; it does not enable it.
+        allowDangerouslySkipPermissions: true,
+        // A fork's conversation is full of its parent's paths; every session of it is told where it works now.
+        systemPrompt: { type: "preset", preset: "claude_code", ...(thread.forkedFrom && { append: forkPrompt(thread, thread.forkedFrom) }) },
+        tools: { type: "preset", preset: "claude_code" },
+        // Stream text as it is written; the backend relays it without storing it.
+        includePartialMessages: true,
+        // nimis's tools, and the browser's when the host has one; calls to them go through canUseTool like any other tool's.
+        mcpServers: {
+          [NIMIS_SERVER]: hooks.nimis.server(),
+          ...(hooks.browserTools && {
+            [BROWSER_SERVER]: createSdkMcpServer({ name: BROWSER_SERVER, version: "1.0.0", instructions: BROWSER_INSTRUCTIONS, tools: hooks.browserTools }),
+          }),
+        },
+        // Sub-agents' text and thinking too, not only their tool calls, so their whole chat can be shown.
+        forwardSubagentText: true,
+        canUseTool: (toolName, input, options) => {
+          const { signal, decisionReason, toolUseID, agentID } = options;
+          return hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID, safetyCheckOf(options)).then(toPermissionResult);
+        },
+      },
+    });
+    this.q = q;
+
+    this.exited = (async () => {
+      try {
+        for await (const message of q) for (const event of claudeEvents(message)) hooks.onEvent(event);
+        hooks.onExit(null);
+      } catch (err) {
+        hooks.onExit(this.stopped ? null : err instanceof Error ? err : new Error(String(err)));
+      }
+    })();
+  }
+
+  send(input: AgentInput, uuid: string, priority?: "next"): void {
+    this.queue.push({
+      type: "user",
+      message: { role: "user", content: claudeContent(input) },
+      parent_tool_use_id: null,
+      uuid: uuid as SDKUserMessage["uuid"],
+      ...(priority ? { priority } : {}),
+    });
+  }
+
+  async interrupt(): Promise<void> {
+    await this.q.interrupt();
+  }
+
+  async setPermissionMode(mode: PermissionMode): Promise<void> {
+    await this.q.setPermissionMode(mode);
+  }
+
+  async setEffort(effort: EffortLevel): Promise<void> {
+    // The flag settings layer is the session's own, so this doesn't change the user's Claude Code settings.
+    await this.q.applyFlagSettings({ effortLevel: effort });
+  }
+
+  async setModel(model: string): Promise<void> {
+    await this.q.setModel(model);
+  }
+
+  async stopTask(taskId: string): Promise<void> {
+    await this.q.stopTask(taskId);
+  }
+
+  backgroundTask(toolUseId: string): Promise<boolean> {
+    return this.q.backgroundTasks(toolUseId);
+  }
+
+  stop(): Promise<void> {
+    this.stopped = true;
+    this.queue.close();
+    this.q.close();
+    return this.exited;
+  }
+}
+
+function toPermissionResult(decision: ApprovalDecision): PermissionResult {
+  return decision.allow ? { behavior: "allow", updatedInput: decision.input } : { behavior: "deny", message: decision.message };
+}
+
+type MessageContent = SDKUserMessage["message"]["content"];
+type ContentBlock = Exclude<MessageContent, string>[number];
+/** The image formats the Messages API takes, which are the ones nimis saves (IMAGE_EXTENSIONS). */
+type ImageMediaType = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+
+/** A message as Claude Code is sent it: its text alone, or its images as image blocks, then its text. */
+export function claudeContent(input: AgentInput): MessageContent {
+  if (!input.images.length) return input.text;
+  const blocks: ContentBlock[] = input.images.map((image) => ({ type: "image", source: { type: "base64", media_type: image.mediaType as ImageMediaType, data: image.data } }));
+  if (input.text) blocks.push({ type: "text", text: input.text });
+  return blocks;
+}

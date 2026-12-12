@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { ChartColumn, Gauge, OctagonPause, TimerReset } from "lucide-react";
+import { agentName, PROVIDER_IDS, type ProviderId, providerLabel } from "@shared/providers";
 import {
   describeUsageStop,
   formatPercent,
   type PlanUsage,
+  type ProviderUsage,
   tightestWindow,
   usageAt,
   type UsageStop,
@@ -65,26 +67,47 @@ function Bar({ window, pace, className }: { window: UsageWindow; pace: Pace | nu
 const PACE_TEXT: Record<Pace["state"], string> = { reserve: "text-success", deficit: "text-warning", even: "text-muted-foreground" };
 
 /**
- * The plan's usage at a glance, in the top right corner: the limit closest to running out, its
- * pace, and how long until it resets, with every limit on hover. Hidden until a session has reported
- * usage, which an API key session never does.
+ * Each provider's plan usage at a glance, in the top right corner (see ProviderMeter). A provider
+ * none of whose sessions has reported usage (as an API key session never does) has none.
  */
-export function UsageMeter({ usage, stopPercent, onOpenHistory }: { usage: PlanUsage | null; stopPercent: number | null; onOpenHistory: () => void }) {
+export function UsageMeter({ usage, stopPercent, onOpenHistory }: { usage: ProviderUsage; stopPercent: number | null; onOpenHistory: () => void }) {
+  const reporting = PROVIDER_IDS.filter((p) => usage[p]);
+  return reporting.map((provider) => (
+    <ProviderMeter key={provider} provider={provider} usage={usage[provider]!} named={reporting.length > 1} stopPercent={stopPercent} onOpenHistory={onOpenHistory} />
+  ));
+}
+
+/**
+ * A provider's plan usage: the limit closest to running out, its pace, and how long until it resets,
+ * with every limit on hover. `named` shows which provider's it is, when there's more than one.
+ */
+function ProviderMeter({
+  provider,
+  usage,
+  named,
+  stopPercent,
+  onOpenHistory,
+}: {
+  provider: ProviderId;
+  usage: PlanUsage;
+  named: boolean;
+  stopPercent: number | null;
+  onOpenHistory: () => void;
+}) {
   useMinuteTick();
   const [open, setOpen] = useState(false);
-  if (!usage) return null;
   const now = Date.now();
-  const stop = usageStopFor(usage, stopPercent, now);
+  const stop = usageStopFor(provider, usage, stopPercent, now);
   const current = usageAt(usage, now);
   const tightest = tightestWindow(current);
   if (!tightest) return null;
   const pace = windowPace(tightest, now);
   const resets = tightest.resetsAt !== null && !windowHasReset(tightest, now) ? timeUntil(tightest.resetsAt) : null;
   const label = [
-    `Plan usage: ${formatPercent(tightest.utilization)} of the ${usageWindowLabel(tightest.id).toLowerCase()} limit.`,
+    `${providerLabel(provider)} plan usage: ${formatPercent(tightest.utilization)} of the ${usageWindowLabel(tightest.id).toLowerCase()} limit.`,
     pace && describePace(pace),
     resets && `Resets in ${resets}.`,
-    stop && "nimis has stopped all work.",
+    stop && `nimis has stopped ${providerLabel(provider)}'s threads.`,
   ]
     .filter(Boolean)
     .join(" ");
@@ -97,6 +120,7 @@ export function UsageMeter({ usage, stopPercent, onOpenHistory }: { usage: PlanU
       trigger={
         <>
           {stop ? <OctagonPause className="size-3.5 text-destructive" /> : <Gauge className="size-3.5" />}
+          {named && <span className="font-medium">{agentName(provider)}</span>}
           {/* Left out on a phone, for room; the card says which limit it is. */}
           <span className="max-md:hidden">{usageWindowLabel(tightest.id)}</span>
           <Bar window={tightest} pace={pace} className="w-14" />
@@ -110,7 +134,7 @@ export function UsageMeter({ usage, stopPercent, onOpenHistory }: { usage: PlanU
         </>
       }
     >
-      <div className="mb-3 text-sm font-medium">Plan usage</div>
+      <div className="mb-3 text-sm font-medium">{providerLabel(provider)} plan usage</div>
       <div className="flex flex-col gap-3">
         {[...current.windows]
           .sort((a, b) => b.utilization - a.utilization)
@@ -134,11 +158,11 @@ export function UsageMeter({ usage, stopPercent, onOpenHistory }: { usage: PlanU
       {stopPercent !== null && (
         <div className={cn("mt-3 flex items-start gap-1.5 border-t pt-2.5 text-[11px]", stop ? "text-destructive" : "text-muted-foreground")}>
           <OctagonPause className="mt-px size-3 shrink-0" />
-          <span>{stop ? stopText(stop) : `nimis stops all work if a weekly limit reaches ${stopPercent}% (see Settings).`}</span>
+          <span>{stop ? stopText(stop) : `nimis stops ${providerLabel(provider)}'s threads if a weekly limit reaches ${stopPercent}% (see Settings).`}</span>
         </div>
       )}
       <div className="mt-3 border-t pt-2.5 text-[11px] text-muted-foreground">
-        The tick in each bar is where usage would be at an even pace. Reported by Claude Code {timeAgoPhrase(usage.at)}. It updates as threads run.
+        The tick in each bar is where usage would be at an even pace. Reported by {providerLabel(provider)} {timeAgoPhrase(usage.at)}. It updates as threads run.
       </div>
       <button
         type="button"
@@ -159,13 +183,13 @@ export function UsageMeter({ usage, stopPercent, onOpenHistory }: { usage: PlanU
 const stopText = (stop: UsageStop) => describeUsageStop(stop, stop.liftsAt !== null ? timeUntil(stop.liftsAt) : undefined);
 
 /**
- * Above a composer while work is stopped (see usageStopFor): why, and until when. Nothing
- * otherwise. Keeps its own minute tick, so it goes once the limit resets.
+ * Above a composer while its provider's work is stopped (see usageStopFor): why, and until when.
+ * Nothing otherwise. Keeps its own minute tick, so it goes once the limit resets.
  */
-export function UsageStopBanner({ usage, stopPercent }: { usage: PlanUsage | null; stopPercent: number | null }) {
+export function UsageStopBanner({ provider, usage, stopPercent }: { provider: ProviderId; usage: ProviderUsage; stopPercent: number | null }) {
   useMinuteTick();
   const now = Date.now();
-  const stop = usageStopFor(usage, stopPercent, now);
+  const stop = usageStopFor(provider, usage[provider], stopPercent, now);
   if (!stop) return null;
   return (
     <div role="status" className="mb-2 flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs">

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import type { TitleContext } from "./titler";
+import type { TitleContext } from "../titler";
 
-// Pin what SdkTitler sends to Claude Code, with a stand-in SDK so no real model is called.
+// Pin what ClaudeTitler sends to Claude Code, with a stand-in SDK so no real model is called.
 const sdk = vi.hoisted(() => ({ options: [] as Record<string, unknown>[] }));
 
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
@@ -15,9 +15,10 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
 
 // The test setup file already loaded the backend (and the real SDK) through the test helpers.
 vi.resetModules();
-const { SdkTitler, titleSystemPrompt } = await import("./titler");
+const { ClaudeTitler } = await import("./titler");
+const { titleSystemPrompt } = await import("../titler");
 
-describe("SdkTitler", () => {
+describe("ClaudeTitler", () => {
   it("asks for names of the context's length", async () => {
     const context: TitleContext = {
       project: "p",
@@ -36,10 +37,11 @@ describe("SdkTitler", () => {
       todos: [],
       otherTools: [],
     };
-    const reply = await new SdkTitler().generate(context, new AbortController().signal);
+    const reply = await new ClaudeTitler().generate(context, new AbortController().signal, { model: "claude-haiku-5-5" });
     expect(reply.text).toBe("NAME: Named\nBRANCH: named");
     expect(sdk.options).toHaveLength(1);
     expect(sdk.options[0].systemPrompt).toBe(titleSystemPrompt(6));
+    expect(sdk.options[0].model).toBe("claude-haiku-5-5");
     expect(titleSystemPrompt(6)).toContain("2 to 6 words");
   });
 });

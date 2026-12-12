@@ -14,6 +14,7 @@ function thread(id: string, patch: Partial<Thread> = {}): Thread {
     updatedAt: 0,
     permissionMode: "default",
     effort: "medium",
+    provider: "claude",
     model: "claude-opus-5-5",
     cwd: "/tmp/x",
     ...patch,

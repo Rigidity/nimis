@@ -155,12 +155,8 @@ export async function makeBackend(dir: string, options: BackendTestOptions = {})
     runnersCreated: () => runnerThreads.length,
     thread: (id: string) => store.getThread(id),
     statusOf: (id: string) => store.getThread(id)?.status,
-    /** The SDK result messages stored for a thread, oldest first. */
-    results: (id: string) =>
-      backend.getEvents(id).flatMap((e) => {
-        const m = e.event.kind === "sdk" ? (e.event.message as { type: string; user_message_uuids?: string[] }) : null;
-        return m?.type === "result" ? [m] : [];
-      }),
+    /** The turn-ends stored for a thread, oldest first. */
+    results: (id: string) => backend.getEvents(id).flatMap((e) => (e.event.kind === "turn-end" ? [e.event] : [])),
     /** Every status a thread changed to, in order (updates that keep its status, like marking it seen, aren't listed again). */
     statuses: (id: string) =>
       events

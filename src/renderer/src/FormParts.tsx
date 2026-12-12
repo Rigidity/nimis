@@ -18,8 +18,8 @@ export function EffortSelect(props: { value: EffortLevel; onChange: (effort: Eff
   return <OptionSelect label="Reasoning effort" icon={<Brain className="size-3.5" />} options={EFFORT_LEVELS} {...props} />;
 }
 
-export function ModelSelect(props: { value: string; onChange: (model: string) => void }) {
-  return <OptionSelect label="Model" options={modelOptions(props.value)} {...props} />;
+export function ModelSelect({ label = "Model", ...props }: { value: string; onChange: (model: string) => void; label?: string }) {
+  return <OptionSelect label={label} options={modelOptions(props.value)} {...props} />;
 }
 
 export function FormPage({ title, subtitle, children }: { title: string; subtitle: ReactNode; children: ReactNode }) {

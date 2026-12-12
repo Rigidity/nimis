@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
 import { agentChain, buildItems, buildTimeline, compactedLabel, currentTurnStart, formatTokens, placeApprovals, resumedLabel, subagentStatus, toolCallState, turnSpend } from "./timelineItems";
+import { fromSdk } from "../../test/sdkEvents";
 
 function stored(...events: ThreadEvent[]): StoredEvent[] {
   return events.map((event, i) => ({ seq: i + 1, threadId: "t", at: 0, event }));
 }
 
-const sdk = (message: Record<string, unknown>): ThreadEvent => ({ kind: "sdk", message: { parent_tool_use_id: null, ...message } });
+const sdk = (message: Record<string, unknown>): ThreadEvent => (fromSdk({ parent_tool_use_id: null, ...message }));
 const toolUse = (id: string, name = "Bash", parent: string | null = null) =>
   sdk({ type: "assistant", parent_tool_use_id: parent, message: { content: [{ type: "tool_use", id, name, input: { command: "ls" } }] } });
 const toolResult = (id: string, content: unknown, isError = false) =>
@@ -352,7 +353,7 @@ describe("sub-agents", () => {
 });
 
 describe("resumed rows", () => {
-  const task = { id: "b1", type: "local_bash", description: "Watch CI" };
+  const task = { id: "b1", type: "command" as const, description: "Watch CI" };
 
   it("says when only background tasks were lost, and keeps them", () => {
     const [item] = buildItems(stored({ kind: "resumed", uuid: "n", covers: [], lostTasks: [task], turnEnded: true }));

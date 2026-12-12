@@ -13,12 +13,11 @@ import {
   type EffortLevel,
   effortLabel,
   modelLabel,
-  modelOptions,
   BYPASS_ASKS,
   VOICE_MODELS,
   type PermissionMode,
-  type PlanUsage,
   type Project,
+  type ProviderUsage,
   type RelaunchInfo,
   type Settings,
   type TaskCounts,
@@ -62,6 +61,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { PromptInput, PromptInputBody, PromptInputFooter, PromptInputSubmit, PromptInputTextarea, PromptInputTools } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
+import { agentName, allModels, capabilities, PROVIDER_IDS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import { showError } from "./errors";
 import { LinkChips, LinksContext, RowLinks } from "./Links";
 import { jiraSites, linksLine } from "./linkView";
@@ -228,8 +228,18 @@ function usageStopOptions(current: number | null) {
   return [{ value: "off", label: "Never" }, ...percents.map((p) => ({ value: String(p), label: `At ${p}% of a weekly limit` }))];
 }
 
-/** One composer pill for a new thread's model and reasoning effort, e.g. "Opus 5.5 · Medium". */
-function ModelEffortMenu(props: { model: string; onModelChange: (model: string) => void; effort: EffortLevel; onEffortChange: (effort: EffortLevel) => void }) {
+/**
+ * One composer pill for a new thread's model and reasoning effort, e.g. "Opus 5.5 · Medium". The
+ * models are those of `providers` (every provider's by default), under each provider's name when
+ * there's more than one: a model's provider is the one the thread runs with.
+ */
+function ModelEffortMenu(props: {
+  model: string;
+  onModelChange: (model: string) => void;
+  effort: EffortLevel;
+  onEffortChange: (effort: EffortLevel) => void;
+  providers?: readonly ProviderId[];
+}) {
   const summary = `${modelLabel(props.model)} · ${effortLabel(props.effort)}`;
   return (
     <DropdownMenu>
@@ -241,14 +251,7 @@ function ModelEffortMenu(props: { model: string; onModelChange: (model: string) 
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-48">
-        <DropdownMenuLabel className="text-xs text-muted-foreground">Model</DropdownMenuLabel>
-        <DropdownMenuRadioGroup value={props.model} onValueChange={props.onModelChange}>
-          {modelOptions(props.model).map((m) => (
-            <DropdownMenuRadioItem key={m.value} value={m.value}>
-              {m.label}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
+        <ModelRadioGroups value={props.model} onChange={props.onModelChange} providers={props.providers} />
         <DropdownMenuSeparator />
         <DropdownMenuLabel className="text-xs text-muted-foreground">Reasoning effort</DropdownMenuLabel>
         <DropdownMenuRadioGroup value={props.effort} onValueChange={(v) => props.onEffortChange(v as EffortLevel)}>
@@ -261,6 +264,31 @@ function ModelEffortMenu(props: { model: string; onModelChange: (model: string) 
       </DropdownMenuContent>
     </DropdownMenu>
   );
+}
+
+/**
+ * A dropdown menu's model choices, grouped by provider when there's more than one, keeping a model
+ * that isn't listed (set before the list changed) selectable under its provider.
+ */
+export function ModelRadioGroups({ value, onChange, providers = PROVIDER_IDS }: { value: string; onChange: (model: string) => void; providers?: readonly ProviderId[] }) {
+  const unlisted = !allModels().some((m) => m.value === value);
+  return providers.map((provider, i) => {
+    const models = allModels([provider]);
+    if (unlisted && providerOfModel(value) === provider) models.push({ value, label: value, provider });
+    return (
+      <Fragment key={provider}>
+        {i > 0 && <DropdownMenuSeparator />}
+        <DropdownMenuLabel className="text-xs text-muted-foreground">{providers.length > 1 ? providerLabel(provider) : "Model"}</DropdownMenuLabel>
+        <DropdownMenuRadioGroup value={value} onValueChange={onChange}>
+          {models.map((m) => (
+            <DropdownMenuRadioItem key={m.value} value={m.value}>
+              {m.label}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </Fragment>
+    );
+  });
 }
 
 /** What's being dragged in the sidebar. A thread can only move among its own project's threads. */
@@ -1247,7 +1275,7 @@ export function App() {
         {view.kind === "settings" && settings && (
           <SettingsView
             settings={settings}
-            onPlan={usage !== null}
+            onPlan={Object.keys(usage).length > 0}
             onSaved={setSettings}
             templates={templates}
             projects={projects}
@@ -1483,8 +1511,8 @@ const ThreadView = memo(function ThreadView({
   approvals: ApprovalRequest[];
   /** What the thread's session is running: sub-agents, background commands… */
   tasks: TaskCounts | undefined;
-  /** The plan's usage, or null if none was reported (an API key login). */
-  usage: PlanUsage | null;
+  /** Each provider's plan usage, for those that reported any (an API key login reports none). */
+  usage: ProviderUsage;
   settings: Settings | null;
   /** Filled in with what the command palette can do to this thread. */
   commands: RefObject<ThreadCommands | null>;
@@ -1502,9 +1530,9 @@ const ThreadView = memo(function ThreadView({
   const { events, loaded } = useThreadEvents(thread.id, showError);
   // The replies it can be forked after; the latest is what the header's Fork forks from.
   const { forkSeqs, latestForkPoint } = useMemo(() => {
-    const seqs = forkPoints(events).map((p) => p.seq);
+    const seqs = capabilities(thread.provider).fork ? forkPoints(events).map((p) => p.seq) : [];
     return { forkSeqs: new Set(seqs), latestForkPoint: seqs.at(-1) ?? null };
-  }, [events]);
+  }, [events, thread.provider]);
   const forkAt = useCallback((seq: number) => onFork(thread.projectId, thread.id, seq), [onFork, thread.projectId, thread.id]);
   const narrow = useNarrow();
   const browser = useBrowserPanel(thread.id);
@@ -1623,7 +1651,7 @@ const ThreadView = memo(function ThreadView({
     if (stranded) return "This thread has no worktree to run in. Delete it and start a new thread.";
     if (thread.settledAt !== null) return "Reply to take this thread back from settled…";
     if (thread.snoozedUntil !== null && !busy) return "Reply to bring this thread back from snoozed…";
-    return busy ? "Queue a follow-up (sent once this turn ends)…" : "Reply to Claude…";
+    return busy ? "Queue a follow-up (sent once this turn ends)…" : `Reply to ${agentName(thread.provider)}…`;
   };
 
   const remove = async () => {
@@ -1702,8 +1730,8 @@ const ThreadView = memo(function ThreadView({
                 {modelLabel(thread.model)}
               </span>
             )}
-            {/* On a claude.ai plan, usage is measured against limits rather than in dollars. */}
-            {usage === null && thread.costUsd > 0 && <span className="tabular-nums">${thread.costUsd.toFixed(2)}</span>}
+            {/* On a plan, usage is measured against limits rather than in dollars. */}
+            {!usage[thread.provider] && thread.costUsd > 0 && <span className="tabular-nums">${thread.costUsd.toFixed(2)}</span>}
             {family && <ForkLinks family={family} onOpenThread={onOpenThread} />}
             <LinkChips threadId={thread.id} links={thread.links} repo={repo} />
           </div>
@@ -1774,8 +1802,8 @@ const ThreadView = memo(function ThreadView({
             {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
             {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
             <QueuePanel key={thread.id} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
-            <UsageStopBanner usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
-            <CompactNotice threadId={thread.id} events={events} show={!busy && !compacting && canSend && thread.settledAt === null} />
+            <UsageStopBanner provider={thread.provider} usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
+            <CompactNotice threadId={thread.id} events={events} show={capabilities(thread.provider).compact && !busy && !compacting && canSend && thread.settledAt === null} />
             <Composer
               threadId={thread.id}
               permissionMode={thread.permissionMode}
@@ -1976,7 +2004,7 @@ function NewThread({
   templates: PromptTemplate[];
   onManageTemplates: () => void;
   settings: Settings;
-  usage: PlanUsage | null;
+  usage: ProviderUsage;
   onCreated: (t: Thread) => void;
 }) {
   // A fork starts out like the thread it's forked from.
@@ -1992,6 +2020,8 @@ function NewThread({
   }));
   const choose = (patch: Partial<typeof choices>) => setChoices((c) => ({ ...c, ...patch }));
   const { workspace, permissionMode: mode, model, effort } = choices;
+  // A fork carries on its parent's session, so it runs with the parent's provider.
+  const provider = parent?.provider ?? providerOfModel(model);
   useEffect(() => {
     if (requested) choose({ workspace: requested });
   }, [requested, request]);
@@ -2036,6 +2066,7 @@ function NewThread({
         attachments: composerUploads(files),
         workspace,
         permissionMode: mode,
+        provider,
         model,
         effort,
         ...(fork && parent && { fork: { threadId: parent.id, seq: fork.seq } }),
@@ -2069,16 +2100,18 @@ function NewThread({
             {parent && (
               <p className="flex max-w-full items-start gap-1.5 text-xs text-muted-foreground">
                 <GitFork className="mt-px size-3.5 shrink-0" />
-                <span className="line-clamp-2 text-left">Carries on from Claude's reply{reply ? <>: “{reply}”</> : "."}</span>
+                <span className="line-clamp-2 text-left">
+                  Carries on from {agentName(provider)}'s reply{reply ? <>: “{reply}”</> : "."}
+                </span>
               </p>
             )}
           </div>
         ) : (
           <h1 className="text-center text-[22px] font-semibold tracking-tight">
-            What should Claude work on in <span className="text-muted-foreground">{project.name}</span>?
+            What should {agentName(provider)} work on in <span className="text-muted-foreground">{project.name}</span>?
           </h1>
         )}
-        <UsageStopBanner usage={usage} stopPercent={settings.usageStopPercent} />
+        <UsageStopBanner provider={provider} usage={usage} stopPercent={settings.usageStopPercent} />
         <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
           <ComposerDropZone zone={page} disabled={submitting} />
           <ComposerAttachments />
@@ -2106,7 +2139,13 @@ function NewThread({
                 </ToggleGroup>
               )}
               <PermissionSelect pill value={mode} onChange={(permissionMode) => choose({ permissionMode })} />
-              <ModelEffortMenu model={model} onModelChange={(model) => choose({ model })} effort={effort} onEffortChange={(effort) => choose({ effort })} />
+              <ModelEffortMenu
+                model={model}
+                onModelChange={(model) => choose({ model })}
+                effort={effort}
+                onEffortChange={(effort) => choose({ effort })}
+                providers={parent ? [parent.provider] : undefined}
+              />
             </PromptInputTools>
             <div className="flex items-center gap-1">
               <VoiceInput enabled={settings.voiceModel !== "off"} disabled={submitting} context={{ projectId: project.id }} onText={insertIntoDraft(promptRef, prompt, setPrompt)} />
@@ -2494,7 +2533,7 @@ function SettingsView({
               <SettingRow
                 id="auto-title"
                 title="Name threads automatically"
-                description="Haiku names each thread, and renames it as the work moves on."
+                description="The utility model names each thread, and renames it as the work moves on."
                 details="Names you set yourself are never changed. Regenerating a name works either way."
                 compact
               >
@@ -2506,6 +2545,13 @@ function SettingsView({
                 details="Branch names for new worktrees are shorter still. Applies the next time a thread is named."
               >
                 <OptionSelect label="Name length" options={TITLE_LENGTHS} value={String(draft.titleMaxWords)} onChange={(v) => set("titleMaxWords", Number(v))} />
+              </SettingRow>
+              <SettingRow
+                title="Utility model"
+                description="Names threads, whichever provider they run with."
+                details="A fast, cheap model is enough. On a plan, its use counts toward that provider's limits."
+              >
+                <ModelSelect label="Utility model" value={draft.utilityModel} onChange={(v) => set("utilityModel", v)} />
               </SettingRow>
               <SettingRow title="Rename open threads" description="Names every thread that isn't settled again, now. Names you set are kept.">
                 <RenameOpenThreadsButton />
@@ -2633,20 +2679,20 @@ function SettingsView({
           <Card className="gap-0 py-0">
             <SettingRow
               id="usage-stop"
-              title="Stop all work near the weekly limit"
+              title="Stop a provider's work near its weekly limit"
               description={
                 onPlan
-                  ? "Stops every thread and starts nothing new until the limit resets. If usage is already past it, work stops when you save."
-                  : "Needs a claude.ai plan, once a thread has reported usage. An API key reports none."
+                  ? "Stops that provider's threads and starts none of its work until the limit resets. Other providers' threads carry on. If usage is already past it, work stops when you save."
+                  : "Needs a subscription plan, once a thread has reported usage. An API key reports none."
               }
               details={
                 onPlan &&
-                "Every thread stops, sub-agents and all, and nothing new starts (your messages, agents' messages and threads, naming) until the limit resets or you raise or turn off this setting. Usage is reported in whole points, so it can stop a point late."
+                "Each provider's threads stop, sub-agents and all, and none of its work starts (your messages, agents' messages and threads, and naming if the utility model is its) until its limit resets or you raise or turn off this setting. Usage is reported in whole points, so it can stop a point late."
               }
             >
               <OptionSelect
                 id="usage-stop"
-                label="Stop all work at"
+                label="Stop a provider's work at"
                 options={usageStopOptions(draft.usageStopPercent)}
                 value={draft.usageStopPercent === null ? "off" : String(draft.usageStopPercent)}
                 onChange={(v) => set("usageStopPercent", v === "off" ? null : Number(v))}

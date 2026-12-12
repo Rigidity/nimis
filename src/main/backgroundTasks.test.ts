@@ -3,12 +3,13 @@
 // and calls the user over once it has ended and the session is done reporting it.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { BackendOptions } from "./backend";
 import type { RunnerHooks } from "./runner";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
+import { feedSdk } from "../test/sdkEvents";
 import { RESUME_NUDGE } from "./resume";
+import { claudeEvents } from "./claude/events";
 
 type T = Awaited<ReturnType<typeof makeProject>>;
 
@@ -22,7 +23,7 @@ const alerts = (t: T, threadId: string) => t.events.filter((e) => e.type === "th
 /** Sends the thread's session a system message as if Claude Code had. */
 const sendSystem = (t: T, m: Record<string, unknown>) => {
   const { hooks } = t.runners[0] as unknown as { hooks: RunnerHooks };
-  hooks.onMessage({ uuid: crypto.randomUUID(), session_id: "s", type: "system", ...m } as unknown as SDKMessage);
+  for (const event of claudeEvents({ uuid: crypto.randomUUID(), session_id: "s", type: "system", ...m })) hooks.onEvent(event);
 };
 
 /** Lets the backend's deferred attention check run. */
@@ -37,7 +38,7 @@ const commandRanAndEnded = (t: T, id = "b1") => {
 
 /** Hands the backend a message of the main thread as if the session had sent it. */
 const feed = (t: T, threadId: string, m: Record<string, unknown>) =>
-  (t.backend as unknown as { onSdkMessage(id: string, m: unknown): void }).onSdkMessage(threadId, { uuid: crypto.randomUUID(), session_id: "s", ...m });
+  feedSdk(t.backend, threadId, { uuid: crypto.randomUUID(), session_id: "s", ...m });
 const ownTurnBegins = (t: T, threadId: string) =>
   feed(t, threadId, { type: "assistant", parent_tool_use_id: null, message: { role: "assistant", content: [{ type: "text", text: "The command finished." }] } });
 const ownTurnEnds = (t: T, threadId: string) => feed(t, threadId, { type: "result", subtype: "success", is_error: false, result: "", total_cost_usd: 0 });
@@ -411,7 +412,7 @@ describe("resuming threads whose background tasks a restart ended", () => {
   /** The texts sent to sessions from now on. The real `send` still runs. */
   const sentTexts = () => {
     const spy = vi.spyOn(FakeRunner.prototype, "send");
-    return () => spy.mock.calls.map(([content]) => (typeof content === "string" ? content : ""));
+    return () => spy.mock.calls.map(([input]) => input.text);
   };
 
   /** A thread whose turn has ended while its slow background command runs, and nimis quit; returns the backend started after. */
@@ -440,7 +441,7 @@ describe("resuming threads whose background tasks a restart ended", () => {
       uuid: expect.any(String),
       covers: [],
       turnEnded: true,
-      lostTasks: [{ id: expect.stringMatching(/^b/), type: "local_bash", description: "Run the benchmarks", command: "sleep 5 && npm run bench" }],
+      lostTasks: [{ id: expect.stringMatching(/^b/), type: "command", description: "Run the benchmarks", command: "sleep 5 && npm run bench" }],
     });
     expect(sent()).toHaveLength(1);
     expect(sent()[0]).toContain("was restarted after your last turn ended");
@@ -450,7 +451,7 @@ describe("resuming threads whose background tasks a restart ended", () => {
     expect(second.eventKinds(thread.id).filter((k) => k === "user")).toHaveLength(1);
     // The fake agent starts the command again, and the turn ends.
     await waitFor(() => second.results(thread.id).length === 2, "the resumed turn");
-    expect(second.results(thread.id).at(-1)!.user_message_uuids).toEqual([resumed.uuid]);
+    expect(second.results(thread.id).at(-1)!.answers).toEqual([resumed.uuid]);
     expect(second.store.getValue("autoResumed")).toEqual([]);
     second.backend.shutdown();
   });
@@ -590,7 +591,7 @@ describe("resuming threads whose background tasks a restart ended", () => {
     expect(second.statusOf(thread.id)).toBe("idle");
     await second.backend.resumeInterrupted();
     expect(second.runnersCreated()).toBe(0);
-    expect(second.backend.getEvents(thread.id).at(-1)!.event).toMatchObject({ kind: "error", text: expect.stringMatching(/nimis stopped all work/) });
+    expect(second.backend.getEvents(thread.id).at(-1)!.event).toMatchObject({ kind: "error", text: expect.stringMatching(/nimis stopped Claude Code's threads/) });
     expect(second.store.getValue("backgroundTasks")).toEqual({});
     second.backend.shutdown();
   });

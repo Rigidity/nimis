@@ -1,12 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { BROWSER_TOOL_PREFIX, type EffortLevel, type ForkOrigin, isCompactCommand, type PermissionMode, type PrStatus, type Thread } from "@shared/types";
-import type { MessageContent } from "../main/attachments";
+import { claudeEvents } from "../main/claude/events";
 import { NIMIS_NOTE } from "../main/prActivity";
 import { RESUME_NUDGE, type Transcript } from "../main/resume";
-import type { AgentRunner, RunnerHooks, SafetyCheck } from "../main/runner";
+import type { AgentInput, AgentRunner, RunnerHooks, SafetyCheck } from "../main/runner";
 import type { FakeGitHub, FakeItem } from "./fakeGitHub";
 
 export interface FakeRunnerOptions {
@@ -147,9 +146,9 @@ export class FakeRunner implements AgentRunner {
     this.browseUrl = options.browseUrl ?? "http://127.0.0.1:4791/browser-demo/";
   }
 
-  send(content: MessageContent, uuid: string, priority?: "next"): void {
+  send(input: AgentInput, uuid: string, priority?: "next"): void {
     // Attached images read as "[image]", so the echo shows they arrived.
-    const text = typeof content === "string" ? content : content.map((b) => (b.type === "text" ? b.text : "[image]")).join("\n");
+    const text = [...input.images.map(() => "[image]"), input.text].filter(Boolean).join("\n");
     this.queue.push({ text, uuid, priority });
     void this.drain();
   }
@@ -226,8 +225,10 @@ export class FakeRunner implements AgentRunner {
     return false;
   }
 
+  /** Sends a message as Claude Code would, through the same adapter the real runner uses. */
   private emit(message: Record<string, unknown>): void {
-    if (!this.stopped) this.hooks.onMessage({ uuid: randomUUID(), session_id: this.sessionId, ...message } as unknown as SDKMessage);
+    if (this.stopped) return;
+    for (const event of claudeEvents({ uuid: randomUUID(), session_id: this.sessionId, ...message })) this.hooks.onEvent(event);
   }
 
   private assistant(content: Record<string, unknown>[], parentToolUseId: string | null = null, fields: Record<string, unknown> = {}): void {
@@ -366,8 +367,8 @@ export class FakeRunner implements AgentRunner {
           // Read-only tools don't ask, like Claude Code in "Ask before tools" mode.
           if (name === "Bash" && this.needsApproval(name)) {
             const decision = await this.hooks.requestApproval(name, input, id, "Fake agent asks before running commands.", task.abort.signal, taskId);
-            allowed = decision.behavior === "allow";
-            if (decision.behavior === "deny") denial = decision.message;
+            allowed = decision.allow;
+            if (!decision.allow) denial = decision.message;
           }
           if (task.abort.signal.aborted) throw new Error("stopped");
           await wait(400);
@@ -521,8 +522,8 @@ export class FakeRunner implements AgentRunner {
       let denial = "";
       if (this.needsApproval(name)) {
         const decision = await this.hooks.requestApproval(name, input, id, "Fake agent asks for every tool call in this mode.", abort.signal);
-        allowed = decision.behavior === "allow";
-        if (decision.behavior === "deny") denial = decision.message;
+        allowed = decision.allow;
+        if (!decision.allow) denial = decision.message;
       }
       if (abort.signal.aborted) throw new Error("interrupted");
       await wait(300);
@@ -642,8 +643,8 @@ export class FakeRunner implements AgentRunner {
           const decision = await this.hooks.requestApproval("Bash", c.input, id, c.reason, abort.signal, undefined, c.check);
           if (abort.signal.aborted) throw new Error("interrupted");
           await wait(300);
-          const allowed = decision.behavior === "allow";
-          this.toolResult(id, allowed ? c.output : decision.behavior === "deny" ? decision.message : "", !allowed);
+          const allowed = decision.allow;
+          this.toolResult(id, decision.allow ? c.output : decision.message, !allowed);
           if (allowed) ran++;
         }
         this.assistant([{ type: "text", text: `Ran ${ran} of ${checks.length} commands.` }]);
@@ -681,19 +682,19 @@ export class FakeRunner implements AgentRunner {
         await wait(300);
         // Like the CLI, the allowed call runs with its updated input, which must still hold the questions,
         // and an answer for each of them.
-        const updated = decision.behavior === "allow" ? decision.updatedInput : undefined;
+        const updated = decision.allow ? decision.input : undefined;
         const answers = (updated?.answers ?? {}) as Record<string, unknown>;
         const invalid =
-          decision.behavior === "allow" &&
+          decision.allow &&
           (JSON.stringify(updated?.questions) !== JSON.stringify(input.questions) || input.questions.some((q) => typeof answers[q.question] !== "string" || !String(answers[q.question]).trim()));
-        if (decision.behavior === "deny") this.toolResult(id, decision.message, true);
+        if (!decision.allow) this.toolResult(id, decision.message, true);
         else if (invalid) this.toolResult(id, "InputValidationError: the answers don't match the questions asked.", true);
         else {
           const said = input.questions.map((q) => `"${q.question}"="${answers[q.question]}"`).join(", ");
           this.toolResult(id, `User has answered your questions: ${said}. You can now continue with the user's answers in mind.`, false);
         }
         await wait(300);
-        const answered = decision.behavior === "allow" && !invalid;
+        const answered = decision.allow && !invalid;
         this.assistant([
           {
             type: "text",
@@ -999,9 +1000,9 @@ function recordTranscript(sessionId: string, uuids: string[]): void {
   if (transcriptFile) writeFileSync(transcriptFile, JSON.stringify(Object.fromEntries(transcripts)));
 }
 
-/** Reads a fake session's transcript, like readTranscript in src/main/runner.ts does a real one's. */
-export async function readFakeTranscript(sessionId: string): Promise<Transcript> {
-  return { received: new Set(transcripts.get(sessionId) ?? []), compactedAt: null };
+/** Reads a fake session's transcript, like readClaudeTranscript in src/main/claude/runner.ts does a real one's. */
+export async function readFakeTranscript(thread: { sessionId: string | null }): Promise<Transcript> {
+  return { received: new Set((thread.sessionId && transcripts.get(thread.sessionId)) || []), compactedAt: null };
 }
 
 /** Keeps the fake sessions' transcripts in this file, loading what's there. */

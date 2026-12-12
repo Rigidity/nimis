@@ -1,6 +1,7 @@
 // Types shared by the main process, the preload bridge and the renderer.
 
 import type { OpenTarget } from "./openIn";
+import { type ProviderId, providerLabel } from "./providers";
 import type { ScheduleWhen } from "./schedule";
 import type { PromptTemplate, TemplateInput } from "./templates";
 
@@ -99,23 +100,7 @@ export function effortLabel(level: EffortLevel): string {
   return EFFORT_LEVELS.find((e) => e.value === level)?.label ?? level;
 }
 
-/** The latest model in each Claude family. */
-export const MODELS: { value: string; label: string }[] = [
-  { value: "claude-fable-5-2", label: "Fable 5.2" },
-  { value: "claude-opus-5-5", label: "Opus 5.5" },
-  { value: "claude-sonnet-5-5", label: "Sonnet 5.5" },
-  { value: "claude-haiku-5-5", label: "Haiku 5.5" },
-];
-
-/** Model choices, keeping a value that isn't in the list (e.g. set before the list changed) selectable. */
-export function modelOptions(current: string | null): { value: string; label: string }[] {
-  return !current || MODELS.some((m) => m.value === current) ? MODELS : [...MODELS, { value: current, label: current }];
-}
-
-/** A readable name for a model id, falling back to the id itself. */
-export function modelLabel(id: string): string {
-  return MODELS.find((m) => m.value === id)?.label ?? id;
-}
+export { allModels, modelLabel, modelOptions, PROVIDERS, providerLabel, providerOfModel, type ProviderId } from "./providers";
 
 export interface Project {
   id: string;
@@ -169,6 +154,8 @@ export interface Thread {
   worktreePath: string | null;
   branch: string | null;
   sessionId: string | null;
+  /** The coding agent the thread runs with, fixed when it's created. */
+  provider: ProviderId;
   model: string | null;
   permissionMode: PermissionMode;
   effort: EffortLevel;
@@ -370,18 +357,100 @@ export function parseSnoozeLength(text: string): number | null {
  * a thread's session was running when nimis quit, which ended it.
  */
 export interface LostTask {
-  /** Claude Code's task id. */
+  /** The session's id for the task. */
   id: string;
-  /** Claude Code's task type, such as "local_bash" or "local_agent", if it gave one. */
-  type?: string;
+  /** What kind of task it was, if the session said. */
+  type?: TaskType;
   description: string;
   /** The command, for a background Bash command whose call nimis stored. */
   command?: string;
 }
 
 /**
- * One entry in a thread's timeline. `sdk` entries hold a raw Agent SDK message;
- * the others are produced by nimis itself.
+ * An image a tool returned, as stored: the file nimis saved it to beside the database (which
+ * `NimisApi.toolImage` reads), or, in events stored before nimis kept images out of the database,
+ * its base64 data. One with neither (its data was dropped) still says there was an image.
+ */
+export interface StoredImage {
+  mediaType: string;
+  file?: string;
+  data?: string;
+}
+
+/** Part of an agent's reply: what it said, what it thought, or a tool call. */
+export type ReplyBlock =
+  | { type: "text"; text: string }
+  | { type: "reasoning"; text: string }
+  /**
+   * `name` and `input` are as the agent gave them. Claude Code's tool names (Bash, Edit, Read, Agent…)
+   * are nimis's own vocabulary: other providers' calls that do the same use the same name and input.
+   */
+  | { type: "tool"; id: string; name: string; input: unknown };
+
+/** A tool call's result. */
+export interface ToolResult {
+  /** The tool call it answers (a ReplyBlock's `id`). */
+  toolId: string;
+  /** Its text; "[image]" stands for an image that can't be shown. */
+  text: string;
+  images?: StoredImage[];
+  isError: boolean;
+  /**
+   * For a call that starts a sub-agent: `launched` when the call returned at once, leaving it running
+   * in the background (it ends later, with its task's events), and the tokens it used, when known.
+   */
+  subagent?: { launched?: true; tokens?: number };
+}
+
+/** What kind of task a session ran: a sub-agent, a background command, a workflow, or something else. */
+export type TaskType = "agent" | "command" | "workflow" | "other";
+
+/** Where a task stands, as an update or its end reports it. "paused" isn't running, but can start again. */
+export type TaskStatus = "running" | "completed" | "failed" | "stopped" | "paused";
+
+/**
+ * A task (sub-agent, background command, workflow…) the session started, reported on, or ended.
+ * "started" comes once (again if a paused task resumes), "progress" and "updated" any number of
+ * times, "ended" once it's finished. `toolId` is the tool call that started it.
+ */
+export interface TaskEvent {
+  kind: "task";
+  change: "started" | "progress" | "updated" | "ended";
+  taskId: string;
+  /** The sub-agent whose traffic this is (its tool call's id), if it isn't the thread's own. */
+  agent?: string;
+  toolId?: string;
+  /** Unknown for a provider (or an older version) that doesn't say. */
+  type?: TaskType;
+  description?: string;
+  /** A sub-agent's prompt, and what kind of sub-agent it is. */
+  prompt?: string;
+  agentType?: string;
+  /** Moved to (or started in) the background, or back out of it. */
+  background?: boolean;
+  /** Housekeeping (a watcher, say) that doesn't count as the thread working. */
+  ambient?: boolean;
+  /** The task that started this one, if one did. */
+  parentTaskId?: string;
+  status?: TaskStatus;
+  /** Why an ended task ended without the session reporting it to the agent (it tidied it away). */
+  reason?: string;
+  /** What the session said as the task ended. */
+  summary?: string;
+  error?: string;
+  /** Tokens the task has used so far. */
+  tokens?: number;
+}
+
+/** Whether a task event is about a sub-agent: one whose type says so, or that a provider gave no type for. */
+export function isAgentTask(event: Pick<TaskEvent, "type">): boolean {
+  return event.type === undefined || event.type === "agent";
+}
+
+/**
+ * One entry in a thread's timeline. The agent's own events (session, reply, tool-results, compacted,
+ * task, turn-end) are nimis's provider-neutral account of what the session did; each provider's
+ * adapter turns its messages into them. The others are produced by nimis itself.
  */
 export type ThreadEvent =
   /**
@@ -389,7 +458,40 @@ export type ThreadEvent =
    * `attachments` are the images and files sent with it; `text` can be empty when there are some.
    */
   | { kind: "user"; text: string; uuid?: string; attachments?: MessageAttachment[] }
-  | { kind: "sdk"; message: unknown }
+  /** The session started (or resumed): its id, to resume it later, and the model it reported. */
+  | { kind: "session"; sessionId: string; model: string | null }
+  /**
+   * Something the agent said: text, reasoning and tool calls, in order. `agent` is set for a
+   * sub-agent's (the tool call that started it). `id` and `sessionId` identify it in its session,
+   * where a fork is cut off. `contextTokens` is the size of the context the request that wrote it
+   * sent, when the provider says.
+   */
+  | { kind: "reply"; blocks: ReplyBlock[]; agent?: string; id?: string; sessionId?: string; contextTokens?: number }
+  /** Results of tool calls, and (`texts`) anything else said to a sub-agent, such as its prompt. */
+  | { kind: "tool-results"; results: ToolResult[]; agent?: string; texts?: string[] }
+  /**
+   * The agent compacted the conversation: summarized it to make room, by itself (`auto`) or when
+   * asked to. `preTokens` and `postTokens` are the context's size before and after, if known.
+   */
+  | { kind: "compacted"; auto: boolean; preTokens: number | null; postTokens: number | null; agent?: string }
+  | TaskEvent
+  /**
+   * A turn ended. `failure` says why one that didn't succeed failed (a stopped turn fails too; an
+   * "interrupted" event before it says so). `answers` are the uuids of the messages it answered,
+   * undefined when the provider (an older Claude Code) doesn't say. `sessionCostUsd` is what the
+   * session has cost so far at API list prices, and `turnCostUsd` what this turn did, when known.
+   */
+  | {
+      kind: "turn-end";
+      ok: boolean;
+      failure?: string;
+      agent?: string;
+      durationMs: number;
+      turns: number;
+      sessionCostUsd: number | null;
+      turnCostUsd?: number;
+      answers?: string[];
+    }
   | { kind: "setup"; stream: "stdout" | "stderr" | "info"; text: string }
   /**
    * `during: "setup"` marks a failure to create or set up the worktree (or setup cut short by a quit).
@@ -548,7 +650,13 @@ export interface Settings {
   branchPrefix: string;
   /** Directory that holds per-project worktree folders. */
   worktreesDir: string;
+  /** The model new threads use; its provider is the one they run with (see providerOfModel). */
   defaultModel: string;
+  /**
+   * The model nimis's own one-shot calls use, such as naming threads, whatever a thread runs with.
+   * On a plan its use counts toward that provider's limits.
+   */
+  utilityModel: string;
   defaultPermissionMode: PermissionMode;
   /**
    * What threads in "Bypass permissions" do with Claude Code's safety checks. Anything else asked there
@@ -602,8 +710,9 @@ export interface Settings {
   /** The terminal command when `terminal` is "custom", like `editorCommand`. */
   terminalCommand: string;
   /**
-   * Stop all work once a weekly plan limit reaches this percentage (see usageStopFor), or null for
-   * never. Has no effect with an API key, which reports no plan usage.
+   * Stop a provider's work once one of its weekly plan limits reaches this percentage (see
+   * usageStopFor), or null for never. Each provider stops on its own: the others' threads carry on.
+   * Has no effect with an API key, which reports no plan usage.
    */
   usageStopPercent: number | null;
   /** The speech model the composer's microphone transcribes with, on this machine, or "off" to hide the microphone. */
@@ -620,6 +729,8 @@ export interface CreateThreadInput {
   title?: string;
   /** "worktree" creates a new branch and worktree; "local" runs in the project root. */
   workspace: Workspace;
+  /** The coding agent to run it with: the provider of `model` when not given, else the default model's. */
+  provider?: ProviderId;
   model?: string;
   permissionMode?: PermissionMode;
   effort?: EffortLevel;
@@ -663,6 +774,9 @@ export interface Schedule {
 
 /** What the user sets on a schedule. An empty name is filled in from the prompt. */
 export type ScheduleInput = Pick<Schedule, "projectId" | "name" | "prompt" | "when" | "threadId" | "workspace" | "model" | "permissionMode" | "effort">;
+
+/** Plan usage by provider, for the providers that have reported it. */
+export type ProviderUsage = Partial<Record<ProviderId, PlanUsage>>;
 
 /** One of a claude.ai plan's usage limits, such as the 5-hour or the weekly one. */
 export interface UsageWindow {
@@ -710,6 +824,8 @@ export interface TurnUsage {
   threadExists: boolean;
   /** Null once the project is removed. */
   projectName: string | null;
+  /** The provider whose plan (or API key) the turn used. */
+  provider: ProviderId;
   /** When the turn finished. */
   at: number;
   /** What the turn cost at API list prices. On a plan it's spent from the plan's limits instead. */
@@ -775,8 +891,10 @@ export const USAGE_STOP_PERCENTS = [80, 90, 95];
 /** Whether a window is one of the plan's weekly limits: the overall one or a model's ("seven_day_opus"...). */
 const isWeeklyWindow = (id: string) => id.startsWith("seven_day");
 
-/** Why nimis has stopped all work (see usageStopFor). */
+/** Why nimis has stopped a provider's work (see usageStopFor). */
 export interface UsageStop {
+  /** The provider whose threads are stopped. */
+  provider: ProviderId;
   /** The threshold it stopped at, as a percentage (Settings.usageStopPercent). */
   percent: number;
   /** The weekly window closest to its limit, at or past the threshold. */
@@ -790,13 +908,13 @@ export interface UsageStop {
  * since the last report) has reached it. Null otherwise, and always for an API key, which reports
  * no usage. The backend and the UI both decide by this.
  */
-export function usageStopFor(usage: PlanUsage | null, percent: number | null, now: number): UsageStop | null {
+export function usageStopFor(provider: ProviderId, usage: PlanUsage | null | undefined, percent: number | null, now: number): UsageStop | null {
   if (!usage || percent === null) return null;
   const over = usageAt(usage, now).windows.filter((w) => isWeeklyWindow(w.id) && w.utilization * 100 >= percent - 1e-9);
   const window = tightestWindow({ windows: over, at: usage.at });
   if (!window) return null;
   const liftsAt = over.every((w) => w.resetsAt !== null) ? Math.max(...over.map((w) => w.resetsAt!)) : null;
-  return { percent, window, liftsAt };
+  return { provider, percent, window, liftsAt };
 }
 
 /**
@@ -804,12 +922,13 @@ export function usageStopFor(usage: PlanUsage | null, percent: number | null, no
  * message or thread, and the UI. `resetsIn` says when the limit resets ("3d 4h"), if known.
  */
 export function describeUsageStop(stop: UsageStop, resetsIn?: string): string {
-  const limit = `the ${usageWindowLabel(stop.window.id).toLowerCase()} limit`;
+  const name = providerLabel(stop.provider);
+  const limit = `${name}'s ${usageWindowLabel(stop.window.id).toLowerCase()} limit`;
   const again =
     stop.liftsAt === null
-      ? "Work can start again when you raise or turn off that setting (Claude Code didn't say when the limit resets)."
-      : `Work can start again when ${limit} resets${resetsIn ? ` in ${resetsIn}` : ""}, or when you raise or turn off that setting.`;
-  return `nimis stopped all work: ${limit} is at ${formatPercent(stop.window.utilization)}, and Settings say to stop at ${stop.percent}%. ${again}`;
+      ? `Its threads can start again when you raise or turn off that setting (${name} didn't say when the limit resets).`
+      : `Its threads can start again when ${limit} resets${resetsIn ? ` in ${resetsIn}` : ""}, or when you raise or turn off that setting.`;
+  return `nimis stopped ${name}'s threads: ${limit} is at ${formatPercent(stop.window.utilization)}, and Settings say to stop at ${stop.percent}%. ${again}`;
 }
 
 /**
@@ -1051,7 +1170,7 @@ export type BackendEvent =
   | { type: "projects-changed" }
   /** A template or snippet was added, changed or deleted, or went with its project. */
   | { type: "templates-changed" }
-  | { type: "usage-updated"; usage: PlanUsage }
+  | { type: "usage-updated"; provider: ProviderId; usage: PlanUsage }
   /** Building nimis from a branch made progress (desktop app only; not persisted). */
   | { type: "relaunch-updated"; state: RelaunchState }
   | { type: "queue-updated"; queue: ThreadQueue }
@@ -1330,8 +1449,8 @@ export interface NimisApi {
   /** Tells git to forget the listed worktrees whose folders are gone. Branches are kept. */
   pruneMissingWorktrees(): Promise<PruneResult>;
 
-  /** The plan's usage limits as last reported, or null before any session has reported them. */
-  getUsage(): Promise<PlanUsage | null>;
+  /** Each provider's plan usage as last reported; a provider none of whose sessions has reported any is left out. */
+  getUsage(): Promise<ProviderUsage>;
   /** Usage history: the turns that finished at or after `since` (ms since the epoch), oldest first. */
   getUsageHistory(since: number): Promise<TurnUsage[]>;
 
@@ -1402,27 +1521,10 @@ export interface NimisApi {
   onEvent(listener: (event: BackendEvent) => void): () => void;
 }
 
-/**
- * Whether an Agent SDK result message means the turn failed. An API error (rate limit, overload,
- * billing) ends a turn as subtype "success" with `is_error` set.
- */
-export function resultFailed(result: { subtype?: unknown; is_error?: unknown }): boolean {
-  return result.subtype !== "success" || result.is_error === true;
-}
-
-/** Why a failed turn failed, in words: "API error: …" or e.g. "error during execution". */
-export function resultFailure(result: { subtype?: unknown; result?: unknown }): string {
-  if (result.subtype === "success") return `API error${typeof result.result === "string" && result.result ? `: ${result.result.replace(/^API Error:\s*/i, "")}` : ""}`;
-  return String(result.subtype).replaceAll("_", " ");
-}
-
-/** The text blocks of an Agent SDK assistant message, joined by `separator`. */
-export function assistantText(message: unknown, separator = "\n"): string {
-  const content = (message as { message?: { content?: unknown } } | null)?.message?.content;
-  if (!Array.isArray(content)) return "";
-  return (content as { type?: unknown; text?: unknown }[])
-    .flatMap((b) => (b?.type === "text" && typeof b.text === "string" && b.text ? [b.text] : []))
-    .join(separator);
+/** The text blocks of a reply, joined by `separator`; "" for any other event. */
+export function replyText(event: ThreadEvent | null | undefined, separator = "\n"): string {
+  if (event?.kind !== "reply") return "";
+  return event.blocks.flatMap((b) => (b.type === "text" && b.text ? [b.text] : [])).join(separator);
 }
 
 /** The text of a tool_result block's content: its text blocks, "[image]" for images, JSON for anything else. */
@@ -1463,29 +1565,11 @@ export function imageBlockData(block: unknown): { shape: "source" | "mcp"; media
  */
 export type ToolImage = { kind: "inline"; url: string } | { kind: "file"; threadId: string; name: string };
 
-/**
- * A tool_result block's content split for display: the images it can show, and the text, with
- * "[image]" only for images it can't. Images come as Anthropic content blocks (`source: { type:
- * "base64", media_type, data }`) or in MCP's shape (`data`, `mimeType`); a stored one has its data
- * dropped and the name of the file nimis saved it to in `nimisImage` (see `withoutImageData`).
- */
-export function toolResultParts(content: unknown, threadId: string): { text: string; images: ToolImage[] } {
-  if (!Array.isArray(content)) return { text: toolResultText(content), images: [] };
-  const images: ToolImage[] = [];
-  const rest: unknown[] = [];
-  for (const block of content as { type?: unknown; nimisImage?: unknown }[]) {
-    if (block?.type !== "image") {
-      rest.push(block);
-      continue;
-    }
-    const image = imageBlockData(block);
-    const shown = isShownImageType(image?.mediaType);
-    if (shown && typeof block.nimisImage === "string" && block.nimisImage) images.push({ kind: "file", threadId, name: block.nimisImage });
-    else if (shown && image!.data) images.push({ kind: "inline", url: `data:${image!.mediaType};base64,${image!.data}` });
-    // One that can't be shown still says there was an image.
-    else rest.push(block);
-  }
-  return { text: toolResultText(rest), images };
+/** A stored tool result's images as the timeline shows them: files nimis saved, or inline data (older events). */
+export function toolResultImages(result: Pick<ToolResult, "images">, threadId: string): ToolImage[] {
+  return (result.images ?? []).flatMap((image): ToolImage[] =>
+    image.file ? [{ kind: "file", threadId, name: image.file }] : image.data ? [{ kind: "inline", url: `data:${image.mediaType};base64,${image.data}` }] : [],
+  );
 }
 
 /** A thread whose session is working on a turn (including waiting for an approval). */

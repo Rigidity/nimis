@@ -1,7 +1,7 @@
 // How a thread's forks and the thread it was forked from are shown. Kept free of React so it can be
 // unit tested.
 
-import { assistantText, type StoredEvent, type Thread } from "@shared/types";
+import { replyText as textOf, type StoredEvent, type Thread } from "@shared/types";
 
 /** A fork of the thread on screen: `seq` is the reply it was forked after. */
 export type ForkRef = { id: string; title: string; seq: number };
@@ -36,7 +36,7 @@ export function forksByReply(forks: readonly ForkRef[]): Map<number, ForkRef[]> 
 /** The text of the reply stored at `seq`, or null if there's none there. */
 export function replyText(events: readonly StoredEvent[], seq: number): string | null {
   const event = events.find((e) => e.seq === seq)?.event;
-  return (event?.kind === "sdk" && assistantText(event.message, "\n\n").trim()) || null;
+  return textOf(event, "\n\n").trim() || null;
 }
 
 /**
