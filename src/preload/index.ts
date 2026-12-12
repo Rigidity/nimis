@@ -60,6 +60,7 @@ const api: NimisApi = {
   navigateBrowser: call("navigateBrowser"),
   closeBrowser: call("closeBrowser"),
   placeBrowser: call("placeBrowser"),
+  setBrowserViewport: call("setBrowserViewport"),
   getUsage: call("getUsage"),
   getUsageHistory: call("getUsageHistory"),
   getSettings: call("getSettings"),

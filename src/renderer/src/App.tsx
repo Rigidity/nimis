@@ -1,4 +1,4 @@
-import { AlarmClock, AlarmClockOff, ArrowUp, CalendarClock, ChevronDown, ChevronRight, CircleCheck, Cpu, FileDiff, FolderPlus, GitBranch, GitFork, Globe, HardDrive, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowUp, CalendarClock, ChevronDown, ChevronRight, CircleCheck, Cpu, FileDiff, FolderPlus, GitBranch, GitFork, Globe, HardDrive, MessageSquare, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { type CSSProperties, type DragEvent, Fragment, memo, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { FileUIPart } from "ai";
@@ -70,6 +70,7 @@ import { activity, count as countOf, waitingOnUser } from "./activity";
 import { CommandPalette, type ThreadCommands } from "./CommandPalette";
 import { shortcutFor, shortcutLabel } from "./shortcuts";
 import { ChangeCounts, ChangesPanel, useChangesPanel } from "./ChangesPanel";
+import { type PanelChange, type PanelId, type PanelState, panelActionLabel, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelPlacement, useThreadTab } from "./panelLayout";
 import { useChangeTotals } from "./changeTotals";
 import { ActivitySummary } from "./ActivitySummary";
 import { useAttentionAlerts, useWindowFocused } from "./alerts";
@@ -1361,6 +1362,26 @@ function ComposerSend({ threadId, busy, canSend, hasText }: { threadId: string; 
   );
 }
 
+const TAB_LABELS: Record<ThreadTab, { label: string; icon: ReactNode }> = {
+  chat: { label: "Chat", icon: <MessageSquare /> },
+  changes: { label: "Changes", icon: <FileDiff /> },
+  browser: { label: "Browser", icon: <Globe /> },
+};
+
+/** Switches the thread between its chat and the panels open in tabs of their own. */
+function ThreadTabs({ tabs, shown, onShow }: { tabs: ThreadTab[]; shown: ThreadTab; onShow: (tab: ThreadTab) => void }) {
+  return (
+    <ToggleGroup type="single" variant="outline" size="sm" className="no-drag" value={shown} onValueChange={(v) => v && onShow(v as ThreadTab)} aria-label="Tabs">
+      {tabs.map((t) => (
+        <ToggleGroupItem key={t} value={t} className="h-7 gap-1.5 px-2.5 text-xs [&_svg]:size-3.5!">
+          {TAB_LABELS[t].icon}
+          {TAB_LABELS[t].label}
+        </ToggleGroupItem>
+      ))}
+    </ToggleGroup>
+  );
+}
+
 /**
  * Memoized: the app re-renders on every thread's updates, and this only needs to for its own.
  */
@@ -1412,15 +1433,39 @@ const ThreadView = memo(function ThreadView({
   const browser = useBrowserPanel(thread.id);
   const [changesOpen, setChangesOpen] = useChangesPanel(thread.id);
   const changeTotals = useChangeTotals(thread.id);
-  // One side panel at a time, so the chat keeps its room: opening one hides the other, and the browser
-  // opening by itself (a page Claude opened) takes the place of the changes.
-  const showChanges = (open: boolean) => {
-    if (open) browser.setOpen(false);
-    setChangesOpen(open);
+  // Each panel sits beside the chat or in a tab of its own (see panelLayout).
+  const [changesPlacement, setChangesPlacement] = usePanelPlacement("changes");
+  const [browserPlacement, setBrowserPlacement] = usePanelPlacement("browser");
+  const [tab, setTab] = useThreadTab(thread.id);
+  const panelState: PanelState = { changesOpen, browserOpen: browser.open, changes: changesPlacement, browser: browserPlacement, tab };
+  const apply = (change: PanelChange) => {
+    if (change.changesOpen !== undefined) setChangesOpen(change.changesOpen);
+    if (change.browserOpen !== undefined) browser.setOpen(change.browserOpen);
+    if (change.tab !== undefined) setTab(change.tab);
   };
+  const showChanges = (open: boolean) => apply(showPanel(panelState, "changes", open));
+  const showBrowser = (open: boolean) => apply(showPanel(panelState, "browser", open));
+  /** Moves a panel beside the chat or into a tab, showing it there. */
+  const place = (id: PanelId, inTab: boolean) => {
+    const placement = inTab ? "tab" : "side";
+    (id === "changes" ? setChangesPlacement : setBrowserPlacement)(placement);
+    apply(showPanel({ ...panelState, [id]: placement }, id, true));
+  };
+  const toggle = (id: PanelId) => apply(togglePanel(panelState, id).change);
+  const panels = panelLayout(panelState);
+  /** The panel on screen: beside the chat, or in place of it on its own tab. */
+  const panel = panels.shown === "chat" ? panels.side : panels.shown;
+  // The browser opening by itself (a page Claude opened) hides the changes beside the chat as
+  // opening it would, but leaves the chat on screen and the browser free to close with its page.
   useEffect(() => {
-    if (browser.open) setChangesOpen(false);
+    if (browser.open) apply({ changesOpen: showPanel(panelState, "browser", true).changesOpen });
   }, [browser.open]);
+  // A tab whose panel closed by itself (the page closed, even while the thread was off screen) is
+  // forgotten, so it doesn't come back on screen when the panel reopens. Not before the browser's
+  // state has loaded, when it only looks closed.
+  useEffect(() => {
+    if (browser.known && panels.shown !== tab) setTab(panels.shown);
+  }, [browser.known, panels.shown, tab]);
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [removeWorktree, setRemoveWorktree] = useState(true);
@@ -1448,7 +1493,8 @@ const ThreadView = memo(function ThreadView({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const el = composer.current;
-      if (!el || el.disabled) return;
+      // Not while another tab hides the chat.
+      if (!el || el.disabled || !el.offsetParent) return;
       const { key, ctrlKey, metaKey, isComposing } = e;
       const target = e.target instanceof Element ? e.target : null;
       if (!shouldFocusComposer({ key, ctrlKey, metaKey, isComposing, target })) return;
@@ -1462,7 +1508,7 @@ const ThreadView = memo(function ThreadView({
   }, []);
   // What the command palette can do here, kept current as the browser panel opens and closes.
   useEffect(() => {
-    commands.current = { threadId: thread.id, rename: () => setRenaming(true), browserOpen: browser.open, setBrowserOpen: browser.setOpen };
+    commands.current = { threadId: thread.id, rename: () => setRenaming(true), browserAction: togglePanel(panelState, "browser").action, toggleBrowser: () => toggle("browser") };
   });
   useEffect(
     () => () => {
@@ -1561,6 +1607,7 @@ const ThreadView = memo(function ThreadView({
             <LinkChips threadId={thread.id} links={thread.links} repo={repo} />
           </div>
         </div>
+        {panels.tabs.length > 1 && <ThreadTabs tabs={panels.tabs} shown={panels.shown} onShow={setTab} />}
         <IconButton
           label={latestForkPoint === null ? "Fork (once a turn has finished)" : "Fork from the latest reply"}
           onClick={() => latestForkPoint !== null && forkAt(latestForkPoint)}
@@ -1568,20 +1615,14 @@ const ThreadView = memo(function ThreadView({
         >
           <GitFork />
         </IconButton>
-        <IconButton
-          label={changesOpen ? "Hide changes" : "Show changes"}
-          onClick={() => showChanges(!changesOpen)}
-          className={cn(changesOpen && "bg-accent text-foreground")}
-        >
-          <FileDiff />
-        </IconButton>
-        <IconButton
-          label={browser.open ? "Hide browser" : "Show browser"}
-          onClick={() => browser.setOpen(!browser.open)}
-          className={cn(browser.open && "bg-accent text-foreground")}
-        >
-          <Globe />
-        </IconButton>
+        {(["changes", "browser"] as const).map((id) => {
+          const { action } = togglePanel(panelState, id);
+          return (
+            <IconButton key={id} label={panelActionLabel(action, id)} onClick={() => toggle(id)} className={cn(action !== "show" && "bg-accent text-foreground")}>
+              {TAB_LABELS[id].icon}
+            </IconButton>
+          );
+        })}
         {thread.settledAt === null &&
           (thread.snoozedUntil === null ? (
             <SnoozeMenu thread={thread} settings={settings} disabled={removing || thread.status === "awaiting-approval"} />
@@ -1604,46 +1645,59 @@ const ThreadView = memo(function ThreadView({
         </IconButton>
       </header>
 
-      <LinksContext.Provider value={linksContext}>
-        <Timeline
-          threadId={thread.id}
-          loaded={loaded}
-          onError={showError}
-          events={events}
-          approvals={approvals}
-          running={busy}
-          settingUp={settingUp}
-          focus={focus}
-          forkSeqs={forkSeqs}
-          forks={family?.forks ?? NO_FORKS}
-          onFork={forkAt}
-          onOpenThread={onOpenThread}
-        />
-      </LinksContext.Provider>
-
-      <div className="col-start-1 px-6 pb-5">
-        <div className="mx-auto max-w-3xl">
-          {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
-          {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
-          <QueuePanel key={thread.id} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
-          <UsageStopBanner usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
-          <Composer
+      {/* Kept mounted (its scroll, the composer's draft) while another tab hides it. */}
+      <div className={panels.shown === "chat" ? "contents" : "hidden"}>
+        <LinksContext.Provider value={linksContext}>
+          <Timeline
             threadId={thread.id}
-            permissionMode={thread.permissionMode}
-            effort={thread.effort}
-            busy={busy}
-            canSend={canSend}
-            placeholder={composerPlaceholder()}
-            textareaRef={composer}
-            voice={!!settings && settings.voiceModel !== "off"}
-            snippets={snippets}
+            loaded={loaded}
+            onError={showError}
+            events={events}
+            approvals={approvals}
+            running={busy}
+            settingUp={settingUp}
+            focus={focus}
+            forkSeqs={forkSeqs}
+            forks={family?.forks ?? NO_FORKS}
+            onFork={forkAt}
+            onOpenThread={onOpenThread}
           />
+        </LinksContext.Provider>
+
+        <div className="col-start-1 px-6 pb-5">
+          <div className="mx-auto max-w-3xl">
+            {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
+            {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
+            <QueuePanel key={thread.id} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
+            <UsageStopBanner usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
+            <Composer
+              threadId={thread.id}
+              permissionMode={thread.permissionMode}
+              effort={thread.effort}
+              busy={busy}
+              canSend={canSend}
+              placeholder={composerPlaceholder()}
+              textareaRef={composer}
+              voice={!!settings && settings.voiceModel !== "off"}
+              snippets={snippets}
+            />
+          </div>
         </div>
       </div>
-      {(browser.open || changesOpen) && (
-        <div className="col-start-2 row-span-2 row-start-2 flex min-h-0">
-          {changesOpen && !browser.open && <ChangesPanel thread={thread} onHide={() => setChangesOpen(false)} />}
-          {browser.open && <BrowserPanel threadId={thread.id} state={browser.state} onHide={() => browser.setOpen(false)} onError={showError} />}
+      {panel && (
+        <div className={cn("row-span-2 row-start-2 flex min-h-0", panels.shown === "chat" ? "col-start-2" : "col-span-2 col-start-1")}>
+          {panel === "changes" ? (
+            <ChangesPanel thread={thread} tab={panels.shown === "changes"} onPlacement={(inTab) => place("changes", inTab)} onHide={() => showChanges(false)} />
+          ) : (
+            <BrowserPanel
+              threadId={thread.id}
+              state={browser.state}
+              tab={panels.shown === "browser"}
+              onPlacement={(inTab) => place("browser", inTab)}
+              onHide={() => showBrowser(false)}
+              onError={showError}
+            />
+          )}
         </div>
       )}
 
@@ -2255,14 +2309,14 @@ function SettingsView({
         <SettingRow
           id="auto-settle-merged"
           title="Settle threads when their PRs are done"
-          description="Settles a thread once every PR linked to it has been merged or closed, when it isn't working on anything. nimis checks linked issues and PRs with your gh login every few minutes and after each turn. Linking a PR that's already merged doesn't settle a thread."
+          description="Settles a thread once every PR linked to it has been merged or closed, when it isn't working on anything. nimis checks linked issues and PRs with your gh login every minute (every 20 seconds while a PR's checks run) and after each turn. Linking a PR that's already merged doesn't settle a thread."
         >
           <Checkbox id="auto-settle-merged" checked={draft.autoSettleMerged} onCheckedChange={(v) => set("autoSettleMerged", v === true)} />
         </SettingRow>
         <SettingRow
           id="notify-pr-activity"
-          title="Tell threads about failed checks and review comments"
-          description="When checks fail, a reviewer requests changes or new review comments arrive on a PR a thread is implementing (opened from its branch, or marked as implementing by you or an agent), nimis sends the thread a message about it, so it can fix them. Each message starts a turn. Checks and reviews show on linked PRs either way."
+          title="Tell threads about failed checks, review comments and conflicts"
+          description="When checks fail, a reviewer requests changes, new review comments arrive or the base branch moves on and conflicts with a PR a thread is implementing (opened from its branch, or marked as implementing by you or an agent), nimis sends the thread a message about it, so it can fix them. Each message starts a turn. Checks, reviews and conflicts show on linked PRs either way, and a new conflict calls you over to the thread when this is off."
         >
           <Checkbox id="notify-pr-activity" checked={draft.notifyPrActivity} onCheckedChange={(v) => set("notifyPrActivity", v === true)} />
         </SettingRow>

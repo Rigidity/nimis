@@ -86,6 +86,7 @@ export function installHttpBridge(): void {
     navigateBrowser: fn("navigateBrowser"),
     closeBrowser: fn("closeBrowser"),
     placeBrowser: fn("placeBrowser"),
+    setBrowserViewport: fn("setBrowserViewport"),
     getUsage: fn("getUsage"),
     getUsageHistory: fn("getUsageHistory"),
     getSettings: fn("getSettings"),

@@ -9,7 +9,7 @@ export interface FakeItem extends Omit<GitHubItem, "pr"> {
 }
 
 /** A PR with no checks and no reviews. */
-const NO_STATUS: PrStatus = { head: null, checks: null, failed: [], running: 0, review: null, unresolved: 0 };
+const NO_STATUS: PrStatus = { head: null, checks: null, failed: [], running: 0, review: null, unresolved: 0, conflicts: false };
 
 export interface FakeGitHubOptions {
   /** The repository the fake agent opens its PRs in. Default "octo/demo". */
@@ -21,8 +21,8 @@ export interface FakeGitHubOptions {
 /**
  * A stand-in for GitHub, so link states, CI and review status, PR discovery and auto-settle can be
  * exercised without gh or a network. The fake agent opens, merges and closes PRs in it ("openpr",
- * "mergepr", "closepr") and plays CI and reviewers on them ("redci", "greenci", "changesreq",
- * "approvepr"), and tests change it directly.
+ * "mergepr", "closepr") and plays CI, reviewers and the base branch on them ("redci", "greenci",
+ * "changesreq", "approvepr", "conflictpr", "resolvepr"), and tests change it directly.
  */
 export class FakeGitHub implements GitHub {
   readonly repo: string;
@@ -77,7 +77,7 @@ export class FakeGitHub implements GitHub {
   openPr(head: string, title: string): FakeItem {
     const items = this.repos.get(this.repo.toLowerCase());
     const number = Math.max(0, ...(items ? items.keys() : [])) + 1;
-    const status: PrStatus = { head: "c1", checks: "pending", failed: [], running: 2, review: "review-required", unresolved: 0 };
+    const status: PrStatus = { head: "c1", checks: "pending", failed: [], running: 2, review: "review-required", unresolved: 0, conflicts: false };
     return this.put(this.repo, { kind: "github-pr", number, title, state: "open", head, status });
   }
 

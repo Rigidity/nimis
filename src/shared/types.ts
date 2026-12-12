@@ -263,6 +263,11 @@ export interface PrStatus {
   review: ReviewState | null;
   /** Review threads not resolved yet (of the first 100). */
   unresolved: number;
+  /**
+   * Whether it conflicts with its base branch: true or false once GitHub has worked it out, null while
+   * it hasn't (it does so lazily, after the base or head moves). Missing in statuses stored before nimis asked.
+   */
+  conflicts?: boolean | null;
 }
 
 /** What the thread is doing with the linked item. */
@@ -572,8 +577,9 @@ export interface Settings {
   /** Settle a thread once every PR linked to it has been merged or closed (seen happen, not already so when linked). */
   autoSettleMerged: boolean;
   /**
-   * Send a thread a message when checks fail, or new review comments arrive, on a PR it's
-   * implementing, so it can fix them. Off by default, since each message starts a turn.
+   * Send a thread a message when checks fail, new review comments arrive, or it starts to conflict
+   * with its base branch, on a PR it's implementing, so it can fix them. Off by default, since each
+   * message starts a turn.
    */
   notifyPrActivity: boolean;
   /** The lengths a thread can be snoozed for, in minutes, shortest first. */
@@ -825,6 +831,65 @@ export interface BrowserState {
    * in an iframe itself (the browser sandbox).
    */
   display: "native" | "frame";
+  /** How wide the page lays out; see BrowserViewport. */
+  viewport: BrowserViewport;
+}
+
+/**
+ * How wide a thread's page lays out, whatever the size of the panel showing it. "desktop" is at least
+ * DESKTOP_VIEWPORT_WIDTH CSS pixels, scaled down to fit a narrower panel and as wide as a wider one;
+ * "fit" is as wide as the panel, at full size; a number is exactly that many CSS pixels, scaled down
+ * to fit a narrower panel and centred in a wider one.
+ */
+export type BrowserViewport = "desktop" | "fit" | number;
+
+export const DESKTOP_VIEWPORT_WIDTH = 1280;
+/** The widths a viewport may be set to, in CSS pixels. */
+export const MIN_VIEWPORT_WIDTH = 240;
+export const MAX_VIEWPORT_WIDTH = 3840;
+/** The smallest a page can be scaled (Chromium's lowest zoom). */
+const MIN_PAGE_ZOOM = 0.25;
+
+/** Whether `value` is a viewport a page may be set to. */
+export function isBrowserViewport(value: unknown): value is BrowserViewport {
+  return value === "desktop" || value === "fit" || (Number.isInteger(value) && (value as number) >= MIN_VIEWPORT_WIDTH && (value as number) <= MAX_VIEWPORT_WIDTH);
+}
+
+/**
+ * Where a page with this viewport shows in a panel `width` × `height` CSS pixels, relative to the
+ * panel's top left, and the zoom it's drawn at. The page lays out at `width / zoom` × `height / zoom`.
+ */
+export function viewportLayout(width: number, height: number, viewport: BrowserViewport): BrowserRect & { zoom: number } {
+  if (viewport === "fit" || width <= 0) return { x: 0, y: 0, width, height, zoom: 1 };
+  const target = viewport === "desktop" ? DESKTOP_VIEWPORT_WIDTH : viewport;
+  const zoom = Math.min(1, Math.max(MIN_PAGE_ZOOM, width / target));
+  if (viewport === "desktop") return { x: 0, y: 0, width, height, zoom };
+  const shown = Math.min(width, Math.round(target * zoom));
+  return { x: Math.floor((width - shown) / 2), y: 0, width: shown, height, zoom };
+}
+
+/**
+ * Where a host that draws the page itself puts it for a panel at `rect` (in the renderer's CSS
+ * pixels), in window pixels, and the page's zoom, given the window's own zoom. The page lays out at
+ * the same size as viewportLayout gives at any window zoom, as an iframe in the panel would, except
+ * where that would take the page's zoom below Chromium's quarter: there it lays out narrower.
+ */
+export function placePage(rect: BrowserRect, windowZoom: number, viewport: BrowserViewport): BrowserRect & { zoom: number } {
+  const fit = viewportLayout(rect.width, rect.height, viewport);
+  return {
+    x: Math.round((rect.x + fit.x) * windowZoom),
+    y: Math.round((rect.y + fit.y) * windowZoom),
+    width: Math.max(1, Math.round(fit.width * windowZoom)),
+    height: Math.max(1, Math.round(fit.height * windowZoom)),
+    zoom: Math.max(MIN_PAGE_ZOOM, fit.zoom * windowZoom),
+  };
+}
+
+/** A viewport's name, for the agent ("Desktop (1280 px or wider)", "390 px wide"). */
+export function viewportLabel(viewport: BrowserViewport): string {
+  if (viewport === "desktop") return `Desktop (${DESKTOP_VIEWPORT_WIDTH} px or wider)`;
+  if (viewport === "fit") return "Fit the panel";
+  return `${viewport} px wide`;
 }
 
 /**
@@ -1005,7 +1070,7 @@ export interface TaskCounts {
   otherTasks: number;
 }
 
-export type AttentionReason = "finished" | "failed" | "approval" | "snooze-ended";
+export type AttentionReason = "finished" | "failed" | "approval" | "snooze-ended" | "pr-conflict";
 
 /** Building nimis from a branch to relaunch into it (see src/main/relaunch.ts). */
 export type RelaunchState =
@@ -1210,6 +1275,8 @@ export interface NimisApi {
    * page themselves ("native") use it; elsewhere it does nothing.
    */
   placeBrowser(threadId: string, rect: BrowserRect | null): Promise<void>;
+  /** Sets how wide the thread's page lays out. */
+  setBrowserViewport(threadId: string, viewport: BrowserViewport): Promise<void>;
 
   /** Every schedule, soonest next run first; paused and finished ones last. */
   listSchedules(): Promise<Schedule[]>;
