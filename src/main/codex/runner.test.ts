@@ -8,7 +8,7 @@ import { codexInput } from "./events";
 import { CodexRunner, codexPolicy, gitDirs, patchInside, readCodexTranscript } from "./runner";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
-import { makeRepo, sh, tempDir } from "../../test/helpers";
+import { makeProject, makeRepo, sh, tempDir, waitFor } from "../../test/helpers";
 
 const thread: Thread = {
   id: "t",
@@ -350,29 +350,60 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
-  it("sends a steered message again when the turn ended before Codex took it, or ends it after a Stop", async () => {
-    for (const stop of [false, true]) {
+  it("ends a turn once Codex has answered its steers: taken ones close with it, turned-down ones go next unless Stop was pressed", async () => {
+    const cases = [
+      { stop: false, accepted: true, answers: ["m1", "m2"], resent: false },
+      { stop: false, accepted: false, answers: ["m1"], resent: true },
+      { stop: true, accepted: true, answers: ["m1", "m2"], resent: false },
+      { stop: true, accepted: false, answers: ["m1", "m2"], resent: false },
+    ];
+    for (const c of cases) {
       const { server, runner, records } = setup();
-      let accept!: () => void;
-      server.handle("turn/steer", () => new Promise((resolve) => (accept = () => resolve({}))));
+      let answer!: () => void;
+      server.handle("turn/steer", () => new Promise((resolve, reject) => (answer = () => (c.accepted ? resolve({ turnId: "turn-a" }) : reject(new Error("no active turn"))))));
       runner.send({ text: "go", images: [] }, "m1");
       await tick();
       server.notify("turn/started", { threadId: "codex-thread", turn: { id: "turn-a" } });
+      server.notify("item/started", { threadId: "codex-thread", item: { type: "userMessage", id: "u1", clientId: "m1", content: [] } });
       runner.send({ text: "also", images: [] }, "m2", "next");
       await tick();
-      if (stop) await runner.interrupt();
-      server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn-a", status: stop ? "interrupted" : "completed" } });
-      accept();
+      if (c.stop) await runner.interrupt();
+      expect(server.count("turn/interrupt"), JSON.stringify(c)).toBe(c.stop ? 1 : 0);
+      server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn-a", status: c.stop ? "interrupted" : "completed" } });
+      await tick();
+      // The turn's end waits for Codex to say whether it took m2.
+      expect(records().filter((r) => r.kind === "turn-end"), JSON.stringify(c)).toEqual([]);
+      // Stop pressed now finds the turn over: there's nothing to interrupt.
+      if (c.stop) await runner.interrupt();
+      expect(server.count("turn/interrupt")).toBe(c.stop ? 1 : 0);
+      answer();
       await tick();
       await tick();
-      if (stop) {
-        expect(server.count("turn/start")).toBe(1);
-        expect(records().at(-1)).toMatchObject({ kind: "turn-end", failure: "Interrupted.", answers: ["m2"] });
-      } else {
-        expect(server.last("turn/start")).toMatchObject({ clientUserMessageId: "m2" });
-      }
+      expect(records().filter((r) => r.kind === "turn-end"), JSON.stringify(c)).toEqual([expect.objectContaining({ answers: c.answers })]);
+      expect(server.count("turn/start"), JSON.stringify(c)).toBe(c.resent ? 2 : 1);
+      if (c.resent) expect(server.last("turn/start")).toMatchObject({ clientUserMessageId: "m2" });
       await runner.stop();
     }
+  });
+
+  it("queues a message sent to go next while the turn's end waits on a steer", async () => {
+    const { server, runner } = setup();
+    let answer!: () => void;
+    server.handle("turn/steer", () => new Promise((resolve) => (answer = () => resolve({ turnId: "turn-a" }))));
+    runner.send({ text: "go", images: [] }, "m1");
+    await tick();
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "turn-a" } });
+    runner.send({ text: "also", images: [] }, "m2", "next");
+    await tick();
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn-a", status: "completed" } });
+    runner.send({ text: "later", images: [] }, "m3", "next");
+    await tick();
+    expect(server.count("turn/steer")).toBe(1);
+    answer();
+    await tick();
+    await tick();
+    expect(server.last("turn/start")).toMatchObject({ clientUserMessageId: "m3" });
+    await runner.stop();
   });
 
   it("takes patches inside the thread's folder without asking in Accept edits, and asks about others", async () => {
@@ -589,5 +620,37 @@ describe("readCodexTranscript", () => {
       },
     });
     expect(await readCodexTranscript("gone", "/work", () => server)).toEqual({ received: new Set(), compactedAt: null });
+  });
+});
+
+describe("a Codex thread in the backend", () => {
+  it("ends idle, stopped once, when Stop is pressed while a steer waits on Codex", async () => {
+    const server = new FakeCodexServer();
+    let accept!: () => void;
+    server.handle("turn/steer", () => new Promise((resolve) => (accept = () => resolve({ turnId: "turn-a" }))));
+    server.handle("turn/start", () => ({ turn: { id: "turn-a" } }));
+    server.handle("turn/interrupt", () => {
+      setTimeout(() => server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn-a", status: "interrupted" } }), 5);
+      return {};
+    });
+    const t = await makeProject({ runner: (th, hooks) => new CodexRunner(th, hooks, () => server, async () => []), backend: { findAgent: () => "/opt/codex" } });
+    await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    const created = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local", provider: "codex" });
+    await waitFor(() => server.count("turn/start") === 1, "the first turn");
+    const m1 = (server.last("turn/start") as { clientUserMessageId: string }).clientUserMessageId;
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "turn-a" } });
+    server.notify("item/started", { threadId: "codex-thread", item: { type: "userMessage", id: "u1", clientId: m1, content: [] } });
+    await waitFor(() => t.statusOf(created.id) === "running", "running");
+    t.backend.sendMessage(created.id, "also");
+    await t.backend.sendQueuedMessage(t.backend.getQueue(created.id).items.at(-1)!.id, "steer");
+    await waitFor(() => server.count("turn/steer") === 1, "the steer");
+    await t.backend.interruptThread(created.id);
+    await new Promise((r) => setTimeout(r, 50));
+    accept();
+    await waitFor(() => t.statusOf(created.id) === "idle", "idle");
+    expect(t.thread(created.id)?.error).toBeNull();
+    expect(t.results(created.id)).toHaveLength(1);
+    expect(t.backend.getEvents(created.id).filter((e) => e.event.kind === "interrupted")).toHaveLength(1);
+    t.backend.shutdown();
   });
 });

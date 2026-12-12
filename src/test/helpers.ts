@@ -12,6 +12,7 @@ import { FakeRunner, type FakeRunnerOptions, readFakeTranscript } from "../sandb
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import type { Titler } from "../main/titler";
+import type { AgentRunner, RunnerHooks } from "../main/runner";
 
 const identity = ["-c", "user.name=nimis test", "-c", "user.email=test@localhost", "-c", "commit.gpgsign=false"];
 
@@ -115,6 +116,8 @@ export interface BackendTestOptions {
   github?: FakeGitHub;
   backend?: BackendOptions;
   fake?: FakeRunnerOptions;
+  /** Runs sessions with another runner than the fake agent (a Codex runner on a fake app server, say). */
+  runner?: (thread: Thread, hooks: RunnerHooks) => AgentRunner;
   /** Called with every event the backend emits, after it's recorded in `events`. */
   onEvent?: (event: BackendEvent) => void;
 }
@@ -139,6 +142,7 @@ export async function makeBackend(dir: string, options: BackendTestOptions = {})
     options.onEvent?.(e);
   }, (thread, hooks) => {
     runnerThreads.push(thread);
+    if (options.runner) return options.runner(thread, hooks);
     const runner = new FakeRunner(thread, hooks, { timeScale: 0.02, github, ...options.fake });
     runners.push(runner);
     return runner;
