@@ -96,6 +96,8 @@ export function useBackendState() {
           break;
         case "thread-attention":
           break; // An alert; handled by useAttentionAlerts.
+        case "speech-updated":
+          break; // Handled by useSpeechState (VoiceInput.tsx).
         case "open-thread":
           break; // Handled by App.
         case "schedules-changed":

@@ -8,6 +8,7 @@ import { ElectronBrowserHost } from "./electronBrowser";
 import { Notifier, ThreadOpener, withNotifications } from "./notifications";
 import { launch } from "./openIn";
 import { defaultRunRoot, readDatabaseState, Relauncher, removePidFile, writePidFile } from "./relaunch";
+import { WhisperCppSpeech } from "./speech";
 
 let mainWindow: BrowserWindow | null = null;
 let backend: Backend;
@@ -17,6 +18,7 @@ const browser = new ElectronBrowserHost(
   () => mainWindow,
   (threadId, state) => emit({ type: "browser-updated", threadId, state }),
 );
+let speech: WhisperCppSpeech | undefined;
 const runRoot = defaultRunRoot();
 const databaseFile = () => join(app.getPath("userData"), "nimis.db");
 /** How long a new nimis waits for the one it replaces to finish quitting and let go of the lock. */
@@ -152,6 +154,7 @@ function registerIpc(): void {
     },
     launch,
     relaunch: relauncher,
+    speech: speech!,
   }), notifier, opener);
   for (const [name, fn] of Object.entries(handlers)) {
     ipcMain.handle(`nimis:${name}`, (_e, ...args) => (fn as (...a: unknown[]) => unknown)(...args));
@@ -192,6 +195,11 @@ app.whenReady().then(async () => {
   writePidFile(runRoot, { pid: process.pid, dir: app.getAppPath() });
   if (process.platform === "darwin") app.dock?.setIcon(iconFile());
   backend = new Backend(store, emit, undefined, undefined, undefined, { browser, imagesDir: join(app.getPath("userData"), "images") });
+  // Models are downloaded the first time voice input is used; whisper-server starts with the first recording.
+  speech = new WhisperCppSpeech({
+    modelsDir: join(app.getPath("userData"), "models"),
+    emit: (state) => emit({ type: "speech-updated", state }),
+  });
   registerIpc();
   createWindow();
   void backend.resumeInterrupted();
@@ -204,6 +212,7 @@ app.on("before-quit", () => {
   quitting = true;
   notifier.clearAll();
   backend?.shutdown();
+  speech?.close();
 });
 app.on("will-quit", () => removePidFile(runRoot, process.pid));
 app.on("window-all-closed", () => {

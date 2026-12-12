@@ -55,3 +55,15 @@ export function clockTime(ms: number, now = Date.now()): string {
   if (days < 7) return `${at.toLocaleDateString(undefined, { weekday: "short" })} ${time}`;
   return `${at.toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${time}`;
 }
+
+/** The current time, updated every `intervalMs` (a second by default) while `active`. */
+export function useNow(active: boolean, intervalMs = 1000): number {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(timer);
+  }, [active, intervalMs]);
+  return now;
+}

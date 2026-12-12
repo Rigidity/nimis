@@ -47,6 +47,43 @@ export const BYPASS_ASKS: { value: BypassAsks; label: string }[] = [
   { value: "reject", label: "Reject them" },
 ];
 
+/**
+ * The Whisper model voice input transcribes with (see src/main/speech.ts), or "off". whisper.cpp runs
+ * it on this machine; it's downloaded from Hugging Face the first time it's used.
+ */
+export type VoiceModel = "off" | SpeechModel;
+
+/** A speech model voice input can load: a VoiceModel other than "off". */
+export type SpeechModel = "turbo" | "turbo-any" | "base.en";
+
+/** The choices Settings offers for Settings.voiceModel, with their download sizes. */
+export const VOICE_MODELS: { value: VoiceModel; label: string }[] = [
+  { value: "turbo", label: "Turbo, English (574 MB)" },
+  { value: "turbo-any", label: "Turbo, any language (574 MB)" },
+  { value: "base.en", label: "Base, English: faster, less accurate (148 MB)" },
+  { value: "off", label: "Off" },
+];
+
+/** What a recording is for: the thread it's a reply to, or the project a new thread is for. */
+export interface SpeechContext {
+  threadId?: string;
+  projectId?: string;
+}
+
+/** Where the speech model is (see src/main/speech.ts). Not persisted. */
+export type SpeechState =
+  /** Nothing loaded: never used yet, or unloaded after a while unused. */
+  | { status: "idle" }
+  /** whisper.cpp isn't installed, so there's nothing to run a model with. `error` says how to install it. */
+  | { status: "unavailable"; error: string }
+  /** Downloading the model, `loaded` of `total` bytes so far. */
+  | { status: "downloading"; model: SpeechModel; loaded: number; total: number }
+  /** Loading it from disk into memory. */
+  | { status: "loading"; model: SpeechModel }
+  | { status: "ready"; model: SpeechModel }
+  /** It couldn't be downloaded or loaded; the next recording tries again. */
+  | { status: "failed"; model: SpeechModel; error: string };
+
 export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
 /** How much Claude thinks before answering. A model without a level runs at the nearest one it has. */
@@ -569,6 +606,10 @@ export interface Settings {
    * never. Has no effect with an API key, which reports no plan usage.
    */
   usageStopPercent: number | null;
+  /** The speech model the composer's microphone transcribes with, on this machine, or "off" to hide the microphone. */
+  voiceModel: VoiceModel;
+  /** Words voice input should know how to spell (names, identifiers, jargon), comma-separated. */
+  voiceVocabulary: string;
 }
 
 export interface CreateThreadInput {
@@ -1009,6 +1050,8 @@ export type BackendEvent =
    * tool call wants approval, or its snooze ended. For alerts (a sound, a bounce); the thread's state arrives as thread-updated.
    */
   | { type: "thread-attention"; threadId: string; reason: AttentionReason }
+  /** The voice input model started or finished downloading or loading, or failed. Not persisted. */
+  | { type: "speech-updated"; state: SpeechState }
   /** Show this thread: the user clicked its notification (desktop app only; not persisted). */
   | { type: "open-thread"; threadId: string };
 
@@ -1261,6 +1304,21 @@ export interface NimisApi {
   buildForRelaunch(branch: string): Promise<void>;
   /** Quits and starts the build that's ready. Rejects if it has a warning other than `confirmed`, the one the user agreed to. */
   relaunch(confirmed: string | null): Promise<void>;
+
+  /** Where the speech model for voice input is. */
+  speechState(): Promise<SpeechState>;
+  /**
+   * Starts getting the voice input model ready (downloading it the first time), so it's loaded by the
+   * time the recording that's starting ends. Returns without waiting for that, but rejects at once if
+   * voice input is off or whisper.cpp isn't installed.
+   */
+  prepareSpeech(): Promise<void>;
+  /**
+   * Transcribes a recording on this machine with the voice input model, waiting for it to be ready.
+   * `audio` is base64 of 16 kHz mono 16-bit little-endian PCM (see encodePcm16). `context` names the
+   * thread or project it's for, whose names (with Settings' vocabulary) help Whisper spell what's said.
+   */
+  transcribe(audio: string, context?: SpeechContext): Promise<string>;
 
   onEvent(listener: (event: BackendEvent) => void): () => void;
 }

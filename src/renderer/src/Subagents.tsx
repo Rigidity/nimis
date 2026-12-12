@@ -2,7 +2,8 @@
 // that shows one's whole chat. Timeline.tsx renders the chat itself and the card in the timeline.
 
 import { Bot, CheckCircle, ChevronRight, CircleStop, Clock, Square, SquareArrowDown, XCircle } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useState } from "react";
+import { useNow } from "./time";
 import { StatusBadge } from "@/components/ai-elements/tool";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -30,18 +31,6 @@ const SUBAGENT_STATUS: Record<SubagentStatus, { label: string; icon: ReactNode }
 
 export function SubagentStatusBadge({ status }: { status: SubagentStatus }) {
   return <StatusBadge {...SUBAGENT_STATUS[status]} />;
-}
-
-/** The current time, updated every second while `active`. */
-function useNow(active: boolean): number {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!active) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [active]);
-  return now;
 }
 
 function formatElapsed(ms: number): string {

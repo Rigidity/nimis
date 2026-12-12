@@ -21,6 +21,14 @@ export function findOnPath(name: string, path = process.env.PATH ?? ""): string 
   return null;
 }
 
+/** Where Homebrew installs commands: not on nimis's PATH when it's started from the Dock rather than a shell. */
+const HOMEBREW_BINS = ["/opt/homebrew/bin", "/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin"];
+
+/** Finds `name` on `path`, then in Homebrew's folders (or `fallback`). Null if it's in neither. */
+export function findCommand(name: string, path = process.env.PATH ?? "", fallback = HOMEBREW_BINS): string | null {
+  return findOnPath(name, path) ?? findOnPath(name, fallback.join(":"));
+}
+
 const resolved = new Map<string, string>();
 
 /**

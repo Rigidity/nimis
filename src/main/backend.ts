@@ -35,6 +35,7 @@ import {
   type ThreadQueue,
   cleanupDueAt,
   BYPASS_ASKS,
+  VOICE_MODELS,
   DEFAULT_SNOOZE_MINUTES,
   MAX_SNOOZE_MINUTES,
   MAX_SNOOZE_OPTIONS,
@@ -330,6 +331,8 @@ export const DEFAULT_SETTINGS: Settings = {
   terminal: TERMINALS[0]!.id,
   terminalCommand: "",
   usageStopPercent: null,
+  voiceModel: "turbo",
+  voiceVocabulary: "",
 };
 
 /**
@@ -1152,8 +1155,13 @@ export class Backend {
 
   getSettings(): Settings {
     const settings = this.store.getSettings(DEFAULT_SETTINGS);
-    // "" meant "Claude Code's default", which is no longer offered.
-    return { ...settings, defaultModel: settings.defaultModel || DEFAULT_SETTINGS.defaultModel };
+    return {
+      ...settings,
+      // "" meant "Claude Code's default", which is no longer offered.
+      defaultModel: settings.defaultModel || DEFAULT_SETTINGS.defaultModel,
+      // A speech model nimis no longer offers falls back to the default.
+      voiceModel: VOICE_MODELS.some((o) => o.value === settings.voiceModel) ? settings.voiceModel : DEFAULT_SETTINGS.voiceModel,
+    };
   }
 
   async updateSettings(patch: Partial<Settings>): Promise<Settings> {
@@ -1175,6 +1183,9 @@ export class Backend {
     }
     if (patch.bypassAsks !== undefined && !BYPASS_ASKS.some((o) => o.value === patch.bypassAsks)) {
       throw new Error(`"${patch.bypassAsks}" isn't one of the choices for calls asked about in bypass mode.`);
+    }
+    if (patch.voiceModel !== undefined && !VOICE_MODELS.some((o) => o.value === patch.voiceModel)) {
+      throw new Error(`"${patch.voiceModel}" isn't one of the speech models nimis offers.`);
     }
     const merged = { ...this.getSettings(), ...patch };
     for (const key of ["editor", "terminal"] as const) {

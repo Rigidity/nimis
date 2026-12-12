@@ -4,6 +4,8 @@
 //   npm run sandbox                 real Claude Code sessions (new threads default to Haiku)
 //   npm run sandbox -- --fake       scripted fake agent (no tokens; see fakeRunner.ts)
 //   npm run sandbox -- --fake --api-key   the fake acts like an API key login: no plan usage
+//   npm run sandbox -- --fake --speech-fail   voice input's model fails to download (see fakeSpeech.ts)
+//   npm run sandbox -- --fake --speech-missing   voice input acts as if whisper.cpp isn't installed
 //   npm run sandbox -- --port 4800 --dir .sandbox-other
 //
 // All state (database, demo repo, worktrees) lives in the --dir folder, .sandbox by default.
@@ -24,7 +26,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { createServer as createViteServer } from "vite";
 import { rendererConfig, rendererRoot } from "../../renderer.vite";
-import type { BackendEvent } from "@shared/types";
+import type { BackendEvent, SpeechState } from "@shared/types";
 import { createHandlers } from "../main/api";
 import { Backend, DEFAULT_SETTINGS } from "../main/backend";
 import { Store } from "../main/db";
@@ -34,6 +36,8 @@ import { fakeRelauncher } from "./fakeRelaunch";
 import { DEMO_PAGES, FakeBrowserHost } from "./fakeBrowser";
 import { FakeRunner, readFakeTranscript, useFakeTranscriptFile } from "./fakeRunner";
 import { FakeTitler } from "./fakeTitler";
+import { FakeSpeech } from "./fakeSpeech";
+import { WhisperCppSpeech } from "../main/speech";
 import { listenOnFreePort, lockFolder, portFree } from "./instance";
 
 const root = resolve(import.meta.dirname, "../..");
@@ -42,6 +46,8 @@ const { values: args } = parseArgs({
   options: {
     fake: { type: "boolean", default: process.env.NIMIS_FAKE_AGENT === "1" },
     "api-key": { type: "boolean", default: false },
+    "speech-fail": { type: "boolean", default: false },
+    "speech-missing": { type: "boolean", default: false },
     port: { type: "string", default: process.env.NIMIS_SANDBOX_PORT },
     dir: { type: "string", default: process.env.NIMIS_SANDBOX_DIR ?? join(root, ".sandbox") },
   },
@@ -135,6 +141,11 @@ if (backend.listProjects().length === 0) {
 
 // Only the fake sandbox can relaunch, and only pretend to (see fakeRelaunch.ts); the real one has nothing to relaunch.
 const relauncher = args.fake ? fakeRelauncher(join(dir, "relaunch"), root, join(dir, "nimis.db"), (state) => emit({ type: "relaunch-updated", state })) : null;
+// The fake sandbox pretends to transcribe; the real one runs whisper.cpp, with its models in the data folder.
+const emitSpeech = (state: SpeechState) => emit({ type: "speech-updated", state });
+const speech = args.fake
+  ? new FakeSpeech(emitSpeech, undefined, args["speech-missing"] ? "missing" : args["speech-fail"] ? "fail" : null)
+  : new WhisperCppSpeech({ modelsDir: join(dir, "models"), emit: emitSpeech });
 const handlers = createHandlers(backend, {
   // Browsers can't open a native folder picker; the HTTP bridge asks for a path and calls addProjectAtPath.
   pickDirectory: async () => null,
@@ -143,6 +154,7 @@ const handlers = createHandlers(backend, {
   // Nor editors and terminals.
   launch: async (command) => console.log(`[sandbox] ${command.file} ${command.args.join(" ")} ignored`),
   relaunch: relauncher ?? undefined,
+  speech,
 });
 const calls: Record<string, (...a: unknown[]) => unknown> = {
   ...(handlers as Record<string, (...a: unknown[]) => unknown>),
@@ -252,6 +264,8 @@ void backend.resumeInterrupted();
 
 const shutdown = () => {
   backend.shutdown();
+  // whisper-server is a process of its own, which would outlive the sandbox with its model loaded.
+  speech.close();
   for (const res of clients) res.end();
   void vite.close();
   server.close(() => process.exit(0));

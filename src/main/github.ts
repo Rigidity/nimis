@@ -6,7 +6,7 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import type { ChecksState, FailedCheck, GitHubState, PrStatus, ReviewState } from "@shared/types";
-import { findOnPath } from "./commands";
+import { findCommand } from "./commands";
 import { githubFields } from "./links";
 
 export interface GitHubItem {
@@ -121,9 +121,6 @@ const PRS_PER_HEAD = 5;
 
 /** How long one gh call may take. */
 const GH_TIMEOUT_MS = 30_000;
-
-/** Where gh usually is, for an app started from the Finder or Dock, whose PATH has only the system folders. */
-const GH_PLACES = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/home/linuxbrew/.linuxbrew/bin/gh"];
 
 /** How many checks and review threads per PR to look at. */
 const PER_PR = 100;
@@ -313,7 +310,7 @@ export class GhCli implements GitHub {
    * searches the PATH on the main thread (see `command`).
    */
   private ghPath(): string {
-    this.path ??= findOnPath("gh") ?? GH_PLACES.find((p) => existsSync(p)) ?? "gh";
+    this.path ??= findCommand("gh") ?? "gh";
     return this.path;
   }
 }

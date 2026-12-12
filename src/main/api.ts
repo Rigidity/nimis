@@ -17,10 +17,14 @@ import type {
   QueueSend,
   ScheduleInput,
   Settings,
+  SpeechContext,
+  SpeechModel,
 } from "@shared/types";
 import type { Backend } from "./backend";
+import { decodePcm16 } from "@shared/pcm";
 import { openCommand, type OpenCommand } from "./openIn";
 import type { Relauncher } from "./relaunch";
+import type { SpeechEngine } from "./speech";
 
 /** What differs between hosts: the Electron app uses native dialogs, the browser sandbox does not. */
 export interface HostServices {
@@ -30,6 +34,28 @@ export interface HostServices {
   launch(command: OpenCommand): Promise<void>;
   /** Running nimis from a branch, where the host can: the Electron app, and the fake sandbox (pretending). */
   relaunch?: Pick<Relauncher, "info" | "build" | "relaunch">;
+  /** What transcribes voice input: whisper.cpp, or a stand-in in the fake sandbox. */
+  speech: SpeechEngine;
+}
+
+/** The speech model Settings chose for voice input. Throws if voice input is off. */
+function voiceModel(backend: Backend): SpeechModel {
+  const model = backend.getSettings().voiceModel;
+  if (model === "off") throw new Error("Voice input is off in Settings.");
+  return model;
+}
+
+/**
+ * The text Whisper is given ahead of a recording, which steers its spelling toward these words: the
+ * vocabulary from Settings, then the project's and thread's names. Whisper reads only the last 224
+ * tokens or so of it, so it's kept short, and the vocabulary goes first so it's never cut.
+ */
+export function speechPrompt(backend: Backend, context: SpeechContext = {}): string {
+  const thread = context.threadId ? backend.getThread(context.threadId) : null;
+  const projectId = context.projectId ?? thread?.projectId;
+  const project = projectId ? backend.listProjects().find((p) => p.id === projectId) : undefined;
+  const parts = [backend.getSettings().voiceVocabulary.trim(), project?.name, thread?.title].filter((s): s is string => !!s?.trim());
+  return parts.join(", ").slice(0, 600);
 }
 
 const noRelaunch = () => Promise.reject(new Error("Relaunching is only possible in the nimis app."));
@@ -133,5 +159,10 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     relaunchInfo: () => host.relaunch?.info() ?? Promise.resolve(null),
     buildForRelaunch: (branch: string) => host.relaunch?.build(branch) ?? noRelaunch(),
     relaunch: (confirmed: string | null) => host.relaunch?.relaunch(confirmed) ?? noRelaunch(),
+
+    speechState: async () => host.speech.state(),
+    prepareSpeech: async () => host.speech.prepare(voiceModel(backend)),
+    transcribe: async (audio: string, context?: SpeechContext) =>
+      host.speech.transcribe(voiceModel(backend), decodePcm16(audio), speechPrompt(backend, context)),
   };
 }
