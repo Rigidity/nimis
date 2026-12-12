@@ -188,7 +188,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
     ),
     tool(
       "set_viewport",
-      `Sets how wide the page lays out: "desktop" (${DESKTOP_VIEWPORT_WIDTH} CSS pixels or more, the default), a width in CSS pixels (390 for a phone, 768 for a tablet), or "fit" (as wide as the user's panel, which is often narrow). The user's panel scales the page to fit, and screenshots show the page at the width it lays out at.`,
+      `Sets how wide the page lays out: "desktop" (${DESKTOP_VIEWPORT_WIDTH} CSS pixels or more, the default), a width in CSS pixels (390 for a phone, 768 for a tablet), or "fit" (as wide as the user's panel, which is often narrow). The user's panel scales the page to fit. Except for "fit", the page is no taller than a real screen that wide (5:4 for desktop, so 1280×1024 at 1280 wide; a phone or tablet in portrait), and screenshots show it at the size it lays out at.`,
       {
         width: z
           .union([z.enum(["desktop", "fit"]), z.number().int().min(MIN_VIEWPORT_WIDTH).max(MAX_VIEWPORT_WIDTH)])
@@ -197,6 +197,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
       run(async ({ width }: { width: BrowserViewport }) => {
         if (!isBrowserViewport(width)) return failure(`The width is "desktop", "fit" or a whole number from ${MIN_VIEWPORT_WIDTH} to ${MAX_VIEWPORT_WIDTH}.`);
         host.setViewport(threadId, width);
+        await host.settle(threadId);
         return text(`The page's viewport is now: ${viewportLabel(width)}.`);
       }),
     ),

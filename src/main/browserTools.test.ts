@@ -142,15 +142,23 @@ describe("browser tools", () => {
     const { host, call } = setup();
     await call("navigate", { url: `${BASE}browser-demo/` });
     expect(host.state("t1")?.viewport).toBe("desktop");
+    // It doesn't answer until the page has laid out at its new size.
+    let settled = false;
+    host.settle = async () => {
+      await new Promise((r) => setTimeout(r, 10));
+      settled = true;
+    };
     expect((await call("set_viewport", { width: 390 })).text).toBe("The page's viewport is now: 390 px wide.");
+    expect(settled).toBe(true);
     expect(host.state("t1")?.viewport).toBe(390);
     expect((await call("snapshot")).text).toContain("Viewport: 390×800");
     await call("set_viewport", { width: "fit" });
     expect(host.state("t1")?.viewport).toBe("fit");
     host.place("t1", { x: 0, y: 0, width: 560, height: 700 });
-    expect((await call("snapshot")).text).toContain("Viewport: 560×800");
+    expect((await call("snapshot")).text).toContain("Viewport: 560×700");
     await call("set_viewport", { width: "desktop" });
-    expect((await call("snapshot")).text).toContain("Viewport: 1280×800");
+    // A desktop page in a tall, narrow panel is no taller than a 5:4 screen, not 1280×1600.
+    expect((await call("snapshot")).text).toContain("Viewport: 1280×1024");
     // The schema refuses these before the handler runs; the handler refuses them too.
     for (const width of [12, 390.5, "mobile"]) expect((await call("set_viewport", { width })).isError).toBe(true);
     expect(host.state("t1")?.viewport).toBe("desktop");

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { normalizeUrl } from "@shared/types";
-import { acceptsDialog, allowedBrowserUrl, awaitLoad, allowsNavigation, CONSOLE_LIMIT, keyEventParams, popupTarget, pushConsole } from "./browser";
+import { acceptsDialog, allowedBrowserUrl, awaitLoad, allowsNavigation, CONSOLE_LIMIT, keyEventParams, laidOut, popupTarget, pushConsole, sameShape } from "./browser";
 import { PAGE_SCRIPT, pageCall } from "./browserPage";
 
 describe("normalizeUrl", () => {
@@ -121,5 +121,27 @@ describe("the page helper script", () => {
     const call = pageCall("point", { ref: 'e1"); alert(1); ("' });
     expect(() => new Function(call)).not.toThrow();
     expect(call.endsWith('globalThis.__nimis.point({"ref":"e1\\"); alert(1); (\\""})')).toBe(true);
+  });
+});
+
+describe("taking a screenshot of a resized page", () => {
+  it("waits until the page lays out in the bounds and zoom it was given", () => {
+    // A 541×433 view at a 1280 px desktop width (zoom 541 / 1280).
+    const zoom = 541 / 1280;
+    expect(laidOut({ width: 1280, height: 1024 }, { width: 541, height: 433 }, zoom)).toBe(true);
+    // Still at the old zoom and height, or the old width at the new zoom: not yet.
+    expect(laidOut({ width: 1280, height: 2058 }, { width: 541, height: 433 }, zoom)).toBe(false);
+    expect(laidOut({ width: 541, height: 870 }, { width: 390, height: 845 }, 1)).toBe(false);
+    // With the window zoomed to 125% the page's zoom carries it, and so do the bounds.
+    expect(laidOut({ width: 1280, height: 1024 }, { width: 676, height: 541 }, (541 / 1280) * 1.25)).toBe(true);
+  });
+
+  it("knows a frame drawn at the old size by its shape", () => {
+    // Captured in device pixels at twice the size: the same shape.
+    expect(sameShape({ width: 1082, height: 866 }, { width: 1280, height: 1024 })).toBe(true);
+    // The tall desktop frame from before a cap or a switch to a phone width.
+    expect(sameShape({ width: 1082, height: 1740 }, { width: 1280, height: 1024 })).toBe(false);
+    expect(sameShape({ width: 1082, height: 1740 }, { width: 390, height: 845 })).toBe(false);
+    expect(sameShape({ width: 0, height: 0 }, { width: 390, height: 845 })).toBe(false);
   });
 });

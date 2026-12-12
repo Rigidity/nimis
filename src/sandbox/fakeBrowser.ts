@@ -206,7 +206,7 @@ export class FakeBrowserHost implements BrowserHost {
     const page = this.page(threadId);
     const url = page.history[page.index];
     page.refs = new Map();
-    const lines = [`Page: ${page.title || "(untitled)"}`, `URL: ${url}`, `Viewport: ${this.layoutWidth(page)}×800, scrolled to 0 (the sandbox's stand-in browser)`, ""];
+    const lines = [`Page: ${page.title || "(untitled)"}`, `URL: ${url}`, `Viewport: ${this.layoutSize(page)}, scrolled to 0 (the sandbox's stand-in browser)`, ""];
     const body = page.html.replace(/<(script|style|head|noscript|template)\b[\s\S]*?<\/\1>/gi, "");
     // Headings, links, buttons, fields and text, in the order they appear.
     const pattern = /<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>|<a\b([^>]*)>([\s\S]*?)<\/a>|<button\b([^>]*)>([\s\S]*?)<\/button>|<(input|textarea|select)\b([^>]*)>|<[^>]*>|([^<]+)/gi;
@@ -225,10 +225,10 @@ export class FakeBrowserHost implements BrowserHost {
     return lines.join("\n");
   }
 
-  /** The width the page lays out at, as the real host would give it: the panel's width for "fit". */
-  private layoutWidth(page: FakePage): number {
-    const { width, zoom } = viewportLayout(page.rect?.width ?? DESKTOP_VIEWPORT_WIDTH, 800, page.viewport);
-    return Math.round(width / zoom);
+  /** The size the page lays out at, as the real host would give it ("1280×800"): the panel's width for "fit". */
+  private layoutSize(page: FakePage): string {
+    const { width, height, zoom } = viewportLayout(page.rect?.width ?? DESKTOP_VIEWPORT_WIDTH, page.rect?.height ?? 800, page.viewport);
+    return `${Math.round(width / zoom)}×${Math.round(height / zoom)}`;
   }
 
   private addRef(page: FakePage, lines: string[], el: Element): void {
@@ -297,6 +297,8 @@ export class FakeBrowserHost implements BrowserHost {
     page.viewport = viewport;
     this.changed(threadId);
   }
+
+  async settle(): Promise<void> {}
 
   private page(threadId: string): FakePage {
     const page = this.pages.get(threadId);

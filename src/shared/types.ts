@@ -839,7 +839,8 @@ export interface BrowserState {
  * How wide a thread's page lays out, whatever the size of the panel showing it. "desktop" is at least
  * DESKTOP_VIEWPORT_WIDTH CSS pixels, scaled down to fit a narrower panel and as wide as a wider one;
  * "fit" is as wide as the panel, at full size; a number is exactly that many CSS pixels, scaled down
- * to fit a narrower panel and centred in a wider one.
+ * to fit a narrower panel and centred in a wider one. A fixed width ("desktop" or a number) is no
+ * taller than maxViewportHeight.
  */
 export type BrowserViewport = "desktop" | "fit" | number;
 
@@ -856,16 +857,29 @@ export function isBrowserViewport(value: unknown): value is BrowserViewport {
 }
 
 /**
+ * The tallest a fixed-width page laid out `width` CSS pixels wide gets, as a real screen of that width
+ * would be: a phone in portrait (19.5:9) below 600, a tablet in portrait (4:3) below 1024, and a
+ * monitor no squarer than 5:4 from there. A "desktop" page is always a monitor, even when a tiny panel
+ * lays it out narrower than 1024 (at the lowest zoom). Without it a fixed-width page in a tall, narrow panel would lay out
+ * far taller than any screen (1280×2058, say), and screenshots of it would be mostly empty.
+ */
+export function maxViewportHeight(width: number, viewport: BrowserViewport): number {
+  return Math.round(width * (viewport === "desktop" || width >= 1024 ? 4 / 5 : width < 600 ? 19.5 / 9 : 4 / 3));
+}
+
+/**
  * Where a page with this viewport shows in a panel `width` × `height` CSS pixels, relative to the
  * panel's top left, and the zoom it's drawn at. The page lays out at `width / zoom` × `height / zoom`.
+ * A fixed-width page ("desktop" or a number) is no taller than maxViewportHeight, at the top of a
+ * panel that's taller still; "fit" always fills the panel.
  */
 export function viewportLayout(width: number, height: number, viewport: BrowserViewport): BrowserRect & { zoom: number } {
   if (viewport === "fit" || width <= 0) return { x: 0, y: 0, width, height, zoom: 1 };
   const target = viewport === "desktop" ? DESKTOP_VIEWPORT_WIDTH : viewport;
   const zoom = Math.min(1, Math.max(MIN_PAGE_ZOOM, width / target));
-  if (viewport === "desktop") return { x: 0, y: 0, width, height, zoom };
-  const shown = Math.min(width, Math.round(target * zoom));
-  return { x: Math.floor((width - shown) / 2), y: 0, width: shown, height, zoom };
+  const shown = viewport === "desktop" ? width : Math.min(width, Math.round(target * zoom));
+  const tallest = Math.round(maxViewportHeight(shown / zoom, viewport) * zoom);
+  return { x: Math.floor((width - shown) / 2), y: 0, width: shown, height: Math.min(height, tallest), zoom };
 }
 
 /**
