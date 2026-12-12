@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import type { ProviderId } from "@shared/providers";
 import { OptionSelect } from "./OptionSelect";
 
 // Form pieces and buttons shared by the new-thread page, Settings, the sidebar and Schedules.
@@ -18,8 +19,9 @@ export function EffortSelect(props: { value: EffortLevel; onChange: (effort: Eff
   return <OptionSelect label="Reasoning effort" icon={<Brain className="size-3.5" />} options={EFFORT_LEVELS} {...props} />;
 }
 
-export function ModelSelect({ label = "Model", ...props }: { value: string; onChange: (model: string) => void; label?: string }) {
-  return <OptionSelect label={label} options={modelOptions(props.value)} {...props} />;
+/** The models of `providers` (the ones the user has turned on), by provider when there's more than one. */
+export function ModelSelect({ label = "Model", providers, ...props }: { value: string; onChange: (model: string) => void; label?: string; providers: readonly ProviderId[] }) {
+  return <OptionSelect label={label} options={modelOptions(props.value, providers)} {...props} />;
 }
 
 export function FormPage({ title, subtitle, children }: { title: string; subtitle: ReactNode; children: ReactNode }) {

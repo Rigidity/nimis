@@ -67,6 +67,7 @@ const api: NimisApi = {
   getUsage: call("getUsage"),
   getUsageHistory: call("getUsageHistory"),
   getSettings: call("getSettings"),
+  providerStatus: call("providerStatus"),
   updateSettings: call("updateSettings"),
   listSchedules: call("listSchedules"),
   createSchedule: call("createSchedule"),

@@ -2,7 +2,7 @@
 // decide by this, so a control a provider has no equivalent for is hidden or refused the same way.
 
 /** Which coding agent runs a thread. A thread's provider is fixed when it's created. */
-export type ProviderId = "claude";
+export type ProviderId = "claude" | "codex";
 
 export interface ModelChoice {
   value: string;
@@ -25,6 +25,8 @@ export interface ProviderInfo {
   agent: string;
   /** Its current models, best first. A thread can use a model that isn't listed (see modelOptions). */
   models: ModelChoice[];
+  /** How its model ids start, so a model it doesn't list yet is still known to be its own. */
+  modelPrefixes: string[];
   /** The model new threads use until the user picks one. */
   defaultModel: string;
   /** A fast, cheap model for one-shot calls such as naming threads. */
@@ -43,9 +45,32 @@ export const PROVIDERS: Record<ProviderId, ProviderInfo> = {
       { value: "claude-sonnet-5-5", label: "Sonnet 5.5" },
       { value: "claude-haiku-5-5", label: "Haiku 5.5" },
     ],
+    modelPrefixes: ["claude-"],
     defaultModel: "claude-opus-5-5",
     utilityModel: "claude-haiku-5-5",
     capabilities: { fork: true, compact: true },
+  },
+  codex: {
+    id: "codex",
+    label: "Codex",
+    agent: "Codex",
+    // As Codex's app server lists them (model/list), newest first.
+    models: [
+      { value: "gpt-6.3-astra", label: "GPT-6.3-Astra" },
+      { value: "gpt-6.2-sol", label: "GPT-6.2-Sol" },
+      { value: "gpt-6.2-astra", label: "GPT-6.2-Astra" },
+      { value: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
+      { value: "gpt-6.1-sol", label: "GPT-6.1-Sol" },
+      { value: "gpt-6-astra", label: "GPT-6-Astra" },
+      { value: "gpt-6-sol", label: "GPT-6-Sol" },
+      { value: "gpt-6-luna", label: "GPT-6-Luna" },
+      { value: "gpt-5.6-luna", label: "GPT-5.6-Luna" },
+    ],
+    modelPrefixes: ["gpt-", "codex-", "o1", "o3", "o4"],
+    defaultModel: "gpt-6.3-astra",
+    utilityModel: "gpt-6-luna",
+    // Codex forks by turn, not by reply, which nimis's fork points don't map onto yet.
+    capabilities: { fork: false, compact: true },
   },
 };
 
@@ -63,15 +88,38 @@ function listingProvider(model: string): ProviderId | null {
   return PROVIDER_IDS.find((id) => PROVIDERS[id].models.some((m) => m.value === model)) ?? null;
 }
 
-/** The provider a model belongs to: the one that lists it, or failing that DEFAULT_PROVIDER. */
-export function providerOfModel(model: string | null | undefined): ProviderId {
-  return (model && listingProvider(model)) || DEFAULT_PROVIDER;
+/** The provider whose model ids look like this one, for a model none of them lists. */
+function prefixProvider(model: string): ProviderId | null {
+  return PROVIDER_IDS.find((id) => PROVIDERS[id].modelPrefixes.some((prefix) => model.startsWith(prefix))) ?? null;
 }
 
-/** Whether a thread on `provider` can use `model`: one it lists, or one no provider lists (a model newer than nimis, say). */
+/** The provider a model belongs to: the one that lists it, the one its id looks like, or failing that DEFAULT_PROVIDER. */
+export function providerOfModel(model: string | null | undefined): ProviderId {
+  return (model && (listingProvider(model) ?? prefixProvider(model))) || DEFAULT_PROVIDER;
+}
+
+/**
+ * Whether a thread on `provider` can use `model`: one it lists or whose id looks like its own, or one
+ * that no provider claims (a model newer than nimis, say).
+ */
 export function modelFits(model: string, provider: ProviderId): boolean {
-  const listed = listingProvider(model);
-  return listed === null || listed === provider;
+  const owner = listingProvider(model) ?? prefixProvider(model);
+  return owner === null || owner === provider;
+}
+
+/**
+ * The providers the user runs threads with (Settings.providers), as known ids in nimis's order; the
+ * default provider when none are.
+ */
+export function enabledProviders(value: unknown): ProviderId[] {
+  const given = Array.isArray(value) ? value : [];
+  const ids = PROVIDER_IDS.filter((id) => given.includes(id));
+  return ids.length ? ids : [DEFAULT_PROVIDER];
+}
+
+/** `model` if it belongs to one of `providers`, else the first one's own `kind` of model. */
+export function enabledModel(model: string, providers: readonly ProviderId[], kind: "defaultModel" | "utilityModel"): string {
+  return providers.includes(providerOfModel(model)) ? model : PROVIDERS[providers[0] ?? DEFAULT_PROVIDER][kind];
 }
 
 export function providerLabel(id: ProviderId): string {
@@ -94,12 +142,13 @@ export function allModels(): ModelChoice[] {
 
 /**
  * Each of `providers`' models (every provider by default), by provider, keeping `current` selectable
- * when no provider lists it (set before the list changed, say): it goes with the default provider's,
- * or the first one shown.
+ * when no provider lists it (set before the list changed, say): it goes with the provider it belongs
+ * to (see providerOfModel), or the first one shown.
  */
 export function modelGroups(current: string | null, providers: readonly ProviderId[] = PROVIDER_IDS): { provider: ProviderId; models: ModelChoice[] }[] {
   const unlisted = current && !listingProvider(current) ? current : null;
-  const home = providers.includes(DEFAULT_PROVIDER) ? DEFAULT_PROVIDER : providers[0];
+  const owner = providerOfModel(unlisted);
+  const home = providers.includes(owner) ? owner : providers[0];
   return providers.map((provider) => ({
     provider,
     models: [...PROVIDERS[provider].models, ...(unlisted && provider === home ? [{ value: unlisted, label: unlisted }] : [])],
@@ -109,7 +158,10 @@ export function modelGroups(current: string | null, providers: readonly Provider
 /** modelGroups as one list for a select, each named with its agent when there's more than one ("Codex · GPT-5.5"). */
 export function modelOptions(current: string | null, providers: readonly ProviderId[] = PROVIDER_IDS): ModelChoice[] {
   return modelGroups(current, providers).flatMap(({ provider, models }) =>
-    models.map(({ value, label }) => ({ value, label: providers.length > 1 ? `${agentName(provider)} · ${label}` : label })),
+    models.map(({ value, label }) => ({
+      value,
+      label: providers.length > 1 ? `${agentName(provider)} · ${label}` : label,
+    })),
   );
 }
 

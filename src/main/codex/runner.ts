@@ -1,0 +1,494 @@
+// Runs a thread's Codex session through Codex's app server (`codex app-server`), one server process
+// per thread, signed in the way the user's Codex CLI is.
+
+import { z } from "zod";
+import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
+import { isCompactCommand } from "@shared/types";
+import { QUESTION_TOOL } from "@shared/questions";
+import { PATCH_TOOL } from "@shared/tools";
+import type { Transcript } from "../resume";
+import {
+  type AgentEvent,
+  type AgentInput,
+  type AgentRunner,
+  type AgentToolResult,
+  type ApprovalDecision,
+  forkPrompt,
+  type RunnerHooks,
+  type ToolServer,
+} from "../runner";
+import { CodexEvents, isObj, type Json, mcpName, rateLimitWindows, shellCommand, toolBlock } from "./events";
+import { CodexConnection, CodexRpcError, processTransport, type TransportFactory } from "./rpc";
+
+
+/** How Codex is told to ask and sandbox in each of nimis's permission modes. */
+export function codexPolicy(mode: PermissionMode, cwd: string): { approvalPolicy: string; sandbox: string; sandboxPolicy: Json } {
+  // Claude Code's commands reach the network; Codex's do the same, so a thread behaves alike on either.
+  const workspace = {
+    type: "workspaceWrite",
+    writableRoots: [cwd],
+    networkAccess: true,
+    excludeTmpdirEnvVar: false,
+    excludeSlashTmp: false,
+  };
+  switch (mode) {
+    case "default":
+      // Asks before anything that isn't a known-safe read.
+      return {
+        approvalPolicy: "untrusted",
+        sandbox: "workspace-write",
+        sandboxPolicy: workspace,
+      };
+    case "acceptEdits":
+    case "auto":
+      // Works in the worktree without asking; asks to go beyond it.
+      return {
+        approvalPolicy: "on-request",
+        sandbox: "workspace-write",
+        sandboxPolicy: workspace,
+      };
+    case "plan":
+      return {
+        approvalPolicy: "on-request",
+        sandbox: "read-only",
+        sandboxPolicy: { type: "readOnly", networkAccess: true },
+      };
+    case "bypassPermissions":
+      return {
+        approvalPolicy: "never",
+        sandbox: "danger-full-access",
+        sandboxPolicy: { type: "dangerFullAccess" },
+      };
+  }
+}
+
+/** A tool server's tools as Codex's dynamic tools, in a namespace named after the server. */
+export function dynamicTools(servers: ToolServer[]): Json[] {
+  return servers.map((server) => ({
+    type: "namespace",
+    name: server.name,
+    description: server.instructions,
+    tools: server.tools.map((t) => ({
+      type: "function",
+      name: t.name,
+      description: t.description,
+      inputSchema: z.toJSONSchema(z.object(t.shape)),
+    })),
+  }));
+}
+
+/** What the session is told on top of Codex's own instructions: how to use nimis's tools, and a fork's whereabouts. */
+function developerInstructions(thread: Thread, servers: ToolServer[]): string {
+  return [...servers.map((s) => s.instructions), ...(thread.forkedFrom ? [forkPrompt(thread, thread.forkedFrom)] : [])].join("\n\n");
+}
+
+/** A message as Codex's input: its images as data URLs, then its text. */
+export function codexInput(input: AgentInput): Json[] {
+  return [
+    ...input.images.map((image) => ({
+      type: "image",
+      url: `data:${image.mediaType};base64,${image.data}`,
+    })),
+    ...(input.text || !input.images.length ? [{ type: "text", text: input.text, text_elements: [] }] : []),
+  ];
+}
+
+/** An AgentToolResult as a dynamic tool call's response. */
+function toolResponse(result: AgentToolResult): Json {
+  return {
+    contentItems: result.content.map((c) =>
+      c.type === "text"
+        ? { type: "inputText", text: c.text }
+        : {
+            type: "inputImage",
+            imageUrl: `data:${c.mimeType};base64,${c.data}`,
+          },
+    ),
+    success: !result.isError,
+  };
+}
+
+const failed = (text: string): Json => toolResponse({ content: [{ type: "text", text }], isError: true });
+
+interface Queued {
+  input: AgentInput;
+  uuid: string;
+}
+
+/**
+ * Owns one Codex thread's app server. The server stays up between turns; after an app restart the
+ * thread is resumed from its stored id (Codex's thread id, which nimis keeps as the session id).
+ */
+export class CodexRunner implements AgentRunner {
+  private conn: CodexConnection;
+  private events: CodexEvents;
+  private ready: Promise<string | null>;
+  private threadId: string | null = null;
+  /** The running turn's id, or "" between asking for a turn and Codex saying it started. */
+  private turnId: string | null = null;
+  private queue: Queued[] = [];
+  private stopped = false;
+  private exited = false;
+  private exitedPromise: Promise<void>;
+  private resolveExited!: () => void;
+  private approvals = new Map<string | number, AbortController>();
+  /** Items as they started, for an approval that needs more than its request says (a patch's files). */
+  private items = new Map<string, Json>();
+  private model: string | null;
+  private effort: EffortLevel;
+  private mode: PermissionMode;
+  private servers: ToolServer[];
+
+  constructor(
+    private thread: Thread,
+    private hooks: RunnerHooks,
+    transport: TransportFactory = processTransport,
+  ) {
+    this.model = thread.model;
+    this.effort = thread.effort;
+    this.mode = thread.permissionMode;
+    this.servers = [hooks.nimis.server(), ...(hooks.browser ? [hooks.browser] : [])];
+    this.events = new CodexEvents(thread.sessionId);
+    this.exitedPromise = new Promise((resolve) => (this.resolveExited = resolve));
+    let conn: CodexConnection;
+    try {
+      conn = new CodexConnection(transport(thread.cwd));
+    } catch (err) {
+      // No Codex to run: the session ends at once, saying why.
+      this.conn = null as unknown as CodexConnection;
+      this.ready = Promise.resolve(null);
+      queueMicrotask(() => this.exit(err instanceof Error ? err : new Error(String(err))));
+      return;
+    }
+    this.conn = conn;
+    conn.onNotification((method, params) => this.onNotification(method, params));
+    conn.onRequest((method, params, id) => this.onRequest(method, params, String(id)));
+    conn.onClose((error) => this.exit(this.stopped ? null : (error ?? new Error("Codex's app server stopped."))));
+    this.ready = this.start().catch((err) => {
+      if (!this.stopped) this.exit(err instanceof Error ? err : new Error(String(err)));
+      return null;
+    });
+  }
+
+  private async start(): Promise<string> {
+    await this.conn.initialize();
+    const policy = codexPolicy(this.mode, this.thread.cwd);
+    const common = {
+      cwd: this.thread.cwd,
+      ...(this.model && { model: this.model }),
+      approvalPolicy: policy.approvalPolicy,
+      sandbox: policy.sandbox,
+      developerInstructions: developerInstructions(this.thread, this.servers),
+    };
+    // A resumed thread keeps the dynamic tools it was started with.
+    const result = this.thread.sessionId
+      ? await this.conn.request<Json>("thread/resume", {
+          threadId: this.thread.sessionId,
+          ...common,
+        })
+      : await this.conn.request<Json>("thread/start", {
+          ...common,
+          dynamicTools: dynamicTools(this.servers),
+        });
+    const thread = isObj(result) && isObj(result.thread) ? result.thread : {};
+    const threadId = typeof thread.id === "string" ? thread.id : this.thread.sessionId;
+    if (!threadId) throw new Error("Codex's app server started a thread without an id.");
+    this.threadId = threadId;
+    this.events.setThread(threadId);
+    const model = isObj(result) && typeof result.model === "string" ? result.model : this.model;
+    this.emit({
+      type: "record",
+      event: { kind: "session", sessionId: threadId, model: model ?? null },
+    });
+    // The plan's limits as they stand, before the first turn reports them.
+    void this.conn.request<Json>("account/rateLimits/read").then(
+      (r) => {
+        const windows = isObj(r) ? rateLimitWindows(r.rateLimits) : [];
+        if (windows.length) this.emit({ type: "plan-usage", windows, complete: true });
+      },
+      () => {},
+    );
+    return threadId;
+  }
+
+  send(input: AgentInput, uuid: string, priority?: "next"): void {
+    void this.ready.then((threadId) => {
+      if (!threadId || this.stopped) return;
+      if (isCompactCommand(input.text) && !input.images.length) {
+        this.queue.push({ input, uuid });
+      } else if (priority === "next" && this.turnId) {
+        // Folded into the running turn after its current step; queued if the turn ends first.
+        const turnId = this.turnId;
+        this.conn
+          .request("turn/steer", {
+            threadId,
+            input: codexInput(input),
+            clientUserMessageId: uuid,
+            expectedTurnId: turnId,
+          })
+          .catch(() => {
+            this.queue.unshift({ input, uuid });
+            this.next();
+          });
+        return;
+      } else {
+        this.queue.push({ input, uuid });
+      }
+      this.next();
+    });
+  }
+
+  /** Starts a turn for the next queued message, unless one is running. */
+  private next(): void {
+    if (this.turnId !== null || this.stopped || !this.threadId) return;
+    const item = this.queue.shift();
+    if (!item) return;
+    this.turnId = "";
+    const threadId = this.threadId;
+    const request = isCompactCommand(item.input.text)
+      ? ((this.events.compactRequested = item.uuid), this.conn.request("thread/compact/start", { threadId }))
+      : this.conn.request<Json>("turn/start", {
+          threadId,
+          clientUserMessageId: item.uuid,
+          input: codexInput(item.input),
+          ...(this.model && { model: this.model }),
+          effort: this.effort,
+          approvalPolicy: codexPolicy(this.mode, this.thread.cwd).approvalPolicy,
+          sandboxPolicy: codexPolicy(this.mode, this.thread.cwd).sandboxPolicy,
+          cwd: this.thread.cwd,
+        });
+    request.then(
+      (result) => {
+        const turn = isObj(result) && isObj(result.turn) ? result.turn : null;
+        if (this.turnId === "" && turn && typeof turn.id === "string") this.turnId = turn.id;
+      },
+      (err) => {
+        if (this.stopped) return;
+        // The turn never started: it ends here, failed, answering the message so it isn't sent again.
+        this.events.compactRequested = null;
+        this.turnId = null;
+        this.emit({ type: "turn-start" });
+        this.emit({
+          type: "record",
+          event: {
+            kind: "turn-end",
+            ok: false,
+            failure: err instanceof Error ? err.message : String(err),
+            durationMs: 0,
+            turns: 0,
+            sessionCostUsd: null,
+            answers: [item.uuid],
+          },
+        });
+        this.next();
+      },
+    );
+  }
+
+  async interrupt(): Promise<void> {
+    const threadId = await this.ready;
+    if (!threadId || !this.turnId) return;
+    await this.conn.request("turn/interrupt", {
+      threadId,
+      turnId: this.turnId,
+    });
+  }
+
+  async setPermissionMode(mode: PermissionMode): Promise<void> {
+    // Codex takes the policy with each turn, so it applies from the next one.
+    this.mode = mode;
+  }
+
+  async setEffort(effort: EffortLevel): Promise<void> {
+    this.effort = effort;
+  }
+
+  async setModel(model: string): Promise<void> {
+    this.model = model;
+  }
+
+  async stopTask(): Promise<void> {
+    throw new Error("Codex threads have no tasks to stop.");
+  }
+
+  async backgroundTask(): Promise<boolean> {
+    return false;
+  }
+
+  async stop(): Promise<void> {
+    if (this.stopped) return this.exitedPromise;
+    this.stopped = true;
+    this.cancelApprovals();
+    if (this.conn) await this.conn.close();
+    this.exit(null);
+    return this.exitedPromise;
+  }
+
+  private exit(error: Error | null): void {
+    if (this.exited) return;
+    this.exited = true;
+    this.cancelApprovals();
+    this.hooks.onExit(error);
+    this.resolveExited();
+  }
+
+  private emit(event: AgentEvent): void {
+    if (!this.exited) this.hooks.onEvent(event);
+  }
+
+  private emitAll(events: AgentEvent[]): void {
+    for (const event of events) this.emit(event);
+  }
+
+  private onNotification(method: string, params: unknown): void {
+    if (method === "turn/started" && isObj(params) && isObj(params.turn) && typeof params.turn.id === "string" && params.threadId === this.threadId) {
+      this.turnId = params.turn.id;
+    }
+    if (method === "item/started" && isObj(params) && isObj(params.item) && typeof params.item.id === "string") this.items.set(params.item.id, params.item);
+    if (method === "serverRequest/resolved" && isObj(params)) this.cancelApproval(params.requestId);
+    this.emitAll(this.events.notification(method, params));
+    if (method === "item/completed" && isObj(params) && isObj(params.item) && typeof params.item.id === "string") this.items.delete(params.item.id);
+    if (method === "turn/completed" && isObj(params) && params.threadId === this.threadId) {
+      this.turnId = null;
+      // Questions and approvals the turn left open are moot now.
+      this.cancelApprovals();
+      this.next();
+    }
+  }
+
+  private onRequest(method: string, params: unknown, requestId: string): Promise<unknown> {
+    const p = isObj(params) ? params : {};
+    switch (method) {
+      case "item/commandExecution/requestApproval":
+        return this.approve(requestId, p, "Bash", {
+          command: shellCommand(String(p.command ?? "")),
+        }).then((d) => ({ decision: d.allow ? "accept" : "decline" }));
+      case "item/fileChange/requestApproval": {
+        const item = this.items.get(String(p.itemId));
+        const block = toolBlock(item ?? { type: "fileChange", id: p.itemId, changes: [] });
+        return this.approve(requestId, p, block?.name ?? PATCH_TOOL, (block?.input as Json) ?? {}).then((d) => ({
+          decision: d.allow ? "accept" : "decline",
+        }));
+      }
+      case "item/permissions/requestApproval":
+        return this.approve(requestId, p, "RequestPermissions", {
+          permissions: p.permissions,
+          cwd: p.cwd,
+        }).then((d) => ({
+          permissions: d.allow && isObj(p.permissions) ? Object.fromEntries(Object.entries(p.permissions).filter(([, v]) => v != null)) : {},
+          scope: "turn",
+        }));
+      case "item/tool/requestUserInput":
+        return this.ask(requestId, p);
+      case "item/tool/call":
+        return this.callTool(requestId, p);
+      case "mcpServer/elicitation/request":
+        return Promise.resolve({
+          action: "decline",
+          content: null,
+          _meta: null,
+        });
+      default:
+        return Promise.reject(new CodexRpcError(`nimis doesn't handle ${method}.`, -32601));
+    }
+  }
+
+  /** Asks the user to approve a call, shown on the timeline as the tool call it's about. */
+  private approve(requestId: string, p: Json, name: string, input: Json): Promise<ApprovalDecision> {
+    const toolUseId = String(p.itemId ?? requestId);
+    this.emitAll(this.events.storeBlock({ type: "tool", id: toolUseId, name, input }));
+    // Cancelled when Codex says the request was settled some other way, the turn ends or the session stops.
+    const controller = new AbortController();
+    this.approvals.set(requestId, controller);
+    return this.hooks
+      .requestApproval(name, input, toolUseId, typeof p.reason === "string" ? p.reason : undefined, controller.signal)
+      .finally(() => this.approvals.delete(requestId));
+  }
+
+  /** Codex's questions for the user, asked as nimis asks Claude's AskUserQuestion. */
+  private async ask(requestId: string, p: Json): Promise<Json> {
+    const raw = Array.isArray(p.questions) ? p.questions.filter(isObj) : [];
+    const questions = raw.map((q) => ({
+      question: String(q.question ?? ""),
+      header: String(q.header ?? ""),
+      options: (Array.isArray(q.options) ? q.options.filter(isObj) : []).map((o) => ({
+        label: String(o.label ?? ""),
+        description: String(o.description ?? ""),
+      })),
+      multiSelect: false,
+    }));
+    const decision = await this.approve(requestId, p, QUESTION_TOOL, {
+      questions,
+    });
+    const given = decision.allow && isObj(decision.input.answers) ? decision.input.answers : {};
+    const answers: Json = {};
+    for (const [i, q] of raw.entries()) {
+      const text = given[questions[i].question];
+      answers[String(q.id)] = {
+        answers: typeof text === "string" && text ? [text] : [],
+      };
+    }
+    return { answers };
+  }
+
+  /** Runs one of nimis's tools for Codex, asking the user first where Claude Code would. */
+  private async callTool(requestId: string, p: Json): Promise<Json> {
+    const namespace = typeof p.namespace === "string" ? p.namespace : null;
+    const name = String(p.tool ?? "");
+    const server =
+      this.servers.find((s) => s.name === namespace) ?? (namespace === null ? this.servers.find((s) => s.tools.some((t) => t.name === name)) : undefined);
+    const tool = server?.tools.find((t) => t.name === name);
+    if (!server || !tool) return failed(`There's no tool named ${name}.`);
+    const parsed = z.object(tool.shape).safeParse(p.arguments ?? {});
+    if (!parsed.success) return failed(`Invalid arguments: ${parsed.error.message}`);
+    let args = parsed.data as Json;
+    const fullName = mcpName(server.name, tool.name);
+    if (!tool.readOnly && (this.mode === "default" || this.mode === "plan")) {
+      const decision = await this.approve(requestId, { itemId: p.callId }, fullName, args);
+      if (!decision.allow) return failed(decision.message);
+      args = decision.input;
+    }
+    try {
+      return toolResponse(await tool.run(args));
+    } catch (err) {
+      return failed(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private cancelApproval(id: unknown): void {
+    this.approvals.get(String(id))?.abort();
+  }
+
+  private cancelApprovals(): void {
+    for (const controller of this.approvals.values()) controller.abort();
+    this.approvals.clear();
+  }
+}
+
+/**
+ * What a Codex thread's history shows it received: the ids nimis sent with its messages, which Codex
+ * keeps on them. Read from a short-lived app server; nothing if the thread can't be read.
+ */
+export async function readCodexTranscript(threadId: string, cwd: string, transport: TransportFactory = processTransport): Promise<Transcript> {
+  const received = new Set<string>();
+  let conn: CodexConnection | null = null;
+  try {
+    conn = new CodexConnection(transport(cwd));
+    await conn.initialize();
+    const result = await conn.request<Json>("thread/read", {
+      threadId,
+      includeTurns: true,
+    });
+    const thread = isObj(result) && isObj(result.thread) ? result.thread : {};
+    for (const turn of Array.isArray(thread.turns) ? thread.turns.filter(isObj) : []) {
+      for (const item of Array.isArray(turn.items) ? turn.items.filter(isObj) : []) {
+        if (item.type === "userMessage" && typeof item.clientId === "string") received.add(item.clientId);
+      }
+    }
+  } catch {
+    // Nothing known: the backend treats it as a transcript it couldn't read.
+  } finally {
+    await conn?.close().catch(() => {});
+  }
+  return { received, compactedAt: null };
+}

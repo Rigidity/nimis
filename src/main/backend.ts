@@ -105,11 +105,12 @@ import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
 import { agentInput, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
-import type { AttentionReason, ChangeSection, ChangeTotals, DiskWorktree, PrStatus, PruneResult, ThreadChanges, WorktreeSize } from "@shared/types";
+import type { AttentionReason, ChangeSection, ChangeTotals, DiskWorktree, PrStatus, ProviderStatus, PruneResult, ThreadChanges, WorktreeSize } from "@shared/types";
+import { findCodex } from "./codex/rpc";
 import { checkAnswers, questionsIn, type QuestionAnswers } from "@shared/questions";
 import type { AgentEvent, AgentRecord, AgentRunner, ApprovalDecision, RunnerFactory, SafetyCheck, TranscriptReader } from "./runner";
 import { createRunner as providerRunner, ProviderTitler, readTranscript } from "./providers";
-import { agentName, capabilities, DEFAULT_PROVIDER, isProviderId, modelFits, modelLabel, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
+import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProviders, isProviderId, modelFits, modelLabel, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import { commandOf, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { applyPlanUsage, type Calibration, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
 
@@ -293,6 +294,8 @@ export interface BackendOptions {
   readTranscript?: TranscriptReader;
   /** The host's embedded browser. Without one, sessions get no browser tools and the browser calls fail. */
   browser?: BrowserHost;
+  /** Finds a provider's agent where it isn't bundled (Codex's CLI); the sandbox's fake agent stands in for all of them. */
+  findAgent?: (provider: ProviderId) => string | null;
   /** Where images from tool results are saved, a folder per thread. Without it they're dropped. */
   imagesDir?: string;
   /** Overrides COUNT_DELAY_MS, how long after a tool call a thread's changes are counted again. */
@@ -313,6 +316,7 @@ function checkSnoozeMinutes(value: unknown): number[] {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
+  providers: [DEFAULT_PROVIDER],
   branchPrefix: "nimis/",
   worktreesDir: join(homedir(), ".nimis", "worktrees"),
   defaultModel: PROVIDERS[DEFAULT_PROVIDER].defaultModel,
@@ -1196,14 +1200,25 @@ export class Backend {
 
   getSettings(): Settings {
     const settings = this.store.getSettings(DEFAULT_SETTINGS);
+    const providers = enabledProviders(settings.providers);
     return {
       ...settings,
-      // "" meant "Claude Code's default", which is no longer offered.
-      defaultModel: settings.defaultModel || DEFAULT_SETTINGS.defaultModel,
-      utilityModel: settings.utilityModel || DEFAULT_SETTINGS.utilityModel,
+      providers,
+      // "" meant "Claude Code's default", which is no longer offered. A model of a provider that's off gives way to one that's on.
+      defaultModel: enabledModel(settings.defaultModel || DEFAULT_SETTINGS.defaultModel, providers, "defaultModel"),
+      utilityModel: enabledModel(settings.utilityModel || DEFAULT_SETTINGS.utilityModel, providers, "utilityModel"),
       // A speech model nimis no longer offers falls back to the default.
       voiceModel: VOICE_MODELS.some((o) => o.value === settings.voiceModel) ? settings.voiceModel : DEFAULT_SETTINGS.voiceModel,
     };
+  }
+
+  /** Which providers' agents are installed: Claude Code comes with nimis; Codex is the user's own install. */
+  providerStatus(): ProviderStatus[] {
+    return PROVIDER_IDS.map((provider) => {
+      if (provider === "claude" && !this.options.findAgent) return { provider, installed: true, path: null };
+      const path = this.options.findAgent ? this.options.findAgent(provider) : findCodex();
+      return { provider, installed: path !== null, path };
+    });
   }
 
   async updateSettings(patch: Partial<Settings>): Promise<Settings> {
@@ -1228,6 +1243,16 @@ export class Backend {
     }
     if (patch.voiceModel !== undefined && !VOICE_MODELS.some((o) => o.value === patch.voiceModel)) {
       throw new Error(`"${patch.voiceModel}" isn't one of the speech models nimis offers.`);
+    }
+    if (patch.providers !== undefined) {
+      const given: unknown = patch.providers;
+      if (!Array.isArray(given) || given.length === 0 || !given.every(isProviderId)) throw new Error("Turn on at least one of the providers nimis can run threads with.");
+      patch = { ...patch, providers: enabledProviders(given) };
+    }
+    for (const key of ["defaultModel", "utilityModel"] as const) {
+      const model = patch[key];
+      const providers = patch.providers ?? this.getSettings().providers;
+      if (model !== undefined && !providers.includes(providerOfModel(model))) throw new Error(`${modelLabel(model)} is a ${providerLabel(providerOfModel(model))} model, which is turned off.`);
     }
     const merged = { ...this.getSettings(), ...patch };
     for (const key of ["editor", "terminal"] as const) {
@@ -1406,6 +1431,8 @@ export class Backend {
     const settings = this.getSettings();
     // A fork runs with its parent's provider: it carries on the parent's session.
     const { provider, model } = threadModel(input, settings, input.fork ? this.store.getThread(input.fork.threadId) : undefined);
+    // A fork carries on its parent's session, whichever provider it is; a new thread needs one that's on.
+    if (!input.fork && !settings.providers.includes(provider)) throw new Error(`${providerLabel(provider)} is turned off. Turn it on in Settings to start ${agentName(provider)} threads.`);
     this.checkUsageStop(provider, fromThread);
     const fork = input.fork ? await this.prepareFork(input.fork.threadId, input.fork.seq) : null;
     const project = fork?.project ?? this.store.getProject(input.projectId);

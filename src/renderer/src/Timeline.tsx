@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, type StoredEvent } from "@shared/types";
 import { QUESTION_TOOL, questionsIn } from "@shared/questions";
-import { toolLabel, toolSummary } from "@shared/tools";
+import { PATCH_TOOL, toolLabel, toolSummary } from "@shared/tools";
 import { parseSenderNote, toolThreadId } from "@shared/threadRefs";
 import { Conversation, ConversationContent, ConversationScrollButton } from "@/components/ai-elements/conversation";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
@@ -44,6 +44,7 @@ import { forkAnchors as anchorsFor, type ForkRef, forksByReply } from "./forkVie
 
 const TOOL_ICONS: Record<string, LucideIcon> = {
   Bash: SquareTerminal,
+  [PATCH_TOOL]: FilePen,
   Read: FileText,
   Edit: FilePen,
   MultiEdit: FilePen,
@@ -66,6 +67,18 @@ function toolIcon(name: string): LucideIcon | undefined {
 function bashCommand(name: string, input: unknown): string | undefined {
   const command = (input as Record<string, unknown> | undefined)?.command;
   return name === "Bash" && typeof command === "string" ? command : undefined;
+}
+
+/** A Codex patch's diffs, each under its file's path. */
+function patchText(name: string, input: unknown): string | undefined {
+  const changes = (input as { changes?: unknown } | undefined)?.changes;
+  if (name !== PATCH_TOOL || !Array.isArray(changes)) return undefined;
+  return changes
+    .map((c: { path?: unknown; kind?: unknown; movePath?: unknown; diff?: unknown }) => {
+      const head = `*** ${c.kind === "add" ? "Add" : c.kind === "delete" ? "Delete" : "Update"} ${String(c.path ?? "")}${typeof c.movePath === "string" ? ` → ${c.movePath}` : ""}`;
+      return typeof c.diff === "string" && c.diff ? `${head}\n${c.diff.replace(/\n$/, "")}` : head;
+    })
+    .join("\n");
 }
 
 /** Allow/Deny controls for a pending tool call. `who` makes the call: Claude, or one of its sub-agents. */
@@ -97,10 +110,11 @@ function PendingApproval({ request, who }: { request: ApprovalRequest; who?: str
   return questions ? <QuestionForm request={request} questions={questions} who={who} /> : <Approval request={request} who={who} />;
 }
 
-function ToolCall({ item, approval, live, threadId }: { item: ToolItem; approval?: ApprovalRequest; live: boolean; threadId?: string }) {
+function ToolCall({ item, approval, live, threadId, who }: { item: ToolItem; approval?: ApprovalRequest; live: boolean; threadId?: string; who: string }) {
   const state = toolCallState(item, !!approval, live);
   const questions = questionsIn(item.name, item.input);
   const command = bashCommand(item.name, item.input);
+  const patch = patchText(item.name, item.input);
   const label = toolLabel(item.name);
   const images = item.result?.images ?? [];
   const output = item.result && !item.result.isError ? item.result.text.slice(0, 20000) || (images.length ? undefined : "(no output)") : undefined;
@@ -122,12 +136,12 @@ function ToolCall({ item, approval, live, threadId }: { item: ToolItem; approval
       />
       {otherThread && <ToolThreadLine threadId={otherThread} started={item.name === "mcp__nimis__create_thread"} />}
       <ToolContent>
-        {questions ? <QuestionList questions={questions} /> : <ToolInput input={item.input} code={command} language="bash" />}
+        {questions ? <QuestionList questions={questions} /> : <ToolInput input={item.input} code={command ?? patch} language={patch ? "diff" : "bash"} />}
         <ToolOutput output={output} errorText={item.result?.isError ? item.result.text : undefined} />
         {(!item.result || (!output && !item.result.isError)) && <div className="h-3" />}
       </ToolContent>
       {images.length > 0 && <ToolImages images={images} label={label} />}
-      {approval && <PendingApproval request={approval} />}
+      {approval && <PendingApproval request={approval} who={who} />}
     </Tool>
   );
 }
@@ -309,6 +323,7 @@ function EarlierRows({ from, onMore }: { from: number; onMore: () => void }) {
  */
 export const Timeline = memo(function Timeline({
   threadId,
+  agent,
   loaded,
   events,
   approvals,
@@ -326,6 +341,8 @@ export const Timeline = memo(function Timeline({
   agentPanel,
 }: {
   threadId: string;
+  /** What the thread's agent is called ("Claude", "Codex"). */
+  agent: string;
   /** Whether the thread's stored events have arrived yet. */
   loaded: boolean;
   /** Shows an error from a sub-agent control. */
@@ -378,6 +395,7 @@ export const Timeline = memo(function Timeline({
     );
     return {
       threadId,
+      agent,
       onError,
       timeline,
       approvalFor: new Map(approvals.map((a) => [a.toolUseId, a])),
@@ -391,7 +409,7 @@ export const Timeline = memo(function Timeline({
       onFork,
       onOpenThread,
     };
-  }, [threadId, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, forks, onFork, onOpenThread, onOpenAgent, openAgent]);
+  }, [threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, forks, onFork, onOpenThread, onOpenAgent, openAgent]);
 
   // The first row mounted. Opening a long thread used to build every message and tool call in it at
   // once, freezing the window for a second or more; only the latest rows go in at first, and the
@@ -431,7 +449,7 @@ export const Timeline = memo(function Timeline({
             <ItemList items={timeline.items} from={from} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} />
             {ctx.orphanApprovals.map((a) => (
               <div key={a.id} className="overflow-hidden rounded-lg border bg-card">
-                <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false }} approval={a} live />
+                <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false }} approval={a} live who={ctx.agent} />
               </div>
             ))}
             <StreamingReply threadId={threadId} working={running && approvals.length === 0} compacting={compacting} />
@@ -515,6 +533,8 @@ function StreamingReply({ threadId, working, compacting }: { threadId: string; w
 /** What rendering a list of items needs beyond the items: approvals, sub-agents' status, and opening one. */
 type Ctx = {
   threadId: string;
+  /** What the thread's agent is called ("Claude", "Codex"), for its approvals. */
+  agent: string;
   onError: (err: unknown) => void;
   timeline: TimelineData;
   approvalFor: Map<string, ApprovalRequest>;
@@ -590,7 +610,7 @@ const ItemList = memo(function ItemList({
             {item.tools.map((t) => {
               const agent = isAgentTool(t.name) ? ctx.timeline.agents.get(t.id) : undefined;
               if (agent) return <SubagentCard key={t.key} agent={agent} ctx={ctx} />;
-              return <ToolCall key={t.key} item={t} approval={ctx.approvalFor.get(t.id)} live={liveAfter !== null && index > liveAfter} threadId={ctx.threadId} />;
+              return <ToolCall key={t.key} item={t} approval={ctx.approvalFor.get(t.id)} live={liveAfter !== null && index > liveAfter} threadId={ctx.threadId} who={ctx.agent} />;
             })}
           </div>
         );

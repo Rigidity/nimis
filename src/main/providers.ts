@@ -5,6 +5,8 @@ import type { Thread } from "@shared/types";
 import type { ProviderId } from "@shared/providers";
 import { ClaudeRunner, readClaudeTranscript } from "./claude/runner";
 import { ClaudeTitler } from "./claude/titler";
+import { CodexRunner, readCodexTranscript } from "./codex/runner";
+import { CodexTitler } from "./codex/titler";
 import type { Transcript } from "./resume";
 import type { AgentRunner, RunnerHooks } from "./runner";
 import type { TitleContext, TitleReply, Titler } from "./titler";
@@ -13,6 +15,8 @@ export function createRunner(thread: Thread, hooks: RunnerHooks): AgentRunner {
   switch (thread.provider) {
     case "claude":
       return new ClaudeRunner(thread, hooks);
+    case "codex":
+      return new CodexRunner(thread, hooks);
   }
 }
 
@@ -22,12 +26,14 @@ export async function readTranscript(thread: Pick<Thread, "provider" | "sessionI
   switch (thread.provider) {
     case "claude":
       return readClaudeTranscript(thread.sessionId, thread.cwd);
+    case "codex":
+      return readCodexTranscript(thread.sessionId, thread.cwd);
   }
 }
 
 /** Names threads with whichever provider the utility model belongs to. */
 export class ProviderTitler implements Titler {
-  private titlers: Record<ProviderId, Titler> = { claude: new ClaudeTitler() };
+  private titlers: Record<ProviderId, Titler> = { claude: new ClaudeTitler(), codex: new CodexTitler() };
 
   generate(context: TitleContext, signal: AbortSignal, model: { provider: ProviderId; model: string }): Promise<TitleReply> {
     return this.titlers[model.provider].generate(context, signal, model);

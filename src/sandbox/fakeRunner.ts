@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BROWSER_TOOL_PREFIX, type EffortLevel, type ForkOrigin, isCompactCommand, type PermissionMode, type PrStatus, type Thread } from "@shared/types";
+import { PATCH_TOOL } from "@shared/tools";
 import { claudeEvents } from "../main/claude/events";
 import { NIMIS_NOTE } from "../main/prActivity";
 import { RESUME_NUDGE, type Transcript } from "../main/resume";
@@ -33,6 +34,7 @@ export interface FakeRunnerOptions {
  *
  * - "tools"    calls Bash and Edit in one message (each needs approval in "Ask before tools" mode)
  * - "tool"     calls Bash; in "Ask before tools" mode this raises an approval request
+ * - "patch"    applies a two-file patch the way Codex shows one (ApplyPatch), asking first in "Ask before tools" mode
  * - "question" asks two questions with AskUserQuestion (which library, single choice; which checks,
  *              several), which asks the user in every permission mode, as Claude Code's does, then
  *              says what they answered, or that they dismissed them
@@ -701,6 +703,20 @@ export class FakeRunner implements AgentRunner {
             text: answered ? `Thanks. I'll go with ${input.questions.map((q) => `**${answers[q.question]}**`).join(" and ")}.` : "OK, I'll pick sensible defaults myself.",
           },
         ]);
+      } else if (lower.includes("patch")) {
+        // A patch as Codex applies one, so the sandbox can show how a Codex thread's edits look.
+        steps++;
+        const id = `call_${randomUUID().slice(0, 8)}`;
+        const input = {
+          changes: [
+            { path: "src/retry.ts", kind: "update", diff: "@@ -1,3 +1,4 @@\n export function retry(times: number) {\n-  return times;\n+  const limit = Math.max(1, times);\n+  return limit;\n }\n" },
+            { path: "src/retry.test.ts", kind: "add", diff: "import { retry } from './retry';\n\ntest('retries at least once', () => expect(retry(0)).toBe(1));\n" },
+          ],
+        };
+        this.assistant([{ type: "text", text: "I'll clamp the retry count and add a test." }, { type: "tool_use", id, name: PATCH_TOOL, input }]);
+        const applied = await callTool(id, PATCH_TOOL, input, "Applied the patch to src/retry.ts, src/retry.test.ts.");
+        await wait(300);
+        this.assistant([{ type: "text", text: applied ? "Done: retries now run at least once." : "OK, I left the files alone." }]);
       } else if (lower.includes("tools")) {
         steps++;
         const bash = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { command: "git status --short", description: "Show changed files" } };

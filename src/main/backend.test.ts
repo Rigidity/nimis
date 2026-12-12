@@ -4176,3 +4176,44 @@ describe("the utility model", () => {
     t.backend.shutdown();
   });
 });
+
+describe("the providers turned on", () => {
+  it("starts with Claude Code alone, and won't start threads of a provider that's off", async () => {
+    const t = await makeProject({ backend: { findAgent: (p) => (p === "codex" ? "/opt/codex" : null) } });
+    expect(t.backend.getSettings().providers).toEqual(["claude"]);
+    expect(t.backend.providerStatus()).toEqual([
+      { provider: "claude", installed: false, path: null },
+      { provider: "codex", installed: true, path: "/opt/codex" },
+    ]);
+    await expect(t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local", model: "gpt-6-sol" })).rejects.toThrow(/Codex is turned off/);
+    await expect(t.backend.updateSettings({ defaultModel: "gpt-6-sol" })).rejects.toThrow(/turned off/);
+
+    await t.backend.updateSettings({ providers: ["codex", "claude"] });
+    expect(t.backend.getSettings().providers).toEqual(["claude", "codex"]);
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local", model: "gpt-6-sol" });
+    expect(thread).toMatchObject({ provider: "codex", model: "gpt-6-sol" });
+    t.backend.shutdown();
+  });
+
+  it("moves the default and utility models to a provider that's on, and keeps one on", async () => {
+    const t = await makeProject();
+    await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    await t.backend.updateSettings({ providers: ["codex"] });
+    expect(t.backend.getSettings()).toMatchObject({ providers: ["codex"], defaultModel: "gpt-6.3-astra", utilityModel: "gpt-6-luna" });
+    await expect(t.backend.updateSettings({ providers: [] })).rejects.toThrow(/at least one/);
+    await expect(t.backend.updateSettings({ providers: ["nope" as never] })).rejects.toThrow(/at least one/);
+    t.backend.shutdown();
+  });
+
+  it("refuses to fork a Codex thread", async () => {
+    const t = await makeProject();
+    await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local", provider: "codex" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    const reply = t.backend.getEvents(thread.id).findLast((e) => e.event.kind === "reply");
+    await expect(t.backend.createThread({ projectId: t.project.id, prompt: "carry on", workspace: "worktree", fork: { threadId: thread.id, seq: reply!.seq } })).rejects.toThrow(
+      /Codex threads can't be forked/,
+    );
+    t.backend.shutdown();
+  });
+});

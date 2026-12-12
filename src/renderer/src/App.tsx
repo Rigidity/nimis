@@ -19,6 +19,7 @@ import {
   type Project,
   type ProviderUsage,
   type RelaunchInfo,
+  type ProviderStatus,
   type Settings,
   type TaskCounts,
   type Thread,
@@ -61,7 +62,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { PromptInput, PromptInputBody, PromptInputFooter, PromptInputSubmit, PromptInputTextarea, PromptInputTools } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
-import { agentName, capabilities, modelGroups, PROVIDER_IDS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
+import { agentName, capabilities, enabledModel, modelGroups, PROVIDER_IDS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import { showError } from "./errors";
 import { LinkChips, LinksContext, RowLinks } from "./Links";
 import { jiraSites, linksLine } from "./linkView";
@@ -1734,13 +1735,15 @@ const ThreadView = memo(function ThreadView({
           </div>
         </div>
         {panels.tabs.length > 1 && <ThreadTabs tabs={panels.tabs} shown={panels.shown} onShow={setTab} />}
-        <IconButton
-          label={latestForkPoint === null ? "Fork (once a turn has finished)" : "Fork from the latest reply"}
-          onClick={() => latestForkPoint !== null && forkAt(latestForkPoint)}
-          disabled={latestForkPoint === null || removing}
-        >
-          <GitFork />
-        </IconButton>
+        {capabilities(thread.provider).fork && (
+          <IconButton
+            label={latestForkPoint === null ? "Fork (once a turn has finished)" : "Fork from the latest reply"}
+            onClick={() => latestForkPoint !== null && forkAt(latestForkPoint)}
+            disabled={latestForkPoint === null || removing}
+          >
+            <GitFork />
+          </IconButton>
+        )}
         {(["changes", "browser"] as const).map((id) => {
           const { action } = togglePanel(panelState, id);
           return (
@@ -1776,6 +1779,7 @@ const ThreadView = memo(function ThreadView({
         <LinksContext.Provider value={linksContext}>
           <Timeline
             threadId={thread.id}
+            agent={agentName(thread.provider)}
             loaded={loaded}
             onError={showError}
             events={events}
@@ -2141,7 +2145,7 @@ function NewThread({
                 onModelChange={(model) => choose({ model })}
                 effort={effort}
                 onEffortChange={(effort) => choose({ effort })}
-                providers={parent ? [parent.provider] : undefined}
+                providers={parent ? [parent.provider] : settings.providers}
               />
             </PromptInputTools>
             <div className="flex items-center gap-1">
@@ -2478,28 +2482,30 @@ function SettingsView({
         );
       case "new-threads":
         return (
-          <Card className="gap-0 py-0">
-            <SettingRow title="Model">
-              <ModelSelect value={draft.defaultModel} onChange={(v) => set("defaultModel", v)} />
-            </SettingRow>
-            <SettingRow title="Permissions" description="How tool calls are handled.">
-              <PermissionSelect value={draft.defaultPermissionMode} onChange={(v) => set("defaultPermissionMode", v)} />
-            </SettingRow>
-            <SettingRow title="Reasoning effort" description="How much threads think before answering.">
-              <EffortSelect value={draft.defaultEffort} onChange={(v) => set("defaultEffort", v)} />
-            </SettingRow>
-            <SettingRow
-              title="Safety checks in bypass mode"
-              description={
-                <>
-                  Risky calls Claude Code still asks about in Bypass permissions.
-                  {draft.bypassAsks === "approve" && (
-                    <SettingWarning>
-                      A mistaken or prompt-injected command can delete files outside the worktree, rewrite git history or change your shell and Claude Code
-                      settings without you seeing it first.
-                    </SettingWarning>
-                  )}
-                  {draft.bypassAsks === "reject" && <SettingWarning>Threads that need one of these calls are refused, and have to work around it or stop.</SettingWarning>}
+          <>
+            <ProvidersCard draft={draft} set={set} />
+            <Card className="gap-0 py-0">
+              <SettingRow title="Model">
+                <ModelSelect value={draft.defaultModel} onChange={(v) => set("defaultModel", v)} providers={draft.providers} />
+              </SettingRow>
+              <SettingRow title="Permissions" description="How tool calls are handled.">
+                <PermissionSelect value={draft.defaultPermissionMode} onChange={(v) => set("defaultPermissionMode", v)} />
+              </SettingRow>
+              <SettingRow title="Reasoning effort" description="How much threads think before answering.">
+                <EffortSelect value={draft.defaultEffort} onChange={(v) => set("defaultEffort", v)} />
+              </SettingRow>
+              <SettingRow
+                title="Safety checks in bypass mode"
+                description={
+                  <>
+                    Risky calls Claude Code still asks about in Bypass permissions.
+                    {draft.bypassAsks === "approve" && (
+                      <SettingWarning>
+                        A mistaken or prompt-injected command can delete files outside the worktree, rewrite git history or change your shell and Claude Code
+                        settings without you seeing it first.
+                      </SettingWarning>
+                    )}
+                    {draft.bypassAsks === "reject" && <SettingWarning>Threads that need one of these calls are refused, and have to work around it or stop.</SettingWarning>}
                 </>
               }
               details={
@@ -2522,6 +2528,7 @@ function SettingsView({
               <OptionSelect label="Safety checks in bypass mode" options={BYPASS_ASKS} value={draft.bypassAsks} onChange={(v) => set("bypassAsks", v)} />
             </SettingRow>
           </Card>
+          </>
         );
       case "threads":
         return (
@@ -2548,7 +2555,7 @@ function SettingsView({
                 description="Names threads, whichever provider they run with."
                 details="A fast, cheap model is enough. On a plan, its use counts toward that provider's limits."
               >
-                <ModelSelect label="Utility model" value={draft.utilityModel} onChange={(v) => set("utilityModel", v)} />
+                <ModelSelect label="Utility model" value={draft.utilityModel} onChange={(v) => set("utilityModel", v)} providers={draft.providers} />
               </SettingRow>
               <SettingRow title="Rename open threads" description="Names every thread that isn't settled again, now. Names you set are kept.">
                 <RenameOpenThreadsButton />
@@ -2749,7 +2756,7 @@ function SettingsView({
           </Card>
         );
       case "templates":
-        return <TemplatesSettings templates={templates} projects={projects} />;
+        return <TemplatesSettings templates={templates} projects={projects} providers={settings.providers} />;
       case "disk":
         return <DiskCleanupCard projects={projects} onOpenThread={onOpenThread} />;
       case "remote-access":
@@ -2847,6 +2854,61 @@ const OPEN_APP_SETTINGS = {
 } as const;
 
 /** Choosing the editor or terminal a thread's folder opens in: one nimis knows, or a command of your own. */
+/** What each provider's checkbox says about it. */
+const PROVIDER_NOTES: Record<ProviderId, { description: string; missing: string }> = {
+  claude: { description: "Claude Code, signed in with your Claude plan or API key.", missing: "Claude Code isn't available." },
+  codex: { description: "OpenAI's Codex, signed in with your ChatGPT plan or API key.", missing: "Codex isn't installed. Install the Codex app or its CLI, and sign in once." },
+};
+
+/**
+ * The providers new threads can run with. Turning one off moves the default and utility models to a
+ * provider that's on; its threads keep running.
+ */
+function ProvidersCard({ draft, set }: { draft: Settings; set: <K extends keyof Settings>(key: K, value: Settings[K]) => void }) {
+  const [status, setStatus] = useState<ProviderStatus[] | null>(null);
+  useEffect(() => {
+    void window.nimis.providerStatus().then(setStatus);
+  }, []);
+  const toggle = (provider: ProviderId, on: boolean) => {
+    const providers = PROVIDER_IDS.filter((p) => (p === provider ? on : draft.providers.includes(p)));
+    if (!providers.length) return;
+    set("providers", providers);
+    set("defaultModel", enabledModel(draft.defaultModel, providers, "defaultModel"));
+    set("utilityModel", enabledModel(draft.utilityModel, providers, "utilityModel"));
+  };
+  return (
+    <Card className="gap-0 py-0">
+      {PROVIDER_IDS.map((provider) => {
+        const found = status?.find((s) => s.provider === provider);
+        const on = draft.providers.includes(provider);
+        return (
+          <SettingRow
+            key={provider}
+            id={`provider-${provider}`}
+            title={providerLabel(provider)}
+            description={
+              <>
+                {PROVIDER_NOTES[provider].description}
+                {found && !found.installed && <SettingWarning>{PROVIDER_NOTES[provider].missing}</SettingWarning>}
+              </>
+            }
+            details={found?.path ? <p>Runs <code>{found.path}</code>.</p> : undefined}
+            compact
+          >
+            <Checkbox
+              id={`provider-${provider}`}
+              checked={on}
+              // The last one on stays on: threads need something to run with.
+              disabled={on && draft.providers.length === 1}
+              onCheckedChange={(v) => toggle(provider, v === true)}
+            />
+          </SettingRow>
+        );
+      })}
+    </Card>
+  );
+}
+
 function OpenAppSetting({ target, draft, set }: { target: "editor" | "terminal"; draft: Settings; set: <K extends keyof Settings>(key: K, value: Settings[K]) => void }) {
   const { title, commandKey, example } = OPEN_APP_SETTINGS[target];
   const custom = draft[target] === CUSTOM_APP;

@@ -645,7 +645,20 @@ export const TITLE_LENGTHS: { value: string; label: string }[] = Array.from({ le
   return { value: String(n), label: `Up to ${n} words` };
 });
 
+/** Whether a provider's agent is installed where nimis runs, and where. */
+export interface ProviderStatus {
+  provider: ProviderId;
+  installed: boolean;
+  /** What nimis runs, when it isn't bundled with nimis. */
+  path: string | null;
+}
+
 export interface Settings {
+  /**
+   * The coding agents the user runs threads with, which the model menus offer. At least one. Threads
+   * of a provider turned off keep running; only new ones can't use it.
+   */
+  providers: ProviderId[];
   /** Prefix for branches nimis creates, e.g. "nimis/" or "yourname/". */
   branchPrefix: string;
   /** Directory that holds per-project worktree folders. */
@@ -1480,6 +1493,8 @@ export interface NimisApi {
   runScheduleNow(id: string): Promise<Thread>;
 
   getSettings(): Promise<Settings>;
+  /** Whether each provider's agent is installed on the machine running nimis. */
+  providerStatus(): Promise<ProviderStatus[]>;
   updateSettings(patch: Partial<Settings>): Promise<Settings>;
 
   /** Every template and snippet, global and per project. */
