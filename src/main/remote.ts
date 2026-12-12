@@ -38,6 +38,8 @@ const MAX_FORM_BODY = 4 * 1024;
 const SEEN_EVERY_MS = 60_000;
 /** Proxies (tailscale serve) and phones drop connections that are silent for long. */
 const KEEPALIVE_MS = 25_000;
+/** How long closing waits for replies still being worked on before cutting their connections. */
+const CLOSE_GRACE_MS = 1_000;
 /** How often to look again for a Tailscale address that wasn't there (Tailscale still starting after a reboot). */
 export const TAILNET_RETRY_MS = 15_000;
 const MAX_DEVICE_NAME = 60;
@@ -461,9 +463,16 @@ export class RemoteAccess {
     this.server = null;
     this.url = null;
     if (!server) return;
+    // Replies already being worked on get a moment to go out: a device relaunching nimis is answered
+    // as it quits. Idle connections (the event streams ended above) close now.
     await new Promise<void>((done) => {
-      server.close(() => done());
-      server.closeAllConnections();
+      const timer = setTimeout(() => server.closeAllConnections(), CLOSE_GRACE_MS);
+      timer.unref();
+      server.close(() => {
+        clearTimeout(timer);
+        done();
+      });
+      server.closeIdleConnections();
     });
   }
 
@@ -514,22 +523,18 @@ export class RemoteAccess {
       if (!sameOrigin(req) || !req.headers["content-type"]?.startsWith("application/json")) return sendJson(res, 403, { error: "Refused." });
       const fn = this.calls[call[1]];
       if (!fn || !remoteCallAllowed(call[1])) return sendJson(res, 403, { error: "That can only be done on the Mac running nimis." });
-      // Applying a change closes every connection, this request's included, so a device's own change is
-      // answered first and applied once the answer is out.
-      if (call[1] === "updateRemoteAccess") {
-        return serveCall(
-          req,
-          res,
-          (patch) => {
-            if (this.configure(patch as RemoteAccessPatch)) res.once("close", () => void this.apply());
-            return { ...this.state(), thisDevice: device.id };
-          },
-          MAX_CALL_BODY,
-        );
-      }
       // Remote access's state says which device is asking, so its page can warn before cutting itself off.
       if (REMOTE_ACCESS_CALLS.has(call[1])) {
-        return serveCall(req, res, async (...args) => ({ ...((await fn(...args)) as RemoteAccessState), thisDevice: device.id }), MAX_CALL_BODY);
+        // Applying a change closes every connection, this request's included, so a device's own change is
+        // answered first and applied once the answer is out. (The app's handler for it is this.update.)
+        const answer =
+          call[1] === "updateRemoteAccess"
+            ? (patch: unknown) => {
+                if (this.configure(patch as RemoteAccessPatch)) res.once("close", () => void this.apply());
+                return this.state();
+              }
+            : fn;
+        return serveCall(req, res, async (...args) => ({ ...((await answer(...args)) as RemoteAccessState), thisDevice: device.id }), MAX_CALL_BODY);
       }
       return serveCall(req, res, fn, MAX_CALL_BODY);
     }

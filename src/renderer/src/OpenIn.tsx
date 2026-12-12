@@ -2,12 +2,11 @@ import { FolderOpen, SquareCode, SquareTerminal } from "lucide-react";
 import type { ReactNode } from "react";
 import { ContextMenuItem, ContextMenuSeparator } from "@/components/ui/context-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { openLabel, type OpenTarget } from "@shared/openIn";
-import type { Settings, Thread } from "@shared/types";
+import { type OpenApps, openLabel, type OpenTarget } from "@shared/openIn";
+import type { Thread } from "@shared/types";
 import { openThreadIn } from "./threadActions";
 
-/** The editor and terminal chosen in Settings, which the buttons and menu entries are named after. */
-export type OpenApps = Pick<Settings, "editor" | "terminal">;
+export type { OpenApps };
 
 const ICONS: Record<OpenTarget, ReactNode> = { editor: <SquareCode />, terminal: <SquareTerminal />, finder: <FolderOpen /> };
 

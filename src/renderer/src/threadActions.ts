@@ -1,7 +1,7 @@
 // Actions on a thread that the sidebar, the thread's header and the command palette all offer,
 // each reporting a failure as a toast.
 
-import { openedNote, type OpenTarget } from "@shared/openIn";
+import { type OpenApps, openedNote, type OpenTarget } from "@shared/openIn";
 import { COMPACT_COMMAND, DEFAULT_SNOOZE_MINUTES, type EffortLevel, type PermissionMode, type Settings } from "@shared/types";
 import { toast } from "sonner";
 import { showError } from "./errors";
@@ -49,5 +49,5 @@ export const setPermissionMode = (threadId: string, mode: PermissionMode) => win
 export const setEffort = (threadId: string, effort: EffortLevel) => window.nimis.setEffort(threadId, effort).catch(showError);
 export const setModel = (threadId: string, model: string) => window.nimis.setModel(threadId, model).catch(showError);
 /** Opens the thread's folder on the Mac. On a device using nimis from afar nothing shows, so it's told where it opened. */
-export const openThreadIn = (threadId: string, target: OpenTarget, apps: Pick<Settings, "editor" | "terminal"> | null) =>
+export const openThreadIn = (threadId: string, target: OpenTarget, apps: OpenApps | null) =>
   window.nimis.openThreadIn(threadId, target).then(() => void (viaHttp() && toast(openedNote(target, apps))), showError);
