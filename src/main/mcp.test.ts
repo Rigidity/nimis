@@ -60,7 +60,8 @@ describe("nimis MCP server", () => {
     const t = await setUp();
     const warn = vi.spyOn(process, "emitWarning");
     const server = mcpServer(t.tools.server());
-    expect(server).toMatchObject({ type: "sdk", name: "nimis" });
+    // Calls that wait on the user (relaunch_nimis) stay in the turn rather than going to the background.
+    expect(server).toMatchObject({ type: "sdk", name: "nimis", disableAutoBackground: true });
     // The SDK's own MCP client, connected in memory as the Agent SDK connects the session.
     const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
     await server.instance.connect(serverSide);
@@ -83,6 +84,7 @@ describe("nimis MCP server", () => {
       "unlink",
       "set_link_role",
       "get_usage",
+      "relaunch_nimis",
     ]);
     // A tool whose schema couldn't be converted would be left out, with a warning.
     expect(warn).not.toHaveBeenCalled();

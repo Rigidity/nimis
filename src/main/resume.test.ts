@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { commandOf, inOwnTurn, lostTaskResumesInARow, lostTasksNote, planResume, RESUME_NUDGE, type Unanswered, unansweredMessages } from "./resume";
+import { commandOf, inOwnTurn, lostTaskResumesInARow, lostTasksNote, planResume, relaunchedNote, RESUME_NUDGE, type Unanswered, unansweredMessages } from "./resume";
 import { fromSdk } from "../test/sdkEvents";
 
 /** Events stored one millisecond apart, starting at 1. */
@@ -199,5 +199,13 @@ describe("lostTaskResumesInARow", () => {
     expect(lostTaskResumesInARow(stored(lostResume("n"), result("n"), result(), lostResume("m"), result("m")))).toBe(1);
     expect(lostTaskResumesInARow(stored(lostResume("n"), result("n"), { kind: "resumed", uuid: "c", covers: ["u"] }, result("c")))).toBe(0);
     expect(lostTaskResumesInARow(stored(user("u"), result("u")))).toBe(0);
+  });
+});
+
+describe("the note after a relaunch a thread asked for", () => {
+  it("says what nimis runs now, or that it went back to the code before", () => {
+    const record = { id: "r1", threadId: "t", label: "mine at c0ffee1 (Fix)", log: "/run/launch.log" };
+    expect(relaunchedNote(record, false)).toBe("The restart was the relaunch you asked for with relaunch_nimis, which the user approved. nimis is now running mine at c0ffee1 (Fix).");
+    expect(relaunchedNote(record, true)).toMatch(/But mine at c0ffee1 \(Fix\) didn't start, so nimis started the code it ran before again; the launcher's output is in \/run\/launch.log\./);
   });
 });

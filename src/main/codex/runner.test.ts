@@ -225,6 +225,24 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
+  it("tells a nimis tool its call's id, and cancels the call when the turn ends", async () => {
+    const { server, runner, tools } = setup();
+    await tick();
+    let signal: AbortSignal | undefined;
+    vi.mocked(tools[0]!.run).mockImplementationOnce((_args, call) => {
+      expect(call?.toolUseId).toBe("d1");
+      signal = call?.signal;
+      return new Promise((resolve) => call!.signal!.addEventListener("abort", () => resolve({ content: [{ type: "text", text: "Cancelled." }] })));
+    });
+    const answer = server.request("item/tool/call", { threadId: "codex-thread", callId: "d1", namespace: "nimis", tool: "get_thread", arguments: { threadId: "abc" } }).answer;
+    await tick();
+    expect(signal?.aborted).toBe(false);
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "u", status: "interrupted" } });
+    expect(signal?.aborted).toBe(true);
+    expect((await answer).result).toMatchObject({ contentItems: [{ text: "Cancelled." }] });
+    await runner.stop();
+  });
+
   it("doesn't run a nimis tool the user denied", async () => {
     const { server, runner, tools } = setup({ approve: async () => ({ allow: false, message: "Not now." }) });
     await tick();

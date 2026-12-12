@@ -480,10 +480,16 @@ export class CodexRunner implements AgentRunner {
       if (!decision.allow) return failed(decision.message);
       args = decision.input;
     }
+    // Aborted as an approval is: when Codex settles the request some other way, the turn ends or the session stops.
+    const controller = new AbortController();
+    this.approvals.set(requestId, controller);
     try {
-      return toolResponse(await tool.run(args));
+      const toolUseId = typeof p.callId === "string" ? p.callId : undefined;
+      return toolResponse(await tool.run(args, { ...(toolUseId ? { toolUseId } : {}), signal: controller.signal }));
     } catch (err) {
       return failed(err instanceof Error ? err.message : String(err));
+    } finally {
+      this.approvals.delete(requestId);
     }
   }
 

@@ -4,18 +4,23 @@
 // The tools are plain handlers over the Backend (see TOOLS), so tests and the fake agent call the
 // same code the real session does, through `NimisMcp.call`.
 
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { formatPercent, isBusy, leastPermissive, PERMISSION_MODES, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
 import { allModels, PROVIDER_IDS, type ProviderId } from "@shared/providers";
 import { withSenderNote } from "@shared/threadRefs";
 import type { Backend } from "./backend";
-import type { ToolServer } from "./runner";
+import type { RelaunchTarget } from "./relaunch";
+import type { AgentToolCall, ToolServer } from "./runner";
 import { truncate } from "./titler";
 
 /** The server's name in `mcpServers`, and so the middle of its tools' names. */
 export const NIMIS_SERVER = "nimis";
 
-/** A tool's result: text, flagged when the call failed. */
+/** The name the relaunch tool has in a session; the backend lets the session call it without asking, since it asks itself. */
+export const RELAUNCH_TOOL = `mcp__${NIMIS_SERVER}__relaunch_nimis` satisfies `mcp__nimis__${NimisToolName}`;
+
+/** A tool's result text, flagged when the call failed. */
 export type NimisToolResult = {
   content: { type: "text"; text: string }[];
   isError?: boolean;
@@ -25,14 +30,18 @@ export type NimisToolResult = {
 export interface NimisMcp {
   /** The tools, for a session; each session gets its own. */
   server(): ToolServer;
-  /** Calls a tool by its short name ("list_threads"), validating the input as the server does. */
-  call(name: NimisToolName, input: Record<string, unknown>): Promise<NimisToolResult>;
+  /**
+   * Calls a tool by its short name ("list_threads"), validating the input as the server does. `call`
+   * is the tool call's id and the signal that cancels it, as a session passes them.
+   */
+  call(name: NimisToolName, input: Record<string, unknown>, call?: AgentToolCall): Promise<NimisToolResult>;
 }
 
-/** What a tool's handler gets: the backend, and the id of the thread whose session called it. */
+/** What a tool's handler gets: the backend, the id of the thread whose session called it, and the call. */
 interface Caller {
   backend: Backend;
   self: string;
+  call: AgentToolCall;
 }
 
 interface ToolDef<S extends z.ZodRawShape> {
@@ -299,35 +308,58 @@ const TOOLS = {
       };
     },
   }),
+
+  relaunch_nimis: def({
+    description:
+      "Restarts nimis, the app running every thread, to try a change to nimis itself on the real app (or the user's phone). Only when the user wants that. " +
+      "`worktree`: run the branch checked out in that nimis checkout, as committed (commit first). `branch`: run a branch as it is on nimis's remote. Neither: restart on the current code. " +
+      "Other code is built first (minutes); a failed build changes nothing and returns the error. Then the user is asked to approve; if they do, every session stops and this turn carries on in the new nimis, told what it runs. " +
+      'branch "main" goes back to the usual build.',
+    shape: {
+      worktree: z.string().optional().describe("A nimis checkout on this Mac (a full path, or one starting with ~/) whose checked-out branch to build and run."),
+      branch: z.string().optional().describe('A branch of nimis on its remote to build and run, like "main".'),
+    },
+    destructive: true,
+    run: ({ backend, self, call }, args) => {
+      if (args.worktree !== undefined && args.branch !== undefined) throw new Error("Give a worktree or a branch, not both.");
+      const target: RelaunchTarget =
+        args.worktree !== undefined ? { kind: "worktree", path: args.worktree } : args.branch !== undefined ? { kind: "branch", branch: args.branch } : { kind: "current" };
+      // Without the call's id, the approval shows on its own in the thread.
+      return backend.relaunchApp(self, target, call.toolUseId ?? `relaunch-${randomUUID()}`, call.signal ?? new AbortController().signal);
+    },
+  }),
 } satisfies Record<string, ToolDef<z.ZodRawShape>>;
 
 export type NimisToolName = keyof typeof TOOLS;
 
 const INSTRUCTIONS =
-  "nimis is the app running this session: it runs coding agent threads (Claude Code and others) for the user, each usually in its own git worktree. These tools let you see and steer the user's other threads (list, read, start, message, stop, settle, rename), add projects, and link the GitHub issues and PRs and Jira tickets a thread is implementing or reviewing. Threads are named by id; current_thread gives yours.";
+  "nimis is the app running this session: it runs coding agent threads (Claude Code and others) for the user, each usually in its own git worktree. These tools let you see and steer the user's other threads (list, read, start, message, stop, settle, rename), add projects, relaunch nimis (to try a change to nimis itself), and link the GitHub issues and PRs and Jira tickets a thread is implementing or reviewing. Threads are named by id; current_thread gives yours.";
 
 /** nimis's tools for the thread `threadId`'s session. */
 export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
-  const caller: Caller = { backend, self: threadId };
+  const caller = (call: AgentToolCall): Caller => ({ backend, self: threadId, call });
   const entries = Object.entries(TOOLS) as [NimisToolName, ToolDef<z.ZodRawShape>][];
   return {
     server: () => ({
       name: NIMIS_SERVER,
       instructions: INSTRUCTIONS,
+      // A relaunch builds for minutes and then waits for the user; Claude Code would move a call that
+      // long to the background, ending the turn before the answer.
+      keepInForeground: true,
       tools: entries.map(([name, d]) => ({
         name,
         description: d.description,
         shape: d.shape,
         readOnly: d.readOnly,
         destructive: d.destructive,
-        run: (args) => runTool(d, caller, args),
+        run: (args, call) => runTool(d, caller(call ?? {}), args),
       })),
     }),
-    call: async (name, input) => {
+    call: async (name, input, call = {}) => {
       const d: ToolDef<z.ZodRawShape> = TOOLS[name];
       const parsed = z.object(d.shape).safeParse(input);
       if (!parsed.success) return errorResult(z.prettifyError(parsed.error));
-      return runTool(d, caller, parsed.data);
+      return runTool(d, caller(call), parsed.data);
     },
   };
 }

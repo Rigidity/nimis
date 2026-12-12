@@ -96,7 +96,7 @@ import {
   type ToolCall,
 } from "./links";
 import { NIMIS_NOTE, prActivity, prActivityMessage, withKnownConflicts } from "./prActivity";
-import { nimisMcp } from "./mcp";
+import { nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import type { PromptTemplate, TemplateInput } from "@shared/templates";
 import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, type ProviderUsage, type TaskEvent, type TaskType, MIN_VIEWPORT_WIDTH } from "@shared/types";
@@ -111,7 +111,8 @@ import { checkAnswers, questionsIn, type QuestionAnswers } from "@shared/questio
 import type { AgentEvent, AgentRecord, AgentRunner, ApprovalDecision, RunnerFactory, SafetyCheck, TranscriptReader } from "./runner";
 import { createRunner as providerRunner, ProviderTitler, readTranscript } from "./providers";
 import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProviders, isProviderId, modelFits, modelLabel, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
-import { commandOf, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
+import type { RelaunchTarget, Relauncher } from "./relaunch";
+import { commandOf, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { applyPlanUsage, type Calibration, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
 
 
@@ -151,6 +152,11 @@ type RecordedTasks = { tasks: RecordedTask[]; turnEnded?: true };
  * setup left by these; they also keep two setups from picking the same name.
  */
 const PENDING_WORKTREES_KEY = "pendingWorktrees";
+/**
+ * Where a relaunch a thread asked for (relaunchApp) is kept from just before nimis quits until the
+ * next start reads it, so the resumed thread can be told how it went.
+ */
+const RELAUNCH_KEY = "relaunchRequested";
 type PendingWorktrees = Record<string, { branch: string; worktreePath: string }>;
 import {
   BRANCH_CHARS,
@@ -302,7 +308,12 @@ export interface BackendOptions {
   changesDelayMs?: number;
   /** False skips counting every open worktree thread's changes at start; tests turn it off. */
   countChangesOnStart?: boolean;
+  /** Restarting nimis itself, where the host can (see relaunch.ts). Without it, relaunchApp fails. */
+  relauncher?: AppRelauncher;
 }
+
+/** What the backend needs of the host's Relauncher. */
+export type AppRelauncher = Pick<Relauncher, "prepare" | "relaunchInto" | "launchedFor">;
 
 /** The snooze lengths to save from Settings, shortest first without repeats. Throws if they won't do. */
 function checkSnoozeMinutes(value: unknown): number[] {
@@ -567,6 +578,8 @@ export class Backend {
    * see AUTO_RESUMED_KEY.
    */
   private autoResumed: Set<string>;
+  /** The relaunch a thread asked for that this start is, waiting for that thread to be resumed; `fellBack`: the new code didn't start. */
+  private relaunched: { record: RelaunchRecord; fellBack: boolean } | null;
   /**
    * Why each thread's queue stopped sending by itself, for threads with queued messages. Cleared when
    * the user resumes it or the queue empties.
@@ -677,6 +690,12 @@ export class Backend {
     const resumedBefore = new Set(store.getValue<string[]>(AUTO_RESUMED_KEY) ?? []);
     this.autoResumed = new Set();
     store.setSetting(AUTO_RESUMED_KEY, []);
+    // Only when the launcher says this start is that relaunch: code that doesn't know the record leaves
+    // it behind. Kept in the store until resumeInterrupted, which the hosts call once they're up, so a
+    // build that dies before then leaves it to the one started instead.
+    const record = store.getValue<RelaunchRecord>(RELAUNCH_KEY);
+    const launchedFor = options.relauncher?.launchedFor;
+    this.relaunched = record && launchedFor?.id === record.id ? { record, fellBack: launchedFor.fellBack } : null;
     const resumeOnLaunch = this.getSettings().resumeOnLaunch;
     // Messages left queued when nimis quit wait for the user to look at them before they're sent.
     for (const threadId of store.threadsWithQueue()) this.queuePaused.set(threadId, QUEUE_PAUSED.restarted);
@@ -843,6 +862,7 @@ export class Backend {
    * are set up again (see recoverSetup). The hosts call this once the UI is up.
    */
   async resumeInterrupted(): Promise<void> {
+    this.store.setSetting(RELAUNCH_KEY, null);
     const gap = this.options.resumeGapMs ?? RESUME_GAP_MS;
     let first = true;
     const waiting = (id: string) => this.resumes.has(id) || this.setupResumes.has(id);
@@ -949,7 +969,12 @@ export class Backend {
       ...(lostTasks ? { lostTasks } : {}),
       ...(turnEnded ? { turnEnded: true as const } : {}),
     });
-    if (nudge) this.startTurn(threadId, lostTasks ? lostTasksNote(lostTasks, turnEnded) : RESUME_NUDGE, nudge, plan.coveredUserMessages);
+    let note = lostTasks ? lostTasksNote(lostTasks, turnEnded) : RESUME_NUDGE;
+    if (this.relaunched?.record.threadId === threadId) {
+      note += `\n\n${relaunchedNote(this.relaunched.record, this.relaunched.fellBack)}`;
+      this.relaunched = null;
+    }
+    if (nudge) this.startTurn(threadId, note, nudge, plan.coveredUserMessages);
     for (const m of plan.resend) this.startTurn(threadId, m.text, m.uuid, 1, false, m.attachments);
   }
 
@@ -1985,7 +2010,10 @@ export class Backend {
         onEvent: (event) => this.onAgentEvent(threadId, event),
         nimis: nimisMcp(this, threadId),
         requestApproval: (toolName, input, toolUseId, reason, signal, agentId, safetyCheck) =>
-          this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck),
+          // The relaunch tool asks the user itself, once it knows what it would relaunch into (see relaunchApp).
+          toolName === RELAUNCH_TOOL && !safetyCheck
+            ? Promise.resolve({ allow: true, input })
+            : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck),
         browser: this.options.browser && browserTools(threadId, thread.projectId, this.options.browser),
         onExit: (error) => {
           // A session stopped earlier can finish exiting after a new one has started; leave that one be.
@@ -3315,6 +3343,56 @@ export class Backend {
   }
 
   // Lifecycle
+
+  /**
+   * Restarts nimis for thread `threadId`'s relaunch tool (see mcp.ts), into `target`: builds it first,
+   * with everything still running, then asks the user, in any permission mode, and quits into it.
+   * Returns what to tell the thread when nothing was relaunched; throws if it can't be. When nimis does
+   * quit, the thread is resumed in the new one like any other, and told how the relaunch went.
+   * `toolUseId` is the call's, so the approval shows on it.
+   */
+  async relaunchApp(threadId: string, target: RelaunchTarget, toolUseId: string, signal: AbortSignal): Promise<string> {
+    const relauncher = this.options.relauncher;
+    if (!relauncher) throw new Error("This nimis can't relaunch itself (it isn't the desktop app).");
+    this.mustThread(threadId);
+    if (target.kind === "worktree") target = { kind: "worktree", path: projectPath(target.path) };
+    // The turn may be stopped while it builds without the call hearing of it: then nobody is waiting for the answer.
+    const inTurn = this.inTurn(threadId);
+    const prepared = await relauncher.prepare(target);
+    if (signal.aborted || this.quitting || !this.store.getThread(threadId) || (inTurn && !this.inTurn(threadId))) return "Not relaunched: the call was cancelled.";
+    const working = this.listThreads().filter((t) => t.id !== threadId && isBusy(t.status)).length;
+    const resumes = this.getSettings().resumeOnLaunch;
+    const effect =
+      `Every thread's session stops, this one's included. ${working === 0 ? "No other thread is working" : `${working} other ${working === 1 ? "thread is" : "threads are"} working`}` +
+      (resumes
+        ? "; a turn that's cut off carries on once nimis is back, and approvals still waiting are asked again then."
+        : "; resuming after a restart is off in Settings, so a turn that's cut off stops until it's sent a message.") +
+      " If the new code doesn't start, nimis starts the code it runs now again." +
+      (prepared.migrates
+        ? ` The new code changes nimis's database (${prepared.migrates} ${prepared.migrates === 1 ? "change" : "changes"}) as it starts, and those stay if nimis goes back to the code it runs now.`
+        : "");
+    const decision = await this.requestApproval(
+      threadId,
+      RELAUNCH_TOOL,
+      { relaunchInto: prepared.label, effect, ...(prepared.warning ? { warning: prepared.warning } : {}) },
+      toolUseId,
+      "Relaunching nimis stops every thread's session.",
+      signal,
+    );
+    if (!decision.allow) return "Not relaunched: the user didn't approve it. Nothing changed.";
+    if (this.quitting || !this.store.getThread(threadId)) return "Not relaunched: nimis is already quitting.";
+    // Kept before quitting, so the resumed thread hears what happened.
+    const id = randomUUID();
+    this.store.setSetting(RELAUNCH_KEY, { id, threadId, label: prepared.label, log: prepared.log } satisfies RelaunchRecord);
+    try {
+      await relauncher.relaunchInto(prepared, id);
+    } catch (err) {
+      this.store.setSetting(RELAUNCH_KEY, null);
+      throw err;
+    }
+    // In the app this turn is cut off as nimis quits; only a host that pretends gets here to say so.
+    return `nimis is relaunching into ${prepared.label}.`;
+  }
 
   shutdown(): void {
     // Background work ends with the sessions, so a thread whose turn is over but that was waiting on it,

@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import type { RelaunchInfo, RelaunchState } from "@shared/types";
 import { APPLIED_MIGRATIONS_KEY, migrationHash } from "./db";
-import { git, realPath } from "./git";
+import { checkoutRoot, git, realPath } from "./git";
 
 /**
  * Running nimis from a branch. The app runs from nimis's own clones of the repo (two "slots" in
@@ -53,6 +53,11 @@ export interface BuildOptions {
   /** The repo to clone and fetch from (a URL or a path). */
   source: string;
   branch: string;
+  /**
+   * A checkout on this machine to take `branch` from instead (a thread's worktree, say), as it is
+   * committed there. The slot's origin stays `source`, so later builds don't depend on it.
+   */
+  from?: string;
   /** The folder the running app was started from, which mustn't be built over. */
   running?: string;
   onStep?: (step: string) => void;
@@ -71,9 +76,22 @@ export interface BuildOptions {
 export function cleanEnv(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
-    if (key.startsWith("ELECTRON_") || key.startsWith("npm_")) delete env[key];
+    if (key.startsWith("ELECTRON_") || key.startsWith("npm_") || key.startsWith("NIMIS_LAUNCH_")) delete env[key];
   }
   return env;
+}
+
+/**
+ * What the launcher tells the app it starts (see launchWhenExited), in the environment: the id of
+ * the relaunch a thread asked for, that the launcher is waiting for the app to come up, and that the
+ * app is the one started again because the new one didn't.
+ */
+export const LAUNCH_ENV = { id: "NIMIS_LAUNCH_ID", watched: "NIMIS_LAUNCH_WATCHED", fellBack: "NIMIS_LAUNCH_FELL_BACK" } as const;
+
+/** The relaunch this app was started for, from LAUNCH_ENV, or null. */
+export function launchedFor(env: NodeJS.ProcessEnv): { id: string; fellBack: boolean } | null {
+  const id = env[LAUNCH_ENV.id];
+  return id ? { id, fellBack: env[LAUNCH_ENV.fellBack] === "1" } : null;
 }
 
 /** Runs a command through the user's login shell, like setup scripts, so npm is on PATH even for an app started from Finder. */
@@ -242,17 +260,34 @@ async function buildUnlocked(o: BuildOptions): Promise<BuiltApp> {
     // Nothing usable is there (a clone cut off partway, say); start it again.
     mkdirSync(o.root, { recursive: true });
     rmSync(dir, { recursive: true, force: true });
-    await git(o.root, "clone", "--quiet", "--no-checkout", o.source, dir);
+    mkdirSync(dir, { recursive: true });
+    // Not a clone: one from a local checkout would bring that checkout's remote branches along.
+    await git(dir, "init", "--quiet");
+    await git(dir, "remote", "add", "origin", o.source);
   } else {
-    await git(dir, "remote", "set-url", "origin", o.source);
+    // A slot whose start was cut off before it had a remote gets one.
+    await git(dir, "remote", "set-url", "origin", o.source).catch(() => git(dir, "remote", "add", "origin", o.source));
   }
-  // --prune, so a branch deleted from the remote isn't built from what's left of it.
-  await git(dir, "fetch", "--quiet", "--prune", "origin");
+  let ref: string;
+  if (o.from) {
+    // Into a ref of nimis's own, leaving the remote's branches as they were fetched. One ref for any
+    // branch, so "foo" and "foo/bar" can't get in each other's way.
+    ref = "refs/nimis/local-build";
+    try {
+      await git(dir, "fetch", "--quiet", "--no-tags", o.from, `+refs/heads/${o.branch}:${ref}`);
+    } catch {
+      throw new Error(`There's no branch ${o.branch} in ${o.from}.`);
+    }
+  } else {
+    // --prune, so a branch deleted from the remote isn't built from what's left of it.
+    await git(dir, "fetch", "--quiet", "--prune", "origin");
+    ref = `refs/remotes/origin/${o.branch}`;
+  }
   let commit: string;
   try {
-    commit = await git(dir, "rev-parse", "--verify", "--quiet", `refs/remotes/origin/${o.branch}^{commit}`);
+    commit = await git(dir, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`);
   } catch {
-    throw new Error(`There's no branch ${o.branch} on ${o.source}.`);
+    throw new Error(`There's no branch ${o.branch} on ${o.from ?? o.source}.`);
   }
 
   step(`Checking out ${o.branch}`);
@@ -289,23 +324,41 @@ export function electronBinary(dir: string): string {
   return join(electron, "dist", readFileSync(join(electron, "path.txt"), "utf8").trim());
 }
 
+/** How long a relaunched app has to record itself in the pid file before the launcher gives up on it. */
+export const START_TIMEOUT_MS = 90_000;
+/** How long the launcher gives an app it gave up on to quit before it kills it. */
+export const KILL_GRACE_MS = 10_000;
+
+export interface LaunchOptions {
+  /** The folder of the app that's quitting, to start again if the new one doesn't come up. */
+  fallback?: string | null;
+  /** The id of the relaunch a thread asked for, passed to whichever app starts (see LAUNCH_ENV). */
+  relaunchId?: string | null;
+  startTimeoutMs?: number;
+  killGraceMs?: number;
+}
+
 /**
  * Starts the app in `dir` once process `pid` has exited (at once without a pid), from a detached
  * shell that outlives whoever calls this. Its output goes to `launch.log` in the run folder.
+ *
+ * With a `fallback`, the launcher watches the new app: if it exits, or hasn't written its pid file
+ * (see writePidFile) within `startTimeoutMs`, it's stopped and the fallback is started instead, so a
+ * build that won't start never leaves the user without nimis.
  */
-export function launchWhenExited(root: string, dir: string, pid: number | null): void {
+export function launchWhenExited(root: string, dir: string, pid: number | null, o: LaunchOptions = {}): void {
   const binary = electronBinary(dir);
   if (!existsSync(binary)) throw new Error(`There's no Electron in ${dir}; build it again.`);
+  // Code from before the pid file never writes it, and would be taken for a build that didn't start.
+  const fallback = o.fallback && writesPidFile(dir) ? o.fallback : null;
+  const fallbackBinary = fallback ? electronBinary(fallback) : "";
+  const ticks = (ms: number) => String(Math.ceil(ms / 200));
   mkdirSync(root, { recursive: true });
-  const log = openSync(join(root, "launch.log"), "a");
+  const log = openSync(launchLog(root), "a");
   try {
-    const wait = pid === null ? "" : 'while kill -0 "$0" 2>/dev/null; do sleep 0.2; done; ';
-    const child = spawn("/bin/sh", ["-c", `${wait}exec "$1" "$2"`, String(pid ?? 0), binary, dir], {
-      cwd: dir,
-      env: cleanEnv(),
-      detached: true,
-      stdio: ["ignore", log, log],
-    });
+    const args = [String(pid ?? 0), binary, dir, pidFile(root), fallbackBinary, fallback ?? "", ticks(o.startTimeoutMs ?? START_TIMEOUT_MS), ticks(o.killGraceMs ?? KILL_GRACE_MS)];
+    const env = { ...cleanEnv(), ...(o.relaunchId ? { [LAUNCH_ENV.id]: o.relaunchId } : {}) };
+    const child = spawn("/bin/sh", ["-c", LAUNCHER, ...args], { cwd: dir, env, detached: true, stdio: ["ignore", log, log] });
     child.on("error", (err) => console.error(`[nimis] Couldn't start the launcher for ${dir}: ${err.message}`));
     child.unref();
   } finally {
@@ -313,13 +366,53 @@ export function launchWhenExited(root: string, dir: string, pid: number | null):
   }
 }
 
+/** Whether the build in `dir` records itself in the pid file, which code from before relaunching doesn't. */
+function writesPidFile(dir: string): boolean {
+  try {
+    return readFileSync(join(dir, "out", "main", "index.js"), "utf8").includes(PID_FILE);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The launcher launchWhenExited runs. Arguments: $0 the pid to wait for (0 for none), $1 and $2 the
+ * new app's Electron and folder, $3 the pid file, $4 and $5 the fallback's Electron and folder (empty
+ * for none), $6 how many 0.2 s ticks the new app has to write its pid into the pid file, $7 how many
+ * it then has to quit before it's killed.
+ */
+const LAUNCHER = `
+while [ "$0" != 0 ] && kill -0 "$0" 2>/dev/null; do sleep 0.2; done
+[ -z "$4" ] && exec "$1" "$2"
+# Not dead, and not a zombie (which a shell that doesn't reap its children would leave).
+alive() { s=$(ps -o stat= -p "$1" 2>/dev/null) && case "$s" in Z*) false ;; *) true ;; esac; }
+${LAUNCH_ENV.watched}=1 "$1" "$2" &
+child=$!
+n=0
+while [ "$n" -lt "$6" ]; do
+  grep -qE '"pid":'"$child"'[,}]' "$3" 2>/dev/null && exit 0
+  alive "$child" || break
+  sleep 0.2
+  n=$((n + 1))
+done
+echo "[nimis launcher] $2 didn't start (pid $child); starting $5 again instead."
+kill "$child" 2>/dev/null
+n=0
+while alive "$child" && [ "$n" -lt "$7" ]; do sleep 0.2; n=$((n + 1)); done
+kill -9 "$child" 2>/dev/null
+${LAUNCH_ENV.fellBack}=1 exec "$4" "$5"
+`;
+
 /** What the running app records about itself, so `npm run relaunch` can ask it to quit. */
 export interface RunningApp {
   pid: number;
   dir: string;
 }
 
-const pidFile = (root: string) => join(root, "nimis.pid");
+const PID_FILE = "nimis.pid";
+/** Where the launcher writes what happened, in the run folder. */
+const launchLog = (root: string) => join(root, "launch.log");
+const pidFile = (root: string) => join(root, PID_FILE);
 
 export function writePidFile(root: string, app: RunningApp): void {
   mkdirSync(root, { recursive: true });
@@ -463,10 +556,18 @@ export interface RelauncherOptions {
   emit: (state: RelaunchState) => void;
   /** Quits the app normally, so threads are left to resume in the new one. */
   quit: () => void;
+  /**
+   * Why the running app can't be started again as it is, if it can't: one run by `npm run dev` loads
+   * its UI from a dev server that goes with it. Then it isn't a fallback for a build that won't start either.
+   */
+  cannotRestart?: string;
   /** Overrides for tests. */
   build?: (o: BuildOptions) => Promise<BuiltApp>;
-  launch?: (root: string, dir: string, pid: number | null) => void;
+  launch?: (root: string, dir: string, pid: number | null, o: LaunchOptions) => void;
   verify?: (built: BuiltApp) => Promise<void>;
+  /** The relaunch this app was started for, if a thread asked for one (see launchedFor). */
+  launchedFor?: { id: string; fellBack: boolean } | null;
+  describeWorktree?: (path: string) => Promise<LocalCheckout>;
 }
 
 /** Checks a slot still holds the build it was said to: `npm run relaunch` may have built over it since. */
@@ -477,12 +578,68 @@ export async function verifyBuild(built: BuiltApp): Promise<void> {
   }
 }
 
+/** What to relaunch into: the code running now, a branch as it is on the app's remote, or the branch a checkout on this machine has checked out. */
+export type RelaunchTarget = { kind: "current" } | { kind: "branch"; branch: string } | { kind: "worktree"; path: string };
+
+/** Code ready to relaunch into (see Relauncher.prepare). */
+export interface PreparedRelaunch {
+  /** What it runs, for people: "main at 1a2b3c4 (Fix the thing)". */
+  label: string;
+  /** The build, unless it's the code running now. */
+  built: BuiltApp | null;
+  /** Why running it needs confirming (see migrationWarning), or null. */
+  warning: string | null;
+  /** How many changes it makes to nimis's database, which stay made if the launcher has to start this code again instead. */
+  migrates: number;
+  /** Where the launcher writes what happened, as a build that won't start leaves it. */
+  log: string;
+}
+
+/** A git checkout on this machine, with the branch it has checked out. */
+export interface LocalCheckout {
+  dir: string;
+  branch: string;
+  commit: string;
+}
+
+/**
+ * The nimis checkout at `path` (absolute), to build its branch from. Refuses one with uncommitted
+ * changes, which the build wouldn't include, one with no branch checked out, and anything that isn't nimis.
+ */
+export async function describeWorktree(path: string): Promise<LocalCheckout> {
+  if (!existsSync(path)) throw new Error(`There's no folder ${path}.`);
+  const dir = await checkoutRoot(path).catch(() => {
+    throw new Error(`${path} isn't a git checkout.`);
+  });
+  let name: unknown;
+  try {
+    name = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).name;
+  } catch {
+    name = null;
+  }
+  if (name !== "nimis") throw new Error(`${dir} isn't a checkout of nimis.`);
+  const branch = await git(dir, "symbolic-ref", "--quiet", "--short", "HEAD").catch(() => {
+    throw new Error(`${dir} has no branch checked out. Check one out (or create one) first.`);
+  });
+  // Untracked files too, whatever the user's status.showUntrackedFiles says: the build wouldn't have them either.
+  const status = await git(dir, "status", "--porcelain", "--untracked-files=normal");
+  if (status) {
+    throw new Error(`${dir} has uncommitted changes, which the build wouldn't include. Commit them to ${branch} first, then try again.`);
+  }
+  return { dir, branch, commit: await git(dir, "rev-parse", "HEAD") };
+}
+
 /** The app's side of relaunching: one build at a time, then a relaunch into it. */
 export class Relauncher {
   private state: RelaunchState = { status: "idle" };
   private ready: BuiltApp | null = null;
 
   constructor(private o: RelauncherOptions) {}
+
+  /** The relaunch a thread asked for that this app was started for, and whether it's the old code started again instead. */
+  get launchedFor(): { id: string; fellBack: boolean } | null {
+    return this.o.launchedFor ?? null;
+  }
 
   /** What the app is running and how the build is going, or null if the app isn't running from a git checkout. */
   async info(): Promise<RelaunchInfo | null> {
@@ -492,6 +649,16 @@ export class Relauncher {
 
   /** Starts building `branch`; resolves once it has started. */
   async build(branch: string): Promise<void> {
+    const { done } = await this.startBuild(branch);
+    // Its outcome is in the state; nothing waits for it here.
+    done.catch(() => {});
+  }
+
+  /**
+   * Starts building `branch` (from the checkout `from`, if given), sharing the state Settings shows.
+   * Throws if it can't start; `done` settles with the build.
+   */
+  private async startBuild(branch: string, from?: string): Promise<{ done: Promise<BuiltApp> }> {
     branch = branch.trim();
     if (!branch) throw new Error("Enter a branch to build.");
     if (this.state.status === "building") throw new Error(`nimis is already building ${this.state.branch}.`);
@@ -507,36 +674,95 @@ export class Relauncher {
       this.set(before);
       throw new Error("This nimis isn't running from a git checkout, so it can't build another branch.");
     }
-    void (this.o.build ?? buildBranch)({
+    const done = (this.o.build ?? buildBranch)({
       root: this.o.root,
       source: running.source,
       branch,
+      ...(from ? { from } : {}),
       running: this.o.running,
       onStep: (step) => this.set({ status: "building", branch, step }),
     })
       .then((built) => {
         this.ready = built;
         this.set({ status: "ready", branch, commit: built.commit, subject: built.subject, warning: migrationWarning(built, this.o.database()) });
+        return built;
       })
       // Anything going wrong, reading the database included, ends the build, so another can start.
-      .catch((err: unknown) => this.set({ status: "failed", branch, error: err instanceof Error ? err.message : String(err) }));
+      .catch((err: unknown) => {
+        this.set({ status: "failed", branch, error: err instanceof Error ? err.message : String(err) });
+        throw err;
+      });
+    return { done };
   }
 
   /** Quits into the ready build. `confirmed` is the warning the user agreed to, if it had one. */
   async relaunch(confirmed: string | null): Promise<void> {
     const built = this.ready;
     if (!built || this.state.status !== "ready") throw new Error("There's no build ready to relaunch into.");
+    await this.launchBuild(built, confirmed, null);
+  }
+
+  /**
+   * Gets `target` ready to relaunch into, building it if it's other code (which Settings shows as it
+   * goes). Changes nothing else: a build that fails throws, with the app as it was.
+   */
+  async prepare(target: RelaunchTarget): Promise<PreparedRelaunch> {
+    const log = launchLog(this.o.root);
+    if (target.kind === "current") {
+      if (this.o.cannotRestart) throw new Error(this.o.cannotRestart);
+      if (this.state.status === "relaunching") throw new Error("nimis is relaunching.");
+      const running = await describeCheckout(this.o.root, this.o.running);
+      const label = running ? `the code it runs now (${running.branch ?? "a detached checkout"} at ${running.commit.slice(0, 7)})` : "the code it runs now";
+      return { label, built: null, warning: null, migrates: 0, log };
+    }
+    let from: LocalCheckout | null = null;
+    if (target.kind === "worktree") from = await (this.o.describeWorktree ?? describeWorktree)(target.path);
+    const { done } = await this.startBuild(target.kind === "branch" ? target.branch : from!.branch, from?.dir);
+    const built = await done;
+    if (from && built.commit !== from.commit) {
+      throw new Error(`${from.dir} moved on to another commit while it was being built. Try again.`);
+    }
+    const where = from ? `, from ${from.dir}` : "";
+    const database = this.o.database();
+    return {
+      label: `${built.branch} at ${built.commit.slice(0, 7)} (${built.subject})${where}`,
+      built,
+      warning: migrationWarning(built, database),
+      migrates: Math.max(0, (built.migrations?.length ?? 0) - database.version),
+      log,
+    };
+  }
+
+  /**
+   * Quits into what prepare() made ready. `prepared.warning` is the one the user agreed to; a build
+   * that now needs another (the database moved on meanwhile) throws instead. `id` goes to the app
+   * that starts (see launchedFor), so it can tell the thread that asked how the relaunch went.
+   */
+  async relaunchInto(prepared: PreparedRelaunch, id: string): Promise<void> {
+    if (this.state.status === "relaunching") throw new Error("nimis is already relaunching.");
+    // Another build may be going into the very slot this one is in.
+    if (this.state.status === "building") throw new Error(`nimis is building ${this.state.branch}. Try again once that's done.`);
+    if (prepared.built) await this.launchBuild(prepared.built, prepared.warning, id);
+    else this.launchAndQuit(this.o.running, null, prepared.label, id);
+  }
+
+  private async launchBuild(built: BuiltApp, confirmed: string | null, id: string | null): Promise<void> {
     await (this.o.verify ?? verifyBuild)(built);
     // Read again: the database may have moved on since the build finished. If it has, ask again.
     const warning = migrationWarning(built, this.o.database());
     if (warning && warning !== confirmed) {
-      this.set({ ...this.state, warning });
+      if (this.state.status === "ready" && this.ready === built) this.set({ ...this.state, warning });
       throw new Error(warning);
     }
-    // The launcher waits for this process to exit: until then it holds the single-instance lock.
-    (this.o.launch ?? launchWhenExited)(this.o.root, built.dir, process.pid);
-    recordLaunch(this.o.root, built);
-    this.set({ status: "relaunching", branch: built.branch });
+    this.launchAndQuit(built.dir, built, built.branch, id);
+  }
+
+  private launchAndQuit(dir: string, built: BuiltApp | null, branch: string, id: string | null): void {
+    // The launcher waits for this process to exit: until then it holds the single-instance lock. If
+    // the new app doesn't start, it starts this one's code again, unless that can't be started as it is.
+    (this.o.launch ?? launchWhenExited)(this.o.root, dir, process.pid, { fallback: this.o.cannotRestart ? null : this.o.running, relaunchId: id });
+    if (built) recordLaunch(this.o.root, built);
+    this.set({ status: "relaunching", branch });
     this.o.quit();
   }
 
