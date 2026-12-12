@@ -248,6 +248,11 @@ const GITHUB_POLL_MS = 60_000;
  * whether it conflicts. Never slower than the usual interval.
  */
 const GITHUB_BUSY_POLL_MS = 20_000;
+/**
+ * How often instead while little of the gh user's GraphQL rate limit is left (see
+ * GitHubAsker.lowOnQuota), with no quicker looks for PRs in flux. Never quicker than the usual interval.
+ */
+const GITHUB_LOW_QUOTA_POLL_MS = 180_000;
 
 /** A message for a thread about its PR (see Backend.prNotes), and the status it's measured from. */
 interface PrNote {
@@ -275,6 +280,8 @@ export interface BackendOptions {
   githubPollIntervalMs?: number;
   /** Overrides GITHUB_BUSY_POLL_MS. */
   githubBusyPollIntervalMs?: number;
+  /** Overrides GITHUB_LOW_QUOTA_POLL_MS. */
+  githubLowQuotaPollIntervalMs?: number;
   /** The clock settling, cleanup and GitHub's back-off go by; tests move it forward. */
   now?: () => number;
   /** Overrides RESUME_GAP_MS; tests use a short gap. */
@@ -588,9 +595,9 @@ export class Backend {
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   /** How often the timer looks at every thread's links (see scheduleRefresh); 0 with no timer. */
   private pollInterval = 0;
-  /** When the timer's next look is due, and when its next look at every thread's links is. */
+  /** When the timer's next look is due, and when it last looked at every thread's links. */
   private refreshDueAt = 0;
-  private fullRefreshAt = 0;
+  private lastFullRefreshAt = 0;
   /**
    * Threads with an open PR in flux, as GitHub last answered: checks running, or whether it conflicts
    * not worked out yet (UNKNOWN, even while the link keeps the last known answer). The timer looks at
@@ -3386,9 +3393,10 @@ export class Backend {
     this.refreshDueAt = Date.now() + delay;
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = null;
-      const full = Date.now() >= this.fullRefreshAt;
-      if (full) this.fullRefreshAt = Date.now() + this.pollInterval;
-      const looks = full ? [this.refreshLinks()] : [...this.inFlux].map((id) => this.refreshLinks(id));
+      const full = Date.now() >= this.lastFullRefreshAt + this.fullPollInterval();
+      if (full) this.lastFullRefreshAt = Date.now();
+      // A quick look set before the rate limit ran low isn't taken.
+      const looks = full ? [this.refreshLinks()] : this.githubAsker.lowOnQuota ? [] : [...this.inFlux].map((id) => this.refreshLinks(id));
       void Promise.all(looks).finally(() => {
         if (!this.quitting) this.scheduleRefresh(this.nextPollDelay());
       });
@@ -3396,10 +3404,18 @@ export class Backend {
     this.refreshTimer.unref?.();
   }
 
-  /** How long until the timer's next look: the next full one, or a quick one while a thread's PR is in flux. */
+  /**
+   * How long until the timer's next look: the next full one, or a quick one while a thread's PR is in
+   * flux, unless little of the rate limit is left.
+   */
   private nextPollDelay(): number {
-    const full = Math.max(0, this.fullRefreshAt - Date.now());
-    return this.inFlux.size ? Math.min(full, this.options.githubBusyPollIntervalMs ?? GITHUB_BUSY_POLL_MS) : full;
+    const full = Math.max(0, this.lastFullRefreshAt + this.fullPollInterval() - Date.now());
+    return this.inFlux.size && !this.githubAsker.lowOnQuota ? Math.min(full, this.options.githubBusyPollIntervalMs ?? GITHUB_BUSY_POLL_MS) : full;
+  }
+
+  /** How long between the timer's looks at every thread's links: longer while little of the rate limit is left. */
+  private fullPollInterval(): number {
+    return this.githubAsker.lowOnQuota ? Math.max(this.pollInterval, this.options.githubLowQuotaPollIntervalMs ?? GITHUB_LOW_QUOTA_POLL_MS) : this.pollInterval;
   }
 
   /**
