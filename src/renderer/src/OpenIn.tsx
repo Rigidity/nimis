@@ -1,25 +1,15 @@
 import { FolderOpen, SquareCode, SquareTerminal } from "lucide-react";
 import type { ReactNode } from "react";
-import { toast } from "sonner";
 import { ContextMenuItem, ContextMenuSeparator } from "@/components/ui/context-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { openLabel, type OpenTarget } from "@shared/openIn";
 import type { Settings, Thread } from "@shared/types";
-import { showError } from "./errors";
-import { viaHttp } from "./httpBridge";
+import { openThreadIn } from "./threadActions";
 
 /** The editor and terminal chosen in Settings, which the buttons and menu entries are named after. */
 export type OpenApps = Pick<Settings, "editor" | "terminal">;
 
 const ICONS: Record<OpenTarget, ReactNode> = { editor: <SquareCode />, terminal: <SquareTerminal />, finder: <FolderOpen /> };
-
-function openThreadIn(threadId: string, target: OpenTarget, apps: OpenApps | null): void {
-  window.nimis.openThreadIn(threadId, target).then(
-    // From a phone, nothing shows here; say where it went.
-    () => viaHttp() && toast(`${openLabel(target, apps).replace(/^Open in/, "Opened in").replace(/^Show in/, "Shown in")} on the Mac.`),
-    showError,
-  );
-}
 
 /** One of the thread header's open buttons: an icon, and the folder's name on the project folder's Finder button. */
 function OpenButton({ thread, target, apps, children }: { thread: Thread; target: OpenTarget; apps: OpenApps | null; children?: ReactNode }) {

@@ -240,7 +240,7 @@ function threadItems(t: Thread, { view, titling, compacting, settings }: Palette
     });
   }
   for (const target of ["editor", "terminal", "finder"] as const) {
-    items.push({ id: `open-${target}`, label: openLabel(target, settings), keywords: OPEN_KEYWORDS[target], icon: OPEN_ICONS[target], run: () => void openThreadIn(t.id, target) });
+    items.push({ id: `open-${target}`, label: openLabel(target, settings), keywords: OPEN_KEYWORDS[target], icon: OPEN_ICONS[target], run: () => void openThreadIn(t.id, target, settings) });
   }
   return items;
 }

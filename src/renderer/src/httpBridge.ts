@@ -14,6 +14,7 @@ export interface EventStream {
   onopen: ((e: Event) => void) | null;
   onerror: ((e: Event) => void) | null;
   readonly readyState: number;
+  addEventListener(type: "hello", listener: (e: MessageEvent<string>) => void): void;
   close(): void;
 }
 
@@ -25,7 +26,7 @@ export interface EventsHost {
   reach(): Promise<"paired" | "unpaired" | "down">;
   /** Goes to the pairing page. */
   pair(): void;
-  /** Loads the page again, for the code of a relaunched nimis. */
+  /** Loads the page again, for the code of a relaunched or restarted nimis. */
   reload(): void;
   later(fn: () => void, ms: number): void;
 }
@@ -39,24 +40,24 @@ const CLOSED = 2;
  * page to load everything again, keeping what's typed in it. The browser reconnects by itself after a
  * network error; a stream answered with an error (a revoked device, a proxy whose nimis is gone) closes
  * for good, so this checks every few seconds until nimis answers, then reconnects, or goes to pairing
- * if this device isn't paired any more. Coming back after nimis relaunched, it reloads the page instead,
- * to run the new build's code.
+ * if this device isn't paired any more. Coming back to another run of nimis (relaunched, perhaps into
+ * another build), it reloads the page, to run that build's code.
  */
 export function connectEvents(host: EventsHost): void {
   // Whether the stream failed since it was last open, so events (or, before it ever opened, the
   // page's first loads) may have been missed.
   let missed = false;
-  // Whether nimis said it was relaunching, so what answers next is another build, which this page's code may not match.
-  let relaunching = false;
+  // The run of nimis the stream first greeted this page from (see INSTANCE in src/main/httpApi.ts).
+  let instance: string | null = null;
   const connect = () => {
     const source = host.open();
-    source.onmessage = (e) => {
-      const event = JSON.parse(e.data) as BackendEvent;
-      if (event.type === "relaunch-updated") relaunching = event.state.status === "relaunching";
-      host.deliver(event);
-    };
+    source.onmessage = (e) => host.deliver(JSON.parse(e.data) as BackendEvent);
+    // Another run answers after a relaunch or restart, maybe of another build, which this page's code may not match.
+    source.addEventListener("hello", (e) => {
+      if (instance !== null && e.data !== instance) host.reload();
+      instance = e.data;
+    });
     source.onopen = () => {
-      if (missed && relaunching) return host.reload();
       if (missed) host.deliver({ type: "resync" });
       missed = false;
     };

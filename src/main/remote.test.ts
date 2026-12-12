@@ -38,6 +38,8 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
     openThreadIn: vi.fn(() => undefined),
     addProject: vi.fn(() => null),
     getRemoteAccess: vi.fn(() => ({ enabled: true })),
+    // A device's change goes to RemoteAccess itself (see handle), as the app's handler would send it.
+    updateRemoteAccess: vi.fn(),
     placeBrowser: vi.fn(() => undefined),
   };
   const remote = new RemoteAccess({ store, serveApp, onChange: (s) => changes.push(s), now: () => now, ...options });
@@ -229,13 +231,46 @@ describe("RemoteAccess", () => {
     expect(env.calls.addProject).toHaveBeenCalledWith("~/code/app");
   });
 
-  it("tells a paired device which device it is in remote access's state", async () => {
+  it("tells a paired device which device it is in remote access's state, and only that device", async () => {
     const env = await setup();
     await env.enable();
     const cookie = await paired(env);
     const [device] = env.remote.state().devices;
-    const res = await call(env, "getRemoteAccess", [], cookie);
-    expect(await res.json()).toEqual({ enabled: true, thisDevice: device.id });
+    const calls = env.calls as Record<string, unknown>;
+    calls.startRemotePairing = () => env.remote.startPairing();
+    calls.revokeRemoteDevice = () => env.remote.state();
+    for (const name of ["getRemoteAccess", "updateRemoteAccess", "startRemotePairing", "revokeRemoteDevice"]) {
+      const res = await call(env, name, name === "updateRemoteAccess" ? [{}] : [null], cookie);
+      expect(((await res.json()) as RemoteAccessState).thisDevice, name).toBe(device.id);
+    }
+    // The state every page is sent stays the same for all of them.
+    expect(env.changes.at(-1)).not.toHaveProperty("thisDevice");
+  });
+
+  it("answers a device that turns remote access off or moves it before cutting it off", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    const newPort = await freePort();
+    const moved = await call(env, "updateRemoteAccess", [{ port: newPort }], cookie);
+    expect(moved.status).toBe(200);
+    expect(await moved.json()).toMatchObject({ enabled: true, port: newPort });
+    await waitFor(() => env.remote.state().url === `http://127.0.0.1:${newPort}`, "the move");
+    await expect(fetch(`${env.base}/`)).rejects.toThrow();
+
+    const moving = { ...env, base: `http://127.0.0.1:${newPort}` };
+    const off = await call(moving, "updateRemoteAccess", [{ enabled: false }], cookie);
+    expect(off.status).toBe(200);
+    expect(await off.json()).toMatchObject({ enabled: false });
+    await waitFor(() => env.remote.state().url === null, "the server to stop");
+    await expect(fetch(`${moving.base}/`)).rejects.toThrow();
+    expect(env.changes.at(-1)).toMatchObject({ enabled: false, url: null });
+
+    // A change that can't be made is refused without touching anything.
+    await env.remote.update({ enabled: true, port: newPort });
+    const bad = await call(moving, "updateRemoteAccess", [{ port: 80 }], cookie);
+    expect(bad.status).toBe(500);
+    expect(env.remote.state()).toMatchObject({ enabled: true, port: newPort, url: `http://127.0.0.1:${newPort}` });
   });
 
   it("refuses calls from another site, or that a plain form could send", async () => {

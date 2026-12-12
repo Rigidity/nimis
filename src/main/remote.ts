@@ -302,7 +302,17 @@ export class RemoteAccess {
   }
 
   async update(patch: RemoteAccessPatch): Promise<RemoteAccessState> {
-    const next = { ...this.config() };
+    if (this.configure(patch)) await this.apply();
+    return this.state();
+  }
+
+  /**
+   * Saves a change to the config, checking it, without applying it yet. Returns whether anything
+   * changed: applying restarts the server, which closes every connection.
+   */
+  private configure(patch: RemoteAccessPatch): boolean {
+    const before = this.config();
+    const next = { ...before };
     if (patch.enabled !== undefined) next.enabled = patch.enabled === true;
     if (patch.bind !== undefined) {
       if (patch.bind !== "localhost" && patch.bind !== "tailnet") throw new Error(`Unknown address ${String(patch.bind)}.`);
@@ -312,10 +322,10 @@ export class RemoteAccess {
       if (!Number.isInteger(patch.port) || patch.port < 1024 || patch.port > 65535) throw new Error("The port must be a whole number from 1024 to 65535.");
       next.port = patch.port;
     }
+    if (next.enabled === before.enabled && next.bind === before.bind && next.port === before.port) return false;
     this.options.store.setSetting(CONFIG_KEY, next);
     if (!next.enabled) this.endPairing(false);
-    await this.apply();
-    return this.state();
+    return true;
   }
 
   /** Offers a new pairing code, replacing any earlier one. */
@@ -504,6 +514,19 @@ export class RemoteAccess {
       if (!sameOrigin(req) || !req.headers["content-type"]?.startsWith("application/json")) return sendJson(res, 403, { error: "Refused." });
       const fn = this.calls[call[1]];
       if (!fn || !remoteCallAllowed(call[1])) return sendJson(res, 403, { error: "That can only be done on the Mac running nimis." });
+      // Applying a change closes every connection, this request's included, so a device's own change is
+      // answered first and applied once the answer is out.
+      if (call[1] === "updateRemoteAccess") {
+        return serveCall(
+          req,
+          res,
+          (patch) => {
+            if (this.configure(patch as RemoteAccessPatch)) res.once("close", () => void this.apply());
+            return { ...this.state(), thisDevice: device.id };
+          },
+          MAX_CALL_BODY,
+        );
+      }
       // Remote access's state says which device is asking, so its page can warn before cutting itself off.
       if (REMOTE_ACCESS_CALLS.has(call[1])) {
         return serveCall(req, res, async (...args) => ({ ...((await fn(...args)) as RemoteAccessState), thisDevice: device.id }), MAX_CALL_BODY);

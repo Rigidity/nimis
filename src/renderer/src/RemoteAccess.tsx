@@ -19,7 +19,7 @@ const BINDS: { value: RemoteBind; label: string }[] = [
 /** Settings → Remote access: turning it on, where it listens, pairing a device and revoking them. Changes apply at once. */
 export function RemoteAccessCard() {
   const [state, setState] = useState<RemoteAccessState | null>(null);
-  /** Why it can't be managed here (the browser sandbox without remote access). */
+  /** Why remote access's state couldn't be loaded. */
   const [unavailable, setUnavailable] = useState<string | null>(null);
   /** The paired device this page runs on, when it isn't the Mac. Calls say; events (to every device) don't. */
   const [thisDevice, setThisDevice] = useState<string | null>(null);

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { openLabel } from "@shared/openIn";
+import { openedNote, openLabel } from "@shared/openIn";
 import { makeBackend, makeProject, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
 import { createHandlers, type HostServices } from "./api";
 import { FakeSpeech } from "../sandbox/fakeSpeech";
@@ -56,6 +56,12 @@ describe("openLabel", () => {
     expect(openLabel("terminal", { editor: "zed", terminal: "custom" })).toBe("Open in your terminal");
     expect(openLabel("editor", null)).toBe("Open in your editor");
     expect(openLabel("finder", null)).toBe("Show in Finder");
+  });
+
+  it("says where the folder opened, for a device away from the Mac", () => {
+    expect(openedNote("editor", { editor: "zed", terminal: "custom" })).toBe("Opened in Zed on the Mac.");
+    expect(openedNote("terminal", null)).toBe("Opened in your terminal on the Mac.");
+    expect(openedNote("finder", null)).toBe("Shown in Finder on the Mac.");
   });
 });
 
