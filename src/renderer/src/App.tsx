@@ -404,7 +404,7 @@ function SidebarThreadRow(props: {
           </button>
         </ContextMenuTrigger>
         {/* Don't hand focus back to the row: Rename replaces it with a field that needs the focus. */}
-        <ContextMenuContent className="w-44" onCloseAutoFocus={(e) => e.preventDefault()}>
+        <ContextMenuContent className="w-56" onCloseAutoFocus={(e) => e.preventDefault()}>
           {props.menu}
         </ContextMenuContent>
       </ContextMenu>
