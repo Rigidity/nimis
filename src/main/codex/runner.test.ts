@@ -406,6 +406,31 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
+  it("ends a held turn at once on Stop, closing its unanswered steers and what was sent to go next meanwhile", async () => {
+    const { server, runner, records } = setup();
+    let answer!: () => void;
+    server.handle("turn/steer", () => new Promise((resolve) => (answer = () => resolve({ turnId: "turn-a" }))));
+    runner.send({ text: "go", images: [] }, "m1");
+    await tick();
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "turn-a" } });
+    server.notify("item/started", { threadId: "codex-thread", item: { type: "userMessage", id: "u1", clientId: "m1", content: [] } });
+    runner.send({ text: "also", images: [] }, "m2", "next");
+    await tick();
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn-a", status: "completed" } });
+    runner.send({ text: "later", images: [] }, "m3", "next");
+    await tick();
+    // Codex hasn't answered the steer (a wedged server): Stop still ends the turn.
+    await runner.interrupt();
+    expect(records().filter((r) => r.kind === "turn-end")).toEqual([expect.objectContaining({ answers: ["m1", "m2", "m3"] })]);
+    answer();
+    await tick();
+    await tick();
+    expect(records().filter((r) => r.kind === "turn-end")).toHaveLength(1);
+    expect(server.count("turn/start")).toBe(1);
+    expect(server.count("turn/interrupt")).toBe(0);
+    await runner.stop();
+  });
+
   it("takes patches inside the thread's folder without asking in Accept edits, and asks about others", async () => {
     const { server, runner, approvals, records } = setup({ thread: { permissionMode: "acceptEdits" } });
     await tick();

@@ -120,12 +120,15 @@ export class CodexRunner implements AgentRunner {
   private interruptPending = false;
   /** How many times Stop was pressed, so a steer that comes back afterwards knows. */
   private interrupts = 0;
-  /** turn/steer requests Codex hasn't answered yet: the turn's end waits for them. */
-  private steering = new Set<Promise<void>>();
-  /** Steers Codex turned down, sent again after the turn (or, after a Stop, closed by it). */
+  /** turn/steer requests Codex hasn't answered yet, by message: the turn's end waits for them. */
+  private steering = new Map<string, Promise<void>>();
+  /**
+   * Messages meant for the running turn that it didn't take (Codex turned the steer down, or it came
+   * while the turn's end was held): sent next, unless Stop was pressed since, when the turn closes them.
+   */
   private refused: (Queued & { interrupts: number })[] = [];
-  /** The turn has completed, and its end is waiting on steers Codex hasn't answered. */
-  private ending = false;
+  /** The completed turn whose end is held until Codex answers its steers. */
+  private held: Json | null = null;
   /** Items as they started, for an approval that needs more than its request says (a patch's files). */
   private items = new Map<string, Json>();
   private model: string | null;
@@ -204,18 +207,27 @@ export class CodexRunner implements AgentRunner {
   send(input: AgentInput, uuid: string, priority?: "next"): void {
     if (this.stopped) return;
     const conn = this.conn;
-    if (priority === "next" && this.turnId && !this.ending && this.threadId && conn && !isCompactCommand(input.text)) {
+    if (priority === "next" && this.held) {
+      this.refused.push({ input, uuid, interrupts: this.interrupts });
+      return;
+    }
+    if (priority === "next" && this.turnId && this.threadId && conn && !isCompactCommand(input.text)) {
       // Folded into the running turn after its current step. The turn's end waits for Codex's answer,
-      // so the message is either the turn's (accepted) or sent again after it (turned down).
+      // so the message is either the turn's (accepted) or sent again after it (turned down). An answer
+      // that comes after a Stop already closed the message is ignored.
       const interrupts = this.interrupts;
+      const answered = (accepted: boolean) => {
+        if (!this.steering.delete(uuid)) return;
+        if (accepted) this.events.steered(uuid);
+        else this.refused.push({ input, uuid, interrupts });
+      };
       const steer = conn
         .request("turn/steer", { threadId: this.threadId, input: codexInput(input), clientUserMessageId: uuid, expectedTurnId: this.turnId })
         .then(
-          () => this.events.steered(uuid),
-          () => void this.refused.push({ input, uuid, interrupts }),
-        )
-        .finally(() => this.steering.delete(steer));
-      this.steering.add(steer);
+          () => answered(true),
+          () => answered(false),
+        );
+      this.steering.set(uuid, steer);
       return;
     }
     // Queued at once, so a Stop pressed while the session is still starting finds it.
@@ -279,8 +291,13 @@ export class CodexRunner implements AgentRunner {
 
   async interrupt(): Promise<void> {
     this.interrupts++;
-    // The turn is over already; the steers it's waiting on are closed with it.
-    if (this.ending) return;
+    if (this.held) {
+      // The turn is over, waiting on steers Codex hasn't answered: it ends now, closing them.
+      for (const uuid of this.steering.keys()) this.events.steered(uuid);
+      this.steering.clear();
+      this.endHeld();
+      return;
+    }
     if (this.turnId === null) {
       // Nothing running yet (the session is still starting): what's waiting never starts.
       const waiting = this.queue.splice(0);
@@ -348,8 +365,8 @@ export class CodexRunner implements AgentRunner {
     if (method === "serverRequest/resolved" && isObj(params)) this.cancelApproval(params.requestId);
     if (method === "turn/completed" && isObj(params) && params.threadId === this.threadId) {
       if (!this.steering.size) return this.turnCompleted(params);
-      this.ending = true;
-      void this.steered().then(() => this.turnCompleted(params));
+      this.held = params;
+      void this.steered().then(() => this.endHeld());
       return;
     }
     this.emitAll(this.events.notification(method, params));
@@ -358,7 +375,13 @@ export class CodexRunner implements AgentRunner {
 
   /** Waits for Codex to answer every steer sent into the turn. */
   private async steered(): Promise<void> {
-    while (this.steering.size) await Promise.allSettled([...this.steering]);
+    while (this.steering.size) await Promise.allSettled([...this.steering.values()]);
+  }
+
+  private endHeld(): void {
+    const params = this.held;
+    this.held = null;
+    if (params) this.turnCompleted(params);
   }
 
   /**
@@ -366,7 +389,6 @@ export class CodexRunner implements AgentRunner {
    * next, unless Stop was pressed since it was sent: then the stopped turn closes it.
    */
   private turnCompleted(params: Json): void {
-    this.ending = false;
     if (this.stopped) return;
     const refused = this.refused.splice(0);
     for (const r of refused) if (r.interrupts !== this.interrupts) this.events.steered(r.uuid);
