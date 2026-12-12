@@ -5,6 +5,7 @@ import type {
   AttachmentUpload,
   BrowserNavigation,
   BrowserRect,
+  BrowserViewport,
   ChangeSection,
   CreateThreadInput,
   EffortLevel,
@@ -110,6 +111,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     navigateBrowser: (threadId: string, navigation: BrowserNavigation) => backend.navigateBrowser(threadId, navigation),
     closeBrowser: (threadId: string) => backend.closeBrowser(threadId),
     placeBrowser: (threadId: string, rect: BrowserRect | null) => backend.placeBrowser(threadId, rect),
+    setBrowserViewport: (threadId: string, viewport: BrowserViewport) => backend.setBrowserViewport(threadId, viewport),
 
     getUsage: () => backend.getUsage(),
     getUsageHistory: (since: number) => backend.getUsageHistory(since),

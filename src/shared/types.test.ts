@@ -1,5 +1,68 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_SNOOZE_MINUTES, parseSnoozeLength, snoozeLabel, toolResultParts, toolResultText, usageAt } from "./types";
+import {
+  DEFAULT_SNOOZE_MINUTES,
+  isBrowserViewport,
+  parseSnoozeLength,
+  snoozeLabel,
+  toolResultParts,
+  toolResultText,
+  usageAt,
+  placePage,
+  viewportLayout,
+} from "./types";
+
+describe("placePage", () => {
+  it("lays the page out at its viewport's width whatever the window's zoom", () => {
+    for (const windowZoom of [1, 1.5, 0.8]) {
+      const desktop = placePage({ x: 100, y: 50, width: 640, height: 800 }, windowZoom, "desktop");
+      expect(desktop.width / desktop.zoom).toBeCloseTo(1280, 0);
+      expect(desktop).toMatchObject({ x: Math.round(100 * windowZoom), y: Math.round(50 * windowZoom), width: Math.round(640 * windowZoom) });
+      const phone = placePage({ x: 0, y: 0, width: 1000, height: 800 }, windowZoom, 390);
+      expect(phone.width / phone.zoom).toBeCloseTo(390, 0);
+      const fit = placePage({ x: 0, y: 0, width: 500, height: 800 }, windowZoom, "fit");
+      expect(fit.width / fit.zoom).toBeCloseTo(500, 0);
+    }
+  });
+
+  it("lays out narrower where the window's zoom would take the page's below a quarter", () => {
+    // The side panel's narrowest is 320 px, a quarter of 1280; zoomed out to 0.8 the page can't follow.
+    const placed = placePage({ x: 0, y: 0, width: 320, height: 800 }, 0.8, "desktop");
+    expect(placed.zoom).toBe(0.25);
+    expect(placed.width / placed.zoom).toBe(1024);
+  });
+
+  it("centres a narrower fixed width in window pixels", () => {
+    expect(placePage({ x: 200, y: 40, width: 1000, height: 800 }, 2, 390)).toEqual({ x: 1010, y: 80, width: 780, height: 1600, zoom: 2 });
+  });
+});
+
+describe("viewportLayout", () => {
+  it("lays a desktop page out at 1280 or wider, scaled down to fit a narrow panel and filling a wide one", () => {
+    expect(viewportLayout(640, 900, "desktop")).toEqual({ x: 0, y: 0, width: 640, height: 900, zoom: 0.5 });
+    expect(viewportLayout(1600, 900, "desktop")).toEqual({ x: 0, y: 0, width: 1600, height: 900, zoom: 1 });
+  });
+
+  it("fits the panel at full size", () => {
+    expect(viewportLayout(500, 700, "fit")).toEqual({ x: 0, y: 0, width: 500, height: 700, zoom: 1 });
+  });
+
+  it("lays a fixed width out exactly, centred in a wider panel and scaled down in a narrower one", () => {
+    expect(viewportLayout(1000, 800, 390)).toEqual({ x: 305, y: 0, width: 390, height: 800, zoom: 1 });
+    expect(viewportLayout(384, 800, 768)).toEqual({ x: 0, y: 0, width: 384, height: 800, zoom: 0.5 });
+  });
+
+  it("never scales below a quarter, so a tiny panel lays the page out narrower instead", () => {
+    const tiny = viewportLayout(200, 400, "desktop");
+    expect(tiny.zoom).toBe(0.25);
+    expect(tiny.width / tiny.zoom).toBe(800);
+    expect(viewportLayout(0, 0, "desktop")).toEqual({ x: 0, y: 0, width: 0, height: 0, zoom: 1 });
+  });
+
+  it("accepts only the viewports a page may have", () => {
+    expect([ "desktop", "fit", 390, 3840 ].map(isBrowserViewport)).toEqual([true, true, true, true]);
+    expect([ "mobile", 12, 390.5, 5000, null ].map(isBrowserViewport)).toEqual([false, false, false, false, false]);
+  });
+});
 
 describe("usageAt", () => {
   it("counts a window whose reset time has passed as empty, and leaves the others", () => {

@@ -1,14 +1,14 @@
 // What a thread has changed, next to the chat: its worktree's commits since its base and what isn't
 // committed yet, file by file, with each file's diff on demand.
 
-import { ChevronRight, FileDiff, Loader2, PanelRightClose, RotateCw, TriangleAlert } from "lucide-react";
+import { ChevronRight, FileDiff, Loader2, RotateCw, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type ChangeSection, type ChangeTotals, type FileChange, type FileChangeStatus, isSettingUp, sameTotals, type Thread, type ThreadChanges } from "@shared/types";
 import { CodeBlock } from "@/components/ai-elements/code-block";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
 import { errorText } from "./errors";
-import { PanelButton, PanelNotice, SidePanel } from "./SidePanel";
+import { PanelButton, PanelNotice, PlacementButtons, SidePanel } from "./SidePanel";
 
 const WIDTH_KEY = "nimis.changesPanelWidth";
 /** How often an open panel looks again, to catch changes made outside a turn (by the user, say). */
@@ -133,13 +133,13 @@ function useThreadChanges(thread: Thread) {
   return { changes, error, loading, version, refresh };
 }
 
-export function ChangesPanel({ thread, onHide }: { thread: Thread; onHide: () => void }) {
+export function ChangesPanel({ thread, tab, onPlacement, onHide }: { thread: Thread; tab: boolean; onPlacement: (tab: boolean) => void; onHide: () => void }) {
   const { changes, error, loading, version, refresh } = useThreadChanges(thread);
   const worktree = thread.worktreePath !== null;
 
   const empty = changes && changes.committed.length === 0 && changes.uncommitted.length === 0;
   return (
-    <SidePanel widthKey={WIDTH_KEY} label="Resize the changes">
+    <SidePanel widthKey={WIDTH_KEY} label="Resize the changes" tab={tab}>
       <div className="flex items-center gap-2 border-b py-1.5 pr-2 pl-3 text-sm">
         <span className="font-medium">Changes</span>
         {changes && changes.totals.files > 0 && (
@@ -154,9 +154,7 @@ export function ChangesPanel({ thread, onHide }: { thread: Thread; onHide: () =>
         <PanelButton label="Refresh" onClick={() => refresh(true)}>
           {loading ? <Loader2 className="animate-spin" /> : <RotateCw />}
         </PanelButton>
-        <PanelButton label="Hide changes" onClick={onHide}>
-          <PanelRightClose />
-        </PanelButton>
+        <PlacementButtons tab={tab} name="changes" onPlacement={onPlacement} onHide={onHide} />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
         {changes && (

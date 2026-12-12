@@ -102,7 +102,7 @@ import { NIMIS_NOTE, prActivity, prActivityMessage, withKnownConflicts } from ".
 import { nimisMcp } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import type { PromptTemplate, TemplateInput } from "@shared/templates";
-import type { BrowserNavigation, BrowserRect, BrowserState, BulkTitleResult, LiveTasks, LostTask } from "@shared/types";
+import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, MIN_VIEWPORT_WIDTH } from "@shared/types";
 import { type BrowserHost, browserPartition } from "./browser";
 import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
@@ -3131,6 +3131,12 @@ export class Backend {
 
   placeBrowser(threadId: string, rect: BrowserRect | null): void {
     this.options.browser?.place(threadId, rect);
+  }
+
+  setBrowserViewport(threadId: string, viewport: BrowserViewport): void {
+    this.mustThread(threadId);
+    if (!isBrowserViewport(viewport)) throw new Error(`A viewport is "desktop", "fit" or a width from ${MIN_VIEWPORT_WIDTH} to ${MAX_VIEWPORT_WIDTH}, not ${JSON.stringify(viewport)}.`);
+    this.mustBrowser().setViewport(threadId, viewport);
   }
 
   private mustBrowser(): BrowserHost {

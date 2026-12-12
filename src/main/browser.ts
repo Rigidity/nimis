@@ -3,7 +3,7 @@
 // browser sandbox with a stand-in that the panel shows in an iframe (src/sandbox/fakeBrowser.ts).
 // Nothing here may import electron.
 
-import type { BrowserNavigation, BrowserRect, BrowserState } from "@shared/types";
+import type { BrowserNavigation, BrowserRect, BrowserState, BrowserViewport } from "@shared/types";
 
 /** An element to act on: a ref from the latest snapshot, a CSS selector, or a point in the viewport. */
 export type BrowserTarget = { ref: string } | { selector: string } | { x: number; y: number };
@@ -53,6 +53,8 @@ export interface BrowserHost {
   consoleMessages(threadId: string, clear: boolean): string[];
   /** Shows the page at this spot in the window, or hides it. Only hosts that draw the page themselves use it. */
   place(threadId: string, rect: BrowserRect | null): void;
+  /** Sets how wide the page lays out (see BrowserViewport). Does nothing without a page. */
+  setViewport(threadId: string, viewport: BrowserViewport): void;
 }
 
 /** Called by a host whenever a thread's page changes, opens or closes (null). */
