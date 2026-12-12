@@ -11,6 +11,11 @@ import { defaultRunRoot, readDatabaseState, Relauncher, removePidFile, writePidF
 import { WhisperCppSpeech } from "./speech";
 import { proxyTo, RemoteAccess, serveStatic, type CallTable } from "./remote";
 
+// The name Electron's menus show ("About Nimis", "Quit Nimis"). It defaults to package.json's name,
+// which also names the data folder, so keep the folder where that name put it.
+app.setPath("userData", join(app.getPath("appData"), "nimis"));
+app.setName("Nimis");
+
 let mainWindow: BrowserWindow | null = null;
 let backend: Backend;
 let remote: RemoteAccess | null = null;
@@ -36,7 +41,7 @@ function createWindow(): void {
     height: 900,
     minWidth: 900,
     minHeight: 600,
-    title: "nimis",
+    title: "Nimis",
     titleBarStyle: "hiddenInset",
     backgroundColor: "#0f1115",
     icon: iconFile(),

@@ -10,7 +10,7 @@
     "build": "electron-vite build",
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
-    "postinstall": "node node_modules/electron/install.js",
+    "postinstall": "node node_modules/electron/install.js && node scripts/name-electron.mjs",
     "sandbox": "tsx src/sandbox/server.ts",
     "sandbox:fake": "tsx src/sandbox/server.ts --fake",
     "relaunch": "tsx scripts/relaunch.ts",
