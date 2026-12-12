@@ -39,6 +39,7 @@ describe("browser tools", () => {
       "scroll",
       "evaluate",
       "wait_for",
+      "set_viewport",
       "console_messages",
     ]);
   });
@@ -135,6 +136,24 @@ describe("browser tools", () => {
     expect((await call("wait_for", { text: "Teapot", timeout_ms: 10 })).isError).toBe(false);
     expect(await call("wait_for", { text: "Spaceship", timeout_ms: 10 })).toMatchObject({ isError: true, text: 'The page didn\'t show the text "Spaceship" within 10 ms.' });
     expect((await call("wait_for", { timeout_ms: 1 })).text).toBe("Waited 1 ms.");
+  });
+
+  it("sets the page's viewport", async () => {
+    const { host, call } = setup();
+    await call("navigate", { url: `${BASE}browser-demo/` });
+    expect(host.state("t1")?.viewport).toBe("desktop");
+    expect((await call("set_viewport", { width: 390 })).text).toBe("The page's viewport is now: 390 px wide.");
+    expect(host.state("t1")?.viewport).toBe(390);
+    expect((await call("snapshot")).text).toContain("Viewport: 390×800");
+    await call("set_viewport", { width: "fit" });
+    expect(host.state("t1")?.viewport).toBe("fit");
+    host.place("t1", { x: 0, y: 0, width: 560, height: 700 });
+    expect((await call("snapshot")).text).toContain("Viewport: 560×800");
+    await call("set_viewport", { width: "desktop" });
+    expect((await call("snapshot")).text).toContain("Viewport: 1280×800");
+    // The schema refuses these before the handler runs; the handler refuses them too.
+    for (const width of [12, 390.5, "mobile"]) expect((await call("set_viewport", { width })).isError).toBe(true);
+    expect(host.state("t1")?.viewport).toBe("desktop");
   });
 
   it("turns a host's errors into tool errors rather than throwing", async () => {

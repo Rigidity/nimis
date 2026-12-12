@@ -42,6 +42,7 @@ import {
 import { openLabel, type OpenTarget } from "@shared/openIn";
 import type { PromptTemplate } from "@shared/templates";
 import { rankBy, rankThreads, type ThreadTier } from "./paletteSearch";
+import { type PanelAction, panelActionLabel } from "./panelLayout";
 import type { Shortcut } from "./shortcuts";
 import {
   interruptThread,
@@ -61,8 +62,9 @@ import {
 export interface ThreadCommands {
   threadId: string;
   rename: () => void;
-  browserOpen: boolean;
-  setBrowserOpen: (open: boolean) => void;
+  /** What toggling the browser does (see togglePanel). */
+  browserAction: PanelAction;
+  toggleBrowser: () => void;
 }
 
 /** A sub-list for the thread on screen. */
@@ -223,10 +225,10 @@ function threadItems(t: Thread, { view, titling, settings }: PaletteInput): Pale
   if (view) {
     items.push({
       id: "browser",
-      label: view.browserOpen ? "Hide browser" : "Show browser",
+      label: panelActionLabel(view.browserAction, "browser"),
       keywords: ["browser panel", "toggle"],
       icon: Globe,
-      run: () => view.setBrowserOpen(!view.browserOpen),
+      run: view.toggleBrowser,
     });
   }
   for (const target of ["editor", "terminal", "finder"] as const) {

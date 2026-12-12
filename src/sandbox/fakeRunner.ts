@@ -73,11 +73,13 @@ export interface FakeRunnerOptions {
  *              fake GitHub, then reads it back with `gh pr view <n>`, which shows nimis it's merged;
  *              nimis settles the thread after the turn if all its PRs are done
  * - "closepr"  closes the thread's open PR with `gh pr close`, the same way
- * - "redci", "greenci", "changesreq", "approvepr"
- *              play CI or a reviewer on the thread's open PR in the fake GitHub (no tool call): a new
- *              push fails checks `test` and `lint`, or passes them all; a reviewer requests changes
- *              with two comments, or approves. nimis shows it on the PR's link after its next look
- *              at GitHub, and with Settings.notifyPrActivity on, tells the thread about failures and comments
+ * - "redci", "greenci", "changesreq", "approvepr", "conflictpr", "resolvepr"
+ *              play CI, a reviewer or the base branch on the thread's open PR in the fake GitHub (no
+ *              tool call): a new push fails checks `test` and `lint`, or passes them all; a reviewer
+ *              requests changes with two comments, or approves; the base moves on and conflicts with
+ *              it, or a new push resolves that. nimis shows it on the PR's link after its next look
+ *              at GitHub, calls the user over to a new conflict, and with Settings.notifyPrActivity
+ *              on, tells the thread about failures, comments and conflicts
  * - "browse"   drives the thread's browser with nimis's real browser tools: navigate to the demo
  *              page, snapshot it, click its About link and take a screenshot (each needs approval
  *              in "Ask before tools" mode)
@@ -924,7 +926,7 @@ const PR_TRIGGERS = {
 const nextCommit = (head: string | null) => `c${Number(head?.slice(1) || 0) + 1}`;
 
 /** The fake agent's CI and review triggers: what each does to the thread's open PR in the fake GitHub. */
-const CI_TRIGGERS: Record<"redci" | "greenci" | "changesreq" | "approvepr", { say: string; change: (s: PrStatus) => Partial<PrStatus> }> = {
+const CI_TRIGGERS: Record<"redci" | "greenci" | "changesreq" | "approvepr" | "conflictpr" | "resolvepr", { say: string; change: (s: PrStatus) => Partial<PrStatus> }> = {
   redci: {
     say: "a new push failed the `test` and `lint` checks",
     change: (s) => ({
@@ -940,6 +942,8 @@ const CI_TRIGGERS: Record<"redci" | "greenci" | "changesreq" | "approvepr", { sa
   greenci: { say: "a new push passed every check", change: (s) => ({ head: nextCommit(s.head), checks: "passing", failed: [], running: 0 }) },
   changesreq: { say: "a reviewer requested changes, with two comments", change: (s) => ({ review: "changes-requested", unresolved: s.unresolved + 2 }) },
   approvepr: { say: "a reviewer approved, resolving every comment", change: () => ({ review: "approved", unresolved: 0 }) },
+  conflictpr: { say: "the base branch moved on and now conflicts with it", change: () => ({ conflicts: true }) },
+  resolvepr: { say: "a new push resolved its conflicts with the base branch", change: (s) => ({ head: nextCommit(s.head), conflicts: false }) },
 };
 
 /** What a PR trigger's command printed, and the PR it merged or closed. */

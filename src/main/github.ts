@@ -129,11 +129,11 @@ const GH_PLACES = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/home/linuxbrew
 const PER_PR = 100;
 
 /**
- * A PR's CI and review status: the review decision, its review threads, and the checks on its latest
+ * A PR's CI and review status: whether it conflicts with its base, the review decision, its review threads, and the checks on its latest
  * commit (check runs from GitHub Actions and apps, and commit statuses from older CI).
  */
 const PR_STATUS_FIELDS =
-  `reviewDecision reviewThreads(first: ${PER_PR}) { nodes { isResolved } } ` +
+  `mergeable reviewDecision reviewThreads(first: ${PER_PR}) { nodes { isResolved } } ` +
   `commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: ${PER_PR}) { nodes { __typename ` +
   `... on CheckRun { name status conclusion title summary detailsUrl } ... on StatusContext { context state description targetUrl } } } } } } }`;
 const ITEM_FIELDS = `__typename ... on Issue { number title state } ... on PullRequest { number title state isDraft ${PR_STATUS_FIELDS} }`;
@@ -217,6 +217,8 @@ function prStatusFrom(node: Node): PrStatus {
     running: nodesOf(rollup?.contexts).filter(isRunning).length,
     review: REVIEW_STATE[String(node.reviewDecision)] ?? null,
     unresolved: nodesOf(node.reviewThreads).filter((t) => t.isResolved === false).length,
+    // UNKNOWN while GitHub works it out: not known yet, rather than no conflicts.
+    conflicts: node.mergeable === "CONFLICTING" ? true : node.mergeable === "MERGEABLE" ? false : null,
   };
 }
 

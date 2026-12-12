@@ -1,7 +1,7 @@
 // The issues, PRs and tickets linked to a thread: chips in its header, pills on its sidebar
 // row, rows in its timeline, and chips for such URLs in messages. linkView.ts holds the logic.
 
-import { Check, ChevronDown, CircleCheck, CircleCheckBig, CircleDashed, CircleDot, Copy, ExternalLink, Eye, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Hammer, MessageSquare, Plus, Ticket, UserRoundCheck, UserRoundX, X, type LucideIcon } from "lucide-react";
+import { Check, ChevronDown, CircleCheck, CircleCheckBig, CircleDashed, CircleDot, Copy, ExternalLink, Eye, GitMerge, GitMergeConflict, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Hammer, MessageSquare, Plus, Ticket, UserRoundCheck, UserRoundX, X, type LucideIcon } from "lucide-react";
 import { type ComponentProps, createContext, isValidElement, type ReactNode, useContext, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { defaultComponents, type ExtraProps } from "streamdown";
@@ -15,6 +15,7 @@ import { count } from "./activity";
 import { showError } from "./errors";
 import {
   CHECKS_LABEL,
+  CONFLICTS_LABEL,
   doneVerb,
   githubState,
   KIND_NOUN,
@@ -74,14 +75,17 @@ const REVIEW_ICON: Partial<Record<ReviewState, { icon: LucideIcon; className: st
 };
 
 /**
- * An open PR's checks (✓, ✗ or running) and, when it's approved or changes were requested, its review,
- * as icons; with `words`, the review in words too ("approved").
+ * An open PR's conflict with its base, if it has one, its checks (✓, ✗ or running) and, when it's
+ * approved or changes were requested, its review, as icons; with `words`, the conflict and review in
+ * words too ("conflicts", "approved").
  */
 function PrStatusIcons({ pr, words, className }: { pr: PrStatus; words?: boolean; className?: string }) {
   const checks = pr.checks && CHECKS_ICON[pr.checks];
   const review = pr.review && REVIEW_ICON[pr.review];
   return (
     <>
+      {pr.conflicts && <GitMergeConflict className={cn("size-3.25 shrink-0 text-destructive", className)} role="img" aria-label={CONFLICTS_LABEL} />}
+      {pr.conflicts && words && <span className="text-destructive">conflicts</span>}
       {checks && <checks.icon className={cn("size-3.25 shrink-0", checks.className, className)} role="img" aria-label={CHECKS_LABEL[pr.checks!]} />}
       {review && <review.icon className={cn("size-3.25 shrink-0", review.className, className)} role="img" aria-label={REVIEW_LABEL[pr.review!]} />}
       {review && words && <span className={review.className}>{REVIEW_LABEL[pr.review!].toLowerCase()}</span>}
@@ -286,16 +290,7 @@ function FittedLinks({ links, repo }: { links: ThreadLink[]; repo: string | null
   return (
     <span ref={box} data-slot="row-links" className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
       {pills
-        ? links.map((link) => (
-            <span
-              key={link.id}
-              className="flex shrink-0 items-center gap-0.5 rounded-full border border-sidebar-border bg-sidebar-accent/50 px-1.5 text-[10.5px] leading-4 font-medium"
-            >
-              <LinkIcon kind={link.kind} state={link.state} className="size-2.75" />
-              {shortRef(link.ref, repo)}
-              <RowPrStatus link={link} />
-            </span>
-          ))
+        ? links.map((link) => <RowPill key={link.id} link={link} repo={repo} />)
         : linkGroups(links).map((group) => (
             <span key={group.kind} className="flex shrink-0 items-center gap-0.5 pr-1 text-[11px] tabular-nums text-muted-foreground" aria-label={count(group.count, KIND_NOUN[group.kind])}>
               <LinkIcon kind={group.kind} state={group.lead.state} className="size-3" />
@@ -303,6 +298,37 @@ function FittedLinks({ links, repo }: { links: ThreadLink[]; repo: string | null
               {group.count === 1 && <RowPrStatus link={group.lead} />}
             </span>
           ))}
+    </span>
+  );
+}
+
+/**
+ * A link's pill on a sidebar row, opening it in the browser on click rather than opening the thread.
+ * The row is a button, which can't hold an anchor, so the pill opens it with window.open (which the
+ * main process hands to the system browser). A link with no URL is a plain pill.
+ */
+function RowPill({ link, repo }: { link: ThreadLink; repo: string | null }) {
+  const url = link.url;
+  return (
+    <span
+      className={cn(
+        "flex shrink-0 items-center gap-0.5 rounded-full border border-sidebar-border bg-sidebar-accent/50 px-1.5 text-[10.5px] leading-4 font-medium",
+        url && "cursor-pointer hover:border-foreground/25 hover:bg-background hover:text-sidebar-foreground",
+      )}
+      role={url ? "link" : undefined}
+      title={linkTooltip(link).join("\n")}
+      onClick={
+        url
+          ? (e) => {
+              e.stopPropagation();
+              window.open(url, "_blank", "noreferrer");
+            }
+          : undefined
+      }
+    >
+      <LinkIcon kind={link.kind} state={link.state} className="size-2.75" />
+      {shortRef(link.ref, repo)}
+      <RowPrStatus link={link} />
     </span>
   );
 }

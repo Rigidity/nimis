@@ -4,12 +4,13 @@
 
 import { type SdkMcpToolDefinition, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
-import { type BrowserNavigation, normalizeUrl } from "@shared/types";
+import { type BrowserNavigation, type BrowserViewport, DESKTOP_VIEWPORT_WIDTH, isBrowserViewport, MAX_VIEWPORT_WIDTH, MIN_VIEWPORT_WIDTH, normalizeUrl, viewportLabel } from "@shared/types";
 import { type BrowserHost, type BrowserTarget, browserPartition } from "./browser";
 
 export const BROWSER_INSTRUCTIONS = [
   "These tools drive a web browser embedded in nimis next to this conversation. The user sees the same page live and can click and type in it too, so tell them what you're doing there.",
   "Start with navigate (for example to the dev server you started), then snapshot to read the page and get element refs, which click and type take. Refs last until the next snapshot or navigation. Take a screenshot when how the page looks matters.",
+  `The page lays out at desktop width (${DESKTOP_VIEWPORT_WIDTH} CSS pixels or more), scaled to fit the user's panel, whatever its size; use set_viewport to check a narrower layout, like a phone's.`,
 ].join(" ");
 
 /** How long navigate waits for a page to load before reporting that it's still loading. */
@@ -184,6 +185,20 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
         return found ? text(`The page shows ${what}.`) : failure(`The page didn't show ${what} within ${timeout} ms.`);
       }),
       { annotations: { readOnlyHint: true } },
+    ),
+    tool(
+      "set_viewport",
+      `Sets how wide the page lays out: "desktop" (${DESKTOP_VIEWPORT_WIDTH} CSS pixels or more, the default), a width in CSS pixels (390 for a phone, 768 for a tablet), or "fit" (as wide as the user's panel, which is often narrow). The user's panel scales the page to fit, and screenshots show the page at the width it lays out at.`,
+      {
+        width: z
+          .union([z.enum(["desktop", "fit"]), z.number().int().min(MIN_VIEWPORT_WIDTH).max(MAX_VIEWPORT_WIDTH)])
+          .describe(`"desktop", "fit", or a width from ${MIN_VIEWPORT_WIDTH} to ${MAX_VIEWPORT_WIDTH}.`),
+      },
+      run(async ({ width }: { width: BrowserViewport }) => {
+        if (!isBrowserViewport(width)) return failure(`The width is "desktop", "fit" or a whole number from ${MIN_VIEWPORT_WIDTH} to ${MAX_VIEWPORT_WIDTH}.`);
+        host.setViewport(threadId, width);
+        return text(`The page's viewport is now: ${viewportLabel(width)}.`);
+      }),
     ),
     tool(
       "console_messages",

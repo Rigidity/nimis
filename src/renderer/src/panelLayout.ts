@@ -1,0 +1,110 @@
+// Where a thread's changes and browser show: in a panel beside the chat, or full size in a tab of
+// their own, which the thread's header switches between (Chat, Changes, Browser).
+
+import { useState } from "react";
+
+export type PanelId = "changes" | "browser";
+/** Beside the chat, or in a tab of its own. */
+export type Placement = "side" | "tab";
+export type ThreadTab = "chat" | PanelId;
+
+const PLACEMENT_KEY: Record<PanelId, string> = { changes: "nimis.changesPlacement", browser: "nimis.browserPlacement" };
+
+/** Where the panel opens, the user's choice from last time, kept across threads and restarts. */
+export function usePanelPlacement(panel: PanelId) {
+  const [placement, setState] = useState<Placement>(() => (localStorage.getItem(PLACEMENT_KEY[panel]) === "tab" ? "tab" : "side"));
+  const setPlacement = (value: Placement) => {
+    localStorage.setItem(PLACEMENT_KEY[panel], value);
+    setState(value);
+  };
+  return [placement, setPlacement] as const;
+}
+
+/** The tab each thread shows, kept while the app runs so switching threads doesn't lose it. */
+const shownTabs = new Map<string, ThreadTab>();
+
+/** The tab the thread shows. ThreadView is keyed by thread, so the id never changes under it. */
+export function useThreadTab(threadId: string) {
+  const [tab, setState] = useState<ThreadTab>(() => shownTabs.get(threadId) ?? "chat");
+  const setTab = (value: ThreadTab) => {
+    if (value === "chat") shownTabs.delete(threadId);
+    else shownTabs.set(threadId, value);
+    setState(value);
+  };
+  return [tab, setTab] as const;
+}
+
+export interface PanelState {
+  changesOpen: boolean;
+  browserOpen: boolean;
+  changes: Placement;
+  browser: Placement;
+  /** The tab the user last picked. */
+  tab: ThreadTab;
+}
+
+/**
+ * The thread's tabs (Chat, then each open panel that's in a tab), the one on screen, and the panel
+ * beside the chat, if any. A tab whose panel has closed falls back to the chat. Only one panel sits
+ * beside the chat, so it keeps its room; the browser wins, as it's the one that opens by itself.
+ */
+export function panelLayout(s: PanelState): { tabs: ThreadTab[]; shown: ThreadTab; side: PanelId | null } {
+  const tabs: ThreadTab[] = ["chat"];
+  if (s.changesOpen && s.changes === "tab") tabs.push("changes");
+  if (s.browserOpen && s.browser === "tab") tabs.push("browser");
+  const shown = tabs.includes(s.tab) ? s.tab : "chat";
+  let side: PanelId | null = null;
+  if (shown === "chat") {
+    if (s.browserOpen && s.browser === "side") side = "browser";
+    else if (s.changesOpen && s.changes === "side") side = "changes";
+  }
+  return { tabs, shown, side };
+}
+
+/** What a change to the panels sets: whether each is open, and the tab to show. */
+export interface PanelChange {
+  changesOpen?: boolean;
+  browserOpen?: boolean;
+  tab?: ThreadTab;
+}
+
+const OPEN_KEY = { changes: "changesOpen", browser: "browserOpen" } as const;
+const OTHER: Record<PanelId, PanelId> = { changes: "browser", browser: "changes" };
+
+/**
+ * Opens or closes a panel. Opening one goes to where it shows (its tab, or the chat beside it) and,
+ * beside the chat, hides the other panel there. Closing one whose tab is the one picked goes back to
+ * the chat, so the tab doesn't come back on screen when the panel reopens by itself.
+ */
+export function showPanel(s: PanelState, panel: PanelId, open: boolean): PanelChange {
+  const change: PanelChange = { [OPEN_KEY[panel]]: open };
+  if (!open) {
+    if (s.tab === panel) change.tab = "chat";
+    return change;
+  }
+  const other = OTHER[panel];
+  if (s[panel] === "side" && s[other] === "side" && s[OPEN_KEY[other]]) change[OPEN_KEY[other]] = false;
+  change.tab = s[panel] === "tab" ? panel : "chat";
+  return change;
+}
+
+/** What the header's button for a panel does, and the command palette's toggle. */
+export type PanelAction = "show" | "hide" | "go to tab";
+
+/**
+ * What the header's button for a panel (and the command palette's toggle) does: hide it when it's on
+ * screen; go to its tab when it's open in one that isn't shown; show it otherwise, which for one open
+ * beside the chat while another tab is shown means going back to the chat.
+ */
+export function togglePanel(s: PanelState, panel: PanelId): { action: PanelAction; change: PanelChange } {
+  const { tabs, shown, side } = panelLayout(s);
+  if (shown === panel || side === panel) return { action: "hide", change: showPanel(s, panel, false) };
+  if (tabs.includes(panel)) return { action: "go to tab", change: { tab: panel } };
+  if (s[OPEN_KEY[panel]] && s[panel] === "side" && shown !== "chat") return { action: "show", change: { tab: "chat" } };
+  return { action: "show", change: showPanel(s, panel, true) };
+}
+
+/** The label for a panel's toggle, like "Go to the browser tab". */
+export function panelActionLabel(action: PanelAction, name: string): string {
+  return action === "go to tab" ? `Go to the ${name} tab` : action === "hide" ? `Hide ${name}` : `Show ${name}`;
+}
