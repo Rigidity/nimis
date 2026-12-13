@@ -49,7 +49,8 @@ export function speakableText(markdown: string): string {
 // Keep every nonempty row as a separate, skippable paragraph. Read each value with its own
 // column heading so empty cells never shift a comparison and long tables need no column recap.
 function tableRows(table: Table, definitions: ReadonlyMap<string, string>): string[] {
-  const cells = (row: TableRow) => row.children.map((cell) => inline(cell.children, definitions).trim());
+  // Paths can be the only difference between rows, or between Before and After.
+  const cells = (row: TableRow) => row.children.map((cell) => inline(cell.children, definitions, "table").trim());
   const [header, ...rows] = table.children;
   const headings = cells(header);
   const spoken: string[] = [];
@@ -99,7 +100,8 @@ function htmlText(node: DefaultTreeAdapterTypes.Node): string {
 }
 
 // Join prose across formatting boundaries (PR **#42**), keeping code out of pronunciation rules.
-function inline(nodes: PhrasingContent[], definitions: ReadonlyMap<string, string>): string {
+function inline(nodes: PhrasingContent[], definitions: ReadonlyMap<string, string>, context: "prose" | "table" = "prose"): string {
+  const paths = (text: string) => context === "table" ? text : shortenPaths(text);
   let result = "";
   let prose = "";
   function flush() {
@@ -137,7 +139,7 @@ function inline(nodes: PhrasingContent[], definitions: ReadonlyMap<string, strin
     switch (node.type) {
       case "text":
         // GFM leaves addresses without a scheme or www prefix as plain text.
-        prose += shortenPaths(node.value.replace(/(?<![\w.-])github\.com\/[^\s)]+/gi, (token) => {
+        prose += paths(node.value.replace(/(?<![\w.-])github\.com\/[^\s)]+/gi, (token) => {
           const url = token.replace(/[.,;:!?]+$/, "");
           const pull = githubPull(url);
           return pull ? `pull request ${pull}${token.slice(url.length)}` : token;
@@ -146,7 +148,7 @@ function inline(nodes: PhrasingContent[], definitions: ReadonlyMap<string, strin
       case "inlineCode":
         flush();
         // Shorten standalone paths, never fragments of expressions, URLs or globs.
-        result += /^[\w.@~/-]+(?::\d+(?::\d+)?)?$/.test(node.value) ? shortenPaths(node.value) : node.value;
+        result += /^[\w.@~/-]+(?::\d+(?::\d+)?)?$/.test(node.value) ? paths(node.value) : node.value;
         break;
       case "image":
       case "imageReference":

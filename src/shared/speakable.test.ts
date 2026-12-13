@@ -107,6 +107,13 @@ describe("speakableText", () => {
     expect(speakableText("Task | Status\n---|---")).toBe("No entries for Task, Status.");
   });
 
+  it("keeps paths distinct when table subjects or comparisons share a filename", () => {
+    const md = "File | Status\n---|---\n`src/main/index.ts` | Failed\nsrc/renderer/index.ts | Passed";
+    expect(speakableText(md)).toBe("src/main/index.ts, Failed.\n\nsrc/renderer/index.ts, Passed.");
+    expect(speakableText("Before | After\n---|---\nsrc/main/util.ts | src/shared/util.ts"))
+      .toBe("Before src/main/util.ts, After src/shared/util.ts.");
+  });
+
   it("speaks standalone symbols, empty tables and punctuated cells", () => {
     expect(speakableText("| | |\n|-|-|")).toBe("Empty table.");
     expect(speakableText("Task | PR | Checks\n---|---|---\nVoice | — | ✅\nFix it! | 42 | ❌"))

@@ -26,7 +26,7 @@ it("offers one reading of the completed Markdown reply after streaming", async (
   expect(partials).toBeGreaterThan(1);
   expect(readings).toHaveLength(1);
   expect(readings[0]).toContain("Extract the parser into parse.ts so it can be tested on its own.");
-  expect(readings[0]).toContain("parse.ts, Change New module, Risk Low.");
-  expect(readings[0]).toContain("client.ts, Change Uses withRetry(), Risk Medium.");
+  expect(readings[0]).toContain("src/parse.ts, Change New module, Risk Low.");
+  expect(readings[0]).toContain("src/client.ts, Change Uses withRetry(), Risk Medium.");
   t.backend.shutdown();
 });
