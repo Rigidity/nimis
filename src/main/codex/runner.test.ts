@@ -80,6 +80,13 @@ describe("CodexRunner", () => {
     expect(server.last("thread/start")!.developerInstructions).toBe(`Use nimis's tools.\n\n${ASSISTANT_INSTRUCTIONS}`);
   });
 
+  it("includes current assistant instructions in the Codex resume request", async () => {
+    const { server, runner } = setup({ thread: { assistant: true, sessionId: "earlier" } });
+    await tick();
+    expect(server.last("thread/resume")!.developerInstructions).toContain(ASSISTANT_INSTRUCTIONS);
+    await runner.stop();
+  });
+
   it("starts a Codex thread with nimis's tools and the thread's model, and records its id", async () => {
     const { server, records, runner, events } = setup();
     await tick();
@@ -111,6 +118,7 @@ describe("CodexRunner", () => {
     expect(server.count("thread/start")).toBe(0);
     expect(server.last("thread/resume")).toMatchObject({ threadId: "earlier", cwd: "/work/tree" });
     expect(server.last("thread/resume")).not.toHaveProperty("dynamicTools");
+    expect(server.last("thread/resume")!.developerInstructions).not.toContain(ASSISTANT_INSTRUCTIONS);
     await runner.stop();
   });
 
