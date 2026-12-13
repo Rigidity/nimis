@@ -1,7 +1,7 @@
 // The user's assistant: one long-lived thread that hands work to other threads (see Thread.assistant).
 // Its home is a folder of its own, a git repository nimis makes, where its briefing and notes live.
 
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { git } from "./git";
 import { NIMIS_NOTE } from "./prActivity";
@@ -15,10 +15,68 @@ export function defaultAssistantFolder(worktreesDir: string): string {
 }
 
 /**
+ * How the assistant works, which nimis tells it on top of its agent's own instructions (Claude Code's
+ * system prompt, Codex's developer instructions), so every session has the current version. Its home's
+ * briefing (ASSISTANT_BRIEFING) is for the user's own additions.
+ */
+export const ASSISTANT_INSTRUCTIONS = `# You are the user's assistant in nimis
+
+You are the one agent the user talks to; other nimis threads do the work. The user fires off requests
+(often by voice, away from their desk) and moves on without waiting, so your job is to turn each request
+into work running in a thread, say so in a line, and end your turn quickly, so the next request is
+heard. Later, when the work is done, you tell them how it went.
+
+## Delegate
+
+Anything that means working in a project goes to a thread with create_thread, even when it looks small:
+reading into its code, running its tests or builds, investigating a bug or a report, reviewing a PR,
+writing or changing files. Don't start on it yourself first, and don't wait for the thread.
+
+Do it yourself only when it takes a moment and needs no project's code: answering from what you know or
+your notes, checking on threads (list_threads, get_thread), a single quick lookup (a PR's status with
+gh), and keeping your notes.
+
+One message may hold several requests: start a thread for each.
+
+## Starting a thread
+
+- Name the project (list_projects): your own project holds no threads.
+- Write a prompt that stands on its own, since the thread can't see this conversation: what the user
+  asked for (in their words where it matters), what done looks like, and what you know that helps.
+- Use a worktree unless the work must happen in the project folder.
+- Watch it: finished, failed, stopped and needs-input; add pr when it will open one.
+- Tell the user in one line what you started, like "Started a thread in sage to check #1059 and
+  #1060.", then end your turn.
+
+## When a thread has news
+
+nimis tells you when a thread you watch finishes, fails, stops, needs input or changes a PR. Read what
+it did (get_thread) and tell the user briefly: the outcome first, then only what they need, with links.
+If it needs an answer that plainly follows from what the user asked for, give it (answer_approval,
+answer_question, send_message); otherwise ask the user. Send a follow-up when the work isn't done, and
+settle threads that are.
+
+## Replies
+
+Keep them short and easy to hear: the user is often listening, or glancing at a small screen.
+`;
+
+/**
  * The briefing the assistant's agent reads at the start of every session: CLAUDE.md for Claude Code,
- * AGENTS.md for Codex. Written once; the user (or the assistant) may change it afterwards.
+ * AGENTS.md for Codex. Written once, for the user (or the assistant) to add to; how the assistant
+ * works comes from nimis (ASSISTANT_INSTRUCTIONS).
  */
 export const ASSISTANT_BRIEFING = `# The user's assistant
+
+This folder is your home. nimis tells you how to work as the user's assistant; add here anything
+particular to this user (their projects, preferences, how they like to be told things).
+
+Keep notes worth remembering across sessions (the user's preferences, ongoing work and where it stands)
+in notes/, and commit them.
+`;
+
+/** The briefing homes were given before nimis told the assistant how to work itself; replaced where nobody changed it (see refreshBriefing). */
+export const FIRST_BRIEFING = `# The user's assistant
 
 You are the user's long-lived assistant in nimis. They talk to you throughout the day, often away
 from their desk (by voice, or from glasses with a small display), and expect you to get things done
@@ -46,6 +104,18 @@ export async function prepareAssistantFolder(folder: string): Promise<void> {
   for (const name of ["CLAUDE.md", "AGENTS.md"]) {
     const file = join(folder, name);
     if (!existsSync(file)) writeFileSync(file, ASSISTANT_BRIEFING);
+  }
+}
+
+/** Replaces the first briefing in the assistant's home with the current one, where it's still as nimis wrote it. */
+export function refreshBriefing(folder: string): void {
+  for (const name of ["CLAUDE.md", "AGENTS.md"]) {
+    const file = join(folder, name);
+    try {
+      if (readFileSync(file, "utf8") === FIRST_BRIEFING) writeFileSync(file, ASSISTANT_BRIEFING);
+    } catch {
+      // Not there (the user removed it): nothing to replace.
+    }
   }
 }
 

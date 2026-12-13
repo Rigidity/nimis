@@ -101,7 +101,7 @@ import {
 } from "./links";
 import { NIMIS_NOTE, prActivity, prActivityMessage, withKnownConflicts } from "./prActivity";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
-import { ASSISTANT_TITLE, clip, defaultAssistantFolder, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
+import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText } from "@shared/speakable";
 import { addToWatchNote, isWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
 import { nimisMcp, RELAUNCH_TOOL } from "./mcp";
@@ -2302,6 +2302,8 @@ export class Backend {
     let runner = this.runners.get(threadId);
     if (!runner) {
       const thread = this.mustThread(threadId);
+      // A home set up before nimis told the assistant how to work has the old briefing, which said less.
+      if (thread.assistant) refreshBriefing(thread.cwd);
       const created: AgentRunner = (runner = this.createRunner(thread, {
         onEvent: (event) => this.onAgentEvent(threadId, event),
         nimis: nimisMcp(this, threadId),

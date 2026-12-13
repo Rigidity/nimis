@@ -7,6 +7,7 @@ import type { EffortLevel, ForkOrigin, PermissionMode, Thread, ThreadEvent, Usag
 import { shortCommit } from "@shared/types";
 import type { NimisMcp } from "./mcp";
 import type { Transcript } from "./resume";
+import { ASSISTANT_INSTRUCTIONS } from "./assistant";
 
 /** The thread events a session produces, which the backend stores as they come. */
 export type AgentRecord = Extract<ThreadEvent, { kind: "session" | "reply" | "tool-results" | "compacted" | "task" | "turn-end" }>;
@@ -145,6 +146,15 @@ export type TranscriptReader = (thread: Pick<Thread, "provider" | "sessionId" | 
  * Tells a fork's session that the conversation so far happened in another thread's folder, so it
  * works in its own worktree rather than following the earlier messages' paths into the original's.
  */
+/**
+ * What nimis tells a session on top of its agent's own instructions: how the assistant works (see
+ * ASSISTANT_INSTRUCTIONS), and where a fork works now (see forkPrompt).
+ */
+export function sessionPrompt(thread: Pick<Thread, "cwd" | "branch" | "forkedFrom" | "assistant">): string | undefined {
+  const parts = [...(thread.assistant ? [ASSISTANT_INSTRUCTIONS] : []), ...(thread.forkedFrom ? [forkPrompt(thread, thread.forkedFrom)] : [])];
+  return parts.length ? parts.join("\n\n") : undefined;
+}
+
 export function forkPrompt(thread: Pick<Thread, "cwd" | "branch">, origin: ForkOrigin): string {
   const others = origin.cwds.filter((cwd) => cwd !== thread.cwd);
   const folders = others.length === 1 ? `the folder ${others[0]}` : `the folders ${others.join(", ")}`;

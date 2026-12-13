@@ -8,7 +8,7 @@ import { isCompactCommand } from "@shared/types";
 import { QUESTION_TOOL } from "@shared/questions";
 import { git } from "../git";
 import type { Transcript } from "../resume";
-import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResult, type ApprovalDecision, forkPrompt, type RunnerHooks, type ToolServer } from "../runner";
+import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResult, type ApprovalDecision, type RunnerHooks, type ToolServer, sessionPrompt } from "../runner";
 import { CodexEvents, codexInput, isObj, type Json, mcpName, rateLimitWindows, shellCommand, toolBlock } from "./events";
 import { CodexConnection, CodexRpcError, processTransport, type TransportFactory } from "./rpc";
 
@@ -78,9 +78,9 @@ export function dynamicTools(servers: ToolServer[]): Json[] {
   }));
 }
 
-/** What the session is told on top of Codex's own instructions: how to use nimis's tools, and a fork's whereabouts. */
+/** What the session is told on top of Codex's own instructions: how to use nimis's tools, then nimis's own (see sessionPrompt). */
 function developerInstructions(thread: Thread, servers: ToolServer[]): string {
-  return [...servers.map((s) => s.instructions), ...(thread.forkedFrom ? [forkPrompt(thread, thread.forkedFrom)] : [])].join("\n\n");
+  return [...servers.map((s) => s.instructions), sessionPrompt(thread) ?? []].flat().join("\n\n");
 }
 
 /** An AgentToolResult as a dynamic tool call's response. */
