@@ -2,20 +2,28 @@ import type { Nodes, PhrasingContent } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
+import { parseFragment, type DefaultTreeAdapterTypes } from "parse5";
+import { GITHUB_URL_TARGET } from "./links";
 
 /** Parse the complete reply before either the voice shortcut or Read aloud splits it for speech. */
 export function speakableText(markdown: string): string {
   const root = fromMarkdown(markdown, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
-  const paragraphs: string[] = [];
+  // A reference link may precede its definition. Collect blocks before rendering their labels.
+  const definitions = new Map<string, string>();
+  const paragraphs: (string | PhrasingContent[])[] = [];
 
   function visit(node: Nodes): void {
     switch (node.type) {
       case "heading":
-      case "paragraph": {
-        const text = sentence(inline(node.children).replace(/\s+/g, " "));
-        if (text) paragraphs.push(text);
+      case "paragraph":
+        paragraphs.push(node.children);
         break;
-      }
+      case "definition":
+        if (!definitions.has(node.identifier)) definitions.set(node.identifier, node.url);
+        break;
+      case "html":
+        paragraphs.push(htmlText(parseFragment(node.value)));
+        break;
       case "code": {
         const lines = node.value ? node.value.split(/\r\n?|\n/).length : 0;
         paragraphs.push(lines === 1 ? "A line of code." : `A code block, ${lines} lines.`);
@@ -32,15 +40,30 @@ export function speakableText(markdown: string): string {
   }
 
   visit(root);
-  return paragraphs.join("\n\n");
+  return paragraphs
+    .map((block) => sentence((typeof block === "string" ? block : inline(block, definitions)).replace(/\s+/g, " ")))
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+// HTML blocks are leaves in Markdown. Parse them as inert fragments in both hosts.
+function htmlText(node: DefaultTreeAdapterTypes.Node): string {
+  if ("value" in node) return node.value;
+  if (!("childNodes" in node)) return "";
+  if ("tagName" in node) {
+    if (["script", "style", "template", "head"].includes(node.tagName) || node.attrs.some((attr) => attr.name === "hidden")) return "";
+    if (node.tagName === "img") return node.attrs.find((attr) => attr.name === "alt")?.value ?? "";
+  }
+  return node.childNodes.map(htmlText).join(" ");
 }
 
 // Join prose across formatting boundaries (PR **#42**), keeping code out of pronunciation rules.
-function inline(nodes: PhrasingContent[]): string {
+function inline(nodes: PhrasingContent[], definitions: ReadonlyMap<string, string>): string {
   let result = "";
   let prose = "";
   function flush() {
     result += prose
+      .replace(/\b(?:PR|pull request)\s+(?=pull request \d+\b)/gi, "")
       .replace(/\b(?:PR|pull request)\s*#\s*(\d+)\b/gi, "pull request $1")
       .replace(/\bPR\s+(\d+)\b/g, "pull request $1")
       .replace(/\s*(?:→|->|=>)\s*/g, " to ");
@@ -51,7 +74,11 @@ function inline(nodes: PhrasingContent[]): string {
     switch (node.type) {
       case "text":
         // GFM leaves addresses without a scheme or www prefix as plain text.
-        prose += shortenPaths(node.value.replace(/\bgithub\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)\b(?:[/?#][^\s)]*)?/gi, "pull request $1"));
+        prose += shortenPaths(node.value.replace(/(?<![\w.-])github\.com\/[^\s)]+/gi, (token) => {
+          const url = token.replace(/[.,;:!?]+$/, "");
+          const pull = githubPull(url);
+          return pull ? `pull request ${pull}${token.slice(url.length)}` : token;
+        }));
         break;
       case "inlineCode":
         flush();
@@ -74,8 +101,10 @@ function inline(nodes: PhrasingContent[]): string {
             prose += address(child.value);
             break;
           }
-          if (node.type === "link" && /^#\d+$/.test(child.value) && githubPull(node.url) && !/\b(?:PR|pull request)\s*$/i.test(prose)) {
-            prose += "pull request ";
+          const url = node.type === "link" ? node.url : definitions.get(node.identifier);
+          if (url && /^#\d+$/.test(child.value) && githubPull(url)) {
+            prose += `pull request ${child.value.slice(1)}`;
+            break;
           }
         }
         node.children.forEach(visit);
@@ -92,14 +121,19 @@ function inline(nodes: PhrasingContent[]): string {
 }
 
 function githubPull(url: string): string | undefined {
-  return /^(?:https?:\/\/)?(?:www\.)?github\.com\/[^/?#]+\/[^/?#]+\/pull\/(\d+)(?:[/?#]|$)/i.exec(url)?.[1];
+  const match = GITHUB_URL_TARGET.exec(/^https?:\/\//i.test(url) ? url : `https://${url}`);
+  return match?.[3].toLowerCase() === "pull" ? match[4] : undefined;
 }
 
 function address(url: string): string {
   const pull = githubPull(url);
   if (pull) return `pull request ${pull}`;
-  const host = url.replace(/^https?:\/\//i, "").split(/[/?#]/)[0]!.replace(/^www\./i, "");
-  return `a link to ${host}`;
+  try {
+    const parsed = new URL(/^www\./i.test(url) ? `https://${url}` : url);
+    return `a link to ${parsed.hostname.replace(/^www\./i, "")}`;
+  } catch {
+    return "a link";
+  }
 }
 
 /**

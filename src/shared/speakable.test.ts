@@ -40,6 +40,22 @@ describe("speakableText", () => {
     expect(speakableText("Issue #42 on https://github.com/org/repo/issues/42.")).toBe("Issue #42 on a link to github.com.");
   });
 
+  it("uses local reference definitions for PR numbers without relabeling issues", () => {
+    const md = "[#42][pr] and [#43][issue].\n\n[pr]: https://github.com/org/repo/pull/42\n[issue]: https://github.com/org/repo/issues/43";
+    expect(speakableText(md)).toBe("pull request 42 and #43.");
+  });
+
+  it("keeps URL punctuation and omits credentials and redundant PR prefixes", () => {
+    expect(speakableText("PR https://github.com/org/repo/pull/42 and github.com/org/repo/pull/43/files. Next."))
+      .toBe("pull request 42 and pull request 43. Next.");
+    expect(speakableText("See https://user:secret@example.com/path.")).toBe("See a link to example.com.");
+  });
+
+  it("reads HTML block content without comments, hidden text or scripts", () => {
+    const html = "<details>\n<summary>Fix &amp; test</summary>\nDone<!-- note --><script>skip()</script><span hidden>secret</span>\n</details>";
+    expect(speakableText(html)).toBe("Fix & test Done.");
+  });
+
   it("preserves literal symbols, escaped punctuation, unfinished markup and inline code", () => {
     expect(speakableText("## C#\n\nC++ and 2 * 3 * 4, \\*literal\\*, **unfinished")).toBe("C#.\n\nC++ and 2 * 3 * 4, *literal*, **unfinished.");
     expect(speakableText("Compute `a/b/c + foo`.")).toBe("Compute a/b/c + foo.");

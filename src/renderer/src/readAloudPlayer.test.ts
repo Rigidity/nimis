@@ -315,6 +315,34 @@ describe("ReadAloudPlayer", () => {
     expect(music).toEqual([true, false]);
   });
 
+  it("keeps playback paused when the finished thread disappears during a gap", async () => {
+    const { player, audio, music } = await inGap();
+    player.togglePause();
+    player.keepOnly(new Set(["u"]));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(player.getState()).toMatchObject({ reading: { seq: 2 }, paused: true });
+    expect(audio.played).toEqual(["url:First."]);
+    player.togglePause();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(audio.played).toEqual(["url:First.", "url:Second."]);
+    audio.finish();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(music).toEqual([true, false]);
+  });
+
+  it("removes a manually selected reply from the waiting queue during a gap", async () => {
+    const { player, audio, music } = await inGap();
+    player.read({ ...reply(2, "Second."), threadId: "u" });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(player.getState().queued.map((r) => r.seq)).toEqual([3]);
+    audio.finish();
+    await vi.advanceTimersByTimeAsync(750);
+    expect(audio.played).toEqual(["url:First.", "url:Second.", "url:Third."]);
+    audio.finish();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(music).toEqual([true, false]);
+  });
+
   it("holds a paused gap until Play and then advances immediately", async () => {
     const { player, audio } = await inGap();
     player.togglePause();

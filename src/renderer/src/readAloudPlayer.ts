@@ -159,14 +159,14 @@ export class ReadAloudPlayer {
       pieces,
       paragraphStarts,
     };
+    const same = (r: Reading) => r.threadId === reply.threadId && r.seq === reply.seq;
     if (queue && this.state.reading) {
-      const same = (r: Reading) => r.threadId === reply.threadId && r.seq === reply.seq;
       if (!same(this.state.reading) && !this.state.queued.some(same)) this.set({ queued: [...this.state.queued, reading] });
       return;
     }
     this.interruptMusic();
     if (!queue) this.unlock();
-    this.start(reading, this.state.queued);
+    this.start(reading, this.state.queued.filter((r) => !same(r)));
   }
 
   /** Whether the reply at `seq` in `threadId` is being read. */
@@ -218,16 +218,16 @@ export class ReadAloudPlayer {
     if (reading && gone(reading)) this.next();
   }
 
-  private start(reading: Reading, queued: Reading[]): void {
+  private start(reading: Reading, queued: Reading[], paused = false): void {
     this.clear();
-    this.set({ reading, index: 0, loading: true, paused: false, queued });
+    this.set({ reading, index: 0, loading: true, paused, queued });
     void this.playPiece(0);
   }
 
   /** On to the next reading waiting, or done. */
   private next(): void {
     const [following, ...rest] = this.state.queued;
-    if (following) this.start(following, rest);
+    if (following) this.start(following, rest, this.state.paused);
     else this.stop();
   }
 
