@@ -233,8 +233,9 @@ const TOOLS = {
     destructive: true,
     run: ({ backend, self }, args) => {
       const request = backend.answerForThread(self, args.approvalId, { allow: args.allow, message: args.message });
-      const what = questionsIn(request.toolName, request.input) ? "Dismissed its questions." : args.allow ? `Allowed its ${toolLabel(request.toolName)} call.` : `Denied its ${toolLabel(request.toolName)} call.`;
-      return what;
+      const done = questionsIn(request.toolName, request.input) ? "Dismissed its questions." : args.allow ? `Allowed its ${toolLabel(request.toolName)} call.` : `Denied its ${toolLabel(request.toolName)} call.`;
+      // The thread, for the timeline to name (see toolThreadId).
+      return { threadId: request.threadId, done };
     },
   }),
 
@@ -246,8 +247,8 @@ const TOOLS = {
       answers: z.record(z.string(), z.string()).describe("Each question's full text, mapped to its answer."),
     },
     run: ({ backend, self }, args) => {
-      backend.answerForThread(self, args.approvalId, { allow: true, answers: args.answers });
-      return "Answered.";
+      const request = backend.answerForThread(self, args.approvalId, { allow: true, answers: args.answers });
+      return { threadId: request.threadId, done: "Answered." };
     },
   }),
 

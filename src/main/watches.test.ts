@@ -409,7 +409,7 @@ describe("answering a watched thread's approvals and questions", () => {
     await waitFor(() => !!waiting(t, worker), "the approval");
     const details = JSON.parse((await t.call("get_thread", { threadId: worker }, other)).text);
     expect(details.waitingFor).toEqual([expect.objectContaining({ approvalId: waiting(t, worker)!.id, tool: "Bash", call: expect.any(String) })]);
-    expect((await t.call("answer_approval", { approvalId: waiting(t, worker)!.id, allow: true }, other)).text).toBe("Allowed its Bash call.");
+    expect(JSON.parse((await t.call("answer_approval", { approvalId: waiting(t, worker)!.id, allow: true }, other)).text).done).toBe("Allowed its Bash call.");
     await waitFor(() => t.results(worker).length === 2 && t.idle(worker), "the turn to finish");
     expect(answers(t, worker)).toEqual([expect.objectContaining({ allowed: true, byThread: other })]);
     expect(t.backend.getEvents(worker).some((e) => e.event.kind === "denied")).toBe(false);
@@ -417,7 +417,7 @@ describe("answering a watched thread's approvals and questions", () => {
     t.backend.sendMessage(worker, "run a tool");
     await waitFor(() => !!waiting(t, worker), "the second approval");
     const toolUseId = waiting(t, worker)!.toolUseId;
-    expect((await t.call("answer_approval", { approvalId: waiting(t, worker)!.id, allow: false, message: "use the test script" }, other)).text).toBe("Denied its Bash call.");
+    expect(JSON.parse((await t.call("answer_approval", { approvalId: waiting(t, worker)!.id, allow: false, message: "use the test script" }, other)).text).done).toBe("Denied its Bash call.");
     await waitFor(() => t.results(worker).length === 3 && t.idle(worker), "the turn to finish");
     expect(answers(t, worker)[1]).toMatchObject({ toolUseId, allowed: false, byThread: other });
     const denial = t.backend.getEvents(worker).flatMap((e) => (e.event.kind === "tool-results" ? e.event.results : [])).find((r) => r.toolId === toolUseId);
@@ -438,14 +438,14 @@ describe("answering a watched thread's approvals and questions", () => {
     expect(await t.call("answer_approval", { approvalId, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/answer_question/) });
     expect(await t.call("answer_question", { approvalId, answers: { "Which date library should I use?": "Day.js" } }, other)).toMatchObject({ error: true, text: expect.stringMatching(/Answer "Which checks/) });
     const all = { "Which date library should I use?": "Day.js", "Which checks should run before each commit?": "Tests" };
-    expect((await t.call("answer_question", { approvalId, answers: all }, other)).text).toBe("Answered.");
+    expect(JSON.parse((await t.call("answer_question", { approvalId, answers: all }, other)).text)).toEqual({ threadId: worker, done: "Answered." });
     await waitFor(() => t.results(worker).length === 2 && t.idle(worker), "the turn to finish");
     expect(answers(t, worker)).toEqual([expect.objectContaining({ allowed: true, byThread: other })]);
     expect(t.backend.getEvents(worker).some((e) => e.event.kind === "reply" && JSON.stringify(e.event).includes("Day.js"))).toBe(true);
 
     t.backend.sendMessage(worker, "ask a question");
     await waitFor(() => !!waiting(t, worker), "the next questions");
-    expect((await t.call("answer_approval", { approvalId: waiting(t, worker)!.id, allow: false }, other)).text).toBe("Dismissed its questions.");
+    expect(JSON.parse((await t.call("answer_approval", { approvalId: waiting(t, worker)!.id, allow: false }, other)).text).done).toBe("Dismissed its questions.");
     await waitFor(() => t.results(worker).length === 3 && t.idle(worker), "the turn to finish");
     expect(answers(t, worker)[1]).toMatchObject({ allowed: false, byThread: other });
     t.backend.shutdown();
@@ -464,7 +464,7 @@ describe("answering a watched thread's approvals and questions", () => {
     expect(await t.call("answer_approval", { approvalId: "nope", allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/No approval/) });
     await t.call("watch_thread", { threadId: worker, events: ["needs-input"] }, other);
     expect(await t.call("answer_question", { approvalId, answers: {} }, other)).toMatchObject({ error: true, text: expect.stringMatching(/isn't a question/) });
-    expect((await t.call("answer_approval", { approvalId, allow: true }, other)).text).toBe("Allowed its Bash call.");
+    expect(JSON.parse((await t.call("answer_approval", { approvalId, allow: true }, other)).text).done).toBe("Allowed its Bash call.");
     // Answered once: a second answer finds nothing waiting.
     expect(await t.call("answer_approval", { approvalId, allow: false }, other)).toMatchObject({ error: true, text: expect.stringMatching(/No approval/) });
     await waitFor(() => t.idle(worker), "the turn to finish");
@@ -473,12 +473,12 @@ describe("answering a watched thread's approvals and questions", () => {
     await t.backend.setPermissionMode(worker, "bypassPermissions");
     t.backend.sendMessage(worker, "safety");
     await waitFor(() => !!waiting(t, worker), "the hook write's check");
-    expect((await t.call("answer_approval", { approvalId: waiting(t, worker)!.id, allow: true }, other)).text).toBe("Allowed its Bash call.");
+    expect(JSON.parse((await t.call("answer_approval", { approvalId: waiting(t, worker)!.id, allow: true }, other)).text).done).toBe("Allowed its Bash call.");
     await waitFor(() => waiting(t, worker)?.input.command === "rm -rf ~/", "the wide removal's check");
     const removal = waiting(t, worker)!.id;
     expect(await t.call("answer_approval", { approvalId: removal, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/Only the user/) });
     expect(waiting(t, worker)?.id).toBe(removal);
-    expect((await t.call("answer_approval", { approvalId: removal, allow: false }, other)).text).toBe("Denied its Bash call.");
+    expect(JSON.parse((await t.call("answer_approval", { approvalId: removal, allow: false }, other)).text).done).toBe("Denied its Bash call.");
     await waitFor(() => t.idle(worker), "the turn to finish");
     t.backend.shutdown();
   });
