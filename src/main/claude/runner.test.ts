@@ -136,6 +136,11 @@ describe("ClaudeRunner", () => {
       await canUseTool("Bash", { command: "git push" }, { signal, toolUseID: "toolu_6", decisionReasonType });
       expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "git push" }, "toolu_6", undefined, signal, undefined, null, true);
     }
+    // Leaving the sandbox, the user's own block on reads outside the folder, and an organization's limit.
+    for (const options of [{ decisionReasonType: "sandboxOverride" }, { decisionReasonType: "safetyCheck", decisionReasonCode: "outside_reads_blocked" }, { decisionReasonType: "other", decisionReasonCode: "org_ask_ceiling" }]) {
+      await canUseTool("Bash", { command: "cat ~/.ssh/config" }, { signal, toolUseID: "toolu_9", ...options });
+      expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "cat ~/.ssh/config" }, "toolu_9", undefined, signal, undefined, null, true);
+    }
     // A question always needs the user's interaction, but is a watching thread's to answer; another such tool isn't.
     await canUseTool("AskUserQuestion", { questions: [] }, { signal, toolUseID: "toolu_7", requiresUserInteraction: true });
     expect(requestApproval).toHaveBeenLastCalledWith("AskUserQuestion", { questions: [] }, "toolu_7", undefined, signal, undefined, null, false);

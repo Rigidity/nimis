@@ -439,8 +439,11 @@ export class CodexRunner implements AgentRunner {
     // Cancelled when Codex says the request was settled some other way, the turn ends or the session stops.
     const controller = new AbortController();
     this.approvals.set(requestId, controller);
+    // In Auto and Plan, Codex only asks to go beyond its sandbox (out of the worktree, or writing in a
+    // read-only plan), and widening the sandbox is always asked: only the user may allow those.
+    const userOnly = name === "RequestPermissions" || this.mode === "auto" || this.mode === "plan";
     return this.hooks
-      .requestApproval(name, input, toolUseId, typeof p.reason === "string" ? p.reason : undefined, controller.signal)
+      .requestApproval(name, input, toolUseId, typeof p.reason === "string" ? p.reason : undefined, controller.signal, undefined, null, userOnly)
       .finally(() => this.approvals.delete(requestId));
   }
 

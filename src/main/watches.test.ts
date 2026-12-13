@@ -476,43 +476,45 @@ describe("answering a watched thread's approvals and questions", () => {
     expect(await t.call("answer_approval", { threadId: worker, approvalId, allow: false }, other)).toMatchObject({ error: true, text: expect.stringMatching(/no approval/) });
     await waitFor(() => t.idle(worker), "the turn to finish");
 
-    // Claude Code's safety checks, outside bypass mode: an ordinary one can be allowed, a wide removal only denied.
-    t.backend.sendMessage(worker, "safety");
-    await waitFor(() => !!waiting(t, worker), "the hook write's check");
-    expect((await t.call("answer_approval", { threadId: worker, approvalId: waiting(t, worker)!.id, allow: true }, other)).text).toBe("Allowed its Bash call.");
-    await waitFor(() => waiting(t, worker)?.input.command === "rm -rf ~/", "the wide removal's check");
-    const removal = waiting(t, worker)!.id;
-    expect(await t.call("answer_approval", { threadId: worker, approvalId: removal, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/Only the user can allow this: it removes/) });
-    expect(waiting(t, worker)?.id).toBe(removal);
-    expect((await t.call("answer_approval", { threadId: worker, approvalId: removal, allow: false }, other)).text).toBe("Denied its Bash call.");
-    await waitFor(() => t.idle(worker), "the turn to finish");
-
-    // In bypass mode, with the user's setting to ask them about safety checks: theirs to allow.
-    await t.backend.setPermissionMode(worker, "bypassPermissions");
-    t.backend.sendMessage(worker, "safety");
-    await waitFor(() => !!waiting(t, worker), "the hook write's check in bypass mode");
-    expect(await t.call("answer_approval", { threadId: worker, approvalId: waiting(t, worker)!.id, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/settings ask them/) });
-    expect((await t.call("answer_approval", { threadId: worker, approvalId: waiting(t, worker)!.id, allow: false }, other)).text).toBe("Denied its Bash call.");
+    // Claude Code's safety checks are the user's, in any mode: a watcher can only deny them.
+    for (const mode of ["default", "bypassPermissions"] as const) {
+      await t.backend.setPermissionMode(worker, mode);
+      t.backend.sendMessage(worker, "safety");
+      await waitFor(() => !!waiting(t, worker), `the hook write's check in ${mode}`);
+      const check = waiting(t, worker)!.id;
+      expect(await t.call("answer_approval", { threadId: worker, approvalId: check, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/Only the user can allow this: it's one of Claude Code's safety checks/) });
+      expect(waiting(t, worker)?.id).toBe(check);
+      expect((await t.call("answer_approval", { threadId: worker, approvalId: check, allow: false }, other)).text).toBe("Denied its Bash call.");
+      if (mode === "default") {
+        await waitFor(() => waiting(t, worker)?.input.command === "rm -rf ~/", "the wide removal's check");
+        const removal = waiting(t, worker)!.id;
+        expect(await t.call("answer_approval", { threadId: worker, approvalId: removal, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/it removes/) });
+        expect((await t.call("answer_approval", { threadId: worker, approvalId: removal, allow: false }, other)).text).toBe("Denied its Bash call.");
+      }
+      await waitFor(() => t.idle(worker) || !!waiting(t, worker), "the turn to finish");
+      while (waiting(t, worker)) await t.call("answer_approval", { threadId: worker, approvalId: waiting(t, worker)!.id, allow: false }, other);
+      await waitFor(() => t.idle(worker), "the turn to finish");
+    }
     t.backend.shutdown();
   });
 
-  it("leaves to the user what matched their ask rules, a relaunch of nimis and a wider sandbox, and checks whose approval it is", async () => {
+  it("leaves to the user what their rules or a runner marked as theirs, a relaunch of nimis and a safety check, and checks whose approval it is", async () => {
     const t = await setUp();
     const other = await t.start("hello");
     const worker = await t.start("hello");
     await t.call("watch_thread", { threadId: worker, events: ["needs-input"] }, other);
     const backend = t.backend as unknown as {
-      requestApproval(id: string, tool: string, input: Record<string, unknown>, toolUseId: string, reason: string | undefined, signal: AbortSignal, agentId?: string, safetyCheck?: null, userOnly?: boolean): Promise<unknown>;
+      requestApproval(id: string, tool: string, input: Record<string, unknown>, toolUseId: string, reason: string | undefined, signal: AbortSignal, agentId?: string, safetyCheck?: string | null, userOnly?: boolean): Promise<unknown>;
     };
     const signal = new AbortController().signal;
     void backend.requestApproval(worker, "Bash", { command: "git push" }, "toolu_rule", undefined, signal, undefined, null, true);
     void backend.requestApproval(worker, "mcp__nimis__relaunch_nimis", { relaunchInto: "main" }, "toolu_relaunch", undefined, signal);
-    void backend.requestApproval(worker, "RequestPermissions", { permissions: {} }, "toolu_perms", undefined, signal);
+    void backend.requestApproval(worker, "Write", { file_path: "~/.claude/settings.json" }, "toolu_check", undefined, signal, undefined, "check");
     // Every one is news, each with its id.
     await waitFor(() => t.notes(other).join("").split("is waiting for approval").length === 4, "news of all three");
     const ids = t.backend.pendingApprovals().map((a) => a.id);
     for (const id of ids) expect(t.notes(other).join("")).toContain(`approval ${id} to use`);
-    for (const [id, why] of [ids[0], ids[1], ids[2]].map((id, i) => [id, [/ask rules/, /relaunching nimis/, /widens/][i]] as const)) {
+    for (const [id, why] of [ids[0], ids[1], ids[2]].map((id, i) => [id, [/rules or settings/, /relaunching nimis/, /safety checks/][i]] as const)) {
       expect(await t.call("answer_approval", { threadId: worker, approvalId: id, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(why) });
     }
     // Named for the wrong thread: refused, whatever it would do.

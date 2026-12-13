@@ -224,7 +224,7 @@ const TOOLS = {
 
   answer_approval: def({
     description:
-      'Allows or denies a tool call another thread is waiting to have approved, as the user would, or dismisses its questions (allow: false). Only for a thread you watch for "needs-input"; get_thread lists what it\'s waiting for, by id. Allow only what the user would want, given what they asked for: you answer for them, and they see that you did. Some you can only deny: ones the user\'s ask rules or hooks asked about, removing the home folder, the filesystem root or another top-level path, relaunching nimis, and widening a sandbox are left to the user.',
+      'Allows or denies a tool call another thread is waiting to have approved, as the user would, or dismisses its questions (allow: false). Only for a thread you watch for "needs-input"; get_thread lists what it\'s waiting for, by id. Allow only what the user would want, given what they asked for: you answer for them, and they see that you did. Some you can only deny, leaving them to the user: ones the user\'s ask rules or hooks asked about, ones that leave or widen a sandbox, Claude Code\'s safety checks (such as removing a top-level path or writing its settings), and relaunching nimis.',
     shape: {
       threadId: z.string().describe("The id of the thread whose approval it is."),
       approvalId: z.string().describe("The approval's id, from the news about it or get_thread's waitingFor."),

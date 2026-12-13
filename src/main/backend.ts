@@ -3327,18 +3327,16 @@ export class Backend {
   }
 
   /**
-   * Why only the user may allow this approval, or null if a watching thread may too: the user's own
-   * ask rules or hooks and calls that need them in person, a wide removal, a relaunch of nimis, Codex widening
-   * its sandbox, and a safety check in bypass mode that the user's setting says to ask them about.
+   * Why only the user may allow this approval, or null if a watching thread may too: what the runner
+   * marked as theirs (their ask rules and hooks, leaving or widening a sandbox, calls that need them in
+   * person), a relaunch of nimis, and Claude Code's safety checks (writes to its settings, hooks, .git or
+   * shell config, wide removals), which can hand a thread standing permissions.
    */
   private userOnlyReason({ request, safetyCheck, userOnly }: PendingApproval): string | null {
-    if (userOnly) return "the user's own ask rules or hooks asked them about it, or it needs them in person";
+    if (userOnly) return "the user's own rules or settings ask them about it, it goes beyond the thread's sandbox, or it needs them in person";
     if (safetyCheck === "wide-removal") return "it removes the filesystem root, the home folder or another top-level path";
+    if (safetyCheck) return "it's one of Claude Code's safety checks, which the user decides";
     if (request.toolName === RELAUNCH_TOOL) return "relaunching nimis stops every thread and runs other code";
-    if (request.toolName === "RequestPermissions") return "it widens what the thread's sandbox allows";
-    if (safetyCheck && this.store.getThread(request.threadId)?.permissionMode === "bypassPermissions" && this.getSettings().bypassAsks === "ask") {
-      return "the user's settings ask them about Claude Code's safety checks in bypass mode";
-    }
     return null;
   }
 
