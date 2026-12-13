@@ -17,6 +17,8 @@ export interface Reading {
   /** The thread's title, which the lock screen shows. */
   title: string;
   pieces: string[];
+  /** Indices of pieces that follow a blank line in the speakable text. */
+  paragraphStarts: Set<number>;
 }
 
 export interface PlayerState {
@@ -80,6 +82,22 @@ export function browserReadingMusic(session?: { type: string }): PlayerDeps["set
 
 /** How many pieces ahead of the one playing are spoken, so each is ready before the one before it ends. */
 const LOOKAHEAD = 2;
+const READING_GAP_MS = 750;
+const PARAGRAPH_GAP_MS = 300;
+
+function paragraphStarts(text: string, pieces: string[]): Set<number> {
+  const starts = new Set<number>();
+  if (!text.includes("\n\n")) return starts;
+  // Pieces omit the whitespace between them. Match in order, including repeated sentences.
+  let offset = 0;
+  for (const [index, piece] of pieces.entries()) {
+    const start = text.indexOf(piece, offset);
+    if (start < 0) break;
+    if (text.slice(offset, start).includes("\n\n")) starts.add(index);
+    offset = start + piece.length;
+  }
+  return starts;
+}
 
 export class ReadAloudPlayer {
   private state: PlayerState;
@@ -93,6 +111,7 @@ export class ReadAloudPlayer {
   private count = 0;
   /** Back can restart the same index and URL. Only the latest load or play may update state. */
   private generation = 0;
+  private gap: ReturnType<typeof setTimeout> | undefined;
   private music: Promise<void> | null = null;
 
   private interruptMusic(): void {
@@ -143,9 +162,17 @@ export class ReadAloudPlayer {
    * and what's already waiting. Call it from a tap or click unless it's queued.
    */
   read(reply: { threadId: string; seq: number; title: string; text: string }, { queue = false } = {}): void {
-    const pieces = speechPieces(speakableText(reply.text));
+    const text = speakableText(reply.text);
+    const pieces = speechPieces(text);
     if (!pieces.length) return;
-    const reading: Reading = { id: `${this.deps.page}/${reply.threadId}:${reply.seq}:${++this.count}`, threadId: reply.threadId, seq: reply.seq, title: reply.title, pieces };
+    const reading: Reading = {
+      id: `${this.deps.page}/${reply.threadId}:${reply.seq}:${++this.count}`,
+      threadId: reply.threadId,
+      seq: reply.seq,
+      title: reply.title,
+      pieces,
+      paragraphStarts: paragraphStarts(text, pieces),
+    };
     if (queue && this.state.reading) {
       const same = (r: Reading) => r.threadId === reply.threadId && r.seq === reply.seq;
       if (!same(this.state.reading) && !this.state.queued.some(same)) this.set({ queued: [...this.state.queued, reading] });
@@ -165,8 +192,11 @@ export class ReadAloudPlayer {
     if (!this.state.reading) return;
     if (this.state.paused) {
       this.set({ paused: false });
-      if (!this.state.loading && this.playing) void this.playAudio();
+      if (this.state.loading) return;
+      if (this.playing) void this.playAudio();
+      else this.skip(1); // Paused between pieces. Resume immediately.
     } else {
+      this.cancelGap();
       this.set({ paused: true });
       this.audio?.pause();
     }
@@ -194,9 +224,12 @@ export class ReadAloudPlayer {
    */
   keepOnly(threadIds: ReadonlySet<string>): void {
     const gone = (r: Reading) => r.threadId !== "" && !threadIds.has(r.threadId);
+    const { reading, index, loading } = this.state;
     const queued = this.state.queued.filter((r) => !gone(r));
+    // The last piece already ended and the queue emptied during its gap (possibly paused).
+    if (reading && !queued.length && index + 1 === reading.pieces.length && !loading && !this.playing) return this.stop();
     if (queued.length !== this.state.queued.length) this.set({ queued });
-    if (this.state.reading && gone(this.state.reading)) this.next();
+    if (reading && gone(reading)) this.next();
   }
 
   private start(reading: Reading, queued: Reading[]): void {
@@ -212,7 +245,29 @@ export class ReadAloudPlayer {
     else this.stop();
   }
 
+  private cancelGap(): void {
+    clearTimeout(this.gap);
+    this.gap = undefined;
+  }
+
+  private ended(): void {
+    const { reading, index, queued, paused } = this.state;
+    if (!reading) return;
+    this.playing = null;
+    const last = index + 1 === reading.pieces.length;
+    if (last && !queued.length) return this.stop();
+    if (paused) return;
+    const delay = last ? READING_GAP_MS : reading.paragraphStarts.has(index + 1) ? PARAGRAPH_GAP_MS : 0;
+    if (!delay) return this.skip(1);
+    // Leave the queue live until the gap ends so Skip and thread removal still work.
+    const generation = ++this.generation;
+    this.gap = setTimeout(() => {
+      if (generation === this.generation && !this.state.paused) this.skip(1);
+    }, delay);
+  }
+
   private async playPiece(index: number): Promise<void> {
+    this.cancelGap();
     const generation = ++this.generation;
     const reading = this.state.reading!;
     this.audio?.pause();
@@ -275,6 +330,7 @@ export class ReadAloudPlayer {
 
   /** Stops the audio and lets go of the current reading's pieces. */
   private clear(): void {
+    this.cancelGap();
     this.generation++;
     this.audio?.pause();
     this.playing = null;
@@ -287,7 +343,7 @@ export class ReadAloudPlayer {
     const audio = this.deps.createAudio();
     // Each only for a piece's own playing, not the silence unlock() plays.
     const ours = () => this.playing !== null && audio.src === this.playing;
-    audio.addEventListener("ended", () => ours() && audio.ended && this.skip(1));
+    audio.addEventListener("ended", () => ours() && audio.ended && this.ended());
     audio.addEventListener("error", () => {
       if (!ours() || !audio.error) return;
       const error = audio.error;
