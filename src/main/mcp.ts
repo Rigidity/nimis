@@ -136,11 +136,20 @@ const TOOLS = {
   get_thread: def({
     description:
       "Shows one thread in detail: its status, model, links (with titles, states and URLs), anything it waits for, and its last few messages, shortened but for its latest reply. Use it to see what another thread is doing or has found.",
-    shape: { threadId: threadIdArg },
+    shape: {
+      threadId: threadIdArg,
+      compact: z.boolean().optional().describe("For matching a thread to a task, show just the last two messages, both shortened. Omit for full results."),
+    },
     readOnly: true,
     run: ({ backend, self }, args) => {
       const thread = mustThread(backend, args.threadId);
-      return { ...threadDetails(backend, thread, self), recentMessages: recentMessages(backend.recentMessageEvents(thread.id, RECENT_MESSAGES)) };
+      const events = backend.recentMessageEvents(thread.id, args.compact ? 2 : RECENT_MESSAGES);
+      return {
+        ...threadDetails(backend, thread, self),
+        workspace: thread.workspace,
+        queuedMessages: backend.getQueue(thread.id).items.length,
+        recentMessages: recentMessages(events, args.compact),
+      };
     },
   }),
 
@@ -561,9 +570,9 @@ function watchDetails(backend: Backend, threadId: string) {
 
 /**
  * The messages among `events` (see Store.listMessageEvents): the user's, the agent's text, and nimis's
- * errors, shortened, but for the last of them when it's the agent's (see WHOLE_CHARS).
+ * errors, shortened, but for the last of them when it's the agent's and the caller wants detail (see WHOLE_CHARS).
  */
-export function recentMessages(events: StoredEvent[]): { from: "user" | "assistant" | "nimis"; text: string }[] {
+export function recentMessages(events: StoredEvent[], compact = false): { from: "user" | "assistant" | "nimis"; text: string }[] {
   const messages = events.flatMap(({ event: e }) => {
     const [from, text] =
       e.kind === "user"
@@ -575,7 +584,7 @@ export function recentMessages(events: StoredEvent[]): { from: "user" | "assista
             : [null, ""];
     return from && text.trim() ? [{ from, text }] : [];
   });
-  return messages.map((m, i) => ({ ...m, text: truncate(m.text, i === messages.length - 1 && m.from === "assistant" ? WHOLE_CHARS : RECENT_CHARS) }));
+  return messages.map((m, i) => ({ ...m, text: truncate(m.text, !compact && i === messages.length - 1 && m.from === "assistant" ? WHOLE_CHARS : RECENT_CHARS) }));
 }
 
 /** Dollars to the cent. */
