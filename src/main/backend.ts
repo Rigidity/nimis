@@ -99,7 +99,7 @@ import {
   pickGitHubRepo,
   type ToolCall,
 } from "./links";
-import { NIMIS_NOTE, prActivity, prActivityMessage, withKnownConflicts } from "./prActivity";
+import { NIMIS_NOTE, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText } from "@shared/speakable";
@@ -496,12 +496,13 @@ interface DiskEntry {
 }
 
 /**
- * The repository and number of a GitHub link worth asking GitHub about: one not yet merged or closed,
- * with a number GitHub could have (one it can't would fail the whole repository's query). Else null.
+ * Skip finished links, except that a closed PR with automatic review can reopen.
+ * An impossible number would fail the whole repository's query.
  */
 function pollable(link: ThreadLink): { repo: string; number: number } | null {
   const item = parseGitHubRef(link.ref);
-  return item && isIssueNumber(item.number) && !DONE_STATES.has(link.state) ? item : null;
+  const mayReopen = link.state === "closed" && link.reviewHead !== undefined;
+  return item && isIssueNumber(item.number) && (!DONE_STATES.has(link.state) || mayReopen) ? item : null;
 }
 
 /**
@@ -3081,6 +3082,12 @@ export class Backend {
       this.dropResume(threadId);
       this.cutOff(threadId, `${quit} It was settled before it resumed.`);
     }
+    // Discard deferred pushes even if nimis restarts before the thread is taken back.
+    for (const link of thread.links) {
+      if (link.reviewHead === undefined) continue;
+      this.changedDuringCheck?.add(`${threadId} ${link.ref.toLowerCase()}`);
+      this.store.saveLink({ ...link, dismissed: false, reviewHead: "" });
+    }
     // Settling isn't activity, so the thread keeps its age. A settled thread isn't snoozed: it stays settled.
     this.update(threadId, { settledAt: this.now(), cleanupBlocked: null, snoozedUntil: null, attentionAt: null, updatedAt: thread.updatedAt });
     if (thread.snoozedUntil !== null) this.scheduleWake();
@@ -3875,10 +3882,26 @@ export class Backend {
   removeLink(threadId: string, linkId: string, source: Exclude<LinkSource, "auto"> = "user"): void {
     const link = this.mustLink(threadId, linkId);
     if (link.dismissed) return;
-    this.store.saveLink({ ...link, dismissed: true, source, updatedAt: Date.now() });
+    this.store.saveLink({ ...link, reviewHead: undefined, dismissed: true, source, updatedAt: Date.now() });
     // Added back, it starts afresh (see mergeLink).
     this.untoldSince.delete(linkId);
     this.emitThread(threadId);
+  }
+
+  /** User opt-in per link. Pin the reviewing role against later automatic detection. */
+  async setAutoReview(threadId: string, linkId: string, on: boolean): Promise<void> {
+    const link = this.mustLink(threadId, linkId);
+    if (typeof on !== "boolean") throw new Error("Automatic re-review must be on or off.");
+    if (link.dismissed || link.kind !== "github-pr" || link.role !== "reviewing") throw new Error("Choose a linked PR this thread is reviewing.");
+    if (on && link.state === "merged") throw new Error("This PR has already merged.");
+    if ((link.reviewHead !== undefined) === on) return;
+    // A cached head or a request already in flight may predate the user's choice.
+    this.store.saveLink({ ...link, source: "user", reviewHead: on ? "" : undefined, updatedAt: Date.now() });
+    this.emitThread(threadId);
+    if (on) {
+      this.changedDuringCheck?.add(`${threadId} ${link.ref.toLowerCase()}`);
+      await this.refreshLinks(threadId);
+    }
   }
 
   /** Changes what the thread is doing with a link. The link becomes the user's (or agent's), so detection leaves it be. */
@@ -3886,7 +3909,7 @@ export class Backend {
     const link = this.mustLink(threadId, linkId);
     if (link.dismissed) throw new Error("That link was removed from the thread.");
     if (link.role === role && link.source === source) return;
-    this.store.saveLink({ ...link, role, source, updatedAt: Date.now() });
+    this.store.saveLink({ ...link, role, source, reviewHead: role === "reviewing" ? link.reviewHead : undefined, updatedAt: Date.now() });
     this.emitThread(threadId);
   }
 
@@ -4079,7 +4102,7 @@ export class Backend {
 
   /**
    * Asks GitHub about the GitHub links of every unsettled thread, or just `threadId`'s: their state,
-   * title and kind (a "#12" linked as an issue may be a PR), skipping ones already merged or closed.
+   * title and kind (a "#12" linked as an issue may be a PR), skipping finished links except as in pollable.
    * Links the PRs opened from each thread's branch too, if automatic linking is on. Then settles
    * threads whose PRs were seen being merged or closed, once they're idle (see autoSettle). Checks
    * never overlap; one asked for meanwhile runs after. Never rejects.
@@ -4188,12 +4211,49 @@ export class Backend {
       }
       // The thread won't hear about a new conflict now: the user does.
       if (!told && newConflict) this.callOverForConflict(threadId);
+      if (thread.links.some((link) => link.reviewHead !== undefined)) this.reviewPushes(threadId, fresh);
       // What GitHub has now answered about counts again, if it was waiting for that after an unsettle.
       const unchecked = this.uncheckedSinceSettled.get(threadId);
       for (const ref of unchecked ?? []) {
         if (answers.has(parseGitHubRef(ref)?.repo ?? "")) unchecked!.delete(ref);
       }
       if (unchecked?.size === 0) this.uncheckedSinceSettled.delete(threadId);
+    }
+  }
+
+  /** Keep the baseline while busy. A later refresh sees only the latest head of each still-linked PR. */
+  private reviewPushes(threadId: string, fresh: FoundLink[]): void {
+    // Saving links (or sending an implementing note) may have settled or started the thread.
+    const thread = this.store.getThread(threadId);
+    if (!thread || thread.settledAt !== null || this.quitting) return;
+    const changes: { link: ThreadLink; head: string }[] = [];
+    for (const link of thread.links) {
+      const head = link.pr?.head;
+      if (link.reviewHead === undefined || link.role !== "reviewing" || !OPEN_STATES.has(link.state) || !head || head === link.reviewHead) continue;
+      if (!fresh.some((f) => f.ref.toLowerCase() === link.ref.toLowerCase() && f.pr?.head === head)) continue;
+      if (!link.reviewHead || this.uncheckedSinceSettled.get(threadId)?.has(link.ref.toLowerCase())) {
+        this.store.saveLink({ ...link, dismissed: false, reviewHead: head });
+      } else {
+        changes.push({ link, head });
+      }
+    }
+    if (!changes.length || thread.status !== "idle" || this.hasActiveTasks(threadId) || this.pending.has(threadId) || this.hasPendingApproval(threadId)) return;
+    if (this.queuePaused.has(threadId) || this.store.listQueue(threadId).length || this.resumes.has(threadId) || this.handoffs.has(threadId)) return;
+    if (this.settleAfterTurn.has(threadId) || this.settleWaiting.has(threadId) || !this.canTakeNote(thread)) return;
+
+    const pushes = changes.map(({ link, head }) => `- ${link.ref}: ${link.reviewHead} -> ${head}`);
+    // Only an immediate turn can cover these heads. Never leave a stale review in the message queue.
+    const uuid = randomUUID();
+    const text = reviewPushMessage(pushes);
+    const stored = this.store.beginReview(threadId, { kind: "user", text, uuid }, changes);
+    this.publishEvent(stored);
+    try {
+      this.startTurn(threadId, text, uuid);
+    } catch (err) {
+      void this.stopRunner(threadId);
+      const error = errorMessage(err);
+      this.endTurnWithError(threadId, error);
+      this.update(threadId, { status: "error", error });
     }
   }
 
@@ -4621,9 +4681,13 @@ export class Backend {
     // Late output (a runner or setup script winding down) can arrive after the thread is deleted.
     if (!this.store.hasThread(threadId)) return;
     const stored = this.store.appendEvent(threadId, event);
-    this.emit({ type: "thread-event", event: stored });
-    for (const follow of this.eventFollowers) follow(threadId, event);
+    this.publishEvent(stored);
     return stored;
+  }
+
+  private publishEvent(stored: StoredEvent): void {
+    this.emit({ type: "thread-event", event: stored });
+    for (const follow of this.eventFollowers) follow(stored.threadId, stored.event);
   }
 }
 

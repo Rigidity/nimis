@@ -101,6 +101,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   addLink: true,
   removeLink: true,
   setLinkRole: true,
+  setAutoReview: true,
   markThreadSeen: true,
   pendingApprovals: true,
   resolveApproval: true,

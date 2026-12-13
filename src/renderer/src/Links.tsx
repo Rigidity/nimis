@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { defaultComponents, type ExtraProps } from "streamdown";
 import type { ChecksState, GitHubState, LinkKind, PrStatus, ReviewState, ThreadLink } from "@shared/types";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -168,6 +168,17 @@ function LinkChip({ link, repo }: { link: ThreadLink; repo: string | null }) {
             <DropdownMenuItem onSelect={() => void setRole("reviewing")}>
               <Eye /> Mark as reviewing
             </DropdownMenuItem>
+          )}
+          {link.kind === "github-pr" && link.role === "reviewing" && link.state !== "merged" && (
+            <DropdownMenuCheckboxItem
+              checked={link.reviewHead !== undefined}
+              onCheckedChange={(on) => window.nimis.setAutoReview(link.threadId, link.id, on).catch(showError)}
+            >
+              <span>
+                Re-review on push
+                <span className="block text-xs text-muted-foreground">Starts a turn with this thread’s permissions. Usage applies.</span>
+              </span>
+            </DropdownMenuCheckboxItem>
           )}
           <DropdownMenuItem variant="destructive" onSelect={() => window.nimis.removeLink(link.threadId, link.id).catch(showError)}>
             <X /> Remove link
