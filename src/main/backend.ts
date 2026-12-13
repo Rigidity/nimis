@@ -281,6 +281,21 @@ interface PrNote {
 const OPEN_STATES = new Set<string | null>(["open", "draft"]);
 const DONE_STATES = new Set<string | null>(["merged", "closed"]);
 
+interface WatchItem {
+  event: WatchEvent;
+  source: string;
+  key: string;
+  line: string;
+  urgent: boolean;
+}
+
+interface WatchBatch {
+  threads: Map<string, WatchItem[]>;
+  timer?: ReturnType<typeof setTimeout>;
+  flushing?: boolean;
+  retryMs?: number;
+}
+
 export interface BackendOptions {
   /** Overrides BRANCH_NAME_WAIT_MS; tests use a short wait. */
   branchNameWaitMs?: number;
@@ -302,6 +317,8 @@ export interface BackendOptions {
   resumeGapMs?: number;
   /** Overrides OWN_TURN_WAIT_MS; tests use a short wait. */
   ownTurnWaitMs?: number;
+  /** Tests shorten the four-second window for routine watch news. */
+  watchBatchMs?: number;
   /** Overrides PARTIAL_INTERVAL_MS. */
   partialIntervalMs?: number;
   /** Reads a session's transcript; the sandbox and tests read the fake agent's. */
@@ -628,8 +645,8 @@ export class Backend {
   private handoffs = new Map<string, { provider: ProviderId; model: string; noteUuid: string | null }>();
   /** Code following the events appended to threads, such as askAssistant waiting for a reply. */
   private eventFollowers = new Set<(threadId: string, event: ThreadEvent) => void>();
-  /** News for each watcher, gathered until the end of the current task and then sent as one note (see tellWatchers). */
-  private watchNews = new Map<string, string[]>();
+  /** Pending news in first-seen thread order for each watcher. */
+  private watchNews = new Map<string, WatchBatch>();
   /**
    * True while the constructor cuts off what nimis quit in the middle of: that's no news of the
    * threads' own, and telling watchers would start their sessions at launch, before resuming is decided.
@@ -3797,6 +3814,8 @@ export class Backend {
     for (const timer of this.ownTurnWaits.values()) clearTimeout(timer);
     this.ownTurnWaits.clear();
     this.quitting = true;
+    for (const batch of this.watchNews.values()) clearTimeout(batch.timer);
+    this.watchNews.clear();
     if (this.sweepTimer) clearTimeout(this.sweepTimer);
     if (this.wakeTimer) clearTimeout(this.wakeTimer);
     this.scheduler.stop();
@@ -4242,11 +4261,11 @@ export class Backend {
   }
 
   /** Sends a thread a message from nimis itself, as the user would (it isn't unsnoozed). Logs why it couldn't, if it couldn't. */
-  private sendNimisNote(threadId: string, text: string, about = "its PR"): void {
+  private sendNimisNote(threadId: string, text: string): void {
     try {
       this.deliverMessage(threadId, text, { unsnooze: false });
     } catch (err) {
-      console.warn(`[nimis] Couldn't tell thread ${threadId} about ${about}: ${errorMessage(err)}`);
+      console.warn(`[nimis] Couldn't tell thread ${threadId} about its PR: ${errorMessage(err)}`);
     }
   }
 
@@ -4330,24 +4349,39 @@ export class Backend {
     return { kind: "finished", lastReply: replyText(last) || null, settled };
   }
 
-  /**
-   * Gathers news of a thread for each thread watching it, except settled ones and ones being deleted
-   * or settling once their turn ends (they're done). It's sent once the current task ends (see
-   * sendWatchNews), so what happens at once arrives together.
-   */
+  /** The first routine item sets the deadline. Urgent news brings the whole batch forward. */
   private tellWatchers(threadId: string, news: WatchNews, except?: string): void {
-    if (this.launching) return;
+    if (this.launching || this.quitting) return;
     const thread = this.store.getThread(threadId);
     if (!thread) return;
-    const line = watchLine(thread, news);
     const event = newsEvent(news);
+    const urgent = event === "needs-input" || event === "failed" || (news.kind === "pr" && news.change === "conflicts");
+    const source = news.kind === "pr" ? news.ref : "approvalId" in news ? news.approvalId : "turn";
+    const key = news.kind === "pr" ? news.change : "approvalId" in news ? news.kind : JSON.stringify(news);
+    const line = watchLine(thread, news);
     for (const { threadId: watcherId, events } of this.store.watchersOf(threadId)) {
       if (!events.includes(event) || watcherId === except || !this.mayHearNews(watcherId)) continue;
-      const lines = this.watchNews.get(watcherId);
-      if (lines) lines.push(line);
-      else {
-        this.watchNews.set(watcherId, [line]);
+      let batch = this.watchNews.get(watcherId);
+      if (!batch) {
+        batch = { threads: new Map() };
+        this.watchNews.set(watcherId, batch);
+      }
+      const items = batch.threads.get(threadId) ?? [];
+      // Repeated requests keep their identity even with other approvals in between.
+      // A turn can legitimately return to the same state after another transition.
+      if (items.findLast((item) => item.source === source)?.key === key) continue;
+      items.push({ event, source, key, line, urgent });
+      batch.threads.set(threadId, items);
+      if (batch.flushing) continue;
+      if (urgent) {
+        clearTimeout(batch.timer);
+        batch.flushing = true;
         queueMicrotask(() => this.sendWatchNews(watcherId));
+      } else if (!batch.timer || batch.retryMs) {
+        // New routine news gets its own deadline even during a long retry backoff.
+        clearTimeout(batch.timer);
+        batch.retryMs = undefined;
+        batch.timer = setTimeout(() => this.sendWatchNews(watcherId), this.options.watchBatchMs ?? 4000);
       }
     }
   }
@@ -4364,15 +4398,29 @@ export class Backend {
     return !!watcher && watcher.settledAt === null && !this.deleting.has(watcherId) && !this.settleAfterTurn.has(watcherId) && !this.settleWaiting.has(watcherId);
   }
 
-  /**
-   * Sends a watcher the news gathered for it: added to the note already waiting in its queue if there
-   * is one, else as a message from nimis, which waits in the queue while the watcher works. News it
-   * can't take now (it's being set up, its provider's usage is stopped, say) is dropped, and logged.
-   */
   private sendWatchNews(watcherId: string): void {
-    const lines = this.watchNews.get(watcherId);
+    const batch = this.watchNews.get(watcherId);
     this.watchNews.delete(watcherId);
-    if (!lines?.length || this.quitting || !this.mayHearNews(watcherId)) return;
+    if (!batch || this.quitting || !this.mayHearNews(watcherId)) return;
+    // Watches may have changed during the window or while delivery was blocked.
+    const watching = new Map(this.store.watching(watcherId).map((watch) => [watch.threadId, watch.events]));
+    const items = [...batch.threads].flatMap(([id, group]) => group.filter((item) => watching.get(id)?.includes(item.event)));
+    if (!items.length) return;
+    try {
+      this.deliverWatchNews(watcherId, items.map((item) => item.line));
+    } catch (err) {
+      console.warn(`[nimis] Couldn't tell thread ${watcherId} about the threads it watches: ${errorMessage(err)}`);
+      if (!items.some((item) => item.urgent)) return;
+      // Keep earlier context with the urgent items. A new request still gets an immediate attempt.
+      batch.flushing = false;
+      batch.retryMs = Math.min((batch.retryMs ?? 2000) * 2, 60_000);
+      batch.timer = setTimeout(() => this.sendWatchNews(watcherId), batch.retryMs);
+      this.watchNews.set(watcherId, batch);
+    }
+  }
+
+  /** Only grow the untouched tail, so news never jumps over a queued message. */
+  private deliverWatchNews(watcherId: string, lines: string[]): void {
     const queue = this.store.listQueue(watcherId);
     const last = queue.at(-1);
     if (last && isWatchNote(last.text) && !this.queueEditing.has(last.id) && this.forcing.get(watcherId) !== last.id) {
@@ -4383,18 +4431,14 @@ export class Backend {
     const text = watchNote(lines);
     // Behind messages the user left paused, it waits with them rather than going ahead.
     if (queue.length && this.queuePaused.has(watcherId)) {
-      try {
-        this.checkCanSend(this.mustThread(watcherId));
-        this.checkUsageStop(this.mustThread(watcherId).provider);
-      } catch (err) {
-        console.warn(`[nimis] Couldn't tell thread ${watcherId} about the threads it watches: ${errorMessage(err)}`);
-        return;
-      }
+      const watcher = this.mustThread(watcherId);
+      this.checkCanSend(watcher);
+      this.checkUsageStop(watcher.provider);
       this.store.enqueue({ id: randomUUID(), threadId: watcherId, text, attachments: [], createdAt: Date.now() });
       this.emitQueue(watcherId);
       return;
     }
-    this.sendNimisNote(watcherId, text, "the threads it watches");
+    this.deliverMessage(watcherId, text, { unsnooze: false });
   }
 
   /** Saves the Jira site nimis came across, if none is set yet, and gives links waiting for it their URLs. */

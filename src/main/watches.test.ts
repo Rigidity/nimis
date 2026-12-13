@@ -1,21 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
 import type { Thread } from "@shared/types";
 import { nimisMcp, type NimisToolName } from "./mcp";
-import { addToWatchNote, isWatchNote, WATCH_EVENTS, watchLine, watchNote } from "./watches";
+import { addToWatchNote, isWatchNote, WATCH_EVENTS, type WatchNews, watchLine, watchNote } from "./watches";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Every kind of news. */
 const ALL = [...WATCH_EVENTS];
 
 /** A project whose origin is acme/app on a fake GitHub, with one local thread (the watcher) that has finished its first turn. */
-async function setUp() {
+async function setUp(watchBatchMs: number | null = 20) {
   const github = new FakeGitHub({ repo: "acme/app" });
   const dir = tempDir();
   const { clone } = makeClone(dir);
   sh(clone, "config", "remote.origin.gh-resolved", "acme/app");
-  const t = await makeBackend(dir, { github });
+  const t = await makeBackend(dir, { github, backend: { watchBatchMs: watchBatchMs ?? undefined } });
   const project = await t.backend.addProject(clone);
   const idle = (id: string) => t.statusOf(id) === "idle" && !t.backend.getQueue(id).items.length;
   /** A local thread, finished with its first turn. */
@@ -41,6 +41,105 @@ async function setUp() {
   };
   return { ...t, dir, github, project, self, start, call, notes, userTexts, idle, child };
 }
+
+describe("watch news delivery", () => {
+  async function fixture() {
+    const t = await setUp(null);
+    const a = await t.start("one");
+    const b = await t.start("two");
+    for (const id of [a, b]) t.backend.watchThread(t.self, id, ALL);
+    const backend = t.backend as unknown as {
+      tellWatchers(threadId: string, news: WatchNews): void;
+      checkUsageStop(): void;
+    };
+    const tell = backend.tellWatchers.bind(backend);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      t.backend.shutdown();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+    return { ...t, a, b, backendHooks: backend, tell };
+  }
+
+  it("groups by first appearance, preserving transitions without sliding the deadline", async () => {
+    const t = await fixture();
+    const finished = { kind: "finished", lastReply: "done" } as const;
+    t.tell(t.a, finished);
+    vi.advanceTimersByTime(3500);
+    t.tell(t.b, { kind: "pr", ref: "app#2", change: "merged" });
+    t.tell(t.a, finished);
+    t.tell(t.b, { kind: "pr", ref: "app#3", change: "closed" });
+    t.tell(t.b, { kind: "pr", ref: "app#2", change: "merged" });
+    t.tell(t.a, { kind: "stopped" });
+    t.tell(t.a, finished);
+    vi.advanceTimersByTime(499);
+    expect(t.notes(t.self)).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(t.notes(t.self)).toEqual([watchNote([
+      watchLine(t.thread(t.a)!, finished),
+      watchLine(t.thread(t.a)!, { kind: "stopped" }),
+      watchLine(t.thread(t.a)!, finished),
+      watchLine(t.thread(t.b)!, { kind: "pr", ref: "app#2", change: "merged" }),
+      watchLine(t.thread(t.b)!, { kind: "pr", ref: "app#3", change: "closed" }),
+    ])]);
+  });
+
+  it("flushes a question immediately and gives the next batch its full window", async () => {
+    const t = await fixture();
+    t.tell(t.a, { kind: "stopped" });
+    vi.advanceTimersByTime(3000);
+    t.tell(t.b, { kind: "question", approvalId: "question-id", question: "When?" });
+    await Promise.resolve();
+    expect(t.notes(t.self)).toEqual([expect.stringMatching(new RegExp(t.a + "[\\s\\S]*question-id"))]);
+    t.tell(t.b, { kind: "stopped" });
+    t.tell(t.a, { kind: "finished", lastReply: "later" });
+    t.backend.unwatchThread(t.self, t.b);
+    vi.advanceTimersByTime(3999);
+    expect(t.queued(t.self)).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(t.queued(t.self)).toEqual([expect.stringContaining("later")]);
+    expect(t.queued(t.self)[0]).not.toContain(t.b);
+  });
+
+  it("retries blocked urgent news alongside earlier routine news and distinct new requests", async () => {
+    const t = await fixture();
+    const check = vi.spyOn(t.backendHooks, "checkUsageStop").mockImplementationOnce(() => { throw new Error("usage stopped"); });
+    const approval = { kind: "approval", toolName: "Bash", input: {}, approvalId: "first" } as const;
+    t.tell(t.a, { kind: "stopped" });
+    t.tell(t.b, approval);
+    await Promise.resolve();
+    expect(check).toHaveBeenCalledOnce();
+    expect(t.notes(t.self)).toEqual([]);
+    t.tell(t.b, { ...approval, approvalId: "second" });
+    t.tell(t.b, approval);
+    t.tell(t.b, { kind: "question", approvalId: "third", question: "When?" });
+    await Promise.resolve();
+    const [note] = t.notes(t.self);
+    expect(note).toContain(t.a);
+    expect(note.match(/first|second|third/g)).toEqual(["first", "second", "third"]);
+    vi.advanceTimersByTime(4000);
+    expect(t.queued(t.self)).toEqual([]);
+    expect(t.notes(t.self)).toHaveLength(1);
+  });
+
+  it("retries a failed queue update without another event, keeping paused messages in place", async () => {
+    const t = await fixture();
+    t.store.enqueue({ id: "user", threadId: t.self, text: "queued", attachments: [], createdAt: Date.now() });
+    t.backend["queuePaused"].set(t.self, "stopped");
+    t.tell(t.a, { kind: "failed", error: "oops" });
+    await Promise.resolve();
+    expect(t.queued(t.self)).toEqual(["queued", expect.stringContaining("oops")]);
+    vi.spyOn(t.store, "updateQueuedMessage").mockImplementationOnce(() => { throw new Error("busy"); });
+    t.tell(t.b, { kind: "pr", ref: "app#2", change: "conflicts" });
+    await Promise.resolve();
+    expect(t.store.updateQueuedMessage).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(4000);
+    expect(t.queued(t.self)).toEqual(["queued", expect.stringMatching(/oops[\s\S]*app#2/)]);
+    expect(t.backend.getQueue(t.self).paused).toBe("stopped");
+    expect(t.notes(t.self)).toEqual([]);
+  });
+});
 
 describe("thread watches", () => {
   it("tells the thread that started another how its turn ended, in one note it takes a turn on", async () => {
@@ -215,7 +314,7 @@ describe("thread watches", () => {
     const other = await t.start("hello");
     const [a, b] = [await t.child("one"), await t.child("two")];
     await t.call("watch_thread", { threadId: a, events: ALL }, other);
-    await waitFor(() => t.notes(t.self).length >= 1 && t.idle(t.self) && t.idle(a) && t.idle(b), "the children's first turns and their news");
+    await waitFor(() => [a, b].every((id) => t.idle(id) && t.notes(t.self).some((note) => note.includes(id))) && t.idle(t.self), "the children's first turns and their news");
     const before = t.notes(t.self).length;
     t.backend.sendMessage(a, "slow work");
     t.backend.sendMessage(b, "slow work");
