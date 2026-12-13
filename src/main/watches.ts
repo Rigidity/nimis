@@ -9,7 +9,7 @@
 
 import type { Thread, ThreadLink } from "@shared/types";
 import { toolLabel, toolSummary } from "@shared/tools";
-import { NIMIS_NOTE } from "./prActivity";
+export { addToWatchNote, isWatchNote, watchNote } from "@shared/watchNote";
 import { truncate } from "./titler";
 
 /** The kinds of news a watcher can choose to hear (see newsEvent). */
@@ -45,10 +45,6 @@ export function newsEvent(news: WatchNews): WatchEvent {
 
 /** How much of a reply, error, command or question a note quotes. */
 const QUOTE_CHARS = 300;
-
-const HEAD = `${NIMIS_NOTE} news from threads you're watching.`;
-const FOOT =
-  "get_thread shows more of a thread, including what it's waiting for, which answer_approval and answer_question answer if you watch it for needs-input; unwatch_thread stops news from one. Act on this only if your work calls for it; it needs no reply.";
 
 type WatchLink = Pick<ThreadLink, "kind" | "ref" | "title" | "url">;
 type WatchThread = Pick<Thread, "id" | "title"> & { links?: WatchLink[] };
@@ -96,22 +92,6 @@ function newsLine(who: string, news: Exclude<WatchNews, { kind: "pr" }>): string
     case "question":
       return `${who} is waiting for an answer to its question ${news.approvalId}: ${quote(news.question)}`;
   }
-}
-
-/** The message that tells a watcher these lines (from watchLine). */
-export function watchNote(lines: string[]): string {
-  return `${HEAD}\n\n${lines.map((l) => `- ${l}`).join("\n")}\n\n${FOOT}`;
-}
-
-/** Whether `text` is a note from watchNote (or one addToWatchNote grew), as nimis wrote it. */
-export function isWatchNote(text: string): boolean {
-  return text.startsWith(`${HEAD}\n\n`) && text.endsWith(`\n\n${FOOT}`);
-}
-
-/** `note` (see isWatchNote) with these lines added at its end. */
-export function addToWatchNote(note: string, lines: string[]): string {
-  const body = note.slice(0, note.length - FOOT.length - 2);
-  return `${body}\n${lines.map((l) => `- ${l}`).join("\n")}\n\n${FOOT}`;
 }
 
 function quote(text: string): string {

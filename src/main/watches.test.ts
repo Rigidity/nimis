@@ -96,11 +96,43 @@ describe("watch news delivery", () => {
     t.tell(t.b, { kind: "stopped" });
     t.tell(t.a, { kind: "finished", lastReply: "later" });
     t.backend.unwatchThread(t.self, t.b);
+    t.backend.watchThread(t.self, t.b, ALL);
     vi.advanceTimersByTime(3999);
     expect(t.queued(t.self)).toEqual([]);
     vi.advanceTimersByTime(1);
     expect(t.queued(t.self)).toEqual([expect.stringContaining("later")]);
     expect(t.queued(t.self)[0]).not.toContain(t.b);
+  });
+
+  it("drops answered requests before retry without delaying other approvals for routine news", async () => {
+    const t = await fixture();
+    vi.spyOn(t.backendHooks, "checkUsageStop").mockImplementationOnce(() => { throw new Error("usage stopped"); });
+    const signal = new AbortController().signal;
+    for (const tool of ["first", "second"]) {
+      void t.backend["requestApproval"](t.a, "Bash", { command: "npm test" }, tool, undefined, signal);
+    }
+    await Promise.resolve();
+    const [first, second] = t.backend.pendingApprovals();
+    t.backend.resolveApproval(first.id, false);
+    vi.advanceTimersByTime(3900);
+    t.tell(t.b, { kind: "stopped" });
+    vi.advanceTimersByTime(100);
+    const [note] = t.notes(t.self);
+    expect(note).toContain(second.id);
+    expect(note).not.toContain(first.id);
+    expect(note).toContain(t.b);
+    t.backend.resolveApproval(second.id, false);
+  });
+
+  it("does not start a watcher for an approval resolved during backoff", async () => {
+    const t = await fixture();
+    vi.spyOn(t.backendHooks, "checkUsageStop").mockImplementationOnce(() => { throw new Error("usage stopped"); });
+    const controller = new AbortController();
+    void t.backend["requestApproval"](t.a, "Bash", {}, "tool", undefined, controller.signal);
+    await Promise.resolve();
+    controller.abort();
+    vi.advanceTimersByTime(4000);
+    expect(t.notes(t.self)).toEqual([]);
   });
 
   it("retries blocked urgent news alongside earlier routine news and distinct new requests", async () => {
@@ -337,7 +369,7 @@ describe("thread watches", () => {
     await t.backend.updateSettings({ resumeOnLaunch: false });
     t.backend.shutdown();
     await sleep(50);
-    const again = await makeBackend(t.dir);
+    const again = await makeBackend(t.dir, { backend: { watchBatchMs: 20 } });
     await sleep(200);
     expect(again.statusOf(child)).not.toBe("awaiting-approval");
     expect(again.runnerThreads).toEqual([]);

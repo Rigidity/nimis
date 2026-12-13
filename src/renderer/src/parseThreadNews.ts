@@ -1,8 +1,6 @@
 // Watch notes are stored as ordinary user text. Only fold complete notes from
 // main/watches.ts, leaving edits and unrecognized formats visible as written.
-const header = "From nimis: news from threads you're watching.\n\n";
-const footer =
-  "\n\nget_thread shows more of a thread, including what it's waiting for, which answer_approval and answer_question answer if you watch it for needs-input; unwatch_thread stops news from one. Act on this only if your work calls for it; it needs no reply.";
+import { watchNoteLines } from "@shared/watchNote";
 
 export interface ThreadUpdate {
   id: string;
@@ -35,9 +33,10 @@ function parseLine(line: string): ThreadUpdate | null {
 }
 
 export function parseThreadNews(text: string): ThreadUpdate[] | null {
-  if (!text.startsWith(header) || !text.endsWith(footer)) return null;
+  const lines = watchNoteLines(text);
+  if (!lines) return null;
   const updates: ThreadUpdate[] = [];
-  for (const line of text.slice(header.length, -footer.length).split("\n")) {
+  for (const line of lines) {
     const update = parseLine(line);
     if (!update) return null;
     updates.push(update);

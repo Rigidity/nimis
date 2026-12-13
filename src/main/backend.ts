@@ -294,6 +294,7 @@ interface WatchBatch {
   timer?: ReturnType<typeof setTimeout>;
   flushing?: boolean;
   retryMs?: number;
+  retryTimer?: ReturnType<typeof setTimeout>;
 }
 
 export interface BackendOptions {
@@ -3656,6 +3657,11 @@ export class Backend {
     if (!pending) return;
     this.approvals.delete(id);
     const { threadId, input, toolUseId } = pending.request;
+    // A blocked watcher may still be waiting to hear about this request.
+    for (const batch of this.watchNews.values()) {
+      const items = batch.threads.get(threadId);
+      if (items) batch.threads.set(threadId, items.filter((item) => item.source !== id));
+    }
     if (typeof by === "string") this.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed: allow, byThread: by });
     else if (!allow && by) this.appendEvent(threadId, { kind: "denied", toolUseId });
     pending.resolve(allow ? { allow: true, input: updatedInput ?? input } : { allow: false, message: message || "The user denied this tool call." });
@@ -3814,7 +3820,10 @@ export class Backend {
     for (const timer of this.ownTurnWaits.values()) clearTimeout(timer);
     this.ownTurnWaits.clear();
     this.quitting = true;
-    for (const batch of this.watchNews.values()) clearTimeout(batch.timer);
+    for (const batch of this.watchNews.values()) {
+      clearTimeout(batch.timer);
+      clearTimeout(batch.retryTimer);
+    }
     this.watchNews.clear();
     if (this.sweepTimer) clearTimeout(this.sweepTimer);
     if (this.wakeTimer) clearTimeout(this.wakeTimer);
@@ -4311,11 +4320,16 @@ export class Backend {
     if (watcherId === watchedId) throw new Error("A thread can't watch itself.");
     if (this.watchReaches(watchedId, watcherId)) throw new Error("That thread already hears about this one (directly or through threads it watches), so watching it would send news round in a circle.");
     this.store.setWatch(watcherId, watchedId, events, this.now());
+    const pending = this.watchNews.get(watcherId)?.threads;
+    const items = pending?.get(watchedId);
+    if (items) pending?.set(watchedId, items.filter((item) => events.includes(item.event)));
   }
 
   /** Stops `watcherId` watching `watchedId`; whether it was. */
   unwatchThread(watcherId: string, watchedId: string): boolean {
-    return this.store.removeWatch(watcherId, watchedId);
+    const removed = this.store.removeWatch(watcherId, watchedId);
+    this.watchNews.get(watcherId)?.threads.delete(watchedId);
+    return removed;
   }
 
   /** The threads `threadId` watches, and those watching it, with the kinds of news each watch is for. */
@@ -4352,15 +4366,18 @@ export class Backend {
   /** The first routine item sets the deadline. Urgent news brings the whole batch forward. */
   private tellWatchers(threadId: string, news: WatchNews, except?: string): void {
     if (this.launching || this.quitting) return;
+    const event = newsEvent(news);
+    const watchers = this.store.watchersOf(threadId).filter(({ threadId: id, events }) =>
+      id !== except && events.includes(event) && this.mayHearNews(id),
+    );
+    if (!watchers.length) return;
     const thread = this.store.getThread(threadId);
     if (!thread) return;
-    const event = newsEvent(news);
     const urgent = event === "needs-input" || event === "failed" || (news.kind === "pr" && news.change === "conflicts");
     const source = news.kind === "pr" ? news.ref : "approvalId" in news ? news.approvalId : "turn";
     const key = news.kind === "pr" ? news.change : "approvalId" in news ? news.kind : JSON.stringify(news);
     const line = watchLine(thread, news, this.store.getProject(thread.projectId)?.name);
-    for (const { threadId: watcherId, events } of this.store.watchersOf(threadId)) {
-      if (!events.includes(event) || watcherId === except || !this.mayHearNews(watcherId)) continue;
+    for (const { threadId: watcherId } of watchers) {
       let batch = this.watchNews.get(watcherId);
       if (!batch) {
         batch = { threads: new Map() };
@@ -4377,10 +4394,8 @@ export class Backend {
         clearTimeout(batch.timer);
         batch.flushing = true;
         queueMicrotask(() => this.sendWatchNews(watcherId));
-      } else if (!batch.timer || batch.retryMs) {
-        // New routine news gets its own deadline even during a long retry backoff.
-        clearTimeout(batch.timer);
-        batch.retryMs = undefined;
+      } else if (!batch.timer) {
+        // Race the routine deadline against any pending retry. Neither delays the other.
         batch.timer = setTimeout(() => this.sendWatchNews(watcherId), this.options.watchBatchMs ?? 4000);
       }
     }
@@ -4401,7 +4416,10 @@ export class Backend {
   private sendWatchNews(watcherId: string): void {
     const batch = this.watchNews.get(watcherId);
     this.watchNews.delete(watcherId);
-    if (!batch || this.quitting || !this.mayHearNews(watcherId)) return;
+    if (!batch) return;
+    clearTimeout(batch.timer);
+    clearTimeout(batch.retryTimer);
+    if (this.quitting || !this.mayHearNews(watcherId)) return;
     // Watches may have changed during the window or while delivery was blocked.
     const watching = new Map(this.store.watching(watcherId).map((watch) => [watch.threadId, watch.events]));
     const items = [...batch.threads].flatMap(([id, group]) => group.filter((item) => watching.get(id)?.includes(item.event)));
@@ -4414,7 +4432,8 @@ export class Backend {
       // Keep earlier context with the urgent items. A new request still gets an immediate attempt.
       batch.flushing = false;
       batch.retryMs = Math.min((batch.retryMs ?? 2000) * 2, 60_000);
-      batch.timer = setTimeout(() => this.sendWatchNews(watcherId), batch.retryMs);
+      batch.timer = undefined;
+      batch.retryTimer = setTimeout(() => this.sendWatchNews(watcherId), batch.retryMs);
       this.watchNews.set(watcherId, batch);
     }
   }

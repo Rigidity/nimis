@@ -6,6 +6,15 @@ const thread = { id: "t1", title: 'Handle "quoted" (nested) titles' };
 const note = (...events: WatchNews[]) => watchNote(events.map((event) => watchLine(thread, event)));
 
 describe("Timeline watch notes", () => {
+  it("still recognizes a stored note from before project labels", () => {
+    const legacy = `From nimis: news from threads you're watching.
+
+- "Build" (t1): its PR old/repo#9 was merged.
+
+get_thread shows more of a thread, including what it's waiting for, which answer_approval and answer_question answer if you watch it for needs-input; unwatch_thread stops news from one. Act on this only if your work calls for it; it needs no reply.`;
+    expect(parseThreadNews(legacy)).toMatchObject([{ id: "t1", status: "Merged", pr: "old/repo#9" }]);
+  });
+
   it("reads a batch from the writer, including settled threads and requests", () => {
     const updates = parseThreadNews(note(
       { kind: "finished", lastReply: "done\nnow", settled: true },
