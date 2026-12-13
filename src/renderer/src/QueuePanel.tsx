@@ -10,7 +10,7 @@ import { Shimmer } from "@/components/ai-elements/shimmer";
 import { cn } from "@/lib/utils";
 import { readUpload } from "./attachmentFiles";
 import { AttachmentList } from "./Attachments";
-import { queueHint } from "./queueView";
+import { editHold, queueHint } from "./queueView";
 import { type DropPlace, moveId } from "./reorder";
 import { useThreadQueue } from "./state";
 
@@ -44,19 +44,17 @@ export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: str
       onUnload();
     };
   }, []);
-  // Closed here when the message is gone (removed in another window) or another window took it over.
-  // Until its own hold shows up, another window's (the one being taken over) is expected.
-  const open = editing && queue ? queue.items.find((m) => m.id === editing.id) : undefined;
-  const claimed = !!editing && (editing.claimed || (queue !== editing.openedWith && open?.editor === editor));
-  const takenOver = !!editing && !!queue && (!open || (claimed && open.editor !== editor));
+  // Closed here when the message is gone, its hold was let go (saving lets go before the save returns),
+  // or another window took it over; only the last is worth telling the user about.
+  const { claimed, closed, takenOver } = editHold(editing, queue, editor);
   useEffect(() => {
     if (claimed && editing && !editing.claimed) setEditing({ ...editing, claimed: true });
   }, [claimed, editing]);
   useEffect(() => {
-    if (!takenOver) return;
-    if (open) toast.info("That message is being edited in another window now.");
+    if (!closed) return;
+    if (takenOver) toast.info("That message is being edited in another window now.");
     setEditing(null);
-  }, [takenOver, open]);
+  }, [closed, takenOver]);
 
   if (!queue || !items.length) return null;
 

@@ -9,3 +9,27 @@ export function queueHint(queue: ThreadQueue, busy: boolean): { text: string; to
   }
   return { text: busy ? "Sent one at a time, each once the turn before it ends." : "Sending…", tone: "muted" };
 }
+
+/** A message open in a queue panel's editor, as far as deciding whether it's still this editor's. */
+export interface OpenEdit {
+  id: string;
+  /** The backend has shown it held by this editor. */
+  claimed: boolean;
+  /** The queue as it was when the editor opened (an older hold of this editor's may still show there). */
+  openedWith: ThreadQueue | null;
+}
+
+/**
+ * Where an editor's message stands in the latest `queue`. `claimed`: the backend has shown it held by
+ * `editor`. `closed`: the editor should close, because the message is gone (sent or removed), its hold
+ * was let go (saved, or the backend restarted), or another editor took it over; `takenOver` says it was
+ * the last. Until its own hold shows up, another editor's (the one being taken over) is expected.
+ */
+export function editHold(edit: OpenEdit | null, queue: ThreadQueue | null | undefined, editor: string): { claimed: boolean; closed: boolean; takenOver: boolean } {
+  if (!edit || !queue) return { claimed: !!edit?.claimed, closed: false, takenOver: false };
+  const open = queue.items.find((m) => m.id === edit.id);
+  const claimed = edit.claimed || (queue !== edit.openedWith && open?.editor === editor);
+  if (!open) return { claimed, closed: true, takenOver: false };
+  const takenOver = claimed && open.editor !== null && open.editor !== editor;
+  return { claimed, closed: takenOver || (claimed && open.editor === null), takenOver };
+}
