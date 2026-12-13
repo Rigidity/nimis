@@ -357,6 +357,7 @@ export const DEFAULT_SETTINGS: Settings = {
   usageStopPercent: null,
   voiceModel: "turbo",
   voiceVocabulary: "",
+  readAloud: true,
 };
 
 /**

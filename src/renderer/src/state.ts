@@ -121,6 +121,8 @@ export function useBackendState() {
           break;
         case "thread-attention":
           break; // An alert; handled by useAttentionAlerts.
+        case "read-aloud-updated":
+          break; // Handled by useReadAloudState (ReadAloud.tsx).
         case "speech-updated":
           break; // Handled by useSpeechState (VoiceInput.tsx).
         case "open-thread":

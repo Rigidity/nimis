@@ -143,6 +143,10 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   // The performance monitor: the Mac's numbers, and a trace of its processes (saved on the Mac).
   perfStats: true,
   recordPerfTrace: true,
+  // Read aloud speaks on the Mac and plays on the device, which is what it's for on a phone.
+  readAloudState: true,
+  prepareReadAloud: true,
+  readAloud: true,
 };
 
 /** The calls that answer with remote access's state. */

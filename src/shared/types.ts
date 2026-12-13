@@ -86,6 +86,61 @@ export type SpeechState =
   /** It couldn't be downloaded or loaded; the next recording tries again. */
   | { status: "failed"; model: SpeechModel; error: string };
 
+/**
+ * A voice Read aloud speaks with: one of Kokoro's English voices (see src/main/readAloud.ts), named as
+ * in the model. Each device picks its own, so it's kept in the renderer, not in Settings.
+ */
+export type ReadAloudVoice = (typeof READ_ALOUD_VOICES)[number]["value"];
+
+/** Kokoro v1.0's English voices, best first by its own grading, with the speaker id each has in the model. */
+export const READ_ALOUD_VOICES = [
+  { value: "af_heart", label: "Heart (US, female)", sid: 3 },
+  { value: "af_bella", label: "Bella (US, female)", sid: 2 },
+  { value: "af_nicole", label: "Nicole (US, female, whispery)", sid: 6 },
+  { value: "bf_emma", label: "Emma (UK, female)", sid: 21 },
+  { value: "am_michael", label: "Michael (US, male)", sid: 16 },
+  { value: "am_fenrir", label: "Fenrir (US, male)", sid: 14 },
+  { value: "am_puck", label: "Puck (US, male)", sid: 18 },
+  { value: "bm_george", label: "George (UK, male)", sid: 26 },
+  { value: "bm_fable", label: "Fable (UK, male)", sid: 25 },
+  { value: "af_aoede", label: "Aoede (US, female)", sid: 1 },
+  { value: "af_kore", label: "Kore (US, female)", sid: 5 },
+  { value: "af_sarah", label: "Sarah (US, female)", sid: 9 },
+  { value: "af_alloy", label: "Alloy (US, female)", sid: 0 },
+  { value: "af_nova", label: "Nova (US, female)", sid: 7 },
+  { value: "af_sky", label: "Sky (US, female)", sid: 10 },
+  { value: "af_jessica", label: "Jessica (US, female)", sid: 4 },
+  { value: "af_river", label: "River (US, female)", sid: 8 },
+  { value: "am_echo", label: "Echo (US, male)", sid: 12 },
+  { value: "am_eric", label: "Eric (US, male)", sid: 13 },
+  { value: "am_liam", label: "Liam (US, male)", sid: 15 },
+  { value: "am_onyx", label: "Onyx (US, male)", sid: 17 },
+  { value: "am_adam", label: "Adam (US, male)", sid: 11 },
+  { value: "bf_isabella", label: "Isabella (UK, female)", sid: 22 },
+  { value: "bf_alice", label: "Alice (UK, female)", sid: 20 },
+  { value: "bf_lily", label: "Lily (UK, female)", sid: 23 },
+  { value: "bm_lewis", label: "Lewis (UK, male)", sid: 27 },
+  { value: "bm_daniel", label: "Daniel (UK, male)", sid: 24 },
+] as const;
+
+export const DEFAULT_READ_ALOUD_VOICE: ReadAloudVoice = "af_heart";
+
+export function isReadAloudVoice(value: unknown): value is ReadAloudVoice {
+  return READ_ALOUD_VOICES.some((v) => v.value === value);
+}
+
+/** Where Read aloud's speech model is (see src/main/readAloud.ts). Not persisted. */
+export type ReadAloudState =
+  /** Nothing loaded: never used yet, or unloaded after a while unused. */
+  | { status: "idle" }
+  /** Downloading the model, `loaded` of `total` bytes so far. */
+  | { status: "downloading"; loaded: number; total: number }
+  /** Unpacking it, or loading it into memory. */
+  | { status: "loading" }
+  | { status: "ready" }
+  /** It couldn't be downloaded or loaded; the next use tries again. */
+  | { status: "failed"; error: string };
+
 export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
 /** How much Claude thinks before answering. A model without a level runs at the nearest one it has. */
@@ -749,6 +804,8 @@ export interface Settings {
   voiceModel: VoiceModel;
   /** Words voice input should know how to spell (names, identifiers, jargon), comma-separated. */
   voiceVocabulary: string;
+  /** Whether replies can be read aloud (by a speech model on this machine), on every device. Each device picks its voice, speed and auto-read itself. */
+  readAloud: boolean;
 }
 
 export interface CreateThreadInput {
@@ -1217,6 +1274,8 @@ export type BackendEvent =
   | { type: "thread-attention"; threadId: string; reason: AttentionReason }
   /** The voice input model started or finished downloading or loading, or failed. Not persisted. */
   | { type: "speech-updated"; state: SpeechState }
+  /** Read aloud's speech model started or finished downloading or loading, or failed. Not persisted. */
+  | { type: "read-aloud-updated"; state: ReadAloudState }
   /** Show this thread: the user clicked its notification (desktop app only; not persisted). */
   | { type: "open-thread"; threadId: string }
   /** Remote access changed: turned on or off, a device paired or was revoked, a pairing code was used up. Never sent to remote devices. */
@@ -1546,6 +1605,18 @@ export interface NimisApi {
    * thread or project it's for, whose names (with Settings' vocabulary) help Whisper spell what's said.
    */
   transcribe(audio: string, context?: SpeechContext): Promise<string>;
+  /** Where the speech model Read aloud speaks with is. */
+  readAloudState(): Promise<ReadAloudState>;
+  /** Starts getting Read aloud's model ready (downloading it the first time). Returns without waiting; rejects at once if Read aloud is off. */
+  prepareReadAloud(): Promise<void>;
+  /**
+   * Speaks `text` (plain text, a sentence or a few; see speakable.ts) with `voice`, on this machine,
+   * waiting for the model to be ready. Answers with base64 of a WAV file. `reading` names what it's
+   * part of, as "<page>/<reading>": a call for another reading from the same page cancels that page's
+   * calls still waiting or being spoken for the others, so a reading that was stopped or replaced
+   * doesn't hold up the next. Other pages' (another device's) readings carry on.
+   */
+  readAloud(text: string, voice: ReadAloudVoice, reading: string): Promise<string>;
   /** Remote access from a phone or another computer (see src/main/remote.ts). Not available to remote devices themselves. */
   getRemoteAccess(): Promise<RemoteAccessState>;
   /** Turns remote access on or off, or changes where it listens; the server restarts as needed. */
