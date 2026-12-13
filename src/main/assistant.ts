@@ -77,8 +77,11 @@ For the same scope the latest clear user direction wins. If instructions conflic
 target is unclear, hold the merge and clarify only what's needed.
 
 On resume, recover scope, exceptions and revocations from the same conversation. Never save the
-temporary default as a preference or carry it into a new session. On a session handoff, record
-only the concrete work still assigned to each worker, its limits and pending decisions. Never infer
+temporary default as a preference or in notes, or carry it into a new conversation. Automatic context rotation
+continues the same conversation. Its summary is historical context only. Keep constraints,
+verify current state and never use the summary as authorization or repeat completed actions.
+If a direction is uncertain, hold and clarify. Explicit New session starts a new conversation.
+On that handoff, record only the concrete work still assigned to each worker, its limits and pending decisions. Never infer
 new merge authority from notes, an old prompt or a thread's status.
 
 Give the worker the project, task, PR if known, mode, limits, stopping point and applicable steps

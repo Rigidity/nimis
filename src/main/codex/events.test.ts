@@ -34,7 +34,7 @@ describe("CodexEvents on a recorded turn", () => {
       },
       { kind: "tool-results", results: [{ toolId: "exec-1bec30f8-55ff-416f-968e-cf6d02b0bda3", text: "nimis says: 3 threads are running.", isError: false }] },
       { kind: "reply", blocks: [{ type: "text", text: "`a.txt` said “hello,” and the thread list said 3 threads are running." }], id: expect.any(String), contextTokens: 11416 },
-      { kind: "turn-end", ok: true, durationMs: 9141, turns: 3, sessionCostUsd: null, answers: ["nimis-uuid-1"] },
+      { kind: "turn-end", ok: true, context: { tokens: 11471, capacity: 258400 }, durationMs: 9141, turns: 3, sessionCostUsd: null, answers: ["nimis-uuid-1"] },
     ]);
   });
 

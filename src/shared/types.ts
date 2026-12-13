@@ -547,7 +547,7 @@ export type ThreadEvent =
    * `uuid` is the one sent to the session with it, which comes back in the result that answers it.
    * `attachments` are the images and files sent with it; `text` can be empty when there are some.
    */
-  | { kind: "user"; text: string; uuid?: string; attachments?: MessageAttachment[] }
+  | { kind: "user"; text: string; uuid?: string; attachments?: MessageAttachment[]; welcome?: true }
   /** The session started (or resumed): its id, to resume it later, and the model it reported. */
   | { kind: "session"; sessionId: string; model: string | null }
   /**
@@ -579,6 +579,8 @@ export type ThreadEvent =
       durationMs: number;
       turns: number;
       sessionCostUsd: number | null;
+      /** Latest request only, paired with the provider's reported context capacity. */
+      context?: { tokens: number; capacity: number };
       turnCostUsd?: number;
       answers?: string[];
     }
@@ -789,6 +791,8 @@ export interface Settings {
   cleanUpSettledAfterHours: number;
   /** Pick up threads that were working when nimis quit, without waiting for a message. */
   resumeOnLaunch: boolean;
+  /** Assistant only. null disables automatic rotation. */
+  assistantRotationPercent: number | null;
   /**
    * The Jira site tickets open on, like "https://acme.atlassian.net", or "" while unknown. nimis
    * fills it in from the first Atlassian URL it sees.

@@ -79,9 +79,15 @@ The [browser sandbox guide](src/sandbox/README.md) lists fake agent triggers and
 
 The Electron backend lives in `src/main/`. The React UI in `src/renderer/` talks to it through `src/preload/`, with shared types in `src/shared/`.
 
+## Automatic assistant rotation
+
+In **Settings → Assistant**, choose a context threshold (75% by default) or Off. Only the assistant rotates. After a successful answer, nimis compares the latest request’s input tokens with the provider’s reported context window. Missing readings, compaction, queued work, background tasks, pending approvals and uncertain directions can defer rotation. A conservative check can keep a conversation with shipping or hold language on its current session until you use **New session**.
+
+When idle, the assistant’s model can make a separate read-only summary call. It counts toward usage. A new message during the call cancels the switch. The next session receives a short local summary and the watch list with its first message. The timeline stays intact. **New session** still updates notes and starts a separate conversation.
+
 ## Measure assistant usage locally
 
-Run `npm run --silent efficiency` to print aggregate JSON from a read-only snapshot of the Mac desktop database. Append `-- /path/to/nimis.db` to inspect another database. The command runs on demand, contacts no providers and writes no history. It scans retained events, so deleting a thread removes its contribution. In-flight work, turns without results and separate calls such as title generation are absent.
+Run `npm run --silent efficiency` to print aggregate JSON from a read-only snapshot of the Mac desktop database. Append `-- /path/to/nimis.db` to inspect another database. The command runs on demand, contacts no providers and writes no history. It scans retained events, so deleting a thread removes its contribution. In-flight work, turns without results and separate calls such as title generation and rotation summaries are absent.
 
 - **Coordination** uses the assistant thread as a proxy. Workers include every other thread, including independent work. Before the first recorded assistant handoff, the session model prefix identifies the provider when recognized. Failed and interrupted results count toward usage. Reported steps use Claude’s turn count or Codex request updates (minimum one per normal Codex result). The assistant percentage requires complete step counts. Steps vary in size and cannot establish a share of tokens or spend.
 - **Overlap** estimates concurrency from result time and reported duration within one provider. It counts both sides. Unknown durations and activity outside nimis can hide overlap.

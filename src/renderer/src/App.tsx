@@ -2915,6 +2915,24 @@ function SettingsView({
         return (
           <>
             <AssistantCard settings={settings} assistant={assistant} home={projects.find((p) => p.assistant)?.path} onOpenThread={onOpenThread} />
+            <Card className="gap-0 py-0">
+              <SettingRow
+                title="Automatic session rotation"
+                description="When idle, the assistant can continue this conversation in a fresh session. Worker threads stay as they are."
+                details={<p>Uses a short summary from the assistant’s model, which counts toward usage. Waits for reliable context readings and skips rotation when permissions or decisions are unclear. New session still resets the conversation.</p>}
+              >
+                <OptionSelect
+                  label="Automatic session rotation"
+                  options={[
+                    { value: "off", label: "Off" },
+                    ...[...new Set([50, 60, 70, 75, 80, 85, 90, 95, draft.assistantRotationPercent ?? 75])].sort((a, b) => a - b)
+                      .map(p => ({ value: String(p), label: `At ${p}% context` })),
+                  ]}
+                  value={String(draft.assistantRotationPercent ?? "off")}
+                  onChange={(v) => set("assistantRotationPercent", v === "off" ? null : Number(v))}
+                />
+              </SettingRow>
+            </Card>
             {assistant && <VoiceShortcutCard />}
           </>
         );

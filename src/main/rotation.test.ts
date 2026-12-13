@@ -1,0 +1,330 @@
+import { describe, expect, it, vi } from "vitest";
+import { makeClone, makeBackend, tempDir, waitFor } from "../test/helpers";
+import { FakeRunner } from "../sandbox/fakeRunner";
+import { liveClaudeEvents } from "./claude/events";
+import { CodexEvents } from "./codex/events";
+import type { Titler } from "./titler";
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+const safe = { text: JSON.stringify({ defer: false, work: "Check the index", constraints: "Reply briefly", unresolved: "None" }), costUsd: null };
+
+async function setup(dir = tempDir()) {
+  const complete = vi.fn<NonNullable<Titler["complete"]>>().mockResolvedValue(safe);
+  const sent: string[] = [];
+  const stop = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+  const metric = { tokens: 750, capacity: 1000 };
+  const t = await makeBackend(dir, {
+    titler: { generate: async () => ({ text: "Test", costUsd: null }), complete },
+    runner(thread, hooks) {
+      let context = { ...metric };
+      const runner = new FakeRunner(thread, { ...hooks, onEvent(e) {
+        if (e.type === "record" && e.event.kind === "turn-end") e.event.context = context;
+        hooks.onEvent(e);
+      } }, { timeScale: 0.01 });
+      const send = runner.send.bind(runner);
+      runner.send = (input, ...args) => { context = { ...metric }; sent.push(input.text); send(input, ...args); };
+      const end = runner.stop.bind(runner);
+      runner.stop = async () => { await stop(); await end(); };
+      return runner;
+    },
+  });
+  const { id } = t.backend.listThreads().find(t => t.assistant) ?? await t.backend.createAssistant({});
+  const send = (message: string) => t.backend.sendMessage(id, message);
+  const done = (n: number) => waitFor(() => t.results(id).length === n && t.statusOf(id) === "idle", "assistant turns");
+  return { ...t, id, dir, complete, send, sent, done, metric, stop };
+}
+
+describe("automatic assistant rotation", () => {
+  it("switches silently at 75%, keeps the timeline and resumes after restart without a synthetic turn", async () => {
+    const t = await setup();
+    expect(t.backend.getSettings().assistantRotationPercent).toBe(75);
+    t.send("Reply briefly");
+    await waitFor(() => !!t.store.continuity(t.id), "handoff");
+    expect(t.thread(t.id)?.sessionId).toBeNull();
+    expect(t.eventKinds(t.id)).not.toContain("new-session");
+    expect(t.sent).toEqual(["Reply briefly"]);
+    t.backend.shutdown();
+    const u = await setup(t.dir);
+    expect(u.sent).toEqual([]);
+    u.send("hello");
+    await u.done(2);
+    expect(u.sent).toEqual([expect.stringMatching(/same conversation.*Reply briefly.*hello$/s)]);
+    expect(u.complete).not.toHaveBeenCalled();
+    expect(u.store.countUserMessages(u.id)).toBe(2);
+    u.send("second");
+    await u.done(3);
+    expect(u.complete).not.toHaveBeenCalled();
+    await u.backend.startNewSession(u.id);
+    await u.done(5);
+    expect(u.store.continuity(u.id)).toBeNull();
+    expect(u.sent.at(-1)).toContain("Start in normal mode");
+    u.backend.shutdown();
+  });
+
+  it("updates notes on explicit reset even before the rotated session has started", async () => {
+    const t = await setup();
+    t.send("Reply briefly");
+    await waitFor(() => !!t.store.continuity(t.id), "handoff");
+    await t.backend.startNewSession(t.id);
+    expect(t.sent[1]).toMatch(/same conversation.*Reply briefly.*starting a new session for you/s);
+    await t.done(3);
+    expect(t.sent[2]).toContain("Start in normal mode");
+    expect(t.sent[2]).not.toContain("Reply briefly");
+    expect(t.store.continuity(t.id)).toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("keeps the reset boundary and pauses queued messages if manual shutdown fails", async () => {
+    const t = await setup();
+    t.metric.tokens = 100;
+    t.send("first");
+    await t.done(1);
+    const pending = deferred<void>();
+    t.stop.mockReturnValueOnce(pending.promise);
+    await t.backend.startNewSession(t.id);
+    await waitFor(() => t.stop.mock.calls.length > 0, "stopping");
+    t.send("after");
+    pending.reject(new Error("still running"));
+    await waitFor(() => !!t.backend.getQueue(t.id).paused, "paused after failed stop");
+    expect(t.eventKinds(t.id)).toContain("new-session");
+    expect(t.thread(t.id)?.sessionId).toBeNull();
+    expect(t.backend.getQueue(t.id).items[0].text).toBe("after");
+    expect(t.sent).toHaveLength(2);
+    t.backend.shutdown();
+  });
+
+  it("defers if a watched worker needs a decision", async () => {
+    const t = await setup();
+    const project = await t.backend.addProject(makeClone(t.dir).clone);
+    const worker = await t.backend.createThread({ projectId: project.id, prompt: "question", workspace: "local" });
+    await waitFor(() => t.statusOf(worker.id) === "awaiting-approval", "worker decision");
+    t.backend.watchThread(t.id, worker.id, ["failed"]);
+    t.send("hello");
+    await t.done(1);
+    expect(t.complete).not.toHaveBeenCalled();
+    t.backend.shutdown();
+  });
+
+  it("resumes the old conversation if a watched approval appears during shutdown", async () => {
+    const t = await setup();
+    const project = await t.backend.addProject(makeClone(t.dir).clone);
+    const worker = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.results(worker.id).length === 1, "worker");
+    t.backend.watchThread(t.id, worker.id, ["failed"]);
+    const pending = deferred<void>();
+    t.stop.mockReturnValueOnce(pending.promise);
+    t.send("hello");
+    await waitFor(() => t.stop.mock.calls.length > 0, "stopping");
+    const old = t.thread(t.id)?.sessionId;
+    t.backend.sendMessage(worker.id, "question");
+    await waitFor(() => t.statusOf(worker.id) === "awaiting-approval", "worker decision");
+    t.send("next");
+    pending.resolve();
+    await t.done(2);
+    expect(t.thread(t.id)?.sessionId).toBe(old);
+    expect(t.sent.at(-1)).toBe("next");
+    t.backend.shutdown();
+  });
+
+  it("leaves workers alone and keeps watches through a switch", async () => {
+    const t = await setup();
+    const project = await t.backend.addProject(makeClone(t.dir).clone);
+    const worker = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.results(worker.id).length === 1, "worker");
+    expect(t.complete).not.toHaveBeenCalled();
+    const session = t.thread(worker.id)?.sessionId;
+    t.backend.watchThread(t.id, worker.id, ["failed"]);
+    t.send("hello");
+    await waitFor(() => !!t.store.continuity(t.id), "handoff");
+    expect(t.thread(worker.id)?.sessionId).toBe(session);
+    expect(t.store.watching(t.id)[0].threadId).toBe(worker.id);
+    t.send("next");
+    await t.done(2);
+    expect(t.sent.at(-1)).toContain(worker.id);
+    t.backend.shutdown();
+  });
+
+  it("skips a queued turn, missing capacity and compaction", async () => {
+    const t = await setup();
+    t.send("slow");
+    t.send("next");
+    t.metric.capacity = 0;
+    await t.done(2);
+    expect(t.results(t.id).map(r => r.context?.capacity)).toEqual([1000, 0]);
+    t.metric.capacity = 1000;
+    t.send("/compact");
+    await t.done(3);
+    expect(t.complete).not.toHaveBeenCalled();
+    t.backend.shutdown();
+  });
+
+  it("validates, saves and disables the threshold", async () => {
+    const t = await setup();
+    for (const assistantRotationPercent of [0, 101, 1.2, NaN]) await expect(t.backend.updateSettings({ assistantRotationPercent })).rejects.toThrow(/rotation/);
+    await t.backend.updateSettings({ assistantRotationPercent: 80 });
+    t.send("hello");
+    await t.done(1);
+    await t.backend.updateSettings({ assistantRotationPercent: null });
+    t.send("again");
+    await t.done(2);
+    expect(t.complete).not.toHaveBeenCalled();
+    t.backend.shutdown();
+    const u = await setup(t.dir);
+    expect(u.backend.getSettings().assistantRotationPercent).toBeNull();
+    u.backend.shutdown();
+  });
+
+  it("keeps the old session for permission-sensitive work even if the summarizer would omit it", async () => {
+    const t = await setup();
+    t.send("Ship everything in this conversation");
+    t.send("except the index, hold that");
+    await t.done(2);
+    expect(t.complete).not.toHaveBeenCalled();
+    t.backend.shutdown();
+  });
+
+  it.each(['{"defer":true}', "bad JSON", "failed"])("fails closed and backs off for %s", async text => {
+    const t = await setup();
+    if (text === "failed") t.complete.mockRejectedValueOnce(new Error("offline"));
+    else t.complete.mockResolvedValueOnce({ text, costUsd: null });
+    t.send("hello");
+    await t.done(1);
+    t.send("again");
+    await t.done(2);
+    expect(t.complete).toHaveBeenCalledTimes(1);
+    expect(t.runnersCreated()).toBe(1);
+    expect(t.store.continuity(t.id)).toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("defers while a background task is running", async () => {
+    const t = await setup();
+    await t.backend.setPermissionMode(t.id, "bypassPermissions");
+    t.send("slow background");
+    await waitFor(() => t.results(t.id).length > 0, "background turn");
+    expect(t.complete).not.toHaveBeenCalled();
+    t.backend.shutdown();
+  });
+
+  it("keeps the handoff through a compact command before the first real message", async () => {
+    const t = await setup();
+    t.send("hello");
+    await waitFor(() => !!t.store.continuity(t.id), "handoff");
+    t.send("/compact");
+    await t.done(2);
+    expect(t.sent[1]).toBe("/compact");
+    t.send("next");
+    await t.done(3);
+    expect(t.sent[2]).toContain("same conversation");
+    expect(t.store.continuity(t.id)?.pending).toBeFalsy();
+    t.backend.shutdown();
+  });
+
+  it.each(["Revoke that", "Cancel the earlier go-ahead", "No more releases", "Exclude the import"])("keeps revocations and exceptions in context: %s", async text => {
+    const t = await setup();
+    t.send(text);
+    await t.done(1);
+    expect(t.complete).not.toHaveBeenCalled();
+    t.backend.shutdown();
+  });
+
+  it("defers if the user denied a tool call whose reason isn't in the messages", async () => {
+    const t = await setup();
+    t.store.appendEvent(t.id, { kind: "denied", toolUseId: "request" });
+    t.send("hello");
+    await t.done(1);
+    expect(t.complete).not.toHaveBeenCalled();
+    t.backend.shutdown();
+  });
+
+  it("cancels an outstanding summary when the assistant is deleted", async () => {
+    const t = await setup();
+    const pending = deferred<typeof safe>();
+    t.complete.mockReturnValueOnce(pending.promise);
+    t.send("hello");
+    await t.done(1);
+    const signal = t.complete.mock.calls[0][2];
+    await t.backend.deleteThread(t.id, false);
+    pending.resolve(safe);
+    await pending.promise;
+    expect(signal.aborted).toBe(true);
+    expect(t.thread(t.id)).toBeUndefined();
+    t.backend.shutdown();
+  });
+
+  it("ignores a late summary after rotation was turned off", async () => {
+    const t = await setup();
+    const pending = deferred<typeof safe>();
+    t.complete.mockReturnValueOnce(pending.promise);
+    t.send("hello");
+    await t.done(1);
+    await t.backend.updateSettings({ assistantRotationPercent: null });
+    pending.resolve(safe);
+    await pending.promise;
+    expect(t.stop).not.toHaveBeenCalled();
+    t.backend.shutdown();
+  });
+
+  it("abandons a stale summary when input arrives", async () => {
+    const t = await setup();
+    const pending = deferred<typeof safe>();
+    t.complete.mockReturnValueOnce(pending.promise);
+    t.send("hello");
+    await t.done(1);
+    t.send("next");
+    pending.resolve(safe);
+    await t.done(2);
+    expect(t.sent).toEqual(["hello", "next"]);
+    expect(t.stop).not.toHaveBeenCalled();
+    t.backend.shutdown();
+  });
+
+  it.each([true, false])("holds messages only during stop, delivering once even if stop fails (%s)", async succeeds => {
+    const t = await setup();
+    const pending = deferred<void>();
+    t.stop.mockReturnValueOnce(pending.promise);
+    t.send("hello");
+    await waitFor(() => t.stop.mock.calls.length === 1, "stop");
+    const old = t.thread(t.id)?.sessionId;
+    t.send("second");
+    t.send("third");
+    expect(t.backend.getQueue(t.id).items).toHaveLength(2);
+    if (succeeds) pending.resolve();
+    else pending.reject(new Error("failed"));
+    await t.done(3);
+    if (succeeds) expect(t.runnerThreads[1].sessionId).toBeNull();
+    else {
+      expect(t.runnersCreated()).toBe(1);
+      expect(t.thread(t.id)?.sessionId).toBe(old);
+    }
+    expect(t.sent).toEqual(["hello", expect.stringMatching(/second$/), "third"]);
+    t.backend.shutdown();
+  });
+});
+
+it("uses the last main Claude request and matching window only once", () => {
+  const live = liveClaudeEvents();
+  const result = { type: "result", session_id: "a", subtype: "success", modelUsage: { opus: { contextWindow: 1000 } } };
+  const reply = { type: "assistant", session_id: "a", message: { model: "opus", usage: { input_tokens: 50, cache_read_input_tokens: 700 } } };
+  live(reply);
+  live({ ...reply, parent_tool_use_id: "child", message: {} });
+  expect(live(result)[0]).toMatchObject({ event: { context: { tokens: 750, capacity: 1000 } } });
+  expect(live(result)[0]).not.toHaveProperty("event.context");
+  live(reply);
+  live({ type: "system", subtype: "compact_boundary" });
+  expect(live(result)[0]).not.toHaveProperty("event.context");
+});
+
+it("never reuses a previous Codex turn's usage", () => {
+  const e = new CodexEvents("a");
+  const turn = { id: "current", status: "completed" };
+  e.notification("turn/started", { turn });
+  e.notification("thread/tokenUsage/updated", { threadId: "a", turnId: "older", tokenUsage: { last: { inputTokens: 900 }, modelContextWindow: 1000 } });
+  expect(e.notification("turn/completed", { turn })[0]).not.toHaveProperty("event.context");
+});
