@@ -193,6 +193,12 @@ describe("reading", () => {
     // The latest reply is kept whole, since what a watcher reports (test results, say) comes last; the rest stay short.
     const long = "y".repeat(1000);
     await turn(long);
+    const preview = await t.json("get_thread", { threadId: second, compact: true });
+    expect(preview).toMatchObject({ workspace: "local", queuedMessages: 0, permissionMode: thread.permissionMode });
+    expect(preview.recentMessages).toEqual([
+      { from: "user", text: `${"y".repeat(399)}…` },
+      { from: "assistant", text: `You said: ${"y".repeat(389)}…` },
+    ]);
     const latest = (await t.json("get_thread", { threadId: second })).recentMessages.slice(-2);
     expect(latest).toEqual([
       { from: "user", text: `${"y".repeat(399)}…` },
@@ -343,6 +349,7 @@ describe("steering threads", () => {
 
     t.backend.sendMessage(second, "slow");
     expect(await t.call("send_message", { threadId: second, text: "then this" })).toMatch(/Queued/);
+    expect((await t.json("get_thread", { threadId: second })).queuedMessages).toBe(1);
     // It waits in the thread's queue like the user's own would, until the turn ends.
     expect(t.queued(second)).toEqual([`then this\n\n(Sent by another nimis thread, id ${t.self}.)`]);
 
