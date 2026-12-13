@@ -403,6 +403,9 @@ describe("gh commands", () => {
     const layers = bash("gh stack submit --auto && gh stack submit --open", created);
     expect(layers).toHaveLength(1);
     expect(layers[0].state).toBeUndefined();
+    expect(bash("gh stack submit && gh pr view 123", "title:\tTopic\nstate:\tOPEN")).toMatchObject([
+      { ref: "acme/app#123", title: "Topic", state: "open" },
+    ]);
   });
 
   it("records a PR gh pr create opened as a draft as one", () => {

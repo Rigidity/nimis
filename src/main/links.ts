@@ -393,11 +393,14 @@ function ghCommandLinks(command: string, result: string, ctx: LinkContext): Foun
     else if (n && repo) links.push({ ...githubLink(repo, kind, n), role, upgrades });
     // Anything else is a branch name, which says nothing about which PR without asking GitHub.
   }
-  // The shell combines output. A view may describe another layer, and with multiple
-  // submissions we cannot attribute individual creation lines to a set of flags.
-  if (submissions.length) return [...stackCreatedPrs(result, submissions.length === 1 ? submissions[0] : []), ...links];
-  // What a single `gh pr view`/`gh issue view` printed describes that one item.
+  // A view in the same shell command can describe a different layer. Apply its details
+  // before adding newly created stack PRs.
   if (links.length === 1) Object.assign(links[0], githubDetails(result));
+  if (submissions.length) {
+    // With multiple submissions we cannot attribute individual creation lines to flags.
+    const created = stackCreatedPrs(result, submissions.length === 1 ? submissions[0] : []);
+    return [...created, ...links];
+  }
   return links;
 }
 
