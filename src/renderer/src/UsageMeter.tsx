@@ -119,14 +119,18 @@ function ProviderMeter({
       contentClassName="w-76 p-3.5"
       trigger={
         <>
-          {stop ? <OctagonPause className="size-3.5 text-destructive" /> : <Gauge className="size-3.5" />}
+          {/*
+            On a phone, left out for room: the limit's name always, and with more than one provider, all
+            but the provider and the percentage (colored by how close the limit is), so the meters fit
+            beside each other. The card has the rest.
+          */}
+          {stop ? <OctagonPause className="size-3.5 text-destructive" /> : <Gauge className={cn("size-3.5", named && "max-md:hidden")} />}
           {named && <span className="font-medium">{agentName(provider)}</span>}
-          {/* Left out on a phone, for room; the card says which limit it is. */}
           <span className="max-md:hidden">{usageWindowLabel(tightest.id)}</span>
-          <Bar window={tightest} pace={pace} className="w-14" />
-          <span className={cn("w-8 text-right font-medium", tone(tightest).text)}>{formatPercent(tightest.utilization)}</span>
+          <Bar window={tightest} pace={pace} className={cn("w-14", named && "max-md:hidden")} />
+          <span className={cn("w-8 text-right font-medium", named && "max-md:w-auto", tone(tightest).text)}>{formatPercent(tightest.utilization)}</span>
           {resets && (
-            <span className="flex items-center gap-1" title="Until the limit resets">
+            <span className={cn("flex items-center gap-1", named && "max-md:hidden")} title="Until the limit resets">
               <TimerReset className="size-3" />
               {resets}
             </span>
