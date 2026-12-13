@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { QueuedMessage, ThreadQueue } from "@shared/types";
-import { queueHint } from "./queueView";
+import { editHold, queueHint } from "./queueView";
 
 const item = (patch: Partial<QueuedMessage> = {}): QueuedMessage => ({ id: "m", threadId: "t", text: "hi", attachments: [], position: 1, createdAt: 0, editor: null, sending: false, ...patch });
 const queue = (items: QueuedMessage[], paused: string | null = null): ThreadQueue => ({ threadId: "t", items, paused });
@@ -21,5 +21,42 @@ describe("queueHint", () => {
 
   it("otherwise says messages go one turn at a time", () => {
     expect(queueHint(queue([item(), item({ id: "n", editor: "e" })]), true).text).toMatch(/one at a time/);
+  });
+});
+
+describe("editHold", () => {
+  const opened = queue([item()]);
+  const edit = (claimed = false) => ({ id: "m", claimed, openedWith: opened });
+
+  it("waits for its own hold to show up, without closing over the one it's taking over", () => {
+    expect(editHold(edit(), opened, "me")).toEqual({ claimed: false, closed: false, takenOver: false });
+    expect(editHold(edit(), queue([item({ editor: "other" })]), "me")).toEqual({ claimed: false, closed: false, takenOver: false });
+    expect(editHold(edit(), queue([item({ editor: "me" })]), "me")).toEqual({ claimed: true, closed: false, takenOver: false });
+  });
+
+  it("isn't fooled by its own earlier hold still showing when it reopens the message", () => {
+    const reopened = queue([item({ editor: "me" })]);
+    const again = { id: "m", claimed: false, openedWith: reopened };
+    expect(editHold(again, reopened, "me").claimed).toBe(false);
+    expect(editHold(again, queue([item({ editor: null })]), "me")).toEqual({ claimed: false, closed: false, takenOver: false });
+    expect(editHold(again, queue([item({ editor: "me" })]), "me")).toEqual({ claimed: true, closed: false, takenOver: false });
+  });
+
+  it("closes quietly when its hold is let go, as when a save lands before the save call returns", () => {
+    expect(editHold(edit(true), queue([item({ editor: null })]), "me")).toEqual({ claimed: true, closed: true, takenOver: false });
+  });
+
+  it("closes quietly when the message is gone", () => {
+    expect(editHold(edit(true), queue([]), "me")).toEqual({ claimed: true, closed: true, takenOver: false });
+    expect(editHold(edit(), queue([]), "me").closed).toBe(true);
+  });
+
+  it("says it was taken over only when another editor holds the message", () => {
+    expect(editHold(edit(true), queue([item({ editor: "other" })]), "me")).toEqual({ claimed: true, closed: true, takenOver: true });
+  });
+
+  it("does nothing with no editor open or no queue yet", () => {
+    expect(editHold(null, opened, "me")).toEqual({ claimed: false, closed: false, takenOver: false });
+    expect(editHold(edit(), undefined, "me").closed).toBe(false);
   });
 });
