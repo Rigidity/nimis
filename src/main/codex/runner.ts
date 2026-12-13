@@ -1,12 +1,14 @@
 // Runs a thread's Codex session through Codex's app server (`codex app-server`), one server process
 // per thread, signed in the way the user's Codex CLI is.
 
+import { createHash } from "node:crypto";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import { isCompactCommand } from "@shared/types";
 import { QUESTION_TOOL } from "@shared/questions";
 import { git } from "../git";
+import { NIMIS_NOTE } from "../prActivity";
 import type { Transcript } from "../resume";
 import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResult, type ApprovalDecision, type RunnerHooks, type ToolServer, sessionPrompt } from "../runner";
 import { CodexEvents, codexInput, isObj, type Json, mcpName, rateLimitWindows, shellCommand, toolBlock } from "./events";
@@ -83,6 +85,11 @@ function developerInstructions(thread: Thread, servers: ToolServer[]): string {
   return [...servers.map((s) => s.instructions), sessionPrompt(thread) ?? []].flat().join("\n\n");
 }
 
+/** Changed instructions, told to a session that was started with others. */
+export function restatement(instructions: string): string {
+  return `${NIMIS_NOTE} the instructions nimis gives you have changed since this session started. From now on, follow these in place of the earlier ones:\n\n${instructions}`;
+}
+
 /** An AgentToolResult as a dynamic tool call's response. */
 function toolResponse(result: AgentToolResult): Json {
   return {
@@ -137,6 +144,8 @@ export class CodexRunner implements AgentRunner {
   private servers: ToolServer[];
   /** Where the sandbox lets commands write: the thread's folder and its git folders. */
   private writableRoots: string[];
+  /** Instructions a resumed session doesn't have yet, sent ahead of its next message (see start). */
+  private restate: { text: string; fingerprint: string } | null = null;
 
   constructor(
     private thread: Thread,
@@ -175,12 +184,15 @@ export class CodexRunner implements AgentRunner {
     await conn.initialize();
     this.writableRoots = [this.thread.cwd, ...(await this.findGitDirs(this.thread.cwd))];
     const policy = codexPolicy(this.mode, this.writableRoots);
+    const instructions = developerInstructions(this.thread, this.servers);
+    const fingerprint = createHash("sha256").update(instructions).digest("hex").slice(0, 16);
+    const known = this.hooks.sessionInstructions;
     const common = {
       cwd: this.thread.cwd,
       ...(this.model && { model: this.model }),
       approvalPolicy: policy.approvalPolicy,
       sandbox: policy.sandbox,
-      developerInstructions: developerInstructions(this.thread, this.servers),
+      developerInstructions: instructions,
     };
     // A resumed thread keeps the dynamic tools it was started with.
     const result = this.thread.sessionId
@@ -190,6 +202,13 @@ export class CodexRunner implements AgentRunner {
     const threadId = typeof thread.id === "string" ? thread.id : this.thread.sessionId;
     if (!threadId) throw new Error("Codex's app server started a thread without an id.");
     this.threadId = threadId;
+    // A resumed thread keeps the instructions it was started with, whatever thread/resume is given, so
+    // changed ones go ahead of its next message. One started before nimis kept track is told only when
+    // nimis says something of its own (the assistant's way of working, a fork's whereabouts).
+    if (known && known.given !== fingerprint) {
+      if (this.thread.sessionId && (known.given !== null || sessionPrompt(this.thread))) this.restate = { text: instructions, fingerprint };
+      else known.record(fingerprint);
+    }
     this.events.setThread(threadId);
     const model = isObj(result) && typeof result.model === "string" ? result.model : this.model;
     this.emit({ type: "record", event: { kind: "session", sessionId: threadId, model: model ?? null } });
@@ -202,6 +221,15 @@ export class CodexRunner implements AgentRunner {
       () => {},
     );
     return threadId;
+  }
+
+  /** The changed instructions as input ahead of the next message, once (see start). */
+  private takeRestatement(): Json[] {
+    const restate = this.restate;
+    if (!restate) return [];
+    this.restate = null;
+    this.hooks.sessionInstructions?.record(restate.fingerprint);
+    return [{ type: "text", text: restatement(restate.text), text_elements: [] }];
   }
 
   send(input: AgentInput, uuid: string, priority?: "next"): void {
@@ -251,7 +279,7 @@ export class CodexRunner implements AgentRunner {
       : conn.request<Json>("turn/start", {
           threadId,
           clientUserMessageId: item.uuid,
-          input: codexInput(item.input),
+          input: [...this.takeRestatement(), ...codexInput(item.input)],
           ...(this.model && { model: this.model }),
           effort: this.effort,
           approvalPolicy: policy.approvalPolicy,
