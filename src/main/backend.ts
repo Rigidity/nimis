@@ -615,6 +615,11 @@ export class Backend {
   private settleAfterTurn = new Set<string>();
   /** News for each watcher, gathered until the end of the current task and then sent as one note (see tellWatchers). */
   private watchNews = new Map<string, string[]>();
+  /**
+   * True while the constructor cuts off what nimis quit in the middle of: that's no news of the
+   * threads' own, and telling watchers would start their sessions at launch, before resuming is decided.
+   */
+  private launching = true;
   /** The GitHub check in progress, if any (see refreshLinks), and what's been asked for since it started. */
   private refreshing: Promise<void> | null = null;
   private refreshAll = false;
@@ -782,6 +787,8 @@ export class Backend {
     this.pollInterval = options.githubPollIntervalMs ?? GITHUB_POLL_MS;
     if (this.pollInterval > 0) this.scheduleRefresh(0);
     if (options.countChangesOnStart !== false) void this.changes.countAll();
+    // After the attention checks the cut-offs above queued (see launching).
+    queueMicrotask(() => (this.launching = false));
   }
 
   /** How long to wait for a report turn (see backgroundWorkEnded). */
@@ -3561,11 +3568,15 @@ export class Backend {
         this.changedDuringCheck?.add(`${threadId} ${record.ref.toLowerCase()}`);
       }
       if (change === "added") this.appendEvent(threadId, { kind: "linked", link: publicLink(record) });
-      if (change === "updated") this.tellWatchersAboutPr(threadId, existing!, record);
-      // Seen being merged or closed just now, not linked that way: that's what auto-settle waits for.
-      // Only for a PR the thread is implementing: one it's only reviewing being closed doesn't finish its work.
-      if (change === "updated" && record.kind === "github-pr" && record.role === "implementing" && OPEN_STATES.has(existing!.state) && DONE_STATES.has(record.state) && !this.uncheckedSinceSettled.get(threadId)?.has(record.ref.toLowerCase())) {
+      // Seen being merged or closed just now, not linked that way: that's what auto-settle waits for, and
+      // watchers hear about. Only for a PR the thread is implementing: one it's only reviewing being
+      // closed doesn't finish its work. Not news if it happened while the thread was settled.
+      const implementing = change === "updated" && record.kind === "github-pr" && record.role === "implementing" && !this.uncheckedSinceSettled.get(threadId)?.has(record.ref.toLowerCase());
+      if (implementing && OPEN_STATES.has(existing!.state) && DONE_STATES.has(record.state)) {
         done = true;
+        this.tellWatchers(threadId, { kind: "pr", ref: record.ref, change: record.state === "merged" ? "merged" : "closed" });
+      } else if (implementing && OPEN_STATES.has(record.state) && existing!.pr?.conflicts === false && record.pr?.conflicts === true) {
+        this.tellWatchers(threadId, { kind: "pr", ref: record.ref, change: "conflicts" });
       }
       return publicLink(record);
     });
@@ -3891,11 +3902,11 @@ export class Backend {
   }
 
   /** Sends a thread a message from nimis itself, as the user would (it isn't unsnoozed). Logs why it couldn't, if it couldn't. */
-  private sendNimisNote(threadId: string, text: string): void {
+  private sendNimisNote(threadId: string, text: string, about = "its PR"): void {
     try {
       this.deliverMessage(threadId, text, { unsnooze: false });
     } catch (err) {
-      console.warn(`[nimis] Couldn't tell thread ${threadId} about its PR: ${errorMessage(err)}`);
+      console.warn(`[nimis] Couldn't tell thread ${threadId} about ${about}: ${errorMessage(err)}`);
     }
   }
 
@@ -3933,22 +3944,22 @@ export class Backend {
    * would make news go round in a circle (a thread watching itself, or one that watches it), where each
    * thread's turn on the news would end in news for the next, for ever.
    */
-  watchThread(watcherId: string, watchedId: string): void {
+  watchThread(watcherId: string, watchedId: string): boolean {
     this.mustThread(watcherId);
     this.mustThread(watchedId);
     if (watcherId === watchedId) throw new Error("A thread can't watch itself.");
     if (this.watchReaches(watchedId, watcherId)) throw new Error("That thread already hears about this one (directly or through threads it watches), so watching it would send news round in a circle.");
-    this.store.addWatch(watcherId, watchedId, this.now());
+    return this.store.addWatch(watcherId, watchedId, this.now());
   }
 
-  /** Stops `watcherId` watching `watchedId`; whether it was. */
+  /** Stops `watcherId` watching `watchedId`; whether it was. (watchThread returns whether it wasn't already.) */
   unwatchThread(watcherId: string, watchedId: string): boolean {
     return this.store.removeWatch(watcherId, watchedId);
   }
 
   /** The threads `threadId` watches, and those watching it, by id. */
   watchesOf(threadId: string): { watching: string[]; watchedBy: string[] } {
-    return { watching: this.store.watchedBy(threadId), watchedBy: this.store.watchersOf(threadId) };
+    return { watching: this.store.watching(threadId), watchedBy: this.store.watchersOf(threadId) };
   }
 
   /** Whether `from` watches `to`, directly or through threads it watches. */
@@ -3956,7 +3967,7 @@ export class Backend {
     const seen = new Set([from]);
     const next = [from];
     while (next.length) {
-      for (const id of this.store.watchedBy(next.pop()!)) {
+      for (const id of this.store.watching(next.pop()!)) {
         if (id === to) return true;
         if (!seen.has(id)) {
           seen.add(id);
@@ -3969,26 +3980,12 @@ export class Backend {
 
   /** How the turn of a thread that just stopped working ended, for its watchers. */
   private turnNews(thread: Thread): WatchNews {
-    if (thread.status === "error") return { kind: "failed", error: thread.error };
-    if (this.lastTurnStopped.has(thread.id)) return { kind: "stopped" };
-    // Its last reply with text: the last of its messages, unless a message for its next turn came since.
-    const last = this.store
-      .listMessageEvents(thread.id, 3)
-      .reverse()
-      .find(({ event }) => event.kind === "reply");
-    return { kind: "finished", lastReply: last?.event.kind === "reply" ? replyText(last.event) : null };
-  }
-
-  /** Tells a thread's watchers that one of its PRs was merged or closed, or started to conflict, as the link changed from `before` to `after`. */
-  private tellWatchersAboutPr(threadId: string, before: LinkRecord, after: LinkRecord): void {
-    if (after.kind !== "github-pr" || after.role !== "implementing") return;
-    // Not news if it happened while the thread was settled (see uncheckedSinceSettled).
-    if (this.uncheckedSinceSettled.get(threadId)?.has(after.ref.toLowerCase())) return;
-    if (OPEN_STATES.has(before.state) && DONE_STATES.has(after.state)) {
-      this.tellWatchers(threadId, { kind: "pr", ref: after.ref, change: after.state === "merged" ? "merged" : "closed" });
-    } else if (before.pr?.conflicts === false && after.pr?.conflicts === true && OPEN_STATES.has(after.state)) {
-      this.tellWatchers(threadId, { kind: "pr", ref: after.ref, change: "conflicts" });
-    }
+    const settled = thread.settledAt !== null;
+    if (thread.status === "error") return { kind: "failed", error: thread.error, settled };
+    if (this.lastTurnStopped.has(thread.id)) return { kind: "stopped", settled };
+    // Its last message, if that's a reply: a turn that ended without one (on a tool call, say) has nothing to quote.
+    const last = this.store.listMessageEvents(thread.id, 1).at(-1)?.event;
+    return { kind: "finished", lastReply: replyText(last) || null, settled };
   }
 
   /**
@@ -3997,7 +3994,7 @@ export class Backend {
    * sendWatchNews), so what happens at once arrives together.
    */
   private tellWatchers(threadId: string, news: WatchNews): void {
-    if (this.quitting) return;
+    if (this.quitting || this.launching) return;
     const thread = this.store.getThread(threadId);
     if (!thread) return;
     for (const watcherId of this.store.watchersOf(threadId)) {
@@ -4040,11 +4037,7 @@ export class Backend {
       this.emitQueue(watcherId);
       return;
     }
-    try {
-      this.deliverMessage(watcherId, text, { unsnooze: false });
-    } catch (err) {
-      console.warn(`[nimis] Couldn't tell thread ${watcherId} about the threads it watches: ${errorMessage(err)}`);
-    }
+    this.sendNimisNote(watcherId, text, "the threads it watches");
   }
 
   /** Saves the Jira site nimis came across, if none is set yet, and gives links waiting for it their URLs. */
@@ -4132,12 +4125,13 @@ export class Backend {
       // look at its links, and so doesn't call the user over first.
       this.autoSettle(threadId);
       const thread = this.store.getThread(threadId);
-      if (!thread || this.quitting || thread.settledAt !== null || this.deleting.has(threadId)) return;
+      if (!thread || this.quitting || this.deleting.has(threadId)) return;
       if (thread.status !== "idle" && thread.status !== "error") return;
       // Its turn is over, but work it started in the background still runs: it isn't done until that
       // ends (see backgroundWorkEnded). A failed turn needs a look now.
       if (thread.status === "idle" && this.hasActiveTasks(threadId)) return;
-      // Watchers hear even while it's snoozed: snoozing is the user putting it off, not them.
+      // Watchers hear even while it's snoozed (snoozing is the user putting it off, not them), and when
+      // it was settled as its turn ended (it settled itself, say).
       this.tellWatchers(threadId, this.turnNews(thread));
       // A snoozed one is left alone until it wakes, which calls the user over then.
       if (!this.mayCallOver(thread)) return;

@@ -788,9 +788,9 @@ export class Store {
 
   // Watches
 
-  /** Has `watcherId` watch `watchedId` (see thread_watches); nothing if it already does. */
-  addWatch(watcherId: string, watchedId: string, now: number): void {
-    this.db.prepare("INSERT OR IGNORE INTO thread_watches (watcher_id, watched_id, created_at) VALUES (?, ?, ?)").run(watcherId, watchedId, now);
+  /** Has `watcherId` watch `watchedId` (see thread_watches); whether it didn't already. */
+  addWatch(watcherId: string, watchedId: string, now: number): boolean {
+    return this.db.prepare("INSERT OR IGNORE INTO thread_watches (watcher_id, watched_id, created_at) VALUES (?, ?, ?)").run(watcherId, watchedId, now).changes > 0;
   }
 
   /** Stops `watcherId` watching `watchedId`; whether it did. */
@@ -804,7 +804,7 @@ export class Store {
   }
 
   /** The ids of the threads `watcherId` watches, oldest watch first. */
-  watchedBy(watcherId: string): string[] {
+  watching(watcherId: string): string[] {
     return (this.db.prepare("SELECT watched_id FROM thread_watches WHERE watcher_id = ? ORDER BY created_at, rowid").all(watcherId) as Row[]).map((r) => r.watched_id as string);
   }
 

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 import type { Thread } from "@shared/types";
 import { nimisMcp, type NimisToolName } from "./mcp";
 import { addToWatchNote, isWatchNote, watchLine, watchNote } from "./watches";
@@ -35,7 +37,7 @@ async function setUp() {
     expect(error, text).toBe(false);
     return JSON.parse(text).id as string;
   };
-  return { ...t, github, project, self, start, call, notes, userTexts, idle, child };
+  return { ...t, dir, github, project, self, start, call, notes, userTexts, idle, child };
 }
 
 describe("thread watches", () => {
@@ -85,6 +87,94 @@ describe("thread watches", () => {
     t.backend.sendMessage(b, "more");
     await waitFor(() => t.queued(t.self).length === 1 && t.queued(t.self)[0].includes(`(${a})`) && t.queued(t.self)[0].includes(`(${b})`), "both in one queued note");
     await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "the note's turn");
+  });
+
+  it("waits for a watched thread's background work before saying it finished, in one note", async () => {
+    const t = await setUp();
+    const worker = await t.start("hello");
+    await t.call("watch_thread", { threadId: worker });
+    t.backend.sendMessage(worker, "background");
+    await waitFor(() => t.results(worker).length === 2, "the turn that starts the background command");
+    await sleep(30);
+    expect(t.notes(t.self)).toEqual([]);
+    await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "the note", 20_000);
+    await sleep(200);
+    expect(t.notes(t.self)).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
+  it("tells the watcher when a thread it started settles itself as its turn ends", async () => {
+    const t = await setUp();
+    const worker = await t.start("slow work");
+    await t.call("watch_thread", { threadId: worker });
+    t.backend.sendMessage(worker, "slow work");
+    await waitFor(() => t.statusOf(worker) === "running", "the slow turn");
+    await t.call("settle_thread", { threadId: worker }, worker);
+    await waitFor(() => t.notes(t.self).length === 1, "the note");
+    expect(t.thread(worker)?.settledAt).not.toBeNull();
+    expect(t.notes(t.self)[0]).toMatch(new RegExp(`\\(${worker}\\) finished its turn\\..* It has been settled since\\.`));
+    t.backend.shutdown();
+  });
+
+  it("reports while either side is snoozed, without waking the watcher", async () => {
+    const t = await setUp();
+    const worker = await t.start("hello");
+    await t.call("watch_thread", { threadId: worker });
+    t.backend.snoozeThread(worker, 60);
+    t.backend.snoozeThread(t.self, 60);
+    t.backend.sendMessage(worker, "more");
+    await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "the note's turn");
+    expect(t.thread(t.self)?.snoozedUntil).not.toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("queues news behind messages the user left paused, rather than going ahead of them", async () => {
+    const t = await setUp();
+    const worker = await t.start("hello");
+    await t.call("watch_thread", { threadId: worker });
+    t.backend.sendMessage(t.self, "slow work");
+    await waitFor(() => t.statusOf(t.self) === "running", "the watcher's slow turn");
+    t.backend.sendMessage(t.self, "queued");
+    // Stopping a turn pauses what's queued behind it.
+    await t.backend.interruptThread(t.self);
+    await waitFor(() => t.statusOf(t.self) === "idle" && t.backend.getQueue(t.self).paused !== null, "the stop");
+    t.backend.sendMessage(worker, "more");
+    await waitFor(() => t.queued(t.self).length === 2, "the note in the queue");
+    expect(t.queued(t.self)[0]).toBe("queued");
+    expect(t.statusOf(t.self)).toBe("idle");
+    t.backend.shutdown();
+  });
+
+  it("sends nothing to a watcher that's settling once its turn ends", async () => {
+    const t = await setUp();
+    const worker = await t.start("hello");
+    await t.call("watch_thread", { threadId: worker });
+    t.backend.sendMessage(t.self, "slow work");
+    await waitFor(() => t.statusOf(t.self) === "running", "the watcher's slow turn");
+    await t.call("settle_thread");
+    t.backend.sendMessage(worker, "more");
+    await waitFor(() => t.results(worker).length === 2 && t.idle(worker), "the worker's turn");
+    await waitFor(() => t.thread(t.self)?.settledAt !== null, "the watcher to settle");
+    await sleep(100);
+    expect([...t.notes(t.self), ...t.queued(t.self)]).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("tells watchers nothing about what nimis cut off by quitting, and starts no session at launch", async () => {
+    const t = await setUp();
+    const child = await t.child("run a tool", "default");
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the child's approval");
+    await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "the approval note's turn");
+    // Not resumed at launch: the child is cut off as nimis starts.
+    await t.backend.updateSettings({ resumeOnLaunch: false });
+    t.backend.shutdown();
+    await sleep(50);
+    const again = await makeBackend(t.dir);
+    await sleep(200);
+    expect(again.statusOf(child)).not.toBe("awaiting-approval");
+    expect(again.runnerThreads).toEqual([]);
+    expect(again.backend.getEvents(t.self).flatMap((e) => (e.event.kind === "user" && isWatchNote(e.event.text) ? [e] : []))).toHaveLength(1);
+    again.backend.shutdown();
   });
 
   it("refuses watches that would send news round in a circle", async () => {
@@ -142,12 +232,14 @@ describe("thread watches", () => {
     t.github.setStatus("acme/app", 1, { conflicts: true });
     t.github.setState("acme/app", 2, "merged");
     t.github.setState("acme/app", 3, "closed");
+    t.github.setStatus("acme/app", 3, { conflicts: true });
     await t.backend.refreshLinks(worker);
     await waitFor(() => t.notes(t.self).length === 1, "the PR note");
     const [note] = t.notes(t.self);
     expect(note).toContain(`(${worker}): its PR acme/app#1 now conflicts with its base branch.`);
     expect(note).toContain(`(${worker}): its PR acme/app#2 was merged.`);
     expect(note).toContain(`(${worker}): its PR acme/app#3 was closed.`);
+    expect(note).not.toContain("acme/app#3 now conflicts");
     t.backend.shutdown();
   });
 
@@ -161,5 +253,6 @@ describe("thread watches", () => {
     expect(grown).toContain(`- ${line}\n- "B" (t2) was stopped`);
     expect(isWatchNote(`${note} and more`)).toBe(false);
     expect(watchLine({ id: "t", title: "T" }, { kind: "approval", toolName: "Bash", input: { command: "git push" } })).toBe('"T" (t) is waiting for approval to use Bash: "git push"');
+    expect(watchLine({ id: "t", title: "T" }, { kind: "approval", toolName: "mcp__nimis__list_threads", input: {} })).toBe('"T" (t) is waiting for approval to use nimis · list_threads.');
   });
 });

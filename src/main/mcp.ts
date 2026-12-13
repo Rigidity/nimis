@@ -196,9 +196,7 @@ const TOOLS = {
     shape: { threadId: threadIdArg },
     run: ({ backend, self }, args) => {
       const target = mustThread(backend, args.threadId);
-      if (backend.watchesOf(self).watching.includes(target.id)) return "Already watching it.";
-      backend.watchThread(self, target.id);
-      return "Watching it.";
+      return backend.watchThread(self, target.id) ? "Watching it." : "Already watching it.";
     },
   }),
 

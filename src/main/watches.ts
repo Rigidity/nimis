@@ -6,14 +6,15 @@
 // arrives while the watcher works is added to the note already waiting in its queue, so a busy
 // watcher takes one turn for it all rather than one per event.
 
+import { toolLabel, toolSummary } from "@shared/tools";
 import { NIMIS_NOTE } from "./prActivity";
 import { truncate } from "./titler";
 
 /** Something a watched thread did that its watchers hear about. */
 export type WatchNews =
-  | { kind: "finished"; lastReply: string | null }
-  | { kind: "failed"; error: string | null }
-  | { kind: "stopped" }
+  | { kind: "finished"; lastReply: string | null; settled?: boolean }
+  | { kind: "failed"; error: string | null; settled?: boolean }
+  | { kind: "stopped"; settled?: boolean }
   | { kind: "approval"; toolName: string; input: Record<string, unknown> }
   | { kind: "question"; question: string }
   | { kind: "pr"; ref: string; change: "merged" | "closed" | "conflicts" };
@@ -26,7 +27,11 @@ const FOOT = "get_thread shows more of a thread, and unwatch_thread stops news f
 
 /** One line of a note about `thread`. */
 export function watchLine(thread: { id: string; title: string }, news: WatchNews): string {
-  const who = `"${oneLine(thread.title, 80)}" (${thread.id})`;
+  const line = newsLine(`"${oneLine(thread.title, 80)}" (${thread.id})`, news);
+  return "settled" in news && news.settled ? `${line} It has been settled since.` : line;
+}
+
+function newsLine(who: string, news: WatchNews): string {
   switch (news.kind) {
     case "finished":
       return news.lastReply ? `${who} finished its turn. It ended with: ${quote(news.lastReply)}` : `${who} finished its turn.`;
@@ -34,8 +39,10 @@ export function watchLine(thread: { id: string; title: string }, news: WatchNews
       return news.error ? `${who} failed: ${quote(news.error)}` : `${who} failed.`;
     case "stopped":
       return `${who} was stopped partway through its turn.`;
-    case "approval":
-      return `${who} is waiting for approval to use ${news.toolName}: ${quote(toolSummary(news.input))}`;
+    case "approval": {
+      const summary = toolSummary(news.input);
+      return `${who} is waiting for approval to use ${toolLabel(news.toolName)}${summary ? `: ${quote(summary)}` : "."}`;
+    }
     case "question":
       return `${who} is waiting for an answer to its question: ${quote(news.question)}`;
     case "pr":
@@ -57,14 +64,6 @@ export function isWatchNote(text: string): boolean {
 export function addToWatchNote(note: string, lines: string[]): string {
   const body = note.slice(0, note.length - FOOT.length - 2);
   return `${body}\n${lines.map((l) => `- ${l}`).join("\n")}\n\n${FOOT}`;
-}
-
-/** What a tool call is about, briefly: a command, a file, or else its input. */
-function toolSummary(input: Record<string, unknown>): string {
-  for (const key of ["command", "file_path", "path", "url", "pattern"]) {
-    if (typeof input[key] === "string") return input[key];
-  }
-  return JSON.stringify(input);
 }
 
 function quote(text: string): string {
