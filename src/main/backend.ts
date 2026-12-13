@@ -49,6 +49,7 @@ import {
   describeUsageStop,
   type UsageStop,
   usageStopFor,
+  replyText,
 } from "@shared/types";
 import { forkPoints } from "@shared/forks";
 import { publicLink, type StoredQueuedMessage, type Store } from "./db";
@@ -86,6 +87,7 @@ import {
   type FoundLink,
   githubLink,
   type LinkContext,
+  type LinkRecord,
   linksInBranch,
   linksInToolCall,
   linksInUserText,
@@ -98,6 +100,7 @@ import {
   type ToolCall,
 } from "./links";
 import { NIMIS_NOTE, prActivity, prActivityMessage, withKnownConflicts } from "./prActivity";
+import { addToWatchNote, isWatchNote, watchLine, watchNote, type WatchNews } from "./watches";
 import { nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import type { PromptTemplate, TemplateInput } from "@shared/templates";
@@ -610,6 +613,8 @@ export class Backend {
   private linkCalls = new Map<string, Map<string, ToolCall>>();
   /** Threads whose agent settled them through nimis's tools: they're settled once their turn ends (see settleWhenTurnEnds). */
   private settleAfterTurn = new Set<string>();
+  /** News for each watcher, gathered until the end of the current task and then sent as one note (see tellWatchers). */
+  private watchNews = new Map<string, string[]>();
   /** The GitHub check in progress, if any (see refreshLinks), and what's been asked for since it started. */
   private refreshing: Promise<void> | null = null;
   private refreshAll = false;
@@ -1520,6 +1525,8 @@ export class Backend {
       updatedAt: now,
       parentId: fromThread ?? null,
     });
+    // The thread that started it hears how it goes.
+    if (fromThread) this.store.addWatch(fromThread, id, now);
     this.emit({ type: "thread-updated", thread });
     const uuid = randomUUID();
     this.appendEvent(id, { kind: "user", text: prompt, uuid, ...withAttachments(attachments) });
@@ -3246,7 +3253,11 @@ export class Backend {
       // It can't go on without you, so it doesn't wait out its snooze.
       this.unsnoozeThread(threadId);
       this.emit({ type: "approval-requested", request });
-      if (!alreadyWaiting) this.emit({ type: "thread-attention", threadId, reason: "approval" });
+      if (!alreadyWaiting) {
+        this.emit({ type: "thread-attention", threadId, reason: "approval" });
+        const question = questionsIn(toolName, input)?.[0];
+        this.tellWatchers(threadId, question ? { kind: "question", question: question.question } : { kind: "approval", toolName, input });
+      }
     });
   }
 
@@ -3550,6 +3561,7 @@ export class Backend {
         this.changedDuringCheck?.add(`${threadId} ${record.ref.toLowerCase()}`);
       }
       if (change === "added") this.appendEvent(threadId, { kind: "linked", link: publicLink(record) });
+      if (change === "updated") this.tellWatchersAboutPr(threadId, existing!, record);
       // Seen being merged or closed just now, not linked that way: that's what auto-settle waits for.
       // Only for a PR the thread is implementing: one it's only reviewing being closed doesn't finish its work.
       if (change === "updated" && record.kind === "github-pr" && record.role === "implementing" && OPEN_STATES.has(existing!.state) && DONE_STATES.has(record.state) && !this.uncheckedSinceSettled.get(threadId)?.has(record.ref.toLowerCase())) {
@@ -3913,6 +3925,128 @@ export class Backend {
     this.settleQuietly(threadId);
   }
 
+  // Watches
+
+  /**
+   * Has `watcherId` watch `watchedId`: it hears from nimis when that thread finishes, fails or is
+   * stopped, needs an answer, or its PR is merged, closed or starts to conflict. Refuses a watch that
+   * would make news go round in a circle (a thread watching itself, or one that watches it), where each
+   * thread's turn on the news would end in news for the next, for ever.
+   */
+  watchThread(watcherId: string, watchedId: string): void {
+    this.mustThread(watcherId);
+    this.mustThread(watchedId);
+    if (watcherId === watchedId) throw new Error("A thread can't watch itself.");
+    if (this.watchReaches(watchedId, watcherId)) throw new Error("That thread already hears about this one (directly or through threads it watches), so watching it would send news round in a circle.");
+    this.store.addWatch(watcherId, watchedId, this.now());
+  }
+
+  /** Stops `watcherId` watching `watchedId`; whether it was. */
+  unwatchThread(watcherId: string, watchedId: string): boolean {
+    return this.store.removeWatch(watcherId, watchedId);
+  }
+
+  /** The threads `threadId` watches, and those watching it, by id. */
+  watchesOf(threadId: string): { watching: string[]; watchedBy: string[] } {
+    return { watching: this.store.watchedBy(threadId), watchedBy: this.store.watchersOf(threadId) };
+  }
+
+  /** Whether `from` watches `to`, directly or through threads it watches. */
+  private watchReaches(from: string, to: string): boolean {
+    const seen = new Set([from]);
+    const next = [from];
+    while (next.length) {
+      for (const id of this.store.watchedBy(next.pop()!)) {
+        if (id === to) return true;
+        if (!seen.has(id)) {
+          seen.add(id);
+          next.push(id);
+        }
+      }
+    }
+    return false;
+  }
+
+  /** How the turn of a thread that just stopped working ended, for its watchers. */
+  private turnNews(thread: Thread): WatchNews {
+    if (thread.status === "error") return { kind: "failed", error: thread.error };
+    if (this.lastTurnStopped.has(thread.id)) return { kind: "stopped" };
+    // Its last reply with text: the last of its messages, unless a message for its next turn came since.
+    const last = this.store
+      .listMessageEvents(thread.id, 3)
+      .reverse()
+      .find(({ event }) => event.kind === "reply");
+    return { kind: "finished", lastReply: last?.event.kind === "reply" ? replyText(last.event) : null };
+  }
+
+  /** Tells a thread's watchers that one of its PRs was merged or closed, or started to conflict, as the link changed from `before` to `after`. */
+  private tellWatchersAboutPr(threadId: string, before: LinkRecord, after: LinkRecord): void {
+    if (after.kind !== "github-pr" || after.role !== "implementing") return;
+    // Not news if it happened while the thread was settled (see uncheckedSinceSettled).
+    if (this.uncheckedSinceSettled.get(threadId)?.has(after.ref.toLowerCase())) return;
+    if (OPEN_STATES.has(before.state) && DONE_STATES.has(after.state)) {
+      this.tellWatchers(threadId, { kind: "pr", ref: after.ref, change: after.state === "merged" ? "merged" : "closed" });
+    } else if (before.pr?.conflicts === false && after.pr?.conflicts === true && OPEN_STATES.has(after.state)) {
+      this.tellWatchers(threadId, { kind: "pr", ref: after.ref, change: "conflicts" });
+    }
+  }
+
+  /**
+   * Gathers news of a thread for each thread watching it, except settled ones and ones being deleted
+   * or settling once their turn ends (they're done). It's sent once the current task ends (see
+   * sendWatchNews), so what happens at once arrives together.
+   */
+  private tellWatchers(threadId: string, news: WatchNews): void {
+    if (this.quitting) return;
+    const thread = this.store.getThread(threadId);
+    if (!thread) return;
+    for (const watcherId of this.store.watchersOf(threadId)) {
+      if (!this.mayHearNews(watcherId)) continue;
+      const lines = this.watchNews.get(watcherId);
+      if (lines) {
+        lines.push(watchLine(thread, news));
+        continue;
+      }
+      this.watchNews.set(watcherId, [watchLine(thread, news)]);
+      queueMicrotask(() => this.sendWatchNews(watcherId));
+    }
+  }
+
+  private mayHearNews(watcherId: string): boolean {
+    const watcher = this.store.getThread(watcherId);
+    return !!watcher && watcher.settledAt === null && !this.deleting.has(watcherId) && !this.settleAfterTurn.has(watcherId);
+  }
+
+  /**
+   * Sends a watcher the news gathered for it: added to the note already waiting in its queue if there
+   * is one, else as a message from nimis, which waits in the queue while the watcher works. News it
+   * can't take now (it's being set up, its provider's usage is stopped, say) is dropped, and logged.
+   */
+  private sendWatchNews(watcherId: string): void {
+    const lines = this.watchNews.get(watcherId);
+    this.watchNews.delete(watcherId);
+    if (!lines?.length || this.quitting || !this.mayHearNews(watcherId)) return;
+    const queue = this.store.listQueue(watcherId);
+    const last = queue.at(-1);
+    if (last && isWatchNote(last.text) && !this.queueEditing.has(last.id) && this.forcing.get(watcherId) !== last.id) {
+      this.store.updateQueuedMessage(last.id, addToWatchNote(last.text, lines), last.attachments);
+      this.emitQueue(watcherId);
+      return;
+    }
+    const text = watchNote(lines);
+    // Behind messages the user left paused, it waits with them rather than going ahead.
+    if (queue.length && this.queuePaused.has(watcherId)) {
+      this.store.enqueue({ id: randomUUID(), threadId: watcherId, text, attachments: [], createdAt: Date.now() });
+      this.emitQueue(watcherId);
+      return;
+    }
+    try {
+      this.deliverMessage(watcherId, text, { unsnooze: false });
+    } catch (err) {
+      console.warn(`[nimis] Couldn't tell thread ${watcherId} about the threads it watches: ${errorMessage(err)}`);
+    }
+  }
+
   /** Saves the Jira site nimis came across, if none is set yet, and gives links waiting for it their URLs. */
   private learnJiraSite(site: string | null): void {
     if (!site || this.getSettings().jiraSite) return;
@@ -3998,12 +4132,15 @@ export class Backend {
       // look at its links, and so doesn't call the user over first.
       this.autoSettle(threadId);
       const thread = this.store.getThread(threadId);
-      // A snoozed one is left alone until it wakes, which calls the user over then.
-      if (!thread || this.quitting || !this.mayCallOver(thread)) return;
+      if (!thread || this.quitting || thread.settledAt !== null || this.deleting.has(threadId)) return;
       if (thread.status !== "idle" && thread.status !== "error") return;
       // Its turn is over, but work it started in the background still runs: it isn't done until that
       // ends (see backgroundWorkEnded). A failed turn needs a look now.
       if (thread.status === "idle" && this.hasActiveTasks(threadId)) return;
+      // Watchers hear even while it's snoozed: snoozing is the user putting it off, not them.
+      this.tellWatchers(threadId, this.turnNews(thread));
+      // A snoozed one is left alone until it wakes, which calls the user over then.
+      if (!this.mayCallOver(thread)) return;
       this.callOver(thread, thread.status === "error" ? "failed" : "finished");
     });
   }

@@ -275,6 +275,15 @@ export const MIGRATIONS = [
   NEUTRAL_EVENTS,
   // Whether the thread settles on its own once its PRs are done: 1 or 0, or null to follow the setting.
   `ALTER TABLE threads ADD COLUMN auto_settle INTEGER;`,
+  // Thread watches: the watcher hears from nimis when the watched thread finishes, fails or is
+  // stopped, needs an answer, or its PR is merged, closed or starts to conflict. Gone with either thread.
+  `CREATE TABLE thread_watches (
+     watcher_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+     watched_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+     created_at INTEGER NOT NULL,
+     PRIMARY KEY (watcher_id, watched_id)
+   );
+   CREATE INDEX thread_watches_watched ON thread_watches(watched_id);`,
 ];
 
 /**
@@ -775,6 +784,28 @@ export class Store {
   /** The ids of the threads `id` started (see Thread.parentId). */
   childThreadIds(id: string): string[] {
     return (this.db.prepare("SELECT id FROM threads WHERE parent_id = ?").all(id) as Row[]).map((r) => r.id as string);
+  }
+
+  // Watches
+
+  /** Has `watcherId` watch `watchedId` (see thread_watches); nothing if it already does. */
+  addWatch(watcherId: string, watchedId: string, now: number): void {
+    this.db.prepare("INSERT OR IGNORE INTO thread_watches (watcher_id, watched_id, created_at) VALUES (?, ?, ?)").run(watcherId, watchedId, now);
+  }
+
+  /** Stops `watcherId` watching `watchedId`; whether it did. */
+  removeWatch(watcherId: string, watchedId: string): boolean {
+    return this.db.prepare("DELETE FROM thread_watches WHERE watcher_id = ? AND watched_id = ?").run(watcherId, watchedId).changes > 0;
+  }
+
+  /** The ids of the threads watching `watchedId`, oldest watch first. */
+  watchersOf(watchedId: string): string[] {
+    return (this.db.prepare("SELECT watcher_id FROM thread_watches WHERE watched_id = ? ORDER BY created_at, rowid").all(watchedId) as Row[]).map((r) => r.watcher_id as string);
+  }
+
+  /** The ids of the threads `watcherId` watches, oldest watch first. */
+  watchedBy(watcherId: string): string[] {
+    return (this.db.prepare("SELECT watched_id FROM thread_watches WHERE watcher_id = ? ORDER BY created_at, rowid").all(watcherId) as Row[]).map((r) => r.watched_id as string);
   }
 
   // Links

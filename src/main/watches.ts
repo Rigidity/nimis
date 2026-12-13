@@ -1,0 +1,77 @@
+// Thread watches: a thread watching another hears from nimis when that one finishes, fails or is
+// stopped, needs an answer, or its PR is merged, closed or starts to conflict. A thread watches the
+// threads it starts through nimis's tools, and any other it asks to (see Backend.watchThread).
+//
+// What happens to several watched threads at once goes to the watcher as one message, and news that
+// arrives while the watcher works is added to the note already waiting in its queue, so a busy
+// watcher takes one turn for it all rather than one per event.
+
+import { NIMIS_NOTE } from "./prActivity";
+import { truncate } from "./titler";
+
+/** Something a watched thread did that its watchers hear about. */
+export type WatchNews =
+  | { kind: "finished"; lastReply: string | null }
+  | { kind: "failed"; error: string | null }
+  | { kind: "stopped" }
+  | { kind: "approval"; toolName: string; input: Record<string, unknown> }
+  | { kind: "question"; question: string }
+  | { kind: "pr"; ref: string; change: "merged" | "closed" | "conflicts" };
+
+/** How much of a reply, error, command or question a note quotes. */
+const QUOTE_CHARS = 300;
+
+const HEAD = `${NIMIS_NOTE} news from threads you're watching.`;
+const FOOT = "get_thread shows more of a thread, and unwatch_thread stops news from one. Act on this only if your work calls for it; it needs no reply.";
+
+/** One line of a note about `thread`. */
+export function watchLine(thread: { id: string; title: string }, news: WatchNews): string {
+  const who = `"${oneLine(thread.title, 80)}" (${thread.id})`;
+  switch (news.kind) {
+    case "finished":
+      return news.lastReply ? `${who} finished its turn. It ended with: ${quote(news.lastReply)}` : `${who} finished its turn.`;
+    case "failed":
+      return news.error ? `${who} failed: ${quote(news.error)}` : `${who} failed.`;
+    case "stopped":
+      return `${who} was stopped partway through its turn.`;
+    case "approval":
+      return `${who} is waiting for approval to use ${news.toolName}: ${quote(toolSummary(news.input))}`;
+    case "question":
+      return `${who} is waiting for an answer to its question: ${quote(news.question)}`;
+    case "pr":
+      return news.change === "conflicts" ? `${who}: its PR ${news.ref} now conflicts with its base branch.` : `${who}: its PR ${news.ref} was ${news.change}.`;
+  }
+}
+
+/** The message that tells a watcher these lines (from watchLine). */
+export function watchNote(lines: string[]): string {
+  return `${HEAD}\n\n${lines.map((l) => `- ${l}`).join("\n")}\n\n${FOOT}`;
+}
+
+/** Whether `text` is a note from watchNote (or one addToWatchNote grew), as nimis wrote it. */
+export function isWatchNote(text: string): boolean {
+  return text.startsWith(`${HEAD}\n\n`) && text.endsWith(`\n\n${FOOT}`);
+}
+
+/** `note` (see isWatchNote) with these lines added at its end. */
+export function addToWatchNote(note: string, lines: string[]): string {
+  const body = note.slice(0, note.length - FOOT.length - 2);
+  return `${body}\n${lines.map((l) => `- ${l}`).join("\n")}\n\n${FOOT}`;
+}
+
+/** What a tool call is about, briefly: a command, a file, or else its input. */
+function toolSummary(input: Record<string, unknown>): string {
+  for (const key of ["command", "file_path", "path", "url", "pattern"]) {
+    if (typeof input[key] === "string") return input[key];
+  }
+  return JSON.stringify(input);
+}
+
+function quote(text: string): string {
+  return `"${oneLine(text, QUOTE_CHARS)}"`;
+}
+
+/** `text` on one line, shortened to `max` characters, so it can't break the note's list. */
+function oneLine(text: string, max: number): string {
+  return truncate(text.replace(/\s+/g, " ").trim(), max);
+}

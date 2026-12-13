@@ -69,7 +69,7 @@ const role = z.enum(["implementing", "reviewing"]);
 
 const TOOLS = {
   current_thread: def({
-    description: "Shows the thread you are running in: its id, title, project, status, branch and links.",
+    description: "Shows the thread you are running in: its id, title, project, status, branch, links, and the threads it watches and is watched by.",
     shape: {},
     readOnly: true,
     run: ({ backend, self }) => threadDetails(backend, mustThread(backend, self), self),
@@ -132,7 +132,7 @@ const TOOLS = {
 
   create_thread: def({
     description:
-      "Starts a new thread: a separate coding agent session that works on `prompt` on its own, by default in a new git worktree and branch. Its permission mode can't allow more than this thread's own; without one it gets the user's default, lowered to this thread's if that's higher. Returns its id; follow it with get_thread. It spends the user's usage like any session, so start one only when the work calls for it.",
+      "Starts a new thread: a separate coding agent session that works on `prompt` on its own, by default in a new git worktree and branch. Its permission mode can't allow more than this thread's own; without one it gets the user's default, lowered to this thread's if that's higher. Returns its id. This thread watches it: nimis sends you a message when it finishes its turn, fails or is stopped, waits for an approval or an answer, or its PR is merged, closed or starts to conflict (unwatch_thread stops that), so there's no need to poll it with get_thread. It spends the user's usage like any session, so start one only when the work calls for it.",
     shape: {
       prompt: z.string().describe("The first message: what the new thread should do. Make it self-contained; the new thread can't see this one."),
       project: z.string().optional().describe("The project (id or name) to start it in. Defaults to this thread's project."),
@@ -187,6 +187,27 @@ const TOOLS = {
       backend.sendMessage(target.id, text, self);
       // Queued behind the running turn, or behind messages already waiting (see Backend.sendMessage).
       return backend.getQueue(target.id).items.length > queued ? "Queued: the thread gets it after its current turn and anything already queued for it." : "Sent.";
+    },
+  }),
+
+  watch_thread: def({
+    description:
+      "Watches another thread: nimis sends you a message when it finishes its turn, fails or is stopped, waits for an approval or an answer, or its PR is merged, closed or starts to conflict. News from several threads at once comes as one message, and waits until your current turn ends. You already watch the threads you started with create_thread. A thread can't watch one that already hears about it.",
+    shape: { threadId: threadIdArg },
+    run: ({ backend, self }, args) => {
+      const target = mustThread(backend, args.threadId);
+      if (backend.watchesOf(self).watching.includes(target.id)) return "Already watching it.";
+      backend.watchThread(self, target.id);
+      return "Watching it.";
+    },
+  }),
+
+  unwatch_thread: def({
+    description: "Stops watching a thread (see watch_thread), including one you started.",
+    shape: { threadId: threadIdArg },
+    run: ({ backend, self }, args) => {
+      const target = mustThread(backend, args.threadId);
+      return backend.unwatchThread(self, target.id) ? "No longer watching it." : "You weren't watching it.";
     },
   }),
 
@@ -333,7 +354,7 @@ const TOOLS = {
 export type NimisToolName = keyof typeof TOOLS;
 
 const INSTRUCTIONS =
-  "nimis is the app running this session: it runs coding agent threads (Claude Code and others) for the user, each usually in its own git worktree. These tools let you see and steer the user's other threads (list, read, start, message, stop, settle, rename), add projects, relaunch nimis (to try a change to nimis itself), and link the GitHub issues and PRs and Jira tickets a thread is implementing or reviewing. Threads are named by id; current_thread gives yours.";
+  "nimis is the app running this session: it runs coding agent threads (Claude Code and others) for the user, each usually in its own git worktree. These tools let you see and steer the user's other threads (list, read, start, message, watch, stop, settle, rename), add projects, relaunch nimis (to try a change to nimis itself), and link the GitHub issues and PRs and Jira tickets a thread is implementing or reviewing. Threads are named by id; current_thread gives yours.";
 
 /** nimis's tools for the thread `threadId`'s session. */
 export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
@@ -445,7 +466,14 @@ function threadDetails(backend: Backend, t: Thread, self: string) {
     costUsd: usd(t.costUsd),
     lastActivity: new Date(t.updatedAt).toISOString(),
     links: t.links.map(linkDetails),
+    ...watchDetails(backend, t.id),
   };
+}
+
+/** The threads a thread watches and is watched by (see watch_thread), by id, where there are any. */
+function watchDetails(backend: Backend, threadId: string) {
+  const { watching, watchedBy } = backend.watchesOf(threadId);
+  return { ...(watching.length ? { watching } : {}), ...(watchedBy.length ? { watchedBy } : {}) };
 }
 
 /** The messages among `events` (see Store.listMessageEvents): the user's, the agent's text, and nimis's errors, shortened. */

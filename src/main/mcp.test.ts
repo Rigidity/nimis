@@ -76,6 +76,8 @@ describe("nimis MCP server", () => {
       "get_thread",
       "create_thread",
       "send_message",
+      "watch_thread",
+      "unwatch_thread",
       "interrupt_thread",
       "settle_thread",
       "unsettle_thread",
