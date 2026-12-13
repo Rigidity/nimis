@@ -3061,6 +3061,32 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
+  it("follows renames and switches for branch PRs, retaining the last branch on detach only for display and lookup", async () => {
+    const t = await ghProject();
+    const id = await t.start();
+    const path = t.thread(id)!.worktreePath!;
+    sh(path, "branch", "-m", "test/renamed");
+    const first = t.github.openPr("test/renamed", "First");
+    await t.backend.refreshLinks(id);
+    expect(t.thread(id)!.branch).toBe("test/renamed");
+    expect(t.link(id, `acme/app#${first.number}`)).toMatchObject({ role: "implementing" });
+
+    sh(path, "switch", "-c", "test/next");
+    const next = t.github.openPr("test/next", "Next");
+    await t.backend.refreshLinks();
+    expect(t.thread(id)!.branch).toBe("test/next");
+    expect(t.link(id, `acme/app#${next.number}`)).toMatchObject({ role: "implementing" });
+    expect(t.link(id, `acme/app#${first.number}`)).toBeDefined();
+
+    sh(path, "switch", "--detach");
+    await t.backend.refreshLinks(id);
+    expect(t.thread(id)!.branch).toBe("test/next");
+    expect(t.github.queries.at(-1)?.heads).toEqual(["test/next"]);
+    await t.backend.deleteThread(id, true);
+    expect(sh(t.clone, "branch", "--list", "test/next")).toContain("test/next");
+    t.backend.shutdown();
+  });
+
   it("links the PR opened from a thread's branch as implementing, upgrading a reviewing link to it", async () => {
     const t = await ghProject();
     const id = await t.start();

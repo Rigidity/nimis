@@ -162,6 +162,33 @@ describe("disk cleanup", () => {
     expect(existsSync(thread.worktreePath!)).toBe(false);
   });
 
+  it("checks the live branch at removal and keeps pushed but unmerged work", async () => {
+    const t = await setup();
+    const thread = await t.worktreeThread();
+    await t.backend.settleThread(thread.id);
+    const path = thread.worktreePath!;
+    const branch = "test/switched";
+    sh(path, "switch", "-c", branch);
+    commit(path, "work.txt", "done\n");
+    sh(path, "branch", "test/upstream");
+    sh(path, "branch", "--set-upstream-to=test/upstream");
+    expect(await t.backend.removeDiskWorktree(path)).toEqual({ keptBranch: branch });
+    expect(await listBranches(t.repo)).toEqual(expect.arrayContaining([branch, thread.branch]));
+    expect(t.thread(thread.id)!.branch).toBe(branch);
+    expect(t.backend.getEvents(thread.id).at(-1)?.event).toMatchObject({ kind: "worktree-removed", branch, branchKept: true });
+  });
+
+  it("uses the registered branch before pruning a missing folder", async () => {
+    const t = await setup();
+    const thread = await t.worktreeThread();
+    sh(thread.worktreePath!, "switch", "-c", "test/switched");
+    rmSync(thread.worktreePath!, { recursive: true });
+    await t.backend.deleteThread(thread.id, true);
+    const branches = await listBranches(t.repo);
+    expect(branches).toContain(thread.branch);
+    expect(branches).not.toContain("test/switched");
+  });
+
   it("keeps a settled thread's branch with unmerged commits, and says so on the thread", async () => {
     const t = await setup();
     const thread = await t.worktreeThread();

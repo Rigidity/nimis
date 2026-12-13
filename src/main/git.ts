@@ -494,7 +494,9 @@ export interface BranchStart {
 export async function deleteBranch(repo: string, branch: string | null, startedAt?: BranchStart): Promise<{ branchKept: boolean }> {
   if (!branch) return { branchKept: false };
   try {
-    // -d: git refuses if the branch isn't merged into HEAD (or its upstream).
+    // A switched branch may track its own pushed tip. Git -d alone would then
+    // delete it even if it hasn't been merged into the main checkout.
+    await git(repo, "merge-base", "--is-ancestor", `refs/heads/${branch}`, "HEAD");
     await git(repo, "branch", "-d", branch);
     return { branchKept: false };
   } catch {
@@ -505,7 +507,7 @@ export async function deleteBranch(repo: string, branch: string | null, startedA
     const ref = remote ? await remoteDefaultRef(repo, remote) : null;
     if (ref) {
       try {
-        await git(repo, "merge-base", "--is-ancestor", branch, ref);
+        await git(repo, "merge-base", "--is-ancestor", `refs/heads/${branch}`, ref);
         await git(repo, "branch", "-D", branch);
         return { branchKept: false };
       } catch {
