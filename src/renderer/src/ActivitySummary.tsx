@@ -85,10 +85,13 @@ export function ActivitySummary(props: {
         open={open}
         onOpenChange={setOpen}
         contentClassName="w-80 p-1.5"
+        // On a phone, where the top bar has no room for the words, it's only there while something runs
+        // (or its card is open, which would otherwise lose its anchor when the last thread finishes).
+        triggerClassName={cn(!busy && !open && "max-md:hidden")}
         trigger={
           <>
             <span className={cn("size-1.75 shrink-0 rounded-full", busy ? "animate-pulse bg-info ring-3 ring-info/20" : "bg-muted-foreground/40")} />
-            {/* Just the dot on a phone, where the top bar has no room for the words. */}
+            {busy && <span className="md:hidden">{a.running.length} running</span>}
             {busy ? (
               <span className="flex items-center gap-1.5 max-md:hidden">
                 <Stat n={a.running.length} noun="thread" />

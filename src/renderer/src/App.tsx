@@ -1022,9 +1022,15 @@ export function App() {
           On a phone the activity and usage strip is the top row of the thread list. iOS 26 blurs the
           top of a Home Screen web app unless a full-width, opaque fixed or sticky element sits at the
           top, whose background it then shows instead; hence sticky and bg-sidebar (as on the back
-          row in <main>). Nothing here scrolls, so sticky doesn't move it.
+          row in <main>). Nothing here scrolls vertically, so sticky doesn't move it. If the strip is
+          wider than the phone, it scrolls sideways: ml-auto (not justify-end, which would push the
+          overflow off the left edge, out of reach) keeps it to the right while it fits.
         */}
-        {narrow && <div className="sticky top-0 z-10 flex h-8 shrink-0 items-center justify-end gap-2 bg-sidebar pr-3 whitespace-nowrap">{topStrip}</div>}
+        {narrow && (
+          <div className="sticky top-0 z-10 flex h-8 shrink-0 items-center gap-2 overflow-x-auto bg-sidebar pr-3 pl-3 whitespace-nowrap [scrollbar-width:none] *:shrink-0 [&>:first-child]:ml-auto">
+            {topStrip}
+          </div>
+        )}
         <div className={cn("drag flex items-center gap-2 pr-2.5 pb-1.5 pl-4", narrow ? "pt-3" : "pt-11")}>
           <Logo className="-my-1.5 -mr-1 -ml-1.5" />
           <span className="text-sm font-semibold tracking-tight">nimis</span>
