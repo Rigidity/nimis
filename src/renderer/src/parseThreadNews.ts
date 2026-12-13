@@ -7,6 +7,8 @@ export interface ThreadUpdate {
   title: string;
   project?: string;
   status: string;
+  /** Includes details omitted from the row, such as the final reply and settlement. */
+  body: string;
   request?: string;
   pr?: string;
 }
@@ -17,7 +19,7 @@ function parseLine(line: string): ThreadUpdate | null {
   const [, project, title, id, body] = match;
   const linked = /(?<=[".]) Linked PRs: (.+)\.$/.exec(body);
   const event = linked ? body.slice(0, linked.index) : body;
-  const thread = { project, title, id, pr: linked?.[1] };
+  const thread = { project, title, id, body, pr: linked?.[1] };
   const approval = /^ is waiting for approval \S+ to use (.+)$/.exec(event);
   if (approval) return { ...thread, status: "Needs approval", request: approval[1] };
   const question = /^ is waiting for an answer to its question \S+: "(.+)"$/.exec(event);
@@ -46,13 +48,22 @@ export function parseThreadNews(text: string): ThreadUpdate[] | null {
   return updates;
 }
 
-/** Keep every request, failure and conflict visible even in a long queued note. */
+export type UpdateRowData = ThreadUpdate & { count: number };
+
+/** Keep every urgent event and count matching routine outcomes before limiting the preview. */
 export function groupThreadUpdates(updates: ThreadUpdate[]) {
-  const urgent: ThreadUpdate[] = [];
-  const routine: ThreadUpdate[] = [];
+  const urgent: UpdateRowData[] = [];
+  const routine = new Map<string, UpdateRowData>();
   for (const update of updates) {
-    if (update.request || update.status === "Failed" || update.status === "Conflicts") urgent.push(update);
-    else routine.push(update);
+    if (update.request || update.status === "Failed" || update.status === "Conflicts") {
+      urgent.push({ ...update, count: 1 });
+      continue;
+    }
+    const key = JSON.stringify([update.id, update.body]);
+    const row = routine.get(key);
+    if (row) row.count++;
+    else routine.set(key, { ...update, count: 1 });
   }
-  return { urgent, visible: [...urgent, ...routine.slice(0, 3)], rest: routine.slice(3) };
+  const rows = [...routine.values()];
+  return { urgent, visible: [...urgent, ...rows.slice(0, 3)], rest: rows.slice(3) };
 }

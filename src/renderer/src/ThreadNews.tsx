@@ -4,9 +4,9 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { cn } from "@/lib/utils";
 import { TextWithLinks } from "./Links";
 import { ThreadNavContext } from "./ThreadRefs";
-import { groupThreadUpdates, type ThreadUpdate } from "./parseThreadNews";
+import { groupThreadUpdates, type ThreadUpdate, type UpdateRowData } from "./parseThreadNews";
 
-function UpdateRow({ update }: { update: ThreadUpdate }) {
+function UpdateRow({ update }: { update: UpdateRowData }) {
   const { threads, projects, open } = useContext(ThreadNavContext);
   const thread = threads.find((t) => t.id === update.id);
   const project = projects.find((p) => p.id === thread?.projectId)?.name ?? update.project;
@@ -20,7 +20,7 @@ function UpdateRow({ update }: { update: ThreadUpdate }) {
     <li className="min-w-0 [overflow-wrap:anywhere]">
       <div className="flex items-baseline gap-2">
         <span className={cn("shrink-0 font-medium", update.request ? "text-amber-800 dark:text-warning" : problem ? "text-red-700 dark:text-destructive" : "text-foreground/75")}>
-          {update.status}
+          {update.status}{update.count > 1 && ` ×${update.count}`}
         </span>
         {thread ? (
           <button

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseThreadNews } from "../renderer/src/parseThreadNews";
+import { groupThreadUpdates, parseThreadNews } from "../renderer/src/parseThreadNews";
 import { watchLine, watchNote, type WatchNews } from "./watches";
 
 const thread = { id: "t1", title: 'Handle "quoted" (nested) titles' };
@@ -42,6 +42,47 @@ get_thread shows more of a thread, including what it's waiting for, which answer
       { project: "demo", title: "Parser", id: "t2", status: "Needs answer", request: "Proceed?", pr },
       { status: "Merged", pr },
     ]);
+  });
+
+  it("counts routine repeats within one batch before splitting the preview and overflow", () => {
+    const finish = '"Build" (t1) finished its turn.';
+    const stop = '"Docs" (t3) was stopped partway through its turn.';
+    const updates = parseThreadNews(watchNote([
+      finish, '"Build" (t2) finished its turn.', finish,
+      finish + ' It ended with: "Done"', stop, stop,
+    ]))!;
+    const { visible, rest } = groupThreadUpdates(updates);
+    expect(visible.map((row) => [row.id, row.count])).toEqual([["t1", 2], ["t2", 1], ["t1", 1]]);
+    expect(rest).toMatchObject([{ id: "t3", count: 2 }]);
+    expect(groupThreadUpdates(updates.slice(0, 1)).visible[0].count).toBe(1);
+    expect(updates).toHaveLength(6);
+    expect(updates[0]).not.toHaveProperty("count");
+  });
+
+  it("keeps distinct PRs, heads and outcomes separate", () => {
+    const lines = [
+      "a/b#1 at abc — CI rollup success",
+      "a/b#1 at abc — CI rollup failure (1 failed)",
+      "a/b#1 at def — CI rollup success",
+      "a/b#2 at abc — CI rollup success",
+    ];
+    const updates = parseThreadNews(watchNote(lines.map((line) => `"Build" (t1): its PR ${line}.`)))!;
+    const { visible, rest } = groupThreadUpdates(updates);
+    expect([...visible, ...rest]).toEqual(updates.map((update) => ({ ...update, count: 1 })));
+  });
+
+  it("never folds repeated failures, conflicts, questions or approvals", () => {
+    const updates = parseThreadNews(note(
+      { kind: "failed", error: "oops" },
+      { kind: "pr", ref: "a/b#3", change: "conflicts" },
+      { kind: "question", approvalId: "q", question: "Continue?" },
+      { kind: "approval", approvalId: "a", toolName: "Bash", input: { command: "npm test" } },
+    ))!;
+    const batch = [...updates, ...updates];
+    const { urgent, visible, rest } = groupThreadUpdates(batch);
+    expect(urgent).toEqual(batch.map((update) => ({ ...update, count: 1 })));
+    expect(visible).toEqual(urgent);
+    expect(rest).toEqual([]);
   });
 
   it("leaves ordinary, quoted, edited and partially unknown messages intact", () => {
