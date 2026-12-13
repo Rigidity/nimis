@@ -4,6 +4,7 @@
 // The tools are plain handlers over the Backend (see TOOLS), so tests and the fake agent call the
 // same code the real session does, through `NimisMcp.call`.
 
+import { scheduleTools } from "./scheduleTools";
 import { inspectionTools } from "./mcpInspection";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -60,7 +61,7 @@ interface ToolDef<S extends z.ZodRawShape> {
   run(caller: Caller, args: z.infer<z.ZodObject<S>>): unknown;
 }
 
-function def<S extends z.ZodRawShape>(d: ToolDef<S>): ToolDef<S> {
+export function def<S extends z.ZodRawShape>(d: ToolDef<S>): ToolDef<S> {
   return d;
 }
 
@@ -84,7 +85,14 @@ const watchKinds = Object.entries(WATCH_EVENT_DESCRIPTIONS)
   .join(", ");
 const watchEvents = z.array(z.enum(WATCH_EVENTS));
 
+const schedules = scheduleTools(def);
+
+export function isScheduleMutation(name: string): boolean {
+  return Object.entries(schedules).some(([key, tool]) => name === `mcp__nimis__${key}` && !tool.readOnly);
+}
+
 const TOOLS = {
+  ...schedules,
   current_thread: def({
     description: "Shows the thread you are running in: its id, title, project, status, branch, links, the threads it watches and is watched by, and wake alarm settings.",
     shape: {},
@@ -489,6 +497,11 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
 
 async function runTool(d: ToolDef<z.ZodRawShape>, caller: Caller, args: Record<string, unknown>): Promise<NimisToolResult> {
   try {
+    // An approval can replace the original arguments. Validate again before a persistent change.
+    if (Object.values(schedules).some((tool) => tool === d)) {
+      if (caller.call.signal?.aborted) throw new Error("Schedule call cancelled.");
+      args = z.object(d.shape).parse(args);
+    }
     const out = await d.run(caller, args);
     return { content: [{ type: "text", text: typeof out === "string" ? out : JSON.stringify(out) }] };
   } catch (err) {

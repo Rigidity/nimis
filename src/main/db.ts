@@ -296,6 +296,18 @@ export const MIGRATIONS = [
   `ALTER TABLE threads ADD COLUMN session_instructions TEXT;`,
   `ALTER TABLE thread_links ADD COLUMN review_head TEXT;`,
   `ALTER TABLE threads ADD COLUMN assistant_continuity TEXT;`,
+  // Survives schedule and owner deletion. A missing owner must never turn a delegated run
+  // into a user run, and replaying a create after deletion mustn't recreate it.
+  // A prior build opening this database must see no due time for a delegated schedule.
+  `ALTER TABLE schedules ADD COLUMN delegated_next_run_at INTEGER;
+   CREATE TABLE schedule_delegations (
+     schedule_id TEXT PRIMARY KEY,
+     owner TEXT NOT NULL,
+     ceiling TEXT NOT NULL,
+     request_id TEXT NOT NULL,
+     edited INTEGER NOT NULL DEFAULT 0,
+     UNIQUE(owner, request_id)
+   );`,
 ];
 
 /**
@@ -594,7 +606,7 @@ function toSchedule(r: Row): Schedule {
     permissionMode: r.permission_mode as PermissionMode,
     effort: r.effort as EffortLevel,
     paused: r.paused === 1,
-    nextRunAt: (r.next_run_at as number | null) ?? null,
+    nextRunAt: ((r.delegated_next_run_at ?? r.next_run_at) as number | null) ?? null,
     lastRunAt: (r.last_run_at as number | null) ?? null,
     lastThreadId: (r.last_thread_id as string | null) ?? null,
     lastError: (r.last_error as string | null) ?? null,
@@ -1195,10 +1207,25 @@ export class Store {
 
   // Schedules
 
+  delegateSchedule(id: string, owner: string, ceiling: PermissionMode, requestId: string): void {
+    const result = this.db.prepare("INSERT OR IGNORE INTO schedule_delegations(schedule_id, owner, ceiling, request_id) VALUES (?, ?, ?, ?)").run(id, owner, ceiling, requestId);
+    if (!result.changes) throw new Error("Schedule request already used. Check list_schedules before retrying.");
+  }
+
+  scheduleDelegation(id: string) {
+    return this.db.prepare("SELECT owner, ceiling, edited FROM schedule_delegations WHERE schedule_id = ?").get(id) as
+      | { owner: string; ceiling: PermissionMode; edited: number }
+      | undefined;
+  }
+
+  lockScheduleEdits(id: string): void {
+    this.db.prepare("UPDATE schedule_delegations SET edited = 1 WHERE schedule_id = ?").run(id);
+  }
+
   /** Soonest next run first; paused and finished ones (no next run) last, newest first. */
   listSchedules(): Schedule[] {
     return this.db
-      .prepare("SELECT * FROM schedules ORDER BY next_run_at IS NULL, next_run_at, created_at DESC")
+      .prepare("SELECT *, COALESCE(delegated_next_run_at, next_run_at) AS due FROM schedules ORDER BY due IS NULL, due, created_at DESC")
       .all()
       .map((r) => toSchedule(r as Row));
   }
@@ -1210,11 +1237,12 @@ export class Store {
 
   /** Inserts or replaces a schedule. */
   saveSchedule(s: Schedule): void {
+    const delegated = this.scheduleDelegation(s.id);
     this.db
       .prepare(
         `INSERT OR REPLACE INTO schedules (id, project_id, name, prompt, run_at, cron, thread_id, workspace, model, permission_mode, effort,
-           paused, next_run_at, last_run_at, last_thread_id, last_error, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           paused, next_run_at, delegated_next_run_at, last_run_at, last_thread_id, last_error, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         s.id,
@@ -1229,7 +1257,8 @@ export class Store {
         s.permissionMode,
         s.effort,
         s.paused ? 1 : 0,
-        s.nextRunAt,
+        delegated ? null : s.nextRunAt,
+        delegated ? s.nextRunAt : null,
         s.lastRunAt,
         s.lastThreadId,
         s.lastError,

@@ -1,3 +1,5 @@
+import { withSenderNote } from "@shared/threadRefs";
+import { isCompactCommand, permissionWithin, type PermissionMode } from "@shared/types";
 import { randomUUID } from "node:crypto";
 import { nextRun, nextRunOrError } from "@shared/schedule";
 import { EFFORT_LEVELS, PERMISSION_MODES, type BackendEvent, type CreateThreadInput, type Schedule, type ScheduleInput, type Thread } from "@shared/types";
@@ -11,9 +13,9 @@ export interface ScheduleHost {
   now(): number;
   getThread(id: string): Thread | undefined;
   /** Starts a new thread; throws if it can't (work is stopped at the usage limit, the project is gone…). */
-  createThread(input: CreateThreadInput): Promise<Thread>;
+  createThread(input: CreateThreadInput, owner?: string, recheck?: () => void): Promise<Thread>;
   /** Sends a message to a thread as the user would; throws if it can't. */
-  sendMessage(threadId: string, text: string): void;
+  sendMessage(threadId: string, text: string, owner?: string): void;
   /** The texts of the messages waiting in a thread's queue. */
   queued(threadId: string): string[];
 }
@@ -60,6 +62,98 @@ export class Scheduler {
     private useTimer = true,
   ) {}
 
+  private readonly running = new Set<string>();
+
+  private owner(id: string, projectId: string): Thread {
+    const owner = this.host.getThread(id);
+    const project = this.store.getProject(projectId);
+    if (!owner || owner.settledAt !== null || !project || project.assistant || (!owner.assistant && owner.projectId !== projectId)) {
+      throw new Error("Scheduling requires an active owner and an accessible repository project.");
+    }
+    return owner;
+  }
+
+  private authorize(ownerId: string, ceiling: PermissionMode, input: ScheduleInput): void {
+    const owner = this.owner(ownerId, input.projectId);
+    if (isCompactCommand(input.prompt)) throw new Error("Cannot schedule compaction.");
+    const target = input.threadId === null ? undefined : this.host.getThread(input.threadId);
+    if (input.threadId !== null && (!target || target.assistant || target.id === ownerId || target.projectId !== input.projectId || target.settledAt !== null)) {
+      throw new Error("Choose another active thread in this project.");
+    }
+    if (!permissionWithin(input.permissionMode, owner.permissionMode) || !permissionWithin(input.permissionMode, ceiling) ||
+        (target && !permissionWithin(target.permissionMode, input.permissionMode))) {
+      throw new Error("The schedule or target exceeds delegated permissions.");
+    }
+  }
+
+  listFor(owner: string, projectId: string) {
+    this.owner(owner, projectId);
+    return this.list().filter((s) => s.projectId === projectId).map((s) => {
+      const d = this.store.scheduleDelegation(s.id);
+      const managed = d?.owner === owner && !d.edited;
+      // Even a schedule's name may be the first line of a private prompt.
+      return {
+        id: s.id, projectId, managed, when: s.when, paused: s.paused, nextRunAt: s.nextRunAt,
+        lastRunAt: s.lastRunAt, failed: s.lastError !== null, updatedAt: s.updatedAt,
+        ...(managed ? { name: s.name, threadId: s.threadId, lastThreadId: s.lastThreadId, permissionMode: s.permissionMode,
+          workspace: s.workspace, model: s.model, effort: s.effort } : {}),
+      };
+    });
+  }
+
+  private managed(id: string, owner: string, expected: number) {
+    const d = this.store.scheduleDelegation(id);
+    if (!d || d.owner !== owner || d.edited) throw new Error("This thread cannot manage that schedule.");
+    const s = this.must(id);
+    this.authorize(owner, d.ceiling, s);
+    if (s.updatedAt !== expected || this.running.has(id)) throw new Error("Schedule changed or running. Refresh list_schedules.");
+    return { s, ceiling: d.ceiling };
+  }
+
+  private unique(input: ScheduleInput, except?: string): void {
+    if (this.list().some((s) => s.id !== except && s.projectId === input.projectId && s.threadId === input.threadId &&
+      s.prompt === input.prompt && (s.paused || s.nextRunAt !== null))) {
+      throw new Error("A schedule already sends that prompt to this destination. Check list_schedules.");
+    }
+  }
+
+  createFor(owner: string, requestId: string, input: ScheduleInput) {
+    const caller = this.owner(owner, input.projectId);
+    this.authorize(owner, caller.permissionMode, input);
+    return this.create(input, { owner, ceiling: caller.permissionMode, requestId });
+  }
+
+  updateFor(owner: string, id: string, expected: number, input: ScheduleInput) {
+    const { s, ceiling } = this.managed(id, owner, expected);
+    if (s.projectId !== input.projectId) throw new Error("Cannot change project.");
+    this.authorize(owner, ceiling, input);
+    return this.update(id, input, true);
+  }
+
+  pauseFor(owner: string, id: string, expected: number, paused: boolean) {
+    const { s } = this.managed(id, owner, expected);
+    if (!paused) this.unique(s, id);
+    return this.setPaused(id, paused);
+  }
+
+  deleteFor(owner: string, id: string, expected: number) {
+    this.managed(id, owner, expected);
+    this.delete(id);
+  }
+
+  async runFor(owner: string, id: string, expected: number) {
+    const { s } = this.managed(id, owner, expected);
+    if (s.nextRunAt !== null && s.nextRunAt <= this.host.now()) throw new Error("Already due.");
+    // Consume this revision before dispatch, even on failure or a restart.
+    const claimed = { ...s, updatedAt: Math.max(s.updatedAt + 1, this.host.now()) };
+    this.store.saveSchedule(claimed);
+    return this.run(claimed);
+  }
+
+  preview(when: ScheduleInput["when"]): number {
+    return this.nextFrom({ when }, this.host.now());
+  }
+
   list(): Schedule[] {
     return this.store.listSchedules();
   }
@@ -85,17 +179,18 @@ export class Scheduler {
     const when = input.when.kind === "cron" ? { kind: "cron" as const, cron: input.when.cron.trim() } : input.when;
     if (when.kind === "once" && !(typeof when.at === "number" && Number.isFinite(when.at))) throw new Error("Pick a time to run it.");
     const name = input.name.trim() || prompt.split("\n")[0].slice(0, 60);
-    return { ...input, name, prompt, when, model: input.model.trim() };
+    const { projectId, threadId, workspace, permissionMode, effort } = input;
+    return { projectId, threadId, workspace, permissionMode, effort, name, prompt, when, model: input.model.trim() };
   }
 
   /** When a schedule runs next from now; throws if it never will. */
-  private nextFrom(input: ScheduleInput, now: number): number {
+  private nextFrom(input: Pick<ScheduleInput, "when">, now: number): number {
     const next = nextRunOrError(input.when, now);
     if ("error" in next) throw new Error(next.error);
     return next.at;
   }
 
-  create(input: ScheduleInput): Schedule {
+  create(input: ScheduleInput, delegation?: { owner: string; ceiling: PermissionMode; requestId: string }): Schedule {
     const checked = this.check(input);
     const now = this.host.now();
     const schedule: Schedule = {
@@ -109,12 +204,16 @@ export class Scheduler {
       createdAt: now,
       updatedAt: now,
     };
+    if (delegation) {
+      this.unique(checked);
+      this.store.delegateSchedule(schedule.id, delegation.owner, delegation.ceiling, delegation.requestId);
+    }
     this.store.saveSchedule(schedule);
     this.changed();
     return schedule;
   }
 
-  update(id: string, input: ScheduleInput): Schedule {
+  update(id: string, input: ScheduleInput, delegated = false): Schedule {
     const current = this.must(id);
     const checked = this.check(input);
     const now = this.host.now();
@@ -122,7 +221,9 @@ export class Scheduler {
     // and its next run is worked out again when it's resumed.
     const next = this.nextFrom(checked, now);
     const nextRunAt = current.paused ? null : next;
-    const schedule: Schedule = { ...current, ...checked, nextRunAt, lastError: null, updatedAt: now };
+    const schedule: Schedule = { ...current, ...checked, nextRunAt, lastError: null, updatedAt: Math.max(now, current.updatedAt + 1) };
+    if (delegated) this.unique(checked, id);
+    else this.store.lockScheduleEdits(id);
     this.store.saveSchedule(schedule);
     this.changed();
     return schedule;
@@ -134,7 +235,7 @@ export class Scheduler {
     const now = this.host.now();
     // Resuming skips what it missed while paused: it next runs at its next time from now.
     const nextRunAt = paused ? null : this.nextFrom(current, now);
-    const schedule: Schedule = { ...current, paused, nextRunAt, updatedAt: now };
+    const schedule: Schedule = { ...current, paused, nextRunAt, updatedAt: Math.max(now, current.updatedAt + 1) };
     this.store.saveSchedule(schedule);
     this.changed();
     return schedule;
@@ -177,6 +278,9 @@ export class Scheduler {
    */
   private async run(s: Schedule): Promise<Thread> {
     const at = this.host.now();
+    const delegated = !!this.store.scheduleDelegation(s.id);
+    if (delegated && this.running.has(s.id)) throw new Error("Already dispatching this schedule.");
+    if (delegated) this.running.add(s.id);
     let thread: Thread;
     try {
       thread = await this.start(s);
@@ -184,21 +288,32 @@ export class Scheduler {
       const gone = err instanceof ThreadGoneError;
       this.record(s.id, { lastRunAt: at, lastError: errorMessage(err), ...(gone ? { paused: true, nextRunAt: null } : {}) });
       throw err;
+    } finally {
+      this.running.delete(s.id);
     }
     this.record(s.id, { lastRunAt: at, lastThreadId: thread.id, lastError: null });
     return thread;
   }
 
   private async start(s: Schedule): Promise<Thread> {
+    const delegation = this.store.scheduleDelegation(s.id);
+    const recheck = () => {
+      if (this.must(s.id).updatedAt !== s.updatedAt) throw new Error("Schedule changed during dispatch.");
+      if (delegation) this.authorize(delegation.owner, delegation.ceiling, s);
+    };
+    if (s.threadId !== null && !this.host.getThread(s.threadId)) throw new ThreadGoneError();
+    if (delegation) recheck();
+    const prompt = delegation ? withSenderNote(s.prompt, delegation.owner) : s.prompt;
     if (s.threadId === null) {
-      return this.host.createThread({ projectId: s.projectId, prompt: s.prompt, workspace: s.workspace, model: s.model, permissionMode: s.permissionMode, effort: s.effort });
+      return this.host.createThread({ projectId: s.projectId, prompt, workspace: s.workspace, model: s.model, permissionMode: s.permissionMode, effort: s.effort }, delegation?.owner, delegation ? recheck : undefined);
     }
     const thread = this.host.getThread(s.threadId);
     if (!thread) throw new ThreadGoneError();
     // While the thread is busy the prompt waits in its queue. A run that finds the last one's still
     // waiting is skipped, so a thread held at an approval overnight doesn't wake to a pile of copies.
     if (this.host.queued(thread.id).includes(s.prompt)) throw new Error("Skipped: the prompt from its last run is still waiting in the thread's queue.");
-    this.host.sendMessage(thread.id, s.prompt);
+    if (delegation && (thread.status !== "idle" || this.host.queued(thread.id).length)) throw new Error("Scheduled target is busy.");
+    this.host.sendMessage(thread.id, prompt, delegation?.owner);
     return thread;
   }
 
@@ -206,7 +321,7 @@ export class Scheduler {
   private record(id: string, patch: Partial<Schedule>): void {
     const current = this.store.getSchedule(id);
     if (!current) return;
-    this.store.saveSchedule({ ...current, ...patch });
+    this.store.saveSchedule({ ...current, ...patch, updatedAt: Math.max(current.updatedAt + 1, this.host.now()) });
     this.changed();
   }
 
