@@ -73,7 +73,7 @@ get_thread shows more of a thread, including what it's waiting for, which answer
   });
 
   it("starts a new run after an urgent event on the same thread", () => {
-    const updates = parseThreadNews(note({ kind: "finished" }, { kind: "failed" }, { kind: "finished" }))!;
+    const updates = parseThreadNews(note({ kind: "finished", lastReply: null }, { kind: "failed", error: "oops" }, { kind: "finished", lastReply: null }))!;
     expect(groupThreadUpdates(updates).visible.map((row) => row.status)).toEqual(["Failed", "Finished", "Finished"]);
   });
 
