@@ -2870,7 +2870,8 @@ function SettingsView({
                 <>
                   <p>
                     Kokoro, a small open speech model, speaks replies on this computer, and the device you're on plays them, so a phone keeps playing with its screen
-                    locked. The model (350 MB) is downloaded from GitHub the first time a reply is read, and leaves memory after 10 minutes unused.
+                    locked. The first time you read a reply or turn on automatic reading, nimis downloads the model (350 MB) from GitHub. It keeps the model
+                    ready while a connected device has automatic reading on. Otherwise the model unloads after 10 minutes of inactivity.
                   </p>
                   <p>Code blocks and tables are named rather than read out, links read as their text, and file paths as the file's name.</p>
                 </>

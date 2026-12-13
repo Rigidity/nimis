@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ReadAloudState } from "@shared/types";
 import { FakeReadAloud } from "../sandbox/fakeReadAloud";
 import { FakeSpeech } from "../sandbox/fakeSpeech";
@@ -237,6 +237,74 @@ describe("KokoroReadAloud", () => {
     engine.close();
   });
 
+  it("shares one silent prewarm across pages, then idles after the last renewal", async () => {
+    const { engine, modelsDir, loads, spoken } = makeEngine({ idleMs: 100 });
+    mkdirSync(join(modelsDir, MODEL_NAME));
+    writeFileSync(join(modelsDir, MODEL_NAME, "model.onnx"), "");
+    vi.useFakeTimers();
+    try {
+      engine.prepare();
+      engine.prepare();
+      await vi.advanceTimersByTimeAsync(80);
+      expect(engine.state().status).toBe("ready");
+      engine.prepare();
+      await vi.advanceTimersByTimeAsync(80);
+      expect(engine.state().status).toBe("ready");
+      expect(loads()).toBe(1);
+      expect(spoken).toEqual([]);
+      await vi.advanceTimersByTimeAsync(20);
+      expect(engine.state().status).toBe("idle");
+    } finally {
+      engine.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("can restart a download immediately after a global disable without racing the old partial file", async () => {
+    const { engine, modelsDir, states, loads } = makeEngine({ url: "slow.tar.bz2" });
+    engine.prepare();
+    await waitFor(() => existsSync(join(modelsDir, MODEL_NAME + ".tar.bz2.part")), "the first partial file");
+    engine.reset();
+    engine.prepare();
+    await engine.speak("Hi.", "af_heart", "p/r");
+    expect(loads()).toBe(1);
+    expect(states.some((s) => s.status === "failed")).toBe(false);
+    expect(readdirSync(modelsDir)).toEqual([MODEL_NAME]);
+    engine.close();
+  });
+
+  it("waits for an abandoned load on re-enable and ignores late completions after shutdown", async () => {
+    const modelsDir = tempDir();
+    mkdirSync(join(modelsDir, MODEL_NAME));
+    let loading = gate();
+    const loadModel = vi.fn(async () => {
+      await loading.promise;
+      return { sampleRate: 24000, generate: async () => new Float32Array(1) };
+    });
+    const states: ReadAloudState[] = [];
+    const engine = new KokoroReadAloud({ modelsDir, loadModel, emit: (s) => states.push(s) });
+    engine.prepare();
+    engine.reset();
+    engine.prepare();
+    await Promise.resolve();
+    expect(loadModel).toHaveBeenCalledTimes(1);
+    loading.open();
+    await engine.speak("Hi.", "af_heart", "p/r");
+    expect(loadModel).toHaveBeenCalledTimes(2);
+    expect(states.filter((s) => s.status === "ready")).toHaveLength(1);
+    engine.reset();
+    loading = gate();
+    engine.prepare();
+    await waitFor(() => loadModel.mock.calls.length === 3, "a new load");
+    engine.close();
+    engine.prepare();
+    loading.open();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(states.filter((s) => s.status === "ready")).toHaveLength(1);
+    expect(engine.state().status).toBe("idle");
+    expect(loadModel).toHaveBeenCalledTimes(3);
+  });
+
   it("refuses to speak once closed", async () => {
     const { engine } = makeEngine();
     engine.close();
@@ -245,7 +313,7 @@ describe("KokoroReadAloud", () => {
 });
 
 describe("Read aloud through the API", () => {
-  async function setup(readAloud = true) {
+  async function setup(readAloud = true, fail = false) {
     const t = await makeProject();
     const states: ReadAloudState[] = [];
     const host: HostServices = {
@@ -253,7 +321,7 @@ describe("Read aloud through the API", () => {
       openPath: async () => {},
       launch: async () => {},
       speech: new FakeSpeech(() => {}),
-      ...(readAloud ? { readAloud: new FakeReadAloud((s) => states.push(s), { download: 0, speak: 0 }) } : {}),
+      ...(readAloud ? { readAloud: new FakeReadAloud((s) => states.push(s), { download: 0, speak: 0 }, fail) } : {}),
     };
     return { ...t, states, handlers: createHandlers(t.backend, host) };
   }
@@ -265,6 +333,35 @@ describe("Read aloud through the API", () => {
     expect(wav.toString("ascii", 0, 4)).toBe("RIFF");
     expect(states.at(-1)).toEqual({ status: "ready" });
     expect(await handlers.readAloudState()).toEqual({ status: "ready" });
+  });
+
+  it("broadcasts the global switch and releases a prewarmed model until re-enabled", async () => {
+    const { handlers, events, states } = await setup();
+    await handlers.prepareReadAloud();
+    await waitFor(() => states.at(-1)?.status === "ready", "preparation");
+    await handlers.updateSettings({ readAloud: false });
+    expect(await handlers.readAloudState()).toEqual({ status: "idle" });
+    await expect(handlers.prepareReadAloud(true)).rejects.toThrow(/off in Settings/);
+    await handlers.updateSettings({ readAloud: true });
+    expect(events.filter((e) => e.type === "read-aloud-enabled")).toEqual([
+      { type: "read-aloud-enabled", enabled: false },
+      { type: "read-aloud-enabled", enabled: true },
+    ]);
+    expect(states.at(-1)?.status).toBe("idle");
+    await handlers.prepareReadAloud(true);
+    await waitFor(() => states.at(-1)?.status === "ready", "preparation after re-enable");
+  });
+
+  it("doesn't repeat a failed download on background renewals", async () => {
+    const { handlers, states } = await setup(true, true);
+    await handlers.prepareReadAloud();
+    await waitFor(() => states.at(-1)?.status === "failed", "failed download");
+    const count = states.length;
+    await handlers.prepareReadAloud(true);
+    expect(states).toHaveLength(count);
+    await handlers.prepareReadAloud();
+    expect(states.at(-1)?.status).toBe("downloading");
+    await waitFor(() => states.at(-1)?.status === "failed", "explicit retry");
   });
 
   it("refuses while Read aloud is off in Settings, or where there's no engine", async () => {

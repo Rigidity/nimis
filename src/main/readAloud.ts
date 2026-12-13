@@ -1,6 +1,6 @@
 // Read aloud's speech: Kokoro, a small neural text-to-speech model, run on this machine by sherpa-onnx
 // (the sherpa-onnx-node package, a prebuilt native addon). nimis downloads the model from
-// sherpa-onnx's GitHub releases the first time a reply is read, unpacks it into the models folder, and
+// sherpa-onnx's GitHub releases on first use or when auto-read is enabled, unpacks it into the models folder, and
 // loads it in this process: sherpa-onnx loads and speaks on threads of its own, so the backend's event
 // loop isn't held up. The model goes away after a while unused, and comes back on the next reading.
 //
@@ -25,6 +25,8 @@ export interface ReadAloudEngine {
    * being spoken (see NimisApi.readAloud and readingPage).
    */
   speak(text: string, voice: ReadAloudVoice, reading: string): Promise<Buffer>;
+  /** Turned off globally. Cancel work and release the model, allowing a later re-enable. */
+  reset(): void;
   /** Stops any work and frees the model. */
   close(): void;
 }
@@ -93,6 +95,7 @@ export class KokoroReadAloud implements ReadAloudEngine {
   private running: Job | null = null;
   private idleTimer: NodeJS.Timeout | null = null;
   private closed = false;
+  private retiring?: Promise<void>;
 
   constructor(private readonly options: KokoroReadAloudOptions) {}
 
@@ -101,6 +104,7 @@ export class KokoroReadAloud implements ReadAloudEngine {
   }
 
   prepare(): void {
+    if (this.closed) return;
     void this.load().ready.catch(() => {}); // Reported through the state; speak() rejects with it.
     this.touch();
   }
@@ -123,10 +127,18 @@ export class KokoroReadAloud implements ReadAloudEngine {
 
   close(): void {
     this.closed = true;
+    this.reset();
+  }
+
+  reset(): void {
     for (const job of this.queue) job.reject(new Error("Read aloud was stopped."));
     this.queue = [];
     if (this.running) this.running.cancelled = true;
+    // The old download/unpack still owns its temporary files until abort has settled.
+    // Native loading can't be interrupted either. Don't start a second load alongside it.
+    if (this.loaded) this.retiring = this.loaded.ready.then(() => {}, () => {});
     this.unload(new Error("Read aloud was stopped."));
+    if (this.current.status === "failed") this.setState({ status: "idle" });
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = null;
   }
@@ -158,7 +170,9 @@ export class KokoroReadAloud implements ReadAloudEngine {
     if (this.loaded) return this.loaded;
     if (this.closed) throw new Error("Read aloud was stopped.");
     const abort = new AbortController();
-    const loaded: Loaded = { abort, ready: this.start(abort.signal) };
+    const retired = this.retiring;
+    this.retiring = undefined;
+    const loaded: Loaded = { abort, ready: retired ? retired.then(() => this.start(abort.signal)) : this.start(abort.signal) };
     this.loaded = loaded;
     loaded.ready.then(
       () => this.loaded === loaded && this.setState({ status: "ready" }),
@@ -172,6 +186,7 @@ export class KokoroReadAloud implements ReadAloudEngine {
   }
 
   private async start(signal: AbortSignal): Promise<Tts> {
+    signal.throwIfAborted();
     const { modelsDir } = this.options;
     const dir = join(modelsDir, MODEL_NAME);
     this.setState({ status: "loading" });
@@ -206,6 +221,7 @@ export class KokoroReadAloud implements ReadAloudEngine {
   /** Puts off unloading the model. */
   private touch(): void {
     if (this.idleTimer) clearTimeout(this.idleTimer);
+    if (this.closed || !this.loaded) return;
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
       // Not while something waits on it, or while it's still downloading or loading: that would start it over.
