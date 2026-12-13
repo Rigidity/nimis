@@ -66,6 +66,7 @@ import {
   deleteBranch,
   forgetMissingWorktree,
   hasCommit,
+  hasUnmergedBranch,
   headCommit,
   isGitRepo,
   isRegisteredWorktree,
@@ -695,6 +696,7 @@ export class Backend {
   private refreshing: Promise<void> | null = null;
   private refreshAll = false;
   private refreshWanted = new Set<string>();
+  private refreshLinkedOnly = new Set<string>();
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   /** How often the timer looks at every thread's links (see scheduleRefresh); 0 with no timer. */
   private pollInterval = 0;
@@ -3538,7 +3540,9 @@ export class Backend {
     const unchecked = thread.links.filter((l) => pollable(l)).map((l) => l.ref.toLowerCase());
     if (unchecked.length) {
       this.uncheckedSinceSettled.set(threadId, new Set(unchecked));
-      void this.refreshLinks(threadId);
+      // Get the linked PRs' state before a reply can merge one. Discovering
+      // branch PRs can wait for the next regular refresh or the end of the turn.
+      void this.refreshLinks(threadId, true);
     }
   }
 
@@ -3688,6 +3692,12 @@ export class Backend {
     return deletion;
   }
 
+  /** Detached or no longer registered: the last displayed branch isn't a deletion target. */
+  private async cleanupBranch(repo: string, path: string): Promise<string | null> {
+    const target = diskPathKey(path);
+    return (await listWorktrees(repo)).find((w) => diskPathKey(w.path) === target)?.branch ?? null;
+  }
+
   /**
    * Stops the thread's session and removes its worktree (if `remove` names one) and then its branch,
    * unless the branch has unmerged commits; resolves with whether the branch was kept. Refuses, with a
@@ -3695,7 +3705,7 @@ export class Backend {
    * happen leaves the session running, and again once it has stopped. If git gets partway, the thread
    * is left in error without a worktree, saying which files are left, so cleanup leaves it alone.
    */
-  private async stopAndRemoveWorktree(thread: Thread, remove: { repo: string; worktreePath: string } | null): Promise<boolean> {
+  private async stopAndRemoveWorktree(thread: Thread, remove: { repo: string; worktreePath: string } | null): Promise<{ branch: string | null; branchKept: boolean }> {
     const refuseIfAtRisk = async () => {
       const risk = remove && (await workAtRisk(remove.worktreePath));
       if (risk) throw new ThreadKeptError(`The worktree wasn't removed because ${risk}.`);
@@ -3703,11 +3713,13 @@ export class Backend {
     await refuseIfAtRisk();
     // Wait for the session to exit (within reason), so nothing it ran is still writing to the worktree.
     await Promise.race([this.stopRunner(thread.id), new Promise((r) => setTimeout(r, STOP_TIMEOUT_MS))]);
-    if (!remove) return false;
+    if (!remove) return { branch: null, branchKept: false };
     // The session may have written something between the first check and exiting.
     await refuseIfAtRisk();
     try {
-      return (await removeWorktree(remove.repo, remove.worktreePath, thread.branch, forkStart(thread, false))).branchKept;
+      const branch = await this.cleanupBranch(remove.repo, remove.worktreePath);
+      const { branchKept } = await removeWorktree(remove.repo, remove.worktreePath, branch, forkStart(thread, false));
+      return { branch, branchKept };
     } catch (err) {
       if (!(await isRegisteredWorktree(remove.repo, remove.worktreePath).catch(() => true))) {
         // git got partway: it forgot the worktree but couldn't delete every file. Don't run here again.
@@ -3731,13 +3743,17 @@ export class Backend {
     const worktreePath = removeWorktreeToo && project && thread.worktreePath && existsSync(thread.worktreePath) ? thread.worktreePath : null;
     // A thread waiting to be resumed or set up again stays waiting until the delete is done (the
     // resume waits for it).
-    const branchKept = await this.stopAndRemoveWorktree(thread, worktreePath && project ? { repo: project.path, worktreePath } : null);
-    let keptBranch: string | null = branchKept ? thread.branch : null;
+    const { branch, branchKept } = await this.stopAndRemoveWorktree(thread, worktreePath && project ? { repo: project.path, worktreePath } : null);
+    let keptBranch = branchKept ? branch : null;
     if (removeWorktreeToo && project && thread.worktreePath && !worktreePath) {
       // The folder was deleted outside nimis: there are no files to lose, but the branch is still there.
       try {
-        const { branchKept } = await forgetMissingWorktree(project.path, thread.branch, forkStart(thread, false));
-        if (branchKept) keptBranch = thread.branch;
+        const branch = await this.cleanupBranch(project.path, thread.worktreePath);
+        const { branchKept } = await forgetMissingWorktree(project.path, branch, forkStart(thread, false));
+        if (branchKept) keptBranch = branch;
+        // A previous prune may already have dropped this registration. Report an
+        // unmerged last-known branch, but never delete it on that evidence alone.
+        if (!branch && thread.branch && (await hasUnmergedBranch(project.path, thread.branch))) keptBranch = thread.branch;
       } catch (err) {
         throw new ThreadKeptError("Couldn't delete the thread's branch.", errorMessage(err));
       }
@@ -3915,18 +3931,18 @@ export class Backend {
   private async removeSettledWorktreeNow(threadId: string, project: Project): Promise<{ keptBranch: string | null }> {
     const thread = this.mustThread(threadId);
     const worktreePath = thread.worktreePath!;
-    let branchKept: boolean;
+    let branch: string | null, branchKept: boolean;
     try {
-      branchKept = await this.stopAndRemoveWorktree(thread, { repo: project.path, worktreePath });
+      ({ branch, branchKept } = await this.stopAndRemoveWorktree(thread, { repo: project.path, worktreePath }));
     } catch (err) {
       // The thread is being kept either way; say only what happened to the worktree.
       throw new Error(err instanceof ThreadKeptError ? err.reason : errorMessage(err));
     }
-    this.appendEvent(threadId, { kind: "worktree-removed", path: worktreePath, branch: thread.branch, branchKept });
+    this.appendEvent(threadId, { kind: "worktree-removed", path: worktreePath, branch, branchKept });
     // Cleanup can delete the thread later as usual: it has no worktree left to refuse over.
-    this.update(threadId, { worktreePath: null, cleanupBlocked: null, updatedAt: this.store.getThread(threadId)?.updatedAt ?? thread.updatedAt });
+    this.update(threadId, { branch: branch ?? thread.branch, worktreePath: null, cleanupBlocked: null, updatedAt: this.store.getThread(threadId)?.updatedAt ?? thread.updatedAt });
     this.changes.forget(threadId);
-    return { keptBranch: branchKept ? thread.branch : null };
+    return { keptBranch: branchKept ? branch : null };
   }
 
   /** See NimisApi.pruneMissingWorktrees. */
@@ -4525,21 +4541,25 @@ export class Backend {
    * threads whose PRs were seen being merged or closed, once they're idle (see autoSettle). Checks
    * never overlap; one asked for meanwhile runs after. Never rejects.
    */
-  refreshLinks(threadId?: string): Promise<void> {
+  refreshLinks(threadId?: string, linkedOnly = false): Promise<void> {
     if (this.quitting) return Promise.resolve();
     if (threadId === undefined) this.refreshAll = true;
+    else if (linkedOnly) this.refreshLinkedOnly.add(threadId);
     else this.refreshWanted.add(threadId);
     this.refreshing ??= this.refreshLoop();
     return this.refreshing;
   }
 
   private async refreshLoop(): Promise<void> {
-    while (!this.quitting && (this.refreshAll || this.refreshWanted.size)) {
-      const only = this.refreshAll ? undefined : new Set(this.refreshWanted);
-      this.refreshAll = false;
-      this.refreshWanted.clear();
+    while (!this.quitting && (this.refreshLinkedOnly.size || this.refreshAll || this.refreshWanted.size)) {
+      // Reopened threads need their baseline before any queued Git lookups.
+      const linkedOnly = this.refreshLinkedOnly.size > 0;
+      const wanted = linkedOnly ? this.refreshLinkedOnly : this.refreshWanted;
+      const only = !linkedOnly && this.refreshAll ? undefined : new Set(wanted);
+      if (!linkedOnly) this.refreshAll = false;
+      wanted.clear();
       try {
-        await this.refreshNow(only);
+        await this.refreshNow(only, linkedOnly);
       } catch (err) {
         console.warn(`[nimis] Couldn't check linked issues and PRs: ${errorMessage(err)}`);
       }
@@ -4551,10 +4571,29 @@ export class Backend {
     this.retimeRefresh();
   }
 
-  private async refreshNow(only: Set<string> | undefined): Promise<void> {
-    if (this.githubAsker.unavailable) return;
-    const autoLink = this.getSettings().autoLink;
+  private async refreshNow(only: Set<string> | undefined, linkedOnly: boolean): Promise<void> {
     const threads = this.store.listThreads().filter((t) => t.settledAt === null && !this.deleting.has(t.id) && (!only || only.has(t.id)));
+    // One local Git read per project, even when GitHub or automatic linking is off.
+    const branches = new Map<string, Map<string, string | null>>();
+    for (const thread of threads) {
+      if (linkedOnly || !thread.worktreePath || !thread.branch) continue;
+      const project = this.store.getProject(thread.projectId);
+      if (!project) continue;
+      let byPath = branches.get(project.path);
+      if (!byPath) {
+        const entries = await listWorktrees(project.path).catch(() => []);
+        if (this.quitting) return;
+        byPath = new Map(entries.map((w) => [diskPathKey(w.path), w.branch]));
+        branches.set(project.path, byPath);
+      }
+      const branch = byPath.get(diskPathKey(thread.worktreePath));
+      if (!branch || branch === thread.branch) continue;
+      const latest = this.store.getThread(thread.id);
+      if (latest?.worktreePath !== thread.worktreePath || this.deleting.has(thread.id)) continue;
+      this.update(thread.id, { branch, updatedAt: latest.updatedAt });
+    }
+    if (this.githubAsker.unavailable) return;
+    const autoLink = !linkedOnly && this.getSettings().autoLink;
     // What to ask about each repository, by lowercase "owner/repo".
     const asks = new Map<string, { repo: string; cwd: string; numbers: Set<number>; heads: Set<string> }>();
     const ask = (repo: string, cwd: string) => {
@@ -4564,7 +4603,9 @@ export class Backend {
     };
     /** The threads asked about, with the repository their branch's PRs are in. */
     const asked = new Map<string, { branchRepo: string | null }>();
-    for (const thread of threads) {
+    for (const { id } of threads) {
+      const thread = this.store.getThread(id);
+      if (!thread || thread.settledAt !== null || this.deleting.has(id)) continue;
       const project = this.store.getProject(thread.projectId);
       if (!project) continue;
       for (const link of thread.links) {

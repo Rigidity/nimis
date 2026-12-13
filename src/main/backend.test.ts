@@ -349,13 +349,19 @@ describe("worktree threads", () => {
       return { thread, ...t.thread(thread.id)! };
     };
     const merged = await make();
+    const alreadyPruned = await make();
     const ownWork = await make();
     commit(ownWork.worktreePath!, "work.txt", "work\n");
     rmSync(merged.worktreePath!, { recursive: true });
+    rmSync(alreadyPruned.worktreePath!, { recursive: true });
     rmSync(ownWork.worktreePath!, { recursive: true });
 
     expect(await t.backend.deleteThread(merged.thread.id, true)).toEqual({ keptBranch: null });
     expect(sh(repo, "branch", "--list", merged.branch!)).toBe("");
+    // The first prune dropped both other registrations. Never delete by remembered
+    // name alone, or warn about unmerged work on a branch that has none.
+    expect(await t.backend.deleteThread(alreadyPruned.thread.id, true)).toEqual({ keptBranch: null });
+    expect(sh(repo, "branch", "--list", alreadyPruned.branch!)).toContain(alreadyPruned.branch!);
     expect(await t.backend.deleteThread(ownWork.thread.id, true)).toEqual({ keptBranch: ownWork.branch });
     expect(sh(repo, "branch", "--list", ownWork.branch!)).toContain(ownWork.branch!);
     expect(sh(repo, "worktree", "list").split("\n")).toHaveLength(1);
@@ -3102,6 +3108,32 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
+  it("follows renames and switches for branch PRs, retaining the last branch on detach only for display and lookup", async () => {
+    const t = await ghProject();
+    const id = await t.start();
+    const path = t.thread(id)!.worktreePath!;
+    sh(path, "branch", "-m", "test/renamed");
+    const first = t.github.openPr("test/renamed", "First");
+    await t.backend.refreshLinks(id);
+    expect(t.thread(id)!.branch).toBe("test/renamed");
+    expect(t.link(id, `acme/app#${first.number}`)).toMatchObject({ role: "implementing" });
+
+    sh(path, "switch", "-c", "test/next");
+    const next = t.github.openPr("test/next", "Next");
+    await t.backend.refreshLinks();
+    expect(t.thread(id)!.branch).toBe("test/next");
+    expect(t.link(id, `acme/app#${next.number}`)).toMatchObject({ role: "implementing" });
+    expect(t.link(id, `acme/app#${first.number}`)).toBeDefined();
+
+    sh(path, "switch", "--detach");
+    await t.backend.refreshLinks(id);
+    expect(t.thread(id)!.branch).toBe("test/next");
+    expect(t.github.queries.at(-1)?.heads).toEqual(["test/next"]);
+    await t.backend.deleteThread(id, true);
+    expect(sh(t.clone, "branch", "--list", "test/next")).toContain("test/next");
+    t.backend.shutdown();
+  });
+
   it("links the PR opened from a thread's branch as implementing, upgrading a reviewing link to it", async () => {
     const t = await ghProject();
     const id = await t.start();
@@ -3236,17 +3268,42 @@ describe("link status and auto-settle", () => {
   it("settles a thread taken back from settled for a merge seen after that, as when a reply merges it", async () => {
     const t = await ghProject();
     const id = await t.start("openpr");
+    await waitFor(() => t.github.queries.length > 0, "the check after the turn");
     await t.backend.settleThread(id);
+    t.github.queries.length = 0;
     // Replying takes it back; the check that starts then finds the PR still open, and the turn merges it.
     t.backend.sendMessage(id, "mergepr");
     await waitFor(() => t.thread(id)!.settledAt !== null, "the thread to settle again");
+    expect(t.github.queries[0]).toMatchObject({ numbers: [t.pr(id).number], heads: [] });
     expect(t.settledBy(id)).toEqual([[`${t.pr(id).ref} merged`]]);
+    t.backend.shutdown();
+  });
+
+  it("checks reopened threads before a queued full refresh, even behind a slow answer", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    await t.backend.settleThread(id);
+    const other = await t.start("other");
+    await t.backend.refreshLinks(other);
+    t.github.queries.length = 0;
+    let release!: () => void;
+    t.github.hold = new Promise((r) => (release = r));
+    const slow = t.backend.refreshLinks(other);
+    await waitFor(() => t.github.queries.length > 0, "the slow check to start");
+    void t.backend.refreshLinks();
+    t.backend.unsettleThread(id);
+    t.github.hold = null;
+    release();
+    await slow;
+    expect(t.github.queries[1]).toMatchObject({ numbers: [t.pr(id).number], heads: [] });
+    expect(t.github.queries[2]?.heads).toContain(t.thread(id)!.branch);
     t.backend.shutdown();
   });
 
   it("doesn't let a slow answer from before a merge undo the merge the thread saw meanwhile", async () => {
     const t = await ghProject();
     const id = await t.start("openpr");
+    await waitFor(() => t.github.queries.length > 0, "the check after the turn");
     const { ref } = t.pr(id);
     const states: (string | null)[] = [];
     let release!: () => void;

@@ -490,11 +490,24 @@ export interface BranchStart {
   justMade?: boolean;
 }
 
+/** A previous prune can leave only a last-known name. Check for unmerged work without deleting anything. */
+export async function hasUnmergedBranch(repo: string, branch: string): Promise<boolean> {
+  const remote = await defaultRemote(repo);
+  const ref = remote && await remoteDefaultRef(repo, remote);
+  try {
+    return !!(await git(repo, "rev-list", "-1", `refs/heads/${branch}`, "--not", "HEAD", ...(ref ? [ref] : [])));
+  } catch {
+    return false; // The branch may already be gone.
+  }
+}
+
 /** Deletes a worktree's branch unless it has commits that aren't merged anywhere (see BranchStart for `startedAt`). */
 export async function deleteBranch(repo: string, branch: string | null, startedAt?: BranchStart): Promise<{ branchKept: boolean }> {
   if (!branch) return { branchKept: false };
   try {
-    // -d: git refuses if the branch isn't merged into HEAD (or its upstream).
+    // A switched branch may track its own pushed tip. Git -d alone would then
+    // delete it even if it hasn't been merged into the main checkout.
+    await git(repo, "merge-base", "--is-ancestor", `refs/heads/${branch}`, "HEAD");
     await git(repo, "branch", "-d", branch);
     return { branchKept: false };
   } catch {
@@ -505,7 +518,7 @@ export async function deleteBranch(repo: string, branch: string | null, startedA
     const ref = remote ? await remoteDefaultRef(repo, remote) : null;
     if (ref) {
       try {
-        await git(repo, "merge-base", "--is-ancestor", branch, ref);
+        await git(repo, "merge-base", "--is-ancestor", `refs/heads/${branch}`, ref);
         await git(repo, "branch", "-D", branch);
         return { branchKept: false };
       } catch {
