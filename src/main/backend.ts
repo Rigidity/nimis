@@ -3,6 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { GITHUB_URL_TARGET } from "@shared/links";
 import {
   type ApprovalRequest,
   type AttachmentUpload,
@@ -4144,12 +4145,24 @@ export class Backend {
   async addLink(threadId: string, target: string, role?: LinkRole, source: Exclude<LinkSource, "auto"> = "user"): Promise<ThreadLink> {
     const thread = this.mustThread(threadId);
     const ctx = await this.linkContext(thread.projectId);
-    const found = parseLinkTarget(target, ctx);
+    let found = parseLinkTarget(target, ctx);
     if (!found) {
       if (!ctx.repo && /^#\d+$/.test(target.trim())) {
         throw new Error(`This project has no GitHub remote to look up ${target.trim()} in. Use owner/repo${target.trim()} or the URL.`);
       }
       throw new Error(`"${target.trim()}" isn't a GitHub issue or PR, or a Jira ticket. Use a URL, owner/repo#12, #12 or a key like ABC-123.`);
+    }
+    // A number alone can name a PR. Keep the issue fallback for refresh to correct if offline.
+    if (found.kind === "github-issue" && !GITHUB_URL_TARGET.test(target.trim())) {
+      const ref = parseGitHubRef(found.ref);
+      const project = this.store.getProject(thread.projectId);
+      if (project && ref && isIssueNumber(ref.number)) {
+        const answer = await this.githubAsker.ask(ref.repo, project.path, [ref.number], []);
+        if (answer?.items[ref.number]?.kind === "github-pr") {
+          // Keep the parsed key for mergeLink and findLink, even for a padded number like #012.
+          found = { ...githubLink(ref.repo, "github-pr", ref.number), ref: found.ref };
+        }
+      }
     }
     if (found.kind === "jira" && found.url) this.learnJiraSite(normalizeJiraSite(found.url));
     const link = this.saveLinks(threadId, [{ ...found, role }], source)[0];
