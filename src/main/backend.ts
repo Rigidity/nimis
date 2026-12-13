@@ -100,7 +100,7 @@ import {
   type ToolCall,
 } from "./links";
 import { NIMIS_NOTE, prActivity, prActivityMessage, withKnownConflicts } from "./prActivity";
-import { type Notification, normalizeNtfyTopic, sendNtfy } from "./ntfy";
+import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
 import { ASSISTANT_TITLE, defaultAssistantFolder, prepareAssistantFolder } from "./assistant";
 import { addToWatchNote, isWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
 import { nimisMcp, RELAUNCH_TOOL } from "./mcp";
@@ -1328,8 +1328,12 @@ export class Backend {
     }
     if (patch.ntfyTopic !== undefined) {
       const topic = normalizeNtfyTopic(patch.ntfyTopic);
-      if (topic === null) throw new Error(`"${patch.ntfyTopic}" isn't an ntfy topic. Use its address, like "https://ntfy.sh/your-topic", or just the topic's name.`);
+      if (topic === null) throw new Error(`That isn't an ntfy topic. Use its address, like "https://ntfy.sh/your-topic", or just the topic's name; a user name and password go in the access token.`);
       patch = { ...patch, ntfyTopic: topic };
+    }
+    if (patch.ntfyToken !== undefined) {
+      if (!validNtfyToken(patch.ntfyToken)) throw new Error(INVALID_TOKEN);
+      patch = { ...patch, ntfyToken: patch.ntfyToken.trim() };
     }
     let jiraSite: string | null = null;
     if (patch.jiraSite !== undefined) {
@@ -1592,7 +1596,7 @@ export class Backend {
   /** Sends a test notification to `topic`, for the user checking Settings before saving them. */
   async testNotification(topic: string, token: string): Promise<void> {
     const url = normalizeNtfyTopic(topic);
-    if (!url) throw new Error(url === "" ? "Enter an ntfy topic first." : `"${topic}" isn't an ntfy topic. Use its address, like "https://ntfy.sh/your-topic", or just the topic's name.`);
+    if (!url) throw new Error(url === "" ? "Enter an ntfy topic first." : `That isn't an ntfy topic. Use its address, like "https://ntfy.sh/your-topic", or just the topic's name; a user name and password go in the access token.`);
     await sendNtfy(url, token, { title: "nimis", message: "Notifications from your assistant will show up like this." }, this.options.fetch);
   }
 

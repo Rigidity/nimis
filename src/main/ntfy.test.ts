@@ -7,7 +7,7 @@ describe("ntfy topics", () => {
     expect(normalizeNtfyTopic("my-topic_1")).toBe("https://ntfy.sh/my-topic_1");
     expect(normalizeNtfyTopic("https://ntfy.example.com/alerts/")).toBe("https://ntfy.example.com/alerts");
     expect(normalizeNtfyTopic("http://mac.tailnet.ts.net:8080/ntfy/jarvis")).toBe("http://mac.tailnet.ts.net:8080/ntfy/jarvis");
-    for (const bad of ["https://ntfy.sh/", "ftp://ntfy.sh/a", "https://ntfy.sh/a?x=1", "two words", "https://ntfy.sh/a b"]) expect(normalizeNtfyTopic(bad)).toBeNull();
+    for (const bad of ["https://ntfy.sh/", "ftp://ntfy.sh/a", "https://ntfy.sh/a?x=1", "two words", "https://ntfy.sh/a b", "https://phil:pw@ntfy.example.com/a"]) expect(normalizeNtfyTopic(bad)).toBeNull();
   });
 });
 
@@ -25,6 +25,14 @@ describe("sending to ntfy", () => {
     expect(root).toBe("https://ntfy.sh/");
     expect(plain.headers).toEqual({ "content-type": "application/json" });
     expect(JSON.parse(String(plain.body))).toEqual({ topic: "alerts", message: "Hi", priority: 3 });
+  });
+
+  it("won't send a token that can't go in a header, and doesn't repeat it", async () => {
+    const fetch = vi.fn(async () => new Response("{}", { status: 200 }));
+    const error = await sendNtfy("https://ntfy.sh/a", "tk_se\ncret", { message: "x" }, fetch).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).not.toContain("cret");
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("says why when ntfy refuses it or can't be reached", async () => {

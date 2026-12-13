@@ -131,6 +131,7 @@ describe("the assistant", () => {
     // Not set up yet: the assistant is told to say it in its reply instead.
     expect(await t.call(assistant.id, "notify_user", { message: "Done." })).toMatchObject({ error: true, text: expect.stringMatching(/hasn't set up phone notifications/) });
     await expect(t.backend.updateSettings({ ntfyTopic: "not a topic" })).rejects.toThrow(/isn't an ntfy topic/);
+    await expect(t.backend.updateSettings({ ntfyToken: "tk one" })).rejects.toThrow(/access token has spaces/);
     await t.backend.updateSettings({ ntfyTopic: "jarvis-7f3k", ntfyToken: "tk_1" });
     expect(t.backend.getSettings().ntfyTopic).toBe("https://ntfy.sh/jarvis-7f3k");
 

@@ -424,7 +424,7 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
       // long to the background, ending the turn before the answer.
       keepInForeground: true,
       // Only the assistant notifies the user (see Backend.notifyUser); other threads aren't offered it.
-      tools: entries.filter(([name]) => name !== "notify_user" || backend.listThreads().some((t) => t.id === threadId && t.assistant)).map(([name, d]) => ({
+      tools: entries.filter(([name]) => name !== "notify_user" || backend.getThread(threadId)?.assistant).map(([name, d]) => ({
         name,
         description: d.description,
         shape: d.shape,

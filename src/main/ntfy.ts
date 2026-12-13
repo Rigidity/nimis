@@ -33,9 +33,19 @@ export function normalizeNtfyTopic(input: string): string | null {
     return null;
   }
   const topic = url.pathname.split("/").filter(Boolean).at(-1);
+  // A user name and password in the address would be dropped from it: they go in the access token instead.
+  if (url.username || url.password) return null;
   if ((url.protocol !== "https:" && url.protocol !== "http:") || !topic || !/^[\w-]{1,64}$/.test(topic) || url.search || url.hash) return null;
   return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
 }
+
+/** Whether `token` can go in an Authorization header: printable ASCII with no spaces (empty for none). */
+export function validNtfyToken(token: string): boolean {
+  return /^[\x21-\x7e]*$/.test(token.trim());
+}
+
+/** Why a token won't do, without repeating it: it would end up in error messages an agent reads. */
+export const INVALID_TOKEN = "The ntfy access token has spaces or characters a token can't have. Paste it again.";
 
 /**
  * Publishes `n` to the topic at `topicUrl` (see normalizeNtfyTopic), as JSON so titles and messages
@@ -48,6 +58,8 @@ export async function sendNtfy(topicUrl: string, token: string, n: Notification,
   // JSON goes to the server's root (under any path it's served from), naming the topic in the body.
   const root = `${url.origin}/${parts.map((p) => `${p}/`).join("")}`;
   const body = { topic, message: n.message, ...(n.title ? { title: n.title } : {}), priority: PRIORITY[n.priority ?? "default"] };
+  // Checked here, before the request, so the token never shows up in an error from it.
+  if (!validNtfyToken(token)) throw new Error(INVALID_TOKEN);
   let res: Response;
   try {
     res = await fetchImpl(root, {
