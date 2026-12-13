@@ -91,6 +91,9 @@ export class ReadAloudPlayer {
   private audio: PlayerAudio | null = null;
   /** The current reading's pieces, spoken or being spoken, by index. */
   private urls = new Map<number, Promise<string>>();
+  private readonly ready = new Set<number>();
+  /** Only the queue head's first WAV. No object URL until it becomes active. */
+  private prefetch?: { reading: Reading; wav?: Promise<string> };
   /** The address the audio element is playing a piece from, to tell its events from the silence's. */
   private playing: string | null = null;
   private unlocked = false;
@@ -125,7 +128,13 @@ export class ReadAloudPlayer {
     const prefs = { ...this.state.prefs, ...patch };
     saveReadAloudPrefs(this.deps.storage, prefs);
     if (this.audio) this.audio.playbackRate = prefs.rate;
-    this.set({ prefs });
+    const head = this.prefetch?.reading;
+    if (head && prefs.voice !== this.state.prefs.voice) {
+      // A new id lets the Mac cancel the old voice instead of queuing behind it.
+      this.set({ prefs, queued: [{ ...head, id: this.readingId(head) }, ...this.state.queued.slice(1)] });
+    } else {
+      this.set({ prefs });
+    }
   }
 
   /**
@@ -143,6 +152,10 @@ export class ReadAloudPlayer {
     );
   }
 
+  private readingId({ threadId, seq }: Pick<Reading, "threadId" | "seq">): string {
+    return `${this.deps.page}/${threadId}:${seq}:${++this.count}`;
+  }
+
   /**
    * Reads a reply: at once, in place of whatever's being read, or (`queue`, for auto-read) after it
    * and what's already waiting. Call it from a tap or click unless it's queued.
@@ -152,7 +165,7 @@ export class ReadAloudPlayer {
     const pieces = speechPieces(speakableText(reply.text), (index) => paragraphStarts.add(index));
     if (!pieces.length) return;
     const reading: Reading = {
-      id: `${this.deps.page}/${reply.threadId}:${reply.seq}:${++this.count}`,
+      id: this.readingId(reply),
       threadId: reply.threadId,
       seq: reply.seq,
       title: reply.title,
@@ -166,6 +179,9 @@ export class ReadAloudPlayer {
     }
     this.interruptMusic();
     if (!queue) this.unlock();
+    // A manual selection can promote the same request, including while it's in flight.
+    const head = this.prefetch?.reading;
+    if (head && same(head) && head.pieces[0] === pieces[0]) reading.id = head.id;
     this.start(reading, this.state.queued.filter((r) => !same(r)));
   }
 
@@ -214,19 +230,20 @@ export class ReadAloudPlayer {
     const queued = this.state.queued.filter((r) => !gone(r));
     // The last piece already ended and the queue emptied during its gap (possibly paused).
     if (reading && !queued.length && index + 1 === reading.pieces.length && !loading && !this.playing) return this.stop();
+    if (reading && gone(reading)) return this.next(queued);
     if (queued.length !== this.state.queued.length) this.set({ queued });
-    if (reading && gone(reading)) this.next();
   }
 
   private start(reading: Reading, queued: Reading[], paused = false): void {
+    const wav = this.prefetch?.reading.id === reading.id ? this.prefetch.wav : undefined;
     this.clear();
     this.set({ reading, index: 0, loading: true, paused, queued });
-    void this.playPiece(0);
+    void this.playPiece(0, wav);
   }
 
   /** On to the next reading waiting, or done. */
-  private next(): void {
-    const [following, ...rest] = this.state.queued;
+  private next(queued = this.state.queued): void {
+    const [following, ...rest] = queued;
     if (following) this.start(following, rest, this.state.paused);
     else this.stop();
   }
@@ -252,19 +269,26 @@ export class ReadAloudPlayer {
     }, delay);
   }
 
-  private async playPiece(index: number): Promise<void> {
+  private async playPiece(index: number, wav?: Promise<string>): Promise<void> {
     this.cancelGap();
     const generation = ++this.generation;
     const reading = this.state.reading!;
     this.audio?.pause();
     this.playing = null;
     this.set({ index, loading: true });
-    const current = this.piece(reading, index);
-    // The ones after it are asked for now too, after it, so the Mac speaks them straight after it.
-    for (let i = index + 1; i <= index + LOOKAHEAD && i < reading.pieces.length; i++) void this.piece(reading, i).catch(() => {});
+    this.trim();
+    // A promoted request might still need a retry. Keep that retry ahead of
+    // lookahead on the serial speaker, including when Back restarts piece zero.
+    const defer = index === 0 && (wav !== undefined || this.urls.has(0));
+    const current = this.piece(reading, index, wav);
+    const lookAhead = () => {
+      for (let i = index + 1; i <= index + LOOKAHEAD && i < reading.pieces.length; i++) void this.piece(reading, i).catch(() => {});
+    };
+    if (!defer) lookAhead();
     let url: string;
     try {
       url = await current;
+      if (defer && generation === this.generation) lookAhead();
       if (this.music) await this.music;
     } catch (err) {
       // A reading that was stopped or replaced meanwhile doesn't matter any more.
@@ -302,15 +326,55 @@ export class ReadAloudPlayer {
     }
   }
 
-  /** The piece at `index`, spoken (or being spoken) by the Mac, as an address to play. */
-  private piece(reading: Reading, index: number): Promise<string> {
-    let url = this.urls.get(index);
-    if (!url) {
-      url = this.deps.speak(reading.pieces[index]!, this.state.prefs.voice, reading.id).then((b64) => this.deps.audioUrl(b64));
-      this.urls.set(index, url);
-      // A failure is reported by playPiece when the piece's turn comes; it's spoken again then.
-      url.catch(() => this.urls.get(index) === url && this.urls.delete(index));
+  private prefetchNext(): void {
+    const { reading, queued: [head], index, loading, prefs } = this.state;
+    if (this.prefetch || !head || !reading || loading) return;
+    // A different reading id cancels this page's outstanding work on the Mac. Wait for
+    // all requests to settle and every remaining piece to be ready, even after a skip.
+    if (this.ready.size !== this.urls.size || reading.pieces.length > index + LOOKAHEAD + 1) return;
+    for (let i = index; i < reading.pieces.length; i++) if (!this.ready.has(i)) return;
+    const wav = this.deps.speak(head.pieces[0]!, prefs.voice, head.id);
+    this.prefetch = { reading: head, wav };
+    // Remember the attempt without retrying on every state change. On promotion a
+    // known failure requests piece zero normally, ahead of its own lookahead.
+    wav.catch(() => {
+      if (this.prefetch?.wav === wav) this.prefetch.wav = undefined;
+    });
+  }
+
+  /** Keep a short Back buffer as well as the lookahead. Leave pending requests shareable. */
+  private trim(): void {
+    for (const index of this.ready) {
+      if (Math.abs(index - this.state.index) <= LOOKAHEAD) continue;
+      this.ready.delete(index);
+      void this.urls.get(index)!.then((url) => this.deps.releaseUrl(url));
+      this.urls.delete(index);
     }
+  }
+
+  /** The piece at `index`, spoken (or being spoken) by the Mac, as an address to play. */
+  private piece(reading: Reading, index: number, wav?: Promise<string>): Promise<string> {
+    const cached = this.urls.get(index);
+    if (cached) return cached;
+    const speak = () => this.deps.speak(reading.pieces[index]!, this.state.prefs.voice, reading.id);
+    // A speculative failure (including cancellation by Back) gets one normal attempt
+    // on promotion. Never restart synthesis for a reading that's since been replaced.
+    const source = wav?.catch((err) => {
+      if (reading !== this.state.reading || index !== this.state.index) throw err;
+      return speak();
+    }) ?? speak();
+    const url = source.then((data) => this.deps.audioUrl(data));
+    this.urls.set(index, url);
+    url.then(() => {
+      if (this.urls.get(index) !== url) return;
+      this.ready.add(index);
+      this.trim();
+      this.prefetchNext();
+    }, () => {
+      if (this.urls.get(index) !== url) return;
+      this.urls.delete(index);
+      this.prefetchNext();
+    });
     return url;
   }
 
@@ -322,6 +386,7 @@ export class ReadAloudPlayer {
     this.playing = null;
     for (const url of this.urls.values()) url.then((u) => this.deps.releaseUrl(u), () => {});
     this.urls = new Map();
+    this.ready.clear();
   }
 
   private element(): PlayerAudio {
@@ -372,6 +437,8 @@ export class ReadAloudPlayer {
   private set(patch: Partial<PlayerState>): void {
     const before = this.state;
     this.state = { ...before, ...patch };
+    if (this.prefetch?.reading !== this.state.queued[0]) this.prefetch = undefined;
+    this.prefetchNext();
     // The lock screen follows every change, a pause from anywhere included, or it would offer Pause on paused audio.
     if (this.state.reading !== before.reading || this.state.index !== before.index || this.state.paused !== before.paused) this.updateSession();
     for (const listener of this.listeners) listener();
