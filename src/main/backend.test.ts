@@ -1848,6 +1848,20 @@ describe("plan usage", () => {
 });
 
 describe("settings", () => {
+  it("collapses tools when the setting is missing and remembers either choice across restarts", async () => {
+    const dir = tempDir();
+    const first = await makeBackend(dir);
+    await first.backend.updateSettings({ autoTitle: false });
+    first.backend.shutdown();
+
+    for (const expected of [true, false, true]) {
+      const { backend } = await makeBackend(dir);
+      expect(backend.getSettings()).toMatchObject({ autoTitle: false, collapseToolCalls: expected });
+      await backend.updateSettings({ collapseToolCalls: !expected });
+      backend.shutdown();
+    }
+  });
+
   it("rejects a branch prefix git can't use", async () => {
     const t = await makeBackend(tempDir());
     await expect(t.backend.updateSettings({ branchPrefix: "bad prefix/" })).rejects.toThrow(/branch name/);

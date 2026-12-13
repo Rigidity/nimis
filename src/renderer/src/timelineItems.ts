@@ -498,6 +498,11 @@ export function toolCallState(tool: ToolItem, awaitingApproval: boolean, live: b
   return tool.result.isError ? "output-error" : "output-available";
 }
 
+/** A pending decision shows its input unless the user has already toggled this call. */
+export function toolCallOpen(id: string, view: { toolOverrides: ReadonlyMap<string, boolean>; collapseToolCalls: boolean }, needsInput: boolean): boolean {
+  return view.toolOverrides.get(id) ?? (!view.collapseToolCalls || needsInput);
+}
+
 /** What a resumed row says about why nimis picked the thread up again. */
 export function resumedLabel(item: { lostTasks?: LostTask[]; turnEnded?: boolean }): string {
   if (item.turnEnded) return "nimis restarted, which ended this thread's background tasks, and picked it up again";

@@ -777,6 +777,8 @@ export interface Settings {
   defaultEffort: EffortLevel;
   /** Name threads from what they're about, and rename them as the work moves on. */
   autoTitle: boolean;
+  /** Start tool calls with their input and output hidden. */
+  collapseToolCalls: boolean;
   /** The most words a generated thread name may have. */
   titleMaxWords: number;
   /** Delete settled threads (with their worktrees and branches, if no work would be lost) after a while. */

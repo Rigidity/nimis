@@ -1880,6 +1880,7 @@ const ThreadView = memo(function ThreadView({
             onOpenAgent={onOpenAgent}
             agentPanel={panel === "agent" ? agentTargets : null}
             title={thread.title}
+            collapseToolCalls={settings?.collapseToolCalls ?? true}
             readAloud={!!settings?.readAloud}
           />
           </Profiler>
@@ -2432,7 +2433,7 @@ const SETTINGS_SECTIONS = [
   { id: "general", label: "General", icon: SlidersHorizontal, description: "Where worktrees go and what opens them." },
   { id: "assistant", label: "Assistant", icon: Sparkles, description: "One long-lived thread to talk to, which hands work to other threads and follows them." },
   { id: "new-threads", label: "New threads", icon: MessageSquarePlus, description: "What new threads start with. Each thread can change them." },
-  { id: "threads", label: "Threads", icon: MessagesSquare, description: "Naming, snoozing and cleaning up threads." },
+  { id: "threads", label: "Threads", icon: MessagesSquare, description: "Tool calls, naming, snoozing and cleanup." },
   { id: "github", label: "GitHub & Jira", icon: GitPullRequest, description: "Linking threads to issues, PRs and tickets, and following up on them." },
   { id: "notifications", label: "Notifications", icon: Bell, description: "When a thread needs you, and the assistant's notifications to your phone." },
   { id: "usage", label: "Usage", icon: Gauge, description: "Plan limits, and where usage went." },
@@ -2630,6 +2631,14 @@ function SettingsView({
         return (
           <>
             <Card className="gap-0 py-0">
+              <SettingRow
+                id="collapse-tool-calls"
+                title="Collapse tool calls by default"
+                description="Select a tool call to show or hide its input and output. Calls that need approval open automatically."
+                compact
+              >
+                <Checkbox id="collapse-tool-calls" checked={draft.collapseToolCalls} onCheckedChange={(v) => set("collapseToolCalls", v === true)} />
+              </SettingRow>
               <SettingRow
                 id="auto-title"
                 title="Name threads automatically"

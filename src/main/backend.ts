@@ -364,6 +364,7 @@ export const DEFAULT_SETTINGS: Settings = {
   bypassAsks: "ask",
   defaultEffort: "medium",
   autoTitle: true,
+  collapseToolCalls: true,
   titleMaxWords: 4,
   cleanUpSettled: true,
   cleanUpSettledAfterHours: 72,
