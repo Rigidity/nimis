@@ -247,10 +247,12 @@ const TOOLS = {
 
   notify_user: def({
     description:
-      "Sends the user a notification on their phone, for when something needs them or work they asked for is done and they may be away. They may read it on glasses or hear it, so keep it short: what happened and anything they need to do, in a sentence or two. Don't notify about routine progress; your replies are there for that. Only the assistant has this.",
+      "Sends a phone notification when the user may be away. Surface blockers and decisions promptly, or report completion of work they requested. Skip routine progress and duplicate acknowledgments. Only the assistant has this.",
     shape: {
-      message: z.string().min(1).max(1000).describe("What to tell them, in a sentence or two."),
-      title: z.string().max(80).optional().describe("A few words that say what it's about."),
+      message: z.string().min(1).max(1000).describe(
+        "They may hear this without the title. Lead with the project and task, then give the outcome or ask for the decision in one or two sentences. Keep related news together. Link PRs by descriptive title with the number last. For example, “In nimis, phone pairing needs a new code. Can you open Settings?”",
+      ),
+      title: z.string().max(80).optional().describe("The project and task in a few words."),
       priority: z.enum(NOTIFY_PRIORITIES).optional().describe('"high" for something that needs them soon, "low" for news that can wait. Default "default".'),
     },
     run: async ({ backend, self }, { message, title, priority }) => {
