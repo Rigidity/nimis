@@ -496,12 +496,13 @@ interface DiskEntry {
 }
 
 /**
- * The repository and number of a GitHub link worth asking GitHub about: one not yet merged or closed,
- * with a number GitHub could have (one it can't would fail the whole repository's query). Else null.
+ * Skip finished links, except that a closed PR with automatic review can reopen.
+ * An impossible number would fail the whole repository's query.
  */
 function pollable(link: ThreadLink): { repo: string; number: number } | null {
   const item = parseGitHubRef(link.ref);
-  return item && isIssueNumber(item.number) && !DONE_STATES.has(link.state) ? item : null;
+  const mayReopen = link.state === "closed" && link.reviewHead !== undefined;
+  return item && isIssueNumber(item.number) && (!DONE_STATES.has(link.state) || mayReopen) ? item : null;
 }
 
 /**
@@ -3083,7 +3084,9 @@ export class Backend {
     }
     // Discard deferred pushes even if nimis restarts before the thread is taken back.
     for (const link of thread.links) {
-      if (link.reviewHead !== undefined) this.store.saveLink({ ...link, dismissed: false, reviewHead: "" });
+      if (link.reviewHead === undefined) continue;
+      this.changedDuringCheck?.add(`${threadId} ${link.ref.toLowerCase()}`);
+      this.store.saveLink({ ...link, dismissed: false, reviewHead: "" });
     }
     // Settling isn't activity, so the thread keeps its age. A settled thread isn't snoozed: it stays settled.
     this.update(threadId, { settledAt: this.now(), cleanupBlocked: null, snoozedUntil: null, attentionAt: null, updatedAt: thread.updatedAt });
@@ -3886,13 +3889,19 @@ export class Backend {
   }
 
   /** User opt-in per link. Pin the reviewing role against later automatic detection. */
-  setAutoReview(threadId: string, linkId: string, on: boolean): void {
+  async setAutoReview(threadId: string, linkId: string, on: boolean): Promise<void> {
     const link = this.mustLink(threadId, linkId);
     if (typeof on !== "boolean") throw new Error("Automatic re-review must be on or off.");
     if (link.dismissed || link.kind !== "github-pr" || link.role !== "reviewing") throw new Error("Choose a linked PR this thread is reviewing.");
+    if (on && link.state === "merged") throw new Error("This PR has already merged.");
     if ((link.reviewHead !== undefined) === on) return;
-    this.store.saveLink({ ...link, source: "user", reviewHead: on ? link.pr?.head ?? "" : undefined, updatedAt: Date.now() });
+    // A cached head or a request already in flight may predate the user's choice.
+    this.store.saveLink({ ...link, source: "user", reviewHead: on ? "" : undefined, updatedAt: Date.now() });
     this.emitThread(threadId);
+    if (on) {
+      this.changedDuringCheck?.add(`${threadId} ${link.ref.toLowerCase()}`);
+      await this.refreshLinks(threadId);
+    }
   }
 
   /** Changes what the thread is doing with a link. The link becomes the user's (or agent's), so detection leaves it be. */
@@ -4093,7 +4102,7 @@ export class Backend {
 
   /**
    * Asks GitHub about the GitHub links of every unsettled thread, or just `threadId`'s: their state,
-   * title and kind (a "#12" linked as an issue may be a PR), skipping ones already merged or closed.
+   * title and kind (a "#12" linked as an issue may be a PR), skipping finished links except as in pollable.
    * Links the PRs opened from each thread's branch too, if automatic linking is on. Then settles
    * threads whose PRs were seen being merged or closed, once they're idle (see autoSettle). Checks
    * never overlap; one asked for meanwhile runs after. Never rejects.
@@ -4233,9 +4242,19 @@ export class Backend {
     if (this.settleAfterTurn.has(threadId) || this.settleWaiting.has(threadId) || !this.canTakeNote(thread)) return;
 
     const pushes = changes.map(({ link, head }) => `- ${link.ref}: ${link.reviewHead} -> ${head}`);
-    this.deliverMessage(threadId, reviewPushMessage(pushes), { unsnooze: false });
-    for (const { link, head } of changes) this.store.saveLink({ ...link, dismissed: false, reviewHead: head });
-    this.emitThread(threadId);
+    // Only an immediate turn can cover these heads. Never leave a stale review in the message queue.
+    const uuid = randomUUID();
+    const text = reviewPushMessage(pushes);
+    const stored = this.store.beginReview(threadId, { kind: "user", text, uuid }, changes);
+    this.publishEvent(stored);
+    try {
+      this.startTurn(threadId, text, uuid);
+    } catch (err) {
+      void this.stopRunner(threadId);
+      const error = errorMessage(err);
+      this.endTurnWithError(threadId, error);
+      this.update(threadId, { status: "error", error });
+    }
   }
 
   /**
@@ -4662,9 +4681,13 @@ export class Backend {
     // Late output (a runner or setup script winding down) can arrive after the thread is deleted.
     if (!this.store.hasThread(threadId)) return;
     const stored = this.store.appendEvent(threadId, event);
-    this.emit({ type: "thread-event", event: stored });
-    for (const follow of this.eventFollowers) follow(threadId, event);
+    this.publishEvent(stored);
     return stored;
+  }
+
+  private publishEvent(stored: StoredEvent): void {
+    this.emit({ type: "thread-event", event: stored });
+    for (const follow of this.eventFollowers) follow(stored.threadId, stored.event);
   }
 }
 

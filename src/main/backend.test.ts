@@ -3998,8 +3998,8 @@ describe("link status and auto-settle", () => {
   });
 
   async function reviewProject() {
-    const t = await ghProject();
-    const id = await t.start("hello", "local");
+    const t = await ghProject({ watchBatchMs: 20 });
+    const id = await t.start("hello", "local", "default");
     const refs = ["acme/app#5", "acme/app#6", "acme/app#7"];
     for (const [i, ref] of refs.entries()) {
       t.github.put("acme/app", { kind: "github-pr", number: i + 5, title: "Change", state: "open" });
@@ -4013,12 +4013,84 @@ describe("link status and auto-settle", () => {
     return { ...t, id, enable, push, notes, refresh: () => t.backend.refreshLinks(id) };
   }
 
+  it("baselines fresh heads at opt-in even when an older request is still in flight", async () => {
+    const t = await reviewProject();
+    t.push(5, "old");
+    await t.refresh();
+    t.github.queries.length = 0;
+    let release!: () => void;
+    t.github.hold = new Promise((r) => (release = r));
+    const slow = t.refresh();
+    await waitFor(() => t.github.queries.length > 0, "refresh started");
+    t.push(5, "before-opt-in");
+    const enabled = t.enable(5);
+    t.github.hold = null;
+    release();
+    await Promise.all([slow, enabled]);
+    await t.refresh();
+    expect(t.notes()).toEqual([]);
+    expect(t.link(t.id, "acme/app#5")?.reviewHead).toBe("before-opt-in");
+    t.push(5, "pushed");
+    await Promise.all([t.refresh(), t.refresh()]);
+    await waitFor(() => t.statusOf(t.id) === "idle", "re-review");
+    expect(t.notes()).toHaveLength(1);
+    expect(t.notes()[0]).toContain("before-opt-in -> pushed");
+    t.backend.shutdown();
+  });
+
+  it("keeps deferred heads across restart, ignores a reverted push and drops disabled PRs", async () => {
+    const t = await reviewProject();
+    for (const n of [5, 6, 7]) t.push(n, "a");
+    await t.refresh();
+    for (const n of [5, 6, 7]) await t.enable(n);
+    t.backend.sendMessage(t.id, "slow");
+    t.backend.sendMessage(t.id, "queued");
+    await t.backend.interruptThread(t.id);
+    await waitFor(() => t.statusOf(t.id) === "idle", "stopped");
+    for (const n of [5, 6, 7]) t.push(n, "b");
+    await t.refresh();
+    await t.enable(7, false);
+    expect(t.notes()).toEqual([]);
+    t.backend.shutdown();
+
+    const again = await makeBackend(t.dir, { github: t.github });
+    t.push(6, "a");
+    await again.backend.refreshLinks(t.id);
+    expect(t.notes(again.backend)).toEqual([]);
+    again.backend.resumeQueue(t.id);
+    await waitFor(() => t.notes(again.backend).length === 1 && again.statusOf(t.id) === "idle", "deferred review");
+    expect(t.notes(again.backend)[0]).toContain("#5: a -> b");
+    expect(t.notes(again.backend)[0]).not.toMatch(/#6|#7/);
+    again.backend.shutdown();
+  });
+
+  it("records the entire review batch before notifying the session", async () => {
+    const t = await reviewProject();
+    for (const n of [5, 6]) {
+      t.push(n, "a");
+      await t.enable(n);
+    }
+    await t.refresh();
+    const heads: string[][] = [];
+    const runner = t.runners[0];
+    const send = runner.send.bind(runner);
+    vi.spyOn(runner, "send").mockImplementation((...args) => {
+      heads.push(t.thread(t.id)!.links.flatMap((link) => link.reviewHead ?? []));
+      send(...args);
+    });
+    for (const n of [5, 6]) t.push(n, "b");
+    await t.refresh();
+    await waitFor(() => t.statusOf(t.id) === "idle", "re-review");
+    expect(heads).toEqual([["b", "b"]]);
+    t.backend.shutdown();
+  });
+
   it("baselines opted-in PRs, batches pushes and reports the review to finished watchers", async () => {
     const t = await reviewProject();
     const watcher = await t.start("hello", "local");
     t.backend.watchThread(watcher, t.id, ["finished"]);
-    t.enable(5);
-    t.enable(6);
+    await t.enable(5);
+    await t.enable(6);
     for (const n of [5, 6, 7]) t.push(n, "base");
     await t.refresh();
     t.push(5, null);
@@ -4033,6 +4105,10 @@ describe("link status and auto-settle", () => {
     expect(t.notes()[0]).toContain("acme/app#6: base -> next");
     expect(t.notes()[0]).not.toContain("#7");
     expect(t.notes()[0]).toContain("Do not edit");
+    expect(t.notes()[0]).toContain("Start your final reply");
+    expect(t.notes()[0]).toContain("post comments or reviews");
+    expect(t.notes()[0]).toContain("approve, merge, push");
+    expect(t.thread(t.id)?.permissionMode).toBe("default");
     await t.refresh();
     expect(t.notes()).toHaveLength(1);
     t.backend.shutdown();
@@ -4052,7 +4128,7 @@ describe("link status and auto-settle", () => {
     const { id, backend } = t;
     for (const n of [5, 6, 7]) t.push(n, "a");
     await t.refresh();
-    for (const n of [5, 6, 7]) t.enable(n);
+    for (const n of [5, 6, 7]) await t.enable(n);
     backend.sendMessage(id, "slow");
     await waitFor(() => t.statusOf(id) === "running", "busy");
     for (const n of [5, 6, 7]) t.push(n, "b");
@@ -4075,13 +4151,13 @@ describe("link status and auto-settle", () => {
 
   it("skips pushes while off or settled and never wakes for closed PRs", async () => {
     const t = await reviewProject();
-    t.enable(5);
+    await t.enable(5);
     t.push(5, "a");
     await t.refresh();
-    t.enable(5, false);
+    await t.enable(5, false);
     t.push(5, "b");
     await t.refresh();
-    t.enable(5);
+    await t.enable(5);
     await t.backend.settleThread(t.id);
     t.push(5, "c");
     await t.refresh();
@@ -4092,6 +4168,33 @@ describe("link status and auto-settle", () => {
     t.github.setState("acme/app", 5, "closed");
     await t.refresh();
     expect(t.notes()).toEqual([]);
+    t.github.setState("acme/app", 5, "open");
+    await t.refresh();
+    await waitFor(() => t.statusOf(t.id) === "idle", "reopened review");
+    expect(t.notes()[0]).toContain("c -> d");
+    t.github.setState("acme/app", 5, "merged");
+    await t.refresh();
+    expect(t.link(t.id, "acme/app#5")?.reviewHead).toBeUndefined();
+    await expect(t.enable(5)).rejects.toThrow(/merged/);
+    expect(t.notes()).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
+  it("cannot opt in dismissed, cross-thread, or implementing links and never restores opt-in on relink", async () => {
+    const t = await reviewProject();
+    const link = t.link(t.id, "acme/app#5")!;
+    const other = await t.start("hello", "local");
+    await expect(t.backend.setAutoReview(other, link.id, true)).rejects.toThrow(/Unknown link/);
+    await expect(t.enable(5, "false" as unknown as boolean)).rejects.toThrow(/on or off/);
+    await t.enable(5);
+    t.backend.removeLink(t.id, link.id);
+    await expect(t.backend.setAutoReview(t.id, link.id, true)).rejects.toThrow(/linked PR/);
+    await t.backend.addLink(t.id, link.ref, "reviewing");
+    expect(t.link(t.id, link.ref)?.reviewHead).toBeUndefined();
+    await t.enable(5);
+    await t.backend.addLink(t.id, link.ref, "implementing", "agent");
+    expect(t.link(t.id, link.ref)?.reviewHead).toBeUndefined();
+    await expect(t.enable(5)).rejects.toThrow(/reviewing/);
     t.backend.shutdown();
   });
 

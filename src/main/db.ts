@@ -924,6 +924,22 @@ export class Store {
 
   // Events
 
+  /** After a crash either the push is still pending or the ordinary interrupted-turn recovery owns it. */
+  beginReview(threadId: string, message: Extract<ThreadEvent, { kind: "user" }>, changes: { link: ThreadLink; head: string }[]): StoredEvent {
+    this.db.exec("BEGIN");
+    try {
+      const advance = this.db.prepare("UPDATE thread_links SET review_head = ? WHERE thread_id = ? AND id = ?");
+      for (const { link, head } of changes) advance.run(head, threadId, link.id);
+      const stored = this.appendEvent(threadId, message);
+      this.db.prepare("UPDATE threads SET status = 'running' WHERE id = ?").run(threadId);
+      this.db.exec("COMMIT");
+      return stored;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
   appendEvent(threadId: string, event: ThreadEvent): StoredEvent {
     const at = Date.now();
     const next = this.db.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM events WHERE thread_id = ?").get(threadId) as Row;

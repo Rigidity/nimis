@@ -169,12 +169,15 @@ function LinkChip({ link, repo }: { link: ThreadLink; repo: string | null }) {
               <Eye /> Mark as reviewing
             </DropdownMenuItem>
           )}
-          {link.kind === "github-pr" && link.role === "reviewing" && (
+          {link.kind === "github-pr" && link.role === "reviewing" && link.state !== "merged" && (
             <DropdownMenuCheckboxItem
               checked={link.reviewHead !== undefined}
               onCheckedChange={(on) => window.nimis.setAutoReview(link.threadId, link.id, on).catch(showError)}
             >
-              Re-review on push
+              <span>
+                Re-review on push
+                <span className="block text-xs text-muted-foreground">Starts a turn with this thread’s permissions. Usage applies.</span>
+              </span>
             </DropdownMenuCheckboxItem>
           )}
           <DropdownMenuItem variant="destructive" onSelect={() => window.nimis.removeLink(link.threadId, link.id).catch(showError)}>
