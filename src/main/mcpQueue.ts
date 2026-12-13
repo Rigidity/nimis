@@ -1,0 +1,47 @@
+import { z } from "zod";
+import type { DefineTool } from "./mcp";
+
+const id = z.string().trim().min(1);
+const queued = { threadId: id, messageId: id, revision: id.describe("Latest queue revision returned by send_message or a queue change for this thread.") };
+
+export function queueTools(define: DefineTool) {
+  return {
+    edit_queued: define({
+      description: "Replace the text of one message you queued with send_message in this project. Use its messageId and the latest queue revision. Manual edits and restarts revoke control.",
+      destructive: true,
+      shape: { ...queued, text: z.string().trim().min(1) },
+      run: ({ backend, self, call }, args) => {
+        call.signal?.throwIfAborted();
+        return backend.changeAgentQueue(self, args, { kind: "edit", text: args.text });
+      },
+    }),
+    remove_queued: define({
+      description: "Withdraw one message you queued with send_message in this project. Never sends or resumes work.",
+      destructive: true,
+      shape: queued,
+      run: ({ backend, self, call }, args) => {
+        call.signal?.throwIfAborted();
+        return backend.changeAgentQueue(self, args, { kind: "remove" });
+      },
+    }),
+    move_queued: define({
+      description: "Swap one message with its immediate neighbor. Both must be messages you queued with send_message in this project.",
+      destructive: true,
+      shape: { ...queued, neighborId: id },
+      run: ({ backend, self, call }, args) => {
+        call.signal?.throwIfAborted();
+        return backend.changeAgentQueue(self, args, { kind: "move", neighborId: args.neighborId });
+      },
+    }),
+    stop_task: define({
+      description: "Request stopping one of this Claude thread's own top-level background commands or agents. Confirm the exact task and originating tool use IDs first. Leaves the turn running.",
+      destructive: true,
+      shape: { threadId: id, taskId: id, toolUseId: id, confirm: z.literal(true) },
+      run: async ({ backend, self, call }, args) => {
+        call.signal?.throwIfAborted();
+        await backend.stopOwnBackgroundTask(self, args.threadId, args.taskId, args.toolUseId);
+        return "Stop requested.";
+      },
+    }),
+  };
+}

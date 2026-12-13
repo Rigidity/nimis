@@ -11,6 +11,7 @@ import { allModels, PROVIDER_IDS, type ProviderId } from "@shared/providers";
 import { questionsIn } from "@shared/questions";
 import { withSenderNote } from "@shared/threadRefs";
 import { toolLabel, toolSummary } from "@shared/tools";
+import { queueTools } from "./mcpQueue";
 import type { Backend } from "./backend";
 import type { RelaunchTarget } from "./relaunch";
 import type { AgentToolCall, ToolServer } from "./runner";
@@ -62,6 +63,8 @@ interface ToolDef<S extends z.ZodRawShape> {
 function def<S extends z.ZodRawShape>(d: ToolDef<S>): ToolDef<S> {
   return d;
 }
+
+export type DefineTool = typeof def;
 
 /** How much of each message get_thread shows. */
 const RECENT_MESSAGES = 6;
@@ -213,18 +216,17 @@ const TOOLS = {
 
   send_message: def({
     description:
-      "Sends a message to another thread, as if the user wrote it (it notes which thread sent it). A thread that's working gets it after its current turn and any messages already queued for it; a settled one is taken back. Not for replying just to acknowledge a message.",
+      "Sends a message to another thread, as if the user wrote it (it notes which thread sent it). A thread that's working gets it after its current turn and any messages already queued for it; a settled one is taken back. Queued sends return messageId and queue revision for edit_queued, remove_queued or move_queued. Not for replying just to acknowledge a message.",
     shape: { threadId: threadIdArg, text: z.string().describe("The message.") },
     run: ({ backend, self }, args) => {
       if (args.threadId === self) throw new Error("A thread can't send a message to itself.");
       const target = mustThread(backend, args.threadId);
       const text = withSender(args.text, self);
-      const queued = backend.getQueue(target.id).items.length;
-      backend.sendMessage(target.id, text, self);
-      // Queued behind the running turn, or behind messages already waiting (see Backend.sendMessage).
-      return backend.getQueue(target.id).items.length > queued ? "Queued: the thread gets it after its current turn and anything already queued for it." : "Sent.";
+      return backend.sendAgentMessage(target.id, text, self) ?? "Sent.";
     },
   }),
+
+  ...queueTools(def),
 
   watch_thread: def({
     description:
