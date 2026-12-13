@@ -28,6 +28,7 @@ const DEVICES_KEY = "remoteDevices";
 const VOICE_KEY = "remoteVoice";
 /** Dictation is a few sentences; a voice request is refused past this. */
 const MAX_VOICE_BODY = 16 * 1024;
+const REFUSED_VOICE_TOKEN = "nimis didn't accept this shortcut's token. Make a new one in nimis: Settings, Assistant, Voice shortcut.";
 /** How long a pairing code works, and how many wrong codes use it up. */
 export const PAIRING_MS = 10 * 60_000;
 export const PAIRING_TRIES = 5;
@@ -201,9 +202,9 @@ export interface RemoteAccessOptions {
   onChange(state: RemoteAccessState): void;
   /**
    * Gives the assistant what was said to the voice shortcut and answers with what to say back (see
-   * Backend.askAssistant). Without it, the shortcut is refused.
+   * Backend.askAssistant). `signal` aborts when the shortcut stops waiting. Without it, the shortcut is refused.
    */
-  voice?: (text: string) => Promise<string>;
+  voice?: (text: string, signal: AbortSignal) => Promise<string>;
   /** The Mac's Tailscale addresses; read from its network interfaces unless given (tests). */
   tailnetAddresses?: () => string[];
   /** How often to look again for a missing Tailscale address (tests shorten it). */
@@ -613,13 +614,15 @@ export class RemoteAccess {
    */
   private async voice(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const say = (status: number, text: string) => {
+      // The shortcut may have stopped waiting.
+      if (res.destroyed || res.writableEnded) return;
       res.writeHead(status, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
       res.end(text);
     };
     if (req.method !== "POST") return say(405, "Send what was said with POST.");
     const stored = this.voiceToken();
     const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
-    if (!stored || !bearer || !sameText(sha256(bearer), stored.tokenHash)) return say(401, "nimis didn't accept this shortcut's token. Make a new one in nimis: Settings, Assistant, Voice shortcut.");
+    if (!stored || !bearer || !sameText(sha256(bearer), stored.tokenHash)) return say(401, REFUSED_VOICE_TOKEN);
     if (!this.options.voice) return say(503, "This nimis can't take voice messages.");
     let text: string;
     try {
@@ -632,13 +635,18 @@ export class RemoteAccess {
       res.shouldKeepAlive = false;
       return say(err instanceof BodyTooLarge ? 413 : 400, err instanceof BodyTooLarge ? "That was too long to send." : "nimis couldn't read what the shortcut sent.");
     }
+    // The token may have been turned off or replaced while the body came in.
+    const current = this.voiceToken();
+    if (!current || current.tokenHash !== stored.tokenHash) return say(401, REFUSED_VOICE_TOKEN);
     const now = this.now();
-    if (now - (stored.lastUsedAt ?? 0) >= SEEN_EVERY_MS) {
-      this.options.store.setSetting(VOICE_KEY, { ...stored, lastUsedAt: now } satisfies StoredVoice);
+    if (now - (current.lastUsedAt ?? 0) >= SEEN_EVERY_MS) {
+      this.options.store.setSetting(VOICE_KEY, { ...current, lastUsedAt: now } satisfies StoredVoice);
       this.changed();
     }
+    const gone = new AbortController();
+    res.once("close", () => gone.abort());
     try {
-      say(200, await this.options.voice(text));
+      say(200, await this.options.voice(text, gone.signal));
     } catch (err) {
       say(500, err instanceof Error ? err.message : String(err));
     }

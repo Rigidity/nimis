@@ -175,7 +175,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
     store,
     serveApp: config.rendererUrl ? proxyTo(config.rendererUrl) : serveStatic(config.rendererDir),
     onChange: (state) => emit({ type: "remote-access-updated", state }),
-    voice: (text) => running.askAssistant(text),
+    voice: (text, signal) => running.askAssistant(text, { signal }),
   });
   const handlers = withNotifications(
     createHandlers(backend, {

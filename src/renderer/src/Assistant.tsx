@@ -163,8 +163,8 @@ export function PhoneNotificationsCard({ topic, token, onTopic, onToken }: { top
 export function VoiceShortcutCard() {
   const [state, setState] = useState<RemoteAccessState | null>(null);
   const [unavailable, setUnavailable] = useState<string | null>(null);
-  /** The token just made: shown this once. */
-  const [token, setToken] = useState<string | null>(null);
+  /** The token just made, shown this once, with when it was made. */
+  const [made, setMade] = useState<{ token: string; createdAt: number } | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -188,21 +188,24 @@ export function VoiceShortcutCard() {
   };
   const make = () =>
     run(async () => {
-      const made = await window.nimis.createVoiceToken();
-      setToken(made.token);
-      setState(made.state);
+      const { token, state: next } = await window.nimis.createVoiceToken();
+      setMade(next.voice && { token, createdAt: next.voice.createdAt });
+      setState(next);
     });
   const turnOff = () =>
     run(async () => {
       setState(await window.nimis.revokeVoiceToken());
-      setToken(null);
+      setMade(null);
     });
   const copy = (text: string) =>
     navigator.clipboard.writeText(text).then(
       () => toast.success("Copied."),
       (err: unknown) => showError(err),
     );
-  const address = `${state.url ?? "https://<your Mac's remote access address>"}/voice`;
+  // Gone once it's turned off or replaced (from another window, say).
+  const token = made && state.voice?.createdAt === made.createdAt ? made.token : null;
+  // A phone can't reach the Mac's loopback address: then it's tailscale serve's, which nimis doesn't know.
+  const address = `${state.bind === "tailnet" && state.url ? state.url : "https://<your Mac's tailscale serve address>"}/voice`;
 
   return (
     <Card className="gap-0 py-0">

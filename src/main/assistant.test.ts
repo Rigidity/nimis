@@ -174,22 +174,45 @@ describe("the assistant", () => {
       const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
       t.backend.sendMessage(assistant.id, "slow");
       await waitFor(() => t.statusOf(assistant.id) === "running", "a slow turn");
-      const answer = await t.backend.askAssistant("hello", 30_000);
+      const answer = await t.backend.askAssistant("hello", { waitMs: 30_000 });
       const texts = t.backend.getEvents(assistant.id).flatMap((e) => (e.event.kind === "user" ? [e.event.text] : []));
       expect(texts).toEqual(["slow", "hello"]);
       expect(answer).toBe(lastReply(t, assistant.id));
       t.backend.shutdown();
     }, 20_000);
 
+    it("answers at once when the session dies, and tells apart messages that say the same thing", async () => {
+      const t = await setUp();
+      const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      expect(await t.backend.askAssistant("crash", { waitMs: 10_000 })).toMatch(/didn't finish/);
+
+      // The same words already waiting in the queue: the shortcut's answer is its own message's reply.
+      await waitFor(() => t.statusOf(assistant.id) !== "running", "the crash to settle");
+      t.backend.sendMessage(assistant.id, "slow");
+      await waitFor(() => t.statusOf(assistant.id) === "running", "a slow turn");
+      t.backend.sendMessage(assistant.id, "tool");
+      const answer = t.backend.askAssistant("tool", { waitMs: 30_000 }).then(() => t.backend.getEvents(assistant.id).length);
+      expect(t.backend.getQueue(assistant.id).items.map((m) => m.text)).toEqual(["tool", "tool"]);
+      const seen = await answer;
+      const events = t.backend.getEvents(assistant.id).map((e) => e.event);
+      const lastTool = events.findLastIndex((e) => e.kind === "user" && e.text === "tool");
+      const own = events[lastTool]!.kind === "user" ? (events[lastTool] as { uuid?: string }).uuid : undefined;
+      const answeredAt = events.findIndex((e) => e.kind === "turn-end" && !e.agent && !!own && !!e.answers?.includes(own));
+      // It answered once its own message's turn had ended, not the first "tool"'s.
+      expect(answeredAt).toBeGreaterThan(lastTool);
+      expect(answeredAt).toBeLessThan(seen);
+      t.backend.shutdown();
+    }, 30_000);
+
     it("says it's working on a long turn, and sends the reply to the phone when it ends", async () => {
       const t = await setUp();
       const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
-      expect(await t.backend.askAssistant("slow", 100)).toBe("Working on it. The answer will be in nimis.");
+      expect(await t.backend.askAssistant("slow", { waitMs: 100 })).toBe("Working on it. The answer will be in nimis.");
       await waitFor(() => t.idle(assistant.id), "the slow turn");
       expect(t.sent).toEqual([]);
 
       await t.backend.updateSettings({ ntfyTopic: "nimis-test" });
-      expect(await t.backend.askAssistant("slow again", 100)).toBe("Working on it. I'll send the answer to your phone.");
+      expect(await t.backend.askAssistant("slow again", { waitMs: 100 })).toBe("Working on it. I'll send the answer to your phone.");
       await waitFor(() => t.sent.length === 1, "the reply on the phone");
       expect(t.sent[0]!.body).toMatchObject({ topic: "nimis-test", title: "Assistant", message: lastReply(t, assistant.id) });
       t.backend.shutdown();

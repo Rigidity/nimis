@@ -1,5 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { get, type IncomingMessage } from "node:http";
+import { get, type IncomingMessage, request } from "node:http";
 import { createConnection, createServer } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
@@ -25,7 +25,7 @@ afterEach(async () => {
   await Promise.all(running.splice(0).map((r) => r.stop()));
 });
 
-async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryMs?: number; voice?: (text: string) => Promise<string> } = {}) {
+async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryMs?: number; voice?: (text: string, signal: AbortSignal) => Promise<string> } = {}) {
   const store = new Store(join(tempDir(), "nimis.db"));
   let now = 1_000_000;
   const changes: RemoteAccessState[] = [];
@@ -557,6 +557,47 @@ describe("RemoteAccess", () => {
       // And the token is no key to the rest of nimis.
       const call = await fetch(`${env.base}/api/call/listProjects`, { method: "POST", headers: { authorization: `Bearer ${second}`, "content-type": "application/json" }, body: "[]" });
       expect(call.status).toBe(401);
+    });
+
+    it("refuses a request whose token was turned off while it came in, and tells the assistant when the shortcut stops waiting", async () => {
+      const heard: string[] = [];
+      let aborted: Promise<void> = Promise.resolve();
+      const env = await setup({
+        voice: (text, signal) => {
+          heard.push(text);
+          aborted = new Promise((resolve) => signal.addEventListener("abort", () => resolve()));
+          return new Promise<string>(() => {});
+        },
+      });
+      await env.enable();
+      const { token } = env.remote.createVoiceToken();
+      const send = (onResponse: (res: IncomingMessage) => void) => {
+        const req = request(`${env.base}/voice`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "text/plain" } }, onResponse);
+        req.on("error", () => {});
+        return req;
+      };
+
+      // Turned off between the headers and the body.
+      const status = await new Promise<number>((resolve) => {
+        const req = send((res) => resolve(res.statusCode!));
+        req.write("hel");
+        setTimeout(() => {
+          env.remote.revokeVoiceToken();
+          req.end("lo");
+        }, 50);
+      });
+      expect(status).toBe(401);
+      expect(heard).toEqual([]);
+      expect(env.remote.state().voice).toBeNull();
+
+      // A new token; the shortcut hangs up while the assistant works.
+      const { token: next } = env.remote.createVoiceToken();
+      const req = request(`${env.base}/voice`, { method: "POST", headers: { authorization: `Bearer ${next}`, "content-type": "text/plain" } });
+      req.on("error", () => {});
+      req.end("hello");
+      await waitFor(() => heard.length === 1, "the assistant hearing it");
+      req.destroy();
+      await aborted;
     });
 
     it("says what went wrong, as text to read out", async () => {

@@ -1611,39 +1611,57 @@ export class Backend {
    * takes longer, the answer says so, and the reply goes to the user's phone through ntfy once it ends,
    * if they've set that up.
    */
-  async askAssistant(text: string, waitMs = VOICE_WAIT_MS): Promise<string> {
+  async askAssistant(text: string, how: { waitMs?: number; signal?: AbortSignal } = {}): Promise<string> {
     const assistant = this.store.listThreads().find((t) => t.assistant);
     if (!assistant) throw new Error("The assistant isn't set up yet. Set it up in nimis first.");
     const said = typeof text === "string" ? text.trim() : "";
     if (!said) throw new Error("Nothing was said.");
-    // The message's turn: its uuid once it's sent (now, or from the queue), then the last thing said in it.
-    let uuid: string | null = null;
+    // The message's turn: once the message is sent (now, or from the queue), the last thing said in it.
+    let sent = false;
+    let uuid = "";
     let reply = "";
     let ended!: (outcome: { ok: boolean; reply: string }) => void;
     const turn = new Promise<{ ok: boolean; reply: string }>((resolve) => (ended = resolve));
+    const end = (ok: boolean) => {
+      this.eventFollowers.delete(follow);
+      ended({ ok, reply: speakableText(reply) });
+    };
     const follow = (threadId: string, event: ThreadEvent) => {
       if (threadId !== assistant.id) return;
       if (event.kind === "user") {
-        if (uuid === null && event.uuid && event.text === said) uuid = event.uuid;
-      } else if (uuid === null || ("agent" in event && event.agent)) return;
+        if (event.uuid === uuid) sent = true;
+      } else if (!sent || ("agent" in event && event.agent)) return;
       else if (event.kind === "reply") {
         const words = replyText(event, "\n\n");
         if (words.trim()) reply = words;
-      } else if (event.kind === "turn-end" && (!event.answers || event.answers.includes(uuid))) {
-        this.eventFollowers.delete(follow);
-        ended({ ok: event.ok, reply: speakableText(reply) });
-      }
+      } else if (event.kind === "turn-end") {
+        // A turn the agent started itself (to report a background task, say) answers nothing.
+        if (event.answers ? event.answers.includes(uuid) : !this.stampsUuids.has(threadId)) end(event.ok);
+      } else if (event.kind === "error" && event.closes?.includes(uuid)) end(false);
     };
     this.eventFollowers.add(follow);
     try {
-      this.sendMessage(assistant.id, said);
+      uuid = this.deliverMessage(assistant.id, said, { unsnooze: true }) ?? "";
     } catch (err) {
       this.eventFollowers.delete(follow);
       throw err;
     }
+    // Sent at once: its user event came before its uuid was known.
+    if (this.store.listQueue(assistant.id).every((m) => m.id !== uuid)) sent = true;
     let timer: NodeJS.Timeout | undefined;
-    const outcome = await Promise.race([turn, new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), waitMs)))]);
+    let onAbort = () => {};
+    const outcome = await Promise.race([
+      turn,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), how.waitMs ?? VOICE_WAIT_MS);
+        // The shortcut gave up waiting: its reply goes to the phone instead.
+        onAbort = () => resolve(null);
+        how.signal?.addEventListener("abort", onAbort, { once: true });
+        if (how.signal?.aborted) resolve(null);
+      }),
+    ]);
     clearTimeout(timer);
+    how.signal?.removeEventListener("abort", onAbort);
     if (outcome) return voiceAnswer(outcome);
 
     // Too long to wait for: the reply goes to the phone when it comes, unless it never does (the thread was deleted, say).
@@ -2036,13 +2054,16 @@ export class Backend {
     this.deliverMessage(threadId, text, { fromThread, uploads, unsnooze: fromThread === undefined });
   }
 
-  /** See sendMessage. `unsnooze` brings a snoozed thread back. */
-  private deliverMessage(threadId: string, text: string, how: { fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean }): void {
+  /**
+   * See sendMessage. `unsnooze` brings a snoozed thread back. Returns the uuid the message is (or,
+   * from the queue, will be) sent as, or null for an empty one.
+   */
+  private deliverMessage(threadId: string, text: string, how: { fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean }): string | null {
     const { fromThread, uploads } = how;
     const thread = this.mustThread(threadId);
     this.checkCanSend(thread);
     const trimmed = text.trim();
-    if (!trimmed && !uploads?.length) return;
+    if (!trimmed && !uploads?.length) return null;
     if (isCompactCommand(trimmed) && !capabilities(thread.provider).compact) throw new Error(`${providerLabel(thread.provider)} threads can't be compacted.`);
     this.checkUsageStop(thread.provider, fromThread);
     const attachments = saveAttachments(this.images, threadId, uploads);
@@ -2054,13 +2075,14 @@ export class Backend {
     const waiting = this.store.listQueue(threadId).length > 0 && !this.queuePaused.has(threadId);
     // During the assistant's switch to a new session, messages wait for the new one (see startNewSession).
     if (!this.resumes.has(threadId) && (isBusy(thread.status) || waiting || this.handoffs.has(threadId))) {
-      this.store.enqueue({ id: randomUUID(), threadId, text: trimmed, attachments, createdAt: Date.now() });
+      const id = randomUUID();
+      this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now() });
       this.emitQueue(threadId);
       // An idle thread whose queue is waiting on nothing (it was cut off, say) starts on it now.
       this.drainQueue(threadId);
-      return;
+      return id;
     }
-    this.sendNow(threadId, trimmed, attachments);
+    return this.sendNow(threadId, trimmed, attachments);
   }
 
   /** Throws if a message can't be sent to the thread now. */
@@ -2079,8 +2101,7 @@ export class Backend {
    * Records the message and sends it to the session: as a new turn if the thread is free, or into the
    * running turn (steering it) if not. `steer` asks Claude Code to fold it into the running turn.
    */
-  private sendNow(threadId: string, text: string, attachments: MessageAttachment[], steer = false): string {
-    const uuid = randomUUID();
+  private sendNow(threadId: string, text: string, attachments: MessageAttachment[], steer = false, uuid: string = randomUUID()): string {
     this.appendEvent(threadId, { kind: "user", text, uuid, ...withAttachments(attachments) });
     // nimis's own notes quote CI output, which can name anything.
     if (!text.startsWith(NIMIS_NOTE)) this.detectLinks(threadId, (ctx) => linksInUserText(text, ctx));
@@ -2231,7 +2252,8 @@ export class Backend {
   private dispatchQueued(item: StoredQueuedMessage, steer = false): void {
     this.takeOffQueue(item);
     this.emitQueue(item.threadId);
-    this.sendNow(item.threadId, item.text, item.attachments, steer);
+    // Sent as the queued message's id, so whoever queued it knows it (see askAssistant).
+    this.sendNow(item.threadId, item.text, item.attachments, steer, item.id);
   }
 
   /** Sends the first queued message if the thread is free, the queue isn't paused and it isn't being edited. */
