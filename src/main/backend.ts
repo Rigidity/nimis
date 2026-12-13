@@ -2327,6 +2327,38 @@ export class Backend {
     else this.startTurn(threadId, text, uuid, 1, steer, attachments);
   }
 
+  // Read-only MCP inspection
+
+  inspectionWindow(threadId: string, beforeSeq: number) {
+    return this.store.inspectionWindow(threadId, beforeSeq);
+  }
+
+  inspectQueue(threadId: string, limit: number, offset: number) {
+    return {
+      paused: this.queuePaused.has(threadId),
+      items: this.store.queueMetadata(threadId, limit, offset).map((item) => ({
+        ...item,
+        editing: this.queueEditing.has(item.id),
+        sending: this.forcing.get(threadId) === item.id,
+      })),
+    };
+  }
+
+  inspectTasks(threadId: string, limit: number, offset: number) {
+    const tasks = this.tasks.get(threadId);
+    const items = [];
+    let skipped = 0;
+    if (!tasks) return [];
+    for (const [taskId, task] of tasks) {
+      // Provider IDs are opaque. Omit malformed ones instead of returning partial handles.
+      if (![taskId, task.toolUseId ?? "none"].every((id) => /^[A-Za-z0-9_.:-]{1,256}$/.test(id))) continue;
+      if (!task.active || skipped++ < offset) continue;
+      items.push({ taskId, toolUseId: task.toolUseId, type: task.type ?? "other", background: inBackground(tasks, task) });
+      if (items.length === limit) break;
+    }
+    return items;
+  }
+
   // Queue
 
   getQueue(threadId: string): ThreadQueue {
