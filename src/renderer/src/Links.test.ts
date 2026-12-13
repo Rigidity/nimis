@@ -31,7 +31,7 @@ describe("local links in saved and streaming replies", () => {
   const render = (text: string) => renderToStaticMarkup(createElement(MessageResponse, { components: RESPONSE_COMPONENTS }, text));
 
   it("explains desktop-only actions without emitting a navigable URL", () => {
-    const root = "file:///Users/rigidity/Pictures/Sage-0.14.0-Review";
+    const root = "file:///Users/demo/Pictures/Sage-0.14.0-Review";
     const html = render(`[Preview all ten](${root}/Overview.jpg) [Full-resolution screenshots](${root}/Full-10)`);
     expect(html.match(/Mac app only/g)).toHaveLength(2);
     expect(html).toContain("Preview all ten");
@@ -60,4 +60,11 @@ describe("local links in saved and streaming replies", () => {
     expect(render("[site](https://example.org/path?a=b)")).toContain('href="https://example.org/path?a=b"');
     expect(render("`[code](file:///a.jpg)`")).toContain("file:///a.jpg");
   });
+});
+
+it("handles reference links without enabling embedded local images", () => {
+  const markdown = "[Preview][item] ![inline][item]\n\n[item]: file:///tmp/Overview.jpg";
+  const html = renderToStaticMarkup(createElement(MessageResponse, { components: RESPONSE_COMPONENTS }, markdown));
+  expect(html).toContain("Mac app only");
+  expect(html).not.toMatch(/<img|file:|nimis-local/);
 });

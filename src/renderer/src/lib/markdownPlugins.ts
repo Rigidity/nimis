@@ -28,7 +28,7 @@ const LOCAL_FRAGMENT = "#nimis-local=";
 
 function localLinks() {
   function walk(node: Nodes): void {
-    if (node.type === "link" && localLinkPath(node.url)) node.url = LOCAL_FRAGMENT + encodeURIComponent(node.url);
+    if ((node.type === "link" || node.type === "definition") && localLinkPath(node.url)) node.url = LOCAL_FRAGMENT + encodeURIComponent(node.url);
     if ("children" in node) node.children.forEach(walk);
   }
   return walk;

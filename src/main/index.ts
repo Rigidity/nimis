@@ -18,7 +18,7 @@ import { wakeAlarm } from "./electronWake";
 import type { WakeRequest } from "./wake";
 import { ElectronBrowserHost } from "./electronBrowser";
 import { ReadAloudMusic } from "./readAloudMusic";
-import { viewLocalLink } from "./localLink";
+import { externalLinkAllowed, localLinkSender, viewLocalLink } from "./localLink";
 import { LoopSampler, startCpuProfile } from "./perf";
 import type { NotificationSpec } from "./notifications";
 import { defaultRunRoot, LAUNCH_ENV, launchedFor, removePidFile, writePidFile } from "./relaunch";
@@ -212,7 +212,7 @@ function showNotification(id: string, spec: NotificationSpec): void {
 // Like the alarm test, this capability stays out of backend RPC and HTTP.
 ipcMain.handle("nimis:view-local-link", (event, url: unknown) => {
   const win = mainWindow;
-  if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame || quitting || process.platform !== "darwin") {
+  if (!win || quitting || !localLinkSender(process.platform, win.webContents, event)) {
     throw new Error("Local links require the Mac desktop window.");
   }
   return viewLocalLink(url, {
@@ -290,7 +290,7 @@ function createWindow(): void {
 
   // Open external links in the browser, never inside the app window.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^(?:https?:|mailto:|tel:)/i.test(url)) void shell.openExternal(url);
+    if (externalLinkAllowed(url)) void shell.openExternal(url);
     return { action: "deny" };
   });
 

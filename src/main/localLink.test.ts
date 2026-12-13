@@ -1,20 +1,38 @@
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { viewLocalLink } from "./localLink";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { tempDir } from "../test/helpers";
+import { externalLinkAllowed, localLinkSender, viewLocalLink } from "./localLink";
 
 describe("Mac local links", () => {
   let dir: string;
   const actions = { preview: vi.fn(), reveal: vi.fn() };
   const view = (file: string) => viewLocalLink(pathToFileURL(join(dir, file)).href, actions);
 
-  beforeEach(async () => {
+  beforeEach(() => {
     vi.clearAllMocks();
-    dir = await mkdtemp(join(tmpdir(), "Sage-0.14.0-Review-"));
+    dir = tempDir();
   });
-  afterEach(async () => rm(dir, { recursive: true, force: true }));
+
+  it("allows only the Mac desktop main frame", () => {
+    const contents = { mainFrame: {} };
+    const event = { sender: contents, senderFrame: contents.mainFrame };
+    expect(localLinkSender("darwin", contents, event)).toBe(true);
+    expect(localLinkSender("linux", contents, event)).toBe(false);
+    expect(localLinkSender("darwin", contents, { ...event, sender: {} })).toBe(false);
+    expect(localLinkSender("darwin", contents, { ...event, senderFrame: {} })).toBe(false);
+    expect(localLinkSender("darwin", contents, { ...event, senderFrame: null })).toBe(false);
+  });
+
+  it("keeps normal URLs working and never forwards files or arbitrary schemes to the OS", () => {
+    for (const url of ["https://example.org", "http://localhost", "mailto:test@example.org", "tel:123", "irc://example.org", "ircs://example.org", "xmpp:test@example.org"]) {
+      expect(externalLinkAllowed(url)).toBe(true);
+    }
+    for (const url of ["file:///tmp/file.jpg", "FILE:///tmp/app", "custom:app", "javascript:alert()", "data:text/plain,hello"]) {
+      expect(externalLinkAllowed(url)).toBe(false);
+    }
+  });
 
   it("routes images to Quick Look and folders to Finder with literal paths", async () => {
     for (const file of ["Overview.jpg", "résumé #1? %20 + $(echo).PNG"]) {
