@@ -292,7 +292,7 @@ const OPEN_STATES = new Set<string | null>(["open", "draft"]);
 const DONE_STATES = new Set<string | null>(["merged", "closed"]);
 
 interface WatchItem {
-  status?: { ref: string; head: string };
+  status?: Extract<WatchNews, { head: string }>;
   event: WatchEvent;
   source: string;
   key: string;
@@ -4385,14 +4385,8 @@ export class Backend {
       const after = latest.get(link.id)?.pr;
       if (!before?.head || !after?.head || before === after) continue;
       const head = after.head;
-      if (ciChanged(before, after)) {
-        const detail = `CI rollup ${after.checks}${after.failed.length ? ` (${after.failed.length} failed)` : ""}`;
-        this.tellWatchers(thread.id, { kind: "pr-ci", ref, head, detail });
-      }
-      if (reviewChanged(before, after)) {
-        const detail = `Review decision ${after.review ?? "none"}, ${after.unresolved} unresolved`;
-        this.tellWatchers(thread.id, { kind: "pr-review", ref, head, detail });
-      }
+      if (ciChanged(before, after)) this.tellWatchers(thread.id, { kind: "pr-ci", ref, head });
+      if (reviewChanged(before, after)) this.tellWatchers(thread.id, { kind: "pr-review", ref, head });
     }
   }
 
@@ -4624,7 +4618,7 @@ export class Backend {
     const urgent = event === "needs-input" || event === "failed" || (news.kind === "pr" && news.change === "conflicts");
     const source = "head" in news ? `${event}:${news.ref.toLowerCase()}` : news.kind === "pr" ? news.ref : "approvalId" in news ? news.approvalId : "turn";
     const key = news.kind === "pr" ? news.change : "approvalId" in news ? news.kind : JSON.stringify(news);
-    const line = watchLine(thread, news, this.store.getProject(thread.projectId)?.name);
+    const line = "head" in news ? "" : watchLine(thread, news, this.store.getProject(thread.projectId)?.name);
     for (const { threadId: watcherId } of watchers) {
       let batch = this.watchNews.get(watcherId);
       if (!batch) {
@@ -4640,7 +4634,7 @@ export class Backend {
         const previous = items.findIndex((item) => item.source === source);
         if (previous >= 0) items.splice(previous, 1);
       }
-      const status = "head" in news ? { ref: news.ref, head: news.head } : undefined;
+      const status = "head" in news ? news : undefined;
       items.push({ event, source, key, line, urgent, status });
       batch.threads.set(threadId, items);
       if (batch.flushing) continue;
@@ -4682,12 +4676,15 @@ export class Backend {
     const items = [...batch.threads].flatMap(([id, group]) => group.filter((item) => {
       if (!watching.get(id)?.includes(item.event)) return false;
       if (!item.status) return true;
-      // The PR may have moved or been removed during batching or retry. Several
-      // watched threads can also be reporting the same GitHub observation.
-      const link = this.store.findLink(id, item.status.ref);
-      if (!link || link.dismissed || link.pr?.head !== item.status.head) return false;
-      if (seen.has(item.key)) return false;
-      seen.add(item.key);
+      // Render from the latest observation. During a batch or retry the PR may
+      // move, CI may restart, or some review threads may already be resolved.
+      const thread = this.store.getThread(id);
+      if (!thread || thread.settledAt !== null) return false;
+      item.line = watchLine(thread, item.status, this.store.getProject(thread.projectId)?.name);
+      if (!item.line) return false;
+      const key = `${item.source}:${item.status.head}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
       return true;
     }));
     if (!items.length) return;

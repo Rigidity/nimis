@@ -329,6 +329,24 @@ describe("thread watches", () => {
     t.backend.shutdown();
   });
 
+  it("rechecks same-head reruns and partial resolutions before sending routine news", async () => {
+    const t = await setUp(60_000);
+    const worker = await t.start();
+    const status = { head: "a", checks: "pending" as const, failed: [], running: 1, review: null, unresolved: 0, conflicts: false };
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open", status });
+    await t.backend.addLink(worker, "acme/app#1", "implementing");
+    await t.backend.refreshLinks(worker);
+    t.backend.watchThread(t.self, worker, ["pr-ci", "pr-review", "pr"]);
+    t.github.setStatus("acme/app", 1, { checks: "passing", running: 0, unresolved: 2 });
+    await t.backend.refreshLinks(worker);
+    t.github.setStatus("acme/app", 1, { ...status, conflicts: true, unresolved: 1 });
+    await t.backend.refreshLinks(worker);
+    await waitFor(() => t.notes(t.self).length === 1, "conflict flush");
+    expect(t.notes(t.self)[0]).toContain("1 unresolved");
+    expect(t.notes(t.self)[0]).not.toContain("passing");
+    t.backend.shutdown();
+  });
+
   it("drops superseded heads and disabled events before delivering a PR batch", async () => {
     const t = await setUp(300);
     const worker = await t.start();

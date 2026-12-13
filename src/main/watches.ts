@@ -38,7 +38,7 @@ export type WatchNews =
   | { kind: "stopped"; settled?: boolean }
   | { kind: "approval"; approvalId: string; toolName: string; input: Record<string, unknown> }
   | { kind: "question"; approvalId: string; question: string }
-  | { kind: "pr-ci" | "pr-review"; ref: string; head: string; detail: string }
+  | { kind: "pr-ci" | "pr-review"; ref: string; head: string }
   | { kind: "pr"; ref: string; change: "merged" | "closed" | "conflicts" };
 
 /** The kind of news `news` is, which a watcher hears only if it watches for it. */
@@ -49,7 +49,7 @@ export function newsEvent(news: WatchNews): WatchEvent {
 /** How much of a reply, error, command or question a note quotes. */
 const QUOTE_CHARS = 300;
 
-type WatchLink = Pick<ThreadLink, "kind" | "ref" | "title" | "url">;
+type WatchLink = Pick<ThreadLink, "kind" | "ref" | "title" | "url"> & Partial<Pick<ThreadLink, "pr">>;
 type WatchThread = Pick<Thread, "id" | "title"> & { links?: WatchLink[] };
 
 /** Keep the repository and number even when GitHub hasn't supplied a title yet. */
@@ -64,7 +64,13 @@ export function watchLine(thread: WatchThread, news: WatchNews, project?: string
   const who = `${prefix}"${oneLine(thread.title, 80)}" (${thread.id})`;
   const prs = thread.links?.filter((link) => link.kind === "github-pr") ?? [];
   if ("head" in news) {
-    return `${who}: its PR ${news.ref} at ${news.head} — ${news.detail}.`;
+    const pr = prs.find((link) => link.ref === news.ref)?.pr;
+    if (pr?.head !== news.head) return "";
+    if (news.kind === "pr-ci" && (pr.running || !pr.checks || pr.checks === "pending")) return "";
+    const detail = news.kind === "pr-ci"
+      ? `CI rollup ${pr.checks}${pr.failed.length ? ` (${pr.failed.length} failed)` : ""}`
+      : `Review decision ${pr.review ?? "none"}, ${pr.unresolved} unresolved`;
+    return `${who}: its PR ${news.ref} at ${news.head} — ${detail}.`;
   }
   if (news.kind === "pr") {
     const pr = prs.find((link) => link.ref.toLowerCase() === news.ref.toLowerCase());
