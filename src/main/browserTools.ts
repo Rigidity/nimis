@@ -5,6 +5,7 @@
 import { z } from "zod";
 import { BROWSER_SERVER, type BrowserNavigation, type BrowserViewport, DESKTOP_VIEWPORT_WIDTH, isBrowserViewport, MAX_VIEWPORT_WIDTH, MIN_VIEWPORT_WIDTH, normalizeUrl, viewportLabel } from "@shared/types";
 import { type BrowserHost, type BrowserTarget, browserPartition } from "./browser";
+import { browserInspectionTools } from "./browserInspectionTools";
 import type { AgentTool, AgentToolResult, ToolServer } from "./runner";
 
 export const BROWSER_INSTRUCTIONS = [
@@ -54,7 +55,7 @@ function targetOf(input: { ref?: string; selector?: string; x?: number; y?: numb
 }
 
 /**
- * The browser tools for one thread. A tool opens the thread's page if it has none, which (through
+ * The browser tools for one thread. An interactive tool opens the thread's page if it has none, which (through
  * the host's listener) opens the panel showing it.
  */
 export function browserTools(threadId: string, projectId: string, host: BrowserHost): ToolServer {
@@ -212,16 +213,7 @@ export function browserTools(threadId: string, projectId: string, host: BrowserH
         return text(`The page's viewport is now: ${viewportLabel(width)}.`);
       }),
     ),
-    tool(
-      "console_messages",
-      "Lists the page's recent console messages and uncaught errors, oldest first.",
-      { clear: z.boolean().optional().describe("Empty the list after reading it.") },
-      run(async ({ clear }: { clear?: boolean }) => {
-        const lines = await host.consoleMessages(threadId, clear ?? false);
-        return text(lines.length ? lines.join("\n") : "No console messages.");
-      }),
-      { annotations: { readOnlyHint: true } },
-    ),
+    ...browserInspectionTools(threadId, host),
   ];
   return { name: BROWSER_SERVER, instructions: BROWSER_INSTRUCTIONS, tools };
 }

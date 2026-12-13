@@ -21,6 +21,7 @@ export const BROWSER_METHODS = [
   "evaluate",
   "waitFor",
   "consoleMessages",
+  "clearConsole",
   "place",
   "setViewport",
   "settle",
