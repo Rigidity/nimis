@@ -45,7 +45,7 @@ class FakeAudio implements PlayerAudio {
 
 const tick = () => new Promise((r) => setTimeout(r, 5));
 
-function makePlayer(options: { setReadingMusic?: PlayerDeps["setReadingMusic"]; fail?: (text: string) => boolean; speak?: () => Promise<string>; page?: string; mediaSession?: MediaSession } = {}) {
+function makePlayer(options: { setReadingMusic?: PlayerDeps["setReadingMusic"]; fail?: (text: string) => boolean; speak?: PlayerDeps["speak"]; page?: string; mediaSession?: MediaSession } = {}) {
   const audio = new FakeAudio();
   const spoken: { text: string; reading: string }[] = [];
   const errors: unknown[] = [];
@@ -231,6 +231,146 @@ describe("ReadAloudPlayer", () => {
     player.skip(-5);
     await tick();
     expect(player.getState().index).toBe(0);
+  });
+
+  it("bounds retained audio and reuses the queued WAV across Back and a thread switch", async () => {
+    vi.useFakeTimers();
+    const { player, spoken, released, audio } = makePlayer();
+    player.read(reply(1, Array.from({ length: 12 }, (_, i) => `Paragraph ${i}.`).join("\n\n")), { queue: true });
+    player.read(reply(2, "Next."), { queue: true });
+    for (let i = 0; i < 12; i++) {
+      if (i) player.skip(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(spoken.length - released.length).toBeLessThanOrEqual(6);
+      if (i < 9) expect(spoken.some(({ text }) => text === "Next.")).toBe(false);
+    }
+    expect(released).toHaveLength(9);
+    player.skip(-1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(audio.src).toBe("url:Paragraph 10.");
+    player.read({ ...reply(3, "Replacement."), threadId: "u" });
+    await vi.advanceTimersByTimeAsync(1);
+    player.skip(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(audio.src).toBe("url:Next.");
+    expect(spoken.filter(({ text }) => text === "Next.")).toHaveLength(1);
+    player.stop();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(released).toHaveLength(14);
+  });
+
+  it("overlaps simulated synthesis with playback and leaves exactly the reply gap", async () => {
+    vi.useFakeTimers();
+    const { player, audio, music } = makePlayer({
+      speak: (text) => new Promise((resolve) => setTimeout(() => resolve(text), 1200)),
+    });
+    player.read(reply(1, "First."), { queue: true });
+    player.read(reply(2, "Second."), { queue: true });
+    await vi.advanceTimersByTimeAsync(1200 + 2000);
+    expect(audio.played).toEqual(["url:First."]);
+    audio.finish();
+    await vi.advanceTimersByTimeAsync(749);
+    expect(audio.played).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(audio.played).toEqual(["url:First.", "url:Second."]);
+    expect(music).toEqual([true]);
+  });
+
+  it("waits for active lookahead to settle and only prepares the first piece of the queue head", async () => {
+    const calls: string[] = [];
+    let finish!: () => void;
+    const { player, audio } = makePlayer({ speak: async (text) => {
+      calls.push(text);
+      if (text === "Last.") await new Promise<void>((resolve) => (finish = resolve));
+      return text;
+    } });
+    player.read(reply(1, "First.\n\nLast."), { queue: true });
+    player.read(reply(2, long), { queue: true });
+    player.read(reply(3, "Third."), { queue: true });
+    await tick();
+    expect(calls).toEqual(["First.", "Last."]);
+    finish();
+    await tick();
+    expect(calls).toEqual(["First.", "Last.", player.getState().queued[0]!.pieces[0]]);
+    expect(audio.played).toEqual(["url:First."]);
+  });
+
+  it.each(["skip", "manual"])("shares pending speech on %s and Back", async (action) => {
+    let finish!: () => void;
+    const speak = vi.fn(async (text: string) => {
+      if (text === "Next.") await new Promise<void>((resolve) => (finish = resolve));
+      return text;
+    });
+    const { player, audio } = makePlayer({ speak });
+    player.read(reply(1, "First."), { queue: true });
+    await tick();
+    player.read(reply(2, "Next."), { queue: true });
+    const id = player.getState().queued[0]!.id;
+    expect(speak).toHaveBeenLastCalledWith("Next.", "af_heart", id);
+    if (action === "skip") player.skip(1);
+    else player.read(reply(2, "Next."));
+    player.skip(-1);
+    finish();
+    await tick();
+    expect(speak).toHaveBeenCalledTimes(2);
+    expect(audio.played).toEqual(["url:First.", "url:Next."]);
+  });
+
+  it("discards removed threads and old voices even if they finish after promotion", async () => {
+    const stale: (() => void)[] = [];
+    const { player, audio, errors } = makePlayer({ speak: async (text, voice) => {
+      if (text !== "First." && voice !== "af_bella") await new Promise<void>((resolve) => stale.push(resolve));
+      return text + voice;
+    } });
+    player.read(reply(1, "First."), { queue: true });
+    player.read({ ...reply(2, "Gone."), threadId: "u" }, { queue: true });
+    player.read(reply(3, "Third."), { queue: true });
+    await tick();
+    player.keepOnly(new Set(["t"]));
+    player.setPrefs({ voice: "af_bella" });
+    player.skip(1);
+    await tick();
+    expect(stale).toHaveLength(2);
+    stale.forEach((finish) => finish());
+    await tick();
+    expect(audio.played).toEqual(["url:First.af_heart", "url:Third.af_bella"]);
+    expect(errors).toEqual([]);
+  });
+
+  it("retries a failed prefetch only on demand", async () => {
+    let attempts = 0;
+    const { player, audio, errors } = makePlayer({ fail: (text) => text === "Next." && ++attempts === 1 });
+    player.read(reply(1, "First."), { queue: true });
+    player.read(reply(2, "Next."), { queue: true });
+    await tick();
+    player.skip(-1);
+    await tick();
+    expect(attempts).toBe(1);
+    expect(errors).toEqual([]);
+    player.skip(1);
+    await tick();
+    expect(attempts).toBe(2);
+    expect(audio.src).toBe("url:Next.");
+  });
+
+  it("doesn't retry a pending prefetch that fails after promotion and stop", async () => {
+    let fail!: () => void;
+    const speak = vi.fn(async (text: string) => {
+      if (text === "Next.") await new Promise<void>((_, reject) => (fail = () => reject(new Error("late"))));
+      return text;
+    });
+    const { player, audio, errors, released } = makePlayer({ speak });
+    player.read(reply(1, "First."), { queue: true });
+    player.read(reply(2, "Next."), { queue: true });
+    await tick();
+    player.skip(1);
+    player.stop();
+    fail();
+    await tick();
+    expect(speak).toHaveBeenCalledTimes(2);
+    expect(audio.played).toEqual(["url:First."]);
+    expect(released).toEqual(["url:First."]);
+    expect(errors).toEqual([]);
   });
 
   it("queues auto-read's replies behind the one being read, once each", async () => {
