@@ -1703,7 +1703,7 @@ const ThreadView = memo(function ThreadView({
   useEffect(() => {
     if (!busy || panels.shown !== "chat" || !chat.current || !composer.current) return;
     return listenForStop(chat.current, composer.current, () => {
-      const id = toast("Press Esc again to stop this turn");
+      const id = toast("Press Esc again to stop this turn", { position: "top-center" });
       return () => toast.dismiss(id);
     }, () => void interruptThread(thread.id));
   }, [busy, panels.shown, thread.id, lastMessage]);
