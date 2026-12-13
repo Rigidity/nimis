@@ -65,7 +65,7 @@ import { cn } from "@/lib/utils";
 import { agentName, capabilities, enabledModel, modelGroups, PROVIDER_IDS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import { showError } from "./errors";
 import { LinkChips, LinksContext, RowLinks } from "./Links";
-import { jiraSites, linksLine } from "./linkView";
+import { githubState, jiraSites, linksLine, reReviewRules } from "./linkView";
 import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
 import { SubagentPanel, type SubagentPanelTargets, useOpenSubagent } from "./Subagents";
 import { activity, count as countOf, waitingOnUser } from "./activity";
@@ -2461,6 +2461,42 @@ const SETTINGS_SECTIONS = [
 
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]["id"];
 
+function ReReviewSettings({ threads }: { threads: Thread[] }) {
+  const rules = reReviewRules(threads);
+  return (
+    <SettingRow title="Re-review on push" description={rules.length > 0 && "Disabling a rule takes effect immediately."} stacked>
+      {rules.length === 0 ? (
+        <p className="text-xs text-muted-foreground">No re-reviews enabled. Turn this on from a PR a thread is reviewing.</p>
+      ) : (
+        <ul className="divide-y">
+          {rules.map(({ reviewer, settled, link, head }) => (
+            <li key={link.id} className="flex items-center gap-3 py-2 first:pt-0 last:pb-0">
+              <div className="min-w-0 flex-1 text-sm wrap-anywhere">
+                {link.ref}{githubState(link) === "closed" && " (closed)"}
+                <p className="text-xs text-muted-foreground">
+                  Reviewer: {reviewer}{settled && " (settled)"}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {head ? <>Last seen head <code title={head}>{head.slice(0, 8)}</code></> : "No head observed yet"}
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-label={`Disable re-review of ${link.ref} by ${reviewer}`}
+                onClick={() => window.nimis.setAutoReview(link.threadId, link.id, false).catch(showError)}
+              >
+                Disable
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </SettingRow>
+  );
+}
+
 /**
  * `onPlan`: a session has reported plan usage. Without it (an API key login, or none reported yet)
  * there's nothing to stop work at.
@@ -2762,6 +2798,7 @@ function SettingsView({
             >
               <Checkbox id="notify-pr-activity" checked={draft.notifyPrActivity} onCheckedChange={(v) => set("notifyPrActivity", v === true)} />
             </SettingRow>
+            <ReReviewSettings threads={threads} />
             <SettingRow
               id="jira-site"
               title="Jira site"

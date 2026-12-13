@@ -3,7 +3,7 @@
 // tested; Links.tsx renders it.
 
 import { GITHUB_URL_SOURCE, itemAtUrl, JIRA_URL_SOURCE } from "@shared/links";
-import type { ChecksState, GitHubState, LinkKind, LinkSource, PrStatus, ReviewState, ThreadLink } from "@shared/types";
+import type { ChecksState, GitHubState, LinkKind, LinkSource, PrStatus, ReviewState, Thread, ThreadLink } from "@shared/types";
 
 /** "#12" for an issue or PR in the project's own repository, else the ref as stored ("owner/repo#12", "CLD-1234"). */
 export function shortRef(ref: string, repo: string | null): string {
@@ -197,4 +197,26 @@ export function listTail(i: number, n: number): string {
 /** A line for a sidebar row's tooltip naming the thread's links, or null when it has none. */
 export function linksLine(links: ThreadLink[], repo: string | null): string | null {
   return links.length ? `Linked: ${links.map((l) => shortRef(l.ref, repo)).join(", ")}` : null;
+}
+
+// Closed PRs can reopen and settled threads can resume with the rule still enabled.
+export function reReviewRules(threads: Pick<Thread, "title" | "settledAt" | "links">[]) {
+  const names = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const thread of threads) {
+    if (!thread.links.some((link) => link.reviewHead !== undefined)) continue;
+    if (names.has(thread.title)) duplicates.add(thread.title);
+    names.add(thread.title);
+  }
+  return threads.flatMap((thread) =>
+    thread.links
+      .filter((link) => link.kind === "github-pr" && link.role === "reviewing" && link.reviewHead !== undefined && githubState(link) !== "merged")
+      .map((link) => ({
+        reviewer: duplicates.has(thread.title) ? `${thread.title} (${link.threadId.slice(0, 8)})` : thread.title,
+        settled: thread.settledAt !== null,
+        link,
+        // GitHub may have reported a newer head than the one sent to the reviewer.
+        head: link.pr?.head || link.reviewHead,
+      })),
+  );
 }

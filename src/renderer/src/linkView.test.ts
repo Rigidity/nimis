@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PrStatus, ThreadLink } from "@shared/types";
-import { doneVerb, githubState, listTail, jiraSites, linkedUrl, linkGroups, linksLine, linkTooltip, prStatus, prStatusLines, shortRef, textWithItems, threadLinkFor, urlItem, writtenText } from "./linkView";
+import { doneVerb, githubState, listTail, jiraSites, linkedUrl, linkGroups, linksLine, linkTooltip, prStatus, prStatusLines, reReviewRules, shortRef, textWithItems, threadLinkFor, urlItem, writtenText } from "./linkView";
 
 const link = (fields: Partial<ThreadLink>): ThreadLink => ({
   id: "l",
@@ -230,5 +230,32 @@ describe("textWithItems", () => {
     expect(textWithItems("see https://github.com/acme/app/pull/1/../../../../x/y", [])).toEqual(["see https://github.com/acme/app/pull/1/../../../../x/y"]);
     expect(textWithItems("review #12", [])).toEqual(["review #12"]);
     expect(textWithItems("", [])).toEqual([]);
+  });
+});
+
+describe("reReviewRules", () => {
+  it("keeps separate reviewers of one PR, including enabled rules awaiting a baseline", () => {
+    const pending = link({ role: "reviewing", reviewHead: "" });
+    const closed = link({ id: "other", threadId: "b", role: "reviewing", state: "closed", reviewHead: "abc" });
+    const first = { title: "Review", settledAt: null, links: [pending] };
+    const second = { title: "Review", settledAt: 1, links: [closed] };
+    expect(reReviewRules([first, second])).toEqual([
+      { reviewer: "Review (t)", settled: false, link: pending, head: "" },
+      { reviewer: "Review (b)", settled: true, link: closed, head: "abc" },
+    ]);
+  });
+
+  it("uses the latest observed head even before a review is sent and excludes ineligible links", () => {
+    const pr: PrStatus = { head: "new", checks: null, failed: [], running: 0, review: null, unresolved: 0 };
+    const enabled = link({ role: "reviewing", reviewHead: "old", pr });
+    const links = [
+      enabled,
+      link({ role: "reviewing", pr }),
+      link({ reviewHead: "" }),
+      link({ ...enabled, kind: "github-issue" }),
+      link({ ...enabled, state: "merged" }),
+    ];
+    const thread = { title: "Review", settledAt: null, links };
+    expect(reReviewRules([thread])).toEqual([{ reviewer: "Review", settled: false, link: enabled, head: "new" }]);
   });
 });
