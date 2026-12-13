@@ -4,6 +4,7 @@
 // frames on screen. The window talks to the backend over a MessagePort this process hands it, which
 // bypasses this thread; the backend asks this process for what needs Electron.
 
+import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,7 +21,29 @@ import { defaultRunRoot, LAUNCH_ENV, launchedFor, removePidFile, writePidFile } 
 
 // The name Electron's menus show ("About Nimis", "Quit Nimis"). It defaults to package.json's name,
 // which also names the data folder, so keep the folder where that name put it.
-app.setPath("userData", join(app.getPath("appData"), "nimis"));
+const smoke = process.env.NIMIS_SMOKE_DIR;
+app.setPath("userData", smoke ? join(smoke, "profile") : join(app.getPath("appData"), "nimis"));
+if (smoke) {
+  app.setPath("sessionData", app.getPath("userData"));
+  process.env.NIMIS_RUN_DIR = join(smoke, "run");
+}
+const installedMac = app.isPackaged && process.platform === "darwin";
+if (installedMac) {
+  // The updater already waits for exit. A Finder duplicate must leave before
+  // shell startup, app.whenReady and any window or shutdown handlers.
+  if (!app.requestSingleInstanceLock()) process.exit(0);
+  delete process.env.ELECTRON_RENDERER_URL;
+  // LaunchServices supplies a minimal PATH. Import only PATH, never shell output or secrets.
+  try {
+    const output = execFileSync(process.env.SHELL || "/bin/zsh", ["-ilc", 'printf "\\0%s\\0" "$PATH"'], {
+      encoding: "utf8", timeout: 5000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"],
+    });
+    const path = output.split("\0")[1];
+    if (path) process.env.PATH = path;
+  } catch {
+    process.env.PATH += ":/opt/homebrew/bin:/usr/local/bin";
+  }
+}
 app.setName("Nimis");
 
 let mainWindow: BrowserWindow | null = null;
@@ -37,7 +60,7 @@ const runRoot = defaultRunRoot();
 const LOCK_WAIT_MS = 5_000;
 /** How long quitting waits for the backend to stop its sessions before exiting anyway. */
 const SHUTDOWN_WAIT_MS = 10_000;
-/** The app icon. nimis isn't packaged into an app bundle, so the window and Dock take it from here. */
+/** The app icon. Used by the window and by the development Dock icon. */
 const iconFile = () => join(app.getAppPath(), "assets/icon-512.png");
 
 // The backend process
@@ -208,7 +231,7 @@ function createWindow(): void {
   mainWindow.webContents.on("did-start-loading", () => tellBackend("windowLoading"));
   mainWindow.webContents.on("did-navigate", () => void music.setActive(false));
   mainWindow.webContents.on("render-process-gone", () => void music.setActive(false));
-  mainWindow.webContents.once("did-finish-load", started);
+  mainWindow.webContents.on("did-finish-load", started);
   // A page that won't load counts as started too, unless a launcher is waiting to see whether this
   // build works: then it starts the one before it again (see launchWhenExited).
   mainWindow.webContents.on("did-fail-load", (_e, _code, _description, _url, isMainFrame) => {
@@ -219,7 +242,7 @@ function createWindow(): void {
     mainWindow = null;
     sendWindowState();
     // Closed before its page loaded: the app got that far, and the threads shouldn't wait for another window.
-    started();
+    if (!process.env[LAUNCH_ENV.watched]) started();
     // The pages were in the window; a new window starts without them.
     browser.closeAll();
   });
@@ -352,7 +375,7 @@ async function takeSingleInstanceLock(): Promise<boolean> {
   }
   return true;
 }
-const locked = takeSingleInstanceLock();
+const locked = installedMac || takeSingleInstanceLock();
 app.on("second-instance", () => {
   // A nimis on its way out leaves the window to the one replacing it.
   if (quitting) return;
@@ -369,6 +392,11 @@ let hasStarted = false;
 function started(): void {
   // Not on the way out (a launcher stopping this build closes its window): that's no start.
   if (hasStarted || !backendProcess || quitting) return;
+  void backendReady.then(markReady).catch(() => {});
+}
+
+function markReady(): void {
+  if (hasStarted || !backendProcess || quitting) return;
   hasStarted = true;
   writePidFile(runRoot, { pid: process.pid, dir: app.getAppPath() });
   tellBackend("started");
@@ -383,8 +411,8 @@ app.whenReady().then(async () => {
     return;
   }
   // A notification left from the last run (one that quit before clearing it, or crashed) does nothing now.
-  if (process.platform === "darwin") Notification.removeAll();
-  if (process.platform === "darwin") app.dock?.setIcon(iconFile());
+  if (!smoke && process.platform === "darwin") Notification.removeAll();
+  if (!app.isPackaged && process.platform === "darwin") app.dock?.setIcon(iconFile());
   startBackend();
   createWindow();
   app.on("activate", () => {
@@ -419,7 +447,9 @@ app.once("will-quit", (event) => {
   event.preventDefault();
   void music.setActive(false).then(() => {
     removePidFile(runRoot, process.pid);
-    app.quit();
+    // A synchronously resolved promise can run inside will-quit, while
+    // Electron still ignores a second quit. Let that event unwind first.
+    setImmediate(() => app.quit());
   });
 });
 app.on("window-all-closed", () => {

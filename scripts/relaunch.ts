@@ -10,7 +10,7 @@ import { defaultDatabasePath, defaultRunRoot, relaunchFromCli } from "../src/mai
 const { values, positionals } = parseArgs({ allowPositionals: true, options: { force: { type: "boolean", default: false } } });
 
 try {
-  const source = await git(process.cwd(), "remote", "get-url", "origin").catch(() => {
+  const source = await git(process.cwd(), "config", "--get", "remote.origin.url").catch(() => {
     throw new Error("Run this from a nimis checkout with an origin remote.");
   });
   await relaunchFromCli({
