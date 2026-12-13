@@ -3658,9 +3658,8 @@ export class Backend {
     this.approvals.delete(id);
     const { threadId, input, toolUseId } = pending.request;
     // A blocked watcher may still be waiting to hear about this request.
-    for (const batch of this.watchNews.values()) {
-      const items = batch.threads.get(threadId);
-      if (items) batch.threads.set(threadId, items.filter((item) => item.source !== id));
+    for (const watcherId of this.watchNews.keys()) {
+      this.filterWatchNews(watcherId, threadId, (item) => item.source !== id);
     }
     if (typeof by === "string") this.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed: allow, byThread: by });
     else if (!allow && by) this.appendEvent(threadId, { kind: "denied", toolUseId });
@@ -4320,15 +4319,13 @@ export class Backend {
     if (watcherId === watchedId) throw new Error("A thread can't watch itself.");
     if (this.watchReaches(watchedId, watcherId)) throw new Error("That thread already hears about this one (directly or through threads it watches), so watching it would send news round in a circle.");
     this.store.setWatch(watcherId, watchedId, events, this.now());
-    const pending = this.watchNews.get(watcherId)?.threads;
-    const items = pending?.get(watchedId);
-    if (items) pending?.set(watchedId, items.filter((item) => events.includes(item.event)));
+    this.filterWatchNews(watcherId, watchedId, (item) => events.includes(item.event));
   }
 
   /** Stops `watcherId` watching `watchedId`; whether it was. */
   unwatchThread(watcherId: string, watchedId: string): boolean {
     const removed = this.store.removeWatch(watcherId, watchedId);
-    this.watchNews.get(watcherId)?.threads.delete(watchedId);
+    this.filterWatchNews(watcherId, watchedId, () => false);
     return removed;
   }
 
@@ -4363,6 +4360,21 @@ export class Backend {
     return { kind: "finished", lastReply: replyText(last) || null, settled };
   }
 
+  /** An emptied batch must not lend its deadline to unrelated future news. */
+  private filterWatchNews(watcherId: string, threadId: string, keep: (item: WatchItem) => boolean): void {
+    const batch = this.watchNews.get(watcherId);
+    const items = batch?.threads.get(threadId);
+    if (!batch || !items) return;
+    const remaining = items.filter(keep);
+    if (remaining.length) batch.threads.set(threadId, remaining);
+    else batch.threads.delete(threadId);
+    if (!batch.threads.size) {
+      clearTimeout(batch.timer);
+      clearTimeout(batch.retryTimer);
+      this.watchNews.delete(watcherId);
+    }
+  }
+
   /** The first routine item sets the deadline. Urgent news brings the whole batch forward. */
   private tellWatchers(threadId: string, news: WatchNews, except?: string): void {
     if (this.launching || this.quitting) return;
@@ -4393,7 +4405,9 @@ export class Backend {
       if (urgent) {
         clearTimeout(batch.timer);
         batch.flushing = true;
-        queueMicrotask(() => this.sendWatchNews(watcherId));
+        queueMicrotask(() => {
+          if (this.watchNews.get(watcherId) === batch) this.sendWatchNews(watcherId);
+        });
       } else if (!batch.timer) {
         // Race the routine deadline against any pending retry. Neither delays the other.
         batch.timer = setTimeout(() => this.sendWatchNews(watcherId), this.options.watchBatchMs ?? 4000);

@@ -130,9 +130,25 @@ describe("watch news delivery", () => {
     const controller = new AbortController();
     void t.backend["requestApproval"](t.a, "Bash", {}, "tool", undefined, controller.signal);
     await Promise.resolve();
+    vi.advanceTimersByTime(3900);
     controller.abort();
-    vi.advanceTimersByTime(4000);
+    t.tell(t.b, { kind: "stopped" });
+    vi.advanceTimersByTime(3999);
     expect(t.notes(t.self)).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(t.notes(t.self)).toEqual([expect.stringContaining(t.b)]);
+    expect(t.notes(t.self)[0]).not.toContain(t.a);
+  });
+
+  it("doesn't flush a replacement batch from an unwatched thread's urgent microtask", async () => {
+    const t = await fixture();
+    t.tell(t.a, { kind: "failed", error: "oops" });
+    t.backend.unwatchThread(t.self, t.a);
+    t.tell(t.b, { kind: "stopped" });
+    await Promise.resolve();
+    expect(t.notes(t.self)).toEqual([]);
+    vi.advanceTimersByTime(4000);
+    expect(t.notes(t.self)).toEqual([expect.stringContaining(t.b)]);
   });
 
   it("retries blocked urgent news alongside earlier routine news and distinct new requests", async () => {
