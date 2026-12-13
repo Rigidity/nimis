@@ -963,6 +963,18 @@ export class Store {
       .map((r) => storedEvent(threadId, r as Row));
   }
 
+  /** Idle includes workers stopped before completion. Check the recorded outcome too, since
+   * the backend's in-memory stop markers don't survive a restart. */
+  lastTurnSucceeded(threadId: string): boolean {
+    const row = this.db.prepare(
+      `SELECT json_extract(json, '$.kind') AS kind, json_extract(json, '$.ok') AS ok
+       FROM events WHERE thread_id = ? AND json_extract(json, '$.agent') IS NULL
+         AND json_extract(json, '$.kind') IN ('user', 'error', 'interrupted', 'turn-end')
+       ORDER BY seq DESC LIMIT 1`,
+    ).get(threadId);
+    return row?.kind === "turn-end" && row.ok === 1;
+  }
+
   /**
    * The last `limit` events that can hold a message to read: the user's messages, nimis's errors, and
    * the agent's own messages with text (not a subagent's), oldest first.

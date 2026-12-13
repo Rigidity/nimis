@@ -1627,7 +1627,8 @@ export class Backend {
     for (const id of workers) {
       const worker = this.getThread(id);
       if (!worker || worker.status !== "idle" || this.lastTurnStopped.has(id) || this.resumes.has(id) ||
-          this.pending.has(id) || this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.store.listQueue(id).length) {
+          this.pending.has(id) || this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.store.listQueue(id).length ||
+          !this.store.lastTurnSucceeded(id)) {
         throw new Error(`No alarm. Check the result of worker ${id} first. It must have finished without interruption and have no outstanding work.`);
       }
     }
