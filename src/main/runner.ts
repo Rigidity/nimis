@@ -108,6 +108,11 @@ export interface RunnerHooks {
   nimis: NimisMcp;
   /** Tools that drive the thread's embedded browser (see browserTools.ts), if the host has one. */
   browser?: ToolServer;
+  /**
+   * The instructions the thread's session was last given (a fingerprint, or null if unknown), for an
+   * agent whose resumed session keeps the ones it started with (Codex), and a place to record new ones.
+   */
+  sessionInstructions?: { given: string | null; record(fingerprint: string): void };
 }
 
 /** A message as a session is sent it: its text (with any attached files' paths listed), and its images. */
