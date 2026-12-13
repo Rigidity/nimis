@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { localLinkTarget } from "@/lib/markdownPlugins";
 import { cn } from "@/lib/utils";
 import { count } from "./activity";
 import { showError } from "./errors";
@@ -420,6 +421,23 @@ const DefaultLink = defaultComponents.a;
 /** Streamdown's link: GitHub issue/PR and Jira ticket URLs as chips, anything else as usual. */
 function ResponseLink(props: ComponentProps<"a"> & ExtraProps) {
   const { jiraSites } = useContext(LinksContext);
+  const local = localLinkTarget(props.href);
+  if (local) {
+    const view = globalThis.window?.viewLocalLink;
+    if (!view) return <span>{props.children} <span className="text-muted-foreground">(Mac app only)</span></span>;
+    return (
+      <button
+        type="button"
+        className="cursor-pointer text-left underline underline-offset-2"
+        title={local.path}
+        onClick={(event) => {
+          if (event.isTrusted) void view(local.url).catch(showError);
+        }}
+      >
+        {props.children} <span className="text-muted-foreground">↗ Mac</span>
+      </button>
+    );
+  }
   const item = urlItem(props.href, jiraSites);
   if (!item) return <DefaultLink {...props} />;
   const plain = plainText(props.children);

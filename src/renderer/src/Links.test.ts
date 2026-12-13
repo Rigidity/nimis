@@ -1,13 +1,13 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Streamdown } from "streamdown";
-import { describe, expect, it } from "vitest";
+import { MessageResponse } from "@/components/ai-elements/message";
+import { describe, expect, it, vi } from "vitest";
 import { LinksContext, RESPONSE_COMPONENTS } from "./Links";
 
 /** The text of each chip a reply's markdown renders as, with the spaces between its parts collapsed. */
 function chips(markdown: string): string[] {
   const html = renderToStaticMarkup(
-    createElement(LinksContext.Provider, { value: { repo: "acme/app", links: [], jiraSites: [] } }, createElement(Streamdown, { components: RESPONSE_COMPONENTS }, markdown)),
+    createElement(LinksContext.Provider, { value: { repo: "acme/app", links: [], jiraSites: [] } }, createElement(MessageResponse, { components: RESPONSE_COMPONENTS }, markdown)),
   );
   return [...html.matchAll(/<a [^>]*>(.*?)<\/a>/g)].map((m) => m[1].replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim());
 }
@@ -24,5 +24,40 @@ describe("ResponseLink", () => {
       "#11 #12",
       "npm test #12",
     ]);
+  });
+});
+
+describe("local links in saved and streaming replies", () => {
+  const render = (text: string) => renderToStaticMarkup(createElement(MessageResponse, { components: RESPONSE_COMPONENTS }, text));
+
+  it("explains desktop-only actions without emitting a navigable URL", () => {
+    const root = "file:///Users/rigidity/Pictures/Sage-0.14.0-Review";
+    const html = render(`[Preview all ten](${root}/Overview.jpg) [Full-resolution screenshots](${root}/Full-10)`);
+    expect(html.match(/Mac app only/g)).toHaveLength(2);
+    expect(html).toContain("Preview all ten");
+    expect(html).toContain("Full-resolution screenshots");
+    expect(html).not.toMatch(/href=|file:|blocked|<button/);
+  });
+
+  it("shows the decoded destination on the Mac without opening anything on render", () => {
+    const viewLocalLink = vi.fn();
+    vi.stubGlobal("window", { viewLocalLink });
+    try {
+      const html = render("[image](file:///tmp/caf%C3%A9%20%231%3F%2520.jpg)");
+      expect(html).toContain('<button type="button"');
+      expect(html).toContain('title="/tmp/café #1?%20.jpg"');
+      expect(html).not.toContain("href=");
+      expect(viewLocalLink).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("leaves unsafe URLs, embedded files and HTML to the sanitizer", () => {
+    const html = render('[bad](file://host/a.jpg) [run](javascript:alert) ![image](file:///private.png) <a href="file:///secret">html</a>');
+    expect(html).not.toMatch(/Mac app only|file:|javascript:|<img/);
+    expect(html).toContain("[blocked]");
+    expect(render("[site](https://example.org/path?a=b)")).toContain('href="https://example.org/path?a=b"');
+    expect(render("`[code](file:///a.jpg)`")).toContain("file:///a.jpg");
   });
 });
