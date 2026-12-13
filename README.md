@@ -73,6 +73,16 @@ The [browser sandbox guide](src/sandbox/README.md) lists fake agent triggers and
 
 The Electron backend lives in `src/main/`. The React UI in `src/renderer/` talks to it through `src/preload/`, with shared types in `src/shared/`.
 
+## Measure assistant usage locally
+
+Run `npm run --silent efficiency` to print aggregate JSON from a read-only snapshot of the Mac desktop database. Append `-- /path/to/nimis.db` to inspect another database. The command runs on demand, contacts no providers and writes no history. It scans retained events, so deleting a thread removes its contribution. In-flight work, turns without results and separate calls such as title generation are absent.
+
+- **Coordination** uses the assistant thread as a proxy. Workers include every other thread, including independent work. Before the first recorded assistant handoff, the session model prefix identifies the provider when recognized. Failed and interrupted results count toward usage. Reported steps use Claude’s turn count or Codex request updates (minimum one per normal Codex result). The assistant percentage requires complete step counts. Steps vary in size and cannot establish a share of tokens or spend.
+- **Overlap** estimates concurrency from result time and reported duration within one provider. It counts both sides. Unknown durations and activity outside nimis can hide overlap.
+- **Cost** sums direct per-turn API list prices in USD where available, with the subset lacking plan snapshots shown separately. Actual charges and API-key use cannot be inferred. Estimated weekly points sum only existing calibrated shares, with coverage shown. Missing values stay null.
+- **Throughput** uses the first automatic settlement recording each distinct merged implementation PR. Cross-provider duplicates go to unknown. Only observations in the interval (start excluded, end included) whose implementing thread last returned a successful plan-stamped result in that interval qualify. Manual settlements and unlinked work are missed. Settlement can lag a merge. This measures recorded outcomes, without verifying authorship, checks or approvals.
+- **Weekly spans** use shared provider snapshots at their report times. Changed reset times, falling meters and missing or invalid readings break the series. Ratios require at least three percentage points of movement to limit rounding noise. Snapshots can be cached or partial, and shared usage includes concurrent and external work. Compare like workloads within a provider.
+
 ## License
 
 [Apache License 2.0](LICENSE)
