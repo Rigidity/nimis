@@ -87,7 +87,6 @@ import {
   type FoundLink,
   githubLink,
   type LinkContext,
-  type LinkRecord,
   linksInBranch,
   linksInToolCall,
   linksInUserText,
@@ -620,6 +619,11 @@ export class Backend {
    * threads' own, and telling watchers would start their sessions at launch, before resuming is decided.
    */
   private launching = true;
+  /**
+   * Threads another thread's agent is stopping or settling mid-turn, with that thread's id: it doesn't
+   * need telling what it did itself (see tellWatchers). Until the stopped turn's attention check.
+   */
+  private stoppedBy = new Map<string, string>();
   /** The GitHub check in progress, if any (see refreshLinks), and what's been asked for since it started. */
   private refreshing: Promise<void> | null = null;
   private refreshAll = false;
@@ -2493,7 +2497,9 @@ export class Backend {
     if (this.partials.delete(threadId) && this.store.hasThread(threadId)) this.emit({ type: "thread-partial", threadId, text: null });
   }
 
-  async interruptThread(threadId: string): Promise<void> {
+  /** `fromThread` is the thread whose agent stops it, if one does. */
+  async interruptThread(threadId: string, fromThread?: string): Promise<void> {
+    this.noteStoppedBy(threadId, fromThread);
     if (this.resumes.has(threadId)) {
       // Stopped before its session was resumed: there's nothing to interrupt, only the cut-off turn to close.
       this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
@@ -2752,11 +2758,13 @@ export class Backend {
    * Marks a thread as done for now. Its session stops (cutting off a running turn and cancelling any
    * approval), it isn't named again, and automatic cleanup may delete it once it's due.
    */
-  async settleThread(threadId: string): Promise<void> {
+  /** `fromThread` is the thread whose agent settles it, if one does. */
+  async settleThread(threadId: string, fromThread?: string): Promise<void> {
     const thread = this.mustThread(threadId);
     if (thread.settledAt !== null) return;
     if (isSettingUp(thread.status)) throw new Error("This thread is still being set up.");
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
+    this.noteStoppedBy(threadId, fromThread);
     this.cancelTitling(threadId);
     this.cleanupTried.delete(threadId);
     this.settleWaiting.delete(threadId);
@@ -3993,25 +4001,32 @@ export class Backend {
    * or settling once their turn ends (they're done). It's sent once the current task ends (see
    * sendWatchNews), so what happens at once arrives together.
    */
-  private tellWatchers(threadId: string, news: WatchNews): void {
-    if (this.quitting || this.launching) return;
+  private tellWatchers(threadId: string, news: WatchNews, except?: string): void {
+    if (this.launching) return;
     const thread = this.store.getThread(threadId);
     if (!thread) return;
+    const line = watchLine(thread, news);
     for (const watcherId of this.store.watchersOf(threadId)) {
-      if (!this.mayHearNews(watcherId)) continue;
+      if (watcherId === except || !this.mayHearNews(watcherId)) continue;
       const lines = this.watchNews.get(watcherId);
-      if (lines) {
-        lines.push(watchLine(thread, news));
-        continue;
+      if (lines) lines.push(line);
+      else {
+        this.watchNews.set(watcherId, [line]);
+        queueMicrotask(() => this.sendWatchNews(watcherId));
       }
-      this.watchNews.set(watcherId, [watchLine(thread, news)]);
-      queueMicrotask(() => this.sendWatchNews(watcherId));
     }
   }
 
+  /** Remembers that `fromThread`'s agent is stopping a working thread, so it isn't told about it. */
+  private noteStoppedBy(threadId: string, fromThread: string | undefined): void {
+    const thread = this.store.getThread(threadId);
+    if (fromThread && thread && (isBusy(thread.status) || this.hasActiveTasks(threadId))) this.stoppedBy.set(threadId, fromThread);
+  }
+
+  /** Not a watcher that's done: settled, being deleted, or settling once its turn ends or its PRs are (see autoSettle). */
   private mayHearNews(watcherId: string): boolean {
     const watcher = this.store.getThread(watcherId);
-    return !!watcher && watcher.settledAt === null && !this.deleting.has(watcherId) && !this.settleAfterTurn.has(watcherId);
+    return !!watcher && watcher.settledAt === null && !this.deleting.has(watcherId) && !this.settleAfterTurn.has(watcherId) && !this.settleWaiting.has(watcherId);
   }
 
   /**
@@ -4033,6 +4048,13 @@ export class Backend {
     const text = watchNote(lines);
     // Behind messages the user left paused, it waits with them rather than going ahead.
     if (queue.length && this.queuePaused.has(watcherId)) {
+      try {
+        this.checkCanSend(this.mustThread(watcherId));
+        this.checkUsageStop(this.mustThread(watcherId).provider);
+      } catch (err) {
+        console.warn(`[nimis] Couldn't tell thread ${watcherId} about the threads it watches: ${errorMessage(err)}`);
+        return;
+      }
       this.store.enqueue({ id: randomUUID(), threadId: watcherId, text, attachments: [], createdAt: Date.now() });
       this.emitQueue(watcherId);
       return;
@@ -4124,6 +4146,8 @@ export class Backend {
       // One whose PRs were merged while it worked settles now it's idle, rather than after the next
       // look at its links, and so doesn't call the user over first.
       this.autoSettle(threadId);
+      const stoppedBy = this.stoppedBy.get(threadId);
+      this.stoppedBy.delete(threadId);
       const thread = this.store.getThread(threadId);
       if (!thread || this.quitting || this.deleting.has(threadId)) return;
       if (thread.status !== "idle" && thread.status !== "error") return;
@@ -4132,7 +4156,8 @@ export class Backend {
       if (thread.status === "idle" && this.hasActiveTasks(threadId)) return;
       // Watchers hear even while it's snoozed (snoozing is the user putting it off, not them), and when
       // it was settled as its turn ended (it settled itself, say).
-      this.tellWatchers(threadId, this.turnNews(thread));
+      const news = this.turnNews(thread);
+      this.tellWatchers(threadId, news, news.kind === "stopped" ? stoppedBy : undefined);
       // A snoozed one is left alone until it wakes, which calls the user over then.
       if (!this.mayCallOver(thread)) return;
       this.callOver(thread, thread.status === "error" ? "failed" : "finished");

@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 import type { Thread } from "@shared/types";
 import { nimisMcp, type NimisToolName } from "./mcp";
 import { addToWatchNote, isWatchNote, watchLine, watchNote } from "./watches";
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** A project whose origin is acme/app on a fake GitHub, with one local thread (the watcher) that has finished its first turn. */
 async function setUp() {
@@ -120,10 +120,13 @@ describe("thread watches", () => {
     const t = await setUp();
     const worker = await t.start("hello");
     await t.call("watch_thread", { threadId: worker });
-    t.backend.snoozeThread(worker, 60);
     t.backend.snoozeThread(t.self, 60);
-    t.backend.sendMessage(worker, "more");
+    // Snoozed once its turn is under way: a message of the user's would wake it.
+    t.backend.sendMessage(worker, "slow work");
+    await waitFor(() => t.statusOf(worker) === "running", "the slow turn");
+    t.backend.snoozeThread(worker, 60);
     await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "the note's turn");
+    expect(t.thread(worker)?.snoozedUntil).not.toBeNull();
     expect(t.thread(t.self)?.snoozedUntil).not.toBeNull();
     t.backend.shutdown();
   });
@@ -177,6 +180,62 @@ describe("thread watches", () => {
     again.backend.shutdown();
   });
 
+  it("doesn't tell a watcher about a stop or settle it made itself, but tells other watchers", async () => {
+    const t = await setUp();
+    const other = await t.start("hello");
+    const [a, b] = [await t.child("one"), await t.child("two")];
+    await t.call("watch_thread", { threadId: a }, other);
+    await waitFor(() => t.notes(t.self).length >= 1 && t.idle(t.self) && t.idle(a) && t.idle(b), "the children's first turns and their news");
+    const before = t.notes(t.self).length;
+    t.backend.sendMessage(a, "slow work");
+    t.backend.sendMessage(b, "slow work");
+    await waitFor(() => t.statusOf(a) === "running" && t.statusOf(b) === "running", "the slow turns");
+    expect((await t.call("interrupt_thread", { threadId: a })).text).toMatch(/Stopped/);
+    expect((await t.call("settle_thread", { threadId: b })).text).toBe("Settled.");
+    await waitFor(() => t.notes(other).some((n) => n.includes(`(${a}) was stopped`)), "the other watcher's note");
+    await sleep(100);
+    expect(t.notes(t.self)).toHaveLength(before);
+    expect(t.queued(t.self)).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("sends nothing to a watcher about to settle because its PR was merged, so it still settles", async () => {
+    const t = await setUp();
+    const status = { head: "a", checks: "passing" as const, failed: [], running: 0, review: null, unresolved: 0, conflicts: false };
+    t.github.put("acme/app", { kind: "github-pr", number: 4, title: "Mine", state: "open", status });
+    await t.backend.addLink(t.self, "acme/app#4", "implementing");
+    await t.backend.refreshLinks(t.self);
+    const worker = await t.start("hello");
+    await t.call("watch_thread", { threadId: worker });
+    t.backend.sendMessage(t.self, "slow work");
+    await waitFor(() => t.statusOf(t.self) === "running", "the watcher's slow turn");
+    t.github.setState("acme/app", 4, "merged");
+    await t.backend.refreshLinks(t.self);
+    t.backend.sendMessage(worker, "more");
+    await waitFor(() => t.results(worker).length === 2 && t.idle(worker), "the worker's turn");
+    await waitFor(() => t.thread(t.self)?.settledAt !== null, "the watcher to settle");
+    expect([...t.notes(t.self), ...t.queued(t.self)]).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("adds no news to a queued note the user is editing", async () => {
+    const t = await setUp();
+    const [a, b] = [await t.start("one"), await t.start("two")];
+    await t.call("watch_thread", { threadId: a });
+    await t.call("watch_thread", { threadId: b });
+    t.backend.sendMessage(t.self, "slow work");
+    await waitFor(() => t.statusOf(t.self) === "running", "the watcher's slow turn");
+    t.backend.sendMessage(a, "more");
+    await waitFor(() => t.queued(t.self).length === 1, "a's note");
+    const note = t.backend.getQueue(t.self).items[0];
+    t.backend.updateQueuedMessage(note.id, { editing: true, editor: "window" });
+    t.backend.sendMessage(b, "more");
+    await waitFor(() => t.queued(t.self).length === 2, "b's own note");
+    expect(t.queued(t.self)[0]).toBe(note.text);
+    expect(t.queued(t.self)[1]).toContain(`(${b})`);
+    t.backend.shutdown();
+  });
+
   it("refuses watches that would send news round in a circle", async () => {
     const t = await setUp();
     const [a, b] = [await t.start("a"), await t.start("b")];
@@ -205,7 +264,7 @@ describe("thread watches", () => {
     await t.backend.settleThread(t.self);
     t.backend.sendMessage(b, "more");
     await waitFor(() => t.results(b).length === 2 && t.idle(b), "b's turn");
-    await new Promise((r) => setTimeout(r, 50));
+    await sleep(50);
     expect(t.notes(t.self)).toEqual([]);
     // Not taken back from settled by the news.
     expect(t.thread(t.self)?.settledAt).not.toBeNull();
@@ -240,6 +299,34 @@ describe("thread watches", () => {
     expect(note).toContain(`(${worker}): its PR acme/app#2 was merged.`);
     expect(note).toContain(`(${worker}): its PR acme/app#3 was closed.`);
     expect(note).not.toContain("acme/app#3 now conflicts");
+    // Already conflicting: no news when something else changes.
+    await waitFor(() => t.idle(t.self), "the note's turn");
+    t.github.setStatus("acme/app", 1, { checks: "failing" });
+    await t.backend.refreshLinks(worker);
+    await sleep(50);
+    expect(t.notes(t.self)).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
+  it("says nothing of PRs a watched thread only reviews, or that were merged while it was settled", async () => {
+    const t = await setUp();
+    const status = { head: "a", checks: "passing" as const, failed: [], running: 0, review: null, unresolved: 0, conflicts: false };
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "Theirs", state: "open", status });
+    t.github.put("acme/app", { kind: "github-pr", number: 2, title: "Mine", state: "open", status });
+    const worker = await t.start("hello");
+    await t.backend.addLink(worker, "acme/app#1", "reviewing");
+    await t.backend.addLink(worker, "acme/app#2", "implementing");
+    await t.backend.refreshLinks(worker);
+    await t.call("watch_thread", { threadId: worker });
+    t.github.setState("acme/app", 1, "merged");
+    await t.backend.refreshLinks(worker);
+    await t.backend.settleThread(worker);
+    t.github.setState("acme/app", 2, "merged");
+    t.backend.unsettleThread(worker);
+    await t.backend.refreshLinks(worker);
+    await waitFor(() => t.thread(worker)?.links.find((l) => l.ref === "acme/app#2")?.state === "merged", "the merge to be seen");
+    await sleep(50);
+    expect(t.notes(t.self)).toEqual([]);
     t.backend.shutdown();
   });
 

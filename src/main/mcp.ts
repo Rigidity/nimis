@@ -217,7 +217,7 @@ const TOOLS = {
       if (args.threadId === self) throw new Error("A thread can't interrupt itself; end your turn instead.");
       const target = mustThread(backend, args.threadId);
       if (!isBusy(target.status)) return `Nothing to stop: the thread is ${target.status}.`;
-      await backend.interruptThread(target.id);
+      await backend.interruptThread(target.id, self);
       return "Stopped its current turn.";
     },
   }),
@@ -234,7 +234,7 @@ const TOOLS = {
         await backend.settleWhenTurnEnds(self);
         return "This thread will be settled when its current turn ends.";
       }
-      await backend.settleThread(target.id);
+      await backend.settleThread(target.id, self);
       return "Settled.";
     },
   }),
