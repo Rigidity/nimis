@@ -13,7 +13,7 @@ import {
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import type { ImageMediaType } from "../attachments";
 import type { Transcript } from "../resume";
-import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, forkPrompt, type RunnerHooks, type SafetyCheck, type ToolServer } from "../runner";
+import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type RunnerHooks, sessionPrompt, type SafetyCheck, type ToolServer } from "../runner";
 import { claudeEvents } from "./events";
 
 /** A push-based async iterable used as the streaming prompt for a Claude Code session. */
@@ -131,6 +131,7 @@ export class ClaudeRunner implements AgentRunner {
     // A fork's first session continues its parent's, cut off after the reply it was forked from, as a
     // session of its own (whose transcript is kept under the fork's folder); later ones resume that.
     const fork = !thread.sessionId ? thread.forkedFrom : null;
+    const prompt = sessionPrompt(thread);
     const q = query({
       prompt: this.queue,
       options: {
@@ -142,8 +143,8 @@ export class ClaudeRunner implements AgentRunner {
         effort: thread.effort,
         // Lets the user switch a live session into bypass mode later; it does not enable it.
         allowDangerouslySkipPermissions: true,
-        // A fork's conversation is full of its parent's paths; every session of it is told where it works now.
-        systemPrompt: { type: "preset", preset: "claude_code", ...(thread.forkedFrom && { append: forkPrompt(thread, thread.forkedFrom) }) },
+        // The assistant is told how it works, and a fork, whose conversation is full of its parent's paths, where it works now.
+        systemPrompt: { type: "preset", preset: "claude_code", ...(prompt && { append: prompt }) },
         tools: { type: "preset", preset: "claude_code" },
         // Stream text as it is written; the backend relays it without storing it.
         includePartialMessages: true,

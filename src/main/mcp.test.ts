@@ -190,6 +190,14 @@ describe("reading", () => {
       "one",
       "You said: one",
     ]);
+    // The latest reply is kept whole, since what a watcher reports (test results, say) comes last; the rest stay short.
+    const long = "y".repeat(1000);
+    await turn(long);
+    const latest = (await t.json("get_thread", { threadId: second })).recentMessages.slice(-2);
+    expect(latest).toEqual([
+      { from: "user", text: `${"y".repeat(399)}…` },
+      { from: "assistant", text: `You said: ${long}` },
+    ]);
   });
 
   it("reads messages from every shape of stored event", async () => {

@@ -1,3 +1,4 @@
+import { ASSISTANT_INSTRUCTIONS } from "../assistant";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { Thread } from "@shared/types";
@@ -73,6 +74,12 @@ function setup(
 }
 
 describe("CodexRunner", () => {
+  it("tells the assistant how it works, after how to use nimis's tools", async () => {
+    const { server } = setup({ thread: { assistant: true } });
+    await tick();
+    expect(server.last("thread/start")!.developerInstructions).toBe(`Use nimis's tools.\n\n${ASSISTANT_INSTRUCTIONS}`);
+  });
+
   it("starts a Codex thread with nimis's tools and the thread's model, and records its id", async () => {
     const { server, records, runner, events } = setup();
     await tick();
@@ -81,6 +88,7 @@ describe("CodexRunner", () => {
     const start = server.last("thread/start")!;
     expect(start).toMatchObject({ cwd: "/work/tree", model: "gpt-6.3-astra", approvalPolicy: "untrusted", sandbox: "workspace-write" });
     expect(start.developerInstructions).toContain("Use nimis's tools.");
+    expect(start.developerInstructions).not.toContain(ASSISTANT_INSTRUCTIONS);
     expect(start.dynamicTools).toEqual([
       {
         type: "namespace",

@@ -6,7 +6,7 @@ import { PROVIDERS } from "@shared/providers";
 import { autoSettles } from "@shared/types";
 import { speakableText } from "@shared/speakable";
 import { replyText } from "@shared/types";
-import { ASSISTANT_BRIEFING } from "./assistant";
+import { ASSISTANT_BRIEFING, FIRST_BRIEFING } from "./assistant";
 import { nimisMcp } from "./mcp";
 
 async function setUp() {
@@ -56,6 +56,19 @@ describe("the assistant", () => {
     expect(t.runnerThreads.at(-1)?.cwd).toBe(folder);
     await new Promise((r) => setTimeout(r, 100));
     expect(t.thread(assistant.id)?.title).toBe("Assistant");
+    t.backend.shutdown();
+  });
+
+  it("brings a home's first briefing up to date when its session starts, unless the user changed it", async () => {
+    const t = await setUp();
+    const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+    const folder = t.backend.assistantFolder();
+    writeFileSync(join(folder, "CLAUDE.md"), FIRST_BRIEFING);
+    writeFileSync(join(folder, "AGENTS.md"), `${FIRST_BRIEFING}\nMy own line.\n`);
+    t.backend.sendMessage(assistant.id, "hello");
+    await waitFor(() => t.results(assistant.id).length > 0 && t.idle(assistant.id), "its first turn");
+    expect(readFileSync(join(folder, "CLAUDE.md"), "utf8")).toBe(ASSISTANT_BRIEFING);
+    expect(readFileSync(join(folder, "AGENTS.md"), "utf8")).toBe(`${FIRST_BRIEFING}\nMy own line.\n`);
     t.backend.shutdown();
   });
 

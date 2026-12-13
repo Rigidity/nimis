@@ -1,3 +1,4 @@
+import { ASSISTANT_INSTRUCTIONS } from "../assistant";
 import { describe, expect, it, vi } from "vitest";
 import type { Thread } from "@shared/types";
 import type { NimisMcp } from "../mcp";
@@ -114,6 +115,11 @@ describe("ClaudeRunner", () => {
     const plain = new ClaudeRunner(thread, hooks);
     expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code" });
     await plain.stop();
+
+    // The assistant is told how it works, every session.
+    const assistant = new ClaudeRunner({ ...thread, assistant: true, sessionId: "its-session" }, hooks);
+    expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: ASSISTANT_INSTRUCTIONS });
+    await assistant.stop();
   });
 
   it("forwards sub-agents' whole chat, their controls, and which sub-agent asks for approval", async () => {
