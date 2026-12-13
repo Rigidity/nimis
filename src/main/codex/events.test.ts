@@ -51,12 +51,23 @@ describe("CodexEvents on a recorded turn", () => {
     const usage = events.find((e) => e.type === "plan-usage");
     expect(usage).toEqual({
       type: "plan-usage",
-      complete: false,
+      complete: true,
       windows: [
         { id: "five_hour", utilization: 0, resetsAt: 1797124888000, status: "allowed" },
         { id: "seven_day", utilization: 0, resetsAt: 1797711688000, status: "allowed" },
       ],
     });
+  });
+
+  it("reports Codex's main limit as every window there is, so one the plan dropped goes away", () => {
+    const update = (limitId: string | null) => ({
+      method: "account/rateLimits/updated",
+      params: { rateLimits: { limitId, primary: { usedPercent: 5, windowDurationMins: 10080, resetsAt: 100 }, secondary: null, planType: "prolite" } },
+    });
+    const weekly = [{ id: "seven_day", utilization: 0.05, resetsAt: 100_000, status: "allowed" }];
+    expect(play(new CodexEvents("t"), [update("codex")])).toEqual([{ type: "plan-usage", complete: true, windows: weekly }]);
+    expect(play(new CodexEvents("t"), [update(null)])).toEqual([{ type: "plan-usage", complete: true, windows: weekly }]);
+    expect(play(new CodexEvents("t"), [update("codex_other")])).toEqual([{ type: "plan-usage", complete: false, windows: weekly }]);
   });
 
   it("ignores another thread's notifications, but not the account's limits", () => {

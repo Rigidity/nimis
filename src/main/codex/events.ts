@@ -287,7 +287,12 @@ export class CodexEvents {
       }
       case "account/rateLimits/updated": {
         const windows = rateLimitWindows(params.rateLimits);
-        return windows.length ? [{ type: "plan-usage", windows, complete: false }] : [];
+        // Codex sends every window of its main ("codex") limit each time, so a window it leaves out
+        // is gone, as the 5-hour one is after a move from Plus to Pro. Another limit's report is
+        // only folded in.
+        const limitId = isObj(params.rateLimits) ? params.rateLimits.limitId : undefined;
+        const complete = limitId == null || limitId === "codex";
+        return windows.length ? [{ type: "plan-usage", windows, complete }] : [];
       }
       case "thread/compacted":
         return this.compacted();
