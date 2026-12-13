@@ -156,11 +156,15 @@ export class ReadAloudPlayer {
     this.set({ reading: null, index: 0, loading: false, paused: false, queued: [] });
   }
 
-  /** Drops a thread that's gone: stops reading it, and what of it was waiting. */
-  forget(threadId: string): void {
-    const queued = this.state.queued.filter((r) => r.threadId !== threadId);
+  /**
+   * Drops the threads that are gone, all but `threadIds`: stops reading one, and drops what of them
+   * was waiting. The voice sample, which is no thread's (threadId ""), stays.
+   */
+  keepOnly(threadIds: ReadonlySet<string>): void {
+    const gone = (r: Reading) => r.threadId !== "" && !threadIds.has(r.threadId);
+    const queued = this.state.queued.filter((r) => !gone(r));
     if (queued.length !== this.state.queued.length) this.set({ queued });
-    if (this.state.reading?.threadId === threadId) this.next();
+    if (this.state.reading && gone(this.state.reading)) this.next();
   }
 
   private start(reading: Reading, queued: Reading[]): void {
@@ -181,9 +185,12 @@ export class ReadAloudPlayer {
     this.audio?.pause();
     this.playing = null;
     this.set({ index, loading: true });
+    const current = this.piece(reading, index);
+    // The ones after it are asked for now too, after it, so the Mac speaks them straight after it.
+    for (let i = index + 1; i <= index + LOOKAHEAD && i < reading.pieces.length; i++) void this.piece(reading, i).catch(() => {});
     let url: string;
     try {
-      url = await this.piece(reading, index);
+      url = await current;
     } catch (err) {
       // A reading that was stopped or replaced meanwhile doesn't matter any more.
       if (this.state.reading === reading && this.state.index === index) {
@@ -193,7 +200,6 @@ export class ReadAloudPlayer {
       return;
     }
     if (this.state.reading !== reading || this.state.index !== index) return;
-    for (let i = index + 1; i <= index + LOOKAHEAD && i < reading.pieces.length; i++) void this.piece(reading, i).catch(() => {});
     const audio = this.element();
     this.playing = url;
     audio.src = url;

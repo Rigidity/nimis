@@ -50,7 +50,10 @@ describe("speechPieces", () => {
     const pieces = speechPieces(Array.from({ length: 10 }, () => sentence).join(" "));
     expect(pieces[0]).toBe(sentence);
     expect(pieces.length).toBeGreaterThan(2);
-    for (const piece of pieces.slice(1)) expect(piece.length).toBeLessThanOrEqual(280);
+    // The second is shorter, so it's ready soon after a short first one.
+    expect(pieces[1]!.length).toBeLessThanOrEqual(120);
+    for (const piece of pieces.slice(2)) expect(piece.length).toBeLessThanOrEqual(280);
+    expect(pieces[2]!.length).toBeGreaterThan(120);
     expect(pieces.join(" ")).toBe(Array.from({ length: 10 }, () => sentence).join(" "));
   });
 

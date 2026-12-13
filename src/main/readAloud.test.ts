@@ -178,7 +178,18 @@ describe("KokoroReadAloud", () => {
     const { engine, states } = makeEngine({ url: "slow.tar.bz2", idleMs: 30 });
     await engine.speak("Hi.", "af_heart", "p/r1");
     expect(requests).toEqual(["/slow.tar.bz2"]);
-    expect(states.filter((s) => s.status === "idle")).toEqual([]);
+    expect(states.slice(0, states.findIndex((s) => s.status === "ready")).filter((s) => s.status === "idle")).toEqual([]);
+    engine.close();
+  });
+
+  it("isn't unloaded for being idle while getting ready ahead of time, with nothing to speak yet", async () => {
+    requests = [];
+    const { engine, states } = makeEngine({ url: "slow.tar.bz2", idleMs: 30 });
+    engine.prepare();
+    // Unused once it's ready, it may well be unloaded again before this looks: only before counts.
+    await waitFor(() => states.some((s) => s.status === "ready"), "the model to be ready");
+    expect(requests).toEqual(["/slow.tar.bz2"]);
+    expect(states.slice(0, states.findIndex((s) => s.status === "ready")).filter((s) => s.status === "idle")).toEqual([]);
     engine.close();
   });
 

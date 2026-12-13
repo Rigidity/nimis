@@ -116,12 +116,15 @@ function sentence(text: string): string {
 
 /** The longest piece spoken at once, past which a sentence is cut at a comma or a space. */
 const MAX_PIECE = 400;
-/** How long the pieces after the first grow to, a few sentences each. */
+/** How long the pieces after the first grow to: the second shorter, a few sentences each after that. */
+const SECOND_PIECE = 120;
 const TARGET_PIECE = 280;
 
 /**
  * Speakable text cut into the pieces spoken one at a time: the first sentence alone, so it starts
- * playing soon, then a few sentences at a time, so each piece is ready before the one before it ends.
+ * playing soon, then a shorter piece, since a first sentence can be a single word ("Summary.")
+ * that's over before much more is spoken, then a few sentences at a time, each ready before the
+ * one before it ends.
  */
 export function speechPieces(text: string): string[] {
   const sentences = text
@@ -136,7 +139,7 @@ export function speechPieces(text: string): string[] {
       pieces.push(s);
       continue;
     }
-    if (current && current.length + 1 + s.length > TARGET_PIECE) {
+    if (current && current.length + 1 + s.length > (pieces.length === 1 ? SECOND_PIECE : TARGET_PIECE)) {
       pieces.push(current);
       current = s;
     } else current = current ? `${current} ${s}` : s;

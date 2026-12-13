@@ -109,7 +109,7 @@ import { liveResults, resultMessage } from "./searchView";
 import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
 import { voiceShortcutLabel } from "./voice";
 import { insertIntoDraft, useSpeechState, VoiceInput } from "./VoiceInput";
-import { ReadAloudBar, ReadAloudDeviceSettings, useReadAloudState } from "./ReadAloud";
+import { ReadAloudBar, ReadAloudDeviceSettings, useReadAloudCleanup, useReadAloudState } from "./ReadAloud";
 import { UsageHistoryView } from "./UsageHistoryView";
 import { UsageMeter, UsageStopBanner } from "./UsageMeter";
 import { onProfilerRender } from "./perfMonitor";
@@ -764,6 +764,7 @@ function Logo({ className }: { className?: string }) {
 
 export function App() {
   const { projects, threads, approvals, titling, compacting, tasks, settings, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
+  useReadAloudCleanup(threads, settings);
   const sidebar = useSidebarWidth();
   const [view, setView] = useState<View>({ kind: "empty" });
   const narrow = useNarrow();
@@ -2833,7 +2834,8 @@ function SettingsView({
             >
               <Checkbox id="read-aloud" checked={draft.readAloud} onCheckedChange={(v) => set("readAloud", v === true)} />
             </SettingRow>
-            {draft.readAloud && <ReadAloudDeviceSettings />}
+            {/* As saved, not the draft: until it's saved, the Mac won't speak. */}
+            {settings.readAloud && <ReadAloudDeviceSettings />}
           </Card>
         );
       case "templates":

@@ -1,7 +1,7 @@
 import { LoaderCircle, Pause, Play, SkipBack, SkipForward, Square, Volume2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { toBase64, wavBytes } from "@shared/pcm";
-import { type BackendEvent, READ_ALOUD_VOICES, type ReadAloudState, type ReadAloudVoice } from "@shared/types";
+import { type BackendEvent, READ_ALOUD_VOICES, type ReadAloudState, type ReadAloudVoice, type Settings, type Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
@@ -36,6 +36,19 @@ export const player = new ReadAloudPlayer({
 
 export function usePlayer(): PlayerState {
   return useSyncExternalStore(player.subscribe, player.getState);
+}
+
+/**
+ * For the app's root, whatever's on screen: stops reading threads that are gone (deleted, or their
+ * project removed) and drops their replies waiting, and stops reading altogether once Read aloud is
+ * turned off in Settings.
+ */
+export function useReadAloudCleanup(threads: readonly Thread[], settings: Settings | null): void {
+  useEffect(() => player.keepOnly(new Set(threads.map((t) => t.id))), [threads]);
+  const off = settings?.readAloud === false;
+  useEffect(() => {
+    if (off) player.stop();
+  }, [off]);
 }
 
 /** Where Read aloud's model is, kept up to date. */
@@ -80,15 +93,15 @@ export function ReadAloudButton({ threadId, title, reply }: { threadId: string; 
   );
 }
 
-/**
- * Reads each reply that ends a turn in the open thread as it arrives, when this device has auto-read
- * on. Replies already there when the thread opens aren't read; one arriving mid-reading waits its turn.
- */
 /** Whether the reply at `seq` in `threadId` is being read. Re-renders only when that changes, not on every step of the reading. */
 function useIsReading(threadId: string, seq: number): boolean {
   return useSyncExternalStore(player.subscribe, useCallback(() => player.isReading(threadId, seq), [threadId, seq]));
 }
 
+/**
+ * Reads each reply that ends a turn in the open thread as it arrives, when this device has auto-read
+ * on. Replies already there when the thread opens aren't read; one arriving mid-reading waits its turn.
+ */
 export function useAutoRead(threadId: string, title: string, replies: TurnReply[], enabled: boolean): void {
   const seen = useRef<SeenReplies>(null);
   const titleRef = useRef(title);
@@ -112,10 +125,6 @@ export function useAutoRead(threadId: string, title: string, replies: TurnReply[
 export function ReadAloudBar({ threadId, onOpenThread }: { threadId: string; onOpenThread: (threadId: string) => void }) {
   const state = usePlayer();
   const model = useReadAloudState();
-  // A reading of a thread that's deleted stops, and its replies waiting are dropped. Here, where a
-  // thread's open (as it is to start a reading of one), not when the module loads: window.nimis
-  // isn't there yet then.
-  useEffect(() => window.nimis.onEvent((e) => e.type === "thread-deleted" && player.forget(e.threadId)), []);
   const { reading, index, loading, paused, queued, prefs } = state;
   if (!reading) return null;
   const waiting = loading ? modelProgressText(model) : null;

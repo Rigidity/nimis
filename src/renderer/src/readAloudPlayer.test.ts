@@ -66,6 +66,16 @@ const reply = (seq: number, text: string) => ({ threadId: "t", seq, title: "Thre
 const long = Array.from({ length: 12 }, (_, i) => `Sentence number ${i + 1} is here and it is long enough to matter.`).join(" ");
 
 describe("ReadAloudPlayer", () => {
+  it("asks for the pieces after the first along with it, not once it's back", async () => {
+    let resolve!: (v: string) => void;
+    const asked: string[] = [];
+    const { player } = makePlayer({ speak: (text?: string) => (asked.push(text!), new Promise((r) => (resolve = r))) } as never);
+    player.read(reply(1, long));
+    // In order: the Mac speaks them in the order asked.
+    expect(asked).toEqual(player.getState().reading!.pieces.slice(0, 3));
+    resolve("x");
+  });
+
   it("plays a reply piece by piece, speaking ahead, then stops", async () => {
     const { player, audio, spoken } = makePlayer();
     player.read(reply(1, long));
@@ -259,12 +269,16 @@ describe("ReadAloudPlayer", () => {
     player.read({ ...reply(2, "Other thread."), threadId: "u" }, { queue: true });
     player.read(reply(3, "Third."), { queue: true });
     await tick();
-    player.forget("t");
+    player.keepOnly(new Set(["u"]));
     await tick();
     expect(player.getState().reading?.threadId).toBe("u");
     expect(player.getState().queued).toEqual([]);
     expect(audio.src).toBe("url:Other thread.");
-    player.forget("u");
+    player.keepOnly(new Set());
     expect(player.getState().reading).toBeNull();
+    // The voice sample is no thread's, and stays.
+    player.read({ ...reply(-1, "Sample."), threadId: "" });
+    player.keepOnly(new Set());
+    expect(player.getState().reading?.threadId).toBe("");
   });
 });
