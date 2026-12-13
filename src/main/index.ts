@@ -403,7 +403,9 @@ process.on("SIGTERM", () => app.quit());
 
 app.whenReady().then(async () => {
   if (!(await locked)) {
-    app.quit();
+    // No backend, window, music or pid file belongs to this duplicate.
+    // Running the normal asynchronous quit handlers can strand a Dock icon.
+    app.exit(0);
     return;
   }
   // A notification left from the last run (one that quit before clearing it, or crashed) does nothing now.
