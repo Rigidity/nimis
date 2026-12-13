@@ -96,7 +96,7 @@ export interface RunnerHooks {
      */
     safetyCheck?: SafetyCheck | null,
     /**
-     * Set when only the user should answer: the call matched one of their own ask rules, or the agent
+     * Set when only the user should answer: the call matched one of their own ask rules or hooks, or the agent
      * says it needs them in person. A thread watching this one can deny it, but not allow it.
      */
     userOnly?: boolean,

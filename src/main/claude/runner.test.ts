@@ -131,6 +131,16 @@ describe("ClaudeRunner", () => {
     // One that matched an ask rule the user set is theirs to allow.
     await canUseTool("Bash", { command: "git push" }, { signal, toolUseID: "toolu_5", matchedAskRule: "Bash(git push:*)" });
     expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "git push" }, "toolu_5", undefined, signal, undefined, null, true);
+    // The usual shape of an ask rule, and the user's own hook asking.
+    for (const decisionReasonType of ["rule", "hook"]) {
+      await canUseTool("Bash", { command: "git push" }, { signal, toolUseID: "toolu_6", decisionReasonType });
+      expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "git push" }, "toolu_6", undefined, signal, undefined, null, true);
+    }
+    // A question always needs the user's interaction, but is a watching thread's to answer; another such tool isn't.
+    await canUseTool("AskUserQuestion", { questions: [] }, { signal, toolUseID: "toolu_7", requiresUserInteraction: true });
+    expect(requestApproval).toHaveBeenLastCalledWith("AskUserQuestion", { questions: [] }, "toolu_7", undefined, signal, undefined, null, false);
+    await canUseTool("ExitPlanMode", { plan: "x" }, { signal, toolUseID: "toolu_8", requiresUserInteraction: true });
+    expect(requestApproval).toHaveBeenLastCalledWith("ExitPlanMode", { plan: "x" }, "toolu_8", undefined, signal, undefined, null, true);
     // A denial goes back with its reason, so the tool doesn't run and Claude is told why.
     requestApproval.mockResolvedValueOnce({ allow: false, message: "The user said no." });
     expect(await canUseTool("Bash", { command: "rm -rf y" }, { signal, toolUseID: "toolu_4" })).toEqual({ behavior: "deny", message: "The user said no." });

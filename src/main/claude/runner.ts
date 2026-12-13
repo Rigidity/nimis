@@ -84,6 +84,18 @@ interface AskDetails {
 }
 
 /**
+ * Whether only the user should answer this ask (see RunnerHooks.requestApproval's userOnly): one of
+ * their own ask rules or PreToolUse hooks asked for it, or it needs them in person. AskUserQuestion
+ * always needs user interaction, since its card is where it's answered; answering it is what a
+ * watching thread's answer_question is for, so that alone doesn't make it the user's.
+ */
+export function forUserOnly(toolName: string, options: AskDetails): boolean {
+  if (options.decisionReasonType === "rule" || options.decisionReasonType === "hook") return true;
+  if (options.matchedAskRule !== undefined || options.askRuleSource !== undefined) return true;
+  return !!options.requiresUserInteraction && toolName !== "AskUserQuestion";
+}
+
+/**
  * Whether Claude Code asks only because of one of its safety checks, and which kind. A compound Bash
  * command reports "subcommandResults", whose reason is the nested safety check's warning; without one,
  * a subcommand hit something else (an ask rule), so it doesn't count. An ask with a matched ask rule,
@@ -91,11 +103,6 @@ interface AskDetails {
  * permissions.blockReadsOutsideWorkingDirectories), or one from an older CLI that doesn't give the
  * type never counts.
  */
-/** Whether only the user should answer this ask (see RunnerHooks.requestApproval's userOnly): one of their own ask rules matched, or it needs them in person. */
-export function forUserOnly(options: AskDetails): boolean {
-  return !!options.requiresUserInteraction || options.matchedAskRule !== undefined || options.askRuleSource !== undefined;
-}
-
 export function safetyCheckOf(options: AskDetails): SafetyCheck | null {
   if (options.requiresUserInteraction || options.matchedAskRule !== undefined || options.askRuleSource !== undefined) return null;
   const isCheck =
@@ -142,7 +149,7 @@ export class ClaudeRunner implements AgentRunner {
         forwardSubagentText: true,
         canUseTool: (toolName, input, options) => {
           const { signal, decisionReason, toolUseID, agentID } = options;
-          return hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID, safetyCheckOf(options), forUserOnly(options)).then(toPermissionResult);
+          return hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID, safetyCheckOf(options), forUserOnly(toolName, options)).then(toPermissionResult);
         },
       },
     });
