@@ -762,7 +762,6 @@ export class Store {
     return this.getThread(t.id)!;
   }
 
-  /** Returns the updated thread, or undefined if it no longer exists. */
   /**
    * Moves a thread to another provider, for the assistant's new session (see
    * Backend.startNewSession). Its session must already be cleared: a session can't move providers.
@@ -771,6 +770,7 @@ export class Store {
     this.db.prepare("UPDATE threads SET provider = ?, session_id = NULL WHERE id = ?").run(provider, id);
   }
 
+  /** Returns the updated thread, or undefined if it no longer exists. */
   updateThread(id: string, patch: Partial<Thread>): Thread | undefined {
     const sets: string[] = [];
     const values: (string | number | null)[] = [];

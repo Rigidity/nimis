@@ -164,7 +164,7 @@ describe("the assistant", () => {
       const turnsBefore = t.results(assistant.id).length;
 
       await t.backend.startNewSession(assistant.id);
-      await expect(t.backend.startNewSession(assistant.id)).rejects.toThrow(/already on its way|Wait for the assistant/);
+      await expect(t.backend.startNewSession(assistant.id)).rejects.toThrow(/already on its way/);
       await waitFor(() => t.backend.getEvents(assistant.id).some((e) => e.event.kind === "new-session"), "the new session");
       await waitFor(() => t.results(assistant.id).length === turnsBefore + 2 && t.idle(assistant.id), "the new session's first turn");
 
@@ -190,13 +190,16 @@ describe("the assistant", () => {
       const t = await setUp();
       await t.backend.updateSettings({ providers: ["claude", "codex"] });
       const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
-      // No session yet: it switches at once, with nothing to hand over.
+      // No session yet: it switches at once, with nothing to hand over, and starts no turn.
       await t.backend.startNewSession(assistant.id, PROVIDERS.codex.defaultModel);
+      expect(t.thread(assistant.id)?.provider).toBe("codex");
+      expect(t.backend.getEvents(assistant.id).map((e) => e.event)).toEqual([{ kind: "new-session", provider: "codex", model: PROVIDERS.codex.defaultModel }]);
+      expect(t.runnersCreated()).toBe(0);
+      // The user's next message starts it.
+      t.backend.sendMessage(assistant.id, "hello");
       await waitFor(() => t.results(assistant.id).length === 1 && t.idle(assistant.id), "the new session's first turn");
       // (The fake agent then reports a model of its own, as a session does.)
-      expect(t.thread(assistant.id)?.provider).toBe("codex");
       expect(t.runnerThreads.at(-1)).toMatchObject({ provider: "codex", model: PROVIDERS.codex.defaultModel, sessionId: null });
-      expect(t.backend.getEvents(assistant.id)[0].event).toEqual({ kind: "new-session", provider: "codex", model: PROVIDERS.codex.defaultModel });
 
       t.backend.sendMessage(assistant.id, "slow");
       await waitFor(() => t.statusOf(assistant.id) === "running", "a slow turn");
@@ -224,6 +227,42 @@ describe("the assistant", () => {
       // And can be asked for again.
       await t.backend.startNewSession(assistant.id);
       await waitFor(() => t.eventKinds(assistant.id).includes("new-session"), "the new session");
+      t.backend.shutdown();
+    });
+
+    it("is called off when the session ends before the notes are updated", async () => {
+      const t = await setUp();
+      const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      t.backend.sendMessage(assistant.id, "hello");
+      await waitFor(() => t.results(assistant.id).length === 1 && t.idle(assistant.id), "its first turn");
+      await t.backend.startNewSession(assistant.id);
+      // The session dies mid-turn, as a crashed CLI's does.
+      (t.runners.at(-1) as unknown as { crash(): void }).crash();
+      await waitFor(() => t.backend.getEvents(assistant.id).some((e) => e.event.kind === "error" && /ended before it had updated its notes/.test(e.event.text)), "the call-off");
+      await new Promise((r) => setTimeout(r, 100));
+      expect(t.eventKinds(assistant.id)).not.toContain("new-session");
+      t.backend.shutdown();
+    });
+
+    it("holds messages sent while the notes are updated for the new session", async () => {
+      const t = await setUp();
+      const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      t.backend.sendMessage(assistant.id, "hello");
+      await waitFor(() => t.results(assistant.id).length === 1 && t.idle(assistant.id), "its first turn");
+      await t.backend.startNewSession(assistant.id);
+      t.backend.sendMessage(assistant.id, "and then this");
+      expect(t.backend.getQueue(assistant.id).items).toHaveLength(1);
+      await waitFor(() => t.results(assistant.id).length === 4 && t.idle(assistant.id), "the held message's turn");
+
+      const events = t.backend.getEvents(assistant.id).map((e) => e.event);
+      const divider = events.findIndex((e) => e.kind === "new-session");
+      const into = events.findIndex((e) => e.kind === "user" && /this is a new session/.test(e.text));
+      const held = events.findIndex((e) => e.kind === "user" && e.text === "and then this");
+      expect(divider).toBeGreaterThan(-1);
+      expect(into).toBeGreaterThan(divider);
+      expect(held).toBeGreaterThan(into);
+      // Both ran on the new session's runner.
+      expect(t.runnerThreads.at(-1)).toMatchObject({ id: assistant.id, sessionId: null });
       t.backend.shutdown();
     });
   });

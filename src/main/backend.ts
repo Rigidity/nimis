@@ -624,7 +624,7 @@ export class Backend {
   /** Threads whose agent settled them through nimis's tools: they're settled once their turn ends (see settleWhenTurnEnds). */
   private settleAfterTurn = new Set<string>();
   /** The assistant's new sessions on their way, with the provider and model each runs on (see startNewSession). */
-  private handoffs = new Map<string, { provider: ProviderId; model: string }>();
+  private handoffs = new Map<string, { provider: ProviderId; model: string; noteUuid: string | null }>();
   /** News for each watcher, gathered until the end of the current task and then sent as one note (see tellWatchers). */
   private watchNews = new Map<string, string[]>();
   /**
@@ -1605,15 +1605,17 @@ export class Backend {
   /**
    * Starts the assistant on a new session (see Thread.assistant): its conversation so far is left
    * behind, and its notes carry what matters. `model` switches it, to another provider's if it's
-   * theirs. Its current session is first asked to bring its notes up to date; the new one starts once
-   * that turn ends (see handOver), with a message saying where to pick up. A turn that fails or is
-   * stopped calls it off. With no session yet, the new one starts now.
+   * theirs. Its current session is first asked to bring its notes up to date; once the turn answering
+   * that ends, the new session starts (see handOver), with a message saying where to pick up. A turn
+   * that fails, is stopped, or leaves background work running calls it off, and so does the session
+   * ending. Messages that arrive meanwhile wait in the queue, for the new session. With no session
+   * yet, it just switches: the user's next message starts the new one.
    */
   async startNewSession(threadId: string, model?: string): Promise<void> {
     const thread = this.mustThread(threadId);
     if (!thread.assistant) throw new Error("Only the assistant starts new sessions.");
     if (this.handoffs.has(threadId)) throw new Error("A new session is already on its way: the assistant is updating its notes for it.");
-    // So the next turn to end is the one updating its notes.
+    // So the turn it's asked to update its notes in starts now.
     if (isBusy(thread.status) || isSettingUp(thread.status) || this.pending.has(threadId) || this.hasActiveTasks(threadId) || this.store.listQueue(threadId).length) {
       throw new Error("Wait for the assistant to finish what it's doing (and its queued messages) before starting a new session.");
     }
@@ -1621,31 +1623,58 @@ export class Backend {
     const target = model ? threadModel({ model }, settings) : { provider: thread.provider, model: thread.model ?? PROVIDERS[thread.provider].defaultModel };
     if (!settings.providers.includes(target.provider)) throw new Error(`${providerLabel(target.provider)} is turned off. Turn it on in Settings to run the assistant with ${agentName(target.provider)}.`);
     this.checkUsageStop(target.provider);
-    this.handoffs.set(threadId, target);
-    if (!thread.sessionId && !this.runners.has(threadId)) return this.handOver(threadId);
-    try {
-      this.deliverMessage(threadId, handoffOutNote(target.provider !== thread.provider ? agentName(target.provider) : null), { unsnooze: false });
-    } catch (err) {
-      this.handoffs.delete(threadId);
-      throw err;
+    if (!thread.sessionId && !this.runners.has(threadId)) {
+      this.handoffs.set(threadId, { ...target, noteUuid: null });
+      return this.handOver(threadId, false);
     }
+    this.checkCanSend(thread);
+    this.checkUsageStop(thread.provider);
+    const noteUuid = this.sendNow(threadId, handoffOutNote(target.provider !== thread.provider ? agentName(target.provider) : null), []);
+    this.handoffs.set(threadId, { ...target, noteUuid });
   }
 
-  /** The new session's turn: its old one's turn has ended, so it's stopped, and the next one is told where to pick up. */
-  private async handOver(threadId: string): Promise<void> {
+  /** Calls off the assistant's new session, saying why, and lets the messages held for it go to the current one. */
+  private callOffHandoff(threadId: string, why: string): void {
+    if (!this.handoffs.delete(threadId)) return;
+    this.appendEvent(threadId, { kind: "error", text: `The new session wasn't started: ${why} Start a new session again when it's ready.` });
+    this.drainQueue(threadId);
+  }
+
+  /**
+   * Switches the assistant to its new session. Everything that says which session it's on changes at
+   * once, before the old one has finished stopping, so nothing sent meanwhile can resume it; messages
+   * stay held until the new one has been told where to pick up (unless `tell` is false: there was no
+   * session to pick up from).
+   */
+  private async handOver(threadId: string, tell = true): Promise<void> {
     const target = this.handoffs.get(threadId);
-    this.handoffs.delete(threadId);
     const thread = this.store.getThread(threadId);
-    if (!target || !thread || this.deleting.has(threadId)) return;
-    await this.stopRunner(threadId);
+    if (!target || !thread || this.deleting.has(threadId)) {
+      this.handoffs.delete(threadId);
+      return;
+    }
+    // No longer the notes turn's: the session ending now is this switch, not a reason to call it off.
+    target.noteUuid = null;
     if (target.provider !== thread.provider) this.store.setThreadProvider(threadId, target.provider);
     this.update(threadId, { sessionId: null, model: target.model });
     this.appendEvent(threadId, { kind: "new-session", provider: target.provider, model: target.model });
-    const watching = this.store.watching(threadId).flatMap(({ threadId: id }) => {
-      const t = this.store.getThread(id);
-      return t ? [{ id, title: t.title, project: this.store.getProject(t.projectId)?.name ?? t.projectId, status: t.settledAt !== null ? "settled" : t.status }] : [];
-    });
-    this.sendNimisNote(threadId, handoffInNote(watching), "its new session");
+    await this.stopRunner(threadId);
+    this.handoffs.delete(threadId);
+    if (tell && this.store.getThread(threadId) && !this.deleting.has(threadId)) {
+      const watching = this.store.watching(threadId).flatMap(({ threadId: id }) => {
+        const t = this.store.getThread(id);
+        return t ? [{ id, title: t.title, project: this.store.getProject(t.projectId)?.name ?? t.projectId, status: t.settledAt !== null ? "settled" : t.status }] : [];
+      });
+      try {
+        const current = this.mustThread(threadId);
+        this.checkCanSend(current);
+        this.checkUsageStop(current.provider);
+        this.sendNow(threadId, handoffInNote(watching), []);
+      } catch (err) {
+        this.appendEvent(threadId, { kind: "error", text: `The new session wasn't told to read its notes: ${errorMessage(err)} Tell it to when you next write to it.` });
+      }
+    }
+    this.drainQueue(threadId);
   }
 
   /** Where the assistant's home folder goes unless the user picks another (see defaultAssistantFolder). */
@@ -1964,7 +1993,8 @@ export class Backend {
     if (thread.settledAt !== null) this.unsettleThread(threadId);
     if (thread.snoozedUntil !== null && how.unsnooze) this.unsnoozeThread(threadId);
     const waiting = this.store.listQueue(threadId).length > 0 && !this.queuePaused.has(threadId);
-    if (!this.resumes.has(threadId) && (isBusy(thread.status) || waiting)) {
+    // During the assistant's switch to a new session, messages wait for the new one (see startNewSession).
+    if (!this.resumes.has(threadId) && (isBusy(thread.status) || waiting || this.handoffs.has(threadId))) {
       this.store.enqueue({ id: randomUUID(), threadId, text: trimmed, attachments, createdAt: Date.now() });
       this.emitQueue(threadId);
       // An idle thread whose queue is waiting on nothing (it was cut off, say) starts on it now.
@@ -1990,7 +2020,7 @@ export class Backend {
    * Records the message and sends it to the session: as a new turn if the thread is free, or into the
    * running turn (steering it) if not. `steer` asks Claude Code to fold it into the running turn.
    */
-  private sendNow(threadId: string, text: string, attachments: MessageAttachment[], steer = false): void {
+  private sendNow(threadId: string, text: string, attachments: MessageAttachment[], steer = false): string {
     const uuid = randomUUID();
     this.appendEvent(threadId, { kind: "user", text, uuid, ...withAttachments(attachments) });
     // nimis's own notes quote CI output, which can name anything.
@@ -1999,6 +2029,7 @@ export class Backend {
     const held = this.resumes.get(threadId)?.held;
     if (held) held.push({ text, uuid, ...withAttachments(attachments) });
     else this.startTurn(threadId, text, uuid, 1, steer, attachments);
+    return uuid;
   }
 
   // Queue
@@ -2147,7 +2178,7 @@ export class Backend {
   /** Sends the first queued message if the thread is free, the queue isn't paused and it isn't being edited. */
   private drainQueue(threadId: string): void {
     const thread = this.store.getThread(threadId);
-    if (!thread || this.quitting || this.queuePaused.has(threadId) || this.forcing.has(threadId)) return;
+    if (!thread || this.quitting || this.queuePaused.has(threadId) || this.forcing.has(threadId) || this.handoffs.has(threadId)) return;
     if (isBusy(thread.status) || isSettingUp(thread.status) || thread.settledAt !== null || this.resumes.has(threadId) || this.deleting.has(threadId)) return;
     const head = this.store.listQueue(threadId)[0];
     if (!head || this.queueEditing.has(head.id) || this.stopped(thread.provider)) return;
@@ -2308,13 +2339,12 @@ export class Backend {
         this.settleQuietly(threadId);
         return;
       }
-      // The assistant's notes are up to date for its new session, or the turn writing them didn't finish.
-      if (this.handoffs.has(threadId) && !waiting && !this.hasActiveTasks(threadId)) {
-        if (record.ok) void this.handOver(threadId);
-        else {
-          this.handoffs.delete(threadId);
-          this.appendEvent(threadId, { kind: "error", text: "The new session wasn't started: the turn updating the assistant's notes for it didn't finish. Start a new session again when it's ready." });
-        }
+      // The turn updating the assistant's notes for its new session ended (see startNewSession).
+      const handoff = this.handoffs.get(threadId);
+      if (handoff?.noteUuid && !record.agent && record.answers?.includes(handoff.noteUuid)) {
+        if (!record.ok) this.callOffHandoff(threadId, "the turn updating the assistant's notes for it didn't finish.");
+        else if (this.hasActiveTasks(threadId)) this.callOffHandoff(threadId, "the assistant left work running in the background, which a new session would stop.");
+        else void this.handOver(threadId);
       }
       if (!waiting) {
         // A finished turn may have shown what the thread is really about, and opened or merged a PR.
@@ -4320,10 +4350,8 @@ export class Backend {
     }
     // First, while the turn's messages are still pending: a turn cut off waiting for an approval is still busy.
     this.clearApprovals(threadId);
-    // The turn updating the assistant's notes for a new session ended with its session (handOver takes it off first).
-    if (this.handoffs.delete(threadId)) {
-      this.appendEvent(threadId, { kind: "error", text: "The new session wasn't started: the assistant's session ended before it had updated its notes. Start a new session again." });
-    }
+    // The session ended while updating the assistant's notes for a new one (handOver's own stop has no note uuid).
+    if (this.handoffs.get(threadId)?.noteUuid) this.callOffHandoff(threadId, "the assistant's session ended before it had updated its notes.");
     // A message being sent now stays queued; whatever ended the session says what the queue does next.
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
     this.runners.delete(threadId);

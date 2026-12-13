@@ -42,10 +42,7 @@ export function forkPoints(events: readonly StoredEvent[]): ForkPoint[] {
       case "auto-settled":
       case "worktree-removed":
         break;
-      // A fork carries on a session: nothing from before a new one can be forked from after it.
       case "new-session":
-        reply = null;
-        break;
       case "session":
       case "compacted":
       case "task":
