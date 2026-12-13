@@ -678,7 +678,7 @@ export interface ThreadQueue {
   threadId: string;
   items: QueuedMessage[];
   /**
-   * Why the queue stopped sending by itself (the user stopped a turn, a turn failed, nimis restarted),
+   * Why the queue stopped sending by itself (the user stopped a turn, a turn failed, the thread settled),
    * or null while it sends each message once the thread is free.
    */
   paused: string | null;

@@ -926,12 +926,26 @@ export class Store {
 
   /** After a crash either the push is still pending or the ordinary interrupted-turn recovery owns it. */
   beginReview(threadId: string, message: Extract<ThreadEvent, { kind: "user" }>, changes: { link: ThreadLink; head: string }[]): StoredEvent {
-    this.db.exec("BEGIN");
-    try {
+    return this.beginTurn(threadId, message, () => {
       const advance = this.db.prepare("UPDATE thread_links SET review_head = ? WHERE thread_id = ? AND id = ?");
       for (const { link, head } of changes) advance.run(head, threadId, link.id);
+    });
+  }
+
+  beginQueuedTurn(threadId: string, message: Extract<ThreadEvent, { kind: "user" }> & { uuid: string }): StoredEvent {
+    return this.beginTurn(threadId, message, () => {
+      const removed = this.db.prepare("DELETE FROM queued_messages WHERE id = ? AND thread_id = ?").run(message.uuid, threadId);
+      if (!removed.changes) throw new Error("This message is no longer queued.");
+    });
+  }
+
+  /** Transfer pending work to interrupted-turn recovery in a single commit. */
+  private beginTurn(threadId: string, message: Extract<ThreadEvent, { kind: "user" }>, claim: () => void): StoredEvent {
+    this.db.exec("BEGIN");
+    try {
+      claim();
       const stored = this.appendEvent(threadId, message);
-      this.db.prepare("UPDATE threads SET status = 'running' WHERE id = ?").run(threadId);
+      this.db.prepare("UPDATE threads SET status = 'running' WHERE id = ? AND status != 'awaiting-approval'").run(threadId);
       this.db.exec("COMMIT");
       return stored;
     } catch (err) {
