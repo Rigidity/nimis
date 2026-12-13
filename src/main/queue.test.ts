@@ -227,7 +227,144 @@ describe("message queue", () => {
     expect(t.store.threadsWithQueue()).toEqual([]);
   });
 
-  it("keeps queued messages across a restart, paused until the user resumes them", async () => {
+  it("starts an idle legacy queue once, waits for answers and never replays completed turns", async () => {
+    const first = await busyThread();
+    const { id } = first;
+    first.backend.sendMessage(id, "question");
+    first.backend.sendMessage(id, "last");
+    const [head, tail] = first.items();
+    first.backend.updateQueuedMessage(head.id, { editor: "w", editing: true });
+    await first.idle();
+    first.backend.shutdown();
+    first.store.setSetting("queuePauses", null); // Before pause reasons were saved.
+    const second = await makeBackend(first.dir);
+    // An early schedule or PR notification joins the tail before the host signals readiness.
+    second.backend.sendMessage(id, "new arrival");
+    expect(second.runners).toHaveLength(0);
+    const arrival = second.backend.getQueue(id).items.at(-1)!;
+    await Promise.all([second.backend.resumeInterrupted(), second.backend.resumeInterrupted()]);
+    await waitFor(() => second.backend.pendingApprovals().length === 1, "the question");
+    expect(second.queued(id)).toEqual(["last", "new arrival"]);
+    await second.backend.resumeInterrupted();
+    expect(second.queued(id)).toEqual(["last", "new arrival"]);
+    second.backend.resolveApproval(second.backend.pendingApprovals()[0].id, false);
+    await waitFor(() => second.results(id).length === 4, "all queued turns");
+    second.backend.shutdown();
+    const third = await makeBackend(first.dir);
+    await third.backend.resumeInterrupted();
+    expect(third.runners).toHaveLength(0);
+    const users = third.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" ? [event.uuid] : []);
+    expect(users.slice(1)).toEqual([head.id, tail.id, arrival.id]);
+  });
+
+  it("recovers a crash between claiming the queue head and sending it to the worker", async () => {
+    const first = await busyThread();
+    const { id } = first;
+    first.backend.sendMessage(id, "next");
+    first.backend.sendMessage(id, "last");
+    const [head] = first.items();
+    first.backend.updateQueuedMessage(head.id, { editor: "w", editing: true });
+    await first.idle();
+    const message = { kind: "user" as const, text: head.text, uuid: head.id };
+    first.store.beginQueuedTurn(id, message);
+    expect(() => first.store.beginQueuedTurn(id, message)).toThrow(/no longer queued/);
+    expect(first.statusOf(id)).toBe("running");
+    first.backend.shutdown();
+    const second = await makeBackend(first.dir);
+    await second.backend.resumeInterrupted();
+    await waitFor(() => second.results(id).length === 3, "the recovered head and tail");
+    expect(second.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" ? [event.text] : [])).toEqual(["slow one", "next", "last"]);
+    expect(second.queued(id)).toEqual([]);
+  });
+
+  it.each(["disabled", "crash loop"])("respects interrupted-turn recovery guards (%s)", async (guard) => {
+    const first = await busyThread("use a tool");
+    const { id } = first;
+    await waitFor(() => first.backend.pendingApprovals().length === 1, "approval");
+    first.backend.sendMessage(id, "later");
+    first.backend.shutdown();
+    if (guard === "disabled") first.store.setSetting("resumeOnLaunch", false);
+    else first.store.setSetting("autoResumed", [id]);
+    const second = await makeBackend(first.dir);
+    await second.backend.resumeInterrupted();
+    expect(second.runners).toHaveLength(0);
+    expect(second.queued(id)).toEqual(["later"]);
+    expect(second.backend.getQueue(id).paused).toMatch(guard === "disabled" ? /off/ : /again/);
+  });
+
+  it.each(["keep", "remove", "resume"])("keeps an unacknowledged Stop across quit (%s the queue)", async (action) => {
+    const first = await busyThread("use a tool");
+    const { id } = first;
+    await waitFor(() => first.backend.pendingApprovals().length === 1, "approval");
+    first.backend.sendMessage(id, "later");
+    first.runners[0].interrupt = async () => {};
+    await first.backend.interruptThread(id);
+    if (action === "remove") first.backend.removeQueuedMessage(first.items()[0].id);
+    if (action === "resume") first.backend.resumeQueue(id);
+    first.backend.shutdown();
+    const second = await makeBackend(first.dir);
+    await second.backend.resumeInterrupted();
+    expect(second.eventKinds(id)).not.toContain("resumed");
+    if (action === "resume") {
+      await waitFor(() => second.results(id).length === 1, "the queued follow-up");
+      expect(second.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" ? [event.text] : [])).toEqual(["use a tool", "later"]);
+    } else {
+      expect(second.runners).toHaveLength(0);
+      expect(second.queued(id)).toEqual(action === "keep" ? ["later"] : []);
+      if (action === "keep") expect(second.backend.getQueue(id).paused).toMatch(/stopped/);
+    }
+    expect(second.statusOf(id)).toBe("idle");
+  });
+
+  it.each(["stop", "settle", "legacy stop"])("keeps a queue paused across restart after %s", async (action) => {
+    const first = await busyThread();
+    const { id } = first;
+    first.backend.sendMessage(id, "later");
+    if (action === "settle") await first.backend.settleThread(id);
+    else {
+      await first.backend.interruptThread(id);
+      await first.idle();
+      // The latest turn no longer records the stop.
+      first.backend.sendMessage(id, "separate turn");
+      await first.idle();
+    }
+    first.backend.shutdown();
+    if (action === "legacy stop") first.store.setSetting("queuePauses", null);
+    const second = await makeBackend(first.dir);
+    await second.backend.resumeInterrupted();
+    expect(second.backend.getQueue(id).paused).toMatch(action === "settle" ? /settled/ : /stopped/);
+    expect(second.runners).toHaveLength(0);
+    expect(second.queued(id)).toEqual(["later"]);
+    second.backend.resumeQueue(id);
+    await waitFor(() => second.statusOf(id) === "idle" && !second.queued(id).length, "manual resume");
+  });
+
+  it("drains when the last background approval is cancelled", async () => {
+    const t = await busyThread();
+    await t.idle();
+    const controller = new AbortController();
+    void t.backend["requestApproval"](t.id, "Bash", {}, "background", undefined, controller.signal);
+    t.backend.sendMessage(t.id, "next");
+    expect(t.queued(t.id)).toEqual(["next"]);
+    controller.abort();
+    await Promise.resolve();
+    expect(t.queued(t.id)).toEqual([]);
+    await t.idle();
+  });
+
+  it("preserves failure pauses when a background approval hides the error status", async () => {
+    const first = await busyThread("run an agent and fail");
+    const { id } = first;
+    await waitFor(() => first.results(id).length === 1 && first.backend.pendingApprovals().length === 1, "background approval");
+    first.backend.sendMessage(id, "later");
+    expect(first.statusOf(id)).toBe("awaiting-approval");
+    // A crash leaves the approval open in the stored status.
+    const second = await makeBackend(first.dir);
+    first.backend.shutdown();
+    expect(second.backend.getQueue(id).paused).toMatch(/failed/);
+  });
+
+  it("waits for the recovered turn and its approval before automatically draining in order", async () => {
     const first = await busyThread("use a tool");
     await waitFor(() => first.backend.pendingApprovals().length === 1, "the approval request");
     first.backend.sendMessage(first.id, "queued before quitting");
@@ -239,19 +376,16 @@ describe("message queue", () => {
     const second = await makeBackend(first.dir);
     const queue = second.backend.getQueue(first.id);
     expect(queue.items.map((m) => [m.text, m.editor])).toEqual([["queued before quitting", null]]);
-    expect(queue.paused).toMatch(/restarted/);
-    // The cut-off turn is resumed and finishes; the queue stays put.
-    await second.backend.resumeInterrupted();
-    await waitFor(() => {
-      for (const a of second.backend.pendingApprovals()) second.backend.resolveApproval(a.id, true);
-      return second.statusOf(first.id) === "idle";
-    }, "the resumed turn");
-    await new Promise((r) => setTimeout(r, 100));
-    expect(second.queued(first.id)).toEqual(["queued before quitting"]);
-    second.backend.resumeQueue(first.id);
+    expect(queue.paused).toBeNull();
+    second.backend.sendMessage(first.id, "newer");
+    await Promise.all([second.backend.resumeInterrupted(), second.backend.resumeInterrupted()]);
+    await waitFor(() => second.backend.pendingApprovals().length === 1, "the resumed approval");
+    expect(second.queued(first.id)).toEqual(["queued before quitting", "newer"]);
+    second.backend.resolveApproval(second.backend.pendingApprovals()[0].id, true);
     await waitFor(() => second.queued(first.id).length === 0 && second.statusOf(first.id) === "idle", "the queued turn");
     const texts = second.backend.getEvents(first.id).flatMap((e) => (e.event.kind === "user" ? [e.event.text] : []));
-    expect(texts).toEqual(["use a tool", "queued before quitting"]);
+    expect(texts).toEqual(["use a tool", "queued before quitting", "newer"]);
+    expect(second.results(first.id)).toHaveLength(3);
   });
 
   it("Stop while a message is being sent now keeps it queued and sends nothing", async () => {
@@ -374,7 +508,7 @@ describe("message queue around a resume after a restart", () => {
     expect(events().flatMap((e) => (e.kind === "user" ? [e.text] : []))).toEqual(["use a tool", "queued"]);
   });
 
-  it("sending now before the resume, with the queue resumed first, sends that message and stops nothing", async () => {
+  it("sending now before recovery sends the chosen message ahead of the rest", async () => {
     const first = await busyThread("use a tool");
     await waitFor(() => first.backend.pendingApprovals().length === 1, "the approval request");
     first.backend.sendMessage(first.id, "other");
@@ -382,7 +516,6 @@ describe("message queue around a resume after a restart", () => {
     first.backend.shutdown();
     await new Promise((r) => setTimeout(r, 20));
     const second = await makeBackend(first.dir);
-    second.backend.resumeQueue(first.id);
     const urgent = second.backend.getQueue(first.id).items[1];
     await second.backend.sendQueuedMessage(urgent.id, "now");
     await second.backend.resumeInterrupted();
@@ -402,9 +535,8 @@ describe("message queue around a resume after a restart", () => {
     expect(resumed && resumed.kind === "resumed" && resumed.resends).toEqual([queued && queued.kind === "user" && queued.uuid]);
   });
 
-  it("a queue resumed before a resume that then falls back still sends", async () => {
+  it("a queue drains automatically when interrupted recovery falls back", async () => {
     const { second, id, events } = await quitWithQueue({ backend: { readTranscript: async () => ({ received: new Set(), compactedAt: null }) } });
-    second.backend.resumeQueue(id);
     await second.backend.resumeInterrupted();
     await finish(second, id);
     expect(events().flatMap((e) => (e.kind === "user" ? [e.text] : []))).toEqual(["use a tool", "queued"]);

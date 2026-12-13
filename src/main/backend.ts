@@ -141,6 +141,13 @@ function calibrationKey(provider: ProviderId): string {
  * One still listed at the next start means nimis didn't quit cleanly during it (see resumeInterrupted).
  */
 const AUTO_RESUMED_KEY = "autoResumed";
+/** Queue pauses survive both a clean quit and a backend crash. */
+const QUEUE_PAUSES_KEY = "queuePauses";
+interface QueuePauses {
+  reasons: Record<string, string>;
+  /** Stop was requested but the worker hadn't acknowledged it yet. */
+  stopping: string[];
+}
 /**
  * Where each thread's live background tasks are kept, by thread id, as they start and end (see
  * recordBackgroundTasks). A quit ends them, so at the next start the threads listed here are resumed
@@ -248,7 +255,8 @@ const QUIT_MID_SETUP = "nimis quit while this thread was being set up.";
 
 /** Why a thread's queue stopped sending by itself (see ThreadQueue.paused). */
 const QUEUE_PAUSED = {
-  restarted: "nimis restarted.",
+  disabled: "Resuming interrupted threads is off.",
+  repeated: "The resumed turn was interrupted again.",
   stopped: "You stopped the turn.",
   failed: "The last turn failed.",
   crashed: "The session ended with an error.",
@@ -626,6 +634,10 @@ export class Backend {
    * the user resumes it or the queue empties.
    */
   private queuePaused = new Map<string, string>();
+  private pendingStops = new Set<string>();
+  /** Schedules and PR checks can add messages before the host confirms this launch. */
+  private startupQueues: Set<string>;
+  private recovery?: Promise<void>;
   /**
    * PR links with news a thread couldn't be told yet (it was setting up, say), by link id: the status
    * that news is measured from. Kept in memory, so a restart forgets it.
@@ -756,8 +768,29 @@ export class Backend {
     const launchedFor = options.relauncher?.launchedFor;
     this.relaunched = record && launchedFor?.id === record.id ? { record, fellBack: launchedFor.fellBack } : null;
     const resumeOnLaunch = this.getSettings().resumeOnLaunch;
-    // Messages left queued when nimis quit wait for the user to look at them before they're sent.
-    for (const threadId of store.threadsWithQueue()) this.queuePaused.set(threadId, QUEUE_PAUSED.restarted);
+    // Older versions kept pauses only in memory. Recover the ones still visible in the
+    // thread or its last turn, leaving ordinary queued messages ready to send.
+    const pauses = store.getValue<QueuePauses>(QUEUE_PAUSES_KEY);
+    this.startupQueues = new Set(store.threadsWithQueue());
+    for (const id of this.startupQueues) {
+      const thread = store.getThread(id);
+      if (!thread) continue;
+      let reason = pauses?.reasons[id];
+      if (!reason && thread.settledAt !== null) reason = QUEUE_PAUSED.settled;
+      if (!reason && (thread.status === "error" || thread.error)) reason = QUEUE_PAUSED.failed;
+      if (!reason && !pauses) {
+        // A later direct turn can finish while an older queued message remains paused.
+        const since = Math.min(...store.listQueue(id).map((item) => item.createdAt));
+        const stopped = store.listEvents(id).some(({ at, event }) => at >= since &&
+          (event.kind === "interrupted" || (event.kind === "error" && event.text.endsWith("It was stopped before it resumed."))));
+        if (stopped) reason = QUEUE_PAUSED.stopped;
+      }
+      if (!reason && isBusy(thread.status)) {
+        if (!resumeOnLaunch) reason = QUEUE_PAUSED.disabled;
+        else if (resumedBefore.has(id)) reason = QUEUE_PAUSED.repeated;
+      }
+      if (reason) this.queuePaused.set(id, reason);
+    }
     // Background tasks that were running when nimis quit, which ended with their sessions.
     const lost = store.getValue<Record<string, RecordedTasks>>(BACKGROUND_TASKS_KEY) ?? {};
     // Sessions don't survive an app restart. A turn that was cut off waits for resumeInterrupted();
@@ -772,6 +805,7 @@ export class Backend {
         this.turnCutOff(t.provider);
         // Settled as nimis quit, before its session had stopped: it's done, so it isn't resumed.
         if (t.settledAt !== null) this.cutOff(t.id, QUIT_MID_TURN);
+        else if (pauses?.stopping.includes(t.id)) this.cutOff(t.id, QUEUE_PAUSED.stopped);
         else if (resumeOnLaunch && !resumedBefore.has(t.id)) {
           this.resumes.set(t.id, { held: [], ...(tasks.length ? { lost: { tasks, turnEnded: false } } : {}) });
         } else if (resumeOnLaunch) this.cutOff(t.id, `${QUIT_MID_TURN} It had already been resumed once after nimis quit, so it wasn't resumed again. Send a message to carry on.`);
@@ -804,6 +838,7 @@ export class Backend {
         else this.setupCutOff(t.id, QUIT_MID_SETUP);
       }
     }
+    this.saveQueuePauses();
     // Only those waiting to be resumed are kept: the rest won't be, and a later quit shouldn't find them.
     this.recordBackgroundTasks();
     // Past the threshold already: nothing that was cut off is resumed.
@@ -917,28 +952,40 @@ export class Backend {
   }
 
   /**
-   * Picks up every thread that was working when nimis last quit, one at a time. The session is
-   * resumed and given what it was working on: a hidden note asking it to carry on for the messages
-   * it had received, and again whatever was still queued. Worktree threads whose setup was cut off
-   * are set up again (see recoverSetup). The hosts call this once the UI is up.
+   * Once the UI is up, start idle queues and recover interrupted turns and setups.
+   * Session recovery reconciles messages already sent against the transcript. Messages
+   * still in the queue wait for that work to finish.
    */
-  async resumeInterrupted(): Promise<void> {
+  resumeInterrupted(): Promise<void> {
+    return this.recovery ??= this.recoverWork();
+  }
+
+  private async recoverWork(): Promise<void> {
+    if (this.quitting) return;
     this.store.setSetting(RELAUNCH_KEY, null);
+    // Idle queues share the launch delay with interrupted turns. Paused queues need
+    // no slot, and an explicit Resume can release them at any time.
+    for (const id of this.queuePaused.keys()) this.startupQueues.delete(id);
     const gap = this.options.resumeGapMs ?? RESUME_GAP_MS;
     let first = true;
-    const waiting = (id: string) => this.resumes.has(id) || this.setupResumes.has(id);
+    const waiting = (id: string) => this.resumes.has(id) || this.setupResumes.has(id) || this.startupQueues.has(id);
     // In sidebar order, setups and turns alike.
     for (const threadId of this.store.listThreads().map((t) => t.id).filter(waiting)) {
       if (!waiting(threadId)) continue;
       if (!first) await sleep(gap, undefined, { ref: false });
       first = false;
       if (this.quitting) return;
+      this.startupQueues.delete(threadId);
       if (this.setupResumes.has(threadId)) {
         await this.recoverSetup(threadId).catch((err) => {
           this.setupResumes.delete(threadId);
           this.endAutoResume(threadId);
           this.setupRecoveryFailed(threadId, err);
         });
+        continue;
+      }
+      if (!this.resumes.has(threadId)) {
+        this.drainQueue(threadId);
         continue;
       }
       // Worked out first: the resume stops waiting before it starts the session, which can still fail.
@@ -2134,7 +2181,7 @@ export class Backend {
     if (thread.snoozedUntil !== null && how.unsnooze) this.unsnoozeThread(threadId);
     const waiting = this.store.listQueue(threadId).length > 0 && !this.queuePaused.has(threadId);
     // During the assistant's switch to a new session, messages wait for the new one (see startNewSession).
-    if (!this.resumes.has(threadId) && (isBusy(thread.status) || waiting || this.handoffs.has(threadId))) {
+    if (waiting || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))) {
       const id = randomUUID();
       this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now() });
       this.emitQueue(threadId);
@@ -2158,18 +2205,22 @@ export class Backend {
   }
 
   /**
-   * Records the message and sends it to the session: as a new turn if the thread is free, or into the
-   * running turn (steering it) if not. `steer` asks Claude Code to fold it into the running turn.
+   * Records a new message and sends it to the session, or holds it for recovery.
    */
-  private sendNow(threadId: string, text: string, attachments: MessageAttachment[], steer = false, uuid: string = randomUUID()): string {
+  private sendNow(threadId: string, text: string, attachments: MessageAttachment[]): string {
+    const uuid = randomUUID();
     this.appendEvent(threadId, { kind: "user", text, uuid, ...withAttachments(attachments) });
+    this.sendRecorded(threadId, text, attachments, uuid, false);
+    return uuid;
+  }
+
+  private sendRecorded(threadId: string, text: string, attachments: MessageAttachment[], uuid: string, steer: boolean): void {
     // nimis's own notes quote CI output, which can name anything.
     if (!text.startsWith(NIMIS_NOTE)) this.detectLinks(threadId, (ctx) => linksInUserText(text, ctx));
     // Waiting to be resumed after a restart: the resume sends it along with the rest.
     const held = this.resumes.get(threadId)?.held;
     if (held) held.push({ text, uuid, ...withAttachments(attachments) });
     else this.startTurn(threadId, text, uuid, 1, steer, attachments);
-    return uuid;
   }
 
   // Queue
@@ -2224,7 +2275,8 @@ export class Backend {
   removeQueuedMessage(id: string): void {
     const item = this.store.getQueued(id);
     if (!item) return;
-    this.takeOffQueue(item);
+    this.store.dequeue(item.id);
+    this.forgetQueuedItem(item);
     if (this.forcing.get(item.threadId) === id) {
       // Its turn was stopped for it, which the user then took back: the rest waits, as after a Stop.
       this.forcing.delete(item.threadId);
@@ -2234,11 +2286,10 @@ export class Backend {
     this.drainQueue(item.threadId);
   }
 
-  /** Removes a message from the queue and forgets its editor; an emptied queue isn't paused any more. */
-  private takeOffQueue(item: StoredQueuedMessage): void {
-    this.store.dequeue(item.id);
+  /** After removal, forget the editor and any pause on a now empty queue. */
+  private forgetQueuedItem(item: StoredQueuedMessage): void {
     this.queueEditing.delete(item.id);
-    if (!this.store.listQueue(item.threadId).length) this.queuePaused.delete(item.threadId);
+    if (!this.store.listQueue(item.threadId).length) this.clearQueuePause(item.threadId);
   }
 
   reorderQueue(threadId: string, ids: string[]): void {
@@ -2255,7 +2306,8 @@ export class Backend {
     this.checkUsageStop(thread.provider);
     if (thread.settledAt !== null) this.unsettleThread(threadId);
     if (thread.snoozedUntil !== null) this.unsnoozeThread(threadId);
-    this.queuePaused.delete(threadId);
+    this.startupQueues.delete(threadId);
+    this.clearQueuePause(threadId);
     this.emitQueue(threadId);
     this.drainQueue(threadId);
   }
@@ -2310,16 +2362,20 @@ export class Backend {
 
   /** Takes a message off the queue and sends it (see sendNow). */
   private dispatchQueued(item: StoredQueuedMessage, steer = false): void {
-    this.takeOffQueue(item);
-    this.emitQueue(item.threadId);
-    // Sent as the queued message's id, so whoever queued it knows it (see askAssistant).
-    this.sendNow(item.threadId, item.text, item.attachments, steer, item.id);
+    const { threadId, text, attachments, id } = item;
+    // Keep the queue id as the message uuid for recovery and askAssistant.
+    const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...withAttachments(attachments) });
+    this.forgetQueuedItem(item);
+    this.emitQueue(threadId);
+    this.publishEvent(stored);
+    this.sendRecorded(threadId, text, attachments, id, steer);
   }
 
   /** Sends the first queued message if the thread is free, the queue isn't paused and it isn't being edited. */
   private drainQueue(threadId: string): void {
     const thread = this.store.getThread(threadId);
     if (!thread || this.quitting || this.queuePaused.has(threadId) || this.forcing.has(threadId) || this.handoffs.has(threadId)) return;
+    if (this.startupQueues.has(threadId) || this.inTurn(threadId) || this.hasPendingApproval(threadId)) return;
     if (isBusy(thread.status) || isSettingUp(thread.status) || thread.settledAt !== null || this.resumes.has(threadId) || this.deleting.has(threadId)) return;
     const head = this.store.listQueue(threadId)[0];
     if (!head || this.queueEditing.has(head.id) || this.stopped(thread.provider)) return;
@@ -2329,21 +2385,50 @@ export class Backend {
       this.pauseQueue(threadId, errorMessage(err));
       return;
     }
-    this.dispatchQueued(head);
+    try {
+      this.dispatchQueued(head);
+    } catch (err) {
+      // One session failing to start must not strand the other queues or interrupted turns.
+      const error = errorMessage(err);
+      if (!this.store.getQueued(head.id)) {
+        void this.stopRunner(threadId);
+        this.endTurnWithError(threadId, error);
+        this.update(threadId, { status: "error", error });
+      }
+      this.pauseQueue(threadId, error);
+    }
   }
 
   /** Stops a thread's queue sending by itself, if anything is queued, saying why. */
   private pauseQueue(threadId: string, reason: string): void {
     // The first reason stands: a Stop, say, is why a session ending after it left the queue paused.
-    if (!this.store.listQueue(threadId).length || this.queuePaused.has(threadId)) return;
-    this.queuePaused.set(threadId, reason);
+    // Resuming or emptying the queue does not undo Stop on the current turn.
+    const stopping = reason === QUEUE_PAUSED.stopped && this.inTurn(threadId) && !this.onlyAwaitingOwnTurn(threadId);
+    if (stopping) this.pendingStops.add(threadId);
+    if (!this.store.listQueue(threadId).length) {
+      if (stopping) this.saveQueuePauses();
+      return;
+    }
+    if (!this.queuePaused.has(threadId)) this.queuePaused.set(threadId, reason);
+    this.saveQueuePauses();
     this.emitQueue(threadId);
   }
 
-  /** Forgets what's kept in memory about a thread's queue, as the thread goes. */
+  private saveQueuePauses(): void {
+    this.store.setSetting(QUEUE_PAUSES_KEY, {
+      reasons: Object.fromEntries(this.queuePaused),
+      stopping: [...this.pendingStops],
+    } satisfies QueuePauses);
+  }
+
+  private clearQueuePause(threadId: string): void {
+    if (this.queuePaused.delete(threadId)) this.saveQueuePauses();
+  }
+
+  /** Forgets the thread's queue state as the thread goes. */
   private forgetQueue(threadId: string): void {
     for (const m of this.store.listQueue(threadId)) this.queueEditing.delete(m.id);
-    this.queuePaused.delete(threadId);
+    this.clearQueuePause(threadId);
     this.forcing.delete(threadId);
   }
 
@@ -2523,6 +2608,7 @@ export class Backend {
     const status = this.hasPendingApproval(threadId) ? "awaiting-approval" : stillBusy ? "running" : error ? "error" : "idle";
     if (!stillBusy) this.endAutoResume(threadId);
     this.update(threadId, { status, error, ...(end.sessionCostUsd !== null ? { costUsd: end.sessionCostUsd } : {}) });
+    if (!stillBusy && !this.quitting && this.pendingStops.delete(threadId)) this.saveQueuePauses();
   }
 
   /**
@@ -3727,7 +3813,16 @@ export class Backend {
     // A background sub-agent can ask after the turn that started it has ended; then nothing is running.
     if (!this.hasPendingApproval(threadId) && this.store.getThread(threadId)?.status === "awaiting-approval") {
       const thread = this.store.getThread(threadId);
-      this.update(threadId, { status: this.inTurn(threadId) ? "running" : thread?.error ? "error" : "idle" });
+      const status = this.inTurn(threadId) ? "running" : thread?.error ? "error" : "idle";
+      this.update(threadId, { status });
+      if (status === "idle") {
+        // Cancelled approvals can also be part of session teardown. Let that finish
+        // before checking whether the same session can take another turn.
+        if (by) this.drainQueue(threadId);
+        else queueMicrotask(() => {
+          if (!this.quitting && this.runners.has(threadId)) this.drainQueue(threadId);
+        });
+      } else if (status === "error") this.pauseQueue(threadId, QUEUE_PAUSED.failed);
     }
   }
 
@@ -4632,6 +4727,7 @@ export class Backend {
     // A session that ended (crashed, say) mid-turn needs a look, not settling.
     this.cancelSettleAfterTurn(threadId);
     this.interrupted.delete(threadId);
+    if (!this.quitting && this.pendingStops.delete(threadId)) this.saveQueuePauses();
     this.reportingSessions.delete(threadId);
     this.stampsUuids.delete(threadId);
     this.ownTurns.delete(threadId);
