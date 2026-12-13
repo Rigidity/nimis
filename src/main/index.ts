@@ -13,6 +13,9 @@ import type { PerfProcess } from "@shared/perf";
 import { Rpc } from "@shared/rpc";
 import { BROWSER_METHODS, WINDOW_PORT } from "./backendProtocol";
 import type { BackendConfig } from "./backendService";
+import { ringOnMac } from "./wakeRpc";
+import { wakeAlarm } from "./electronWake";
+import type { WakeRequest } from "./wake";
 import { ElectronBrowserHost } from "./electronBrowser";
 import { ReadAloudMusic } from "./readAloudMusic";
 import { LoopSampler, startCpuProfile } from "./perf";
@@ -85,6 +88,10 @@ function startBackend(): void {
   const rpc = new Rpc(
     { send: (m) => child.postMessage(m), listen: (r) => (receive = r) },
     {
+      wake(request: WakeRequest, id: number) {
+        if (quitting || process.platform !== "darwin") return "alarm unavailable";
+        return ringOnMac(rpc, wakeAlarm, request, id);
+      },
       async pickDirectory() {
         const options = { title: "Add a project", buttonLabel: "Add project", properties: ["openDirectory" as const] };
         const result = mainWindow ? await dialog.showOpenDialog(mainWindow, options) : await dialog.showOpenDialog(options);
@@ -201,6 +208,16 @@ function showNotification(id: string, spec: NotificationSpec): void {
 
 // The window
 
+// Preview is available only to the desktop settings window. No remote or MCP route.
+ipcMain.handle("nimis:alarm-test", (event, start: boolean) => {
+  if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame || quitting || process.platform !== "darwin") {
+    throw new Error("Alarm tests require the Mac desktop window.");
+  }
+  if (start !== true) return wakeAlarm.stopTest();
+  if (!mainWindow.isFocused()) throw new Error("Bring Settings to the front before testing.");
+  return wakeAlarm.test();
+});
+
 const music = new ReadAloudMusic();
 ipcMain.handle("nimis:reading-music", (event, active: boolean) => {
   if (event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame && !quitting) {
@@ -228,6 +245,8 @@ function createWindow(): void {
   // A new window doesn't know the threads yet, and until the page has loaded its threads, a thread a
   // notification opens waits (see ThreadOpener).
   tellBackend("windowLoading");
+  mainWindow.webContents.on("did-start-loading", () => wakeAlarm.stopTest());
+  mainWindow.webContents.on("render-process-gone", () => wakeAlarm.stopTest());
   mainWindow.webContents.on("did-start-loading", () => tellBackend("windowLoading"));
   mainWindow.webContents.on("did-navigate", () => void music.setActive(false));
   mainWindow.webContents.on("render-process-gone", () => void music.setActive(false));
@@ -238,6 +257,7 @@ function createWindow(): void {
     if (isMainFrame && !process.env[LAUNCH_ENV.watched]) started();
   });
   mainWindow.on("closed", () => {
+    wakeAlarm.stopTest();
     void music.setActive(false);
     mainWindow = null;
     sendWindowState();
@@ -416,13 +436,14 @@ app.whenReady().then(async () => {
   startBackend();
   createWindow();
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (!mainWindow && !quitting) createWindow();
   });
 });
 
 // Quitting waits for the backend to stop its sessions (so running threads resume in the next nimis)
 // and take its notifications away, then quits for real.
 app.on("before-quit", (e) => {
+  wakeAlarm.stop();
   if (backendStopped || !backendProcess) return;
   e.preventDefault();
   if (quitting) return;

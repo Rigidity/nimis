@@ -17,6 +17,7 @@ function start() {
   const notifications = new Map<string, NotificationSpec>();
   const browser = new FakeBrowserHost((threadId, state) => service.browserUpdated(threadId, state));
   const main: MainHost = {
+    wake: async () => "started",
     pickDirectory: async () => null,
     openPath: async () => {},
     showNotification: (id, spec) => notifications.set(id, spec),

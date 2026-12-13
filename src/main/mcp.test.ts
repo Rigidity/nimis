@@ -6,7 +6,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeTitler } from "../sandbox/fakeTitler";
-import { makeProject, makeRepo, sh, waitFor } from "../test/helpers";
+import { makeBackend, makeProject, makeRepo, sh, waitFor } from "../test/helpers";
 import { parseSenderNote, toolThreadId } from "@shared/threadRefs";
 import { buildItems } from "../renderer/src/timelineItems";
 import { childPermissionMode, nimisMcp, type NimisToolName } from "./mcp";
@@ -44,6 +44,64 @@ async function setUp(prompt = "hello") {
 }
 
 describe("nimis MCP server", () => {
+  it("gates wake-ups, checks workers, and backs up each request once without relaying worker text", async () => {
+    const wake = vi.fn<NonNullable<import("./backend").BackendOptions["wake"]>>().mockImplementation(async (_, accepted) => {
+      accepted();
+      return "started";
+    });
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response("{}"));
+    const t = await makeProject({ backend: { wake, fetch } });
+    const assistant = await t.backend.createAssistant({});
+    const tools = nimisMcp(t.backend, assistant.id);
+    const input = { message: "Private details", requestId: "batch", spokenReason: "The tests passed." };
+    expect((await tools.call("wake_user", input)).content[0].text).toMatch(/off/);
+    t.store.setSetting("wakeAlarms", "false");
+    expect((await tools.call("wake_user", input)).isError).toBe(true);
+    await t.backend.updateSettings({ wakeAlarms: true, ntfyTopic: "test-topic" });
+    expect((await tools.call("wake_user", input, { signal: AbortSignal.abort() })).isError).toBe(true);
+    expect((await tools.call("wake_user", { ...input, spokenReason: "Private details" })).isError).toBe(true);
+    expect((await tools.call("wake_user", { ...input, message: " " })).isError).toBe(true);
+    const first = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(first.id) === "idle", "first worker done");
+    const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local" });
+    const batch = { ...input, workerThreadIds: [first.id, worker.id] };
+    await waitFor(() => t.statusOf(worker.id) === "running", "second worker running");
+    expect((await tools.call("wake_user", batch)).isError).toBe(true);
+    await t.backend.interruptThread(worker.id);
+    await waitFor(() => t.statusOf(worker.id) === "idle", "second worker interrupted");
+    expect((await tools.call("wake_user", batch)).isError).toBe(true);
+    expect(wake).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    t.backend.shutdown();
+    const restarted = await makeBackend(t.dir, { backend: { wake, fetch } });
+    const coordinator = nimisMcp(restarted.backend, assistant.id);
+    expect((await coordinator.call("wake_user", batch)).isError).toBe(true);
+    expect(wake).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    restarted.backend.sendMessage(worker.id, "retry");
+    await waitFor(() => restarted.statusOf(worker.id) === "idle" && restarted.results(worker.id).at(-1)?.ok === true, "worker retry done");
+    let finish!: () => void;
+    wake.mockImplementationOnce((_, accepted) => new Promise((resolve) => {
+      accepted();
+      finish = () => resolve("started");
+    }));
+    const pending = coordinator.call("wake_user", batch);
+    await waitFor(() => fetch.mock.calls.length === 1, "backup before audio completes");
+    finish();
+    expect((await pending).content[0].text).toContain("accepted by ntfy");
+    expect(wake).toHaveBeenCalledWith({ ...input, thread: assistant.title }, expect.any(Function));
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({ priority: 4, topic: "test-topic" });
+    expect(String(fetch.mock.calls[0][1]?.body)).not.toContain(input.message);
+    wake.mockResolvedValueOnce("duplicate");
+    await nimisMcp(restarted.backend, worker.id).call("wake_user", input);
+    expect(fetch).toHaveBeenCalledOnce();
+    fetch.mockRejectedValueOnce(new Error("private server text"));
+    wake.mockImplementationOnce(async (_, accepted) => { accepted(); return "alarm unavailable"; });
+    const failed = await nimisMcp(restarted.backend, worker.id).call("wake_user", { ...input, requestId: "next" });
+    expect(failed.isError).toBe(true);
+    expect(failed.content[0].text).toMatch(/unavailable.*ntfy failed/);
+  });
+
   it("adds a project by its path, for a user with no folder picker at hand", async () => {
     const t = await setUp();
     const repo = makeRepo(join(t.dir, "second"));
@@ -79,6 +137,7 @@ describe("nimis MCP server", () => {
       "watch_thread",
       "unwatch_thread",
       "answer_approval",
+      "wake_user",
       "answer_question",
       "interrupt_thread",
       "settle_thread",

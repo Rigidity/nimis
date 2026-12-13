@@ -8,6 +8,7 @@ import { Rpc, type RpcChannel } from "@shared/rpc";
 import type { BrowserHost } from "./browser";
 import { type BackendConfig, type BackendService, startBackend, type WindowState } from "./backendService";
 import { BROWSER_METHODS, WINDOW_PORT } from "./backendProtocol";
+import { WakeClient } from "./wakeRpc";
 import type { NotificationSpec } from "./notifications";
 
 const parentPort = process.parentPort;
@@ -24,10 +25,12 @@ const started = () => {
   return service;
 };
 
+const wakeClient = new WakeClient();
 const main = new Rpc(toMain, {
   start(config: BackendConfig) {
     if (service) return;
     service = startBackend(config, {
+      wake: (request, accepted) => wakeClient.ring(main, request, accepted),
       pickDirectory: () => main.call<string | null>("pickDirectory"),
       openPath: (path) => main.call("openPath", path),
       showNotification: (id: string, spec: NotificationSpec) => main.emit("showNotification", id, spec),
@@ -47,7 +50,7 @@ const main = new Rpc(toMain, {
   browserUpdated: (threadId: string, state: Parameters<BackendService["browserUpdated"]>[1]) => started().browserUpdated(threadId, state),
   started: () => started().started(),
   shutdown: () => service?.shutdown(),
-});
+}, wakeClient.event);
 
 /** Answers a window's calls over its port, and sends it every event until it goes. */
 function connectWindow(port: Electron.MessagePortMain): void {

@@ -54,6 +54,7 @@ import {
 } from "@shared/types";
 import { forkPoints } from "@shared/forks";
 import { publicLink, type StoredQueuedMessage, type Store, type ThreadWatch } from "./db";
+import type { WakeRequest, WakeResult } from "./wake";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
 import {
@@ -337,6 +338,7 @@ export interface BackendOptions {
   countChangesOnStart?: boolean;
   /** Restarting nimis itself, where the host can (see relaunch.ts). Without it, relaunchApp fails. */
   relauncher?: AppRelauncher;
+  wake?: (request: WakeRequest, accepted: () => void) => Promise<WakeResult>;
   /** How notifications reach ntfy; tests and the sandbox catch them instead. */
   fetch?: typeof fetch;
 }
@@ -378,6 +380,7 @@ export const DEFAULT_SETTINGS: Settings = {
   notifyPrActivity: false,
   snoozeMinutes: [...DEFAULT_SNOOZE_MINUTES],
   alertSound: true,
+  wakeAlarms: false,
   alertBounce: true,
   alertNotify: false,
   editor: EDITORS[0]!.id,
@@ -1286,6 +1289,7 @@ export class Backend {
     const providers = enabledProviders(settings.providers);
     return {
       ...settings,
+      wakeAlarms: settings.wakeAlarms === true,
       providers,
       // "" meant "Claude Code's default", which is no longer offered. A model of a provider that's off gives way to one that's on.
       defaultModel: enabledModel(settings.defaultModel || DEFAULT_SETTINGS.defaultModel, providers, "defaultModel"),
@@ -1612,6 +1616,34 @@ export class Backend {
       void this.autoRetitle(id);
     }
     return thread;
+  }
+
+  async wakeUser(threadId: string, requestId: string, message: string, workers: string[], spokenReason?: WakeRequest["spokenReason"]) {
+    const thread = this.getThread(threadId);
+    if (!thread || this.quitting) throw new Error("This thread or nimis is closing.");
+    const { wakeAlarms, ntfyTopic, ntfyToken } = this.getSettings();
+    if (!wakeAlarms) throw new Error("Wake-up alarms are off. The user can enable them in Settings → Notifications.");
+    if (!this.options.wake) throw new Error("Wake-up alarms require the Mac desktop app.");
+    for (const id of workers) {
+      const worker = this.getThread(id);
+      if (!worker || worker.status !== "idle" || this.lastTurnStopped.has(id) || this.resumes.has(id) ||
+          this.pending.has(id) || this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.store.listQueue(id).length ||
+          !this.store.lastTurnSucceeded(id)) {
+        throw new Error(`No alarm. Check the result of worker ${id} first. It must have finished without interruption and have no outstanding work.`);
+      }
+    }
+    // Main owns deduplication across backend restarts. On acceptance start ntfy immediately,
+    // independently of the Mac's window, speech preparation and first playback result.
+    let backup: Promise<string> | undefined;
+    const alarm = await this.options.wake({ requestId, message, thread: thread.title, spokenReason }, () => {
+      if (!ntfyTopic || backup) return;
+      backup = sendNtfy(ntfyTopic, ntfyToken, {
+        title: "Nimis wake-up alarm", message: "Time to wake up. Open Nimis on your Mac for details.", priority: "high",
+      }, this.options.fetch).then(() => "accepted by ntfy", () => "ntfy failed");
+    });
+    const phone = (await backup) ?? (ntfyTopic || alarm === "duplicate" ? "skipped" : "not configured");
+    if (alarm === "alarm unavailable") throw new Error(`Mac alarm unavailable. Phone backup: ${phone}.`);
+    return { alarm, phone };
   }
 
   /**

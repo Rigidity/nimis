@@ -143,6 +143,8 @@ describe("the assistant", () => {
     const tools = (id: string) => nimisMcp(t.backend, id).server().tools.map((tool) => tool.name);
     expect(tools(assistant.id)).toContain("notify_user");
     expect(tools(other.id)).not.toContain("notify_user");
+    expect(tools(other.id)).toContain("wake_user");
+    expect(tools(assistant.id)).toContain("wake_user");
 
     // Not set up yet: the assistant is told to say it in its reply instead.
     expect(await t.call(assistant.id, "notify_user", { message: "Done." })).toMatchObject({ error: true, text: expect.stringMatching(/hasn't set up phone notifications/) });

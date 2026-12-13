@@ -2783,6 +2783,17 @@ function SettingsView({
                 <Checkbox id="alert-notify" checked={draft.alertNotify} onCheckedChange={(v) => set("alertNotify", v === true)} />
               </SettingRow>
             </Card>
+            <Card className="gap-0 py-0">
+              <SettingRow
+                id="wake-alarms"
+                title="Allow wake-up alarms"
+                description="Ask the assistant or a thread to “wake me when all three builds pass.” Alternating tones and a short spoken reason repeat until you choose Stop alarm."
+                details="Allows agents to ring via wake_user independently of ordinary alerts. Only preset phrases are spoken. Sound reaches full app volume in about 30 seconds. Keep Nimis running and your Mac awake and audible. Unlock to stop. Sends a high-priority backup to the phone topic below if configured."
+              >
+                <Checkbox id="wake-alarms" checked={draft.wakeAlarms} onCheckedChange={(v) => set("wakeAlarms", v === true)} />
+              </SettingRow>
+              <AlarmTest />
+            </Card>
             <PhoneNotificationsCard topic={draft.ntfyTopic} token={draft.ntfyToken} onTopic={(v) => set("ntfyTopic", v)} onToken={(v) => set("ntfyToken", v)} />
           </>
         );
@@ -3005,6 +3016,51 @@ const PROVIDER_NOTES: Record<ProviderId, { description: string; missing: string 
   claude: { description: "Claude Code, signed in with your Claude plan or API key.", missing: "Claude Code isn't available." },
   codex: { description: "OpenAI's Codex, signed in with your ChatGPT plan or API key.", missing: "Codex isn't installed. Install the Codex app or its CLI, and sign in once." },
 };
+
+function AlarmTest() {
+  const [confirming, setConfirming] = useState(false);
+  const [running, setRunning] = useState(false);
+  const test = window.testWakeAlarm;
+  if (!test) return null;
+
+  const start = async () => {
+    if (running) return;
+    setRunning(true);
+    try {
+      await test(true);
+    } catch (error) {
+      showError(error);
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  return (
+    <SettingRow title="Test on this Mac" description="Can get loud. Check your output and remove headphones first. No phone notification.">
+      {running ? (
+        <Button size="sm" variant="destructive" onClick={() => void test(false).catch(showError)}>Stop test</Button>
+      ) : (
+        <Button size="sm" variant="outline" onClick={() => setConfirming(true)}>Test Alarm</Button>
+      )}
+      <AlertDialog open={confirming} onOpenChange={setConfirming}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Play a loud alarm on this Mac?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Remove headphones and check your volume. Tones and speech rise to full app volume in 30 seconds.
+              Choose Stop alarm or press Escape in the alarm window to end it early. The test ends after 35 seconds.
+              It won’t notify your phone or change any settings.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => void start()}>Start audible test</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </SettingRow>
+  );
+}
 
 /**
  * The providers new threads can run with. Turning one off moves the default and utility models to a

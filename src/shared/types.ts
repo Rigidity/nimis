@@ -809,6 +809,8 @@ export interface Settings {
   snoozeMinutes: number[];
   /** Play a sound when a thread needs the user (it finished, failed or wants an approval). */
   alertSound: boolean;
+  /** Allow explicit wake requests through nimis MCP. */
+  wakeAlarms: boolean;
   /** Bounce the Dock icon (flash the taskbar button elsewhere) when a thread needs the user while nimis is in the background. */
   alertBounce: boolean;
   /**
