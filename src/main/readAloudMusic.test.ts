@@ -3,6 +3,29 @@ import { describe, expect, it, vi } from "vitest";
 import { musicScript, ReadAloudMusic } from "./readAloudMusic";
 
 describe("read aloud music", () => {
+  it.each([
+    ["0", undefined],
+    ["1", undefined],
+    ["1", "0"],
+    ["1", -1],
+  ])("never contacts a player with app count %s and PID %s", (count, processIdentifier) => {
+    const Application = vi.fn();
+    const apps = {
+      count,
+      get firstObject() {
+        if (count === "0") throw new Error("Looked up a process in an empty collection");
+        return { processIdentifier };
+      },
+    };
+    expect(runInNewContext(musicScript + "\nrun(args)", {
+      args: ["music", ""],
+      ObjC: { import() {} },
+      $: { NSRunningApplication: { runningApplicationsWithBundleIdentifier: () => apps } },
+      Application,
+    })).toBe("");
+    expect(Application).not.toHaveBeenCalled();
+  });
+
   it("only pauses playing apps and only resumes the same, still paused process", () => {
     const play = vi.fn();
     const pause = vi.fn();

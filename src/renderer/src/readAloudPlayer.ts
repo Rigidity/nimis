@@ -91,6 +91,8 @@ export class ReadAloudPlayer {
   private playing: string | null = null;
   private unlocked = false;
   private count = 0;
+  /** Back can restart the same index and URL. Only the latest load or play may update state. */
+  private generation = 0;
   private music: Promise<void> | null = null;
 
   private interruptMusic(): void {
@@ -211,6 +213,7 @@ export class ReadAloudPlayer {
   }
 
   private async playPiece(index: number): Promise<void> {
+    const generation = ++this.generation;
     const reading = this.state.reading!;
     this.audio?.pause();
     this.playing = null;
@@ -224,13 +227,13 @@ export class ReadAloudPlayer {
       if (this.music) await this.music;
     } catch (err) {
       // A reading that was stopped or replaced meanwhile doesn't matter any more.
-      if (this.state.reading === reading && this.state.index === index) {
+      if (generation === this.generation) {
         this.stop();
         this.deps.onError(err);
       }
       return;
     }
-    if (this.state.reading !== reading || this.state.index !== index) return;
+    if (generation !== this.generation) return;
     const audio = this.element();
     this.playing = url;
     audio.src = url;
@@ -240,13 +243,13 @@ export class ReadAloudPlayer {
   }
 
   private async playAudio(): Promise<void> {
-    const url = this.playing;
+    const generation = ++this.generation;
     this.interruptMusic();
     try {
       await this.element().play();
-      this.unlocked = true;
+      if (generation === this.generation) this.unlocked = true;
     } catch (err) {
-      if (!url || this.playing !== url || this.state.paused) return;
+      if (generation !== this.generation || this.state.paused) return;
       // Not allowed without a tap (auto-read, on a phone that hasn't played anything yet): wait for Play.
       if (err instanceof Error && err.name === "NotAllowedError") {
         this.restoreMusic();
@@ -272,6 +275,7 @@ export class ReadAloudPlayer {
 
   /** Stops the audio and lets go of the current reading's pieces. */
   private clear(): void {
+    this.generation++;
     this.audio?.pause();
     this.playing = null;
     for (const url of this.urls.values()) url.then((u) => this.deps.releaseUrl(u), () => {});

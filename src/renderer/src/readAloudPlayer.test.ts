@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { browserReadingMusic, type PlayerAudio, type PlayerDeps, ReadAloudPlayer } from "./readAloudPlayer";
 
 /** An audio element: events arrive a task later, as a browser's do. `blocked` refuses to play, as a phone does without a tap. */
@@ -102,6 +102,39 @@ describe("ReadAloudPlayer", () => {
     await tick();
     expect(changes).toEqual([true, false]);
     expect(audio.played).toEqual([]);
+  });
+
+  it("only plays once when Back reloads the first piece before it arrives", async () => {
+    const { player, audio } = makePlayer();
+    player.read(reply(1, "First."), { queue: true });
+    player.skip(-1);
+    await tick();
+    expect(audio.played).toEqual(["url:First."]);
+  });
+
+  it("ignores a late play rejection after Back replays the same URL", async () => {
+    const { player, audio, errors, music } = makePlayer();
+    let abort!: () => void;
+    vi.spyOn(audio, "play").mockImplementationOnce(() => new Promise<void>((_, reject) => {
+      abort = () => reject(new DOMException("Interrupted", "AbortError"));
+    }));
+    player.read(reply(1, "First."), { queue: true });
+    await tick();
+    player.read(reply(2, "Second."), { queue: true });
+    player.skip(-1);
+    await tick();
+    expect(audio.played).toEqual(["url:First."]);
+    abort();
+    await tick();
+    expect(player.getState()).toMatchObject({ reading: { seq: 1 }, queued: [{ seq: 2 }], paused: false });
+    expect(errors).toEqual([]);
+    expect(music).toEqual([true]);
+    audio.finish();
+    await tick();
+    expect(audio.src).toBe("url:Second.");
+    audio.finish();
+    await tick();
+    expect(music).toEqual([true, false]);
   });
 
   it("holds music across replacements, skips and queued readings until the last ends", async () => {

@@ -11,8 +11,10 @@ function run(args) {
   const id = args[0];
   const resume = Number(args[1]);
   const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(id);
-  if (!apps.count) return "";
-  const pid = apps.firstObject.processIdentifier;
+  // JXA can bridge an empty collection's count as the string "0".
+  if (!(Number(apps.count) > 0)) return "";
+  const pid = Number(apps.firstObject.processIdentifier);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return "";
   if (resume && resume !== pid) return "";
   const player = Application(id);
   if (resume) {
