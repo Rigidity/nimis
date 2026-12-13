@@ -48,6 +48,12 @@ Nimis checks GitHub when you turn this on and uses the first head it sees as the
 
 Turn the option off in the same menu. Removing the link or switching to implementing also turns it off. Settling suspends reviews and discards pending pushes. A closed PR can resume on reopening. Merging turns reviews off.
 
+## Watch PR changes
+
+A thread can opt into `pr-ci` and `pr-review` separately through `create_thread` or `watch_thread`. These follow explicitly linked PRs and PRs found on the watched thread’s own branch. The existing `pr` watch still covers merges, closures and new conflicts on implementation work.
+
+The first GitHub refresh establishes a baseline. Later refreshes report a settled CI rollup for a new head or a changed outcome, a changed review decision, and unresolved review counts that rise or reach zero. Each update names the observed head. These observations can become stale and grant no merge permission. Always verify the exact reviewed head, all required checks and required human approvals before any authorized merge.
+
 ## Installing on macOS
 
 Run `npm ci` and `npm run install:mac` from a clean checkout. This creates a locally signed `/Applications/nimis.app`, using `~/Applications` if necessary. It refuses to overwrite an existing app. Quit any previous desktop instance normally, then open the installed app in Finder. macOS may ask again for permissions under the new bundle identifier.

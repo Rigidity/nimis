@@ -90,3 +90,25 @@ export function reviewPushMessage(pushes: string[]): string {
     "Start your final reply with a summary under 300 characters naming the PRs, new problems, resolved issues and any verification gaps. " +
     "Then give file, line and impact for actionable findings. If nothing material changed, say so briefly.";
 }
+
+/** Ignore ordering, URLs and log excerpts that can change between looks. */
+function ciResult(status: PrStatus): string | undefined {
+  if (status.running || !status.checks || status.checks === "pending") return undefined;
+  return JSON.stringify([status.checks, status.failed.map((check) => check.name).sort()]);
+}
+
+/** Persist the last outcome through a pending interval, never across commits. */
+export function withPreviousCI(before: PrStatus | null | undefined, after: PrStatus): PrStatus {
+  if (!before || !after.head || before.head !== after.head || ciResult(after)) return after;
+  const previousCI = ciResult(before) ?? before.previousCI;
+  return previousCI ? { ...after, previousCI } : after;
+}
+
+export function ciChanged(before: PrStatus, after: PrStatus): boolean {
+  const result = ciResult(after);
+  return !!result && (before.head !== after.head || result !== (ciResult(before) ?? before.previousCI));
+}
+
+export function reviewChanged(before: PrStatus, after: PrStatus): boolean {
+  return before.review !== after.review || after.unresolved > before.unresolved || (before.unresolved > 0 && !after.unresolved);
+}

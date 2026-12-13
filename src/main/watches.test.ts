@@ -269,6 +269,84 @@ describe("thread watches", () => {
     t.backend.shutdown();
   });
 
+  it("batches opted-in review and settled CI transitions without waking for polls or identical reruns", async () => {
+    const t = await setUp();
+    const worker = await t.start();
+    const status = { head: "abc", checks: "pending" as const, failed: [], running: 2, review: null, unresolved: 0 };
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open", status });
+    await t.backend.addLink(worker, "acme/app#1", "reviewing");
+    expect((await t.call("watch_thread", { threadId: worker, events: ["pr-ci", "pr-review"] })).error).toBe(false);
+    const refresh = () => t.backend.refreshLinks(worker);
+    await refresh();
+    t.github.setStatus("acme/app", 1, { checks: "failing", running: 1 });
+    await refresh();
+    await sleep(60);
+    expect(t.notes(t.self)).toEqual([]);
+    t.github.setStatus("acme/app", 1, { running: 0, review: "changes-requested", unresolved: 2 });
+    await refresh();
+    await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "combined news");
+    expect(parseThreadNews(t.notes(t.self)[0])).toMatchObject([
+      { pr: "acme/app#1 at abc", status: "CI rollup failing" },
+      { pr: "acme/app#1 at abc", status: "Review decision changes-requested, 2 unresolved" },
+    ]);
+    await refresh();
+    t.github.setStatus("acme/app", 1, { running: 1, checks: "pending", unresolved: 1 });
+    await refresh();
+    t.github.setStatus("acme/app", 1, { running: 0, checks: "failing" });
+    await refresh();
+    await sleep(60);
+    expect(t.notes(t.self)).toHaveLength(1);
+    t.github.setStatus("acme/app", 1, { checks: "passing", unresolved: 0, review: "approved" });
+    await refresh();
+    await waitFor(() => t.notes(t.self).length === 2 && t.idle(t.self), "recovery");
+    expect(t.notes(t.self)[1]).toContain("CI rollup passing");
+    expect(t.notes(t.self)[1]).toContain("Review decision approved, 0 unresolved");
+    t.github.setStatus("acme/app", 1, { head: "def" });
+    await refresh();
+    await waitFor(() => t.notes(t.self).length === 3, "new head");
+    expect(t.notes(t.self)[2]).toContain("at def — CI rollup passing");
+    expect(t.notes(t.self)[2]).not.toContain("Review decision");
+    expect(t.results(worker)).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
+  it("reports one shared CI outcome alongside an urgent conflict", async () => {
+    const t = await setUp(60_000);
+    const worker = await t.start();
+    const reviewer = await t.start();
+    const status = { head: "a", checks: "pending" as const, failed: [], running: 1, review: null, unresolved: 0, conflicts: false };
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open", status });
+    await t.backend.addLink(worker, "acme/app#1", "implementing");
+    await t.backend.addLink(reviewer, "acme/app#1", "reviewing");
+    await t.backend.refreshLinks();
+    t.backend.watchThread(t.self, worker, ["pr-ci", "pr"]);
+    t.backend.watchThread(t.self, reviewer, ["pr-ci"]);
+    t.github.setStatus("acme/app", 1, { checks: "passing", running: 0, conflicts: true });
+    await t.backend.refreshLinks();
+    await waitFor(() => t.notes(t.self).length === 1, "urgent conflict");
+    expect(t.notes(t.self)[0].match(/CI rollup/g)).toHaveLength(1);
+    expect(t.notes(t.self)[0]).toContain("now conflicts");
+    t.backend.shutdown();
+  });
+
+  it("drops superseded heads and disabled events before delivering a PR batch", async () => {
+    const t = await setUp(300);
+    const worker = await t.start();
+    const status = { head: "a", checks: "pending" as const, failed: [], running: 1, review: null, unresolved: 0 };
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open", status });
+    await t.backend.addLink(worker, "acme/app#1", "implementing");
+    await t.backend.refreshLinks(worker);
+    t.backend.watchThread(t.self, worker, ["pr-ci", "pr-review"]);
+    t.github.setStatus("acme/app", 1, { checks: "passing", running: 0, review: "approved" });
+    await t.backend.refreshLinks(worker);
+    t.backend.watchThread(t.self, worker, ["pr-ci"]);
+    t.github.setStatus("acme/app", 1, { ...status, head: "b" });
+    await t.backend.refreshLinks(worker);
+    await sleep(400);
+    expect(t.notes(t.self)).toEqual([]);
+    t.backend.shutdown();
+  });
+
   it("says when a watched thread fails, waits for an approval or a question, or is stopped", async () => {
     const t = await setUp();
     const failing = await t.child("fail now");
@@ -518,7 +596,7 @@ describe("thread watches", () => {
     const worker = await t.start("hello");
     for (const n of [1, 2, 3]) await t.backend.addLink(worker, `acme/app#${n}`, "implementing");
     await t.backend.refreshLinks(worker);
-    await t.call("watch_thread", { threadId: worker, events: ALL });
+    await t.call("watch_thread", { threadId: worker, events: ["pr"] });
 
     t.github.setStatus("acme/app", 1, { conflicts: true });
     t.github.setState("acme/app", 2, "merged");

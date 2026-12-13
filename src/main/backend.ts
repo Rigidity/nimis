@@ -100,7 +100,7 @@ import {
   pickGitHubRepo,
   type ToolCall,
 } from "./links";
-import { NIMIS_NOTE, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
+import { ciChanged, reviewChanged, withPreviousCI, NIMIS_NOTE, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText } from "@shared/speakable";
@@ -292,6 +292,7 @@ const OPEN_STATES = new Set<string | null>(["open", "draft"]);
 const DONE_STATES = new Set<string | null>(["merged", "closed"]);
 
 interface WatchItem {
+  status?: { ref: string; head: string };
   event: WatchEvent;
   source: string;
   key: string;
@@ -4338,10 +4339,15 @@ export class Backend {
       if (found.some((f) => f.pr && (f.pr.running > 0 || f.pr.conflicts == null))) this.inFlux.add(threadId);
       const fresh = found.filter((f) => !changed.has(`${threadId} ${f.ref.toLowerCase()}`));
       for (const f of fresh) {
-        if (f.pr) f.pr = withKnownConflicts(thread.links.find((l) => l.ref.toLowerCase() === f.ref.toLowerCase())?.pr, f.pr);
+        if (!f.pr) continue;
+        const before = thread.links.find((l) => l.ref.toLowerCase() === f.ref.toLowerCase())?.pr;
+        f.pr = withPreviousCI(before, withKnownConflicts(before, f.pr));
       }
       const notes = this.prNotes(thread, fresh, ownPrs);
-      if (fresh.length) this.saveLinks(threadId, fresh, "auto");
+      if (fresh.length) {
+        const saved = this.saveLinks(threadId, fresh, "auto");
+        this.watchPrChanges(thread, saved, ownPrs);
+      }
       const notify = this.getSettings().notifyPrActivity;
       const told = notify && notes.length > 0 && this.canTakeNote(thread);
       // A conflict that's new since the last look: a held-back note may still say it, but it was news then.
@@ -4364,6 +4370,29 @@ export class Backend {
         if (answers.has(parseGitHubRef(ref)?.repo ?? "")) unchecked!.delete(ref);
       }
       if (unchecked?.size === 0) this.uncheckedSinceSettled.delete(threadId);
+    }
+  }
+
+  /** Compare once per PR even if GitHub answered by both branch and number. */
+  private watchPrChanges(thread: Thread, saved: ThreadLink[], ownPrs: Set<string>): void {
+    if (thread.settledAt !== null) return;
+    const latest = new Map(saved.map((link) => [link.id, link]));
+    for (const link of thread.links) {
+      const ref = link.ref;
+      if (link.source === "auto" && !ownPrs.has(ref.toLowerCase())) continue;
+      if (this.uncheckedSinceSettled.get(thread.id)?.has(ref.toLowerCase())) continue;
+      const before = link.pr;
+      const after = latest.get(link.id)?.pr;
+      if (!before?.head || !after?.head || before === after) continue;
+      const head = after.head;
+      if (ciChanged(before, after)) {
+        const detail = `CI rollup ${after.checks}${after.failed.length ? ` (${after.failed.length} failed)` : ""}`;
+        this.tellWatchers(thread.id, { kind: "pr-ci", ref, head, detail });
+      }
+      if (reviewChanged(before, after)) {
+        const detail = `Review decision ${after.review ?? "none"}, ${after.unresolved} unresolved`;
+        this.tellWatchers(thread.id, { kind: "pr-review", ref, head, detail });
+      }
     }
   }
 
@@ -4593,7 +4622,7 @@ export class Backend {
     const thread = this.store.getThread(threadId);
     if (!thread) return;
     const urgent = event === "needs-input" || event === "failed" || (news.kind === "pr" && news.change === "conflicts");
-    const source = news.kind === "pr" ? news.ref : "approvalId" in news ? news.approvalId : "turn";
+    const source = "head" in news ? `${event}:${news.ref.toLowerCase()}` : news.kind === "pr" ? news.ref : "approvalId" in news ? news.approvalId : "turn";
     const key = news.kind === "pr" ? news.change : "approvalId" in news ? news.kind : JSON.stringify(news);
     const line = watchLine(thread, news, this.store.getProject(thread.projectId)?.name);
     for (const { threadId: watcherId } of watchers) {
@@ -4606,7 +4635,13 @@ export class Backend {
       // Repeated requests keep their identity even with other approvals in between.
       // A turn can legitimately return to the same state after another transition.
       if (items.findLast((item) => item.source === source)?.key === key) continue;
-      items.push({ event, source, key, line, urgent });
+      // Only the latest routine status per PR and category is useful within a batch.
+      if ("head" in news) {
+        const previous = items.findIndex((item) => item.source === source);
+        if (previous >= 0) items.splice(previous, 1);
+      }
+      const status = "head" in news ? { ref: news.ref, head: news.head } : undefined;
+      items.push({ event, source, key, line, urgent, status });
       batch.threads.set(threadId, items);
       if (batch.flushing) continue;
       if (urgent) {
@@ -4643,7 +4678,18 @@ export class Backend {
     if (this.quitting || !this.mayHearNews(watcherId)) return;
     // Watches may have changed during the window or while delivery was blocked.
     const watching = new Map(this.store.watching(watcherId).map((watch) => [watch.threadId, watch.events]));
-    const items = [...batch.threads].flatMap(([id, group]) => group.filter((item) => watching.get(id)?.includes(item.event)));
+    const seen = new Set<string>();
+    const items = [...batch.threads].flatMap(([id, group]) => group.filter((item) => {
+      if (!watching.get(id)?.includes(item.event)) return false;
+      if (!item.status) return true;
+      // The PR may have moved or been removed during batching or retry. Several
+      // watched threads can also be reporting the same GitHub observation.
+      const link = this.store.findLink(id, item.status.ref);
+      if (!link || link.dismissed || link.pr?.head !== item.status.head) return false;
+      if (seen.has(item.key)) return false;
+      seen.add(item.key);
+      return true;
+    }));
     if (!items.length) return;
     try {
       this.deliverWatchNews(watcherId, items.map((item) => item.line));

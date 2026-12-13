@@ -22,6 +22,8 @@ function parseLine(line: string): ThreadUpdate | null {
   if (approval) return { ...thread, status: "Needs approval", request: approval[1] };
   const question = /^ is waiting for an answer to its question \S+: "(.+)"$/.exec(event);
   if (question) return { ...thread, status: "Needs answer", request: question[1] };
+  const status = /^: its PR (\S+ at \S+) — ((?:CI rollup|Review decision) .+)\.$/.exec(event);
+  if (status) return { ...thread, pr: status[1], status: status[2] };
   const pr = /^: its PR (.+) (was merged|was closed|now conflicts with its base branch)\.$/.exec(event);
   if (pr) return { ...thread, pr: pr[1], status: pr[2] === "was merged" ? "Merged" : pr[2] === "was closed" ? "Closed" : "Conflicts" };
 

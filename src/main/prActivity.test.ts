@@ -1,9 +1,22 @@
 import { describe, expect, it } from "vitest";
 import type { PrStatus } from "@shared/types";
-import { NIMIS_NOTE, prActivity, prActivityMessage, withKnownConflicts } from "./prActivity";
+import { ciChanged, withPreviousCI, NIMIS_NOTE, prActivity, prActivityMessage, withKnownConflicts } from "./prActivity";
 
 const status = (over: Partial<PrStatus> = {}): PrStatus => ({ head: "a", checks: "pending", failed: [], running: 0, review: "review-required", unresolved: 0, ...over });
 const check = (name: string, summary: string | null = null, url: string | null = null) => ({ name, summary, url });
+
+describe("CI watches", () => {
+  it("tracks outcomes through pending polls, ignoring check order and log churn", () => {
+    const before = status({ checks: "failing", failed: [check("test"), check("lint")] });
+    const pending = withPreviousCI(withPreviousCI(before, status({ running: 2 })), status({ running: 1 }));
+    expect(ciChanged(before, pending)).toBe(false);
+    expect(ciChanged(pending, status({ checks: "failing", failed: [check("lint", "new log"), check("test")] }))).toBe(false);
+    expect(ciChanged(pending, status({ checks: "failing", failed: [check("lint"), check("build")] }))).toBe(true);
+    expect(ciChanged(pending, status({ checks: null }))).toBe(false);
+    const pushed = withPreviousCI(pending, status({ head: "b" }));
+    expect(ciChanged(pushed, { ...before, head: "b" })).toBe(true);
+  });
+});
 
 describe("prActivity", () => {
   it("says nothing about the first status seen, or one that's gone", () => {

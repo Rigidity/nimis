@@ -328,6 +328,8 @@ export interface PrStatus {
   head: string | null;
   /** Null when the commit has no checks. */
   checks: ChecksState | null;
+  /** Last settled CI result while checks rerun on this same head, for watch deduplication. */
+  previousCI?: string;
   /** The checks that failed (some may have while others still run). */
   failed: FailedCheck[];
   /** How many checks haven't finished yet. */
