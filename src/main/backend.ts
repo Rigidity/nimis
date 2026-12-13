@@ -631,7 +631,7 @@ export class Backend {
    * the user resumes it or the queue empties.
    */
   private queuePaused = new Map<string, string>();
-  private stoppingQueues = new Set<string>();
+  private pendingStops = new Set<string>();
   /** Schedules and PR checks can add messages before the host confirms this launch. */
   private startupQueues: Set<string>;
   private recovery?: Promise<void>;
@@ -774,11 +774,13 @@ export class Backend {
       if (!thread) continue;
       let reason = pauses?.reasons[id];
       if (!reason && thread.settledAt !== null) reason = QUEUE_PAUSED.settled;
-      if (!reason && thread.status === "error") reason = QUEUE_PAUSED.failed;
-      if (!reason && !pauses && thread.status === "idle") {
-        const events = store.listEvents(id);
-        const last = events.findLastIndex(({ event }) => event.kind === "turn-end");
-        if (events[last - 1]?.event.kind === "interrupted") reason = QUEUE_PAUSED.stopped;
+      if (!reason && (thread.status === "error" || thread.error)) reason = QUEUE_PAUSED.failed;
+      if (!reason && !pauses) {
+        // A later direct turn can finish while an older queued message remains paused.
+        const since = Math.min(...store.listQueue(id).map((item) => item.createdAt));
+        const stopped = store.listEvents(id).some(({ at, event }) => at >= since &&
+          (event.kind === "interrupted" || (event.kind === "error" && event.text.endsWith("It was stopped before it resumed."))));
+        if (stopped) reason = QUEUE_PAUSED.stopped;
       }
       if (!reason && isBusy(thread.status)) {
         if (!resumeOnLaunch) reason = QUEUE_PAUSED.disabled;
@@ -958,27 +960,29 @@ export class Backend {
   private async recoverWork(): Promise<void> {
     if (this.quitting) return;
     this.store.setSetting(RELAUNCH_KEY, null);
-    // Only idle queues can start here. Interrupted turns drain theirs through the usual
-    // result or fallback path once recovery has decided what the session still owes.
-    for (const id of this.startupQueues) {
-      this.startupQueues.delete(id);
-      this.drainQueue(id);
-    }
+    // Idle queues share the launch delay with interrupted turns. Paused queues need
+    // no slot, and an explicit Resume can release them at any time.
+    for (const id of this.queuePaused.keys()) this.startupQueues.delete(id);
     const gap = this.options.resumeGapMs ?? RESUME_GAP_MS;
     let first = true;
-    const waiting = (id: string) => this.resumes.has(id) || this.setupResumes.has(id);
+    const waiting = (id: string) => this.resumes.has(id) || this.setupResumes.has(id) || this.startupQueues.has(id);
     // In sidebar order, setups and turns alike.
     for (const threadId of this.store.listThreads().map((t) => t.id).filter(waiting)) {
       if (!waiting(threadId)) continue;
       if (!first) await sleep(gap, undefined, { ref: false });
       first = false;
       if (this.quitting) return;
+      this.startupQueues.delete(threadId);
       if (this.setupResumes.has(threadId)) {
         await this.recoverSetup(threadId).catch((err) => {
           this.setupResumes.delete(threadId);
           this.endAutoResume(threadId);
           this.setupRecoveryFailed(threadId, err);
         });
+        continue;
+      }
+      if (!this.resumes.has(threadId)) {
+        this.drainQueue(threadId);
         continue;
       }
       // Worked out first: the resume stops waiting before it starts the session, which can still fail.
@@ -2366,8 +2370,13 @@ export class Backend {
   /** Stops a thread's queue sending by itself, if anything is queued, saying why. */
   private pauseQueue(threadId: string, reason: string): void {
     // The first reason stands: a Stop, say, is why a session ending after it left the queue paused.
-    if (!this.store.listQueue(threadId).length) return;
-    if (reason === QUEUE_PAUSED.stopped && this.inTurn(threadId)) this.stoppingQueues.add(threadId);
+    // Resuming or emptying the queue does not undo Stop on the current turn.
+    const stopping = reason === QUEUE_PAUSED.stopped && this.inTurn(threadId) && !this.onlyAwaitingOwnTurn(threadId);
+    if (stopping) this.pendingStops.add(threadId);
+    if (!this.store.listQueue(threadId).length) {
+      if (stopping) this.saveQueuePauses();
+      return;
+    }
     if (!this.queuePaused.has(threadId)) this.queuePaused.set(threadId, reason);
     this.saveQueuePauses();
     this.emitQueue(threadId);
@@ -2376,12 +2385,11 @@ export class Backend {
   private saveQueuePauses(): void {
     this.store.setSetting(QUEUE_PAUSES_KEY, {
       reasons: Object.fromEntries(this.queuePaused),
-      stopping: [...this.stoppingQueues],
+      stopping: [...this.pendingStops],
     } satisfies QueuePauses);
   }
 
   private clearQueuePause(threadId: string): void {
-    this.stoppingQueues.delete(threadId);
     if (this.queuePaused.delete(threadId)) this.saveQueuePauses();
   }
 
@@ -2558,7 +2566,6 @@ export class Backend {
     this.ownTurns.delete(threadId);
     this.recordTurnUsage(threadId, end);
     const wasInterrupted = this.interrupted.delete(threadId);
-    if (!this.quitting && this.stoppingQueues.delete(threadId)) this.saveQueuePauses();
     if (wasInterrupted && !end.ok) this.appendEvent(threadId, { kind: "interrupted" });
     if (wasInterrupted) this.lastTurnStopped.add(threadId);
     else this.lastTurnStopped.delete(threadId);
@@ -2569,6 +2576,7 @@ export class Backend {
     const status = this.hasPendingApproval(threadId) ? "awaiting-approval" : stillBusy ? "running" : error ? "error" : "idle";
     if (!stillBusy) this.endAutoResume(threadId);
     this.update(threadId, { status, error, ...(end.sessionCostUsd !== null ? { costUsd: end.sessionCostUsd } : {}) });
+    if (!stillBusy && !this.quitting && this.pendingStops.delete(threadId)) this.saveQueuePauses();
   }
 
   /**
@@ -3775,7 +3783,14 @@ export class Backend {
       const thread = this.store.getThread(threadId);
       const status = this.inTurn(threadId) ? "running" : thread?.error ? "error" : "idle";
       this.update(threadId, { status });
-      if (by && status === "idle") this.drainQueue(threadId);
+      if (status === "idle") {
+        // Cancelled approvals can also be part of session teardown. Let that finish
+        // before checking whether the same session can take another turn.
+        if (by) this.drainQueue(threadId);
+        else queueMicrotask(() => {
+          if (!this.quitting && this.runners.has(threadId)) this.drainQueue(threadId);
+        });
+      } else if (status === "error") this.pauseQueue(threadId, QUEUE_PAUSED.failed);
     }
   }
 
@@ -4680,7 +4695,7 @@ export class Backend {
     // A session that ended (crashed, say) mid-turn needs a look, not settling.
     this.cancelSettleAfterTurn(threadId);
     this.interrupted.delete(threadId);
-    if (!this.quitting && this.stoppingQueues.delete(threadId)) this.saveQueuePauses();
+    if (!this.quitting && this.pendingStops.delete(threadId)) this.saveQueuePauses();
     this.reportingSessions.delete(threadId);
     this.stampsUuids.delete(threadId);
     this.ownTurns.delete(threadId);

@@ -292,20 +292,28 @@ describe("message queue", () => {
     expect(second.backend.getQueue(id).paused).toMatch(guard === "disabled" ? /off/ : /again/);
   });
 
-  it("does not restart a turn stopped just before quit, even before the worker responds", async () => {
+  it.each(["keep", "remove", "resume"])("keeps an unacknowledged Stop across quit (%s the queue)", async (action) => {
     const first = await busyThread("use a tool");
     const { id } = first;
     await waitFor(() => first.backend.pendingApprovals().length === 1, "approval");
     first.backend.sendMessage(id, "later");
     first.runners[0].interrupt = async () => {};
     await first.backend.interruptThread(id);
+    if (action === "remove") first.backend.removeQueuedMessage(first.items()[0].id);
+    if (action === "resume") first.backend.resumeQueue(id);
     first.backend.shutdown();
     const second = await makeBackend(first.dir);
     await second.backend.resumeInterrupted();
-    expect(second.runners).toHaveLength(0);
+    expect(second.eventKinds(id)).not.toContain("resumed");
+    if (action === "resume") {
+      await waitFor(() => second.results(id).length === 1, "the queued follow-up");
+      expect(second.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" ? [event.text] : [])).toEqual(["use a tool", "later"]);
+    } else {
+      expect(second.runners).toHaveLength(0);
+      expect(second.queued(id)).toEqual(action === "keep" ? ["later"] : []);
+      if (action === "keep") expect(second.backend.getQueue(id).paused).toMatch(/stopped/);
+    }
     expect(second.statusOf(id)).toBe("idle");
-    expect(second.queued(id)).toEqual(["later"]);
-    expect(second.backend.getQueue(id).paused).toMatch(/stopped/);
   });
 
   it.each(["stop", "settle", "legacy stop"])("keeps a queue paused across restart after %s", async (action) => {
@@ -316,11 +324,9 @@ describe("message queue", () => {
     else {
       await first.backend.interruptThread(id);
       await first.idle();
-      if (action === "stop") {
-        // The latest turn no longer records the stop. The queue itself must remember it.
-        first.backend.sendMessage(id, "separate turn");
-        await first.idle();
-      }
+      // The latest turn no longer records the stop.
+      first.backend.sendMessage(id, "separate turn");
+      await first.idle();
     }
     first.backend.shutdown();
     if (action === "legacy stop") first.store.setSetting("queuePauses", null);
@@ -331,6 +337,31 @@ describe("message queue", () => {
     expect(second.queued(id)).toEqual(["later"]);
     second.backend.resumeQueue(id);
     await waitFor(() => second.statusOf(id) === "idle" && !second.queued(id).length, "manual resume");
+  });
+
+  it("drains when the last background approval is cancelled", async () => {
+    const t = await busyThread();
+    await t.idle();
+    const controller = new AbortController();
+    void t.backend["requestApproval"](t.id, "Bash", {}, "background", undefined, controller.signal);
+    t.backend.sendMessage(t.id, "next");
+    expect(t.queued(t.id)).toEqual(["next"]);
+    controller.abort();
+    await Promise.resolve();
+    expect(t.queued(t.id)).toEqual([]);
+    await t.idle();
+  });
+
+  it("preserves failure pauses when a background approval hides the error status", async () => {
+    const first = await busyThread("run an agent and fail");
+    const { id } = first;
+    await waitFor(() => first.results(id).length === 1 && first.backend.pendingApprovals().length === 1, "background approval");
+    first.backend.sendMessage(id, "later");
+    expect(first.statusOf(id)).toBe("awaiting-approval");
+    // A crash leaves the approval open in the stored status.
+    const second = await makeBackend(first.dir);
+    first.backend.shutdown();
+    expect(second.backend.getQueue(id).paused).toMatch(/failed/);
   });
 
   it("waits for the recovered turn and its approval before automatically draining in order", async () => {
