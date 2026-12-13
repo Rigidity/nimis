@@ -66,13 +66,13 @@ describe("parseAnswer", () => {
       title: "Retry",
       state: "OPEN",
       isDraft: false,
+      headRefOid: "abc",
       reviewDecision: "CHANGES_REQUESTED",
       reviewThreads: { nodes: [{ isResolved: false }, { isResolved: true }, { isResolved: false }] },
       commits: {
         nodes: [
           {
             commit: {
-              oid: "abc",
               statusCheckRollup: {
                 state: "FAILURE",
                 contexts: {
@@ -105,7 +105,7 @@ describe("parseAnswer", () => {
     expect(item.pr!.failed[2].summary).toBe("Broke");
     // Pending, approved, and a commit with no checks at all.
     const answer = (over: object) => parseAnswer({ repo: "a/b", numbers: [7], heads: [] }, JSON.stringify({ data: { repository: { n7: { ...pr, ...over } } } })).items[7].pr;
-    expect(answer({ reviewDecision: "APPROVED", commits: { nodes: [{ commit: { oid: "d", statusCheckRollup: { state: "PENDING", contexts: { nodes: [] } } } }] } })).toEqual({
+    expect(answer({ reviewDecision: "APPROVED", headRefOid: "d", commits: { nodes: [{ commit: { statusCheckRollup: { state: "PENDING", contexts: { nodes: [] } } } }] } })).toEqual({
       head: "d",
       checks: "pending",
       failed: [],
@@ -118,7 +118,7 @@ describe("parseAnswer", () => {
     expect(answer({ mergeable: "CONFLICTING" })?.conflicts).toBe(true);
     expect(answer({ mergeable: "MERGEABLE" })?.conflicts).toBe(false);
     expect(answer({ mergeable: "UNKNOWN" })?.conflicts).toBeNull();
-    expect(answer({ reviewDecision: null, reviewThreads: null, commits: { nodes: [{ commit: { oid: "e", statusCheckRollup: null } }] } })).toEqual({ ...NO_STATUS, head: "e" });
+    expect(answer({ reviewDecision: null, reviewThreads: null, headRefOid: "e", commits: null })).toEqual({ ...NO_STATUS, head: "e" });
     // A closed PR has none.
     expect(answer({ state: "CLOSED" })).toBeNull();
   });

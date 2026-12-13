@@ -2999,7 +2999,7 @@ describe("link status and auto-settle", () => {
       return { ref, number: parseGitHubRef(ref)!.number };
     };
     const settledBy = (id: string) => t.backend.getEvents(id).flatMap((e) => (e.event.kind === "auto-settled" ? [e.event.links.map((l) => `${l.ref} ${l.state}`)] : []));
-    return { ...t, github, project, clone, start, send, link, pr, settledBy };
+    return { ...t, dir, github, project, clone, start, send, link, pr, settledBy };
   }
 
   it("fills in the state, title and kind of a thread's GitHub links, one call per repository", async () => {
@@ -3994,6 +3994,104 @@ describe("link status and auto-settle", () => {
     t.github.setState("acme/app", number, "merged");
     await t.backend.refreshLinks(id);
     expect(t.link(id, ref)).toMatchObject({ state: "merged", pr: null });
+    t.backend.shutdown();
+  });
+
+  async function reviewProject() {
+    const t = await ghProject();
+    const id = await t.start("hello", "local");
+    const refs = ["acme/app#5", "acme/app#6", "acme/app#7"];
+    for (const [i, ref] of refs.entries()) {
+      t.github.put("acme/app", { kind: "github-pr", number: i + 5, title: "Change", state: "open" });
+      await t.backend.addLink(id, ref, "reviewing");
+    }
+    await t.backend.refreshLinks(id);
+    const enable = (n: number, on = true) => t.backend.setAutoReview(id, t.link(id, refs[n - 5])!.id, on);
+    const push = (n: number, head: string | null) => t.github.setStatus("acme/app", n, { head });
+    const notes = (backend = t.backend) => backend.getEvents(id).flatMap(({ event }) =>
+      event.kind === "user" && event.text.startsWith(NIMIS_NOTE) ? [event.text] : []);
+    return { ...t, id, enable, push, notes, refresh: () => t.backend.refreshLinks(id) };
+  }
+
+  it("baselines opted-in PRs, batches pushes and reports the review to finished watchers", async () => {
+    const t = await reviewProject();
+    const watcher = await t.start("hello", "local");
+    t.backend.watchThread(watcher, t.id, ["finished"]);
+    t.enable(5);
+    t.enable(6);
+    for (const n of [5, 6, 7]) t.push(n, "base");
+    await t.refresh();
+    t.push(5, null);
+    t.github.setStatus("acme/app", 6, { unresolved: 3, review: "changes-requested" });
+    await t.refresh();
+    expect(t.notes()).toEqual([]);
+    for (const n of [5, 6, 7]) t.push(n, "next");
+    await t.refresh();
+    await waitFor(() => t.results(watcher).length === 2, "finished watcher");
+    expect(t.notes()).toHaveLength(1);
+    expect(t.notes()[0]).toContain("acme/app#5: base -> next");
+    expect(t.notes()[0]).toContain("acme/app#6: base -> next");
+    expect(t.notes()[0]).not.toContain("#7");
+    expect(t.notes()[0]).toContain("Do not edit");
+    await t.refresh();
+    expect(t.notes()).toHaveLength(1);
+    t.backend.shutdown();
+
+    const again = await makeBackend(t.dir, { github: t.github });
+    await again.backend.refreshLinks(t.id);
+    expect(t.notes(again.backend)).toHaveLength(1);
+    t.push(5, "base"); // Force-pushed back to a previous commit.
+    await again.backend.refreshLinks(t.id);
+    await waitFor(() => again.statusOf(t.id) === "idle", "re-review");
+    expect(t.notes(again.backend)[1]).toContain("next -> base");
+    again.backend.shutdown();
+  });
+
+  it("defers while busy or paused, drops unlinked and role-changed PRs and reviews only the latest push", async () => {
+    const t = await reviewProject();
+    const { id, backend } = t;
+    for (const n of [5, 6, 7]) t.push(n, "a");
+    await t.refresh();
+    for (const n of [5, 6, 7]) t.enable(n);
+    backend.sendMessage(id, "slow");
+    await waitFor(() => t.statusOf(id) === "running", "busy");
+    for (const n of [5, 6, 7]) t.push(n, "b");
+    await t.refresh();
+    expect(t.queued(id)).toEqual([]);
+    backend.sendMessage(id, "queued");
+    await backend.interruptThread(id);
+    await waitFor(() => t.statusOf(id) === "idle", "stopped");
+    t.push(5, "c");
+    await t.refresh();
+    expect(t.notes()).toEqual([]);
+    backend.removeLink(id, t.link(id, "acme/app#6")!.id);
+    backend.setLinkRole(id, t.link(id, "acme/app#7")!.id, "implementing");
+    backend.resumeQueue(id);
+    await waitFor(() => t.notes().length === 1 && t.statusOf(id) === "idle", "review after queue");
+    expect(t.notes()[0]).toContain("#5: a -> c");
+    expect(t.notes()[0]).not.toMatch(/#6|#7/);
+    backend.shutdown();
+  });
+
+  it("skips pushes while off or settled and never wakes for closed PRs", async () => {
+    const t = await reviewProject();
+    t.enable(5);
+    t.push(5, "a");
+    await t.refresh();
+    t.enable(5, false);
+    t.push(5, "b");
+    await t.refresh();
+    t.enable(5);
+    await t.backend.settleThread(t.id);
+    t.push(5, "c");
+    await t.refresh();
+    t.backend.unsettleThread(t.id);
+    await t.refresh();
+    expect(t.link(t.id, "acme/app#5")?.reviewHead).toBe("c");
+    t.push(5, "d");
+    t.github.setState("acme/app", 5, "closed");
+    await t.refresh();
+    expect(t.notes()).toEqual([]);
     t.backend.shutdown();
   });
 

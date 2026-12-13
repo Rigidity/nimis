@@ -23,6 +23,14 @@ Add a local Git repository and start a thread. Claude Code is enabled by default
 
 Choose **Worktree** for a fresh branch based on the remote default branch, or **Local** to work in your existing checkout. New worktrees live under `~/.nimis/worktrees/` by default.
 
+## Re-review linked pull requests
+
+In the thread header, open a PR’s menu, choose **Mark as reviewing**, then turn on **Re-review on push** for each PR you want followed. This is off by default and independent of notifications about PRs the thread implements.
+
+Nimis starts from the last known head or the first one it sees. When the regular GitHub refresh finds new heads, including force pushes, it asks the idle thread to review them together. This uses the thread’s normal agent and permissions and can spend plan usage. The message requests a read-only review with findings and fixes reported in the thread. Threads watching for **finished** receive the end of the reply.
+
+Turn the option off in the same menu. Removing the link or switching to implementing also turns it off. Settling suspends reviews and discards pending pushes.
+
 ## Development
 
 | Command | What it does |

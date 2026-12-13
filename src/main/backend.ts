@@ -99,7 +99,7 @@ import {
   pickGitHubRepo,
   type ToolCall,
 } from "./links";
-import { NIMIS_NOTE, prActivity, prActivityMessage, withKnownConflicts } from "./prActivity";
+import { NIMIS_NOTE, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText } from "@shared/speakable";
@@ -3081,6 +3081,10 @@ export class Backend {
       this.dropResume(threadId);
       this.cutOff(threadId, `${quit} It was settled before it resumed.`);
     }
+    // Discard deferred pushes even if nimis restarts before the thread is taken back.
+    for (const link of thread.links) {
+      if (link.reviewHead !== undefined) this.store.saveLink({ ...link, dismissed: false, reviewHead: "" });
+    }
     // Settling isn't activity, so the thread keeps its age. A settled thread isn't snoozed: it stays settled.
     this.update(threadId, { settledAt: this.now(), cleanupBlocked: null, snoozedUntil: null, attentionAt: null, updatedAt: thread.updatedAt });
     if (thread.snoozedUntil !== null) this.scheduleWake();
@@ -3875,9 +3879,19 @@ export class Backend {
   removeLink(threadId: string, linkId: string, source: Exclude<LinkSource, "auto"> = "user"): void {
     const link = this.mustLink(threadId, linkId);
     if (link.dismissed) return;
-    this.store.saveLink({ ...link, dismissed: true, source, updatedAt: Date.now() });
+    this.store.saveLink({ ...link, reviewHead: undefined, dismissed: true, source, updatedAt: Date.now() });
     // Added back, it starts afresh (see mergeLink).
     this.untoldSince.delete(linkId);
+    this.emitThread(threadId);
+  }
+
+  /** User opt-in per link. Pin the reviewing role against later automatic detection. */
+  setAutoReview(threadId: string, linkId: string, on: boolean): void {
+    const link = this.mustLink(threadId, linkId);
+    if (typeof on !== "boolean") throw new Error("Automatic re-review must be on or off.");
+    if (link.dismissed || link.kind !== "github-pr" || link.role !== "reviewing") throw new Error("Choose a linked PR this thread is reviewing.");
+    if ((link.reviewHead !== undefined) === on) return;
+    this.store.saveLink({ ...link, source: "user", reviewHead: on ? link.pr?.head ?? "" : undefined, updatedAt: Date.now() });
     this.emitThread(threadId);
   }
 
@@ -3886,7 +3900,7 @@ export class Backend {
     const link = this.mustLink(threadId, linkId);
     if (link.dismissed) throw new Error("That link was removed from the thread.");
     if (link.role === role && link.source === source) return;
-    this.store.saveLink({ ...link, role, source, updatedAt: Date.now() });
+    this.store.saveLink({ ...link, role, source, reviewHead: role === "reviewing" ? link.reviewHead : undefined, updatedAt: Date.now() });
     this.emitThread(threadId);
   }
 
@@ -4188,6 +4202,7 @@ export class Backend {
       }
       // The thread won't hear about a new conflict now: the user does.
       if (!told && newConflict) this.callOverForConflict(threadId);
+      if (thread.links.some((link) => link.reviewHead !== undefined)) this.reviewPushes(threadId, fresh);
       // What GitHub has now answered about counts again, if it was waiting for that after an unsettle.
       const unchecked = this.uncheckedSinceSettled.get(threadId);
       for (const ref of unchecked ?? []) {
@@ -4195,6 +4210,32 @@ export class Backend {
       }
       if (unchecked?.size === 0) this.uncheckedSinceSettled.delete(threadId);
     }
+  }
+
+  /** Keep the baseline while busy. A later refresh sees only the latest head of each still-linked PR. */
+  private reviewPushes(threadId: string, fresh: FoundLink[]): void {
+    // Saving links (or sending an implementing note) may have settled or started the thread.
+    const thread = this.store.getThread(threadId);
+    if (!thread || thread.settledAt !== null || this.quitting) return;
+    const changes: { link: ThreadLink; head: string }[] = [];
+    for (const link of thread.links) {
+      const head = link.pr?.head;
+      if (link.reviewHead === undefined || link.role !== "reviewing" || !OPEN_STATES.has(link.state) || !head || head === link.reviewHead) continue;
+      if (!fresh.some((f) => f.ref.toLowerCase() === link.ref.toLowerCase() && f.pr?.head === head)) continue;
+      if (!link.reviewHead || this.uncheckedSinceSettled.get(threadId)?.has(link.ref.toLowerCase())) {
+        this.store.saveLink({ ...link, dismissed: false, reviewHead: head });
+      } else {
+        changes.push({ link, head });
+      }
+    }
+    if (!changes.length || thread.status !== "idle" || this.hasActiveTasks(threadId) || this.pending.has(threadId) || this.hasPendingApproval(threadId)) return;
+    if (this.queuePaused.has(threadId) || this.store.listQueue(threadId).length || this.resumes.has(threadId) || this.handoffs.has(threadId)) return;
+    if (this.settleAfterTurn.has(threadId) || this.settleWaiting.has(threadId) || !this.canTakeNote(thread)) return;
+
+    const pushes = changes.map(({ link, head }) => `- ${link.ref}: ${link.reviewHead} -> ${head}`);
+    this.deliverMessage(threadId, reviewPushMessage(pushes), { unsnooze: false });
+    for (const { link, head } of changes) this.store.saveLink({ ...link, dismissed: false, reviewHead: head });
+    this.emitThread(threadId);
   }
 
   /**

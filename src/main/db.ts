@@ -294,6 +294,7 @@ export const MIGRATIONS = [
    CREATE UNIQUE INDEX threads_assistant ON threads(assistant) WHERE assistant = 1;`,
   // What a thread's Codex session was last given as its instructions (see Store.sessionInstructions).
   `ALTER TABLE threads ADD COLUMN session_instructions TEXT;`,
+  `ALTER TABLE thread_links ADD COLUMN review_head TEXT;`,
 ];
 
 /**
@@ -452,6 +453,7 @@ function toLink(r: Row): LinkRecord {
     source: r.source as LinkSource,
     title: (r.title as string | null) ?? null,
     state: (r.state as string | null) ?? null,
+    ...(typeof r.review_head === "string" && { reviewHead: r.review_head }),
     pr: r.pr_status ? (JSON.parse(r.pr_status as string) as PrStatus) : null,
     createdAt: r.created_at as number,
     updatedAt: r.updated_at as number,
@@ -898,12 +900,12 @@ export class Store {
   saveLink(l: LinkRecord): void {
     this.db
       .prepare(
-        `INSERT INTO thread_links (id, thread_id, kind, ref, url, role, source, title, state, pr_status, dismissed, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, url = excluded.url, role = excluded.role, source = excluded.source,
+        `INSERT INTO thread_links (id, thread_id, kind, ref, url, role, source, title, state, pr_status, dismissed, created_at, updated_at, review_head)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET review_head = excluded.review_head, kind = excluded.kind, url = excluded.url, role = excluded.role, source = excluded.source,
            title = excluded.title, state = excluded.state, pr_status = excluded.pr_status, dismissed = excluded.dismissed, updated_at = excluded.updated_at`,
       )
-      .run(l.id, l.threadId, l.kind, l.ref, l.url, l.role, l.source, l.title, l.state, l.pr ? JSON.stringify(l.pr) : null, l.dismissed ? 1 : 0, l.createdAt, l.updatedAt);
+      .run(l.id, l.threadId, l.kind, l.ref, l.url, l.role, l.source, l.title, l.state, l.pr ? JSON.stringify(l.pr) : null, l.dismissed ? 1 : 0, l.createdAt, l.updatedAt, l.reviewHead ?? null);
   }
 
   /** Gives Jira links stored without a URL (no site was known) one on `site`. Returns the threads it changed. */

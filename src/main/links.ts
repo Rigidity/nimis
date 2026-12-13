@@ -683,6 +683,7 @@ export function mergeLink(
     if (existing.dismissed && found.pr === undefined) next.pr = null;
     next.dismissed = false;
   }
+  if (next.role !== "reviewing") delete next.reviewHead;
   const changed = (Object.keys(next) as (keyof LinkRecord)[]).some((k) => next[k] !== existing[k]);
   if (!changed) return { record: existing, change: null };
   next.updatedAt = fresh.now;

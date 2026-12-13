@@ -158,8 +158,8 @@ const PER_PR = 100;
  * commit (check runs from GitHub Actions and apps, and commit statuses from older CI).
  */
 const PR_STATUS_FIELDS =
-  `mergeable reviewDecision reviewThreads(first: ${PER_PR}) { nodes { isResolved } } ` +
-  `commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: ${PER_PR}) { nodes { __typename ` +
+  `headRefOid mergeable reviewDecision reviewThreads(first: ${PER_PR}) { nodes { isResolved } } ` +
+  `commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: ${PER_PR}) { nodes { __typename ` +
   `... on CheckRun { name status conclusion title summary detailsUrl } ... on StatusContext { context state description targetUrl } } } } } } }`;
 const ITEM_FIELDS = `__typename ... on Issue { number title state } ... on PullRequest { number title state isDraft ${PR_STATUS_FIELDS} }`;
 const PR_FIELDS = `number title state isDraft headRepositoryOwner { login } ${PR_STATUS_FIELDS}`;
@@ -237,7 +237,7 @@ function prStatusFrom(node: Node): PrStatus {
   const commit = (nodesOf(node.commits)[0]?.commit ?? null) as Node | null;
   const rollup = (commit?.statusCheckRollup ?? null) as Node | null;
   return {
-    head: text(commit?.oid),
+    head: text(node.headRefOid),
     checks: (rollup && ROLLUP_STATE[String(rollup.state)]) ?? null,
     failed: nodesOf(rollup?.contexts).flatMap((c) => failedCheck(c) ?? []),
     running: nodesOf(rollup?.contexts).filter(isRunning).length,

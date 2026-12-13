@@ -324,7 +324,7 @@ export interface FailedCheck {
 
 /** An open PR's CI and review status. */
 export interface PrStatus {
-  /** The commit the checks ran on, or null if GitHub didn't say. */
+  /** The PR head commit, even without checks, or null if GitHub didn't say. */
   head: string | null;
   /** Null when the commit has no checks. */
   checks: ChecksState | null;
@@ -369,6 +369,8 @@ export interface ThreadLink {
   state: string | null;
   /** An open or draft PR's checks and reviews, as GitHub last reported them. Null for anything else, or until GitHub has been asked. */
   pr: PrStatus | null;
+  /** Automatic re-review: last head sent or baselined, empty until first seen, absent when off. */
+  reviewHead?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -1538,6 +1540,7 @@ export interface NimisApi {
   /** Removes a link. nimis won't link it again on its own; adding it by hand does. */
   removeLink(threadId: string, linkId: string): Promise<void>;
   setLinkRole(threadId: string, linkId: string, role: LinkRole): Promise<void>;
+  setAutoReview(threadId: string, linkId: string, on: boolean): Promise<void>;
   /** The user has looked at the thread, so it no longer needs their attention for what it last finished. */
   markThreadSeen(threadId: string): Promise<void>;
   pendingApprovals(): Promise<ApprovalRequest[]>;
