@@ -45,6 +45,7 @@ function input(patch: Partial<PaletteInput> = {}): PaletteInput {
     newThreadFromTemplate: vi.fn(),
     templates: [],
     openSettings: vi.fn(),
+    openAssistantSettings: vi.fn(),
     openUsageHistory: vi.fn(),
     ...patch,
   };

@@ -60,6 +60,8 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   updateProject: true,
   removeProject: true,
   reorderProjects: true,
+  createAssistant: true,
+  assistantFolder: true,
   listThreads: true,
   reorderThreads: true,
   createThread: true,

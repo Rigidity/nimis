@@ -88,7 +88,8 @@ const TOOLS = {
     readOnly: true,
     run: ({ backend }) => {
       const threads = backend.listThreads();
-      return backend.listProjects().map((p) => ({
+      // Not the assistant's home, which holds only the assistant.
+      return backend.listProjects().filter((p) => !p.assistant).map((p) => ({
         id: p.id,
         name: p.name,
         path: p.path,
@@ -488,6 +489,7 @@ function threadSummary(t: Thread, self: string, names: Map<string, string>) {
     project: names.get(t.projectId) ?? t.projectId,
     status: t.status,
     ...(t.id === self ? { you: true } : {}),
+    ...(t.assistant ? { assistant: true } : {}),
     ...(t.settledAt !== null ? { settled: true } : {}),
     ...(t.snoozedUntil !== null ? { snoozedUntil: new Date(t.snoozedUntil).toISOString() } : {}),
     ...(t.branch ? { branch: t.branch } : {}),

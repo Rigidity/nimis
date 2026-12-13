@@ -7,6 +7,7 @@ import {
   type ApprovalRequest,
   type AttachmentUpload,
   type BackendEvent,
+  type CreateAssistantInput,
   type CreateThreadInput,
   type EffortLevel,
   EFFORT_LEVELS,
@@ -99,6 +100,7 @@ import {
   type ToolCall,
 } from "./links";
 import { NIMIS_NOTE, prActivity, prActivityMessage, withKnownConflicts } from "./prActivity";
+import { ASSISTANT_TITLE, defaultAssistantFolder, prepareAssistantFolder } from "./assistant";
 import { addToWatchNote, isWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
 import { nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
@@ -1497,6 +1499,7 @@ export class Backend {
     const fork = input.fork ? await this.prepareFork(input.fork.threadId, input.fork.seq) : null;
     const project = fork?.project ?? this.store.getProject(input.projectId);
     if (!project) throw new Error("Unknown project.");
+    if (project.assistant) throw new Error("The assistant's project holds only the assistant. Start threads in another project.");
     const workspace = fork ? "worktree" : input.workspace;
     // Up to date before the thread's first links are found, so they land where they were found. A
     // stuck filesystem mustn't hold up the thread, though; detection waits for it then.
@@ -1561,6 +1564,63 @@ export class Backend {
       this.startTurn(id, prompt, uuid, 1, false, attachments);
       void this.autoRetitle(id);
     }
+    return thread;
+  }
+
+  /** Where the assistant's home folder goes unless the user picks another (see defaultAssistantFolder). */
+  assistantFolder(): string {
+    return defaultAssistantFolder(this.getSettings().worktreesDir);
+  }
+
+  /**
+   * Sets up the user's assistant (see Thread.assistant): makes its home folder (a git repository with
+   * its briefing), the project for it, and its thread, in that folder. It starts with nothing to do,
+   * so nothing runs until the user writes to it. There's one; once deleted, it can be set up again,
+   * in the same project.
+   */
+  async createAssistant(input: CreateAssistantInput): Promise<Thread> {
+    if (this.store.listThreads().some((t) => t.assistant)) throw new Error("The assistant is already set up.");
+    const settings = this.getSettings();
+    const { provider, model } = threadModel({ provider: input.provider, model: input.model ?? undefined }, settings);
+    if (!settings.providers.includes(provider)) throw new Error(`${providerLabel(provider)} is turned off. Turn it on in Settings to run the assistant with ${agentName(provider)}.`);
+    let project = this.store.listProjects().find((p) => p.assistant);
+    if (!project) {
+      const folder = projectPath(input.folder ?? this.assistantFolder());
+      if (this.store.findProjectByPath(folder)) throw new Error(`${folder} is already one of your projects. Pick a folder of its own for the assistant.`);
+      await prepareAssistantFolder(folder);
+      // Set up twice at once: the first one won.
+      if (this.store.listProjects().some((p) => p.assistant)) throw new Error("The assistant is already set up.");
+      project = this.store.insertProject({ id: randomUUID(), name: ASSISTANT_TITLE, path: folder, setupScript: "", createdAt: Date.now(), assistant: true });
+      this.emit({ type: "projects-changed" });
+    } else {
+      await prepareAssistantFolder(project.path);
+    }
+    if (this.store.listThreads().some((t) => t.assistant)) throw new Error("The assistant is already set up.");
+    const now = Date.now();
+    const thread = this.store.insertThread({
+      id: randomUUID(),
+      projectId: project.id,
+      title: ASSISTANT_TITLE,
+      // Named by the user, so naming leaves it alone.
+      titleSource: "user",
+      titledAtTurn: 0,
+      status: "idle",
+      workspace: "local",
+      cwd: project.path,
+      worktreePath: null,
+      branch: null,
+      sessionId: null,
+      provider,
+      model,
+      permissionMode: input.permissionMode ?? settings.defaultPermissionMode,
+      effort: settings.defaultEffort,
+      costUsd: 0,
+      error: null,
+      createdAt: now,
+      updatedAt: now,
+      assistant: true,
+    });
+    this.emit({ type: "thread-updated", thread });
     return thread;
   }
 
@@ -2769,6 +2829,7 @@ export class Backend {
   async settleThread(threadId: string, fromThread?: string): Promise<void> {
     const thread = this.mustThread(threadId);
     if (thread.settledAt !== null) return;
+    if (thread.assistant) throw new Error("The assistant doesn't settle: it's there for good.");
     if (isSettingUp(thread.status)) throw new Error("This thread is still being set up.");
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
     this.noteStoppedBy(threadId, fromThread);
@@ -2799,6 +2860,7 @@ export class Backend {
    */
   settleWhenTurnEnds(threadId: string): Promise<void> {
     const thread = this.mustThread(threadId);
+    if (thread.assistant) return this.settleThread(threadId);
     if (!isBusy(thread.status) || !this.runners.has(threadId)) return this.settleThread(threadId);
     this.settleAfterTurn.add(threadId);
     return Promise.resolve();

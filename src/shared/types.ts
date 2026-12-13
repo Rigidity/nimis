@@ -172,6 +172,8 @@ export interface Project {
    * hasn't looked yet. Not stored: the backend looks it up from the project's remotes.
    */
   githubRepo: string | null;
+  /** Whether this is the assistant's project: its home folder, holding only the assistant's thread (see Thread.assistant). */
+  assistant: boolean;
 }
 
 export type ThreadStatus = "creating" | "setting-up" | "idle" | "running" | "awaiting-approval" | "error";
@@ -249,14 +251,29 @@ export interface Thread {
    * null to follow Settings.autoSettleMerged (see autoSettles).
    */
   autoSettle: boolean | null;
+  /**
+   * Whether this is the user's long-lived assistant: one thread, in its own project (its home
+   * folder), that hands work to other threads. It's pinned in the sidebar and never settles.
+   */
+  assistant: boolean;
+}
+
+/** What the user picks when setting up the assistant (see NimisApi.createAssistant). */
+export interface CreateAssistantInput {
+  /** The agent it runs with: the model's provider when not given. Switched later only by a new session (not yet). */
+  provider?: ProviderId;
+  model?: string | null;
+  permissionMode?: PermissionMode;
+  /** Its home folder; NimisApi.assistantFolder() suggests one. Made, and made a git repository, if it isn't one. */
+  folder?: string;
 }
 
 /** Settings.autoSettleMerged until changed. */
 export const DEFAULT_SETTLE_MERGED = true;
 
 /** Whether a thread settles on its own once the PRs it's implementing are done: its own choice, else the setting's. */
-export function autoSettles(thread: Pick<Thread, "autoSettle">, settings: Pick<Settings, "autoSettleMerged">): boolean {
-  return thread.autoSettle ?? settings.autoSettleMerged;
+export function autoSettles(thread: Pick<Thread, "autoSettle" | "assistant">, settings: Pick<Settings, "autoSettleMerged">): boolean {
+  return !thread.assistant && (thread.autoSettle ?? settings.autoSettleMerged);
 }
 
 /**
@@ -1423,6 +1440,10 @@ export interface NimisApi {
   /** Puts one project's threads in the sidebar in this order. */
   reorderThreads(projectId: string, ids: string[]): Promise<void>;
   createThread(input: CreateThreadInput): Promise<Thread>;
+  /** Sets up the user's assistant (see Thread.assistant); there's only one. */
+  createAssistant(input: CreateAssistantInput): Promise<Thread>;
+  /** Where the assistant's home folder goes unless the user picks another: next to the worktrees folder. */
+  assistantFolder(): Promise<string>;
   /**
    * Sends the message, or queues it if the thread is busy (or other messages are waiting their turn).
    * The text can be empty when there are attachments.

@@ -543,7 +543,7 @@ describe("restarts", () => {
     const dir = tempDir();
     const store = new Store(join(dir, "nimis.db"));
     store.insertProject({ id: "p", name: "p", path: dir, setupScript: "", createdAt: 0 });
-    const base: Omit<Thread, "id" | "status" | "position" | "settledAt" | "cleanupBlocked" | "snoozedUntil" | "links" | "attentionAt" | "forkedFrom" | "parentId" | "autoSettle"> = {
+    const base: Omit<Thread, "id" | "status" | "position" | "settledAt" | "cleanupBlocked" | "snoozedUntil" | "links" | "attentionAt" | "forkedFrom" | "parentId" | "autoSettle" | "assistant"> = {
       projectId: "p",
       title: "t",
       titleSource: "user",
@@ -1246,6 +1246,7 @@ function threadBase(dir: string): Omit<Thread, "id" | "status" | "position"> {
     forkedFrom: null,
     parentId: null,
     autoSettle: null,
+    assistant: false,
   };
 }
 

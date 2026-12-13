@@ -154,6 +154,8 @@ export interface PaletteInput {
   /** Every template and snippet. */
   templates: readonly PromptTemplate[];
   openSettings: () => void;
+  /** Settings' Assistant section, to set one up. */
+  openAssistantSettings: () => void;
   openUsageHistory: () => void;
 }
 
@@ -215,7 +217,7 @@ function rootGroups(input: PaletteInput): PaletteGroup[] {
 function threadItems(t: Thread, { view, titling, compacting, settings }: PaletteInput): PaletteItem[] {
   const items: PaletteItem[] = [];
   if (view) items.push({ id: "rename", label: "Rename thread", icon: Pencil, focuses: true, run: view.rename });
-  items.push({ id: "regenerate", label: "Regenerate name", icon: Sparkles, disabled: titling.has(t.id), run: () => void regenerateTitle(t.id) });
+  if (!t.assistant) items.push({ id: "regenerate", label: "Regenerate name", icon: Sparkles, disabled: titling.has(t.id), run: () => void regenerateTitle(t.id) });
   if (isBusy(t.status)) items.push({ id: "stop", label: "Stop", keywords: ["interrupt", "cancel"], icon: Square, run: () => void interruptThread(t.id) });
   // Only a conversation that has started has anything to compact; one running would take /compact as its next message.
   else if (capabilities(t.provider).compact && t.sessionId && t.settledAt === null && !isSettingUp(t.status) && !compacting.has(t.id)) {
@@ -228,9 +230,10 @@ function threadItems(t: Thread, { view, titling, compacting, settings }: Palette
     } else {
       items.push({ id: "unsnooze", label: "Unsnooze thread", icon: AlarmClockOff, run: () => void unsnoozeThread(t.id) });
     }
-    items.push({ id: "settle", label: "Settle thread", keywords: ["done", "finish"], icon: CircleCheck, disabled: isSettingUp(t.status), run: () => void settleThread(t.id) });
+    // The assistant never settles.
+    if (!t.assistant) items.push({ id: "settle", label: "Settle thread", keywords: ["done", "finish"], icon: CircleCheck, disabled: isSettingUp(t.status), run: () => void settleThread(t.id) });
     const autoSettle = threadAutoSettles(t, autoSettleDefault(settings));
-    items.push({
+    if (!t.assistant) items.push({
       id: "auto-settle",
       label: autoSettle ? "Don't settle when PRs are done" : "Settle when PRs are done",
       keywords: ["auto-settle", "automatic", "merged", "closed"],
@@ -274,6 +277,13 @@ function goToItems(input: PaletteInput): PaletteItem[] {
       focuses: true,
       run: () => input.openThread(next.id),
     });
+  }
+  // The user's way back to the assistant from anywhere, or to setting one up.
+  const assistant = input.threads.find((t) => t.assistant);
+  if (assistant) {
+    if (assistant.id !== input.currentThread?.id) items.push({ id: "assistant", label: "Open the assistant", keywords: ["jarvis", "talk", "delegate"], icon: Sparkles, focuses: true, run: () => input.openThread(assistant.id) });
+  } else {
+    items.push({ id: "assistant-setup", label: "Set up the assistant", keywords: ["jarvis", "talk", "delegate"], icon: Sparkles, focuses: true, run: input.openAssistantSettings });
   }
   items.push({ id: "settings", label: "Settings", keywords: ["preferences", "options"], icon: SettingsIcon, shortcut: "settings", focuses: true, run: input.openSettings });
   items.push({ id: "usage-history", label: "Usage history", keywords: ["cost", "spend", "limit", "plan"], icon: ChartColumn, focuses: true, run: input.openUsageHistory });

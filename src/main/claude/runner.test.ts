@@ -63,6 +63,7 @@ const thread: Thread = {
   forkedFrom: null,
   parentId: null,
   autoSettle: null,
+  assistant: false,
 };
 
 describe("ClaudeRunner", () => {

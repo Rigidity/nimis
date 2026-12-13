@@ -45,7 +45,7 @@ export function autoSettleDefault(settings: Settings | null): boolean {
 }
 
 /** Whether the thread settles on its own once its PRs are done (see autoSettles), going by Settings once they've loaded. */
-export const threadAutoSettles = (thread: Pick<Thread, "autoSettle">, fallback: boolean) => autoSettles(thread, { autoSettleMerged: fallback });
+export const threadAutoSettles = (thread: Pick<Thread, "autoSettle" | "assistant">, fallback: boolean) => autoSettles(thread, { autoSettleMerged: fallback });
 
 export const setAutoSettle = (threadId: string, on: boolean) => window.nimis.setAutoSettle(threadId, on).catch(showError);
 

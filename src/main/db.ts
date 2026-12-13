@@ -287,6 +287,11 @@ export const MIGRATIONS = [
      PRIMARY KEY (watcher_id, watched_id)
    );
    CREATE INDEX thread_watches_watched ON thread_watches(watched_id);`,
+  // The user's assistant: one long-lived thread, in a project that's its home folder (see Thread.assistant).
+  `ALTER TABLE projects ADD COLUMN assistant INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE threads ADD COLUMN assistant INTEGER NOT NULL DEFAULT 0;
+   CREATE UNIQUE INDEX projects_assistant ON projects(assistant) WHERE assistant = 1;
+   CREATE UNIQUE INDEX threads_assistant ON threads(assistant) WHERE assistant = 1;`,
 ];
 
 /**
@@ -414,6 +419,7 @@ function toProject(r: Row): Project {
     createdAt: r.created_at as number,
     // Not stored; the Backend fills it in.
     githubRepo: null,
+    assistant: r.assistant === 1,
   };
 }
 
@@ -511,6 +517,7 @@ function toThread(r: Row, links: ThreadLink[]): Thread {
     forkedFrom: parseForkOrigin(r.forked_from),
     parentId: (r.parent_id as string | null) ?? null,
     autoSettle: r.auto_settle === 1 ? true : r.auto_settle === 0 ? false : null,
+    assistant: r.assistant === 1,
   };
 }
 
@@ -547,7 +554,7 @@ function toQueued(r: Row): StoredQueuedMessage {
 }
 
 // A thread's provider is fixed when it's created, so it isn't one of the columns an update can change.
-const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId">, string> = {
+const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant">, string> = {
   title: "title",
   titleSource: "title_source",
   titledAtTurn: "titled_at_turn",
@@ -654,11 +661,13 @@ export class Store {
   }
 
   /** Adds the project below every other one. Returns it as stored. */
-  insertProject(p: Omit<Project, "position" | "githubRepo">): Project {
+  insertProject(p: Omit<Project, "position" | "githubRepo" | "assistant"> & { assistant?: boolean }): Project {
+    // Named only for the assistant's, so tests that play an older schema forward can still add projects.
+    const assistant = p.assistant ? { column: ", assistant", value: ", 1" } : { column: "", value: "" };
     this.db
       .prepare(
-        `INSERT INTO projects (id, name, path, setup_script, position, created_at)
-         VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM projects), ?)`,
+        `INSERT INTO projects (id, name, path, setup_script, position, created_at${assistant.column})
+         VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM projects), ?${assistant.value})`,
       )
       .run(p.id, p.name, p.path, p.setupScript, p.createdAt);
     return this.getProject(p.id)!;
@@ -728,20 +737,22 @@ export class Store {
   }
 
   /** Adds the thread above its project's other threads, not settled. Returns it as stored. */
-  insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked" | "snoozedUntil" | "links" | "attentionAt" | "forkedFrom" | "parentId" | "autoSettle"> & {
+  insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked" | "snoozedUntil" | "links" | "attentionAt" | "forkedFrom" | "parentId" | "autoSettle" | "assistant"> & {
     forkedFrom?: ForkOrigin | null;
     parentId?: string | null;
+    assistant?: boolean;
   }): Thread {
     // Named only for a fork, or a thread another thread's agent started, so tests that play an older
     // schema forward can still add threads.
     const fork = t.forkedFrom ? { column: ", forked_from", value: ", ?", params: [JSON.stringify(t.forkedFrom)] } : { column: "", value: "", params: [] };
     const parent = t.parentId ? { column: ", parent_id", value: ", ?", params: [t.parentId] } : { column: "", value: "", params: [] };
     const provider = t.provider !== DEFAULT_PROVIDER ? { column: ", provider", value: ", ?", params: [t.provider] } : { column: "", value: "", params: [] };
+    const assistant = t.assistant ? { column: ", assistant", value: ", 1", params: [] } : { column: "", value: "", params: [] };
     this.db
       .prepare(
         `INSERT INTO threads (id, project_id, title, title_source, titled_at_turn, status, workspace, cwd, worktree_path, branch, session_id, model,
-           permission_mode, effort, cost_usd, error${fork.column}${parent.column}${provider.column}, position, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${fork.value}${parent.value}${provider.value},
+           permission_mode, effort, cost_usd, error${fork.column}${parent.column}${provider.column}${assistant.column}, position, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${fork.value}${parent.value}${provider.value}${assistant.value},
            (SELECT COALESCE(MIN(position), 1) - 1 FROM threads WHERE project_id = ?), ?, ?)`,
       )
       .run(

@@ -39,6 +39,7 @@ const thread: Thread = {
   forkedFrom: null,
   parentId: null,
   autoSettle: null,
+  assistant: false,
 };
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
