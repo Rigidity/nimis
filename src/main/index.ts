@@ -13,6 +13,7 @@ import { Rpc } from "@shared/rpc";
 import { BROWSER_METHODS, WINDOW_PORT } from "./backendProtocol";
 import type { BackendConfig } from "./backendService";
 import { ElectronBrowserHost } from "./electronBrowser";
+import { ReadAloudMusic } from "./readAloudMusic";
 import { LoopSampler, startCpuProfile } from "./perf";
 import type { NotificationSpec } from "./notifications";
 import { defaultRunRoot, LAUNCH_ENV, launchedFor, removePidFile, writePidFile } from "./relaunch";
@@ -177,6 +178,13 @@ function showNotification(id: string, spec: NotificationSpec): void {
 
 // The window
 
+const music = new ReadAloudMusic();
+ipcMain.handle("nimis:reading-music", (event, active: boolean) => {
+  if (event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame && !quitting) {
+    return music.setActive(active === true);
+  }
+});
+
 function createWindow(): void {
   mainWindow = new BrowserWindow({
     width: 1400,
@@ -198,6 +206,8 @@ function createWindow(): void {
   // notification opens waits (see ThreadOpener).
   tellBackend("windowLoading");
   mainWindow.webContents.on("did-start-loading", () => tellBackend("windowLoading"));
+  mainWindow.webContents.on("did-navigate", () => void music.setActive(false));
+  mainWindow.webContents.on("render-process-gone", () => void music.setActive(false));
   mainWindow.webContents.once("did-finish-load", started);
   // A page that won't load counts as started too, unless a launcher is waiting to see whether this
   // build works: then it starts the one before it again (see launchWhenExited).
@@ -205,6 +215,7 @@ function createWindow(): void {
     if (isMainFrame && !process.env[LAUNCH_ENV.watched]) started();
   });
   mainWindow.on("closed", () => {
+    void music.setActive(false);
     mainWindow = null;
     sendWindowState();
     // Closed before its page loaded: the app got that far, and the threads shouldn't wait for another window.
@@ -403,7 +414,14 @@ app.on("before-quit", (e) => {
       done();
     });
 });
-app.on("will-quit", () => removePidFile(runRoot, process.pid));
+// The window has closed. Finish even a pause that was still in flight before exiting.
+app.once("will-quit", (event) => {
+  event.preventDefault();
+  void music.setActive(false).then(() => {
+    removePidFile(runRoot, process.pid);
+    app.quit();
+  });
+});
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
 });
