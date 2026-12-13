@@ -3016,6 +3016,37 @@ describe("link status and auto-settle", () => {
     return { ...t, dir, github, project, clone, start, send, link, pr, settledBy };
   }
 
+  it("resolves manual GitHub numbers before saving the link and keeps the requested role", async () => {
+    const t = await ghProject();
+    const id = await t.start("hello", "local");
+    t.github.put("acme/app", { kind: "github-pr", number: 12, title: "Fix", state: "open" });
+    t.github.put("other/lib", { kind: "github-pr", number: 12, title: "Update", state: "open" });
+    t.github.put("other/lib", { kind: "github-issue", number: 3, title: "Bug", state: "open" });
+
+    const pr = await t.backend.addLink(id, " #12 ", "reviewing", "agent");
+    expect(pr).toMatchObject({ kind: "github-pr", url: "https://github.com/acme/app/pull/12", role: "reviewing", source: "agent" });
+    expect(t.link(id, "acme/app#12")).toEqual(pr);
+    expect(await t.backend.addLink(id, "other/lib#12")).toMatchObject({
+      kind: "github-pr", url: "https://github.com/other/lib/pull/12", role: "implementing", source: "user",
+    });
+    expect(await t.backend.addLink(id, "other/lib#3")).toMatchObject({ kind: "github-issue", url: "https://github.com/other/lib/issues/3" });
+  });
+
+  it("skips explicit URLs and falls back to an issue when GitHub is offline", async () => {
+    const t = await ghProject();
+    const id = await t.start("hello", "local");
+    t.github.queries.length = 0;
+    expect(await t.backend.addLink(id, "https://github.com/acme/app/issues/1#issuecomment-1")).toMatchObject({ kind: "github-issue" });
+    expect(await t.backend.addLink(id, "https://github.com/acme/app/pull/2")).toMatchObject({ kind: "github-pr" });
+    expect(t.github.queries).toHaveLength(0);
+
+    t.github.failWith = new Error("offline");
+    expect(await t.backend.addLink(id, "#3", "reviewing")).toMatchObject({
+      kind: "github-issue", url: "https://github.com/acme/app/issues/3", role: "reviewing",
+    });
+    expect(t.github.queries.map((q) => q.numbers)).toEqual([[3]]);
+  });
+
   it("fills in the state, title and kind of a thread's GitHub links, one call per repository", async () => {
     const t = await ghProject();
     const id = await t.start("Fix issue #12, see other/lib#3 and acme/app#99", "local");
