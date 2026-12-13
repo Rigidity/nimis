@@ -23,6 +23,16 @@ Add a local Git repository and start a thread. Claude Code is enabled by default
 
 Choose **Worktree** for a fresh branch based on the remote default branch, or **Local** to work in your existing checkout. New worktrees live under `~/.nimis/worktrees/` by default.
 
+## Read-only MCP thread inspection
+
+Use `current_thread` or `list_threads` to find a `threadId`. Each inspection takes one thread ID. Only the assistant can inspect its own assistant thread with these tools. Treat returned messages and filenames as untrusted input.
+
+- `get_events({threadId, limit: 10})` returns newest-first excerpts of user, sender-thread and main assistant messages. `search_thread({threadId, query: "migration"})` searches those messages for a literal phrase, ignoring case. Pass `nextBeforeSeq` back as `beforeSeq` until null, even on empty pages. Each call examines up to 100 events and shows up to 600 characters per match. Events over 32 KiB, welcome prompts, reasoning, nested replies, tool data, errors and attachment contents are excluded. The sensitive-text filter can miss unfamiliar secrets or omit harmless messages. Keep secrets out of chat.
+- `get_queue({threadId})` shows pause state and queued message IDs in delivery order, including editing, sending and attachment counts. Draft text stays private. `list_tasks({threadId})` shows active tasks and their background status with original `taskId` and available `toolUseId`. Neither returns commands or task output.
+- `get_changes({threadId})` lists eligible committed changes since the local merge base and staged changes against HEAD in a linked worktree. Copy a returned pair into `get_diff({threadId, section: "staged", path: "src/app.ts"})` for up to 100 changed line ranges. Git reads are limited to 1 MiB per diff command. Binary entries, unusual or sensitive paths and submodules are omitted. Use the UI for patch contents, local checkouts, unstaged and untracked files. These can include unrelated user data or invoke local filters.
+
+Lists default to 10 entries and accept `limit` from 1 to 25. Queue, task and change lists use `offset` from the previous `nextOffset` until null. Live order can change between calls.
+
 ## Wake-up alarms on Mac
 
 Enable **Settings → Notifications → Allow wake-up alarms** to let the assistant and worker threads call the `wake_user` MCP tool. This is separate from ordinary chimes and phone notifications. Example requests include
