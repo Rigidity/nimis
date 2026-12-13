@@ -129,6 +129,9 @@ import {
   unsettleThread,
   unsnoozeThread,
 } from "./threadActions";
+// Provider marks from Simple Icons v13.21.0.
+import claudeLogo from "../../../assets/claude.svg";
+import openaiLogo from "../../../assets/openai.svg";
 import logoUrl from "../../../assets/icon.png";
 
 type View =
@@ -324,8 +327,7 @@ interface RowDrag {
 
 /**
  * A thread in the sidebar: opens it on click, with a right-click menu and an action shown on hover in
- * place of `trailing`. Its name has the first line to itself; its changes, links and `trailing` go on a
- * second line under it, left out when there are none.
+ * place of `trailing`. The second line shows the provider, changes, links and `trailing`.
  */
 function SidebarThreadRow(props: {
   thread: Thread;
@@ -367,7 +369,7 @@ function SidebarThreadRow(props: {
     props.trailing && <span className={cn("ml-auto shrink-0 text-[11px] tabular-nums text-muted-foreground/70", hideOnHover)}>{props.trailing}</span>
   );
   const changes = totals?.files ? totals : null;
-  const details = Boolean(changes) || thread.links.length > 0 || Boolean(trailing);
+  const provider = providerLabel(thread.provider);
   return (
     <div className="group/row relative">
       <ContextMenu>
@@ -394,13 +396,18 @@ function SidebarThreadRow(props: {
               {props.icon}
               <ThreadTitle thread={thread} titling={props.titling} className={cn("min-w-0 flex-1", props.attention && "font-medium")} />
             </span>
-            {details && (
-              <span className={cn("flex h-4.5 w-full min-w-0 items-center gap-2 pl-5.5", action && !trailing && "pr-5")}>
-                {changes && <ChangeCounts totals={changes} className="gap-0.5 text-[10.5px] opacity-75 dark:opacity-100" />}
-                <RowLinks links={thread.links} repo={props.repo} />
-                {trailing}
-              </span>
-            )}
+            <span className={cn("flex h-4.5 w-full min-w-0 items-center gap-2 pl-5.5", action && !trailing && "pr-5")}>
+              <img
+                src={thread.provider === "claude" ? claudeLogo : openaiLogo}
+                alt={provider}
+                title={provider}
+                draggable={false}
+                className={cn("size-3.5 shrink-0", thread.provider === "codex" && "opacity-75 dark:invert")}
+              />
+              {changes && <ChangeCounts totals={changes} className="gap-0.5 text-[10.5px] opacity-75 dark:opacity-100" />}
+              <RowLinks links={thread.links} repo={props.repo} />
+              {trailing}
+            </span>
           </button>
         </ContextMenuTrigger>
         {/* Don't hand focus back to the row: Rename replaces it with a field that needs the focus. */}
@@ -411,9 +418,7 @@ function SidebarThreadRow(props: {
       {action && (
         <div
           className={cn(
-            "absolute right-1 flex items-center opacity-0 transition-opacity group-hover/row:opacity-100 focus-within:opacity-100",
-            // On the second line, over `trailing` (or the room kept for it), or centred on a one-line row.
-            details ? "bottom-0.5 h-5.5" : "inset-y-0",
+            "absolute right-1 bottom-0.5 flex h-5.5 items-center opacity-0 transition-opacity group-hover/row:opacity-100 focus-within:opacity-100",
             drag?.anyDragging && "pointer-events-none",
           )}
         >
