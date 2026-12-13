@@ -141,7 +141,7 @@ describe("buildItems", () => {
     expect(toolCallState(denied[0]!, false, false)).toBe("output-denied");
   });
 
-    it("keeps a running tool call live when the user sends a follow-up mid-turn", () => {
+  it("keeps a running tool call live when the user sends a follow-up mid-turn", () => {
     const items = buildItems(stored({ kind: "user", text: "go" }, result({ subtype: "success" }), { kind: "user", text: "next" }, toolUse("a"), { kind: "user", text: "and also" }));
     const index = items.findIndex((i) => i.kind === "tools");
     // The tools come after the last result, so they belong to the turn in progress.
