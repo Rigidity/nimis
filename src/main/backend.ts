@@ -4422,7 +4422,6 @@ export class Backend {
   }
 
   private async refreshNow(only: Set<string> | undefined): Promise<void> {
-    const autoLink = this.getSettings().autoLink;
     const threads = this.store.listThreads().filter((t) => t.settledAt === null && !this.deleting.has(t.id) && (!only || only.has(t.id)));
     // One local Git read per project, even when GitHub or automatic linking is off.
     const branches = new Map<string, Map<string, string | null>>();
@@ -4445,6 +4444,7 @@ export class Backend {
       thread.branch = branch;
     }
     if (this.githubAsker.unavailable) return;
+    const autoLink = this.getSettings().autoLink;
     // What to ask about each repository, by lowercase "owner/repo".
     const asks = new Map<string, { repo: string; cwd: string; numbers: Set<number>; heads: Set<string> }>();
     const ask = (repo: string, cwd: string) => {
