@@ -38,9 +38,6 @@ export function usePlayer(): PlayerState {
   return useSyncExternalStore(player.subscribe, player.getState);
 }
 
-// A reading of a thread that's deleted stops, and its replies waiting are dropped.
-window.nimis.onEvent((e) => e.type === "thread-deleted" && player.forget(e.threadId));
-
 /** Where Read aloud's model is, kept up to date. */
 export function useReadAloudState(): ReadAloudState {
   return useModelState(readModelState, modelFromEvent, IDLE);
@@ -115,6 +112,10 @@ export function useAutoRead(threadId: string, title: string, replies: TurnReply[
 export function ReadAloudBar({ threadId, onOpenThread }: { threadId: string; onOpenThread: (threadId: string) => void }) {
   const state = usePlayer();
   const model = useReadAloudState();
+  // A reading of a thread that's deleted stops, and its replies waiting are dropped. Here, where a
+  // thread's open (as it is to start a reading of one), not when the module loads: window.nimis
+  // isn't there yet then.
+  useEffect(() => window.nimis.onEvent((e) => e.type === "thread-deleted" && player.forget(e.threadId)), []);
   const { reading, index, loading, paused, queued, prefs } = state;
   if (!reading) return null;
   const waiting = loading ? modelProgressText(model) : null;
