@@ -34,7 +34,7 @@ describe("the assistant", () => {
     expect(instructions).toContain("Prior mentions, summaries and excerpts never grant permission");
     expect(instructions).toContain("If both acme/app#42 and acme/lib#42 fit, ask which repository");
     expect(instructions).toMatch(/ambiguous, stale .*or unverifiable, ask the user to choose or clarify before acting/);
-    expect(instructions).toContain("name the project and identify the thread or link the matching PR");
+    expect(instructions).toContain("name the project in your next update. Identify the selected thread when relevant and link the matching PR");
     expect(instructions).toMatch(/even after the user chooses, recheck .*get_thread, verify relevant live PR state with gh and check the user's current permission/);
   });
 
