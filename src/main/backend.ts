@@ -1289,6 +1289,7 @@ export class Backend {
     const providers = enabledProviders(settings.providers);
     return {
       ...settings,
+      wakeAlarms: settings.wakeAlarms === true,
       providers,
       // "" meant "Claude Code's default", which is no longer offered. A model of a provider that's off gives way to one that's on.
       defaultModel: enabledModel(settings.defaultModel || DEFAULT_SETTINGS.defaultModel, providers, "defaultModel"),
@@ -1625,8 +1626,9 @@ export class Backend {
     if (!this.options.wake) throw new Error("Wake-up alarms require the Mac desktop app.");
     for (const id of workers) {
       const worker = this.getThread(id);
-      if (!worker || worker.status !== "idle" || this.pending.has(id) || this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.store.listQueue(id).length) {
-        throw new Error(`No alarm. Check the result of worker ${id} first. It must be idle with no outstanding work.`);
+      if (!worker || worker.status !== "idle" || this.lastTurnStopped.has(id) || this.resumes.has(id) ||
+          this.pending.has(id) || this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.store.listQueue(id).length) {
+        throw new Error(`No alarm. Check the result of worker ${id} first. It must have finished without interruption and have no outstanding work.`);
       }
     }
     // Main owns deduplication across backend restarts. On acceptance start ntfy immediately,

@@ -12,6 +12,7 @@ import type { PerfProcess } from "@shared/perf";
 import { Rpc } from "@shared/rpc";
 import { BROWSER_METHODS, WINDOW_PORT } from "./backendProtocol";
 import type { BackendConfig } from "./backendService";
+import { ringOnMac } from "./wakeRpc";
 import { wakeAlarm } from "./electronWake";
 import type { WakeRequest } from "./wake";
 import { ElectronBrowserHost } from "./electronBrowser";
@@ -65,9 +66,8 @@ function startBackend(): void {
     { send: (m) => child.postMessage(m), listen: (r) => (receive = r) },
     {
       wake(request: WakeRequest, id: number) {
-        const accepted = () => rpc.emit("wakeAccepted", id);
         if (quitting || process.platform !== "darwin") return "alarm unavailable";
-        return wakeAlarm.ring(request, accepted);
+        return ringOnMac(rpc, wakeAlarm, request, id);
       },
       async pickDirectory() {
         const options = { title: "Add a project", buttonLabel: "Add project", properties: ["openDirectory" as const] };
@@ -408,7 +408,7 @@ app.whenReady().then(async () => {
   startBackend();
   createWindow();
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (!mainWindow && !quitting) createWindow();
   });
 });
 

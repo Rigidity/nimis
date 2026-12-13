@@ -55,15 +55,25 @@ describe("nimis MCP server", () => {
     const tools = nimisMcp(t.backend, assistant.id);
     const input = { message: "Private details", requestId: "batch", spokenReason: "The tests passed." };
     expect((await tools.call("wake_user", input)).content[0].text).toMatch(/off/);
+    t.store.setSetting("wakeAlarms", "false");
+    expect((await tools.call("wake_user", input)).isError).toBe(true);
     await t.backend.updateSettings({ wakeAlarms: true, ntfyTopic: "test-topic" });
+    expect((await tools.call("wake_user", input, { signal: AbortSignal.abort() })).isError).toBe(true);
     expect((await tools.call("wake_user", { ...input, spokenReason: "Private details" })).isError).toBe(true);
     expect((await tools.call("wake_user", { ...input, message: " " })).isError).toBe(true);
+    const first = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(first.id) === "idle", "first worker done");
     const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local" });
-    const batch = { ...input, workerThreadIds: [worker.id] };
+    const batch = { ...input, workerThreadIds: [first.id, worker.id] };
+    await waitFor(() => t.statusOf(worker.id) === "running", "second worker running");
+    expect((await tools.call("wake_user", batch)).isError).toBe(true);
+    await t.backend.interruptThread(worker.id);
+    await waitFor(() => t.statusOf(worker.id) === "idle", "second worker interrupted");
     expect((await tools.call("wake_user", batch)).isError).toBe(true);
     expect(wake).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
-    await waitFor(() => t.statusOf(worker.id) === "idle", "worker done");
+    t.backend.sendMessage(worker.id, "retry");
+    await waitFor(() => t.statusOf(worker.id) === "idle" && t.results(worker.id).at(-1)?.ok === true, "worker retry done");
     let finish!: () => void;
     wake.mockImplementationOnce((_, accepted) => new Promise((resolve) => {
       accepted();

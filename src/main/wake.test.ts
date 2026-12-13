@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { Rpc } from "@shared/rpc";
+import { WakeClient, ringOnMac } from "./wakeRpc";
 import { WakeAlarm, type WakeRequest } from "./wake";
 import { existsSync, readFileSync } from "node:fs";
 import { alarmGain, alarmTones, macAlarmAudio, RATE } from "./wakeAudio";
@@ -90,7 +92,9 @@ it("bounds local tests, refuses overlap and gives a real request priority over a
   const { alarm, audio, open } = setup();
   const first = alarm.test();
   await expect(alarm.test()).rejects.toThrow(/already active/);
-  await vi.advanceTimersByTimeAsync(35000);
+  await vi.advanceTimersByTimeAsync(34999);
+  expect(audio.mock.calls[0][0].aborted).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
   await first;
   expect(audio.mock.calls[0][0].aborted).toBe(true);
   const second = alarm.test();
@@ -142,4 +146,41 @@ it("renders speech offline and passes both files to a bounded, cancellable playe
     controller.abort();
   }
   expect(existsSync(tones)).toBe(false);
+});
+
+it("reports the latest playback status when another request joins", async () => {
+  const { alarm, play } = setup();
+  await alarm.ring(request);
+  play.mockRejectedValueOnce(new Error("player failed"));
+  await vi.advanceTimersByTimeAsync(180);
+  expect(await alarm.ring({ ...request, requestId: "two" })).toMatch(/failed/);
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(await alarm.ring({ ...request, requestId: "three" })).toBe("joined");
+  alarm.stop();
+});
+
+it("signals exactly one phone backup over RPC before the Mac finishes playback", async () => {
+  const { alarm, play } = setup();
+  const client = new WakeClient();
+  let receiveMain!: (message: unknown) => void;
+  let receiveBackend!: (message: unknown) => void;
+  const backend = new Rpc({
+    listen: (fn) => { receiveBackend = fn; },
+    send: (message) => queueMicrotask(() => receiveMain(structuredClone(message))),
+  }, {}, client.event);
+  const main = new Rpc({
+    listen: (fn) => { receiveMain = fn; },
+    send: (message) => queueMicrotask(() => receiveBackend(structuredClone(message))),
+  }, { wake: (r: WakeRequest, id: number) => ringOnMac(main, alarm, r, id) });
+  const first = vi.fn();
+  const retry = vi.fn();
+  let finish!: () => void;
+  play.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+  const result = client.ring(backend, request, first);
+  expect(await client.ring(backend, request, retry)).toBe("duplicate");
+  expect(first).toHaveBeenCalledOnce();
+  expect(retry).not.toHaveBeenCalled();
+  finish();
+  expect(await result).toBe("started");
+  alarm.stop();
 });

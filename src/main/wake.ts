@@ -38,6 +38,7 @@ interface Session {
   refresh(): void;
   stop(): void;
   ready: Promise<WakeResult>;
+  result: WakeResult;
   done: Promise<void>;
 }
 
@@ -74,8 +75,8 @@ export class WakeAlarm {
       const current = this.active;
       current.requests.push(request);
       current.refresh();
-      const result = await current.ready;
-      return result === "started" ? "joined" : result;
+      await current.ready;
+      return current.result === "started" ? "joined" : current.result;
     }
     return this.start(request, false).ready;
   }
@@ -85,7 +86,6 @@ export class WakeAlarm {
     const controller = new AbortController();
     const { signal } = controller;
     let panel: WakePanel | undefined;
-    let audioFailed = false;
     let resolve!: (result: WakeResult) => void;
     let ended!: () => void;
     const ready = new Promise<WakeResult>((done) => { resolve = done; });
@@ -96,6 +96,7 @@ export class WakeAlarm {
       clearTimeout(openTimeout);
       clearTimeout(limit);
       controller.abort();
+      session.result = result;
       resolve(result);
       ended();
       panel?.close();
@@ -104,12 +105,12 @@ export class WakeAlarm {
     const failed = () => finish("alarm unavailable");
     const refresh = () => {
       try {
-        panel?.update(requests, audioFailed);
+        panel?.update(requests, session.result === "audio failed, retrying");
       } catch {
         failed();
       }
     };
-    const session = { test, requests, refresh, stop, ready, done };
+    const session: Session = { test, requests, refresh, stop, ready, done, result: "started" };
     this.active = session;
     const limit = test ? setTimeout(stop, 35000) : undefined;
     const openTimeout = setTimeout(failed, 10000);
@@ -122,9 +123,12 @@ export class WakeAlarm {
       const reason = request.spokenReason;
       const phrase = reason && WAKE_REASONS.includes(reason) ? reason : "It is time to wake up.";
       repeatAlarm(this.host.audio(signal), signal, test ? "This is a test of your wake up alarm." : phrase, (error) => {
-        audioFailed = error;
-        refresh();
-        resolve(audioFailed ? "audio failed, retrying" : "started");
+        const result = error ? "audio failed, retrying" : "started";
+        if (result !== session.result) {
+          session.result = result;
+          refresh();
+        }
+        resolve(session.result);
       });
     }).catch(failed);
     return session;
