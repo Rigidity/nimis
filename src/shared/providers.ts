@@ -54,17 +54,13 @@ export const PROVIDERS: Record<ProviderId, ProviderInfo> = {
     id: "codex",
     label: "Codex",
     agent: "Codex",
-    // As Codex's app server lists them (model/list), newest first.
+    // The newest of each family Codex's app server lists (model/list), like Claude's list. Older ones
+    // still work by id (see modelPrefixes).
     models: [
       { value: "gpt-6.3-astra", label: "GPT-6.3-Astra" },
       { value: "gpt-6.2-sol", label: "GPT-6.2-Sol" },
-      { value: "gpt-6.2-astra", label: "GPT-6.2-Astra" },
-      { value: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
-      { value: "gpt-6.1-sol", label: "GPT-6.1-Sol" },
-      { value: "gpt-6-astra", label: "GPT-6-Astra" },
-      { value: "gpt-6-sol", label: "GPT-6-Sol" },
+      { value: "gpt-6.1-terra", label: "GPT-6.1-Terra" },
       { value: "gpt-6-luna", label: "GPT-6-Luna" },
-      { value: "gpt-5.6-luna", label: "GPT-5.6-Luna" },
     ],
     modelPrefixes: ["gpt-", "codex-", "o1", "o3", "o4"],
     defaultModel: "gpt-6.3-astra",
