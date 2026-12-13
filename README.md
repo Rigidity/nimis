@@ -23,6 +23,19 @@ Add a local Git repository and start a thread. Claude Code is enabled by default
 
 Choose **Worktree** for a fresh branch based on the remote default branch, or **Local** to work in your existing checkout. New worktrees live under `~/.nimis/worktrees/` by default.
 
+## Wake-up alarms on Mac
+
+Enable **Settings → Notifications → Allow wake-up alarms** to let the assistant and worker threads call the `wake_user` MCP tool. This is separate from ordinary chimes and phone notifications. Example requests include
+
+- “Wake me when this build passes.”
+- “Watch both reviews. Wake me once, only after both fixes are merged. Have the workers report back to you.”
+
+The agent calls the tool when it verifies your condition. For a batch the coordinator watches the workers, checks each result and supplies all their thread IDs. Nimis rejects busy, missing or failed workers in that list. The agent is responsible for understanding your request, including every worker and verifying success. Enabling alarms trusts agents to follow those instructions. Normal tool approvals still apply and could leave a call waiting for you.
+
+The Mac plays a short chime every few seconds, gradually increasing its own playback level to a cap. Select **Stop alarm**, press Escape in the alarm window or close it to acknowledge all displayed requests. The window shows the thread and message even if the workspace is closed. Concurrent requests share one sound, and the same request ID rings only once per app run. A configured ntfy topic receives one generic high-priority backup per new request. Server acceptance cannot confirm phone delivery.
+
+Keep Nimis running and the Mac awake with an audible output. A locked but awake Mac can play sound. Unlock it to stop the alarm. Sleep suspends work and playback, and can delay the phone backup too. Quitting or restarting ends an active alarm. Nimis doesn't wake the computer, change mute or volume, redirect headphones, or control music. Check the output level before leaving. Neither the agent nor the player can verify that you heard it.
+
 ## Re-review linked pull requests
 
 In the thread header, open a PR’s menu, choose **Mark as reviewing**, then turn on **Re-review on push** for each PR you want followed. This is off by default and independent of notifications about PRs the thread implements.

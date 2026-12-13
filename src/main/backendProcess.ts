@@ -28,6 +28,7 @@ const main = new Rpc(toMain, {
   start(config: BackendConfig) {
     if (service) return;
     service = startBackend(config, {
+      wake: (request) => main.call("wake", request),
       pickDirectory: () => main.call<string | null>("pickDirectory"),
       openPath: (path) => main.call("openPath", path),
       showNotification: (id: string, spec: NotificationSpec) => main.emit("showNotification", id, spec),

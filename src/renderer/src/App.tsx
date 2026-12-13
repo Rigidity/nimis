@@ -2783,6 +2783,16 @@ function SettingsView({
                 <Checkbox id="alert-notify" checked={draft.alertNotify} onCheckedChange={(v) => set("alertNotify", v === true)} />
               </SettingRow>
             </Card>
+            <Card className="gap-0 py-0">
+              <SettingRow
+                id="wake-alarms"
+                title="Allow wake-up alarms"
+                description="Ask the assistant or a thread to “wake me when all three builds pass.” A Mac chime gets louder and repeats until you choose Stop alarm."
+                details="Allows agents to ring via wake_user independently of ordinary alerts. Keep Nimis running and your Mac awake and audible. Unlock to stop. Sends a high-priority backup to the phone topic below if configured."
+              >
+                <Checkbox id="wake-alarms" checked={draft.wakeAlarms} onCheckedChange={(v) => set("wakeAlarms", v === true)} />
+              </SettingRow>
+            </Card>
             <PhoneNotificationsCard topic={draft.ntfyTopic} token={draft.ntfyToken} onTopic={(v) => set("ntfyTopic", v)} onToken={(v) => set("ntfyToken", v)} />
           </>
         );

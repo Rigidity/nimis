@@ -12,6 +12,8 @@ import type { PerfProcess } from "@shared/perf";
 import { Rpc } from "@shared/rpc";
 import { BROWSER_METHODS, WINDOW_PORT } from "./backendProtocol";
 import type { BackendConfig } from "./backendService";
+import { wakeAlarm } from "./electronWake";
+import type { WakeRequest } from "./wake";
 import { ElectronBrowserHost } from "./electronBrowser";
 import { ReadAloudMusic } from "./readAloudMusic";
 import { LoopSampler, startCpuProfile } from "./perf";
@@ -62,6 +64,10 @@ function startBackend(): void {
   const rpc = new Rpc(
     { send: (m) => child.postMessage(m), listen: (r) => (receive = r) },
     {
+      wake(request: WakeRequest) {
+        if (quitting || process.platform !== "darwin") return "alarm unavailable";
+        return wakeAlarm.ring(request);
+      },
       async pickDirectory() {
         const options = { title: "Add a project", buttonLabel: "Add project", properties: ["openDirectory" as const] };
         const result = mainWindow ? await dialog.showOpenDialog(mainWindow, options) : await dialog.showOpenDialog(options);
@@ -395,6 +401,7 @@ app.whenReady().then(async () => {
 // Quitting waits for the backend to stop its sessions (so running threads resume in the next nimis)
 // and take its notifications away, then quits for real.
 app.on("before-quit", (e) => {
+  wakeAlarm.stop();
   if (backendStopped || !backendProcess) return;
   e.preventDefault();
   if (quitting) return;
