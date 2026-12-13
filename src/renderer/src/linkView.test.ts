@@ -237,11 +237,11 @@ describe("reReviewRules", () => {
   it("keeps separate reviewers of one PR, including enabled rules awaiting a baseline", () => {
     const pending = link({ role: "reviewing", reviewHead: "" });
     const closed = link({ id: "other", threadId: "b", role: "reviewing", state: "closed", reviewHead: "abc" });
-    const first = { title: "First", settledAt: null, links: [pending] };
-    const second = { title: "Second", settledAt: 1, links: [closed] };
+    const first = { title: "Review", settledAt: null, links: [pending] };
+    const second = { title: "Review", settledAt: 1, links: [closed] };
     expect(reReviewRules([first, second])).toEqual([
-      { thread: first, link: pending, head: "" },
-      { thread: second, link: closed, head: "abc" },
+      { reviewer: "Review (t)", settled: false, link: pending, head: "" },
+      { reviewer: "Review (b)", settled: true, link: closed, head: "abc" },
     ]);
   });
 
@@ -256,6 +256,6 @@ describe("reReviewRules", () => {
       link({ ...enabled, state: "merged" }),
     ];
     const thread = { title: "Review", settledAt: null, links };
-    expect(reReviewRules([thread])).toEqual([{ thread, link: enabled, head: "new" }]);
+    expect(reReviewRules([thread])).toEqual([{ reviewer: "Review", settled: false, link: enabled, head: "new" }]);
   });
 });

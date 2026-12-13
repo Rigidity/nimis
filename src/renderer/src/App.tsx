@@ -2469,12 +2469,12 @@ function ReReviewSettings({ threads }: { threads: Thread[] }) {
         <p className="text-xs text-muted-foreground">No re-reviews enabled. Turn this on from a PR a thread is reviewing.</p>
       ) : (
         <ul className="divide-y">
-          {rules.map(({ thread, link, head }) => (
+          {rules.map(({ reviewer, settled, link, head }) => (
             <li key={link.id} className="flex items-center gap-3 py-2 first:pt-0 last:pb-0">
               <div className="min-w-0 flex-1 text-sm wrap-anywhere">
                 {link.ref}{githubState(link) === "closed" && " (closed)"}
                 <p className="text-xs text-muted-foreground">
-                  Reviewer: {thread.title}{thread.settledAt !== null && " (settled)"}
+                  Reviewer: {reviewer}{settled && " (settled)"}
                 </p>
                 <p className="text-xs text-muted-foreground">
                   {head ? <>Last seen head <code title={head}>{head.slice(0, 8)}</code></> : "No head observed yet"}
@@ -2484,7 +2484,7 @@ function ReReviewSettings({ threads }: { threads: Thread[] }) {
                 type="button"
                 variant="outline"
                 size="sm"
-                aria-label={`Disable re-review of ${link.ref} by ${thread.title}`}
+                aria-label={`Disable re-review of ${link.ref} by ${reviewer}`}
                 onClick={() => window.nimis.setAutoReview(link.threadId, link.id, false).catch(showError)}
               >
                 Disable

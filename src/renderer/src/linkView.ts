@@ -201,11 +201,19 @@ export function linksLine(links: ThreadLink[], repo: string | null): string | nu
 
 // Closed PRs can reopen and settled threads can resume with the rule still enabled.
 export function reReviewRules(threads: Pick<Thread, "title" | "settledAt" | "links">[]) {
+  const names = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const thread of threads) {
+    if (!thread.links.some((link) => link.reviewHead !== undefined)) continue;
+    if (names.has(thread.title)) duplicates.add(thread.title);
+    names.add(thread.title);
+  }
   return threads.flatMap((thread) =>
     thread.links
       .filter((link) => link.kind === "github-pr" && link.role === "reviewing" && link.reviewHead !== undefined && githubState(link) !== "merged")
       .map((link) => ({
-        thread,
+        reviewer: duplicates.has(thread.title) ? `${thread.title} (${link.threadId.slice(0, 8)})` : thread.title,
+        settled: thread.settledAt !== null,
         link,
         // GitHub may have reported a newer head than the one sent to the reviewer.
         head: link.pr?.head || link.reviewHead,
