@@ -63,12 +63,18 @@ get_thread shows more of a thread, including what it's waiting for, which answer
     const lines = [
       "a/b#1 at abc — CI rollup success",
       "a/b#1 at abc — CI rollup failure (1 failed)",
+      "a/b#1 at abc — CI rollup success",
       "a/b#1 at def — CI rollup success",
       "a/b#2 at abc — CI rollup success",
     ];
     const updates = parseThreadNews(watchNote(lines.map((line) => `"Build" (t1): its PR ${line}.`)))!;
     const { visible, rest } = groupThreadUpdates(updates);
     expect([...visible, ...rest]).toEqual(updates.map((update) => ({ ...update, count: 1 })));
+  });
+
+  it("starts a new run after an urgent event on the same thread", () => {
+    const updates = parseThreadNews(note({ kind: "finished" }, { kind: "failed" }, { kind: "finished" }))!;
+    expect(groupThreadUpdates(updates).visible.map((row) => row.status)).toEqual(["Failed", "Finished", "Finished"]);
   });
 
   it("never folds repeated failures, conflicts, questions or approvals", () => {

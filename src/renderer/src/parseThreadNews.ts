@@ -53,17 +53,23 @@ export type UpdateRowData = ThreadUpdate & { count: number };
 /** Keep every urgent event and count matching routine outcomes before limiting the preview. */
 export function groupThreadUpdates(updates: ThreadUpdate[]) {
   const urgent: UpdateRowData[] = [];
-  const routine = new Map<string, UpdateRowData>();
+  const rows: UpdateRowData[] = [];
+  // A different outcome on the same thread breaks a run, even if the old status returns.
+  const latest = new Map<string, UpdateRowData>();
   for (const update of updates) {
     if (update.request || update.status === "Failed" || update.status === "Conflicts") {
+      latest.delete(update.id);
       urgent.push({ ...update, count: 1 });
       continue;
     }
-    const key = JSON.stringify([update.id, update.body]);
-    const row = routine.get(key);
-    if (row) row.count++;
-    else routine.set(key, { ...update, count: 1 });
+    const previous = latest.get(update.id);
+    if (previous?.body === update.body) {
+      previous.count++;
+    } else {
+      const row = { ...update, count: 1 };
+      latest.set(update.id, row);
+      rows.push(row);
+    }
   }
-  const rows = [...routine.values()];
   return { urgent, visible: [...urgent, ...rows.slice(0, 3)], rest: rows.slice(3) };
 }
