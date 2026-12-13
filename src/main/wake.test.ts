@@ -125,12 +125,13 @@ it("renders speech offline and passes both files to a bounded, cancellable playe
   const { signal } = controller;
   const audio = macAlarmAudio(signal, run);
   const phrase = "The build passed.";
-  await audio.prepare(phrase);
-  await audio.play("tones", 1);
-  await audio.play("speech", 0.5);
-  const speech = run.mock.calls[0][1][1];
-  const tones = run.mock.calls[1][1][2];
+  let tones: string;
   try {
+    await audio.prepare(phrase);
+    await audio.play("tones", 1);
+    await audio.play("speech", 0.5);
+    const speech = run.mock.calls[0][1][1];
+    tones = run.mock.calls[1][1][2];
     expect(run.mock.calls).toEqual([
       ["/usr/bin/say", ["-o", speech, phrase], { signal, timeout: 3000 }],
       ["/usr/bin/afplay", ["-v", "1", tones], { signal, timeout: 6000 }],

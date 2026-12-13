@@ -1,10 +1,12 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { BrowserWindow, dialog } from "electron";
 import { WakeAlarm } from "./wake";
 import { macAlarmAudio } from "./wakeAudio";
 import { wakePage } from "./wakePage";
 
 export const wakeAlarm = new WakeAlarm({
-  audio: macAlarmAudio,
+  audio: (signal) => macAlarmAudio(signal, promisify(execFile)),
   async open(stop, failed, signal, test) {
     const win = new BrowserWindow({
       width: 450, height: 330, minWidth: 330, minHeight: 285, show: false,

@@ -1,8 +1,6 @@
-import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { wavBytes } from "@shared/pcm";
 
 export const RATE = 24000;
@@ -68,7 +66,7 @@ type Run = (file: string, args: string[], options: { signal: AbortSignal; timeou
 
 /** Only fixed phrases reach say. Render to a file so speech uses the same gain as the tones.
  * Synthesis runs during a burst and never holds up the next one. */
-export function macAlarmAudio(signal: AbortSignal, run: Run = promisify(execFile)): AlarmAudio {
+export function macAlarmAudio(signal: AbortSignal, run: Run): AlarmAudio {
   const dir = mkdtempSync(join(tmpdir(), "nimis-wake-"));
   const tones = join(dir, "tones.wav");
   const speech = join(dir, "speech.aiff");
