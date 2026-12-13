@@ -24,6 +24,8 @@ function start() {
     bounce: () => asked.push("bounce"),
     bringToFront: () => asked.push("bringToFront"),
     quit: () => asked.push("quit"),
+    perf: async () => ({ main: { eventLoop: { mean: 0, p99: 0, max: 0 }, cpu: 0, heapMb: 0, rssMb: 0 }, processes: [] }),
+    recordTrace: async () => join(dir, "trace.json"),
     browser,
   };
   const service: BackendService = startBackend(

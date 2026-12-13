@@ -2,6 +2,7 @@
 // thread, filtered by what's typed. Kept free of React so it can be tested; CommandPalette.tsx draws it.
 
 import {
+  Activity,
   AlarmClock,
   AlarmClockOff,
   BellDot,
@@ -46,6 +47,7 @@ import { openLabel, type OpenTarget } from "@shared/openIn";
 import type { PromptTemplate } from "@shared/templates";
 import { rankBy, rankThreads, type ThreadTier } from "./paletteSearch";
 import { type PanelAction, panelActionLabel } from "./panelLayout";
+import { perfMonitorEnabled, togglePerfMonitor } from "./perfMonitor";
 import type { Shortcut } from "./shortcuts";
 import {
   autoSettleDefault,
@@ -275,6 +277,13 @@ function goToItems(input: PaletteInput): PaletteItem[] {
   }
   items.push({ id: "settings", label: "Settings", keywords: ["preferences", "options"], icon: SettingsIcon, shortcut: "settings", focuses: true, run: input.openSettings });
   items.push({ id: "usage-history", label: "Usage history", keywords: ["cost", "spend", "limit", "plan"], icon: ChartColumn, focuses: true, run: input.openUsageHistory });
+  items.push({
+    id: "perf-monitor",
+    label: perfMonitorEnabled() ? "Hide performance monitor" : "Show performance monitor",
+    keywords: ["profiler", "slow", "lag", "jank", "fps"],
+    icon: Activity,
+    run: togglePerfMonitor,
+  });
   return items;
 }
 

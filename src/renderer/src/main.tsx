@@ -1,9 +1,11 @@
-import { StrictMode } from "react";
-import { createRoot } from "react-dom/client";
+import { Profiler, StrictMode } from "react";
+// The profiling build, so <Profiler>s report timings in the built app too, for the performance monitor.
+import { createRoot } from "react-dom/profiling";
 import { App } from "./App";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { syncAnimationPhases } from "./animationSync";
 import { installHttpBridge } from "./httpBridge";
+import { installPerfMonitor, onProfilerRender } from "./perfMonitor";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import "./styles.css";
@@ -31,11 +33,16 @@ for (const type of ["dragover", "drop"] as const) {
 // however many of them run (see animationSync.ts).
 syncAnimationPhases(document);
 
+// Before the app renders, so the monitor's event listener runs first and can time the others.
+installPerfMonitor();
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ErrorBoundary>
       <TooltipProvider delayDuration={400}>
-        <App />
+        <Profiler id="app" onRender={onProfilerRender}>
+          <App />
+        </Profiler>
         <Toaster
           position="bottom-right"
           offset={{ right: "calc(24px + env(safe-area-inset-right))", bottom: "calc(24px + env(safe-area-inset-bottom))" }}
