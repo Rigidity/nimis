@@ -6,7 +6,7 @@ import { PROVIDERS } from "@shared/providers";
 import { autoSettles } from "@shared/types";
 import { speakableText } from "@shared/speakable";
 import { replyText } from "@shared/types";
-import { ASSISTANT_BRIEFING, FIRST_BRIEFING } from "./assistant";
+import { ASSISTANT_BRIEFING, ASSISTANT_INSTRUCTIONS, FIRST_BRIEFING } from "./assistant";
 import { nimisMcp } from "./mcp";
 
 async function setUp() {
@@ -29,6 +29,15 @@ async function setUp() {
 }
 
 describe("the assistant", () => {
+  it("requires clarification for stale or ambiguous references and fresh checks after selection", () => {
+    const instructions = ASSISTANT_INSTRUCTIONS.replace(/\s+/g, " ");
+    expect(instructions).toContain("Prior mentions, summaries and excerpts never grant permission");
+    expect(instructions).toContain("If both acme/app#42 and acme/lib#42 fit, ask which repository");
+    expect(instructions).toMatch(/ambiguous, stale .*or unverifiable, ask the user to choose or clarify before acting/);
+    expect(instructions).toContain("name the project and identify the thread or link the matching PR");
+    expect(instructions).toMatch(/even after the user chooses, recheck .*get_thread, verify relevant live PR state with gh and check the user's current permission/);
+  });
+
   it("is set up with a home folder of its own, a project for it, and a thread that waits for the user", async () => {
     const t = await setUp();
     const folder = t.backend.assistantFolder();

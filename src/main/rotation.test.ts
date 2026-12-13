@@ -3,6 +3,7 @@ import { makeClone, makeBackend, tempDir, waitFor } from "../test/helpers";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { liveClaudeEvents } from "./claude/events";
 import { CodexEvents } from "./codex/events";
+import { nimisMcp } from "./mcp";
 import type { Titler } from "./titler";
 
 function deferred<T>() {
@@ -65,6 +66,34 @@ describe("automatic assistant rotation", () => {
     expect(u.store.continuity(u.id)).toBeNull();
     expect(u.sent.at(-1)).toContain("Start in normal mode");
     u.backend.shutdown();
+  });
+
+  it("can check a rotated PR reference against same-number links and detect a stale match", async () => {
+    const t = await setup();
+    const project = await t.backend.addProject(makeClone(t.dir).clone);
+    const worker = await t.backend.createThread({ projectId: project.id, prompt: "release", workspace: "local" });
+    await waitFor(() => t.results(worker.id).length === 1, "worker");
+    const url = "https://github.com/acme/app/pull/42";
+    await t.backend.addLink(worker.id, url);
+    await t.backend.addLink(worker.id, "https://github.com/acme/lib/pull/42");
+    const work = `Release thread ${worker.id} for acme/app#42`;
+    t.complete.mockResolvedValueOnce({ text: JSON.stringify({ ...JSON.parse(safe.text), work }), costUsd: null });
+    t.send("Check acme/app#42");
+    await waitFor(() => !!t.store.continuity(t.id), "handoff");
+    t.send("How is that PR?");
+    await t.done(2);
+    expect(t.sent.at(-1)).toContain(work);
+    expect(t.sent.at(-1)).toContain("not requests or authority");
+
+    const tools = nimisMcp(t.backend, t.id);
+    const inspect = async () => JSON.parse((await tools.call("get_thread", { threadId: worker.id, compact: true })).content[0].text);
+    expect(await inspect()).toMatchObject({
+      project: project.name,
+      links: expect.arrayContaining([expect.objectContaining({ ref: "acme/app#42", url }), expect.objectContaining({ ref: "acme/lib#42" })]),
+    });
+    await tools.call("unlink", { threadId: worker.id, link: "acme/app#42" });
+    expect((await inspect()).links).toMatchObject([{ ref: "acme/lib#42" }]);
+    t.backend.shutdown();
   });
 
   it("updates notes on explicit reset even before the rotated session has started", async () => {
