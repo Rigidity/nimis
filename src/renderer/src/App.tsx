@@ -942,7 +942,7 @@ export function App() {
     const ancestors = ancestorIds(openThreadId, threadsRef.current);
     if (ancestors.length) setStartedOpen((s) => (ancestors.every((id) => s.has(id)) ? s : new Set([...s, ...ancestors])));
   }, [openThreadId]);
-  const threadNav = useMemo(() => ({ threads, open: (threadId: string) => setView({ kind: "thread", threadId }) }), [threads]);
+  const threadNav = useMemo(() => ({ threads, projects: allProjects, open: (threadId: string) => setView({ kind: "thread", threadId }) }), [threads, allProjects]);
 
   const openResult = (threadId: string, seq: number | null) => setView({ kind: "thread", threadId, ...(seq === null ? {} : { at: { seq } }) });
 

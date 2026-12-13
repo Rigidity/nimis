@@ -3,6 +3,9 @@
 // Settings.notifyPrActivity is on. Pure functions, so they're tested on their own.
 
 import type { FailedCheck, PrStatus } from "@shared/types";
+import { NIMIS_NOTE } from "@shared/watchNote";
+
+export { NIMIS_NOTE };
 
 /** What happened on a PR since nimis last looked. */
 export interface PrActivity {
@@ -44,9 +47,6 @@ export function prActivity(before: PrStatus | null, after: PrStatus | null): PrA
 export function withKnownConflicts(before: PrStatus | null | undefined, after: PrStatus): PrStatus {
   return after.conflicts == null && before?.conflicts != null ? { ...after, conflicts: before.conflicts } : after;
 }
-
-/** How nimis's own messages to a thread start, so it's clear the user didn't write them. */
-export const NIMIS_NOTE = "From nimis:";
 
 /** The message telling a thread what happened on its PR `repo#number`. */
 export function prActivityMessage(repo: string, number: number, activity: PrActivity): string {

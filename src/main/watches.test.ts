@@ -1,21 +1,22 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { groupThreadUpdates, parseThreadNews } from "../renderer/src/parseThreadNews";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
 import type { Thread } from "@shared/types";
 import { nimisMcp, type NimisToolName } from "./mcp";
-import { addToWatchNote, isWatchNote, WATCH_EVENTS, watchLine, watchNote } from "./watches";
+import { addToWatchNote, isWatchNote, WATCH_EVENTS, type WatchNews, watchLine, watchNote } from "./watches";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Every kind of news. */
 const ALL = [...WATCH_EVENTS];
 
 /** A project whose origin is acme/app on a fake GitHub, with one local thread (the watcher) that has finished its first turn. */
-async function setUp() {
+async function setUp(watchBatchMs: number | null = 20) {
   const github = new FakeGitHub({ repo: "acme/app" });
   const dir = tempDir();
   const { clone } = makeClone(dir);
   sh(clone, "config", "remote.origin.gh-resolved", "acme/app");
-  const t = await makeBackend(dir, { github });
+  const t = await makeBackend(dir, { github, backend: { watchBatchMs: watchBatchMs ?? undefined } });
   const project = await t.backend.addProject(clone);
   const idle = (id: string) => t.statusOf(id) === "idle" && !t.backend.getQueue(id).items.length;
   /** A local thread, finished with its first turn. */
@@ -42,6 +43,186 @@ async function setUp() {
   return { ...t, dir, github, project, self, start, call, notes, userTexts, idle, child };
 }
 
+describe("watch news delivery", () => {
+  async function fixture() {
+    const t = await setUp(null);
+    const a = await t.start("one");
+    const b = await t.start("two");
+    for (const id of [a, b]) t.backend.watchThread(t.self, id, ALL);
+    const backend = t.backend as unknown as {
+      tellWatchers(threadId: string, news: WatchNews): void;
+      checkUsageStop(): void;
+    };
+    const tell = backend.tellWatchers.bind(backend);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      t.backend.shutdown();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+    return { ...t, a, b, backendHooks: backend, tell };
+  }
+
+  it("groups by first appearance, preserving transitions without sliding the deadline", async () => {
+    const t = await fixture();
+    const finished = { kind: "finished", lastReply: "done" } as const;
+    t.tell(t.a, finished);
+    vi.advanceTimersByTime(3500);
+    t.tell(t.b, { kind: "pr", ref: "app#2", change: "merged" });
+    t.tell(t.a, finished);
+    t.tell(t.b, { kind: "pr", ref: "app#3", change: "closed" });
+    t.tell(t.b, { kind: "pr", ref: "app#2", change: "merged" });
+    t.tell(t.a, { kind: "stopped" });
+    t.tell(t.a, finished);
+    vi.advanceTimersByTime(499);
+    expect(t.notes(t.self)).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(t.notes(t.self)).toEqual([watchNote([
+      watchLine(t.thread(t.a)!, finished, t.project.name),
+      watchLine(t.thread(t.a)!, { kind: "stopped" }, t.project.name),
+      watchLine(t.thread(t.a)!, finished, t.project.name),
+      watchLine(t.thread(t.b)!, { kind: "pr", ref: "app#2", change: "merged" }, t.project.name),
+      watchLine(t.thread(t.b)!, { kind: "pr", ref: "app#3", change: "closed" }, t.project.name),
+    ])]);
+  });
+
+  it("flushes a question immediately and gives the next batch its full window", async () => {
+    const t = await fixture();
+    t.tell(t.a, { kind: "stopped" });
+    vi.advanceTimersByTime(3000);
+    t.tell(t.b, { kind: "question", approvalId: "question-id", question: "When?" });
+    await Promise.resolve();
+    expect(t.notes(t.self)).toEqual([expect.stringMatching(new RegExp(t.a + "[\\s\\S]*question-id"))]);
+    t.tell(t.b, { kind: "stopped" });
+    t.tell(t.a, { kind: "finished", lastReply: "later" });
+    t.backend.unwatchThread(t.self, t.b);
+    t.backend.watchThread(t.self, t.b, ALL);
+    vi.advanceTimersByTime(3999);
+    expect(t.queued(t.self)).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(t.queued(t.self)).toEqual([expect.stringContaining("later")]);
+    expect(t.queued(t.self)[0]).not.toContain(t.b);
+  });
+
+  it("drops answered requests before retry without delaying other approvals for routine news", async () => {
+    const t = await fixture();
+    vi.spyOn(t.backendHooks, "checkUsageStop").mockImplementationOnce(() => { throw new Error("usage stopped"); });
+    const signal = new AbortController().signal;
+    for (const tool of ["first", "second"]) {
+      void t.backend["requestApproval"](t.a, "Bash", { command: "npm test" }, tool, undefined, signal);
+    }
+    await Promise.resolve();
+    const [first, second] = t.backend.pendingApprovals();
+    t.backend.resolveApproval(first.id, false);
+    vi.advanceTimersByTime(3900);
+    t.tell(t.b, { kind: "stopped" });
+    vi.advanceTimersByTime(100);
+    const [note] = t.notes(t.self);
+    expect(note).toContain(second.id);
+    expect(note).not.toContain(first.id);
+    expect(note).toContain(t.b);
+    t.backend.resolveApproval(second.id, false);
+  });
+
+  it("does not start a watcher for an approval resolved during backoff", async () => {
+    const t = await fixture();
+    vi.spyOn(t.backendHooks, "checkUsageStop").mockImplementationOnce(() => { throw new Error("usage stopped"); });
+    const controller = new AbortController();
+    void t.backend["requestApproval"](t.a, "Bash", {}, "tool", undefined, controller.signal);
+    await Promise.resolve();
+    vi.advanceTimersByTime(3900);
+    controller.abort();
+    t.tell(t.b, { kind: "stopped" });
+    vi.advanceTimersByTime(3999);
+    expect(t.notes(t.self)).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(t.notes(t.self)).toEqual([expect.stringContaining(t.b)]);
+    expect(t.notes(t.self)[0]).not.toContain(t.a);
+  });
+
+  it("doesn't flush a replacement batch from an unwatched thread's urgent microtask", async () => {
+    const t = await fixture();
+    t.tell(t.a, { kind: "failed", error: "oops" });
+    t.backend.unwatchThread(t.self, t.a);
+    t.tell(t.b, { kind: "stopped" });
+    await Promise.resolve();
+    expect(t.notes(t.self)).toEqual([]);
+    vi.advanceTimersByTime(4000);
+    expect(t.notes(t.self)).toEqual([expect.stringContaining(t.b)]);
+  });
+
+  it("retries blocked urgent news alongside earlier routine news and distinct new requests", async () => {
+    const t = await fixture();
+    const check = vi.spyOn(t.backendHooks, "checkUsageStop").mockImplementationOnce(() => { throw new Error("usage stopped"); });
+    const approval = { kind: "approval", toolName: "Bash", input: {}, approvalId: "first" } as const;
+    t.tell(t.a, { kind: "stopped" });
+    t.tell(t.b, approval);
+    await Promise.resolve();
+    expect(check).toHaveBeenCalledOnce();
+    expect(t.notes(t.self)).toEqual([]);
+    t.tell(t.b, { ...approval, approvalId: "second" });
+    t.tell(t.b, approval);
+    t.tell(t.b, { kind: "question", approvalId: "third", question: "When?" });
+    await Promise.resolve();
+    const [note] = t.notes(t.self);
+    expect(note).toContain(t.a);
+    expect(note.match(/first|second|third/g)).toEqual(["first", "second", "third"]);
+    vi.advanceTimersByTime(4000);
+    expect(t.queued(t.self)).toEqual([]);
+    expect(t.notes(t.self)).toHaveLength(1);
+  });
+
+  it("keeps legacy queued rows and shows every urgent update when the timeline is collapsed", async () => {
+    const t = await fixture();
+    const older = [
+      '"Previous" (old): its PR acme/app#1 was merged.',
+      '"Previous" (old) finished its turn.',
+      '"Previous" (old) was stopped partway through its turn.',
+      '"Previous" (old): its PR acme/app#2 was closed.',
+    ];
+    t.store.enqueue({ id: "legacy", threadId: t.self, text: watchNote(older), attachments: [], createdAt: Date.now() });
+    t.backend["queuePaused"].set(t.self, "stopped");
+    t.tell(t.a, { kind: "failed", error: "oops" });
+    t.tell(t.b, { kind: "pr", ref: "acme/app#3", change: "conflicts" });
+    await Promise.resolve();
+    for (const approvalId of ["one", "two"]) {
+      t.tell(t.b, { kind: "approval", approvalId, toolName: "Bash", input: { command: "npm test" } });
+    }
+    t.tell(t.b, { kind: "question", approvalId: "three", question: "Continue?" });
+    await Promise.resolve();
+
+    expect(t.queued(t.self)).toHaveLength(1);
+    const [note] = t.queued(t.self);
+    expect(note).toContain(older.map((line) => "- " + line).join("\n"));
+    expect(note).toContain("approval one");
+    expect(note).toContain("approval two");
+    const updates = parseThreadNews(note)!;
+    expect(updates.slice(4).every((update) => update.project === t.project.name)).toBe(true);
+    const { visible, rest } = groupThreadUpdates(updates);
+    expect(visible.map((update) => update.status)).toEqual([
+      "Failed", "Conflicts", "Needs approval", "Needs approval", "Needs answer", "Merged", "Finished", "Stopped",
+    ]);
+    expect(rest).toMatchObject([{ id: "old", status: "Closed", pr: "acme/app#2" }]);
+  });
+
+  it("retries a failed queue update without another event, keeping paused messages in place", async () => {
+    const t = await fixture();
+    t.store.enqueue({ id: "user", threadId: t.self, text: "queued", attachments: [], createdAt: Date.now() });
+    t.backend["queuePaused"].set(t.self, "stopped");
+    t.tell(t.a, { kind: "failed", error: "oops" });
+    await Promise.resolve();
+    expect(t.queued(t.self)).toEqual(["queued", expect.stringContaining("oops")]);
+    vi.spyOn(t.store, "updateQueuedMessage").mockImplementationOnce(() => { throw new Error("busy"); });
+    t.tell(t.b, { kind: "pr", ref: "app#2", change: "conflicts" });
+    await Promise.resolve();
+    expect(t.store.updateQueuedMessage).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(4000);
+    expect(t.queued(t.self)).toEqual(["queued", expect.stringMatching(/oops[\s\S]*app#2/)]);
+    expect(t.backend.getQueue(t.self).paused).toBe("stopped");
+    expect(t.notes(t.self)).toEqual([]);
+  });
+});
+
 describe("thread watches", () => {
   it("tells the thread that started another how its turn ended, in one note it takes a turn on", async () => {
     const t = await setUp();
@@ -49,7 +230,9 @@ describe("thread watches", () => {
     expect(t.backend.watchesOf(t.self)).toEqual({ watching: [{ threadId: child, events: ALL }], watchedBy: [] });
     await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "the note's turn");
     const [note] = t.notes(t.self);
-    expect(note).toContain(`(${child}) finished its turn. It ended with: "`);
+    // The automatic title may change after the note is queued.
+    expect(note).toContain(`In "${t.project.name}", thread "`);
+    expect(note).toContain(`" (${child}) finished its turn. It ended with: "`);
     // A turn of its own, answering the note.
     expect(t.results(t.self)).toHaveLength(2);
     // get_thread shows the watch both ways.
@@ -202,7 +385,7 @@ describe("thread watches", () => {
     await t.backend.updateSettings({ resumeOnLaunch: false });
     t.backend.shutdown();
     await sleep(50);
-    const again = await makeBackend(t.dir);
+    const again = await makeBackend(t.dir, { backend: { watchBatchMs: 20 } });
     await sleep(200);
     expect(again.statusOf(child)).not.toBe("awaiting-approval");
     expect(again.runnerThreads).toEqual([]);
@@ -215,7 +398,7 @@ describe("thread watches", () => {
     const other = await t.start("hello");
     const [a, b] = [await t.child("one"), await t.child("two")];
     await t.call("watch_thread", { threadId: a, events: ALL }, other);
-    await waitFor(() => t.notes(t.self).length >= 1 && t.idle(t.self) && t.idle(a) && t.idle(b), "the children's first turns and their news");
+    await waitFor(() => [a, b].every((id) => t.idle(id) && t.notes(t.self).some((note) => note.includes(id))) && t.idle(t.self), "the children's first turns and their news");
     const before = t.notes(t.self).length;
     t.backend.sendMessage(a, "slow work");
     t.backend.sendMessage(b, "slow work");
@@ -344,10 +527,10 @@ describe("thread watches", () => {
     await t.backend.refreshLinks(worker);
     await waitFor(() => t.notes(t.self).length === 1, "the PR note");
     const [note] = t.notes(t.self);
-    expect(note).toContain(`(${worker}): its PR acme/app#1 now conflicts with its base branch.`);
-    expect(note).toContain(`(${worker}): its PR acme/app#2 was merged.`);
-    expect(note).toContain(`(${worker}): its PR acme/app#3 was closed.`);
-    expect(note).not.toContain("acme/app#3 now conflicts");
+    expect(note).toContain(`(${worker}): its PR "One" [acme/app#1](https://github.com/acme/app/pull/1) now conflicts with its base branch.`);
+    expect(note).toContain(`(${worker}): its PR "Two" [acme/app#2](https://github.com/acme/app/pull/2) was merged.`);
+    expect(note).toContain(`(${worker}): its PR "Three" [acme/app#3](https://github.com/acme/app/pull/3) was closed.`);
+    expect(note.match(/now conflicts/g)).toHaveLength(1);
     // Already conflicting: no news when something else changes.
     await waitFor(() => t.idle(t.self), "the note's turn");
     t.github.setStatus("acme/app", 1, { checks: "failing" });
@@ -377,6 +560,23 @@ describe("thread watches", () => {
     await sleep(50);
     expect(t.notes(t.self)).toEqual([]);
     t.backend.shutdown();
+  });
+
+  it("uses stored PR metadata for turn news and never borrows another PR's title", () => {
+    const link = { kind: "github-pr" as const, ref: "acme/app#7", title: null, url: "https://github.com/acme/app/pull/7" };
+    const thread = { id: "t", title: "Authentication", links: [link] };
+    const named = { ...thread, links: [{ ...link, title: "Fix\nlogin" }] };
+    expect(watchLine(named, { kind: "finished", lastReply: null })).toContain('Linked PRs: "Fix login" [acme/app#7](https://github.com/acme/app/pull/7).');
+    expect(watchLine(thread, { kind: "pr", ref: link.ref, change: "closed" })).toContain("its PR [acme/app#7](https://github.com/acme/app/pull/7) was closed.");
+    expect(watchLine(named, { kind: "pr", ref: "acme/app#8", change: "merged" })).toContain("its PR acme/app#8 was merged.");
+  });
+
+  it("bounds linked PRs in routine updates and skips issues and blank titles", () => {
+    const links = [1, 2, 3, 4].map((n) => ({ kind: "github-pr" as const, ref: `org/repo#${n}`, title: " ", url: null }));
+    const thread = { id: "t", title: "Fix login", links: [...links, { ...links[0], kind: "github-issue" as const }] };
+    expect(watchLine(thread, { kind: "stopped" }, "My\napp")).toBe(
+      'In "My app", thread "Fix login" (t) was stopped partway through its turn. Linked PRs: org/repo#2, org/repo#3, org/repo#4, plus 1 more.',
+    );
   });
 
   it("writes notes that can be grown, on one line per item", () => {
