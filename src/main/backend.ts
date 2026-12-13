@@ -338,7 +338,7 @@ export interface BackendOptions {
   countChangesOnStart?: boolean;
   /** Restarting nimis itself, where the host can (see relaunch.ts). Without it, relaunchApp fails. */
   relauncher?: AppRelauncher;
-  wake?: (request: WakeRequest) => Promise<WakeResult>;
+  wake?: (request: WakeRequest, accepted: () => void) => Promise<WakeResult>;
   /** How notifications reach ntfy; tests and the sandbox catch them instead. */
   fetch?: typeof fetch;
 }
@@ -1617,7 +1617,7 @@ export class Backend {
     return thread;
   }
 
-  async wakeUser(threadId: string, requestId: string, message: string, workers: string[]) {
+  async wakeUser(threadId: string, requestId: string, message: string, workers: string[], spokenReason?: WakeRequest["spokenReason"]) {
     const thread = this.getThread(threadId);
     if (!thread || this.quitting) throw new Error("This thread or nimis is closing.");
     const { wakeAlarms, ntfyTopic, ntfyToken } = this.getSettings();
@@ -1629,20 +1629,16 @@ export class Backend {
         throw new Error(`No alarm. Check the result of worker ${id} first. It must be idle with no outstanding work.`);
       }
     }
-    const alarm = await this.options.wake({ requestId, message, thread: thread.title });
-    if (alarm === "duplicate" || alarm === "acknowledged") return { alarm, phone: "skipped" };
-    // Workers may trigger a fixed backup, never a free-form push or a response from the ntfy server.
-    let phone = "not configured";
-    if (ntfyTopic) {
-      try {
-        await sendNtfy(ntfyTopic, ntfyToken, {
-          title: "Nimis wake-up alarm", message: "Time to wake up. Open Nimis on your Mac for details.", priority: "high",
-        }, this.options.fetch);
-        phone = "accepted by ntfy";
-      } catch {
-        phone = "ntfy failed";
-      }
-    }
+    // Main owns deduplication across backend restarts. On acceptance start ntfy immediately,
+    // independently of the Mac's window, speech preparation and first playback result.
+    let backup: Promise<string> | undefined;
+    const alarm = await this.options.wake({ requestId, message, thread: thread.title, spokenReason }, () => {
+      if (!ntfyTopic || backup) return;
+      backup = sendNtfy(ntfyTopic, ntfyToken, {
+        title: "Nimis wake-up alarm", message: "Time to wake up. Open Nimis on your Mac for details.", priority: "high",
+      }, this.options.fetch).then(() => "accepted by ntfy", () => "ntfy failed");
+    });
+    const phone = (await backup) ?? (ntfyTopic || alarm === "duplicate" ? "skipped" : "not configured");
     if (alarm === "alarm unavailable") throw new Error(`Mac alarm unavailable. Phone backup: ${phone}.`);
     return { alarm, phone };
   }

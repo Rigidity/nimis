@@ -8,6 +8,7 @@ import { Rpc, type RpcChannel } from "@shared/rpc";
 import type { BrowserHost } from "./browser";
 import { type BackendConfig, type BackendService, startBackend, type WindowState } from "./backendService";
 import { BROWSER_METHODS, WINDOW_PORT } from "./backendProtocol";
+import type { WakeResult } from "./wake";
 import type { NotificationSpec } from "./notifications";
 
 const parentPort = process.parentPort;
@@ -24,11 +25,22 @@ const started = () => {
   return service;
 };
 
+// Each attempt has its own callback, even concurrent retries of the same user request.
+let wakeAttempt = 0;
+const wakeCallbacks = new Map<number, () => void>();
 const main = new Rpc(toMain, {
   start(config: BackendConfig) {
     if (service) return;
     service = startBackend(config, {
-      wake: (request) => main.call("wake", request),
+      wake: async (request, accepted) => {
+        const id = ++wakeAttempt;
+        wakeCallbacks.set(id, accepted);
+        try {
+          return await main.call<WakeResult>("wake", request, id);
+        } finally {
+          wakeCallbacks.delete(id);
+        }
+      },
       pickDirectory: () => main.call<string | null>("pickDirectory"),
       openPath: (path) => main.call("openPath", path),
       showNotification: (id: string, spec: NotificationSpec) => main.emit("showNotification", id, spec),
@@ -48,6 +60,8 @@ const main = new Rpc(toMain, {
   browserUpdated: (threadId: string, state: Parameters<BackendService["browserUpdated"]>[1]) => started().browserUpdated(threadId, state),
   started: () => started().started(),
   shutdown: () => service?.shutdown(),
+}, (name, args) => {
+  if (name === "wakeAccepted") wakeCallbacks.get(args[0] as number)?.();
 });
 
 /** Answers a window's calls over its port, and sends it every event until it goes. */

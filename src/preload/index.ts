@@ -142,5 +142,6 @@ contextBridge.exposeInMainWorld("nimis", api);
 
 // Local playback only. A remote browser speaking through this Mac must leave its music alone.
 if (process.platform === "darwin") {
+  contextBridge.exposeInMainWorld("testWakeAlarm", (start: boolean) => ipcRenderer.invoke("nimis:alarm-test", start));
   contextBridge.exposeInMainWorld("setReadingMusic", (active: boolean) => ipcRenderer.invoke("nimis:reading-music", active));
 }

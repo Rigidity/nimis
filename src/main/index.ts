@@ -64,9 +64,10 @@ function startBackend(): void {
   const rpc = new Rpc(
     { send: (m) => child.postMessage(m), listen: (r) => (receive = r) },
     {
-      wake(request: WakeRequest) {
+      wake(request: WakeRequest, id: number) {
+        const accepted = () => rpc.emit("wakeAccepted", id);
         if (quitting || process.platform !== "darwin") return "alarm unavailable";
-        return wakeAlarm.ring(request);
+        return wakeAlarm.ring(request, accepted);
       },
       async pickDirectory() {
         const options = { title: "Add a project", buttonLabel: "Add project", properties: ["openDirectory" as const] };
@@ -184,6 +185,16 @@ function showNotification(id: string, spec: NotificationSpec): void {
 
 // The window
 
+// Preview is available only to the desktop settings window. No remote or MCP route.
+ipcMain.handle("nimis:alarm-test", (event, start: boolean) => {
+  if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame || quitting || process.platform !== "darwin") {
+    throw new Error("Alarm tests require the Mac desktop window.");
+  }
+  if (start !== true) return wakeAlarm.stopTest();
+  if (!mainWindow.isFocused()) throw new Error("Bring Settings to the front before testing.");
+  return wakeAlarm.test();
+});
+
 const music = new ReadAloudMusic();
 ipcMain.handle("nimis:reading-music", (event, active: boolean) => {
   if (event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame && !quitting) {
@@ -211,6 +222,8 @@ function createWindow(): void {
   // A new window doesn't know the threads yet, and until the page has loaded its threads, a thread a
   // notification opens waits (see ThreadOpener).
   tellBackend("windowLoading");
+  mainWindow.webContents.on("did-start-loading", () => wakeAlarm.stopTest());
+  mainWindow.webContents.on("render-process-gone", () => wakeAlarm.stopTest());
   mainWindow.webContents.on("did-start-loading", () => tellBackend("windowLoading"));
   mainWindow.webContents.on("did-navigate", () => void music.setActive(false));
   mainWindow.webContents.on("render-process-gone", () => void music.setActive(false));
@@ -221,6 +234,7 @@ function createWindow(): void {
     if (isMainFrame && !process.env[LAUNCH_ENV.watched]) started();
   });
   mainWindow.on("closed", () => {
+    wakeAlarm.stopTest();
     void music.setActive(false);
     mainWindow = null;
     sendWindowState();

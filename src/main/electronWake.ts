@@ -1,14 +1,11 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { BrowserWindow, dialog } from "electron";
 import { WakeAlarm } from "./wake";
+import { macAlarmAudio } from "./wakeAudio";
 import { wakePage } from "./wakePage";
 
 export const wakeAlarm = new WakeAlarm({
-  async play(volume, signal) {
-    await promisify(execFile)("/usr/bin/afplay", ["-v", String(volume), "/System/Library/Sounds/Glass.aiff"], { signal, timeout: 5000 });
-  },
-  async open(stop, failed, signal) {
+  audio: macAlarmAudio,
+  async open(stop, failed, signal, test) {
     const win = new BrowserWindow({
       width: 450, height: 330, minWidth: 330, minHeight: 285, show: false,
       alwaysOnTop: true, minimizable: false, fullscreenable: false,
@@ -42,7 +39,9 @@ export const wakeAlarm = new WakeAlarm({
       update(requests, audioFailed) {
         if (win.isDestroyed()) return;
         const messages = requests.map((r) => r.thread + "\n" + r.message).join("\n\n");
-        const status = audioFailed ? "Sound failed. Retrying in a few seconds." : "Repeats until stopped. Check your Mac’s sound output if silent.";
+        const status = audioFailed
+          ? "Sound failed. Retrying in a few seconds."
+          : test ? "No phone notification. Press Escape to stop." : "Repeats until stopped. Check your Mac’s sound output if silent.";
         const script = `document.getElementById("messages").textContent = ${JSON.stringify(messages)};
           document.getElementById("status").textContent = ${JSON.stringify(status)};`;
         if (script === previous) return;

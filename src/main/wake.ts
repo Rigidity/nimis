@@ -1,7 +1,23 @@
+import { type AlarmAudio, repeatAlarm } from "./wakeAudio";
+
+// Keep private messages, project names, paths and arbitrary agent text out of speech.
+export const WAKE_REASONS = [
+  "Your requested work is complete.",
+  "All requested tasks are finished.",
+  "The build passed.",
+  "All builds passed.",
+  "The tests passed.",
+  "The reviews are complete.",
+  "The changes have merged.",
+  "Your attention is needed.",
+  "It is time to wake up.",
+] as const;
+
 export interface WakeRequest {
   requestId: string;
   thread: string;
   message: string;
+  spokenReason?: typeof WAKE_REASONS[number];
 }
 
 export type WakeResult = "started" | "joined" | "duplicate" | "acknowledged" | "audio failed, retrying" | "alarm unavailable";
@@ -12,15 +28,23 @@ export interface WakePanel {
 }
 
 interface WakeHost {
-  open(stop: () => void, failed: () => void, signal: AbortSignal): Promise<WakePanel>;
-  play(volume: number, signal: AbortSignal): Promise<void>;
+  open(stop: () => void, failed: () => void, signal: AbortSignal, test: boolean): Promise<WakePanel>;
+  audio(signal: AbortSignal): AlarmAudio;
 }
 
-/** One sound loop and one acknowledgement for all outstanding requests, owned by Electron's
- * main process so closing the workspace or restarting the backend doesn't interrupt it. */
+interface Session {
+  test: boolean;
+  requests: WakeRequest[];
+  refresh(): void;
+  stop(): void;
+  ready: Promise<WakeResult>;
+  done: Promise<void>;
+}
+
+/** One sound loop and one acknowledgement. Tests never join, suppress or dismiss a real alarm. */
 export class WakeAlarm {
   private seen = new Set<string>();
-  private active?: { requests: WakeRequest[]; refresh(): void; stop(): void; ready: Promise<WakeResult> };
+  private active?: Session;
 
   constructor(private host: WakeHost) {}
 
@@ -28,9 +52,24 @@ export class WakeAlarm {
     this.active?.stop();
   }
 
-  async ring(request: WakeRequest): Promise<WakeResult> {
+  stopTest(): void {
+    if (this.active?.test) this.active.stop();
+  }
+
+  async test(): Promise<void> {
+    if (this.active) throw new Error("An alarm is already active.");
+    const session = this.start({ requestId: "", thread: "Alarm test", message: "Local test only. Stops automatically after 35 seconds." }, true);
+    const result = await session.ready;
+    if (result === "alarm unavailable") throw new Error("Couldn't open the alarm test.");
+    await session.done;
+  }
+
+  async ring(request: WakeRequest, accepted?: () => void): Promise<WakeResult> {
     if (this.seen.has(request.requestId)) return "duplicate";
     this.seen.add(request.requestId);
+    // The backend starts the phone backup here, before window loading or audio playback.
+    accepted?.();
+    this.stopTest();
     if (this.active) {
       const current = this.active;
       current.requests.push(request);
@@ -38,13 +77,31 @@ export class WakeAlarm {
       const result = await current.ready;
       return result === "started" ? "joined" : result;
     }
+    return this.start(request, false).ready;
+  }
 
+  private start(request: WakeRequest, test: boolean): Session {
     const requests = [request];
     const controller = new AbortController();
     const { signal } = controller;
     let panel: WakePanel | undefined;
-    let timer: NodeJS.Timeout | undefined;
     let audioFailed = false;
+    let resolve!: (result: WakeResult) => void;
+    let ended!: () => void;
+    const ready = new Promise<WakeResult>((done) => { resolve = done; });
+    const done = new Promise<void>((finish) => { ended = finish; });
+    const finish = (result: WakeResult) => {
+      if (signal.aborted) return;
+      this.active = undefined;
+      clearTimeout(openTimeout);
+      clearTimeout(limit);
+      controller.abort();
+      resolve(result);
+      ended();
+      panel?.close();
+    };
+    const stop = () => finish("acknowledged");
+    const failed = () => finish("alarm unavailable");
     const refresh = () => {
       try {
         panel?.update(requests, audioFailed);
@@ -52,46 +109,24 @@ export class WakeAlarm {
         failed();
       }
     };
-    let resolve!: (result: WakeResult) => void;
-    const ready = new Promise<WakeResult>((done) => { resolve = done; });
-    const finish = (result: WakeResult) => {
-      if (signal.aborted) return;
-      this.active = undefined;
-      clearTimeout(timer);
-      controller.abort();
-      resolve(result);
-      panel?.close();
-    };
-    const stop = () => finish("acknowledged");
-    const failed = () => finish("alarm unavailable");
-    this.active = { requests, refresh, stop, ready };
-
-    let volume = 0.06;
-    const chime = async () => {
-      try {
-        await this.host.play(volume, signal);
-        audioFailed = false;
-        volume = Math.min(0.45, volume + 0.03);
-      } catch {
-        audioFailed = true;
-      }
-      if (signal.aborted) return;
+    const session = { test, requests, refresh, stop, ready, done };
+    this.active = session;
+    const limit = test ? setTimeout(stop, 35000) : undefined;
+    const openTimeout = setTimeout(failed, 10000);
+    void this.host.open(stop, failed, signal, test).then((opened) => {
+      panel = opened;
+      if (signal.aborted) return panel.close();
+      clearTimeout(openTimeout);
       refresh();
       if (signal.aborted) return;
-      resolve(audioFailed ? "audio failed, retrying" : "started");
-      timer = setTimeout(chime, 4000);
-    };
-    // Never play without a working stop control.
-    timer = setTimeout(failed, 10000);
-    void this.host.open(stop, failed, signal).then((opened) => {
-      panel = opened;
-      if (signal.aborted) panel.close();
-      else {
-        clearTimeout(timer);
+      const reason = request.spokenReason;
+      const phrase = reason && WAKE_REASONS.includes(reason) ? reason : "It is time to wake up.";
+      repeatAlarm(this.host.audio(signal), signal, test ? "This is a test of your wake up alarm." : phrase, (error) => {
+        audioFailed = error;
         refresh();
-        if (!signal.aborted) void chime();
-      }
+        resolve(audioFailed ? "audio failed, retrying" : "started");
+      });
     }).catch(failed);
-    return ready;
+    return session;
   }
 }

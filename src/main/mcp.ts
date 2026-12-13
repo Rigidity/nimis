@@ -15,6 +15,7 @@ import type { Backend } from "./backend";
 import type { RelaunchTarget } from "./relaunch";
 import type { AgentToolCall, ToolServer } from "./runner";
 import { truncate } from "./titler";
+import { WAKE_REASONS } from "./wake";
 import { NOTIFY_PRIORITIES } from "./ntfy";
 import { WATCH_EVENT_DESCRIPTIONS, WATCH_EVENTS } from "./watches";
 
@@ -259,11 +260,12 @@ const TOOLS = {
     shape: {
       requestId: z.string().trim().min(1).max(160).describe("Unique per user wake request, e.g. thread ID plus request timestamp. Reuse for all retries, even across threads."),
       message: z.string().trim().min(1).max(400).describe("What the user asked to wake for and what happened. No secrets."),
+      spokenReason: z.enum(WAKE_REASONS).optional().describe("Choose the closest brief explanation to speak aloud. Only this fixed phrase is spoken. Omit for a generic wake-up."),
       workerThreadIds: z.array(z.string().trim().min(1)).min(1).optional().describe("For delegated completion, include every worker ID. All must be idle. Verify actual success yourself, including external checks."),
     },
-    run: ({ backend, self, call }, { requestId, message, workerThreadIds }) => {
+    run: ({ backend, self, call }, { requestId, message, workerThreadIds, spokenReason }) => {
       if (call.signal?.aborted) throw new Error("Wake request cancelled.");
-      return backend.wakeUser(self, requestId, message, workerThreadIds ?? []);
+      return backend.wakeUser(self, requestId, message, workerThreadIds ?? [], spokenReason);
     },
   }),
 

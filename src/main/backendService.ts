@@ -51,7 +51,7 @@ export interface WindowState {
 
 /** What the backend asks the main process to do: everything that needs Electron. */
 export interface MainHost {
-  wake(request: WakeRequest): Promise<WakeResult>;
+  wake(request: WakeRequest, accepted: () => void): Promise<WakeResult>;
   pickDirectory(): Promise<string | null>;
   openPath(path: string): Promise<void>;
   /** Shows a system notification; clicks on it come back through BackendService.notificationClicked. */
