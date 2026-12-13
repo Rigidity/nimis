@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { shortenPaths, speakableText, speechPieces } from "./speakable";
 
 describe("speakableText", () => {
-  it("names code blocks and tables instead of reading them", () => {
+  it("summarizes code blocks and reads the table between them", () => {
     const md = ["Here's the fix:", "", "```ts", "const a = 1;", "const b = 2;", "```", "", "| a | b |", "|---|---|", "| 1 | 2 |", "| 3 | 4 |", "", "```", "x", "```"].join("\n");
-    expect(speakableText(md)).toBe("Here's the fix:\n\nA code block, 2 lines.\n\nA table with 2 rows.\n\nA line of code.");
+    expect(speakableText(md)).toBe("Here's the fix:\n\nA code block, 2 lines.\n\na 1, b 2.\n\na 3, b 4.\n\nA line of code.");
   });
 
   it("reads a code block left open to the end as one", () => {
@@ -66,7 +66,65 @@ describe("speakableText", () => {
   });
 
   it("recognizes GFM tables without outer pipes, tasks and wrapped list items", () => {
-    expect(speakableText("a | b\n---|---\nx | y\n\n- [x] **Done\n  today**\n- [ ] Next")).toBe("A table with one row.\n\nDone today.\n\nNext.");
+    expect(speakableText("a | b\n---|---\nx | y\n\n- [x] **Done\n  today**\n- [ ] Next")).toBe("a x, b y.\n\nDone today.\n\nNext.");
+  });
+
+  it("reads a three-row merge update by subject with spoken links and status", () => {
+    const md = [
+      "| **Area** | PR | Status | Checks |",
+      "| --- | --- | --- | --- |",
+      "| **Speech** | [#167][speech] | Merged | Passed |",
+      "| [Timeline](https://github.com/org/repo/pull/166) | #166 | *In review* | Running |",
+      "| Voice shortcut | https://github.com/org/repo/pull/168 | Blocked | `typecheck` failed |",
+      "",
+      "[speech]: https://github.com/org/repo/pull/167",
+    ].join("\n");
+    const rows = [
+      "Speech, pull request 167, Merged, Checks Passed.",
+      "Timeline, pull request 166, In review, Checks Running.",
+      "Voice shortcut, pull request 168, Blocked, Checks typecheck failed.",
+    ];
+    expect(speakableText(md)).toBe(rows.join("\n\n"));
+    expect(speechPieces(speakableText(md))).toEqual(rows);
+  });
+
+  it("keeps comparison headers aligned across empty, short and extra cells", () => {
+    const md = [
+      "| Metric | Before | After |",
+      "|---|---|---|",
+      "| Latency | 3 s | 1 s |",
+      "| Errors | | 0 |",
+      "| | 2 | 4 | unexpected |",
+      "| Warnings | 1 |",
+      "| | | |",
+    ].join("\n");
+    expect(speakableText(md)).toBe([
+      "Latency, Before 3 s, After 1 s.",
+      "Errors, After 0.",
+      "Row 3, Before 2, After 4, column 4 unexpected.",
+      "Warnings, Before 1.",
+    ].join("\n\n"));
+    expect(speakableText("Task | Status\n---|---")).toBe("No entries for Task, Status.");
+  });
+
+  it("speaks standalone symbols, empty tables and punctuated cells", () => {
+    expect(speakableText("| | |\n|-|-|")).toBe("Empty table.");
+    expect(speakableText("Task | PR | Checks\n---|---|---\nVoice | — | ✅\nFix it! | 42 | ❌"))
+      .toBe("Voice, pull request not specified, Checks check mark.\n\nFix it! pull request 42, Checks cross mark.");
+  });
+
+  it("keeps every large-table row independently skippable, including long cells and late failures", () => {
+    const rows = Array.from({ length: 60 }, (_, i) => `Job ${i} | Passed`);
+    rows[30] = `Job 30 | ${"still waiting ".repeat(70)}on tests`;
+    rows[59] = "Job 59 | Blocked by a merge conflict";
+    const text = speakableText(["Task | Status", "---|---", ...rows].join("\n"));
+    const starts = [0];
+    const pieces = speechPieces(text, (index) => starts.push(index));
+    expect(starts).toHaveLength(60);
+    expect(pieces.every((piece) => piece.length <= 400)).toBe(true);
+    for (const [i, start] of starts.entries()) {
+      expect(pieces.slice(start, starts[i + 1]).join(" ")).toBe(rows[i].replace(" |", ",") + ".");
+    }
   });
 
   it("drops markup, and ends headings and list items as sentences", () => {

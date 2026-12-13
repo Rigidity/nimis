@@ -187,6 +187,8 @@ describe("the assistant", () => {
       await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
       const answer = await t.backend.askAssistant("**[PR #42](https://github.com/x/y/pull/42)** landed.\n\n**All\nclear**");
       expect(answer).toBe("You said: pull request 42 landed.\n\nAll clear.");
+      const update = await t.backend.askAssistant("Progress\n\nTask | Status\n---|---\n**Speech** | Merged\nTimeline | Pending");
+      expect(update).toBe("You said: Progress.\n\nSpeech, Merged.\n\nTimeline, Pending.");
       t.backend.shutdown();
     });
 
