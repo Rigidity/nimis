@@ -2,11 +2,12 @@ import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import type { RelaunchInfo, RelaunchState } from "@shared/types";
 import { APPLIED_MIGRATIONS_KEY, migrationHash } from "./db";
+import { findCommand } from "./commands";
 import { checkoutRoot, git, realPath } from "./git";
 
 /**
@@ -15,6 +16,18 @@ import { checkoutRoot, git, realPath } from "./git";
  * cleanups can't change or delete the running app. A new build goes into a slot that is neither
  * running nor the last one launched, and the app only quits once that build has succeeded.
  */
+
+// Electron's shared chunks can move within out/main. Find the package root
+// from the script itself, including when invoked via tsx from the CLI.
+function macScript(name: string): string {
+  let dir = import.meta.dirname;
+  while (dir !== dirname(dir)) {
+    const file = join(dir, "scripts", name);
+    if (existsSync(file)) return file;
+    dir = dirname(dir);
+  }
+  throw new Error("Missing " + name);
+}
 
 const SLOTS = ["a", "b"];
 
@@ -312,6 +325,12 @@ async function buildUnlocked(o: BuildOptions): Promise<BuiltApp> {
   await run("npm run build", dir, line);
   if (!existsSync(join(dir, "out", "main", "index.js"))) throw new Error(`Building ${o.branch} didn't produce out/main/index.js.`);
 
+  if (process.platform === "darwin" && !o.run) {
+    step("Packaging nimis.app");
+    const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+    await run(`node ${quote(macScript("package-mac.mjs"))} ${quote(o.branch)}`, dir, line);
+  }
+
   step("Checking the database version");
   const migrations = await (o.readMigrations ?? readMigrations)(dir);
   const subject = await git(dir, "log", "-1", "--format=%s", commit);
@@ -334,6 +353,7 @@ export interface LaunchOptions {
   fallback?: string | null;
   /** The id of the relaunch a thread asked for, passed to whichever app starts (see LAUNCH_ENV). */
   relaunchId?: string | null;
+  commit?: string;
   startTimeoutMs?: number;
   killGraceMs?: number;
 }
@@ -346,7 +366,24 @@ export interface LaunchOptions {
  * (see writePidFile) within `startTimeoutMs`, it's stopped and the fallback is started instead, so a
  * build that won't start never leaves the user without nimis.
  */
-export function launchWhenExited(root: string, dir: string, pid: number | null, o: LaunchOptions = {}): void {
+export function launchWhenExited(root: string, dir: string, pid: number | null, o: LaunchOptions = {}): void | Promise<void> {
+  const installed = [dir, o.fallback].find(path => path?.endsWith(".app/Contents/Resources/app"));
+  if (process.platform === "darwin" && (o.commit || installed)) {
+    const node = findCommand("node");
+    if (!node) throw new Error("Cannot update nimis without Node on PATH.");
+    mkdirSync(root, { recursive: true });
+    const log = openSync(launchLog(root), "a");
+    return new Promise<void>((resolve, reject) => {
+      const child = spawn(node, [macScript("install-mac.mjs"), "prepare", root, String(pid ?? 0),
+        o.relaunchId ?? "", o.commit ?? "", installed ?? ""], {
+        cwd: dir, env: cleanEnv(), stdio: ["ignore", log, log],
+      });
+      child.once("error", reject).once("exit", code => {
+        if (code === 0) resolve();
+        else reject(new Error(`Could not stage nimis.app. See ${launchLog(root)}.`));
+      });
+    }).finally(() => closeSync(log));
+  }
   const binary = electronBinary(dir);
   if (!existsSync(binary)) throw new Error(`There's no Electron in ${dir}; build it again.`);
   // Code from before the pid file never writes it, and would be taken for a build that didn't start.
@@ -457,6 +494,7 @@ export async function processesUsing(file: string): Promise<number[] | null> {
 /** Where `dir` (an app's folder) gets its code: its origin remote, its commit, and the branch it's on, if any. */
 export async function describeCheckout(root: string, dir: string): Promise<{ source: string; commit: string; branch: string | null } | null> {
   try {
+    if (dir.endsWith(".app/Contents/Resources/app")) return JSON.parse(readFileSync(join(dir, "build.json"), "utf8"));
     const source = await git(dir, "remote", "get-url", "origin");
     const commit = await git(dir, "rev-parse", "HEAD");
     const branch = await git(dir, "rev-parse", "--abbrev-ref", "HEAD");
@@ -520,15 +558,28 @@ export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> 
   }
   // The recorded nimis is the one only if it has the database open: a pid file left by a crash may
   // name some other process by now.
-  const running = recorded && openers?.includes(recorded.pid) ? recorded : null;
-  const others = (openers ?? []).filter((pid) => pid !== running?.pid);
+  // Since the backend moved to a utility process, the opener can also be
+  // the recorded main process's Electron utility child.
+  const owners = new Set<number>();
+  for (const pid of openers ?? []) {
+    if (!recorded) continue;
+    if (pid === recorded.pid) owners.add(pid);
+    else if (process.platform === "darwin") {
+      const ps = await promisify(execFile)("/bin/ps", ["-p", String(pid), "-o", "ppid=,command="]).catch(() => null);
+      const fields = ps?.stdout.trim().split(/\s+/);
+      if (Number(fields?.[0]) === recorded.pid && fields?.includes("--type=utility")) owners.add(pid);
+    }
+  }
+  const running = owners.size ? recorded : null;
+  const others = (openers ?? []).filter((pid) => !owners.has(pid));
   if (others.length) {
     throw new Error(
       `Process ${others.join(", ")} has nimis's database open but can't be asked to quit (it may be a nimis from before relaunching existed). Quit it, then run this again.`,
     );
   }
 
-  (o.launch ?? launchWhenExited)(o.root, built.dir, running?.pid ?? null);
+  if (o.launch) o.launch(o.root, built.dir, running?.pid ?? null);
+  else await launchWhenExited(o.root, built.dir, running?.pid ?? null, { commit: built.commit, fallback: process.platform === "darwin" ? running?.dir : undefined });
   recordLaunch(o.root, built);
   if (!running) {
     o.log("Started nimis.");
@@ -748,7 +799,7 @@ export class Relauncher {
     // Another build may be going into the very slot this one is in.
     if (this.state.status === "building") throw new Error(`nimis is building ${this.state.branch}. Try again once that's done.`);
     if (prepared.built) await this.launchBuild(prepared.built, prepared.warning, id);
-    else this.launchAndQuit(this.o.running, null, prepared.label, id);
+    else await this.launchAndQuit(this.o.running, null, prepared.label, id);
   }
 
   private async launchBuild(built: BuiltApp, confirmed: string | null, id: string | null): Promise<void> {
@@ -759,15 +810,24 @@ export class Relauncher {
       if (this.state.status === "ready" && this.ready === built) this.set({ ...this.state, warning });
       throw new Error(warning);
     }
-    this.launchAndQuit(built.dir, built, built.branch, id);
+    await this.launchAndQuit(built.dir, built, built.branch, id);
   }
 
-  private launchAndQuit(dir: string, built: BuiltApp | null, branch: string, id: string | null): void {
+  private async launchAndQuit(dir: string, built: BuiltApp | null, branch: string, id: string | null): Promise<void> {
     // The launcher waits for this process to exit: until then it holds the single-instance lock. If
     // the new app doesn't start, it starts this one's code again, unless that can't be started as it is.
-    (this.o.launch ?? launchWhenExited)(this.o.root, dir, this.o.appPid ?? process.pid, { fallback: this.o.cannotRestart ? null : this.o.running, relaunchId: id });
-    if (built) recordLaunch(this.o.root, built);
+    if (this.state.status === "relaunching") throw new Error("nimis is already relaunching.");
+    const before = this.state;
     this.set({ status: "relaunching", branch });
+    try {
+      await (this.o.launch ?? launchWhenExited)(this.o.root, dir, this.o.appPid ?? process.pid, {
+        fallback: this.o.cannotRestart ? null : this.o.running, relaunchId: id, commit: built?.commit,
+      });
+    } catch (error) {
+      this.set(before);
+      throw error;
+    }
+    if (built) recordLaunch(this.o.root, built);
     this.o.quit();
   }
 

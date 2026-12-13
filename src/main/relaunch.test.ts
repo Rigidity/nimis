@@ -523,6 +523,15 @@ describe("what's running", () => {
   });
 });
 
+it("gets a packaged app's branch and origin without a checkout or launch record", async () => {
+  const root = tempDir();
+  const dir = join(root, "nimis.app/Contents/Resources/app");
+  mkdirSync(dir, { recursive: true });
+  const build = { source: "https://example.com/nimis.git", commit: "abcd123", branch: "feature" };
+  writeFileSync(join(dir, "build.json"), JSON.stringify(build));
+  expect(await describeCheckout(root, dir)).toEqual(build);
+});
+
 describe("relaunching from the command line", () => {
   function cli(overrides: Partial<Parameters<typeof relaunchFromCli>[0]> = {}) {
     const root = tempDir();
@@ -546,6 +555,20 @@ describe("relaunching from the command line", () => {
     };
     return { root, options, log, launches, run: () => relaunchFromCli(options) };
   }
+
+  it.runIf(process.platform === "darwin")("recognizes the recorded app's utility child holding the database", async () => {
+    const app = spawn("sh", ["-c", 'node -e "setInterval(() => {}, 1000)" -- --type=utility & echo $!; wait']);
+    const child = await new Promise<number>(resolve => app.stdout.once("data", data => resolve(Number(data))));
+    try {
+      const t = cli({ processesUsing: async () => [child] });
+      writePidFile(t.root, { pid: app.pid!, dir: "/running" });
+      await t.run();
+      expect(t.launches).toEqual([{ dir: "/slot", pid: app.pid }]);
+    } finally {
+      if (isAlive(child)) process.kill(child, "SIGTERM");
+      app.kill();
+    }
+  });
 
   it("starts the build at once when no nimis is running", async () => {
     const t = cli();
