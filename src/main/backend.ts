@@ -3621,6 +3621,9 @@ export class Backend {
         const branch = await this.cleanupBranch(project.path, thread.worktreePath);
         const { branchKept } = await forgetMissingWorktree(project.path, branch, forkStart(thread, false));
         if (branchKept) keptBranch = branch;
+        // A previous prune may already have dropped this registration. Report a
+        // surviving last-known branch, but never delete it on that evidence alone.
+        if (!branch && thread.branch && (await listBranches(project.path)).includes(thread.branch)) keptBranch = thread.branch;
       } catch (err) {
         throw new ThreadKeptError("Couldn't delete the thread's branch.", errorMessage(err));
       }
@@ -4441,7 +4444,6 @@ export class Backend {
       const latest = this.store.getThread(thread.id);
       if (latest?.worktreePath !== thread.worktreePath || this.deleting.has(thread.id)) continue;
       this.update(thread.id, { branch, updatedAt: latest.updatedAt });
-      thread.branch = branch;
     }
     if (this.githubAsker.unavailable) return;
     const autoLink = this.getSettings().autoLink;
@@ -4454,7 +4456,9 @@ export class Backend {
     };
     /** The threads asked about, with the repository their branch's PRs are in. */
     const asked = new Map<string, { branchRepo: string | null }>();
-    for (const thread of threads) {
+    for (const { id } of threads) {
+      const thread = this.store.getThread(id);
+      if (!thread || thread.settledAt !== null || this.deleting.has(id)) continue;
       const project = this.store.getProject(thread.projectId);
       if (!project) continue;
       for (const link of thread.links) {

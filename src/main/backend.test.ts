@@ -3221,6 +3221,7 @@ describe("link status and auto-settle", () => {
   it("settles a thread taken back from settled for a merge seen after that, as when a reply merges it", async () => {
     const t = await ghProject();
     const id = await t.start("openpr");
+    await waitFor(() => t.github.queries.length > 0, "the check after the turn");
     await t.backend.settleThread(id);
     // Replying takes it back; the check that starts then finds the PR still open, and the turn merges it.
     t.backend.sendMessage(id, "mergepr");
@@ -3232,6 +3233,7 @@ describe("link status and auto-settle", () => {
   it("doesn't let a slow answer from before a merge undo the merge the thread saw meanwhile", async () => {
     const t = await ghProject();
     const id = await t.start("openpr");
+    await waitFor(() => t.github.queries.length > 0, "the check after the turn");
     const { ref } = t.pr(id);
     const states: (string | null)[] = [];
     let release!: () => void;
