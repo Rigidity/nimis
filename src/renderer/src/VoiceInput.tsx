@@ -3,11 +3,12 @@ import { type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { toast } from "sonner";
 import { encodePcm16, SPEECH_SAMPLE_RATE } from "@shared/pcm";
-import type { SpeechContext, SpeechState } from "@shared/types";
+import type { BackendEvent, SpeechContext, SpeechState } from "@shared/types";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { PromptInputButton } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
 import { errorText, showError } from "./errors";
+import { useModelState } from "./modelState";
 import { useNow } from "./time";
 import {
   formatElapsed,
@@ -298,27 +299,12 @@ export function insertIntoDraft(textarea: RefObject<HTMLTextAreaElement | null>,
 
 /** The speech model's state, as the backend reports it. */
 export function useSpeechState(): SpeechState {
-  const [state, setState] = useState<SpeechState>({ status: "idle" });
-  useEffect(() => {
-    // Bumped by each read and each event: an event is newer than whatever an earlier read returns.
-    let version = 0;
-    const load = () => {
-      const mine = ++version;
-      void window.nimis.speechState().then((s) => mine === version && setState(s), () => {});
-    };
-    const off = window.nimis.onEvent((e) => {
-      if (e.type === "speech-updated") {
-        version++;
-        setState(e.state);
-      }
-      // Events may have been missed while a paired device was disconnected.
-      if (e.type === "resync") load();
-    });
-    load();
-    return off;
-  }, []);
-  return state;
+  return useModelState(readSpeechState, speechFromEvent, IDLE);
 }
+
+const IDLE: SpeechState = { status: "idle" };
+const readSpeechState = () => window.nimis.speechState();
+const speechFromEvent = (e: BackendEvent) => (e.type === "speech-updated" ? e.state : undefined);
 
 /** How long the recording has been going, checked a few times a second so the seconds turn over on time. */
 function Elapsed({ since }: { since: number }) {

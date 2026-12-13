@@ -10,7 +10,7 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { SPEECH_SAMPLE_RATE } from "@shared/pcm";
+import { SPEECH_SAMPLE_RATE, wavBytes } from "@shared/pcm";
 import type { SpeechModel, SpeechState } from "@shared/types";
 import { findCommand } from "./commands";
 
@@ -327,26 +327,8 @@ async function waitForServer(port: number, signal: AbortSignal): Promise<void> {
 
 /** Mono samples (16 kHz unless `rate` says otherwise) as a 16-bit WAV file, which whisper-server reads without ffmpeg and every browser plays. */
 export function wavFile(samples: Float32Array, rate = SPEECH_SAMPLE_RATE): Buffer {
-  const data = Buffer.alloc(samples.length * 2);
-  for (let i = 0; i < samples.length; i++) {
-    const s = Math.max(-1, Math.min(1, samples[i]!));
-    data.writeInt16LE(Math.round(s < 0 ? s * 0x8000 : s * 0x7fff), i * 2);
-  }
-  const header = Buffer.alloc(44);
-  header.write("RIFF", 0);
-  header.writeUInt32LE(36 + data.length, 4);
-  header.write("WAVE", 8);
-  header.write("fmt ", 12);
-  header.writeUInt32LE(16, 16); // fmt chunk size
-  header.writeUInt16LE(1, 20); // PCM
-  header.writeUInt16LE(1, 22); // mono
-  header.writeUInt32LE(rate, 24);
-  header.writeUInt32LE(rate * 2, 28); // bytes per second
-  header.writeUInt16LE(2, 32); // bytes per sample frame
-  header.writeUInt16LE(16, 34); // bits per sample
-  header.write("data", 36);
-  header.writeUInt32LE(data.length, 40);
-  return Buffer.concat([header, data]);
+  const bytes = wavBytes(samples, rate);
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
 
 /** A file's text, or null if it can't be read. */

@@ -49,11 +49,38 @@ export function turnReplies(events: readonly StoredEvent[]): TurnReply[] {
         reply = null;
         stopped = false;
         break;
-      default:
+      case "session":
+      case "tool-results":
+      case "compacted":
+      case "task":
+      case "setup":
+      case "denied":
+      case "auto-answered":
+      case "usage":
+      case "linked":
+      case "auto-settled":
+      case "worktree-removed":
         break;
+      default: {
+        const unhandled: never = event;
+        return unhandled;
+      }
     }
   }
   return replies;
+}
+
+/** The replies auto-read has already seen in a thread: those there when it was opened, and since. */
+export type SeenReplies = { threadId: string; seqs: ReadonlySet<number> } | null;
+
+/**
+ * What auto-read reads after the open thread's replies changed from `before` to `replies`: each
+ * new one from a turn that finished on its own. None when the thread was just opened (or another
+ * opened): the replies already there were read, or not, before.
+ */
+export function repliesToRead(before: SeenReplies, threadId: string, replies: readonly TurnReply[]): TurnReply[] {
+  if (before?.threadId !== threadId) return [];
+  return replies.filter((r) => r.ok && !before.seqs.has(r.seq));
 }
 
 /** The speeds the player offers, as playback rates. */
@@ -93,9 +120,4 @@ export function saveReadAloudPrefs(storage: Pick<Storage, "setItem"> | undefined
   } catch {
     // Storage full or blocked: the choice lasts until the page is closed.
   }
-}
-
-/** How a playback rate is shown: "1×", "1.25×". */
-export function rateLabel(rate: number): string {
-  return `${rate}×`;
 }

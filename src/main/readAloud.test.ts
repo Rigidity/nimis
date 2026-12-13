@@ -9,7 +9,8 @@ import { FakeReadAloud } from "../sandbox/fakeReadAloud";
 import { FakeSpeech } from "../sandbox/fakeSpeech";
 import { makeProject, tempDir, waitFor } from "../test/helpers";
 import { createHandlers, type HostServices } from "./api";
-import { KokoroReadAloud, MAX_SPEAK_CHARS, MODEL_NAME, SUPERSEDED, type Tts } from "./readAloud";
+import { KokoroReadAloud, MAX_SPEAK_CHARS, MODEL_NAME, readingPage, SUPERSEDED, type Tts } from "./readAloud";
+import { removePartialDownloads } from "./speech";
 
 // The model's archive comes from a local server: a real .tar.bz2 holding the folder the real one
 // does, with stand-in files. Loading it is a stand-in too: sherpa-onnx itself isn't run in tests.
@@ -23,9 +24,19 @@ beforeAll(async () => {
   const archive = join(tempDir(), "model.tar.bz2");
   execFileSync("tar", ["-cjf", archive, "-C", src, MODEL_NAME]);
   const good = readFileSync(archive);
-  server = createServer((req, res) => {
+  server = createServer(async (req, res) => {
     requests.push(req.url!);
     if (req.url === "/good.tar.bz2") return res.writeHead(200, { "content-length": String(good.length) }).end(good);
+    // The same archive in pieces over about half a second, like a slow connection.
+    if (req.url === "/slow.tar.bz2") {
+      res.writeHead(200, { "content-length": String(good.length) });
+      const step = Math.ceil(good.length / 10);
+      for (let i = 0; i < good.length; i += step) {
+        res.write(good.subarray(i, i + step));
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      return res.end();
+    }
     if (req.url === "/garbage.tar.bz2") return res.writeHead(200).end("not an archive");
     res.writeHead(404).end();
   });
@@ -34,28 +45,43 @@ beforeAll(async () => {
 });
 afterAll(() => new Promise<void>((r) => server.close(() => r())));
 
-/** A model that "speaks" each text as one sample per character, after `delayMs`, and records what it was asked. */
-function fakeModel(delayMs = 0) {
+/**
+ * A model that "speaks" each text as one sample per character, after `delayMs` (or, for a text
+ * `gates` has, once the test opens that gate), and records what it was asked and how many texts it
+ * was speaking at once at most.
+ */
+function fakeModel(delayMs = 0, gates = new Map<string, Promise<void>>()) {
   const spoken: { text: string; sid: number; cancelled: boolean }[] = [];
   let loads = 0;
+  let inFlight = 0;
+  let maxInFlight = 0;
   const loadModel = async (dir: string): Promise<Tts> => {
     loads++;
     expect(existsSync(join(dir, "model.onnx"))).toBe(true);
     return {
       sampleRate: 24_000,
       async generate(text, sid, keepGoing) {
-        await new Promise((r) => setTimeout(r, delayMs));
+        maxInFlight = Math.max(maxInFlight, ++inFlight);
+        await (gates.get(text) ?? new Promise((r) => setTimeout(r, delayMs)));
+        inFlight--;
         spoken.push({ text, sid, cancelled: !keepGoing() });
         return new Float32Array(text.length).fill(0.5);
       },
     };
   };
-  return { spoken, loadModel, loads: () => loads };
+  return { spoken, loadModel, loads: () => loads, maxInFlight: () => maxInFlight };
 }
 
-function makeEngine(options: { url?: string; delayMs?: number; idleMs?: number; modelsDir?: string } = {}) {
+/** A promise the test resolves when it likes. */
+function gate() {
+  let open!: () => void;
+  const promise = new Promise<void>((r) => (open = r));
+  return { promise, open };
+}
+
+function makeEngine(options: { url?: string; delayMs?: number; idleMs?: number; modelsDir?: string; gates?: Map<string, Promise<void>> } = {}) {
   const states: ReadAloudState[] = [];
-  const model = fakeModel(options.delayMs);
+  const model = fakeModel(options.delayMs, options.gates);
   const modelsDir = options.modelsDir ?? tempDir();
   const engine = new KokoroReadAloud({
     modelsDir,
@@ -98,20 +124,28 @@ describe("KokoroReadAloud", () => {
   });
 
   it("speaks one text at a time, in order", async () => {
-    const { engine, spoken } = makeEngine({ delayMs: 20 });
-    const results = await Promise.all(["A.", "Bb.", "Ccc."].map((t) => engine.speak(t, "af_heart", "r1")));
+    // The first takes longest: run at once, the others would finish first.
+    const slow = gate();
+    const { engine, spoken, maxInFlight } = makeEngine({ delayMs: 5, gates: new Map([["A.", slow.promise]]) });
+    const results = Promise.all(["A.", "Bb.", "Ccc."].map((t) => engine.speak(t, "af_heart", "p/r1")));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(spoken).toEqual([]);
+    slow.open();
+    expect((await results).map((w) => w.readUInt32LE(40) / 2)).toEqual([2, 3, 4]);
     expect(spoken.map((s) => s.text)).toEqual(["A.", "Bb.", "Ccc."]);
-    expect(results.map((w) => w.readUInt32LE(40) / 2)).toEqual([2, 3, 4]);
+    expect(maxInFlight()).toBe(1);
     engine.close();
   });
 
-  it("drops what's left of a reading when another one starts", async () => {
-    const { engine, spoken } = makeEngine({ delayMs: 30 });
-    await engine.speak("Warm up.", "af_heart", "r0");
+  it("drops what's left of a page's reading when the page starts another", async () => {
+    const speaking = gate();
+    const { engine, spoken } = makeEngine({ gates: new Map([["Old one.", speaking.promise]]) });
+    await engine.speak("Warm up.", "af_heart", "page/r0");
     // Caught as they're made: the waiting one is turned down before anything awaits it.
-    const old = [engine.speak("Old one.", "af_heart", "r1"), engine.speak("Old two.", "af_heart", "r1")].map((p) => p.then(() => null, (err: Error) => err.message));
-    await new Promise((r) => setTimeout(r, 5)); // "Old one." is being spoken.
-    const fresh = engine.speak("New.", "af_heart", "r2");
+    const old = [engine.speak("Old one.", "af_heart", "page/r1"), engine.speak("Old two.", "af_heart", "page/r1")].map((p) => p.then(() => null, (err: Error) => err.message));
+    await waitFor(() => engine["running"]?.text === "Old one.", "the first to be spoken");
+    const fresh = engine.speak("New.", "af_heart", "page/r2");
+    speaking.open();
     expect(await Promise.all(old)).toEqual([SUPERSEDED, SUPERSEDED]);
     expect((await fresh).readUInt32LE(40)).toBe("New.".length * 2);
     // The one being spoken was told to stop; the one waiting never started.
@@ -119,6 +153,43 @@ describe("KokoroReadAloud", () => {
       { text: "Old one.", sid: 3, cancelled: true },
       { text: "New.", sid: 3, cancelled: false },
     ]);
+    engine.close();
+  });
+
+  it("leaves another page's reading alone: two devices reading at once both finish", async () => {
+    const speaking = gate();
+    const { engine, spoken } = makeEngine({ gates: new Map([["Phone one.", speaking.promise]]) });
+    const phone = [engine.speak("Phone one.", "af_heart", "phone/r1"), engine.speak("Phone two.", "af_heart", "phone/r1")];
+    await waitFor(() => engine["running"]?.text === "Phone one.", "the phone's first to be spoken");
+    const mac = engine.speak("Mac one.", "af_heart", "mac/r7");
+    speaking.open();
+    await Promise.all([...phone, mac]);
+    expect(spoken.map((s) => [s.text, s.cancelled])).toEqual([
+      ["Phone one.", false],
+      ["Phone two.", false],
+      ["Mac one.", false],
+    ]);
+    expect(readingPage("phone/t:3:1")).toBe("phone");
+    engine.close();
+  });
+
+  it("isn't unloaded for being idle while the model downloads", async () => {
+    requests = [];
+    const { engine, states } = makeEngine({ url: "slow.tar.bz2", idleMs: 30 });
+    await engine.speak("Hi.", "af_heart", "p/r1");
+    expect(requests).toEqual(["/slow.tar.bz2"]);
+    expect(states.filter((s) => s.status === "idle")).toEqual([]);
+    engine.close();
+  });
+
+  it("keeps its download apart from voice input's, which clears its own cut-short ones", async () => {
+    const models = tempDir();
+    const { engine } = makeEngine({ url: "slow.tar.bz2", modelsDir: join(models, "read-aloud") });
+    const spoken = engine.speak("Hi.", "af_heart", "p/r1");
+    await waitFor(() => existsSync(join(models, "read-aloud", `${MODEL_NAME}.tar.bz2.part`)), "the download to start");
+    // What voice input does each time it loads its model.
+    removePartialDownloads(models);
+    expect((await spoken).toString("ascii", 0, 4)).toBe("RIFF");
     engine.close();
   });
 

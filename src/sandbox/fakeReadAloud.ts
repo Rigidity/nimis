@@ -5,7 +5,7 @@
 // --read-aloud-fail, every download fails halfway, as it would offline.
 
 import type { ReadAloudState, ReadAloudVoice } from "@shared/types";
-import { type ReadAloudEngine, SUPERSEDED } from "../main/readAloud";
+import { type ReadAloudEngine, readingPage, SUPERSEDED } from "../main/readAloud";
 import { wavFile } from "../main/speech";
 
 const FAKE_MODEL_BYTES = 350_000_000;
@@ -14,8 +14,8 @@ const RATE = 24_000;
 export class FakeReadAloud implements ReadAloudEngine {
   private current: ReadAloudState = { status: "idle" };
   private loading: Promise<void> | null = null;
-  /** The reading the last call was for; a call for another cancels the ones still waiting. */
-  private reading = "";
+  /** The reading each page's last call was for; a call for another cancels that page's ones still waiting. */
+  private readings = new Map<string, string>();
 
   constructor(
     private readonly emit: (state: ReadAloudState) => void,
@@ -32,10 +32,11 @@ export class FakeReadAloud implements ReadAloudEngine {
   }
 
   async speak(text: string, _voice: ReadAloudVoice, reading: string): Promise<Buffer> {
-    this.reading = reading;
+    const page = readingPage(reading);
+    this.readings.set(page, reading);
     await this.load();
     await sleep(this.delays.speak);
-    if (this.reading !== reading) throw new Error(SUPERSEDED);
+    if (this.readings.get(page) !== reading) throw new Error(SUPERSEDED);
     return wavFile(tone(Math.min(30, Math.max(0.5, text.length / 15))), RATE);
   }
 

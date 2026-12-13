@@ -40,12 +40,13 @@ class FakeAudio implements PlayerAudio {
 
 const tick = () => new Promise((r) => setTimeout(r, 5));
 
-function makePlayer(options: { fail?: (text: string) => boolean; speak?: () => Promise<string> } = {}) {
+function makePlayer(options: { fail?: (text: string) => boolean; speak?: () => Promise<string>; page?: string; mediaSession?: MediaSession } = {}) {
   const audio = new FakeAudio();
   const spoken: { text: string; reading: string }[] = [];
   const errors: unknown[] = [];
   const released: string[] = [];
   const player = new ReadAloudPlayer({
+    page: options.page ?? "page",
     speak: options.speak ?? (async (text, _voice, reading) => {
       spoken.push({ text, reading });
       if (options.fail?.(text)) throw new Error(`couldn't speak ${text}`);
@@ -56,6 +57,7 @@ function makePlayer(options: { fail?: (text: string) => boolean; speak?: () => P
     audioUrl: (b64) => `url:${b64}`,
     releaseUrl: (url) => released.push(url),
     onError: (err) => errors.push(err),
+    mediaSession: options.mediaSession,
   });
   return { player, audio, spoken, errors, released };
 }
@@ -211,5 +213,58 @@ describe("ReadAloudPlayer", () => {
     player.togglePause();
     await tick();
     expect(audio.played).toEqual(["silence", "url:Hi."]);
+  });
+
+  it("keeps the lock screen's state in step with every pause and play, and answers its controls", async () => {
+    const handlers = new Map<string, () => void>();
+    const session = { playbackState: "none", metadata: null, setActionHandler: (action: string, h: () => void) => handlers.set(action, h) } as unknown as MediaSession;
+    const { player, audio } = makePlayer({ mediaSession: session });
+    player.read(reply(1, long));
+    await tick();
+    expect(session.playbackState).toBe("playing");
+    player.togglePause();
+    expect(session.playbackState).toBe("paused");
+    handlers.get("play")!();
+    await tick();
+    expect(session.playbackState).toBe("playing");
+    audio.pause(); // A call takes the audio.
+    await tick();
+    expect(session.playbackState).toBe("paused");
+    handlers.get("play")!();
+    await tick();
+    expect([session.playbackState, audio.paused]).toEqual(["playing", false]);
+    handlers.get("pause")!();
+    expect([session.playbackState, audio.paused]).toEqual(["paused", true]);
+    handlers.get("play")!();
+    handlers.get("nexttrack")!();
+    await tick();
+    expect(player.getState().index).toBe(1);
+    handlers.get("previoustrack")!();
+    await tick();
+    expect(player.getState().index).toBe(0);
+    handlers.get("stop")!();
+    expect([session.playbackState, player.getState().reading]).toEqual(["none", null]);
+  });
+
+  it("names each reading after its page, so the Mac only replaces this page's", async () => {
+    const { player, spoken } = makePlayer({ page: "phone" });
+    player.read(reply(1, "Hi."));
+    await tick();
+    expect(spoken[0]!.reading).toMatch(/^phone\//);
+  });
+
+  it("stops reading a thread that's gone, and drops its replies waiting", async () => {
+    const { player, audio } = makePlayer();
+    player.read(reply(1, "First."));
+    player.read({ ...reply(2, "Other thread."), threadId: "u" }, { queue: true });
+    player.read(reply(3, "Third."), { queue: true });
+    await tick();
+    player.forget("t");
+    await tick();
+    expect(player.getState().reading?.threadId).toBe("u");
+    expect(player.getState().queued).toEqual([]);
+    expect(audio.src).toBe("url:Other thread.");
+    player.forget("u");
+    expect(player.getState().reading).toBeNull();
   });
 });

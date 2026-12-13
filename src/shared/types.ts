@@ -1612,8 +1612,9 @@ export interface NimisApi {
   /**
    * Speaks `text` (plain text, a sentence or a few; see speakable.ts) with `voice`, on this machine,
    * waiting for the model to be ready. Answers with base64 of a WAV file. `reading` names what it's
-   * part of: a call for another reading cancels the ones still waiting or being spoken for this one,
-   * so a reading that was stopped or replaced doesn't hold up the next.
+   * part of, as "<page>/<reading>": a call for another reading from the same page cancels that page's
+   * calls still waiting or being spoken for the others, so a reading that was stopped or replaced
+   * doesn't hold up the next. Other pages' (another device's) readings carry on.
    */
   readAloud(text: string, voice: ReadAloudVoice, reading: string): Promise<string>;
   /** Remote access from a phone or another computer (see src/main/remote.ts). Not available to remote devices themselves. */

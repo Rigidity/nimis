@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { DEFAULT_READ_ALOUD_PREFS, loadReadAloudPrefs, saveReadAloudPrefs, turnReplies } from "./readAloudView";
+import { DEFAULT_READ_ALOUD_PREFS, loadReadAloudPrefs, repliesToRead, saveReadAloudPrefs, turnReplies } from "./readAloudView";
 
 function events(...list: ThreadEvent[]): StoredEvent[] {
   return list.map((event, i) => ({ seq: i + 1, threadId: "t", at: 0, event }));
@@ -36,6 +36,28 @@ describe("turnReplies", () => {
   it("drops a turn cut off by a restart, and a reply without text", () => {
     const list = events(user(), reply("Before."), { kind: "resumed", covers: [] }, tool(), end(), user(), reply("   "), end());
     expect(turnReplies(list)).toEqual([]);
+  });
+});
+
+describe("repliesToRead", () => {
+  const r = (seq: number, ok = true) => ({ seq, text: `Reply ${seq}.`, ok });
+  const seen = (threadId: string, ...seqs: number[]) => ({ threadId, seqs: new Set(seqs) });
+
+  it("reads a reply that ends a turn after the thread was opened", () => {
+    expect(repliesToRead(seen("t", 1), "t", [r(1), r(4)])).toEqual([r(4)]);
+  });
+
+  it("reads nothing as a thread opens, or when another thread opens", () => {
+    expect(repliesToRead(null, "t", [r(1), r(2)])).toEqual([]);
+    expect(repliesToRead(seen("u", 1), "t", [r(1), r(2)])).toEqual([]);
+  });
+
+  it("reads nothing already seen, such as a reload of the same replies after a resync", () => {
+    expect(repliesToRead(seen("t", 1, 2), "t", [r(1), r(2)])).toEqual([]);
+  });
+
+  it("skips a turn that was stopped or failed", () => {
+    expect(repliesToRead(seen("t", 1), "t", [r(1), r(2, false), r(3)])).toEqual([r(3)]);
   });
 });
 

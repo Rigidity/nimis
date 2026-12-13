@@ -45,6 +45,8 @@ export interface PlayerAudio {
 }
 
 export interface PlayerDeps {
+  /** This page's id, unique to it: the Mac only lets a reading replace this page's others, not another device's. */
+  page: string;
   /** Speaks a piece on the Mac: base64 of a WAV file (NimisApi.readAloud). */
   speak(text: string, voice: ReadAloudVoice, reading: string): Promise<string>;
   createAudio(): PlayerAudio;
@@ -61,7 +63,6 @@ export interface PlayerDeps {
 
 /** How many pieces ahead of the one playing are spoken, so each is ready before the one before it ends. */
 const LOOKAHEAD = 2;
-
 
 export class ReadAloudPlayer {
   private state: PlayerState;
@@ -114,7 +115,7 @@ export class ReadAloudPlayer {
   read(reply: { threadId: string; seq: number; title: string; text: string }, { queue = false } = {}): void {
     const pieces = speechPieces(speakableText(reply.text));
     if (!pieces.length) return;
-    const reading: Reading = { id: `${reply.threadId}:${reply.seq}:${++this.count}`, threadId: reply.threadId, seq: reply.seq, title: reply.title, pieces };
+    const reading: Reading = { id: `${this.deps.page}/${reply.threadId}:${reply.seq}:${++this.count}`, threadId: reply.threadId, seq: reply.seq, title: reply.title, pieces };
     if (queue && this.state.reading) {
       const same = (r: Reading) => r.threadId === reply.threadId && r.seq === reply.seq;
       if (!same(this.state.reading) && !this.state.queued.some(same)) this.set({ queued: [...this.state.queued, reading] });
@@ -153,7 +154,13 @@ export class ReadAloudPlayer {
   stop(): void {
     this.clear();
     this.set({ reading: null, index: 0, loading: false, paused: false, queued: [] });
-    this.updateSession();
+  }
+
+  /** Drops a thread that's gone: stops reading it, and what of it was waiting. */
+  forget(threadId: string): void {
+    const queued = this.state.queued.filter((r) => r.threadId !== threadId);
+    if (queued.length !== this.state.queued.length) this.set({ queued });
+    if (this.state.reading?.threadId === threadId) this.next();
   }
 
   private start(reading: Reading, queued: Reading[]): void {
@@ -174,7 +181,6 @@ export class ReadAloudPlayer {
     this.audio?.pause();
     this.playing = null;
     this.set({ index, loading: true });
-    this.updateSession();
     let url: string;
     try {
       url = await this.piece(reading, index);
@@ -194,7 +200,6 @@ export class ReadAloudPlayer {
     audio.playbackRate = this.state.prefs.rate;
     this.set({ loading: false });
     if (!this.state.paused) await this.playAudio();
-    this.updateSession();
   }
 
   private async playAudio(): Promise<void> {
@@ -267,7 +272,10 @@ export class ReadAloudPlayer {
   }
 
   private set(patch: Partial<PlayerState>): void {
-    this.state = { ...this.state, ...patch };
+    const before = this.state;
+    this.state = { ...before, ...patch };
+    // The lock screen follows every change, a pause from anywhere included, or it would offer Pause on paused audio.
+    if (this.state.reading !== before.reading || this.state.index !== before.index || this.state.paused !== before.paused) this.updateSession();
     for (const listener of this.listeners) listener();
   }
 }

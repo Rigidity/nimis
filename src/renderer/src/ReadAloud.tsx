@@ -1,6 +1,7 @@
 import { LoaderCircle, Pause, Play, SkipBack, SkipForward, Square, Volume2, X } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { READ_ALOUD_VOICES, type ReadAloudState, type ReadAloudVoice } from "@shared/types";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
+import { toBase64, wavBytes } from "@shared/pcm";
+import { type BackendEvent, READ_ALOUD_VOICES, type ReadAloudState, type ReadAloudVoice } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
@@ -8,17 +9,21 @@ import { showError } from "./errors";
 import { SettingRow } from "./FormParts";
 import { OptionSelect } from "./OptionSelect";
 import { type PlayerState, ReadAloudPlayer } from "./readAloudPlayer";
-import { READ_ALOUD_RATES, rateLabel, type TurnReply } from "./readAloudView";
+import { useModelState } from "./modelState";
+import { READ_ALOUD_RATES, repliesToRead, type SeenReplies, type TurnReply } from "./readAloudView";
 
 /** The page's player, playing through an audio element and speaking through window.nimis. */
 export const player = new ReadAloudPlayer({
+  // Not crypto.randomUUID(): a phone on the Mac's Tailscale address over plain HTTP isn't a secure context, which it needs.
+  page: Math.random().toString(36).slice(2),
   speak: (text, voice, reading) => window.nimis.readAloud(text, voice, reading),
   createAudio: () => {
     const audio = new Audio();
     audio.preload = "auto";
     return audio;
   },
-  silence: silentWav(),
+  // A tenth of a second, at 8 kHz.
+  silence: `data:audio/wav;base64,${toBase64(wavBytes(new Float32Array(800), 8_000))}`,
   audioUrl: (b64) => {
     const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
     return URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
@@ -29,53 +34,21 @@ export const player = new ReadAloudPlayer({
   onError: showError,
 });
 
-/** A tenth of a second of silence as a WAV file's data: address: 8 kHz mono 16-bit, all zeros. */
-function silentWav(): string {
-  const samples = 800;
-  const view = new DataView(new ArrayBuffer(44 + samples * 2));
-  const text = (at: number, s: string) => [...s].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
-  text(0, "RIFF");
-  view.setUint32(4, 36 + samples * 2, true);
-  text(8, "WAVEfmt ");
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true); // PCM
-  view.setUint16(22, 1, true); // mono
-  view.setUint32(24, 8_000, true);
-  view.setUint32(28, 16_000, true); // bytes per second
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  text(36, "data");
-  view.setUint32(40, samples * 2, true);
-  return `data:audio/wav;base64,${btoa(String.fromCharCode(...new Uint8Array(view.buffer)))}`;
-}
-
 export function usePlayer(): PlayerState {
   return useSyncExternalStore(player.subscribe, player.getState);
 }
 
+// A reading of a thread that's deleted stops, and its replies waiting are dropped.
+window.nimis.onEvent((e) => e.type === "thread-deleted" && player.forget(e.threadId));
+
 /** Where Read aloud's model is, kept up to date. */
 export function useReadAloudState(): ReadAloudState {
-  const [state, setState] = useState<ReadAloudState>({ status: "idle" });
-  useEffect(() => {
-    // Bumped by each read and each event: an event is newer than whatever an earlier read returns.
-    let version = 0;
-    const load = () => {
-      const mine = ++version;
-      void window.nimis.readAloudState().then((s) => mine === version && setState(s), () => {});
-    };
-    const off = window.nimis.onEvent((e) => {
-      if (e.type === "read-aloud-updated") {
-        version++;
-        setState(e.state);
-      }
-      // Events may have been missed while a paired device was disconnected.
-      if (e.type === "resync") load();
-    });
-    load();
-    return off;
-  }, []);
-  return state;
+  return useModelState(readModelState, modelFromEvent, IDLE);
 }
+
+const IDLE: ReadAloudState = { status: "idle" };
+const readModelState = () => window.nimis.readAloudState();
+const modelFromEvent = (e: BackendEvent) => (e.type === "read-aloud-updated" ? e.state : undefined);
 
 /** What the model is doing, while that's what a reading waits on. */
 function modelProgressText(state: ReadAloudState): string | null {
@@ -92,8 +65,7 @@ function modelProgressText(state: ReadAloudState): string | null {
  * on a touch screen, and always while it's being read.
  */
 export function ReadAloudButton({ threadId, title, reply }: { threadId: string; title: string; reply: TurnReply }) {
-  const state = usePlayer();
-  const current = state.reading?.threadId === threadId && state.reading.seq === reply.seq;
+  const current = useIsReading(threadId, reply.seq);
   return (
     <Button
       variant="ghost"
@@ -115,8 +87,13 @@ export function ReadAloudButton({ threadId, title, reply }: { threadId: string; 
  * Reads each reply that ends a turn in the open thread as it arrives, when this device has auto-read
  * on. Replies already there when the thread opens aren't read; one arriving mid-reading waits its turn.
  */
+/** Whether the reply at `seq` in `threadId` is being read. Re-renders only when that changes, not on every step of the reading. */
+function useIsReading(threadId: string, seq: number): boolean {
+  return useSyncExternalStore(player.subscribe, useCallback(() => player.isReading(threadId, seq), [threadId, seq]));
+}
+
 export function useAutoRead(threadId: string, title: string, replies: TurnReply[], enabled: boolean): void {
-  const seen = useRef<{ threadId: string; seqs: Set<number> } | null>(null);
+  const seen = useRef<SeenReplies>(null);
   const titleRef = useRef(title);
   titleRef.current = title;
   useEffect(() => {
@@ -126,10 +103,8 @@ export function useAutoRead(threadId: string, title: string, replies: TurnReply[
     }
     const before = seen.current;
     seen.current = { threadId, seqs: new Set(replies.map((r) => r.seq)) };
-    if (before?.threadId !== threadId || !player.getState().prefs.autoRead) return;
-    for (const reply of replies) {
-      if (reply.ok && !before.seqs.has(reply.seq)) player.read({ threadId, seq: reply.seq, title: titleRef.current, text: reply.text }, { queue: true });
-    }
+    if (!player.getState().prefs.autoRead) return;
+    for (const reply of repliesToRead(before, threadId, replies)) player.read({ threadId, seq: reply.seq, title: titleRef.current, text: reply.text }, { queue: true });
   }, [threadId, replies, enabled]);
 }
 
@@ -143,7 +118,8 @@ export function ReadAloudBar({ threadId, onOpenThread }: { threadId: string; onO
   const { reading, index, loading, paused, queued, prefs } = state;
   if (!reading) return null;
   const waiting = loading ? modelProgressText(model) : null;
-  const elsewhere = reading.threadId !== threadId;
+  // The voice sample in Settings is no thread's.
+  const elsewhere = reading.threadId !== threadId && reading.threadId !== SAMPLE.threadId;
   return (
     <div className="mb-2 rounded-xl border bg-muted/40 p-1.5 shadow-sm" aria-label="Read aloud">
       <div className="flex items-center gap-1">
@@ -174,7 +150,7 @@ export function ReadAloudBar({ threadId, onOpenThread }: { threadId: string; onO
         <OptionSelect
           pill
           label="Speed"
-          options={READ_ALOUD_RATES.map((r) => ({ value: String(r), label: rateLabel(r) }))}
+          options={READ_ALOUD_RATES.map((r) => ({ value: String(r), label: `${r}×` }))}
           value={String(prefs.rate)}
           onChange={(v) => player.setPrefs({ rate: Number(v) })}
         />
@@ -186,12 +162,13 @@ export function ReadAloudBar({ threadId, onOpenThread }: { threadId: string; onO
   );
 }
 
-const SAMPLE = "Hi, I'm the voice nimis reads replies with. I finished the change, and all the tests pass.";
+/** The voice sample Settings plays: a reading of no thread's. */
+const SAMPLE = { threadId: "", seq: -1, title: "Voice sample", text: "Hi, I'm the voice nimis reads replies with. I finished the change, and all the tests pass." };
 
 /** Settings' rows for this device's Read aloud choices: the voice, and auto-read. They apply at once. */
 export function ReadAloudDeviceSettings() {
-  const { prefs, reading } = usePlayer();
-  const sampling = reading?.threadId === "" && reading.seq === -1;
+  const { prefs } = usePlayer();
+  const sampling = useIsReading(SAMPLE.threadId, SAMPLE.seq);
   return (
     <>
       <SettingRow id="read-aloud-voice" title="Voice" description="On this device. Each device you use nimis on picks its own.">
@@ -209,7 +186,7 @@ export function ReadAloudDeviceSettings() {
             variant="outline"
             size="sm"
             className="shrink-0"
-            onClick={() => (sampling ? player.stop() : player.read({ threadId: "", seq: -1, title: "Voice sample", text: SAMPLE }))}
+            onClick={() => (sampling ? player.stop() : player.read(SAMPLE))}
           >
             {sampling ? <Square /> : <Play />}
             {sampling ? "Stop" : "Try it"}
@@ -227,8 +204,12 @@ export function ReadAloudDeviceSettings() {
           id="read-aloud-auto"
           checked={prefs.autoRead}
           onCheckedChange={(v) => {
-            // A tap: lets the page play the next reply without one, as a phone requires.
-            if (v === true) player.unlock();
+            // A tap: lets the page play the next reply without one, as a phone requires. And the
+            // model's fetched now, so the first reply doesn't wait on the download.
+            if (v === true) {
+              player.unlock();
+              window.nimis.prepareReadAloud().catch(showError);
+            }
             player.setPrefs({ autoRead: v === true });
           }}
         />

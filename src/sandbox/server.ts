@@ -164,7 +164,7 @@ const speech = args.fake
 const emitReadAloud = (state: ReadAloudState) => emit({ type: "read-aloud-updated", state });
 const readAloud = args.fake
   ? new FakeReadAloud(emitReadAloud, undefined, args["read-aloud-fail"])
-  : new KokoroReadAloud({ modelsDir: join(dir, "models"), emit: emitReadAloud });
+  : new KokoroReadAloud({ modelsDir: join(dir, "models", "read-aloud"), emit: emitReadAloud });
 const handlers = createHandlers(backend, {
   // Browsers can't open a native folder picker; the HTTP bridge asks for a path and passes it to addProject.
   pickDirectory: async () => null,

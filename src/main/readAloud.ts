@@ -21,7 +21,8 @@ export interface ReadAloudEngine {
   prepare(): void;
   /**
    * Speaks `text` with `voice`, loading the model first if needed, as a WAV file. A call for another
-   * `reading` cancels the calls for any other that are waiting or being spoken (see NimisApi.readAloud).
+   * `reading` from the same page cancels that page's calls for other readings that are waiting or
+   * being spoken (see NimisApi.readAloud and readingPage).
    */
   speak(text: string, voice: ReadAloudVoice, reading: string): Promise<Buffer>;
   /** Stops any work and frees the model. */
@@ -47,8 +48,21 @@ const IDLE_MS = 10 * 60_000;
 
 export const SUPERSEDED = "Read aloud moved on to another reading.";
 
+/**
+ * The page a reading is from: the part of its id before the first "/". Each page (the Mac's window,
+ * a phone) plays its own readings, so one only replaces readings from the same page, never another
+ * device's.
+ */
+export function readingPage(reading: string): string {
+  const at = reading.indexOf("/");
+  return at < 0 ? reading : reading.slice(0, at);
+}
+
 export interface KokoroReadAloudOptions {
-  /** Where the model is kept, in a folder of its own. */
+  /**
+   * Where the model is kept: a folder of Read aloud's own, since each engine clears what's left of
+   * its own downloads cut short (`*.part`) from its folder.
+   */
   modelsDir: string;
   emit: (state: ReadAloudState) => void;
   /** Where the model's archive is downloaded from. */
@@ -96,10 +110,11 @@ export class KokoroReadAloud implements ReadAloudEngine {
     const sid = READ_ALOUD_VOICES.find((v) => v.value === voice)?.sid;
     if (sid === undefined) return Promise.reject(new Error(`"${voice}" isn't one of the voices nimis offers.`));
     if (text.length > MAX_SPEAK_CHARS) return Promise.reject(new Error(`Read aloud speaks at most ${MAX_SPEAK_CHARS} characters at a time.`));
-    // Whatever's left of another reading was stopped or replaced: don't make this one wait on it.
-    for (const job of this.queue.filter((j) => j.reading !== reading)) job.reject(new Error(SUPERSEDED));
-    this.queue = this.queue.filter((j) => j.reading === reading);
-    if (this.running && this.running.reading !== reading) this.running.cancelled = true;
+    // What's left of this page's other readings was stopped or replaced: don't make this one wait on it.
+    const replaced = (j: Job) => j.reading !== reading && readingPage(j.reading) === readingPage(reading);
+    for (const job of this.queue.filter(replaced)) job.reject(new Error(SUPERSEDED));
+    this.queue = this.queue.filter((j) => !replaced(j));
+    if (this.running && replaced(this.running)) this.running.cancelled = true;
     return new Promise<Buffer>((resolve, reject) => {
       this.queue.push({ text, sid, reading, cancelled: false, resolve, reject });
       void this.pump();
