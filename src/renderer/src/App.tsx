@@ -107,6 +107,7 @@ import { clockTime, timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
 import { type MessageFocus, Timeline } from "./Timeline";
 import { SearchField, SearchResults, useSearch } from "./Search";
 import { liveResults, resultMessage } from "./searchView";
+import { listenForStop } from "./stopShortcut";
 import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
 import { voiceShortcutLabel } from "./voice";
 import { insertIntoDraft, useSpeechState, VoiceInput } from "./VoiceInput";
@@ -1697,6 +1698,16 @@ const ThreadView = memo(function ThreadView({
     if (canSend && composer.current && !touchScreen() && !holdsKeys(document.activeElement)) focusAtEnd(composer.current);
   }, [canSend]);
 
+  // A queued turn can replace the current one without an idle render.
+  const lastMessage = events.findLast(({ event }) => event.kind === "user" || event.kind === "turn-end")?.seq;
+  useEffect(() => {
+    if (!busy || panels.shown !== "chat" || !chat.current || !composer.current) return;
+    return listenForStop(chat.current, composer.current, () => {
+      const id = toast("Press Esc again to stop this turn", { position: "top-center" });
+      return () => toast.dismiss(id);
+    }, () => void interruptThread(thread.id));
+  }, [busy, panels.shown, thread.id, lastMessage]);
+
   // Typing anywhere else in the thread goes to the composer, so you don't have to click it first.
   // Capture phase, so the control that had focus never acts on the key (see shouldFocusComposer).
   useEffect(() => {
@@ -1858,7 +1869,7 @@ const ThreadView = memo(function ThreadView({
       </header>
 
       {/* Kept mounted (its scroll, the composer's draft) while another tab hides it. Files dropped anywhere on it go to the composer. */}
-      <div ref={chat} className={cn("relative col-start-1 row-span-2 row-start-2 grid min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto]", panels.shown !== "chat" && "hidden")}>
+      <div ref={chat} tabIndex={-1} className={cn("relative col-start-1 row-span-2 row-start-2 grid min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto]", panels.shown !== "chat" && "hidden")}>
         <LinksContext.Provider value={linksContext}>
           <Profiler id="timeline" onRender={onProfilerRender}>
           <Timeline
