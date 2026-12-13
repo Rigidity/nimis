@@ -269,8 +269,8 @@ export function mayLink(name: string): boolean {
 /**
  * Links shown by a tool call that succeeded, given the text of its result. Only specific signals
  * count, never arbitrary output (a `gh pr list` would link dozens): `gh pr`/`gh issue` commands on
- * one PR or issue, PRs created individually or by a stack submission, GitHub MCP calls on one PR or issue, and Atlassian
- * MCP calls on one ticket. Only an Atlassian call teaches the Jira site: other output (a README, a
+ * one PR or issue, PRs created individually or by a stack submission, GitHub MCP calls on one PR or issue,
+ * and Atlassian MCP calls on one ticket. Only an Atlassian call teaches the Jira site: other output (a README, a
  * grep) can mention someone else's.
  */
 export function linksInToolCall(call: ToolCall, result: string, ctx: LinkContext): Detection {
@@ -339,13 +339,15 @@ function stackCreatedPrs(result: string, args: string[]): FoundLink[] {
 
 function ghCommandLinks(command: string, result: string, ctx: LinkContext): FoundLink[] {
   const links: FoundLink[] = [];
+  const submissions: string[][] = [];
   for (const words of shellCommands(command)) {
     // gh must be the command itself (after any VAR=value assignments), not an argument to echo, say.
     const at = words.findIndex((w) => !/^\w+=/.test(w));
     if (at < 0 || !(words[at] === "gh" || words[at].endsWith("/gh"))) continue;
     const [group, sub] = [words[at + 1], words[at + 2]];
     if (group === "stack" && sub === "submit") {
-      links.push(...stackCreatedPrs(result, words.slice(at + 3)));
+      const args = words.slice(at + 3);
+      if (!args.includes("--help") && !args.includes("-h")) submissions.push(args);
       continue;
     }
     if (group !== "pr" && group !== "issue") continue;
@@ -391,6 +393,9 @@ function ghCommandLinks(command: string, result: string, ctx: LinkContext): Foun
     else if (n && repo) links.push({ ...githubLink(repo, kind, n), role, upgrades });
     // Anything else is a branch name, which says nothing about which PR without asking GitHub.
   }
+  // The shell combines output. A view may describe another layer, and with multiple
+  // submissions we cannot attribute individual creation lines to a set of flags.
+  if (submissions.length) return [...stackCreatedPrs(result, submissions.length === 1 ? submissions[0] : []), ...links];
   // What a single `gh pr view`/`gh issue view` printed describes that one item.
   if (links.length === 1) Object.assign(links[0], githubDetails(result));
   return links;
