@@ -337,6 +337,51 @@ describe("ReadAloudPlayer", () => {
     expect(errors).toEqual([]);
   });
 
+  it("supersedes old voice requests on the serial speaker and promotes the latest id", async () => {
+    const pending: { id: string; voice: string; resolve: (text: string) => void; reject: () => void }[] = [];
+    const { player, audio, errors } = makePlayer({ speak: async (text, voice, id) => {
+      if (text === "First.") return text;
+      // Like the Mac, only different reading ids from this page supersede pending jobs.
+      while (pending.length && pending[0]!.id !== id) pending.shift()!.reject();
+      return new Promise<string>((resolve, reject) => pending.push({ id, voice, resolve, reject }));
+    } });
+    player.read(reply(1, "First."), { queue: true });
+    player.read(reply(2, "Next."), { queue: true });
+    await tick();
+    const original = pending[0]!.id;
+    player.setPrefs({ voice: "af_bella" });
+    player.setPrefs({ voice: "af_heart" });
+    player.skip(1);
+    expect(pending).toHaveLength(1);
+    expect(pending[0]!.id).not.toBe(original);
+    expect(pending[0]).toMatchObject({ id: player.getState().reading!.id, voice: "af_heart" });
+    pending.shift()!.resolve("Next.");
+    await tick();
+    expect(audio.played).toEqual(["url:First.", "url:Next."]);
+    expect(errors).toEqual([]);
+  });
+
+  it("retries a promoted prefetch before its lookahead even across Back", async () => {
+    const calls: string[] = [];
+    let fail!: () => void;
+    const { player, audio, errors, music } = makePlayer({ speak: async (text) => {
+      calls.push(text);
+      if (calls.length === 2) await new Promise<void>((_, reject) => (fail = () => reject(new Error("late"))));
+      return text;
+    } });
+    player.read(reply(1, "First."), { queue: true });
+    player.read(reply(2, "Next.\n\nMiddle.\n\nLast."), { queue: true });
+    await tick();
+    player.skip(1);
+    player.skip(-1);
+    fail();
+    await tick();
+    expect(calls).toEqual(["First.", "Next.", "Next.", "Middle.", "Last."]);
+    expect(audio.played).toEqual(["url:First.", "url:Next."]);
+    expect(errors).toEqual([]);
+    expect(music).toEqual([true]);
+  });
+
   it("retries a failed prefetch only on demand", async () => {
     let attempts = 0;
     const { player, audio, errors } = makePlayer({ fail: (text) => text === "Next." && ++attempts === 1 });
@@ -353,7 +398,7 @@ describe("ReadAloudPlayer", () => {
     expect(audio.src).toBe("url:Next.");
   });
 
-  it("doesn't retry a pending prefetch that fails after promotion and stop", async () => {
+  it.each(["stop", "skip"])("doesn't retry a pending prefetch that fails after promotion and %s", async (action) => {
     let fail!: () => void;
     const speak = vi.fn(async (text: string) => {
       if (text === "Next.") await new Promise<void>((_, reject) => (fail = () => reject(new Error("late"))));
@@ -361,14 +406,15 @@ describe("ReadAloudPlayer", () => {
     });
     const { player, audio, errors, released } = makePlayer({ speak });
     player.read(reply(1, "First."), { queue: true });
-    player.read(reply(2, "Next."), { queue: true });
+    player.read(reply(2, "Next.\n\nLast."), { queue: true });
     await tick();
     player.skip(1);
-    player.stop();
+    if (action === "stop") player.stop();
+    else player.skip(1);
     fail();
     await tick();
-    expect(speak).toHaveBeenCalledTimes(2);
-    expect(audio.played).toEqual(["url:First."]);
+    expect(speak.mock.calls.filter(([text]) => text === "Next.")).toHaveLength(1);
+    expect(audio.played).toEqual(action === "stop" ? ["url:First."] : ["url:First.", "url:Last."]);
     expect(released).toEqual(["url:First."]);
     expect(errors).toEqual([]);
   });

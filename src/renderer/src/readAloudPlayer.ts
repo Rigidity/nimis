@@ -128,7 +128,13 @@ export class ReadAloudPlayer {
     const prefs = { ...this.state.prefs, ...patch };
     saveReadAloudPrefs(this.deps.storage, prefs);
     if (this.audio) this.audio.playbackRate = prefs.rate;
-    this.set({ prefs });
+    const head = this.prefetch?.reading;
+    if (head && prefs.voice !== this.state.prefs.voice) {
+      // A new id lets the Mac cancel the old voice instead of queuing behind it.
+      this.set({ prefs, queued: [{ ...head, id: this.readingId(head) }, ...this.state.queued.slice(1)] });
+    } else {
+      this.set({ prefs });
+    }
   }
 
   /**
@@ -146,6 +152,10 @@ export class ReadAloudPlayer {
     );
   }
 
+  private readingId({ threadId, seq }: Pick<Reading, "threadId" | "seq">): string {
+    return `${this.deps.page}/${threadId}:${seq}:${++this.count}`;
+  }
+
   /**
    * Reads a reply: at once, in place of whatever's being read, or (`queue`, for auto-read) after it
    * and what's already waiting. Call it from a tap or click unless it's queued.
@@ -155,7 +165,7 @@ export class ReadAloudPlayer {
     const pieces = speechPieces(speakableText(reply.text), (index) => paragraphStarts.add(index));
     if (!pieces.length) return;
     const reading: Reading = {
-      id: `${this.deps.page}/${reply.threadId}:${reply.seq}:${++this.count}`,
+      id: this.readingId(reply),
       threadId: reply.threadId,
       seq: reply.seq,
       title: reply.title,
@@ -267,12 +277,18 @@ export class ReadAloudPlayer {
     this.playing = null;
     this.set({ index, loading: true });
     this.trim();
+    // A promoted request might still need a retry. Keep that retry ahead of
+    // lookahead on the serial speaker, including when Back restarts piece zero.
+    const defer = index === 0 && (wav !== undefined || this.urls.has(0));
     const current = this.piece(reading, index, wav);
-    // The ones after it are asked for now too, after it, so the Mac speaks them straight after it.
-    for (let i = index + 1; i <= index + LOOKAHEAD && i < reading.pieces.length; i++) void this.piece(reading, i).catch(() => {});
+    const lookAhead = () => {
+      for (let i = index + 1; i <= index + LOOKAHEAD && i < reading.pieces.length; i++) void this.piece(reading, i).catch(() => {});
+    };
+    if (!defer) lookAhead();
     let url: string;
     try {
       url = await current;
+      if (defer && generation === this.generation) lookAhead();
       if (this.music) await this.music;
     } catch (err) {
       // A reading that was stopped or replaced meanwhile doesn't matter any more.
@@ -344,7 +360,7 @@ export class ReadAloudPlayer {
     // A speculative failure (including cancellation by Back) gets one normal attempt
     // on promotion. Never restart synthesis for a reading that's since been replaced.
     const source = wav?.catch((err) => {
-      if (reading !== this.state.reading) throw err;
+      if (reading !== this.state.reading || index !== this.state.index) throw err;
       return speak();
     }) ?? speak();
     const url = source.then((data) => this.deps.audioUrl(data));
@@ -421,9 +437,7 @@ export class ReadAloudPlayer {
   private set(patch: Partial<PlayerState>): void {
     const before = this.state;
     this.state = { ...before, ...patch };
-    if (this.prefetch && (this.prefetch.reading !== this.state.queued[0] || before.prefs.voice !== this.state.prefs.voice)) {
-      this.prefetch = undefined;
-    }
+    if (this.prefetch?.reading !== this.state.queued[0]) this.prefetch = undefined;
     this.prefetchNext();
     // The lock screen follows every change, a pause from anywhere included, or it would offer Pause on paused audio.
     if (this.state.reading !== before.reading || this.state.index !== before.index || this.state.paused !== before.paused) this.updateSession();
