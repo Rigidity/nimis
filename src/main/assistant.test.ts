@@ -182,6 +182,14 @@ describe("the assistant", () => {
       t.backend.shutdown();
     });
 
+    it("answers the voice shortcut with the formatted reply made speakable", async () => {
+      const t = await setUp();
+      await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      const answer = await t.backend.askAssistant("**[PR #42](https://github.com/x/y/pull/42)** landed.\n\n**All\nclear**");
+      expect(answer).toBe("You said: pull request 42 landed.\n\nAll clear.");
+      t.backend.shutdown();
+    });
+
     it("waits for a message queued behind a running turn, and answers with that message's reply", async () => {
       const t = await setUp();
       const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
