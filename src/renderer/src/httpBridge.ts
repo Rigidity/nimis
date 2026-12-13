@@ -220,6 +220,8 @@ export function installHttpBridge(): void {
     updateRemoteAccess: fn("updateRemoteAccess"),
     startRemotePairing: fn("startRemotePairing"),
     revokeRemoteDevice: fn("revokeRemoteDevice"),
+    createVoiceToken: fn("createVoiceToken"),
+    revokeVoiceToken: fn("revokeVoiceToken"),
     onEvent(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

@@ -101,7 +101,8 @@ import {
 } from "./links";
 import { NIMIS_NOTE, prActivity, prActivityMessage, withKnownConflicts } from "./prActivity";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
-import { ASSISTANT_TITLE, defaultAssistantFolder, handoffInNote, handoffOutNote, prepareAssistantFolder } from "./assistant";
+import { ASSISTANT_TITLE, clip, defaultAssistantFolder, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
+import { speakableText } from "@shared/speakable";
 import { addToWatchNote, isWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
 import { nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
@@ -625,6 +626,8 @@ export class Backend {
   private settleAfterTurn = new Set<string>();
   /** The assistant's new sessions on their way, with the provider and model each runs on (see startNewSession). */
   private handoffs = new Map<string, { provider: ProviderId; model: string; noteUuid: string | null }>();
+  /** Code following the events appended to threads, such as askAssistant waiting for a reply. */
+  private eventFollowers = new Set<(threadId: string, event: ThreadEvent) => void>();
   /** News for each watcher, gathered until the end of the current task and then sent as one note (see tellWatchers). */
   private watchNews = new Map<string, string[]>();
   /**
@@ -1600,6 +1603,62 @@ export class Backend {
     const url = normalizeNtfyTopic(topic);
     if (!url) throw new Error(url === "" ? "Enter an ntfy topic first." : `That isn't an ntfy topic. Use its address, like "https://ntfy.sh/your-topic", or just the topic's name; a user name and password go in the access token.`);
     await sendNtfy(url, token, { title: "nimis", message: "Notifications from your assistant will show up like this." }, this.options.fetch);
+  }
+
+  /**
+   * Sends the user's spoken message to the assistant (from the voice shortcut: see remote.ts) and waits
+   * up to `waitMs` for the turn answering it, returning its reply as text to read aloud. When the turn
+   * takes longer, the answer says so, and the reply goes to the user's phone through ntfy once it ends,
+   * if they've set that up.
+   */
+  async askAssistant(text: string, waitMs = VOICE_WAIT_MS): Promise<string> {
+    const assistant = this.store.listThreads().find((t) => t.assistant);
+    if (!assistant) throw new Error("The assistant isn't set up yet. Set it up in nimis first.");
+    const said = typeof text === "string" ? text.trim() : "";
+    if (!said) throw new Error("Nothing was said.");
+    // The message's turn: its uuid once it's sent (now, or from the queue), then the last thing said in it.
+    let uuid: string | null = null;
+    let reply = "";
+    let ended!: (outcome: { ok: boolean; reply: string }) => void;
+    const turn = new Promise<{ ok: boolean; reply: string }>((resolve) => (ended = resolve));
+    const follow = (threadId: string, event: ThreadEvent) => {
+      if (threadId !== assistant.id) return;
+      if (event.kind === "user") {
+        if (uuid === null && event.uuid && event.text === said) uuid = event.uuid;
+      } else if (uuid === null || ("agent" in event && event.agent)) return;
+      else if (event.kind === "reply") {
+        const words = replyText(event, "\n\n");
+        if (words.trim()) reply = words;
+      } else if (event.kind === "turn-end" && (!event.answers || event.answers.includes(uuid))) {
+        this.eventFollowers.delete(follow);
+        ended({ ok: event.ok, reply: speakableText(reply) });
+      }
+    };
+    this.eventFollowers.add(follow);
+    try {
+      this.sendMessage(assistant.id, said);
+    } catch (err) {
+      this.eventFollowers.delete(follow);
+      throw err;
+    }
+    let timer: NodeJS.Timeout | undefined;
+    const outcome = await Promise.race([turn, new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), waitMs)))]);
+    clearTimeout(timer);
+    if (outcome) return voiceAnswer(outcome);
+
+    // Too long to wait for: the reply goes to the phone when it comes, unless it never does (the thread was deleted, say).
+    const giveUp = setTimeout(() => this.eventFollowers.delete(follow), VOICE_FOLLOW_UP_MS);
+    giveUp.unref();
+    const push = this.getSettings().ntfyTopic;
+    void turn.then(async (late) => {
+      clearTimeout(giveUp);
+      const { ntfyTopic, ntfyToken } = this.getSettings();
+      if (!ntfyTopic) return;
+      await sendNtfy(ntfyTopic, ntfyToken, { title: "Assistant", message: clip(voiceAnswer(late), VOICE_PUSH_CHARS) }, this.options.fetch).catch((err: unknown) =>
+        console.warn(`[nimis] Couldn't send the assistant's reply to the phone: ${errorMessage(err)}`),
+      );
+    });
+    return push ? "Working on it. I'll send the answer to your phone." : "Working on it. The answer will be in nimis.";
   }
 
   /**
@@ -4461,6 +4520,7 @@ export class Backend {
     if (!this.store.hasThread(threadId)) return;
     const stored = this.store.appendEvent(threadId, event);
     this.emit({ type: "thread-event", event: stored });
+    for (const follow of this.eventFollowers) follow(threadId, event);
     return stored;
   }
 }

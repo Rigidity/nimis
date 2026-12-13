@@ -1365,6 +1365,8 @@ export interface RemoteAccessState {
   /** The one-time code a new device enters at /pair, while one is offered. */
   pairing: { code: string; expiresAt: number } | null;
   devices: RemoteDevice[];
+  /** The voice shortcut's token, when one has been made (see NimisApi.createVoiceToken). */
+  voice: { createdAt: number; lastUsedAt: number | null } | null;
   /** The id of the paired device that asked, when a paired device asked (never in events, which every device gets). */
   thisDevice?: string;
 }
@@ -1669,6 +1671,13 @@ export interface NimisApi {
   startRemotePairing(): Promise<RemoteAccessState>;
   /** Signs a paired device out (or every one, with null), closing its connections now. */
   revokeRemoteDevice(id: string | null): Promise<RemoteAccessState>;
+  /**
+   * Makes the token a voice shortcut (Siri's) sends its dictation to the assistant with, over remote
+   * access (POST /voice), replacing any earlier one. It's returned this once; nimis keeps only its hash.
+   */
+  createVoiceToken(): Promise<{ token: string; state: RemoteAccessState }>;
+  /** Turns the voice shortcut's token off. */
+  revokeVoiceToken(): Promise<RemoteAccessState>;
 
   /** The main process's and the machine's numbers since the last call, for the performance monitor. */
   perfStats(): Promise<MainPerfStats>;

@@ -1,12 +1,13 @@
-import { BellRing, RotateCcw, Sparkles } from "lucide-react";
+import { BellRing, Copy, KeyRound, Mic, RotateCcw, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 import { providerLabel } from "@shared/providers";
-import { type PermissionMode, type Settings, type Thread } from "@shared/types";
+import { type PermissionMode, type RemoteAccessState, type Settings, type Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
-import { showError } from "./errors";
+import { errorText, showError } from "./errors";
+import { timeAgoPhrase } from "./time";
 import { ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
 
 /**
@@ -151,6 +152,115 @@ export function PhoneNotificationsCard({ topic, token, onTopic, onToken }: { top
           <BellRing /> Send a test
         </Button>
       </div>
+    </Card>
+  );
+}
+
+/**
+ * Settings → Assistant: the voice shortcut's token (see NimisApi.createVoiceToken). A Siri Shortcut
+ * sends what the user says to the assistant over remote access and reads its reply aloud.
+ */
+export function VoiceShortcutCard() {
+  const [state, setState] = useState<RemoteAccessState | null>(null);
+  const [unavailable, setUnavailable] = useState<string | null>(null);
+  /** The token just made: shown this once. */
+  const [token, setToken] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    window.nimis.getRemoteAccess().then(setState, (err: unknown) => setUnavailable(errorText(err)));
+    return window.nimis.onEvent((e) => {
+      if (e.type === "remote-access-updated") setState(e.state);
+    });
+  }, []);
+  if (unavailable) return null;
+  if (!state) return null;
+
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true);
+    try {
+      await action();
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const make = () =>
+    run(async () => {
+      const made = await window.nimis.createVoiceToken();
+      setToken(made.token);
+      setState(made.state);
+    });
+  const turnOff = () =>
+    run(async () => {
+      setState(await window.nimis.revokeVoiceToken());
+      setToken(null);
+    });
+  const copy = (text: string) =>
+    navigator.clipboard.writeText(text).then(
+      () => toast.success("Copied."),
+      (err: unknown) => showError(err),
+    );
+  const address = `${state.url ?? "https://<your Mac's remote access address>"}/voice`;
+
+  return (
+    <Card className="gap-0 py-0">
+      <SettingRow
+        title="Voice shortcut"
+        description={
+          state.voice
+            ? `Made ${timeAgoPhrase(state.voice.createdAt)}, ${state.voice.lastUsedAt ? `last used ${timeAgoPhrase(state.voice.lastUsedAt)}` : "not used yet"}.`
+            : "Talk to the assistant through Siri, even with your phone locked: a Shortcut sends what you say and reads the reply aloud."
+        }
+        details={
+          <>
+            <p>It reaches nimis through remote access, so turn that on (Settings → Remote access) and reach it from your phone through Tailscale.</p>
+            <p>The Shortcut waits up to 50 seconds for the reply. When the assistant takes longer, Siri says so, and the reply comes as a phone notification once it's done (when phone notifications are set up).</p>
+            <p>The token only sends messages to the assistant; it can't do anything else in nimis.</p>
+          </>
+        }
+      >
+        <div className="flex items-center gap-2">
+          {state.voice && (
+            <Button size="sm" variant="ghost" onClick={() => void turnOff()} disabled={busy}>
+              Turn off
+            </Button>
+          )}
+          <Button size="sm" variant="outline" onClick={() => void make()} disabled={busy}>
+            <KeyRound /> {state.voice ? "New token" : "Make a token"}
+          </Button>
+        </div>
+      </SettingRow>
+      {!state.enabled && state.voice && <p className="border-t px-4.5 py-3 text-xs text-warning">Remote access is off, so the shortcut can't reach nimis. Turn it on in Settings → Remote access.</p>}
+      {token && (
+        <div className="flex flex-col gap-3 border-t px-4.5 py-3.5 text-sm">
+          <p className="text-muted-foreground">Copy the token now: nimis won't show it again. A new token replaces this one.</p>
+          <div className="flex items-center gap-2">
+            <Input readOnly className="font-mono text-xs" value={token} onFocus={(e) => e.target.select()} aria-label="Voice token" />
+            <Button size="sm" variant="outline" onClick={() => void copy(token)}>
+              <Copy /> Copy
+            </Button>
+          </div>
+          <div>
+            <p className="mb-1.5 flex items-center gap-1.5 font-medium">
+              <Mic className="size-4" /> In the Shortcuts app, make a shortcut named what you'll say to Siri (“Ask nimis”), with:
+            </p>
+            <ol className="ml-5 list-decimal space-y-1 text-muted-foreground">
+              <li>
+                <span className="text-foreground">Dictate Text</span>.
+              </li>
+              <li>
+                <span className="text-foreground">Get Contents of URL</span>: <code className="font-mono text-xs break-all">{address}</code>, method POST, a header <code className="font-mono text-xs">Authorization</code> of <code className="font-mono text-xs">Bearer</code> and the token, and a JSON request body with a <code className="font-mono text-xs">text</code> field set to the Dictated Text.
+              </li>
+              <li>
+                <span className="text-foreground">Speak Text</span>, with the Contents of URL.
+              </li>
+            </ol>
+            <p className="mt-1.5 text-xs text-muted-foreground">Use the address your phone reaches nimis at: your Mac's tailscale serve address, or the Tailnet address remote access shows.</p>
+          </div>
+        </div>
+      )}
     </Card>
   );
 }

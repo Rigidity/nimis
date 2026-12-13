@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 import { makeBackend, makeClone, tempDir, waitFor } from "../test/helpers";
 import { PROVIDERS } from "@shared/providers";
 import { autoSettles } from "@shared/types";
+import { speakableText } from "@shared/speakable";
+import { replyText } from "@shared/types";
 import { ASSISTANT_BRIEFING } from "./assistant";
 import { nimisMcp } from "./mcp";
 
@@ -146,6 +148,52 @@ describe("the assistant", () => {
     expect(t.sent[1]).toMatchObject({ url: "https://ntfy.example.com/", body: { topic: "other" } });
     await expect(t.backend.testNotification("", "")).rejects.toThrow(/Enter an ntfy topic/);
     t.backend.shutdown();
+  });
+
+  describe("the voice shortcut", () => {
+    const lastReply = (t: Awaited<ReturnType<typeof setUp>>, id: string) => {
+      const replies = t.backend.getEvents(id).flatMap((e) => (e.event.kind === "reply" && !e.event.agent && replyText(e.event).trim() ? [replyText(e.event, "\n\n")] : []));
+      return speakableText(replies.at(-1) ?? "");
+    };
+
+    it("sends what was said to the assistant and answers with its reply, to read aloud", async () => {
+      const t = await setUp();
+      await expect(t.backend.askAssistant("hello")).rejects.toThrow(/isn't set up/);
+      const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      await expect(t.backend.askAssistant("   ")).rejects.toThrow(/Nothing was said/);
+
+      const answer = await t.backend.askAssistant("  hello  ");
+      expect(t.backend.getEvents(assistant.id).find((e) => e.event.kind === "user")?.event).toMatchObject({ text: "hello" });
+      expect(answer).toBe(lastReply(t, assistant.id));
+      expect(answer.length).toBeGreaterThan(0);
+      t.backend.shutdown();
+    });
+
+    it("waits for a message queued behind a running turn, and answers with that message's reply", async () => {
+      const t = await setUp();
+      const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      t.backend.sendMessage(assistant.id, "slow");
+      await waitFor(() => t.statusOf(assistant.id) === "running", "a slow turn");
+      const answer = await t.backend.askAssistant("hello", 30_000);
+      const texts = t.backend.getEvents(assistant.id).flatMap((e) => (e.event.kind === "user" ? [e.event.text] : []));
+      expect(texts).toEqual(["slow", "hello"]);
+      expect(answer).toBe(lastReply(t, assistant.id));
+      t.backend.shutdown();
+    }, 20_000);
+
+    it("says it's working on a long turn, and sends the reply to the phone when it ends", async () => {
+      const t = await setUp();
+      const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      expect(await t.backend.askAssistant("slow", 100)).toBe("Working on it. The answer will be in nimis.");
+      await waitFor(() => t.idle(assistant.id), "the slow turn");
+      expect(t.sent).toEqual([]);
+
+      await t.backend.updateSettings({ ntfyTopic: "nimis-test" });
+      expect(await t.backend.askAssistant("slow again", 100)).toBe("Working on it. I'll send the answer to your phone.");
+      await waitFor(() => t.sent.length === 1, "the reply on the phone");
+      expect(t.sent[0]!.body).toMatchObject({ topic: "nimis-test", title: "Assistant", message: lastReply(t, assistant.id) });
+      t.backend.shutdown();
+    }, 30_000);
   });
 
   describe("new sessions", () => {

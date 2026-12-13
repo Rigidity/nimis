@@ -75,7 +75,7 @@ import { shortcutFor, shortcutLabel } from "./shortcuts";
 import { ChangeCounts, ChangesPanel, useChangesPanel } from "./ChangesPanel";
 import { type PanelChange, type PanelId, type PanelState, panelActionLabel, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelPlacement, useThreadTab } from "./panelLayout";
 import { useChangeTotals } from "./changeTotals";
-import { AssistantCard, PhoneNotificationsCard } from "./Assistant";
+import { AssistantCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
 import { ActivitySummary } from "./ActivitySummary";
 import { useAttentionAlerts, useWindowFocused } from "./alerts";
 import { Badge } from "@/components/ui/badge";
@@ -2891,7 +2891,12 @@ function SettingsView({
         return <RemoteAccessCard />;
       case "assistant": {
         const assistant = threads.find((t) => t.assistant);
-        return <AssistantCard settings={settings} assistant={assistant} home={projects.find((p) => p.assistant)?.path} onOpenThread={onOpenThread} />;
+        return (
+          <>
+            <AssistantCard settings={settings} assistant={assistant} home={projects.find((p) => p.assistant)?.path} onOpenThread={onOpenThread} />
+            {assistant && <VoiceShortcutCard />}
+          </>
+        );
       }
       default: {
         const unhandled: never = current;

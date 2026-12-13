@@ -6,7 +6,7 @@
 
 import type { ReadAloudVoice } from "@shared/types";
 import { loadReadAloudPrefs, type ReadAloudPrefs, saveReadAloudPrefs } from "./readAloudView";
-import { speakableText, speechPieces } from "./speakable";
+import { speakableText, speechPieces } from "@shared/speakable";
 
 /** A reply being read. */
 export interface Reading {

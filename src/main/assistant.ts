@@ -69,3 +69,24 @@ export function handoffInNote(watching: LedgerEntry[]): string {
     : "You aren't watching any threads.";
   return `${NIMIS_NOTE} this is a new session for you; the last one's conversation isn't carried over. Read your notes in notes/ to pick up where it left off. ${ledger}\n\nOnce you're up to speed, wait for the user: a line saying you're ready is enough.`;
 }
+
+/** How long the voice shortcut waits for the assistant's reply before answering that it's working on it (see Backend.askAssistant). */
+export const VOICE_WAIT_MS = 50_000;
+/** How long a reply that came too late to speak is still sent to the user's phone. */
+export const VOICE_FOLLOW_UP_MS = 2 * 60 * 60_000;
+/** ntfy takes messages up to 4 KB; a reply sent there is cut to this many characters. */
+export const VOICE_PUSH_CHARS = 3_500;
+
+/** What the voice shortcut says when a turn ended without a reply, or failed. */
+export function voiceAnswer(outcome: { ok: boolean; reply: string }): string {
+  if (outcome.ok) return outcome.reply || "Done.";
+  return outcome.reply ? `${outcome.reply} (The assistant's turn didn't finish.)` : "The assistant's turn didn't finish. Check nimis for what went wrong.";
+}
+
+/** Cuts `text` to `max` characters at a word, with an ellipsis. */
+export function clip(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max - 1);
+  const space = cut.lastIndexOf(" ");
+  return `${space > max / 2 ? cut.slice(0, space) : cut}…`;
+}
