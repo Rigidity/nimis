@@ -805,6 +805,20 @@ export interface Schedule {
 /** What the user sets on a schedule. An empty name is filled in from the prompt. */
 export type ScheduleInput = Pick<Schedule, "projectId" | "name" | "prompt" | "when" | "threadId" | "workspace" | "model" | "permissionMode" | "effort">;
 
+/**
+ * How much of the gh user's hourly GitHub GraphQL rate limit is left, as GitHub said when nimis last
+ * checked linked issues and PRs. The limit is shared with the user's own gh and their agents' gh calls.
+ */
+export interface GitHubRateLimit {
+  /** Points per hour. */
+  limit: number;
+  remaining: number;
+  /** When the hour's points come back (ms since the epoch, GitHub's clock). */
+  resetAt: number;
+  /** When GitHub said so. */
+  at: number;
+}
+
 /** Plan usage by provider, for the providers that have reported it. */
 export type ProviderUsage = Partial<Record<ProviderId, PlanUsage>>;
 
@@ -1201,6 +1215,8 @@ export type BackendEvent =
   /** A template or snippet was added, changed or deleted, or went with its project. */
   | { type: "templates-changed" }
   | { type: "usage-updated"; provider: ProviderId; usage: PlanUsage }
+  /** GitHub said how much of its GraphQL rate limit is left (see GitHubRateLimit). Not persisted. */
+  | { type: "github-rate-limit-updated"; rateLimit: GitHubRateLimit }
   /** Building nimis from a branch made progress (desktop app only; not persisted). */
   | { type: "relaunch-updated"; state: RelaunchState }
   | { type: "queue-updated"; queue: ThreadQueue }
@@ -1486,6 +1502,8 @@ export interface NimisApi {
 
   /** Each provider's plan usage as last reported; a provider none of whose sessions has reported any is left out. */
   getUsage(): Promise<ProviderUsage>;
+  /** What GitHub last said is left of its GraphQL rate limit, or null if nimis hasn't asked it anything since it started. */
+  getGitHubRateLimit(): Promise<GitHubRateLimit | null>;
   /** Usage history: the turns that finished at or after `since` (ms since the epoch), oldest first. */
   getUsageHistory(since: number): Promise<TurnUsage[]>;
 

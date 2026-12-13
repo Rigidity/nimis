@@ -3742,11 +3742,25 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
+  it("tells the UI what GitHub says is left of its rate limit", async () => {
+    const t = await ghProject();
+    expect(t.backend.getGitHubRateLimit()).toBeNull();
+    const resetAt = Date.now() + 60_000;
+    t.github.rateLimit = { limit: 5000, remaining: 4321, resetAt };
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open" });
+    const id = await t.start("review PR #1", "local");
+    await waitFor(() => t.link(id, "acme/app#1")?.title === "One", "a check");
+    expect(t.backend.getGitHubRateLimit()).toMatchObject({ limit: 5000, remaining: 4321, resetAt });
+    const sent = t.events.flatMap((e) => (e.type === "github-rate-limit-updated" ? [e.rateLimit] : []));
+    expect(sent.at(-1)).toEqual(t.backend.getGitHubRateLimit());
+    t.backend.shutdown();
+  });
+
   it("checks less often, and no PR more often, while little of the GraphQL rate limit is left", async () => {
     const t = await ghProject({ githubPollIntervalMs: 40, githubBusyPollIntervalMs: 10, githubLowQuotaPollIntervalMs: 1500 });
     const status = { head: "a", checks: "pending" as const, failed: [], running: 1, review: null, unresolved: 0, conflicts: false };
     t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open", status });
-    t.github.rateLimit = { remaining: 500, resetAt: Date.now() + 60_000 };
+    t.github.rateLimit = { limit: 5000, remaining: 500, resetAt: Date.now() + 60_000 };
     const id = await t.start("review PR #1", "local");
     await waitFor(() => t.link(id, "acme/app#1")?.pr?.running === 1, "a check");
     // Its checks run, but the timer waits the long interval, not the quick or usual one.
@@ -3755,7 +3769,7 @@ describe("link status and auto-settle", () => {
     await new Promise((r) => setTimeout(r, 250));
     expect(t.github.queries.length).toBe(count);
     // Plenty left again: back to quick looks once the timer next looks.
-    t.github.rateLimit = { remaining: 4500, resetAt: Date.now() + 60_000 };
+    t.github.rateLimit = { limit: 5000, remaining: 4500, resetAt: Date.now() + 60_000 };
     await waitFor(() => t.github.queries.length > count, "the long interval to end", 4000);
     const after = t.github.queries.length;
     await waitFor(() => t.github.queries.length >= after + 3, "quick looks again", 500);

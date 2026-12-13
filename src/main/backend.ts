@@ -101,7 +101,7 @@ import { NIMIS_NOTE, prActivity, prActivityMessage, withKnownConflicts } from ".
 import { nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import type { PromptTemplate, TemplateInput } from "@shared/templates";
-import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, type ProviderUsage, type TaskEvent, type TaskType, MIN_VIEWPORT_WIDTH } from "@shared/types";
+import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, type ProviderUsage, type GitHubRateLimit, type TaskEvent, type TaskType, MIN_VIEWPORT_WIDTH } from "@shared/types";
 import { type Awaitable, type BrowserHost, browserPartition } from "./browser";
 import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
@@ -679,7 +679,7 @@ export class Backend {
     github: GitHub = new GhCli(),
     private options: BackendOptions = {},
   ) {
-    this.githubAsker = new GitHubAsker(github, () => this.now());
+    this.githubAsker = new GitHubAsker(github, () => this.now(), (rateLimit) => this.emit({ type: "github-rate-limit-updated", rateLimit }));
     this.images = options.imagesDir ? new ImageFiles(options.imagesDir) : null;
     this.changes = new ChangeTracker(store, emit, options.changesDelayMs);
     for (const provider of PROVIDER_IDS) {
@@ -1115,6 +1115,11 @@ export class Backend {
 
   getUsage(): ProviderUsage {
     return { ...this.usage };
+  }
+
+  /** What GitHub last said is left of its GraphQL rate limit (see GitHubRateLimit), or null if it hasn't said since nimis started. */
+  getGitHubRateLimit(): GitHubRateLimit | null {
+    return this.githubAsker.quota;
   }
 
   /** The usage history since `since`, oldest first (see TurnUsage). */

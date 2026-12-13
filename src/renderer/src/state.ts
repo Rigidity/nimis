@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { ApprovalRequest, Project, ProviderUsage, Settings, StoredEvent, TaskCounts, Thread, ThreadQueue } from "@shared/types";
+import type { ApprovalRequest, GitHubRateLimit, Project, ProviderUsage, Settings, StoredEvent, TaskCounts, Thread, ThreadQueue } from "@shared/types";
 import type { PromptTemplate } from "@shared/templates";
 import { taskCount } from "./activity";
 import { timelineSync } from "./mergeEvents";
@@ -20,6 +20,8 @@ export function useBackendState() {
   /** Every template and snippet, global and per project. */
   const [templates, setTemplates] = useState<PromptTemplate[]>([]);
   const [usage, setUsage] = useState<ProviderUsage>({});
+  /** What GitHub last said is left of its GraphQL rate limit, once nimis has asked it something. */
+  const [githubRateLimit, setGitHubRateLimit] = useState<GitHubRateLimit | null>(null);
   /** Threads whose title is being generated right now. */
   const [titling, setTitling] = useState<ReadonlySet<string>>(new Set());
   /** Threads whose session is compacting its conversation right now. */
@@ -50,6 +52,8 @@ export function useBackendState() {
       void api.listTemplates().then(setTemplates);
       // Per provider: one that reported while this was loading is newer than what it loaded (but not one from before a resync).
       void api.getUsage().then((loaded) => setUsage((live) => (resync ? { ...live, ...loaded } : { ...loaded, ...live })));
+      // A reading that arrived while this was loading is newer than what it loaded.
+      void api.getGitHubRateLimit().then((loaded) => setGitHubRateLimit((live) => (live && (!loaded || live.at >= loaded.at) ? live : loaded)));
       void api.titlingThreads().then((ids) => setTitling(new Set(ids)));
       compactingLive.clear();
       void api.compactingThreads().then((ids) =>
@@ -94,6 +98,9 @@ export function useBackendState() {
           break;
         case "usage-updated":
           setUsage((u) => ({ ...u, [e.provider]: e.usage }));
+          break;
+        case "github-rate-limit-updated":
+          setGitHubRateLimit(e.rateLimit);
           break;
         case "thread-titling":
           setTitling((s) => toggled(s, e.threadId, e.titling));
@@ -163,7 +170,7 @@ export function useBackendState() {
     });
   };
 
-  return { projects, threads, approvals, titling, compacting, tasks, settings, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads };
+  return { projects, threads, approvals, titling, compacting, tasks, settings, usage, githubRateLimit, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads };
 }
 
 /** A thread's timeline, loaded once and then appended to from live events. */

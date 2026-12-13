@@ -96,6 +96,7 @@ const api: NimisApi = {
   placeBrowser: call("placeBrowser"),
   setBrowserViewport: call("setBrowserViewport"),
   getUsage: call("getUsage"),
+  getGitHubRateLimit: call("getGitHubRateLimit"),
   getUsageHistory: call("getUsageHistory"),
   getSettings: call("getSettings"),
   providerStatus: call("providerStatus"),

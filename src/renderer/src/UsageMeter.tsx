@@ -4,6 +4,7 @@ import { PROVIDER_IDS, type ProviderId, providerLabel } from "@shared/providers"
 import {
   describeUsageStop,
   formatPercent,
+  type GitHubRateLimit,
   type PlanUsage,
   type ProviderUsage,
   tightestWindow,
@@ -16,7 +17,7 @@ import {
 } from "@shared/types";
 import { cn } from "@/lib/utils";
 import { timeAgoPhrase, timeUntil, useMinuteTick } from "./time";
-import { ProviderLogo } from "./ProviderLogo";
+import { GitHubLogo, ProviderLogo } from "./ProviderLogo";
 import { TopBarHoverCard } from "./TopBarHoverCard";
 import { describePace, type Pace, windowPace } from "./usagePace";
 
@@ -181,6 +182,74 @@ function ProviderMeter({
         <ChartColumn className="size-3.5" />
         Usage history
       </button>
+    </TopBarHoverCard>
+  );
+}
+
+/** Below this many points left, nimis checks linked PRs less often (LOW_QUOTA in src/main/github.ts). */
+const GITHUB_LOW_QUOTA = 1000;
+
+/**
+ * How much of the gh user's hourly GitHub GraphQL rate limit is used, as GitHub said when nimis last
+ * checked linked issues and PRs, and how long until it resets; nothing until nimis has asked GitHub
+ * anything. Once the reset time passes, it shows the limit as unused until the next check says otherwise.
+ */
+export function GitHubRateMeter({ rateLimit }: { rateLimit: GitHubRateLimit | null }) {
+  useMinuteTick();
+  const [open, setOpen] = useState(false);
+  if (!rateLimit) return null;
+  const now = Date.now();
+  const reset = now >= rateLimit.resetAt;
+  const remaining = reset ? rateLimit.limit : Math.max(0, rateLimit.remaining);
+  const window: UsageWindow = {
+    id: "github",
+    utilization: 1 - remaining / rateLimit.limit,
+    resetsAt: rateLimit.resetAt,
+    status: remaining === 0 ? "rejected" : "allowed",
+  };
+  const resets = reset ? null : timeUntil(rateLimit.resetAt);
+  const left = `${remaining.toLocaleString()} of ${rateLimit.limit.toLocaleString()} points left`;
+  const label = [`GitHub API rate limit: ${formatPercent(window.utilization)} used, ${left}.`, resets && `Resets in ${resets}.`].filter(Boolean).join(" ");
+  return (
+    <TopBarHoverCard
+      label={label}
+      open={open}
+      onOpenChange={setOpen}
+      contentClassName="w-76 p-3.5"
+      trigger={
+        <>
+          <GitHubLogo />
+          {/* On a phone, only the logo and the percentage, so it fits beside the plan meters. */}
+          <Bar window={window} pace={null} className="w-14 max-md:hidden" />
+          <span className={cn("w-8 text-right font-medium max-md:w-auto", tone(window).text)}>{formatPercent(window.utilization)}</span>
+          {resets && (
+            <span className="flex items-center gap-1 max-md:hidden" title="Until the limit resets">
+              <TimerReset className="size-3" />
+              {resets}
+            </span>
+          )}
+        </>
+      }
+    >
+      <div className="mb-3 text-sm font-medium">GitHub API rate limit</div>
+      <div className="flex flex-col gap-1.5">
+        <div className="flex items-baseline justify-between text-xs">
+          <span className="font-medium">GraphQL, hourly</span>
+          <span className={cn("tabular-nums", tone(window).text)}>{formatPercent(window.utilization)} used</span>
+        </div>
+        <Bar window={window} pace={null} />
+        <div className="text-[11px] text-muted-foreground tabular-nums">{left}</div>
+        <div className="text-[11px] text-muted-foreground">{reset ? "Reset since the last check" : `Resets in ${resets}`}</div>
+      </div>
+      {!reset && remaining < GITHUB_LOW_QUOTA && (
+        <div className="mt-3 flex items-start gap-1.5 border-t pt-2.5 text-[11px] text-warning">
+          <OctagonPause className="mt-px size-3 shrink-0" />
+          <span>Under {GITHUB_LOW_QUOTA.toLocaleString()} points left: nimis checks linked PRs less often until the limit resets.</span>
+        </div>
+      )}
+      <div className="mt-3 border-t pt-2.5 text-[11px] text-muted-foreground">
+        Shared with your own gh and your agents' gh calls. Reported by GitHub {timeAgoPhrase(rateLimit.at)}, when nimis last checked linked issues and PRs.
+      </div>
     </TopBarHoverCard>
   );
 }

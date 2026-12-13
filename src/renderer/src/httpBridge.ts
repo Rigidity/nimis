@@ -187,6 +187,7 @@ export function installHttpBridge(): void {
     placeBrowser: fn("placeBrowser"),
     setBrowserViewport: fn("setBrowserViewport"),
     getUsage: fn("getUsage"),
+    getGitHubRateLimit: fn("getGitHubRateLimit"),
     getUsageHistory: fn("getUsageHistory"),
     getSettings: fn("getSettings"),
     providerStatus: fn("providerStatus"),

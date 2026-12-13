@@ -35,7 +35,7 @@ describe("buildQuery", () => {
     expect(query).toContain("n3: issueOrPullRequest(number: 3)");
     expect(query).toContain("h1: pullRequests(headRefName: $h1,");
     expect(query).not.toContain("evil");
-    expect(query).toMatch(/^query\(\$owner: String!, \$name: String!, \$h0: String!, \$h1: String!\) \{ rateLimit \{ remaining resetAt \} viewer \{ login \} repository\(owner: \$owner, name: \$name\)/);
+    expect(query).toMatch(/^query\(\$owner: String!, \$name: String!, \$h0: String!, \$h1: String!\) \{ rateLimit \{ limit remaining resetAt \} viewer \{ login \} repository\(owner: \$owner, name: \$name\)/);
   });
 
   it("refuses anything but a positive whole number", () => {
@@ -126,9 +126,11 @@ describe("parseAnswer", () => {
   it("reads what's left of the rate limit, if GitHub says", () => {
     const repo = { n5: { __typename: "Issue", number: 5, title: "Bug", state: "OPEN" } };
     const read = (rateLimit: unknown) => parseAnswer({ repo: "a/b", numbers: [5], heads: [] }, JSON.stringify({ data: { rateLimit, repository: repo } })).rateLimit;
-    expect(read({ remaining: 812, resetAt: "2026-12-11T18:00:00Z" })).toEqual({ remaining: 812, resetAt: Date.parse("2026-12-11T18:00:00Z") });
+    expect(read({ limit: 5000, remaining: 812, resetAt: "2026-12-11T18:00:00Z" })).toEqual({ limit: 5000, remaining: 812, resetAt: Date.parse("2026-12-11T18:00:00Z") });
     expect(read(null)).toBeUndefined();
-    expect(read({ remaining: 812, resetAt: "soon" })).toBeUndefined();
+    expect(read({ limit: 5000, remaining: 812, resetAt: "soon" })).toBeUndefined();
+    expect(read({ remaining: 812, resetAt: "2026-12-11T18:00:00Z" })).toBeUndefined();
+    expect(read({ limit: 0, remaining: 0, resetAt: "2026-12-11T18:00:00Z" })).toBeUndefined();
   });
 
   it("reads issues", () => {
@@ -213,9 +215,11 @@ describe("GitHubAsker", () => {
       },
     };
     let clock = 0;
-    const asker = new GitHubAsker(github, () => clock);
+    const quotas: unknown[] = [];
+    const asker = new GitHubAsker(github, () => clock, (q) => quotas.push(q));
     return {
       asker,
+      quotas,
       calls,
       signals,
       fail: (err: Error | null) => (fail = err),
@@ -230,10 +234,10 @@ describe("GitHubAsker", () => {
     const s = stub();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     expect(s.asker.lowOnQuota).toBe(false);
-    s.rateLimit({ remaining: 4000, resetAt: 1000 });
+    s.rateLimit({ limit: 5000, remaining: 4000, resetAt: 1000 });
     await ask(s.asker);
     expect(s.asker.lowOnQuota).toBe(false);
-    s.rateLimit({ remaining: 999, resetAt: 1000 });
+    s.rateLimit({ limit: 5000, remaining: 999, resetAt: 1000 });
     await ask(s.asker);
     expect(s.asker.lowOnQuota).toBe(true);
     // Said once, as it starts.
@@ -247,6 +251,21 @@ describe("GitHubAsker", () => {
     await ask(s.asker);
     expect(s.asker.lowOnQuota).toBe(true);
     warn.mockRestore();
+  });
+
+  it("keeps and reports what GitHub last said of the rate limit, and when", async () => {
+    const s = stub();
+    expect(s.asker.quota).toBeNull();
+    s.tick(50);
+    s.rateLimit({ limit: 5000, remaining: 4200, resetAt: 9000 });
+    await ask(s.asker);
+    expect(s.asker.quota).toEqual({ limit: 5000, remaining: 4200, resetAt: 9000, at: 50 });
+    expect(s.quotas).toEqual([s.asker.quota]);
+    // An answer that doesn't say reports nothing and keeps what was known.
+    s.rateLimit(undefined);
+    await ask(s.asker);
+    expect(s.quotas.length).toBe(1);
+    expect(s.asker.quota?.remaining).toBe(4200);
   });
 
   it("asks in batches of at most 50 numbers and 20 branches, and puts the answers together", async () => {

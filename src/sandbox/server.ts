@@ -99,6 +99,8 @@ const remote = new RemoteAccess({
   onChange: (state) => emit({ type: "remote-access-updated", state }),
 });
 const github = args.fake ? new FakeGitHub({ seed: true }) : undefined;
+// Most of the hour's points gone, so the top bar's GitHub meter shows a warning to look at.
+if (github) github.rateLimit = { limit: 5000, remaining: 1200, resetAt: Date.now() + 40 * 60_000 };
 if (args.fake) useFakeTranscriptFile(join(dir, "fake-transcripts.json"));
 // No Electron here to draw pages: the panel shows them in an iframe, and a stand-in answers the tools.
 // The fake agent browses this sandbox's own demo pages; runners are only made once it's listening, so `url` is set.

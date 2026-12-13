@@ -168,6 +168,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     setBrowserViewport: (threadId: string, viewport: BrowserViewport) => backend.setBrowserViewport(threadId, viewport),
 
     getUsage: () => backend.getUsage(),
+    getGitHubRateLimit: () => backend.getGitHubRateLimit(),
     getUsageHistory: (since: number) => backend.getUsageHistory(since),
     listSchedules: () => backend.listSchedules(),
     createSchedule: (input: ScheduleInput) => backend.createSchedule(input),

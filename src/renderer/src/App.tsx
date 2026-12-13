@@ -110,7 +110,7 @@ import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
 import { voiceShortcutLabel } from "./voice";
 import { insertIntoDraft, useSpeechState, VoiceInput } from "./VoiceInput";
 import { UsageHistoryView } from "./UsageHistoryView";
-import { UsageMeter, UsageStopBanner } from "./UsageMeter";
+import { GitHubRateMeter, UsageMeter, UsageStopBanner } from "./UsageMeter";
 import { onProfilerRender } from "./perfMonitor";
 import { PerfOverlay } from "./PerfOverlay";
 import { forkPoints } from "@shared/forks";
@@ -762,7 +762,7 @@ function Logo({ className }: { className?: string }) {
 }
 
 export function App() {
-  const { projects, threads, approvals, titling, compacting, tasks, settings, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
+  const { projects, threads, approvals, titling, compacting, tasks, settings, usage, githubRateLimit, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
   const sidebar = useSidebarWidth();
   const [view, setView] = useState<View>({ kind: "empty" });
   const narrow = useNarrow();
@@ -1007,6 +1007,7 @@ export function App() {
     <>
       <ActivitySummary threads={threads} projects={projects} tasks={tasks} isSeen={isSeen} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
       <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={() => setView({ kind: "usage-history" })} />
+      <GitHubRateMeter rateLimit={githubRateLimit} />
     </>
   );
 

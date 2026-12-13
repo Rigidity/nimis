@@ -1,5 +1,5 @@
 import type { GitHubState, PrStatus } from "@shared/types";
-import type { GitHub, GitHubAnswer, GitHubItem, GitHubQuery } from "../main/github";
+import type { GitHub, GitHubAnswer, GitHubItem, GitHubQuery, Quota } from "../main/github";
 
 /** An issue or PR in the fake GitHub; a PR may have a head branch, and checks and reviews. */
 export interface FakeItem extends Omit<GitHubItem, "pr"> {
@@ -31,8 +31,8 @@ export class FakeGitHub implements GitHub {
   readonly queries: GitHubQuery[] = [];
   /** Set to make every query fail with it, as gh does offline or logged out. */
   failWith: Error | null = null;
-  /** What it says is left of the rate limit, if anything. */
-  rateLimit: { remaining: number; resetAt: number } | null = null;
+  /** What it says of the rate limit, if anything. */
+  rateLimit: Quota | null = null;
   /** Set to hold answers back until it resolves, answering as things were when asked, like a slow network. */
   hold: Promise<void> | null = null;
 
