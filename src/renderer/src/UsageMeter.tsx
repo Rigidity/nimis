@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ChartColumn, Gauge, OctagonPause, TimerReset } from "lucide-react";
-import { agentName, PROVIDER_IDS, type ProviderId, providerLabel } from "@shared/providers";
+import { PROVIDER_IDS, type ProviderId, providerLabel } from "@shared/providers";
 import {
   describeUsageStop,
   formatPercent,
@@ -16,6 +16,7 @@ import {
 } from "@shared/types";
 import { cn } from "@/lib/utils";
 import { timeAgoPhrase, timeUntil, useMinuteTick } from "./time";
+import { ProviderLogo } from "./ProviderLogo";
 import { TopBarHoverCard } from "./TopBarHoverCard";
 import { describePace, type Pace, windowPace } from "./usagePace";
 
@@ -120,12 +121,13 @@ function ProviderMeter({
       trigger={
         <>
           {/*
-            On a phone, left out for room: the limit's name always, and with more than one provider, all
-            but the provider and the percentage (colored by how close the limit is), so the meters fit
-            beside each other. The card has the rest.
+            With more than one provider, the provider's logo says whose meter it is. On a phone, left out
+            for room: the limit's name always, and with more than one provider, all but the logo and the
+            percentage (colored by how close the limit is), so the meters fit beside each other. The card
+            has the rest.
           */}
-          {stop ? <OctagonPause className="size-3.5 text-destructive" /> : <Gauge className={cn("size-3.5", named && "max-md:hidden")} />}
-          {named && <span className="font-medium">{agentName(provider)}</span>}
+          {named ? <ProviderLogo provider={provider} /> : !stop && <Gauge className="size-3.5" />}
+          {stop && <OctagonPause className="size-3.5 text-destructive" />}
           <span className="max-md:hidden">{usageWindowLabel(tightest.id)}</span>
           <Bar window={tightest} pace={pace} className={cn("w-14", named && "max-md:hidden")} />
           <span className={cn("w-8 text-right font-medium", named && "max-md:w-auto", tone(tightest).text)}>{formatPercent(tightest.utilization)}</span>

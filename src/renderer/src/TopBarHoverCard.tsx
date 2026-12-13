@@ -1,5 +1,6 @@
 import { type ReactNode, useRef } from "react";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
+import { cn } from "@/lib/utils";
 
 /**
  * A button in the top bar that shows a card on hover, focus or click, so the card can be reached
@@ -10,6 +11,7 @@ export function TopBarHoverCard(props: {
   trigger: ReactNode;
   children: ReactNode;
   contentClassName?: string;
+  triggerClassName?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -19,7 +21,7 @@ export function TopBarHoverCard(props: {
       <HoverCardTrigger asChild>
         <button
           ref={trigger}
-          className="no-drag flex h-6 items-center gap-2 rounded-md px-2 text-xs text-muted-foreground tabular-nums hover:bg-accent hover:text-foreground"
+          className={cn("no-drag flex h-6 items-center gap-2 rounded-md px-2 text-xs text-muted-foreground tabular-nums hover:bg-accent hover:text-foreground", props.triggerClassName)}
           aria-label={props.label}
           onClick={() => props.onOpenChange(true)}
         >
