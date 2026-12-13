@@ -138,6 +138,7 @@ export function installHttpBridge(): void {
     createThread: fn("createThread"),
     createAssistant: fn("createAssistant"),
     assistantFolder: fn("assistantFolder"),
+    testNotification: fn("testNotification"),
     sendMessage: fn("sendMessage"),
     getQueue: fn("getQueue"),
     updateQueuedMessage: fn("updateQueuedMessage"),

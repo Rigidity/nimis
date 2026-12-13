@@ -1,10 +1,11 @@
-import { Sparkles } from "lucide-react";
+import { BellRing, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 import { providerLabel } from "@shared/providers";
 import { type PermissionMode, type Settings, type Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { toast } from "sonner";
 import { showError } from "./errors";
 import { ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
 
@@ -77,6 +78,50 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
       <div className="flex justify-end border-t px-4.5 py-3">
         <Button size="sm" onClick={() => void create()} disabled={creating}>
           <Sparkles /> Set up the assistant
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
+/**
+ * Settings → Notifications: the ntfy topic the assistant's notifications go to (see notify_user),
+ * with a test that sends one to the phone before the settings are saved.
+ */
+export function PhoneNotificationsCard({ topic, token, onTopic, onToken }: { topic: string; token: string; onTopic: (v: string) => void; onToken: (v: string) => void }) {
+  const [sending, setSending] = useState(false);
+  const test = async () => {
+    setSending(true);
+    try {
+      await window.nimis.testNotification(topic, token);
+      toast.success("Sent. It should be on your phone now.");
+    } catch (err) {
+      showError(err);
+    } finally {
+      setSending(false);
+    }
+  };
+  return (
+    <Card className="gap-0 py-0">
+      <SettingRow
+        id="ntfy-topic"
+        title="Phone notifications"
+        description="The ntfy topic the assistant notifies you on. Subscribe to it in the ntfy app."
+        details={
+          <>
+            <p>The assistant decides when something is worth a notification: work you asked for is done, or something needs you.</p>
+            <p>Anyone who knows a topic's name can read it on ntfy.sh, so make it hard to guess, or use your own ntfy server and an access token.</p>
+          </>
+        }
+      >
+        <Input id="ntfy-topic" className="font-mono text-xs" placeholder="https://ntfy.sh/your-topic" value={topic} onChange={(e) => onTopic(e.target.value)} />
+      </SettingRow>
+      <SettingRow id="ntfy-token" title="Access token" description="Only for a topic that needs one.">
+        <Input id="ntfy-token" type="password" className="font-mono text-xs" value={token} onChange={(e) => onToken(e.target.value)} />
+      </SettingRow>
+      <div className="flex justify-end border-t px-4.5 py-3">
+        <Button size="sm" variant="outline" onClick={() => void test()} disabled={sending || !topic.trim()}>
+          <BellRing /> Send a test
         </Button>
       </div>
     </Card>

@@ -75,7 +75,7 @@ import { shortcutFor, shortcutLabel } from "./shortcuts";
 import { ChangeCounts, ChangesPanel, useChangesPanel } from "./ChangesPanel";
 import { type PanelChange, type PanelId, type PanelState, panelActionLabel, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelPlacement, useThreadTab } from "./panelLayout";
 import { useChangeTotals } from "./changeTotals";
-import { AssistantCard } from "./Assistant";
+import { AssistantCard, PhoneNotificationsCard } from "./Assistant";
 import { ActivitySummary } from "./ActivitySummary";
 import { useAttentionAlerts, useWindowFocused } from "./alerts";
 import { Badge } from "@/components/ui/badge";
@@ -2434,7 +2434,7 @@ const SETTINGS_SECTIONS = [
   { id: "new-threads", label: "New threads", icon: MessageSquarePlus, description: "What new threads start with. Each thread can change them." },
   { id: "threads", label: "Threads", icon: MessagesSquare, description: "Naming, snoozing and cleaning up threads." },
   { id: "github", label: "GitHub & Jira", icon: GitPullRequest, description: "Linking threads to issues, PRs and tickets, and following up on them." },
-  { id: "notifications", label: "Notifications", icon: Bell, description: "When a thread finishes, fails or asks to approve a tool call." },
+  { id: "notifications", label: "Notifications", icon: Bell, description: "When a thread needs you, and the assistant's notifications to your phone." },
   { id: "usage", label: "Usage", icon: Gauge, description: "Plan limits, and where usage went." },
   { id: "voice", label: "Voice input", icon: Mic, description: "Talk into the composer. Transcribed on this computer; recordings never leave it." },
   { id: "read-aloud", label: "Read aloud", icon: Volume2, description: "Hear replies, on this computer or your phone. Spoken on this computer; replies never leave it." },
@@ -2756,23 +2756,26 @@ function SettingsView({
         );
       case "notifications":
         return (
-          <Card className="gap-0 py-0">
-            <SettingRow id="alert-sound" title="Play a sound" description="Not for the thread you're looking at." compact>
-              <Checkbox id="alert-sound" checked={draft.alertSound} onCheckedChange={(v) => set("alertSound", v === true)} />
-            </SettingRow>
-            <SettingRow id="alert-bounce" title="Bounce the Dock icon" description="Once, while you're in another app. Flashes the taskbar button on Windows and Linux." compact>
-              <Checkbox id="alert-bounce" checked={draft.alertBounce} onCheckedChange={(v) => set("alertBounce", v === true)} />
-            </SettingRow>
-            <SettingRow
-              id="alert-notify"
-              title="Show a notification"
-              description="While you're in another app. Approvals can be answered from it."
-              details="An approval's has Allow and Deny (Deny and Open when it can't show the whole call); a question's and the others have Open. Click one to open its thread; it goes once you open the thread in nimis."
-              compact
-            >
-              <Checkbox id="alert-notify" checked={draft.alertNotify} onCheckedChange={(v) => set("alertNotify", v === true)} />
-            </SettingRow>
-          </Card>
+          <>
+            <Card className="gap-0 py-0">
+              <SettingRow id="alert-sound" title="Play a sound" description="Not for the thread you're looking at." compact>
+                <Checkbox id="alert-sound" checked={draft.alertSound} onCheckedChange={(v) => set("alertSound", v === true)} />
+              </SettingRow>
+              <SettingRow id="alert-bounce" title="Bounce the Dock icon" description="Once, while you're in another app. Flashes the taskbar button on Windows and Linux." compact>
+                <Checkbox id="alert-bounce" checked={draft.alertBounce} onCheckedChange={(v) => set("alertBounce", v === true)} />
+              </SettingRow>
+              <SettingRow
+                id="alert-notify"
+                title="Show a notification"
+                description="While you're in another app. Approvals can be answered from it."
+                details="An approval's has Allow and Deny (Deny and Open when it can't show the whole call); a question's and the others have Open. Click one to open its thread; it goes once you open the thread in nimis."
+                compact
+              >
+                <Checkbox id="alert-notify" checked={draft.alertNotify} onCheckedChange={(v) => set("alertNotify", v === true)} />
+              </SettingRow>
+            </Card>
+            <PhoneNotificationsCard topic={draft.ntfyTopic} token={draft.ntfyToken} onTopic={(v) => set("ntfyTopic", v)} onToken={(v) => set("ntfyToken", v)} />
+          </>
         );
       case "usage":
         return (

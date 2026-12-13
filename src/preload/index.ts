@@ -47,6 +47,7 @@ const api: NimisApi = {
   createThread: call("createThread"),
   createAssistant: call("createAssistant"),
   assistantFolder: call("assistantFolder"),
+  testNotification: call("testNotification"),
   sendMessage: call("sendMessage"),
   getQueue: call("getQueue"),
   updateQueuedMessage: call("updateQueuedMessage"),

@@ -827,6 +827,13 @@ export interface Settings {
   voiceVocabulary: string;
   /** Whether replies can be read aloud (by a speech model on this machine), on every device. Each device picks its voice, speed and auto-read itself. */
   readAloud: boolean;
+  /**
+   * The ntfy topic the assistant's notifications go to (its full URL, on ntfy.sh or the user's own
+   * server), read by the ntfy app on their phone; empty for none (see notify_user).
+   */
+  ntfyTopic: string;
+  /** An access token for an ntfy topic that needs one; empty for none. */
+  ntfyToken: string;
 }
 
 export interface CreateThreadInput {
@@ -1444,6 +1451,8 @@ export interface NimisApi {
   createAssistant(input: CreateAssistantInput): Promise<Thread>;
   /** Where the assistant's home folder goes unless the user picks another: next to the worktrees folder. */
   assistantFolder(): Promise<string>;
+  /** Sends a test notification to the ntfy topic in Settings (saved or not), to check it reaches the phone. */
+  testNotification(topic: string, token: string): Promise<void>;
   /**
    * Sends the message, or queues it if the thread is busy (or other messages are waiting their turn).
    * The text can be empty when there are attachments.

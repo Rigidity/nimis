@@ -100,6 +100,7 @@ import {
   type ToolCall,
 } from "./links";
 import { NIMIS_NOTE, prActivity, prActivityMessage, withKnownConflicts } from "./prActivity";
+import { type Notification, normalizeNtfyTopic, sendNtfy } from "./ntfy";
 import { ASSISTANT_TITLE, defaultAssistantFolder, prepareAssistantFolder } from "./assistant";
 import { addToWatchNote, isWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
 import { nimisMcp, RELAUNCH_TOOL } from "./mcp";
@@ -316,6 +317,8 @@ export interface BackendOptions {
   countChangesOnStart?: boolean;
   /** Restarting nimis itself, where the host can (see relaunch.ts). Without it, relaunchApp fails. */
   relauncher?: AppRelauncher;
+  /** How notifications reach ntfy; tests and the sandbox catch them instead. */
+  fetch?: typeof fetch;
 }
 
 /** What the backend needs of the host's Relauncher. */
@@ -347,6 +350,8 @@ export const DEFAULT_SETTINGS: Settings = {
   cleanUpSettledAfterHours: 72,
   resumeOnLaunch: true,
   jiraSite: "",
+  ntfyTopic: "",
+  ntfyToken: "",
   autoLink: true,
   autoSettleMerged: DEFAULT_SETTLE_MERGED,
   notifyPrActivity: false,
@@ -1321,6 +1326,11 @@ export class Backend {
       if (choice !== undefined && choice !== CUSTOM_APP && !openPresets(key).some((p) => p.id === choice)) throw new Error(`"${choice}" isn't one of the ${key}s nimis offers.`);
       if (merged[key] === CUSTOM_APP && !merged[`${key}Command`].trim()) throw new Error(`Enter the ${key} command to use, or choose one of the ${key}s offered.`);
     }
+    if (patch.ntfyTopic !== undefined) {
+      const topic = normalizeNtfyTopic(patch.ntfyTopic);
+      if (topic === null) throw new Error(`"${patch.ntfyTopic}" isn't an ntfy topic. Use its address, like "https://ntfy.sh/your-topic", or just the topic's name.`);
+      patch = { ...patch, ntfyTopic: topic };
+    }
     let jiraSite: string | null = null;
     if (patch.jiraSite !== undefined) {
       jiraSite = normalizeJiraSite(patch.jiraSite);
@@ -1566,6 +1576,24 @@ export class Backend {
       void this.autoRetitle(id);
     }
     return thread;
+  }
+
+  /**
+   * Sends the user a notification on their phone, through the ntfy topic in Settings, for the
+   * assistant (the one thread that may: see notify_user).
+   */
+  async notifyUser(fromThread: string, n: Notification): Promise<void> {
+    if (!this.mustThread(fromThread).assistant) throw new Error("Only the assistant notifies the user. Your watchers hear about your turn when it ends.");
+    const { ntfyTopic, ntfyToken } = this.getSettings();
+    if (!ntfyTopic) throw new Error("The user hasn't set up phone notifications (an ntfy topic in Settings → Notifications), so this can't reach them. Say it in your reply instead.");
+    await sendNtfy(ntfyTopic, ntfyToken, n, this.options.fetch);
+  }
+
+  /** Sends a test notification to `topic`, for the user checking Settings before saving them. */
+  async testNotification(topic: string, token: string): Promise<void> {
+    const url = normalizeNtfyTopic(topic);
+    if (!url) throw new Error(url === "" ? "Enter an ntfy topic first." : `"${topic}" isn't an ntfy topic. Use its address, like "https://ntfy.sh/your-topic", or just the topic's name.`);
+    await sendNtfy(url, token, { title: "nimis", message: "Notifications from your assistant will show up like this." }, this.options.fetch);
   }
 
   /** Where the assistant's home folder goes unless the user picks another (see defaultAssistantFolder). */

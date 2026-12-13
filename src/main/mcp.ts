@@ -15,6 +15,7 @@ import type { Backend } from "./backend";
 import type { RelaunchTarget } from "./relaunch";
 import type { AgentToolCall, ToolServer } from "./runner";
 import { truncate } from "./titler";
+import { NOTIFY_PRIORITIES } from "./ntfy";
 import { WATCH_EVENT_DESCRIPTIONS, WATCH_EVENTS } from "./watches";
 
 /** The server's name in `mcpServers`, and so the middle of its tools' names. */
@@ -239,6 +240,19 @@ const TOOLS = {
     },
   }),
 
+  notify_user: def({
+    description:
+      "Sends the user a notification on their phone, for when something needs them or work they asked for is done and they may be away. They may read it on glasses or hear it, so keep it short: what happened and anything they need to do, in a sentence or two. Don't notify about routine progress; your replies are there for that. Only the assistant has this.",
+    shape: {
+      message: z.string().min(1).max(1000).describe("What to tell them, in a sentence or two."),
+      title: z.string().max(80).optional().describe("A few words that say what it's about."),
+      priority: z.enum(NOTIFY_PRIORITIES).optional().describe('"high" for something that needs them soon, "low" for news that can wait. Default "default".'),
+    },
+    run: async ({ backend, self }, { message, title, priority }) => {
+      await backend.notifyUser(self, { message, title, priority });
+      return "Sent.";
+    },
+  }),
   answer_question: def({
     description:
       'Answers the questions another thread asked (AskUserQuestion), as the user would. Only for a thread you watch for "needs-input"; get_thread lists its questions and their options under waitingFor. Answer every question: with an option\'s label (several, comma-separated, where it allows several), or your own words.',
@@ -409,7 +423,8 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
       // A relaunch builds for minutes and then waits for the user; Claude Code would move a call that
       // long to the background, ending the turn before the answer.
       keepInForeground: true,
-      tools: entries.map(([name, d]) => ({
+      // Only the assistant notifies the user (see Backend.notifyUser); other threads aren't offered it.
+      tools: entries.filter(([name]) => name !== "notify_user" || backend.listThreads().some((t) => t.id === threadId && t.assistant)).map(([name, d]) => ({
         name,
         description: d.description,
         shape: d.shape,

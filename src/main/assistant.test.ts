@@ -9,14 +9,20 @@ import { nimisMcp } from "./mcp";
 async function setUp() {
   const dir = tempDir();
   const { clone } = makeClone(dir);
-  const t = await makeBackend(dir);
+  /** What reached ntfy: each request's address and JSON body. */
+  const sent: { url: string; body: Record<string, unknown> }[] = [];
+  const fetch: typeof globalThis.fetch = async (url, init) => {
+    sent.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+    return new Response("{}", { status: 200 });
+  };
+  const t = await makeBackend(dir, { backend: { fetch } });
   const project = await t.backend.addProject(clone);
   const call = async (from: string, name: Parameters<ReturnType<typeof nimisMcp>["call"]>[0], input: Record<string, unknown> = {}) => {
     const result = await nimisMcp(t.backend, from).call(name, input);
     return { text: result.content[0].text, error: result.isError === true };
   };
   const idle = (id: string) => t.statusOf(id) === "idle" && !t.backend.getQueue(id).items.length;
-  return { ...t, dir, project, call, idle };
+  return { ...t, dir, project, call, idle, sent };
 }
 
 describe("the assistant", () => {
@@ -110,6 +116,33 @@ describe("the assistant", () => {
     expect(existsSync(join(full, ".git"))).toBe(false);
     await expect(t.backend.createAssistant({ provider: "codex" })).rejects.toThrow(/turned off/);
     expect(t.backend.listProjects().filter((p) => p.assistant)).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("notifies the user on their phone through ntfy, when it chooses to; no other thread can", async () => {
+    const t = await setUp();
+    const assistant = await t.backend.createAssistant({});
+    const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => t.results(other.id).length > 0 && t.idle(other.id), "the other thread's turn");
+    const tools = (id: string) => nimisMcp(t.backend, id).server().tools.map((tool) => tool.name);
+    expect(tools(assistant.id)).toContain("notify_user");
+    expect(tools(other.id)).not.toContain("notify_user");
+
+    // Not set up yet: the assistant is told to say it in its reply instead.
+    expect(await t.call(assistant.id, "notify_user", { message: "Done." })).toMatchObject({ error: true, text: expect.stringMatching(/hasn't set up phone notifications/) });
+    await expect(t.backend.updateSettings({ ntfyTopic: "not a topic" })).rejects.toThrow(/isn't an ntfy topic/);
+    await t.backend.updateSettings({ ntfyTopic: "jarvis-7f3k", ntfyToken: "tk_1" });
+    expect(t.backend.getSettings().ntfyTopic).toBe("https://ntfy.sh/jarvis-7f3k");
+
+    expect(await t.call(assistant.id, "notify_user", { title: "Parser", message: "The fix is merged.", priority: "high" })).toEqual({ error: false, text: "Sent." });
+    expect(t.sent).toEqual([{ url: "https://ntfy.sh/", body: { topic: "jarvis-7f3k", title: "Parser", message: "The fix is merged.", priority: 4 } }]);
+    expect(await t.call(other.id, "notify_user", { message: "Hi" })).toMatchObject({ error: true, text: expect.stringMatching(/Only the assistant/) });
+    expect(t.sent).toHaveLength(1);
+
+    // Settings' test goes to the topic typed, saved or not.
+    await t.backend.testNotification("https://ntfy.example.com/other", "");
+    expect(t.sent[1]).toMatchObject({ url: "https://ntfy.example.com/", body: { topic: "other" } });
+    await expect(t.backend.testNotification("", "")).rejects.toThrow(/Enter an ntfy topic/);
     t.backend.shutdown();
   });
 });
