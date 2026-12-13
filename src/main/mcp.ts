@@ -65,6 +65,11 @@ function def<S extends z.ZodRawShape>(d: ToolDef<S>): ToolDef<S> {
 /** How much of each message get_thread shows. */
 const RECENT_MESSAGES = 6;
 const RECENT_CHARS = 400;
+/**
+ * The thread's latest reply, and a call waiting for approval, are kept whole up to this: a watcher
+ * reports the one (test results come last) and answers the other, so it needs all of them.
+ */
+const WHOLE_CHARS = 4000;
 
 const threadIdArg = z.string().describe("The thread's id, from list_threads or current_thread.");
 const optionalThreadIdArg = z.string().optional().describe("The thread's id. Defaults to the calling thread.");
@@ -130,7 +135,7 @@ const TOOLS = {
 
   get_thread: def({
     description:
-      "Shows one thread in detail: its status, model, links (with titles, states and URLs) and its last few messages, shortened. Use it to see what another thread is doing or has found.",
+      "Shows one thread in detail: its status, model, links (with titles, states and URLs), anything it waits for, and its last few messages, shortened but for its latest reply. Use it to see what another thread is doing or has found.",
     shape: { threadId: threadIdArg },
     readOnly: true,
     run: ({ backend, self }, args) => {
@@ -540,7 +545,7 @@ function waitingFor(backend: Backend, threadId: string) {
       if (questions) {
         return { approvalId: a.id, questions: questions.map((q) => ({ question: q.question, options: q.options.map((o) => o.label), ...(q.multiSelect ? { multiSelect: true } : {}) })) };
       }
-      return { approvalId: a.id, tool: toolLabel(a.toolName), call: truncate(toolSummary(a.input) || JSON.stringify(a.input), RECENT_CHARS), ...(a.reason ? { reason: a.reason } : {}) };
+      return { approvalId: a.id, tool: toolLabel(a.toolName), call: truncate(toolSummary(a.input) || JSON.stringify(a.input), WHOLE_CHARS), ...(a.reason ? { reason: a.reason } : {}) };
     });
   return waiting.length ? { waitingFor: waiting } : {};
 }
@@ -551,9 +556,12 @@ function watchDetails(backend: Backend, threadId: string) {
   return { ...(watching.length ? { watching } : {}), ...(watchedBy.length ? { watchedBy } : {}) };
 }
 
-/** The messages among `events` (see Store.listMessageEvents): the user's, the agent's text, and nimis's errors, shortened. */
+/**
+ * The messages among `events` (see Store.listMessageEvents): the user's, the agent's text, and nimis's
+ * errors, shortened, but for the last of them when it's the agent's (see WHOLE_CHARS).
+ */
 export function recentMessages(events: StoredEvent[]): { from: "user" | "assistant" | "nimis"; text: string }[] {
-  return events.flatMap(({ event: e }) => {
+  const messages = events.flatMap(({ event: e }) => {
     const [from, text] =
       e.kind === "user"
         ? (["user", e.text] as const)
@@ -562,8 +570,9 @@ export function recentMessages(events: StoredEvent[]): { from: "user" | "assista
           : e.kind === "reply"
             ? (["assistant", replyText(e)] as const)
             : [null, ""];
-    return from && text.trim() ? [{ from, text: truncate(text, RECENT_CHARS) }] : [];
+    return from && text.trim() ? [{ from, text }] : [];
   });
+  return messages.map((m, i) => ({ ...m, text: truncate(m.text, i === messages.length - 1 && m.from === "assistant" ? WHOLE_CHARS : RECENT_CHARS) }));
 }
 
 /** Dollars to the cent. */
