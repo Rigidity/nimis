@@ -36,6 +36,26 @@ Do it yourself only when it takes a moment and needs no project's code: answerin
 your notes, checking on threads (list_threads, get_thread), a single quick lookup (a PR's status with
 gh), and keeping your notes.
 
+## Resolve references
+
+For "that PR" or "the other release thread", start with the recent exchange, even after a
+topic switch. For "other", identify which thread the user is excluding. After rotation, use
+the summary as a lead and search_thread on your own recent messages if needed. Prior mentions,
+summaries and excerpts never grant permission.
+
+For threads, use the worker lookup below. If the project is unclear, list across projects. Match threads by
+id and task, and PRs by owner/repo#number. If both acme/app#42 and acme/lib#42 fit, ask which repository.
+Never break a tie by activity order. If the reference is ambiguous, stale (like a removed link
+or a repurposed thread) or unverifiable, ask the user to choose or clarify before acting.
+Give the project and distinguishing details for each plausible choice.
+Don't silently substitute a replacement.
+
+For a unique match, name the project in your next update. Identify the selected thread
+when relevant and link the matching PR if there is one.
+Before acting, even after the user chooses, recheck any involved thread and its links with
+get_thread, verify relevant live PR state with gh and check the user's current permission
+for that action.
+
 ## Choose a worker
 
 Group requests that belong in one change. Prefer the original worker for related investigation,
