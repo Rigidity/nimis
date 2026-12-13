@@ -124,7 +124,8 @@ function ToolCall({ item, approval, live, threadId, who }: { item: ToolItem; app
         // An auto-rejected call is denied; its badge says so, and by what.
         status={(item.auto === "rejected" && <AutoAnsweredBadge auto="rejected" />) || (questions && questionStatus(state))}
       />
-      {otherThread && <ToolThreadLine threadId={otherThread} started={item.name === "mcp__nimis__create_thread"} />}
+      {otherThread && <ToolThreadLine threadId={otherThread} label={item.name === "mcp__nimis__create_thread" ? "Started" : "Thread"} />}
+      {item.answeredBy && <ToolThreadLine threadId={item.answeredBy} label={answeredLabel(!!questions, item.denied)} />}
       <ToolContent>
         {questions ? <QuestionList questions={questions} /> : <ToolInput input={item.input} code={command ?? patch} language={patch ? "diff" : "bash"} />}
         <ToolOutput output={output} errorText={item.result?.isError ? item.result.text : undefined} />
@@ -134,6 +135,12 @@ function ToolCall({ item, approval, live, threadId, who }: { item: ToolItem; app
       {approval && <PendingApproval request={approval} who={who} />}
     </Tool>
   );
+}
+
+/** What the thread in a tool call's "… by" line did: a watcher answered its approval or question. */
+function answeredLabel(question: boolean, denied: boolean): string {
+  if (question) return denied ? "Dismissed by" : "Answered by";
+  return denied ? "Denied by" : "Approved by";
 }
 
 /** A question waits for an answer, not an approval, and the user dismisses one rather than denying it. */

@@ -92,10 +92,10 @@ describe("thread watches", () => {
     await waitFor(() => t.notes(t.self).some((n) => n.includes(`(${failing}) failed`)), "the failure note");
 
     const asking = await t.child("run a tool", "default");
-    await waitFor(() => t.notes(t.self).some((n) => n.includes(`(${asking}) is waiting for approval to use Bash: "`)), "the approval note");
+    await waitFor(() => t.notes(t.self).some((n) => /is waiting for approval \S+ to use Bash: "/.test(n) && n.includes(`(${asking})`)), "the approval note");
 
     const questioning = await t.child("ask a question");
-    await waitFor(() => t.notes(t.self).some((n) => n.includes(`(${questioning}) is waiting for an answer to its question: "Which date library should I use?"`)), "the question note");
+    await waitFor(() => t.notes(t.self).some((n) => n.includes(`(${questioning}) is waiting for an answer to its question `) && n.includes(`: "Which date library should I use?"`)), "the question note");
 
     const slow = await t.start("hello");
     await t.call("watch_thread", { threadId: slow, events: ALL });
@@ -195,9 +195,9 @@ describe("thread watches", () => {
 
   it("tells watchers nothing about what nimis cut off by quitting, and starts no session at launch", async () => {
     const t = await setUp();
-    const child = await t.child("run a tool", "default");
-    await waitFor(() => t.backend.pendingApprovals().length === 1, "the child's approval");
-    await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "the approval note's turn");
+    // Not watched for approvals, so the fake coordinator leaves its approval waiting.
+    const child = await t.child("run a tool", "default", ["finished", "failed", "stopped"]);
+    await waitFor(() => t.backend.pendingApprovals().length === 1 && t.idle(t.self), "the child's approval");
     // Not resumed at launch: the child is cut off as nimis starts.
     await t.backend.updateSettings({ resumeOnLaunch: false });
     t.backend.shutdown();
@@ -206,7 +206,7 @@ describe("thread watches", () => {
     await sleep(200);
     expect(again.statusOf(child)).not.toBe("awaiting-approval");
     expect(again.runnerThreads).toEqual([]);
-    expect(again.backend.getEvents(t.self).flatMap((e) => (e.event.kind === "user" && isWatchNote(e.event.text) ? [e] : []))).toHaveLength(1);
+    expect(again.backend.getEvents(t.self).flatMap((e) => (e.event.kind === "user" && isWatchNote(e.event.text) ? [e] : []))).toHaveLength(0);
     again.backend.shutdown();
   });
 
@@ -388,7 +388,106 @@ describe("thread watches", () => {
     expect(isWatchNote(grown)).toBe(true);
     expect(grown).toContain(`- ${line}\n- "B" (t2) was stopped`);
     expect(isWatchNote(`${note} and more`)).toBe(false);
-    expect(watchLine({ id: "t", title: "T" }, { kind: "approval", toolName: "Bash", input: { command: "git push" } })).toBe('"T" (t) is waiting for approval to use Bash: "git push"');
-    expect(watchLine({ id: "t", title: "T" }, { kind: "approval", toolName: "mcp__nimis__list_threads", input: {} })).toBe('"T" (t) is waiting for approval to use nimis · list_threads.');
+    expect(watchLine({ id: "t", title: "T" }, { kind: "approval", approvalId: "a1", toolName: "Bash", input: { command: "git push" } })).toBe('"T" (t) is waiting for approval a1 to use Bash: "git push"');
+    expect(watchLine({ id: "t", title: "T" }, { kind: "approval", approvalId: "a2", toolName: "mcp__nimis__list_threads", input: {} })).toBe('"T" (t) is waiting for approval a2 to use nimis · list_threads.');
+  });
+});
+
+describe("answering a watched thread's approvals and questions", () => {
+  /** The approval or question `id` waits on now. */
+  const waiting = (t: Awaited<ReturnType<typeof setUp>>, id: string) => t.backend.pendingApprovals().find((a) => a.threadId === id);
+  /** The auto-answered events stored for a thread. */
+  const answers = (t: Awaited<ReturnType<typeof setUp>>, id: string) => t.backend.getEvents(id).flatMap((e) => (e.event.kind === "auto-answered" ? [e.event] : []));
+
+  it("lets a watcher allow or deny a tool call, recording which thread answered", async () => {
+    const t = await setUp();
+    // Watched for approvals by `other`, not the fake coordinator (which would answer itself).
+    const other = await t.start("hello");
+    const worker = await t.start("hello", "default");
+    await t.call("watch_thread", { threadId: worker, events: ["needs-input"] }, other);
+    t.backend.sendMessage(worker, "run a tool");
+    await waitFor(() => !!waiting(t, worker), "the approval");
+    const details = JSON.parse((await t.call("get_thread", { threadId: worker }, other)).text);
+    expect(details.waitingFor).toEqual([expect.objectContaining({ approvalId: waiting(t, worker)!.id, tool: "Bash", call: expect.any(String) })]);
+    expect((await t.call("answer_approval", { approvalId: waiting(t, worker)!.id, allow: true }, other)).text).toBe("Allowed its Bash call.");
+    await waitFor(() => t.results(worker).length === 2 && t.idle(worker), "the turn to finish");
+    expect(answers(t, worker)).toEqual([expect.objectContaining({ allowed: true, byThread: other })]);
+    expect(t.backend.getEvents(worker).some((e) => e.event.kind === "denied")).toBe(false);
+
+    t.backend.sendMessage(worker, "run a tool");
+    await waitFor(() => !!waiting(t, worker), "the second approval");
+    const toolUseId = waiting(t, worker)!.toolUseId;
+    expect((await t.call("answer_approval", { approvalId: waiting(t, worker)!.id, allow: false, message: "use the test script" }, other)).text).toBe("Denied its Bash call.");
+    await waitFor(() => t.results(worker).length === 3 && t.idle(worker), "the turn to finish");
+    expect(answers(t, worker)[1]).toMatchObject({ toolUseId, allowed: false, byThread: other });
+    const denial = t.backend.getEvents(worker).flatMap((e) => (e.event.kind === "tool-results" ? e.event.results : [])).find((r) => r.toolId === toolUseId);
+    expect(denial?.text).toContain(`Denied by the thread watching this one (${other}): use the test script`);
+    t.backend.shutdown();
+  });
+
+  it("lets a watcher answer or dismiss questions", async () => {
+    const t = await setUp();
+    const other = await t.start("hello");
+    const worker = await t.start("hello");
+    await t.call("watch_thread", { threadId: worker, events: ["needs-input"] }, other);
+    t.backend.sendMessage(worker, "ask a question");
+    await waitFor(() => !!waiting(t, worker), "the questions");
+    const { approvalId } = JSON.parse((await t.call("get_thread", { threadId: worker }, other)).text).waitingFor[0];
+    expect(JSON.parse((await t.call("get_thread", { threadId: worker }, other)).text).waitingFor[0].questions[0]).toMatchObject({ question: "Which date library should I use?", options: expect.arrayContaining(["Day.js"]) });
+    // Allowing isn't answering, and every question needs an answer.
+    expect(await t.call("answer_approval", { approvalId, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/answer_question/) });
+    expect(await t.call("answer_question", { approvalId, answers: { "Which date library should I use?": "Day.js" } }, other)).toMatchObject({ error: true, text: expect.stringMatching(/Answer "Which checks/) });
+    const all = { "Which date library should I use?": "Day.js", "Which checks should run before each commit?": "Tests" };
+    expect((await t.call("answer_question", { approvalId, answers: all }, other)).text).toBe("Answered.");
+    await waitFor(() => t.results(worker).length === 2 && t.idle(worker), "the turn to finish");
+    expect(answers(t, worker)).toEqual([expect.objectContaining({ allowed: true, byThread: other })]);
+    expect(t.backend.getEvents(worker).some((e) => e.event.kind === "reply" && JSON.stringify(e.event).includes("Day.js"))).toBe(true);
+
+    t.backend.sendMessage(worker, "ask a question");
+    await waitFor(() => !!waiting(t, worker), "the next questions");
+    expect((await t.call("answer_approval", { approvalId: waiting(t, worker)!.id, allow: false }, other)).text).toBe("Dismissed its questions.");
+    await waitFor(() => t.results(worker).length === 3 && t.idle(worker), "the turn to finish");
+    expect(answers(t, worker)[1]).toMatchObject({ allowed: false, byThread: other });
+    t.backend.shutdown();
+  });
+
+  it("answers only for a thread watching for needs-input, never its own, and leaves wide removals to the user", async () => {
+    const t = await setUp();
+    const other = await t.start("hello");
+    const worker = await t.start("hello", "default");
+    await t.call("watch_thread", { threadId: worker, events: ["finished"] }, other);
+    t.backend.sendMessage(worker, "run a tool");
+    await waitFor(() => !!waiting(t, worker), "the approval");
+    const approvalId = waiting(t, worker)!.id;
+    expect(await t.call("answer_approval", { approvalId, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/needs-input/) });
+    expect(await t.call("answer_approval", { approvalId, allow: true }, worker)).toMatchObject({ error: true, text: expect.stringMatching(/its own/) });
+    expect(await t.call("answer_approval", { approvalId: "nope", allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/No approval/) });
+    await t.call("watch_thread", { threadId: worker, events: ["needs-input"] }, other);
+    expect(await t.call("answer_question", { approvalId, answers: {} }, other)).toMatchObject({ error: true, text: expect.stringMatching(/isn't a question/) });
+    expect((await t.call("answer_approval", { approvalId, allow: true }, other)).text).toBe("Allowed its Bash call.");
+    // Answered once: a second answer finds nothing waiting.
+    expect(await t.call("answer_approval", { approvalId, allow: false }, other)).toMatchObject({ error: true, text: expect.stringMatching(/No approval/) });
+    await waitFor(() => t.idle(worker), "the turn to finish");
+
+    // Claude Code's safety checks: an ordinary one can be allowed, a wide removal only denied.
+    await t.backend.setPermissionMode(worker, "bypassPermissions");
+    t.backend.sendMessage(worker, "safety");
+    await waitFor(() => !!waiting(t, worker), "the hook write's check");
+    expect((await t.call("answer_approval", { approvalId: waiting(t, worker)!.id, allow: true }, other)).text).toBe("Allowed its Bash call.");
+    await waitFor(() => waiting(t, worker)?.input.command === "rm -rf ~/", "the wide removal's check");
+    const removal = waiting(t, worker)!.id;
+    expect(await t.call("answer_approval", { approvalId: removal, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/Only the user/) });
+    expect(waiting(t, worker)?.id).toBe(removal);
+    expect((await t.call("answer_approval", { approvalId: removal, allow: false }, other)).text).toBe("Denied its Bash call.");
+    await waitFor(() => t.idle(worker), "the turn to finish");
+    t.backend.shutdown();
+  });
+
+  it("has the fake coordinator approve its child's call, from the news", async () => {
+    const t = await setUp();
+    const child = await t.child("run a tool", "default", ["needs-input"]);
+    await waitFor(() => answers(t, child).length === 1 && t.idle(child), "the coordinator's answer");
+    expect(answers(t, child)[0]).toMatchObject({ allowed: true, byThread: t.self });
+    t.backend.shutdown();
   });
 });

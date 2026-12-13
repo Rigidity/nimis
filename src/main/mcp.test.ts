@@ -78,6 +78,8 @@ describe("nimis MCP server", () => {
       "send_message",
       "watch_thread",
       "unwatch_thread",
+      "answer_approval",
+      "answer_question",
       "interrupt_thread",
       "settle_thread",
       "unsettle_thread",
@@ -569,6 +571,8 @@ describe("the fake agent's spawn trigger", () => {
     // Each of the coordinator's nimis tool calls names the thread it started or messaged, as the timeline shows it.
     const named = buildItems(t.backend.getEvents(coordinator.id))
       .flatMap((item) => (item.kind === "tools" ? item.tools : []))
+      // It may also answer the build check's approval, once nimis tells it about it.
+      .filter((tool) => tool.name !== "mcp__nimis__answer_approval")
       .map((tool) => [tool.name, toolThreadId(tool.name, tool.input, tool.result?.text, tool.result?.isError)]);
     const buildCheck = children.find((c) => c.title === "Build check")!.id;
     const parser = children.find((c) => c.title === "Parser work")!.id;

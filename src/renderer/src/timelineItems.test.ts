@@ -130,7 +130,18 @@ describe("buildItems", () => {
     expect(tools(buildItems(stored(toolUse("c"))))[0]?.auto).toBeUndefined();
   });
 
-  it("keeps a running tool call live when the user sends a follow-up mid-turn", () => {
+  it("marks calls a watching thread answered with that thread, not as auto-answered, recorded before or after the call", () => {
+    const tools = (items: ReturnType<typeof buildItems>) => items.flatMap((i) => (i.kind === "tools" ? i.tools : []));
+    const approved = tools(buildItems(stored(toolUse("a"), { kind: "auto-answered", toolUseId: "a", allowed: true, byThread: "w1" }, toolResult("a", "ok"))));
+    expect(approved[0]).toMatchObject({ answeredBy: "w1", denied: false });
+    expect(approved[0]?.auto).toBeUndefined();
+    const denied = tools(buildItems(stored({ kind: "auto-answered", toolUseId: "b", allowed: false, byThread: "w2" }, toolUse("b"))));
+    expect(denied[0]).toMatchObject({ answeredBy: "w2", denied: true });
+    expect(denied[0]?.auto).toBeUndefined();
+    expect(toolCallState(denied[0]!, false, false)).toBe("output-denied");
+  });
+
+    it("keeps a running tool call live when the user sends a follow-up mid-turn", () => {
     const items = buildItems(stored({ kind: "user", text: "go" }, result({ subtype: "success" }), { kind: "user", text: "next" }, toolUse("a"), { kind: "user", text: "and also" }));
     const index = items.findIndex((i) => i.kind === "tools");
     // The tools come after the last result, so they belong to the turn in progress.

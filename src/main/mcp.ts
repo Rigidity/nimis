@@ -8,7 +8,9 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { formatPercent, isBusy, leastPermissive, PERMISSION_MODES, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
 import { allModels, PROVIDER_IDS, type ProviderId } from "@shared/providers";
+import { questionsIn } from "@shared/questions";
 import { withSenderNote } from "@shared/threadRefs";
+import { toolLabel, toolSummary } from "@shared/tools";
 import type { Backend } from "./backend";
 import type { RelaunchTarget } from "./relaunch";
 import type { AgentToolCall, ToolServer } from "./runner";
@@ -220,6 +222,35 @@ const TOOLS = {
     },
   }),
 
+  answer_approval: def({
+    description:
+      'Allows or denies a tool call another thread is waiting to have approved, as the user would, or dismisses its questions (allow: false). Only for a thread you watch for "needs-input"; get_thread lists what it\'s waiting for, by id. Allow only what the user would want, given what they asked for: you answer for them, and they see that you did. Removing the home folder, the filesystem root or another top-level path is left to the user.',
+    shape: {
+      approvalId: z.string().describe("The approval's id, from the news about it or get_thread's waitingFor."),
+      allow: z.boolean().describe("true runs the call; false denies it (or dismisses a question)."),
+      message: z.string().optional().describe("When denying: why, or what to do instead. The other thread's agent reads it."),
+    },
+    destructive: true,
+    run: ({ backend, self }, args) => {
+      const request = backend.answerForThread(self, args.approvalId, { allow: args.allow, message: args.message });
+      const what = questionsIn(request.toolName, request.input) ? "Dismissed its questions." : args.allow ? `Allowed its ${toolLabel(request.toolName)} call.` : `Denied its ${toolLabel(request.toolName)} call.`;
+      return what;
+    },
+  }),
+
+  answer_question: def({
+    description:
+      'Answers the questions another thread asked (AskUserQuestion), as the user would. Only for a thread you watch for "needs-input"; get_thread lists its questions and their options under waitingFor. Answer every question: with an option\'s label (several, comma-separated, where it allows several), or your own words.',
+    shape: {
+      approvalId: z.string().describe("The question's id, from the news about it or get_thread's waitingFor."),
+      answers: z.record(z.string(), z.string()).describe("Each question's full text, mapped to its answer."),
+    },
+    run: ({ backend, self }, args) => {
+      backend.answerForThread(self, args.approvalId, { allow: true, answers: args.answers });
+      return "Answered.";
+    },
+  }),
+
   interrupt_thread: def({
     description: "Stops another thread's current turn, like the user pressing Stop. Its session stays open for further messages.",
     shape: { threadId: threadIdArg },
@@ -363,7 +394,7 @@ const TOOLS = {
 export type NimisToolName = keyof typeof TOOLS;
 
 const INSTRUCTIONS =
-  "nimis is the app running this session: it runs coding agent threads (Claude Code and others) for the user, each usually in its own git worktree. These tools let you see and steer the user's other threads (list, read, start, message, watch, stop, settle, rename), add projects, relaunch nimis (to try a change to nimis itself), and link the GitHub issues and PRs and Jira tickets a thread is implementing or reviewing. Threads are named by id; current_thread gives yours.";
+  "nimis is the app running this session: it runs coding agent threads (Claude Code and others) for the user, each usually in its own git worktree. These tools let you see and steer the user's other threads (list, read, start, message, watch, answer their approvals and questions, stop, settle, rename), add projects, relaunch nimis (to try a change to nimis itself), and link the GitHub issues and PRs and Jira tickets a thread is implementing or reviewing. Threads are named by id; current_thread gives yours.";
 
 /** nimis's tools for the thread `threadId`'s session. */
 export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
@@ -476,7 +507,23 @@ function threadDetails(backend: Backend, t: Thread, self: string) {
     lastActivity: new Date(t.updatedAt).toISOString(),
     links: t.links.map(linkDetails),
     ...watchDetails(backend, t.id),
+    ...waitingFor(backend, t.id),
   };
+}
+
+/** The approvals and questions the thread waits on, by id, where there are any (see answer_approval). */
+function waitingFor(backend: Backend, threadId: string) {
+  const waiting = backend
+    .pendingApprovals()
+    .filter((a) => a.threadId === threadId)
+    .map((a) => {
+      const questions = questionsIn(a.toolName, a.input);
+      if (questions) {
+        return { approvalId: a.id, questions: questions.map((q) => ({ question: q.question, options: q.options.map((o) => o.label), ...(q.multiSelect ? { multiSelect: true } : {}) })) };
+      }
+      return { approvalId: a.id, tool: toolLabel(a.toolName), call: truncate(toolSummary(a.input) || JSON.stringify(a.input), RECENT_CHARS), ...(a.reason ? { reason: a.reason } : {}) };
+    });
+  return waiting.length ? { waitingFor: waiting } : {};
 }
 
 /** The threads a thread watches and is watched by (see watch_thread), with what for, where there are any. */

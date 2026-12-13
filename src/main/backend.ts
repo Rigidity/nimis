@@ -111,7 +111,7 @@ import { agentInput, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
 import type { AttentionReason, ChangeSection, ChangeTotals, DiskWorktree, PrStatus, ProviderStatus, PruneResult, ThreadChanges, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
-import { checkAnswers, questionsIn, type QuestionAnswers } from "@shared/questions";
+import { checkAnswers, DISMISSED_BY_THREAD, questionsIn, type QuestionAnswers } from "@shared/questions";
 import type { AgentEvent, AgentRecord, AgentRunner, ApprovalDecision, RunnerFactory, SafetyCheck, TranscriptReader } from "./runner";
 import { createRunner as providerRunner, ProviderTitler, readTranscript } from "./providers";
 import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProviders, isProviderId, modelFits, modelLabel, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
@@ -403,6 +403,8 @@ function anyActive(tasks: Map<string, Task> | null | undefined): boolean {
 interface PendingApproval {
   request: ApprovalRequest;
   resolve: (result: ApprovalDecision) => void;
+  /** Which of Claude Code's safety checks asked, if one did. */
+  safetyCheck: SafetyCheck | null;
 }
 
 /** Where setUpWorktree starts. */
@@ -3267,17 +3269,16 @@ export class Backend {
     return new Promise((resolve) => {
       // Only the first of several approvals at once starts the thread needing the user.
       const alreadyWaiting = this.hasPendingApproval(threadId);
-      this.approvals.set(request.id, { request, resolve });
+      this.approvals.set(request.id, { request, resolve, safetyCheck });
       signal.addEventListener("abort", () => this.settleApproval(request.id, false, "Cancelled.", false), { once: true });
       this.update(threadId, { status: "awaiting-approval" });
       // It can't go on without you, so it doesn't wait out its snooze.
       this.unsnoozeThread(threadId);
       this.emit({ type: "approval-requested", request });
-      if (!alreadyWaiting) {
-        this.emit({ type: "thread-attention", threadId, reason: "approval" });
-        const question = questionsIn(toolName, input)?.[0];
-        this.tellWatchers(threadId, question ? { kind: "question", question: question.question } : { kind: "approval", toolName, input });
-      }
+      if (!alreadyWaiting) this.emit({ type: "thread-attention", threadId, reason: "approval" });
+      // Each one, since a watcher can answer each (see answerForThread).
+      const question = questionsIn(toolName, input)?.[0];
+      this.tellWatchers(threadId, question ? { kind: "question", approvalId: request.id, question: question.question } : { kind: "approval", approvalId: request.id, toolName, input });
     });
   }
 
@@ -3298,6 +3299,32 @@ export class Backend {
     this.settleApproval(id, allow, message, true);
   }
 
+  /**
+   * Answers a pending approval or question of `threadId`'s for the agent of `fromThread`, which must
+   * watch it for "needs-input" (see watchThread): allows or denies the call, or answers its questions
+   * (`answers`) or dismisses them. Its own permission mode already decided whether it could make the
+   * call that asks this. It can't allow removing the home folder, the filesystem root or another
+   * top-level path; only the user can.
+   */
+  answerForThread(fromThread: string, approvalId: string, decision: { allow: boolean; message?: string; answers?: QuestionAnswers }): ApprovalRequest {
+    const pending = this.approvals.get(approvalId);
+    if (!pending) throw new Error("No approval or question with that id is waiting. It may have been answered or cancelled already; get_thread shows what's waiting.");
+    const { request } = pending;
+    if (request.threadId === fromThread) throw new Error("A thread can't answer its own approvals or questions.");
+    const watch = this.store.watching(fromThread).find((w) => w.threadId === request.threadId);
+    if (!watch?.events.includes("needs-input")) throw new Error('Only a thread watching that thread for "needs-input" can answer its approvals and questions (watch_thread).');
+    const questions = questionsIn(request.toolName, request.input);
+    if (decision.answers !== undefined && !questions) throw new Error("This approval isn't a question; allow or deny it.");
+    if (decision.allow && questions && decision.answers === undefined) throw new Error("Answer this question with answer_question rather than allowing it.");
+    if (decision.allow && pending.safetyCheck === "wide-removal") {
+      throw new Error("Only the user can approve removing the filesystem root, the home folder or another top-level path. Deny it, or leave it for the user.");
+    }
+    const updatedInput = decision.answers !== undefined ? { ...request.input, answers: checkAnswers(request.input, decision.answers) } : undefined;
+    const message = decision.allow ? undefined : questions ? DISMISSED_BY_THREAD : `Denied by the thread watching this one (${fromThread})${decision.message?.trim() ? `: ${decision.message.trim()}` : "."}`;
+    this.settleApproval(approvalId, decision.allow, message, fromThread, updatedInput);
+    return request;
+  }
+
   /** Answers a pending AskUserQuestion call: Claude Code runs it with the answers added to its input. */
   answerQuestion(id: string, answers: QuestionAnswers): void {
     const pending = this.approvals.get(id);
@@ -3307,13 +3334,18 @@ export class Backend {
     this.settleApproval(id, true, undefined, true, { ...pending.request.input, answers: checked });
   }
 
-  /** `byUser` is false when nimis declines on its own (session ended or cancelled), which isn't a denial. */
-  private settleApproval(id: string, allow: boolean, message: string | undefined, byUser: boolean, updatedInput?: Record<string, unknown>): void {
+  /**
+   * `by` is true when the user answered, a thread's id when that thread's agent did (see
+   * answerForThread), and false when nimis declines on its own (session ended or cancelled), which
+   * isn't a denial.
+   */
+  private settleApproval(id: string, allow: boolean, message: string | undefined, by: boolean | string, updatedInput?: Record<string, unknown>): void {
     const pending = this.approvals.get(id);
     if (!pending) return;
     this.approvals.delete(id);
     const { threadId, input, toolUseId } = pending.request;
-    if (!allow && byUser) this.appendEvent(threadId, { kind: "denied", toolUseId });
+    if (typeof by === "string") this.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed: allow, byThread: by });
+    else if (!allow && by) this.appendEvent(threadId, { kind: "denied", toolUseId });
     pending.resolve(allow ? { allow: true, input: updatedInput ?? input } : { allow: false, message: message || "The user denied this tool call." });
     this.emit({ type: "approval-resolved", id, threadId });
     // A background sub-agent can ask after the turn that started it has ended; then nothing is running.

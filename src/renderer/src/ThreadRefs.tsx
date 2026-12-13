@@ -61,10 +61,10 @@ export function SenderLine({ senderId }: { senderId: string }) {
 }
 
 /** Under one of nimis's own tool calls that acted on another thread: that thread. */
-export function ToolThreadLine({ threadId, started }: { threadId: string; started: boolean }) {
+export function ToolThreadLine({ threadId, label }: { threadId: string; label: string }) {
   return (
     <div className="flex min-w-0 items-center gap-1.5 px-3 pb-2 text-xs text-muted-foreground">
-      <span className="shrink-0">{started ? "Started" : "Thread"}</span>
+      <span className="shrink-0">{label}</span>
       <ThreadChip threadId={threadId} className="text-xs" />
     </div>
   );

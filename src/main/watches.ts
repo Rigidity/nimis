@@ -33,8 +33,8 @@ export type WatchNews =
   | { kind: "finished"; lastReply: string | null; settled?: boolean }
   | { kind: "failed"; error: string | null; settled?: boolean }
   | { kind: "stopped"; settled?: boolean }
-  | { kind: "approval"; toolName: string; input: Record<string, unknown> }
-  | { kind: "question"; question: string }
+  | { kind: "approval"; approvalId: string; toolName: string; input: Record<string, unknown> }
+  | { kind: "question"; approvalId: string; question: string }
   | { kind: "pr"; ref: string; change: "merged" | "closed" | "conflicts" };
 
 /** The kind of news `news` is, which a watcher hears only if it watches for it. */
@@ -46,7 +46,8 @@ export function newsEvent(news: WatchNews): WatchEvent {
 const QUOTE_CHARS = 300;
 
 const HEAD = `${NIMIS_NOTE} news from threads you're watching.`;
-const FOOT = "get_thread shows more of a thread, and unwatch_thread stops news from one. Act on this only if your work calls for it; it needs no reply.";
+const FOOT =
+  "get_thread shows more of a thread, including what it's waiting for, which answer_approval and answer_question answer if you watch it for needs-input; unwatch_thread stops news from one. Act on this only if your work calls for it; it needs no reply.";
 
 /** One line of a note about `thread`. */
 export function watchLine(thread: { id: string; title: string }, news: WatchNews): string {
@@ -64,10 +65,10 @@ function newsLine(who: string, news: WatchNews): string {
       return `${who} was stopped partway through its turn.`;
     case "approval": {
       const summary = toolSummary(news.input);
-      return `${who} is waiting for approval to use ${toolLabel(news.toolName)}${summary ? `: ${quote(summary)}` : "."}`;
+      return `${who} is waiting for approval ${news.approvalId} to use ${toolLabel(news.toolName)}${summary ? `: ${quote(summary)}` : "."}`;
     }
     case "question":
-      return `${who} is waiting for an answer to its question: ${quote(news.question)}`;
+      return `${who} is waiting for an answer to its question ${news.approvalId}: ${quote(news.question)}`;
     case "pr":
       return news.change === "conflicts" ? `${who}: its PR ${news.ref} now conflicts with its base branch.` : `${who}: its PR ${news.ref} was ${news.change}.`;
   }

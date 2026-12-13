@@ -571,7 +571,11 @@ export type ThreadEvent =
   /** The user denied this tool call (with or without a reason). */
   | { kind: "denied"; toolUseId: string }
   /** The bypassAsks setting answered this tool call's safety check, without asking the user. */
-  | { kind: "auto-answered"; toolUseId: string; allowed: boolean }
+  /**
+   * An approval or question answered without the user: by the "Safety checks in bypass mode" setting,
+   * or, with `byThread`, by the agent of a thread watching this one (see answer_approval).
+   */
+  | { kind: "auto-answered"; toolUseId: string; allowed: boolean; byThread?: string }
   /** The user stopped the turn; the turn's result that follows is not a failure. */
   | { kind: "interrupted" }
   /**
