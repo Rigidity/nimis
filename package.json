@@ -15,6 +15,7 @@
     "sandbox": "tsx src/sandbox/server.ts",
     "sandbox:fake": "tsx src/sandbox/server.ts --fake",
     "relaunch": "tsx scripts/relaunch.ts",
+    "efficiency": "tsx scripts/efficiency.ts",
     "test": "vitest run",
     "package:mac": "npm run build && node scripts/package-mac.mjs",
     "install:mac": "npm run package:mac && node scripts/install-mac.mjs install"
