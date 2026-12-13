@@ -41,6 +41,8 @@ describe("browser tools", () => {
       "wait_for",
       "set_viewport",
       "console_messages",
+      "clear_console",
+      "get_browser_state",
     ]);
   });
 

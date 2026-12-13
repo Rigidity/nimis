@@ -15,7 +15,6 @@ import {
   keyEventParams,
   NO_PAGE,
   pushConsole,
-  takeConsole,
 } from "../main/browser";
 
 interface Element {
@@ -282,8 +281,12 @@ export class FakeBrowserHost implements BrowserHost {
     return new RegExp(`<${condition.selector?.replace(/[^a-z0-9-]/gi, "")}\\b`, "i").test(page.html);
   }
 
-  consoleMessages(threadId: string, clear: boolean): string[] {
-    return takeConsole(this.page(threadId).console, clear);
+  consoleMessages(threadId: string): string[] {
+    return [...this.page(threadId).console];
+  }
+
+  clearConsole(threadId: string): void {
+    this.page(threadId).console.length = 0;
   }
 
   place(threadId: string, rect: BrowserRect | null): void {

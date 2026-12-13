@@ -54,6 +54,12 @@ A thread can opt into `pr-ci` and `pr-review` separately through `create_thread`
 
 The first GitHub refresh establishes a baseline. Later refreshes report a settled CI rollup for a new head or a changed outcome, a changed review decision, and unresolved review counts that rise or reach zero. Each update names the observed head. These observations can become stale and grant no merge permission. Always verify the exact reviewed head, all required checks and required human approvals before any authorized merge.
 
+## Inspect the embedded browser
+
+Use `nimis-browser` tools in the thread that owns the page. `get_browser_state()` returns JSON with the URL, title, loading status, last error, history flags and viewport, or `null` if closed. Neither inspection nor clearing opens the panel. Console calls need an open page.
+
+`console_messages()` reads up to 200 recent entries oldest first. Legacy `clear: false` still works. `clear: true` fails without changing the buffer. Use `clear_console()` only to discard all buffered entries, including any that arrived after reading. It follows the session’s mutation permissions. Resumed Codex sessions keep their original tool list, so start a new session if the new tools are missing.
+
 ## Installing on macOS
 
 Run `npm ci` and `npm run install:mac` from a clean checkout. This creates a locally signed `/Applications/nimis.app`, using `~/Applications` if necessary. It refuses to overwrite an existing app. Quit any previous desktop instance normally, then open the installed app in Finder. macOS may ask again for permissions under the new bundle identifier.

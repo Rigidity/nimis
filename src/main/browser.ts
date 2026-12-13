@@ -55,8 +55,9 @@ export interface BrowserHost {
   evaluate(threadId: string, expression: string): Promise<string>;
   /** Resolves true once the page shows the text or has an element matching the selector, false at the timeout. */
   waitFor(threadId: string, condition: { text?: string; selector?: string }, timeoutMs: number): Promise<boolean>;
-  /** The page's recent console messages (and errors), oldest first; `clear` empties the buffer after reading. */
-  consoleMessages(threadId: string, clear: boolean): Awaitable<string[]>;
+  /** The page's recent console messages (and errors), oldest first, in a detached copy. */
+  consoleMessages(threadId: string): Awaitable<string[]>;
+  clearConsole(threadId: string): Awaitable<void>;
   /** Shows the page at this spot in the window, or hides it. Only hosts that draw the page themselves use it. */
   place(threadId: string, rect: BrowserRect | null): Awaitable<void>;
   /** Sets how wide the page lays out (see BrowserViewport). Does nothing without a page. */
@@ -125,13 +126,6 @@ export async function awaitLoad(failure: Promise<string | null>, timeoutMs: numb
   const failed = await Promise.race([failure, new Promise<null>((r) => (timer = setTimeout(() => r(null), timeoutMs)))]);
   clearTimeout(timer);
   if (failed) throw new Error(`The page didn't load: ${failed}.`);
-}
-
-/** A page's console messages, oldest first, emptying the buffer when `clear` is set. */
-export function takeConsole(buffer: string[], clear: boolean): string[] {
-  const lines = [...buffer];
-  if (clear) buffer.length = 0;
-  return lines;
 }
 
 /** The error for a tool call on a thread whose page is gone. */
