@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { browserReadingMusic, type PlayerAudio, type PlayerDeps, ReadAloudPlayer } from "./readAloudPlayer";
 
 /** An audio element: events arrive a task later, as a browser's do. `blocked` refuses to play, as a phone does without a tap. */
@@ -73,6 +73,11 @@ const reply = (seq: number, text: string) => ({ threadId: "t", seq, title: "Thre
 const long = Array.from({ length: 12 }, (_, i) => `Sentence number ${i + 1} is here and it is long enough to matter.`).join(" ");
 
 describe("ReadAloudPlayer", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
   it("requests a temporary browser interruption through the queue and restores the previous type", () => {
     const session = { type: "playback" };
     const { player } = makePlayer({ setReadingMusic: browserReadingMusic(session) });
@@ -113,43 +118,45 @@ describe("ReadAloudPlayer", () => {
   });
 
   it("ignores a late play rejection after Back replays the same URL", async () => {
+    vi.useFakeTimers();
     const { player, audio, errors, music } = makePlayer();
     let abort!: () => void;
     vi.spyOn(audio, "play").mockImplementationOnce(() => new Promise<void>((_, reject) => {
       abort = () => reject(new DOMException("Interrupted", "AbortError"));
     }));
     player.read(reply(1, "First."), { queue: true });
-    await tick();
+    await vi.advanceTimersByTimeAsync(1);
     player.read(reply(2, "Second."), { queue: true });
     player.skip(-1);
-    await tick();
+    await vi.advanceTimersByTimeAsync(1);
     expect(audio.played).toEqual(["url:First."]);
     abort();
-    await tick();
+    await vi.advanceTimersByTimeAsync(1);
     expect(player.getState()).toMatchObject({ reading: { seq: 1 }, queued: [{ seq: 2 }], paused: false });
     expect(errors).toEqual([]);
     expect(music).toEqual([true]);
     audio.finish();
-    await tick();
+    await vi.advanceTimersByTimeAsync(750);
     expect(audio.src).toBe("url:Second.");
     audio.finish();
-    await tick();
+    await vi.advanceTimersByTimeAsync(1);
     expect(music).toEqual([true, false]);
   });
 
   it("holds music across replacements, skips and queued readings until the last ends", async () => {
+    vi.useFakeTimers();
     const { player, audio, music } = makePlayer();
     player.read(reply(1, long));
-    await tick();
+    await vi.advanceTimersByTimeAsync(1);
     player.skip(1);
     player.read(reply(2, "Replacement."));
     player.read(reply(3, "Queued."), { queue: true });
-    await tick();
+    await vi.advanceTimersByTimeAsync(1);
     audio.finish();
-    await tick();
+    await vi.advanceTimersByTimeAsync(750);
     expect(music).toEqual([true]);
     audio.finish();
-    await tick();
+    await vi.advanceTimersByTimeAsync(1);
     player.stop();
     expect(music).toEqual([true, false]);
   });
@@ -227,17 +234,167 @@ describe("ReadAloudPlayer", () => {
   });
 
   it("queues auto-read's replies behind the one being read, once each", async () => {
+    vi.useFakeTimers();
     const { player, audio } = makePlayer();
     player.read(reply(1, "First."));
-    await tick();
+    await vi.advanceTimersByTimeAsync(1);
     player.read(reply(2, "Second."), { queue: true });
     player.read(reply(2, "Second."), { queue: true });
     player.read(reply(1, "First."), { queue: true });
     expect(player.getState().queued.map((r) => r.seq)).toEqual([2]);
     audio.finish();
-    await tick();
+    await vi.advanceTimersByTimeAsync(749);
+    expect(player.getState().reading?.seq).toBe(1);
+    expect(audio.played).toEqual(["silence", "url:First."]);
+    await vi.advanceTimersByTimeAsync(1);
     expect(player.getState().reading?.seq).toBe(2);
     expect(audio.src).toBe("url:Second.");
+  });
+
+  async function inGap() {
+    vi.useFakeTimers();
+    const setup = makePlayer();
+    const { player, audio } = setup;
+    player.read(reply(1, "First."), { queue: true });
+    player.read({ ...reply(2, "Second."), threadId: "u" }, { queue: true });
+    player.read(reply(3, "Third."), { queue: true });
+    await vi.advanceTimersByTimeAsync(1);
+    audio.finish();
+    await vi.advanceTimersByTimeAsync(100);
+    return setup;
+  }
+
+  it("cancels the gap and restores music on stop", async () => {
+    const { player, audio, music } = await inGap();
+    player.stop();
+    expect(music).toEqual([true, false]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(audio.played).toEqual(["url:First."]);
+    expect(player.getState().queued).toEqual([]);
+  });
+
+  it("skips immediately during a gap without advancing twice", async () => {
+    const { player, audio, music } = await inGap();
+    player.skip(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(audio.src).toBe("url:Second.");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(audio.played).toEqual(["url:First.", "url:Second."]);
+    expect(music).toEqual([true]);
+  });
+
+  it("leaves a manual reading in another thread alone when the old gap expires", async () => {
+    const { player, audio, music } = await inGap();
+    player.read({ ...reply(4, "Replacement."), threadId: "v" });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(audio.src).toBe("url:Replacement.");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(audio.played).toEqual(["url:First.", "url:Replacement."]);
+    expect(player.getState().queued.map((r) => r.seq)).toEqual([2, 3]);
+    expect(music).toEqual([true]);
+  });
+
+  it("uses the remaining queue after a thread disappears during the gap", async () => {
+    const { player, audio } = await inGap();
+    player.keepOnly(new Set(["t"]));
+    await vi.advanceTimersByTimeAsync(650);
+    expect(audio.played).toEqual(["url:First.", "url:Third."]);
+  });
+
+  it("restores music if the last queued thread disappears during a paused gap", async () => {
+    vi.useFakeTimers();
+    const { player, audio, music } = makePlayer();
+    player.read(reply(1, "First."), { queue: true });
+    player.read({ ...reply(2, "Second."), threadId: "u" }, { queue: true });
+    await vi.advanceTimersByTimeAsync(1);
+    audio.finish();
+    await vi.advanceTimersByTimeAsync(100);
+    player.togglePause();
+    player.keepOnly(new Set(["t"]));
+    expect(player.getState().reading).toBeNull();
+    expect(music).toEqual([true, false]);
+  });
+
+  it("keeps playback paused when the finished thread disappears during a gap", async () => {
+    const { player, audio, music } = await inGap();
+    player.togglePause();
+    player.keepOnly(new Set(["u"]));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(player.getState()).toMatchObject({ reading: { seq: 2 }, paused: true });
+    expect(audio.played).toEqual(["url:First."]);
+    player.togglePause();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(audio.played).toEqual(["url:First.", "url:Second."]);
+    audio.finish();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(music).toEqual([true, false]);
+  });
+
+  it("removes a manually selected reply from the waiting queue during a gap", async () => {
+    const { player, audio, music } = await inGap();
+    player.read({ ...reply(2, "Second."), threadId: "u" });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(player.getState().queued.map((r) => r.seq)).toEqual([3]);
+    audio.finish();
+    await vi.advanceTimersByTimeAsync(750);
+    expect(audio.played).toEqual(["url:First.", "url:Second.", "url:Third."]);
+    audio.finish();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(music).toEqual([true, false]);
+  });
+
+  it("holds a paused gap until Play and then advances immediately", async () => {
+    const { player, audio } = await inGap();
+    player.togglePause();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(audio.played).toEqual(["url:First."]);
+    player.togglePause();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(audio.played).toEqual(["url:First.", "url:Second."]);
+  });
+
+  it("plays Markdown continuously within a paragraph, then waits 300 ms between paragraphs and 750 ms between replies", async () => {
+    vi.useFakeTimers();
+    const { player, audio, music } = makePlayer();
+    player.read(reply(1, "**Fix\nready**. Again.\n\n*Again.*"), { queue: true });
+    player.read(reply(2, "**[PR #42](https://github.com/org/repo/pull/42)** merged."), { queue: true });
+    await vi.advanceTimersByTimeAsync(1);
+    audio.finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(audio.played).toEqual(["url:Fix ready.", "url:Again."]);
+
+    audio.finish();
+    await vi.advanceTimersByTimeAsync(299);
+    expect(player.getState().index).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(audio.played).toEqual(["url:Fix ready.", "url:Again.", "url:Again."]);
+
+    audio.finish();
+    await vi.advanceTimersByTimeAsync(749);
+    expect(audio.played).toHaveLength(3);
+    expect(music).toEqual([true]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(audio.src).toBe("url:pull request 42 merged.");
+    audio.finish();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(player.getState().reading).toBeNull();
+    expect(music).toEqual([true, false]);
+  });
+
+  it("cancels a Markdown paragraph pause and the queued reply on manual stop", async () => {
+    vi.useFakeTimers();
+    const { player, audio, music } = makePlayer();
+    player.read(reply(1, "## Summary\n\n- **First** step"), { queue: true });
+    player.read(reply(2, "[Next](https://example.com)"), { queue: true });
+    await vi.advanceTimersByTimeAsync(1);
+    audio.finish();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(music).toEqual([true]);
+    player.stop();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(audio.played).toEqual(["url:Summary."]);
+    expect(player.getState()).toMatchObject({ reading: null, queued: [] });
+    expect(music).toEqual([true, false]);
   });
 
   it("reads a queued reply at once when nothing's being read", async () => {
