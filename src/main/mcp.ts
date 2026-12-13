@@ -5,6 +5,7 @@
 // same code the real session does, through `NimisMcp.call`.
 
 import { scheduleTools } from "./scheduleTools";
+import { inspectionTools } from "./mcpInspection";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { formatPercent, isBusy, leastPermissive, PERMISSION_MODES, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
@@ -63,6 +64,8 @@ interface ToolDef<S extends z.ZodRawShape> {
 export function def<S extends z.ZodRawShape>(d: ToolDef<S>): ToolDef<S> {
   return d;
 }
+
+export type DefineTool = typeof def;
 
 /** How much of each message get_thread shows. */
 const RECENT_MESSAGES = 6;
@@ -168,6 +171,8 @@ const TOOLS = {
       };
     },
   }),
+
+  ...inspectionTools(def),
 
   create_thread: def({
     description:

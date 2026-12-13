@@ -1053,6 +1053,14 @@ export class Store {
       .map((r) => storedEvent(threadId, r as Row));
   }
 
+  /** Walk a bounded range of the primary key, skipping large payloads before decoding JSON. */
+  inspectionWindow(threadId: string, beforeSeq: number) {
+    return this.db.prepare(`SELECT seq, at,
+      CASE WHEN octet_length(json) <= 32768 THEN json END AS payload
+      FROM events WHERE thread_id = ? AND seq < ? ORDER BY seq DESC LIMIT 101`)
+      .all(threadId, beforeSeq) as { seq: number; at: number; payload: string | null }[];
+  }
+
   // Search
 
   /**
@@ -1125,6 +1133,12 @@ export class Store {
   }
 
   // Queued messages
+
+  queueMetadata(threadId: string, limit: number, offset: number) {
+    return this.db.prepare(`SELECT id, created_at AS createdAt, json_array_length(attachments) AS attachmentCount
+      FROM queued_messages WHERE thread_id = ? ORDER BY position, created_at LIMIT ? OFFSET ?`)
+      .all(threadId, limit, offset) as { id: string; createdAt: number; attachmentCount: number }[];
+  }
 
   listQueue(threadId: string): StoredQueuedMessage[] {
     return this.db.prepare("SELECT * FROM queued_messages WHERE thread_id = ? ORDER BY position, created_at").all(threadId).map((r) => toQueued(r as Row));
