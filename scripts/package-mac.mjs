@@ -8,9 +8,10 @@ import { join, resolve } from "node:path";
 if (process.platform !== "darwin") throw Error("Requires macOS");
 const run = (cmd, ...args) => execFileSync(cmd, args, { encoding: "utf8" }).trim();
 const git = (...args) => run("git", ...args);
-const source = git("remote", "get-url", "origin");
+// Read the configured URL before any credential-bearing Git insteadOf rewrite.
+const source = git("config", "--get", "remote.origin.url");
 // Never put embedded credentials into an application readable by other users.
-if (/^https?:\/\/[^/]*@/i.test(source)) throw Error("Use an origin URL without embedded credentials.");
+if (/^https?:\/\/[^/]*@|^[a-z]+:\/\/[^/]*:[^/]*@|[?#]/i.test(source)) throw Error("Use an origin URL without embedded credentials.");
 const commit = git("rev-parse", "HEAD");
 const branch = process.argv[2] || git("branch", "--show-current");
 const out = resolve("dist/mac");

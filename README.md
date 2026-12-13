@@ -37,7 +37,7 @@ Run `npm ci` and `npm run install:mac` from a clean checkout. This creates a loc
 
 Settings, threads and paired devices stay in the existing profile under `~/Library/Application Support/nimis`. Launching from Finder loads the login shell’s PATH. Keep Node, npm, Git and your agent CLIs installed for builds and agent work.
 
-Settings, `relaunch_nimis` and `npm run relaunch` build in private slots, stage and check the new bundle before quitting, and reopen the same installation through LaunchServices. Failed startup restores the previous bundle. Database migrations persist across rollback. Check `~/.nimis/app/launch.log` for failures. An interrupted update may leave a hidden `.nimis-*` directory beside the app containing `previous.app`. Check for a running updater and recover that copy if necessary before clearing a stale `.nimis-update.lock`. Builds predating packaged updates may require the CLI from this checkout to switch back.
+Settings, `relaunch_nimis` and `npm run relaunch` build in private slots, stage and check the new bundle before quitting, and reopen the same installation through LaunchServices. If startup fails after replacement, the updater restores the previous bundle when it can safely identify both copies and stop the failed instance. A first install has no previous bundle. Database migrations persist across rollback. Check `~/.nimis/app/launch.log` for failures. An interrupted update may leave a hidden `.nimis-*` directory beside the app containing `previous.app`. Check for a running updater and recover that copy if necessary before clearing a stale `.nimis-update.lock`. Builds predating packaged updates may require the CLI from this checkout to switch back.
 
 ## Development
 
@@ -47,6 +47,7 @@ Settings, `relaunch_nimis` and `npm run relaunch` build in private slots, stage 
 | `npm run sandbox` | Run the browser sandbox with real agent sessions. |
 | `npm run typecheck` | Check TypeScript across the app. |
 | `npm test` | Run the Vitest suite. |
+| `node --test test/mac-update.test.mjs` | Exercise macOS replacement and rollback in temporary directories with mocked launches. |
 | `npm run package:mac` | Build and sign `dist/mac/nimis.app` without installing it. |
 | `npm run build` | Build the desktop app into `out/`. |
 | `npm run relaunch -- my-branch` | Build a remote branch in `~/.nimis/app` and restart nimis using your existing database. |

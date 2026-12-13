@@ -805,6 +805,24 @@ describe("the app's relauncher", () => {
     expect(launchedSlot(t.root)).toBeNull();
   });
 
+  it("waits for staging, restores ready on rejection and allows retry", async () => {
+    let attempts = 0;
+    const t = relauncher(async o => built(o), undefined, {
+      launch: async (_root, _dir, _pid, options) => {
+        expect(options.commit).toBe("c0ffee1234");
+        if (++attempts === 1) throw Error("signature rejected");
+      },
+    });
+    await t.r.build("main");
+    await ready(t);
+    await expect(t.r.relaunch(null)).rejects.toThrow("signature rejected");
+    expect(t.states.at(-1)?.status).toBe("ready");
+    expect(t.quits()).toBe(0);
+    expect(launchedSlot(t.root)).toBeNull();
+    await t.r.relaunch(null);
+    expect(t.quits()).toBe(1);
+  });
+
   it("needs confirming to relaunch into code that doesn't match the database", async () => {
     const t = relauncher(async (o) => built(o, HASHES.slice(0, 1)));
     await t.r.build("old");

@@ -27,12 +27,16 @@ if (smoke) {
   app.setPath("sessionData", app.getPath("userData"));
   process.env.NIMIS_RUN_DIR = join(smoke, "run");
 }
-if (app.isPackaged) {
+const installedMac = app.isPackaged && process.platform === "darwin";
+if (installedMac) {
+  // The updater already waits for exit. A Finder duplicate must leave before
+  // shell startup, app.whenReady and any window or shutdown handlers.
+  if (!app.requestSingleInstanceLock()) process.exit(0);
   delete process.env.ELECTRON_RENDERER_URL;
   // LaunchServices supplies a minimal PATH. Import only PATH, never shell output or secrets.
   try {
     const output = execFileSync(process.env.SHELL || "/bin/zsh", ["-ilc", 'printf "\\0%s\\0" "$PATH"'], {
-      encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"],
+      encoding: "utf8", timeout: 5000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"],
     });
     const path = output.split("\0")[1];
     if (path) process.env.PATH = path;
@@ -115,7 +119,7 @@ function startBackend(): void {
           notifications.delete(args[0] as string);
           break;
         case "bounce":
-          if (!app.isPackaged && process.platform === "darwin") app.dock?.bounce("informational");
+          if (process.platform === "darwin") app.dock?.bounce("informational");
           else mainWindow?.flashFrame(true);
           break;
         case "bringToFront":
@@ -227,7 +231,7 @@ function createWindow(): void {
   mainWindow.webContents.on("did-start-loading", () => tellBackend("windowLoading"));
   mainWindow.webContents.on("did-navigate", () => void music.setActive(false));
   mainWindow.webContents.on("render-process-gone", () => void music.setActive(false));
-  mainWindow.webContents.once("did-finish-load", started);
+  mainWindow.webContents.on("did-finish-load", started);
   // A page that won't load counts as started too, unless a launcher is waiting to see whether this
   // build works: then it starts the one before it again (see launchWhenExited).
   mainWindow.webContents.on("did-fail-load", (_e, _code, _description, _url, isMainFrame) => {
@@ -238,7 +242,7 @@ function createWindow(): void {
     mainWindow = null;
     sendWindowState();
     // Closed before its page loaded: the app got that far, and the threads shouldn't wait for another window.
-    started();
+    if (!process.env[LAUNCH_ENV.watched]) started();
     // The pages were in the window; a new window starts without them.
     browser.closeAll();
   });
@@ -371,7 +375,7 @@ async function takeSingleInstanceLock(): Promise<boolean> {
   }
   return true;
 }
-const locked = takeSingleInstanceLock();
+const locked = installedMac || takeSingleInstanceLock();
 app.on("second-instance", () => {
   // A nimis on its way out leaves the window to the one replacing it.
   if (quitting) return;
@@ -403,9 +407,7 @@ process.on("SIGTERM", () => app.quit());
 
 app.whenReady().then(async () => {
   if (!(await locked)) {
-    // No backend, window, music or pid file belongs to this duplicate.
-    // Running the normal asynchronous quit handlers can strand a Dock icon.
-    app.exit(0);
+    app.quit();
     return;
   }
   // A notification left from the last run (one that quit before clearing it, or crashed) does nothing now.

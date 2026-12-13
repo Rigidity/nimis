@@ -11,9 +11,8 @@ import { findCommand } from "./commands";
 import { checkoutRoot, git, realPath } from "./git";
 
 /**
- * Running nimis from a branch. The app runs from nimis's own clones of the repo (two "slots" in
- * the run folder), never from the user's checkout or a thread's worktree, so edits and worktree
- * cleanups can't change or delete the running app. A new build goes into a slot that is neither
+ * Build in two private clones ("slots"). macOS runs the installed bundle,
+ * other platforms run a slot directly. A new build goes into a slot that is neither
  * running nor the last one launched, and the app only quits once that build has succeeded.
  */
 
@@ -21,9 +20,13 @@ import { checkoutRoot, git, realPath } from "./git";
 // from the script itself, including when invoked via tsx from the CLI.
 function macScript(name: string): string {
   let dir = import.meta.dirname;
-  while (dir !== dirname(dir)) {
+  // src/main, out/main or out/main/chunks. Never search above the package.
+  for (let depth = 0; depth <= 3; depth++) {
     const file = join(dir, "scripts", name);
-    if (existsSync(file)) return file;
+    if (existsSync(join(dir, "package.json"))) {
+      if (existsSync(file)) return file;
+      break;
+    }
     dir = dirname(dir);
   }
   throw new Error("Missing " + name);
@@ -372,17 +375,8 @@ export function launchWhenExited(root: string, dir: string, pid: number | null, 
     const node = findCommand("node");
     if (!node) throw new Error("Cannot update nimis without Node on PATH.");
     mkdirSync(root, { recursive: true });
-    const log = openSync(launchLog(root), "a");
-    return new Promise<void>((resolve, reject) => {
-      const child = spawn(node, [macScript("install-mac.mjs"), "prepare", root, String(pid ?? 0),
-        o.relaunchId ?? "", o.commit ?? "", installed ?? ""], {
-        cwd: dir, env: cleanEnv(), stdio: ["ignore", log, log],
-      });
-      child.once("error", reject).once("exit", code => {
-        if (code === 0) resolve();
-        else reject(new Error(`Could not stage nimis.app. See ${launchLog(root)}.`));
-      });
-    }).finally(() => closeSync(log));
+    const unlock = o.commit ? lockRunFolder(root) : () => {};
+    return stageMac(node, root, dir, pid, installed, o).finally(unlock);
   }
   const binary = electronBinary(dir);
   if (!existsSync(binary)) throw new Error(`There's no Electron in ${dir}; build it again.`);
@@ -398,6 +392,25 @@ export function launchWhenExited(root: string, dir: string, pid: number | null, 
     const child = spawn("/bin/sh", ["-c", LAUNCHER, ...args], { cwd: dir, env, detached: true, stdio: ["ignore", log, log] });
     child.on("error", (err) => console.error(`[nimis] Couldn't start the launcher for ${dir}: ${err.message}`));
     child.unref();
+  } finally {
+    closeSync(log);
+  }
+}
+
+// The updater must finish staging before we give up the slot or quit.
+async function stageMac(node: string, root: string, dir: string, pid: number | null, installed: string | null | undefined, o: LaunchOptions): Promise<void> {
+  const log = openSync(launchLog(root), "a");
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(node, [macScript("install-mac.mjs"), "prepare", root, String(pid ?? 0),
+        o.relaunchId ?? "", o.commit ?? "", installed ?? ""], {
+        cwd: dir, env: cleanEnv(), stdio: ["ignore", log, log],
+      });
+      child.once("error", reject).once("exit", code => {
+        if (code === 0) resolve();
+        else reject(new Error(`Could not stage nimis.app. See ${launchLog(root)}.`));
+      });
+    });
   } finally {
     closeSync(log);
   }
@@ -495,7 +508,7 @@ export async function processesUsing(file: string): Promise<number[] | null> {
 export async function describeCheckout(root: string, dir: string): Promise<{ source: string; commit: string; branch: string | null } | null> {
   try {
     if (dir.endsWith(".app/Contents/Resources/app")) return JSON.parse(readFileSync(join(dir, "build.json"), "utf8"));
-    const source = await git(dir, "remote", "get-url", "origin");
+    const source = await git(dir, "config", "--get", "remote.origin.url");
     const commit = await git(dir, "rev-parse", "HEAD");
     const branch = await git(dir, "rev-parse", "--abbrev-ref", "HEAD");
     if (branch !== "HEAD") return { source, commit, branch };
@@ -585,6 +598,16 @@ export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> 
     o.log("Started nimis.");
     return;
   }
+  // Staging a signed bundle can take minutes. Never signal a recycled PID.
+  if (!o.launch && process.platform === "darwin") {
+    const current = readPidFile(o.root);
+    const stillOpen = await findOpeners(o.database);
+    if (!current || current.pid !== running.pid || current.dir !== running.dir ||
+        !stillOpen?.length || !stillOpen.every(pid => owners.has(pid))) {
+      o.log("Database ownership changed during staging. No process was signalled.");
+      return;
+    }
+  }
   o.log(`Asking nimis (pid ${running.pid}) to quit; the new build starts once it has…`);
   process.kill(running.pid, "SIGTERM");
   const deadline = Date.now() + (o.quitTimeoutMs ?? 30_000);
@@ -619,7 +642,7 @@ export interface RelauncherOptions {
   appPid?: number;
   /** Overrides for tests. */
   build?: (o: BuildOptions) => Promise<BuiltApp>;
-  launch?: (root: string, dir: string, pid: number | null, o: LaunchOptions) => void;
+  launch?: (root: string, dir: string, pid: number | null, o: LaunchOptions) => void | Promise<void>;
   verify?: (built: BuiltApp) => Promise<void>;
   /** The relaunch this app was started for, if a thread asked for one (see launchedFor). */
   launchedFor?: { id: string; fellBack: boolean } | null;
