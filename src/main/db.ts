@@ -768,13 +768,13 @@ export class Store {
   }
 
   /** One atomic switch. A crash leaves either the resumable session or its handoff. */
-  rotateAssistant(id: string, sessionId: string, seq: number, summary: string): boolean {
+  rotateAssistant(id: string, sessionId: string, seq: number, summary: string, retryAt: number): boolean {
     return this.db.prepare(`UPDATE threads SET session_id = NULL, assistant_continuity = ?
       WHERE id = ? AND assistant = 1 AND session_id = ? AND (SELECT MAX(seq) FROM events WHERE thread_id = ?) = ?`)
-      .run(JSON.stringify({ seq, summary, pending: true }), id, sessionId, id, seq).changes === 1;
+      .run(JSON.stringify({ seq, summary, retryAt, pending: true }), id, sessionId, id, seq).changes === 1;
   }
 
-  continuity(id: string): { seq: number; summary: string; pending?: boolean } | null {
+  continuity(id: string): { seq: number; summary: string; retryAt: number; pending?: boolean } | null {
     const json = this.db.prepare("SELECT assistant_continuity FROM threads WHERE id = ?").get(id)?.assistant_continuity;
     return typeof json === "string" ? JSON.parse(json) : null;
   }
@@ -783,8 +783,20 @@ export class Store {
     this.db.prepare("UPDATE threads SET assistant_continuity = json_remove(assistant_continuity, '$.pending') WHERE id = ?").run(id);
   }
 
-  resetAssistant(id: string, provider: ProviderId): void {
-    this.db.prepare("UPDATE threads SET assistant_continuity = NULL, session_id = NULL, provider = ? WHERE id = ? AND assistant = 1").run(provider, id);
+  /** Even if the app exits during shutdown, later messages must never
+   * resume the old conversation or summarize anything before the reset. */
+  resetAssistant(id: string, provider: ProviderId, model: string): StoredEvent {
+    this.db.exec("BEGIN");
+    try {
+      this.db.prepare(`UPDATE threads SET assistant_continuity = NULL, session_id = NULL,
+        provider = ?, model = ?, updated_at = ? WHERE id = ? AND assistant = 1`).run(provider, model, Date.now(), id);
+      const divider = this.appendEvent(id, { kind: "new-session", provider, model });
+      this.db.exec("COMMIT");
+      return divider;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
   }
 
   /**
@@ -987,7 +999,7 @@ export class Store {
   rotationEvents(threadId: string, since: number): StoredEvent[] {
     return this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > MAX(?,
       COALESCE((SELECT MAX(seq) FROM events WHERE thread_id = ? AND json_extract(json,'$.kind') = 'new-session'), 0))
-      AND json_extract(json,'$.agent') IS NULL AND json_extract(json,'$.kind') IN ('user','reply','turn-end','compacted')
+      AND json_extract(json,'$.agent') IS NULL AND json_extract(json,'$.kind') IN ('user','reply','turn-end','compacted','denied','auto-answered')
       ORDER BY seq LIMIT 2001`).all(threadId, since, threadId).map(row => storedEvent(threadId, row as Row));
   }
 

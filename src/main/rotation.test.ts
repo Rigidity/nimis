@@ -57,11 +57,58 @@ describe("automatic assistant rotation", () => {
     expect(u.sent).toEqual([expect.stringMatching(/same conversation.*Reply briefly.*hello$/s)]);
     expect(u.complete).not.toHaveBeenCalled();
     expect(u.store.countUserMessages(u.id)).toBe(2);
+    u.send("second");
+    await u.done(3);
+    expect(u.complete).not.toHaveBeenCalled();
     await u.backend.startNewSession(u.id);
-    await u.done(4);
+    await u.done(5);
     expect(u.store.continuity(u.id)).toBeNull();
     expect(u.sent.at(-1)).toContain("Start in normal mode");
     u.backend.shutdown();
+  });
+
+  it("updates notes on explicit reset even before the rotated session has started", async () => {
+    const t = await setup();
+    t.send("Reply briefly");
+    await waitFor(() => !!t.store.continuity(t.id), "handoff");
+    await t.backend.startNewSession(t.id);
+    expect(t.sent[1]).toMatch(/same conversation.*Reply briefly.*starting a new session for you/s);
+    await t.done(3);
+    expect(t.sent[2]).toContain("Start in normal mode");
+    expect(t.sent[2]).not.toContain("Reply briefly");
+    expect(t.store.continuity(t.id)).toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("keeps the reset boundary and pauses queued messages if manual shutdown fails", async () => {
+    const t = await setup();
+    t.metric.tokens = 100;
+    t.send("first");
+    await t.done(1);
+    const pending = deferred<void>();
+    t.stop.mockReturnValueOnce(pending.promise);
+    await t.backend.startNewSession(t.id);
+    await waitFor(() => t.stop.mock.calls.length > 0, "stopping");
+    t.send("after");
+    pending.reject(new Error("still running"));
+    await waitFor(() => !!t.backend.getQueue(t.id).paused, "paused after failed stop");
+    expect(t.eventKinds(t.id)).toContain("new-session");
+    expect(t.thread(t.id)?.sessionId).toBeNull();
+    expect(t.backend.getQueue(t.id).items[0].text).toBe("after");
+    expect(t.sent).toHaveLength(2);
+    t.backend.shutdown();
+  });
+
+  it("defers if a watched worker needs a decision", async () => {
+    const t = await setup();
+    const project = await t.backend.addProject(makeClone(t.dir).clone);
+    const worker = await t.backend.createThread({ projectId: project.id, prompt: "question", workspace: "local" });
+    await waitFor(() => t.statusOf(worker.id) === "awaiting-approval", "worker decision");
+    t.backend.watchThread(t.id, worker.id, ["failed"]);
+    t.send("hello");
+    await t.done(1);
+    expect(t.complete).not.toHaveBeenCalled();
+    t.backend.shutdown();
   });
 
   it("leaves workers alone and keeps watches through a switch", async () => {
@@ -158,6 +205,36 @@ describe("automatic assistant rotation", () => {
     t.backend.shutdown();
   });
 
+  it.each(["Revoke that", "Cancel the earlier go-ahead", "No more releases", "Exclude the import"])("keeps revocations and exceptions in context: %s", async text => {
+    const t = await setup();
+    t.send(text);
+    await t.done(1);
+    expect(t.complete).not.toHaveBeenCalled();
+    t.backend.shutdown();
+  });
+
+  it("defers if the user denied a tool call whose reason isn't in the messages", async () => {
+    const t = await setup();
+    t.store.appendEvent(t.id, { kind: "denied", toolUseId: "request" });
+    t.send("hello");
+    await t.done(1);
+    expect(t.complete).not.toHaveBeenCalled();
+    t.backend.shutdown();
+  });
+
+  it("ignores a late summary after rotation was turned off", async () => {
+    const t = await setup();
+    const pending = deferred<typeof safe>();
+    t.complete.mockReturnValueOnce(pending.promise);
+    t.send("hello");
+    await t.done(1);
+    await t.backend.updateSettings({ assistantRotationPercent: null });
+    pending.resolve(safe);
+    await pending.promise;
+    expect(t.stop).not.toHaveBeenCalled();
+    t.backend.shutdown();
+  });
+
   it("abandons a stale summary when input arrives", async () => {
     const t = await setup();
     const pending = deferred<typeof safe>();
@@ -185,7 +262,11 @@ describe("automatic assistant rotation", () => {
     if (succeeds) pending.resolve();
     else pending.reject(new Error("failed"));
     await t.done(3);
-    expect(t.runnerThreads[1].sessionId).toBe(succeeds ? null : old);
+    if (succeeds) expect(t.runnerThreads[1].sessionId).toBeNull();
+    else {
+      expect(t.runnersCreated()).toBe(1);
+      expect(t.thread(t.id)?.sessionId).toBe(old);
+    }
     expect(t.sent).toEqual(["hello", expect.stringMatching(/second$/), "third"]);
     t.backend.shutdown();
   });

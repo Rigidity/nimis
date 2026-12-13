@@ -663,10 +663,11 @@ export class Backend {
   private linkCalls = new Map<string, Map<string, ToolCall>>();
   /** Threads whose agent settled them through nimis's tools: they're settled once their turn ends (see settleWhenTurnEnds). */
   private settleAfterTurn = new Set<string>();
-  /** The assistant's new sessions on their way, with the provider and model each runs on (see startNewSession). */
+  /** First message carrying continuity, awaiting acknowledgement. */
   private continuityMessage = new Map<string, string>();
   private rotation?: { id: string; controller: AbortController };
   private nextRotation = 0;
+  /** Holds queued input while the assistant changes sessions. */
   private handoffs = new Map<string, { provider: ProviderId; model: string; noteUuid: string | null }>();
   /** Code following the events appended to threads, such as askAssistant waiting for a reply. */
   private eventFollowers = new Set<(threadId: string, event: ThreadEvent) => void>();
@@ -1818,7 +1819,7 @@ export class Backend {
     const target = model ? threadModel({ model }, settings) : { provider: thread.provider, model: thread.model ?? PROVIDERS[thread.provider].defaultModel };
     if (!settings.providers.includes(target.provider)) throw new Error(`${providerLabel(target.provider)} is turned off. Turn it on in Settings to run the assistant with ${agentName(target.provider)}.`);
     this.checkUsageStop(target.provider);
-    if (!thread.sessionId && !this.runners.has(threadId)) {
+    if (!thread.sessionId && !this.runners.has(threadId) && !this.store.continuity(threadId)?.pending) {
       this.handoffs.set(threadId, { ...target, noteUuid: null });
       return this.handOver(threadId, false);
     }
@@ -1835,12 +1836,16 @@ export class Backend {
     this.drainQueue(threadId);
   }
 
-  /**
-   * Switches the assistant to its new session. Everything that says which session it's on changes at
-   * once, before the old one has finished stopping, so nothing sent meanwhile can resume it; messages
-   * stay held until the new one has been told where to pick up (unless `tell` is false: there was no
-   * session to pick up from).
-   */
+  /** Keep ownership until the runner actually exits. A rejected stop must
+   * not leave a second runner resuming a session that is still alive. */
+  private async stopForHandoff(id: string): Promise<void> {
+    const runner = this.runners.get(id);
+    if (!runner) return;
+    await runner.stop();
+    if (this.runners.get(id) === runner) this.endSession(id);
+  }
+
+  /** Explicit reset. Hold incoming messages through shutdown and the welcome message. */
   private async handOver(threadId: string, tell = true): Promise<void> {
     const target = this.handoffs.get(threadId);
     const thread = this.store.getThread(threadId);
@@ -1850,20 +1855,33 @@ export class Backend {
     }
     // No longer the notes turn's: the session ending now is this switch, not a reason to call it off.
     target.noteUuid = null;
+    // A manual reset is a hard conversation boundary, even if stopping
+    // fails or nimis quits before the first message on the other side.
     this.continuityMessage.delete(threadId);
-    this.store.resetAssistant(threadId, target.provider);
     this.nextRotation = 0;
-    this.update(threadId, { sessionId: null, model: target.model });
-    this.appendEvent(threadId, { kind: "new-session", provider: target.provider, model: target.model });
-    await this.stopRunner(threadId);
-    this.handoffs.delete(threadId);
+    const divider = this.store.resetAssistant(threadId, target.provider, target.model);
+    this.emitThread(threadId);
+    this.publishEvent(divider);
+    try {
+      await this.stopRunner(threadId);
+    } catch {
+      if (!this.quitting && this.store.hasThread(threadId)) {
+        const text = "The old session failed to stop. The conversation was reset. Check the assistant's notes before continuing.";
+        this.appendEvent(threadId, { kind: "error", text });
+        this.pauseQueue(threadId, text);
+      }
+      return;
+    } finally {
+      this.handoffs.delete(threadId);
+    }
+    if (this.quitting) return;
     if (tell && this.store.getThread(threadId) && !this.deleting.has(threadId)) {
       const watching = this.assistantWatches(threadId);
       try {
         const current = this.mustThread(threadId);
         this.checkCanSend(current);
         this.checkUsageStop(current.provider);
-        this.sendNow(threadId, handoffInNote(watching), []);
+        this.sendNow(threadId, handoffInNote(watching), [], true);
       } catch (err) {
         this.appendEvent(threadId, { kind: "error", text: `The new session wasn't told to read its notes: ${errorMessage(err)} Tell it to when you next write to it.` });
       }
@@ -1905,7 +1923,7 @@ export class Backend {
     if (events.length > 2000 || events.at(-1)?.seq !== seq) return;
     const prior = events.slice(0, -1).findLastIndex(e => e.event.kind === "turn-end");
     const latest = events.slice(prior + 1);
-    if (previous?.pending || (previous && prior < 0) || latest.some(e => e.event.kind === "compacted")) return;
+    if (previous?.pending || (previous && (prior < 0 || this.now() < previous.retryAt)) || latest.some(e => e.event.kind === "compacted")) return;
     if (!latest.some(e => e.event.kind === "user" && !isCompactCommand(e.event.text))) return;
     const input = rotationInput(events, previous?.summary, this.assistantWatches(id));
     if (!input) return;
@@ -1926,9 +1944,9 @@ export class Backend {
       // the old session resumable until stop succeeds. No welcome turn.
       this.handoffs.set(id, { provider, model, noteUuid: null });
       try {
-        await this.stopRunner(id);
+        await this.stopForHandoff(id);
         if (!this.quitting && !abort.signal.aborted && !this.deleting.has(id) && this.getSettings().assistantRotationPercent === percent
-          && this.store.rotateAssistant(id, sessionId, seq, summary)) this.emitThread(id);
+          && this.store.rotateAssistant(id, sessionId, seq, summary, this.nextRotation)) this.emitThread(id);
       } finally {
         this.handoffs.delete(id);
         if (!this.quitting) this.drainQueue(id);
@@ -2287,9 +2305,9 @@ export class Backend {
   /**
    * Records a new message and sends it to the session, or holds it for recovery.
    */
-  private sendNow(threadId: string, text: string, attachments: MessageAttachment[]): string {
+  private sendNow(threadId: string, text: string, attachments: MessageAttachment[], welcome = false): string {
     const uuid = randomUUID();
-    this.appendEvent(threadId, { kind: "user", text, uuid, ...withAttachments(attachments) });
+    this.appendEvent(threadId, { kind: "user", text, uuid, ...(welcome && { welcome }), ...withAttachments(attachments) });
     this.sendRecorded(threadId, text, attachments, uuid, false);
     return uuid;
   }
@@ -2527,15 +2545,6 @@ export class Backend {
       return;
     }
     if (this.rotation?.id === threadId) this.rotation.controller.abort();
-    // Keep the handoff pending through startup errors, /compact and a
-    // restart between receiving the new session id and sending its input.
-    if (currentThread.assistant && !this.continuityMessage.has(threadId) && !isCompactCommand(text)) {
-      const continuity = this.store.continuity(threadId);
-      if (continuity?.pending) {
-        text = continueConversation(continuity.summary, this.assistantWatches(threadId), text);
-        this.continuityMessage.set(threadId, uuid);
-      }
-    }
     let runner = this.runners.get(threadId);
     if (!runner) {
       const thread = currentThread;
@@ -2583,6 +2592,15 @@ export class Backend {
       }));
       this.runners.set(threadId, created);
     }
+    // Keep the handoff pending through startup errors, /compact and a
+    // restart between receiving the new session id and sending its input.
+    if (currentThread.assistant && !this.continuityMessage.has(threadId) && !isCompactCommand(text)) {
+      const continuity = this.store.continuity(threadId);
+      if (continuity?.pending) {
+        text = continueConversation(continuity.summary, this.assistantWatches(threadId), text);
+        this.continuityMessage.set(threadId, uuid);
+      }
+    }
     this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages }]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
@@ -2592,6 +2610,7 @@ export class Backend {
   private onAgentEvent(threadId: string, event: AgentEvent): void {
     switch (event.type) {
       case "turn-start":
+        if (this.rotation?.id === threadId) this.rotation.controller.abort();
         this.clearOwnTurnWait(threadId);
         this.noticeOwnTurn(threadId);
         this.stopIfStoppedWait(threadId);
@@ -3072,6 +3091,7 @@ export class Backend {
   async setPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
     // The stored mode decides whether bypassAsks answers the session's safety checks, so it moves into
     // bypass only once the session has, and out of it before the session does.
+    if (this.rotation?.id === threadId) this.rotation.controller.abort();
     const runner = this.runners.get(threadId);
     if (mode === "bypassPermissions") {
       await runner?.setPermissionMode(mode);

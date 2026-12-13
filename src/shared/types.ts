@@ -547,7 +547,7 @@ export type ThreadEvent =
    * `uuid` is the one sent to the session with it, which comes back in the result that answers it.
    * `attachments` are the images and files sent with it; `text` can be empty when there are some.
    */
-  | { kind: "user"; text: string; uuid?: string; attachments?: MessageAttachment[] }
+  | { kind: "user"; text: string; uuid?: string; attachments?: MessageAttachment[]; welcome?: true }
   /** The session started (or resumed): its id, to resume it later, and the model it reported. */
   | { kind: "session"; sessionId: string; model: string | null }
   /**
