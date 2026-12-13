@@ -344,6 +344,15 @@ describe("thread watches", () => {
     await waitFor(() => t.notes(t.self).length === 1, "conflict flush");
     expect(t.notes(t.self)[0]).toContain("1 unresolved");
     expect(t.notes(t.self)[0]).not.toContain("passing");
+    await waitFor(() => t.idle(t.self), "watcher idle");
+    // The first passing result never reached the watcher. The identical
+    // result of this rerun must still get through.
+    t.github.setStatus("acme/app", 1, { conflicts: false, running: 0, checks: "passing" });
+    await t.backend.refreshLinks(worker);
+    t.github.setStatus("acme/app", 1, { conflicts: true });
+    await t.backend.refreshLinks(worker);
+    await waitFor(() => t.notes(t.self).length === 2, "second conflict flush");
+    expect(t.notes(t.self)[1]).toContain("CI rollup passing");
     t.backend.shutdown();
   });
 

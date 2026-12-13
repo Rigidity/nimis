@@ -4341,7 +4341,19 @@ export class Backend {
       for (const f of fresh) {
         if (!f.pr) continue;
         const before = thread.links.find((l) => l.ref.toLowerCase() === f.ref.toLowerCase())?.pr;
-        f.pr = withPreviousCI(before, withKnownConflicts(before, f.pr));
+        const status = withKnownConflicts(before, f.pr);
+        f.pr = withPreviousCI(before, status);
+        // A rerun can start before the batch reports its first outcome. If
+        // delivery drops that superseded result, the next finish is still news.
+        if (f.pr.previousCI && !before?.previousCI) {
+          const ref = f.ref.toLowerCase();
+          for (const batch of this.watchNews.values()) {
+            if (batch.threads.get(threadId)?.some((item) => item.event === "pr-ci" && item.status?.head === status.head && item.status.ref.toLowerCase() === ref)) {
+              f.pr = status;
+              break;
+            }
+          }
+        }
       }
       const notes = this.prNotes(thread, fresh, ownPrs);
       if (fresh.length) {
