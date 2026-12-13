@@ -13,6 +13,7 @@ const RATE = 24_000;
 
 export class FakeReadAloud implements ReadAloudEngine {
   private current: ReadAloudState = { status: "idle" };
+  private generation = 0;
   private loading: Promise<void> | null = null;
   /** The reading each page's last call was for; a call for another cancels that page's ones still waiting. */
   private readings = new Map<string, string>();
@@ -40,13 +41,24 @@ export class FakeReadAloud implements ReadAloudEngine {
     return wavFile(tone(Math.min(30, Math.max(0.5, text.length / 15))), RATE);
   }
 
-  close(): void {}
+  reset(): void {
+    this.generation++;
+    this.readings.clear();
+    this.loading = null;
+    this.set({ status: "idle" });
+  }
+
+  close(): void {
+    this.reset();
+  }
 
   private load(): Promise<void> {
     if (this.loading) return this.loading;
+    const generation = this.generation;
     const loading = (async () => {
       const steps = 10;
       for (let i = 0; i <= steps; i++) {
+        if (this.generation !== generation) return;
         if (this.fail && i === steps / 2) {
           const error = "fetch failed (the fake sandbox's --read-aloud-fail)";
           this.set({ status: "failed", error });
@@ -56,7 +68,7 @@ export class FakeReadAloud implements ReadAloudEngine {
         this.set({ status: "downloading", loaded: (FAKE_MODEL_BYTES * i) / steps, total: FAKE_MODEL_BYTES });
         await sleep(this.delays.download / steps);
       }
-      this.set({ status: "ready" });
+      if (this.generation === generation) this.set({ status: "ready" });
     })();
     this.loading = loading;
     loading.catch(() => {});

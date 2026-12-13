@@ -1368,6 +1368,7 @@ export class Backend {
     for (const [key, value] of Object.entries(patch)) {
       if (key in DEFAULT_SETTINGS) this.store.setSetting(key, value);
     }
+    if (typeof patch.readAloud === "boolean") this.emit({ type: "read-aloud-enabled", enabled: patch.readAloud });
     if (jiraSite) this.fillJiraUrls(jiraSite);
     if (stopAt !== undefined) this.updateUsageStop();
     return this.getSettings();

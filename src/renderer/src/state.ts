@@ -42,11 +42,18 @@ export function useBackendState() {
     // Compacting can take a minute, so a thread opened partway through shows it too; as with tasks,
     // a thread's state that arrived while this was loading is newer than what it loaded.
     const compactingLive = new Set<string>();
+    // A switch change during a settings load takes precedence over that snapshot.
+    let liveReadAloud: boolean | undefined;
+    let settingsVersion = 0;
     /** Loads everything; again after a resync, when events may have been missed. */
     const load = (resync: boolean) => {
       loadProjectsAndThreads();
       void api.pendingApprovals().then(setApprovals);
-      void api.getSettings().then(setSettings);
+      const version = ++settingsVersion;
+      liveReadAloud = undefined;
+      void api.getSettings().then((latest) => {
+        if (version === settingsVersion) setSettings(liveReadAloud === undefined ? latest : { ...latest, readAloud: liveReadAloud });
+      });
       void api.listTemplates().then(setTemplates);
       // Per provider: one that reported while this was loading is newer than what it loaded (but not one from before a resync).
       void api.getUsage().then((loaded) => setUsage((live) => (resync ? { ...live, ...loaded } : { ...loaded, ...live })));
@@ -121,6 +128,10 @@ export function useBackendState() {
           break;
         case "thread-attention":
           break; // An alert; handled by useAttentionAlerts.
+        case "read-aloud-enabled":
+          liveReadAloud = e.enabled;
+          setSettings((current) => current && { ...current, readAloud: e.enabled });
+          break;
         case "read-aloud-updated":
           break; // Handled by useReadAloudState (ReadAloud.tsx).
         case "speech-updated":

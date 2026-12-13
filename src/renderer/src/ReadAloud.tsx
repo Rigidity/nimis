@@ -1,7 +1,7 @@
 import { LoaderCircle, Pause, Play, SkipBack, SkipForward, Square, Volume2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { toBase64, wavBytes } from "@shared/pcm";
-import { type BackendEvent, READ_ALOUD_VOICES, type ReadAloudState, type ReadAloudVoice, type Settings, type Thread } from "@shared/types";
+import { type BackendEvent, type NimisApi, READ_ALOUD_VOICES, type ReadAloudState, type ReadAloudVoice, type Settings, type Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
@@ -41,6 +41,41 @@ export function usePlayer(): PlayerState {
   return useSyncExternalStore(player.subscribe, player.getState);
 }
 
+// Each page with auto-read on refreshes the same ten-minute idle timer. A closed, suspended
+// or disconnected page can't pin Kokoro forever, and no page needs to know about the others.
+export function keepReadAloudWarm(api: Pick<NimisApi, "prepareReadAloud" | "onEvent">, page: EventTarget): () => void {
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const prepare = (renew: boolean) => {
+    // Best effort: the connection may be down or Settings may have just turned reading off.
+    // Model failures are shown in Settings, and reading will try again.
+    void api.prepareReadAloud(renew).catch(() => {});
+  };
+  const start = () => {
+    if (timer !== undefined) return;
+    prepare(false);
+    timer = setInterval(() => prepare(true), 3 * 60_000);
+  };
+  const stop = () => {
+    clearInterval(timer);
+    timer = undefined;
+  };
+  const off = api.onEvent((event) => {
+    // React can batch an off/on pair into a single render with the same final value.
+    if (timer !== undefined && (event.type === "resync" || (event.type === "read-aloud-enabled" && event.enabled))) prepare(true);
+  });
+  start();
+  page.addEventListener("pagehide", stop);
+  page.addEventListener("pageshow", start);
+  return () => {
+    stop();
+    off();
+    page.removeEventListener("pagehide", stop);
+    page.removeEventListener("pageshow", start);
+  };
+}
+
+const autoReadEnabled = () => player.getState().prefs.autoRead;
+
 /**
  * For the app's root, whatever's on screen: stops reading threads that are gone (deleted, or their
  * project removed) and drops their replies waiting, and stops reading altogether once Read aloud is
@@ -48,6 +83,11 @@ export function usePlayer(): PlayerState {
  */
 export function useReadAloudCleanup(threads: readonly Thread[], settings: Settings | null): void {
   useEffect(() => player.keepOnly(new Set(threads.map((t) => t.id))), [threads]);
+  const autoRead = useSyncExternalStore(player.subscribe, autoReadEnabled);
+  const warm = settings?.readAloud === true && autoRead;
+  useEffect(() => {
+    if (warm) return keepReadAloudWarm(window.nimis, window);
+  }, [warm]);
   const off = settings?.readAloud === false;
   useEffect(() => {
     if (off) player.stop();
@@ -217,12 +257,8 @@ export function ReadAloudDeviceSettings() {
           id="read-aloud-auto"
           checked={prefs.autoRead}
           onCheckedChange={(v) => {
-            // A tap: lets the page play the next reply without one, as a phone requires. And the
-            // model's fetched now, so the first reply doesn't wait on the download.
-            if (v === true) {
-              player.unlock();
-              window.nimis.prepareReadAloud().catch(showError);
-            }
+            // Only the tap may unlock playback on a phone. Preparing the model needs no audio.
+            if (v === true) player.unlock();
             player.setPrefs({ autoRead: v === true });
           }}
         />

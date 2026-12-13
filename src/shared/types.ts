@@ -1309,6 +1309,8 @@ export type BackendEvent =
   | { type: "thread-attention"; threadId: string; reason: AttentionReason }
   /** The voice input model started or finished downloading or loading, or failed. Not persisted. */
   | { type: "speech-updated"; state: SpeechState }
+  /** The shared switch changed. Auto-read itself is per device. */
+  | { type: "read-aloud-enabled"; enabled: boolean }
   /** Read aloud's speech model started or finished downloading or loading, or failed. Not persisted. */
   | { type: "read-aloud-updated"; state: ReadAloudState }
   /** Show this thread: the user clicked its notification (desktop app only; not persisted). */
@@ -1656,8 +1658,11 @@ export interface NimisApi {
   transcribe(audio: string, context?: SpeechContext): Promise<string>;
   /** Where the speech model Read aloud speaks with is. */
   readAloudState(): Promise<ReadAloudState>;
-  /** Starts getting Read aloud's model ready (downloading it the first time). Returns without waiting; rejects at once if Read aloud is off. */
-  prepareReadAloud(): Promise<void>;
+  /**
+   * Starts loading or extends the idle timeout. Returns without waiting, rejecting if Read aloud
+   * is off. Periodic renewals skip a failed model until an explicit prepare or reading retries it.
+   */
+  prepareReadAloud(renew?: boolean): Promise<void>;
   /**
    * Speaks `text` (plain text, a sentence or a few; see speakable.ts) with `voice`, on this machine,
    * waiting for the model to be ready. Answers with base64 of a WAV file. `reading` names what it's

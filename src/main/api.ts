@@ -195,7 +195,11 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
 
     getSettings: () => backend.getSettings(),
     providerStatus: () => backend.providerStatus(),
-    updateSettings: (patch: Partial<Settings>) => backend.updateSettings(patch),
+    updateSettings: async (patch: Partial<Settings>) => {
+      const settings = await backend.updateSettings(patch);
+      if (patch.readAloud === false && !backend.getSettings().readAloud) host.readAloud?.reset();
+      return settings;
+    },
 
     listTemplates: () => backend.listTemplates(),
     createTemplate: (input: TemplateInput) => backend.createTemplate(input),
@@ -211,7 +215,11 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     transcribe: async (audio: string, context?: SpeechContext) =>
       host.speech.transcribe(voiceModel(backend), decodePcm16(audio), speechPrompt(backend, context)),
     readAloudState: async () => host.readAloud?.state() ?? { status: "idle" },
-    prepareReadAloud: async () => readAloudEngine(backend, host).prepare(),
+    prepareReadAloud: async (renew = false) => {
+      const engine = readAloudEngine(backend, host);
+      // Don't repeatedly download a broken archive in the background. An explicit prepare or speech retries.
+      if (!renew || engine.state().status !== "failed") engine.prepare();
+    },
     readAloud: async (text: string, voice: ReadAloudVoice, reading: string) => {
       if (typeof text !== "string" || typeof reading !== "string") throw new Error("Read aloud needs the text to speak.");
       return (await readAloudEngine(backend, host).speak(text, voice, reading)).toString("base64");

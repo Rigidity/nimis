@@ -168,7 +168,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
   const running = backend;
   // Models are downloaded the first time voice input is used; whisper-server starts with the first recording.
   const speech = new WhisperCppSpeech({ modelsDir: join(config.userData, "models"), emit: (state) => emit({ type: "speech-updated", state }) });
-  // Read aloud's model is downloaded and loaded the first time a reply is read.
+  // A page with auto-read enabled prepares this model ahead of its first reply.
   const readAloud = new KokoroReadAloud({ modelsDir: join(config.userData, "models", "read-aloud"), emit: (state) => emit({ type: "read-aloud-updated", state }) });
   // Paired devices get the same UI: from electron-vite's dev server in development, else the built files.
   remote = new RemoteAccess({
