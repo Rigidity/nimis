@@ -6,6 +6,10 @@ Run Claude Code and Codex side by side on your Mac. Each thread keeps its own co
 
 Review changes, test a local app in the built-in browser, and track GitHub issues and pull requests alongside each thread. Pair your phone to reply and approve requests away from your Mac.
 
+| Track pull requests and tickets | Answer questions in a thread |
+| --- | --- |
+| ![A dark-mode thread with linked pull requests and a Jira ticket](assets/review.png) | ![A light-mode thread asking which date library and checks to use](assets/approval.png) |
+
 ## Get started
 
 Install Git and Node.js 24 with npm, then run these commands from the repository root.
