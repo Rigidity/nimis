@@ -63,6 +63,7 @@ import {
   deleteBranch,
   forgetMissingWorktree,
   hasCommit,
+  hasUnmergedBranch,
   headCommit,
   isGitRepo,
   isRegisteredWorktree,
@@ -3621,9 +3622,9 @@ export class Backend {
         const branch = await this.cleanupBranch(project.path, thread.worktreePath);
         const { branchKept } = await forgetMissingWorktree(project.path, branch, forkStart(thread, false));
         if (branchKept) keptBranch = branch;
-        // A previous prune may already have dropped this registration. Report a
-        // surviving last-known branch, but never delete it on that evidence alone.
-        if (!branch && thread.branch && (await listBranches(project.path)).includes(thread.branch)) keptBranch = thread.branch;
+        // A previous prune may already have dropped this registration. Report an
+        // unmerged last-known branch, but never delete it on that evidence alone.
+        if (!branch && thread.branch && (await hasUnmergedBranch(project.path, thread.branch))) keptBranch = thread.branch;
       } catch (err) {
         throw new ThreadKeptError("Couldn't delete the thread's branch.", errorMessage(err));
       }

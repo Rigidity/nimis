@@ -349,13 +349,19 @@ describe("worktree threads", () => {
       return { thread, ...t.thread(thread.id)! };
     };
     const merged = await make();
+    const alreadyPruned = await make();
     const ownWork = await make();
     commit(ownWork.worktreePath!, "work.txt", "work\n");
     rmSync(merged.worktreePath!, { recursive: true });
+    rmSync(alreadyPruned.worktreePath!, { recursive: true });
     rmSync(ownWork.worktreePath!, { recursive: true });
 
     expect(await t.backend.deleteThread(merged.thread.id, true)).toEqual({ keptBranch: null });
     expect(sh(repo, "branch", "--list", merged.branch!)).toBe("");
+    // The first prune dropped both other registrations. Never delete by remembered
+    // name alone, or warn about unmerged work on a branch that has none.
+    expect(await t.backend.deleteThread(alreadyPruned.thread.id, true)).toEqual({ keptBranch: null });
+    expect(sh(repo, "branch", "--list", alreadyPruned.branch!)).toContain(alreadyPruned.branch!);
     expect(await t.backend.deleteThread(ownWork.thread.id, true)).toEqual({ keptBranch: ownWork.branch });
     expect(sh(repo, "branch", "--list", ownWork.branch!)).toContain(ownWork.branch!);
     expect(sh(repo, "worktree", "list").split("\n")).toHaveLength(1);

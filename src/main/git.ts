@@ -490,6 +490,17 @@ export interface BranchStart {
   justMade?: boolean;
 }
 
+/** A previous prune can leave only a last-known name. Check for unmerged work without deleting anything. */
+export async function hasUnmergedBranch(repo: string, branch: string): Promise<boolean> {
+  const remote = await defaultRemote(repo);
+  const ref = remote && await remoteDefaultRef(repo, remote);
+  try {
+    return !!(await git(repo, "rev-list", "-1", `refs/heads/${branch}`, "--not", "HEAD", ...(ref ? [ref] : [])));
+  } catch {
+    return false; // The branch may already be gone.
+  }
+}
+
 /** Deletes a worktree's branch unless it has commits that aren't merged anywhere (see BranchStart for `startedAt`). */
 export async function deleteBranch(repo: string, branch: string | null, startedAt?: BranchStart): Promise<{ branchKept: boolean }> {
   if (!branch) return { branchKept: false };
