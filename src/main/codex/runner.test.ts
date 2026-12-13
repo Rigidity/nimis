@@ -80,6 +80,13 @@ describe("CodexRunner", () => {
     expect(server.last("thread/start")!.developerInstructions).toBe(`Use nimis's tools.\n\n${ASSISTANT_INSTRUCTIONS}`);
   });
 
+  it("refreshes assistant instructions on resume even though Codex keeps the original tools", async () => {
+    const { server, runner } = setup({ thread: { assistant: true, sessionId: "earlier" } });
+    await tick();
+    expect(server.last("thread/resume")!.developerInstructions).toContain(ASSISTANT_INSTRUCTIONS);
+    await runner.stop();
+  });
+
   it("starts a Codex thread with nimis's tools and the thread's model, and records its id", async () => {
     const { server, records, runner, events } = setup();
     await tick();
