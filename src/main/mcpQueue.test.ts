@@ -1,15 +1,28 @@
 import { expect, it, vi } from "vitest";
 import { withSenderNote } from "@shared/threadRefs";
+import { FakeRunner } from "../sandbox/fakeRunner";
 import { makeProject, waitFor } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
 import { nimisMcp, type NimisToolName } from "./mcp";
 
 async function fixture(prompt = "slow") {
-  const t = await makeProject();
+  // Hold the turns open deterministically. Only the approval test needs a scripted response.
+  const runners = new Map<string, FakeRunner>();
+  const t = await makeProject({
+    runner(thread, hooks) {
+      const runner = new FakeRunner(thread, hooks, { timeScale: 0.02 });
+      const send = runner.send.bind(runner);
+      runner.send = (input, uuid, priority) => {
+        if (input.text === "question") send(input, uuid, priority);
+      };
+      runners.set(thread.id, runner);
+      return runner;
+    },
+  });
   const start = (prompt: string) => t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local" });
   const { id: self } = await start("slow");
   const { id: threadId } = await start(prompt);
-  await waitFor(() => t.statusOf(self) === "running" && t.statusOf(threadId) === "running", "active threads");
+  await waitFor(() => runners.has(self) && runners.has(threadId), "active threads");
   const tools = nimisMcp(t.backend, self);
   const call = async (name: NimisToolName, args: Record<string, unknown>) => {
     const result = await tools.call(name, { threadId, ...args });
@@ -17,7 +30,7 @@ async function fixture(prompt = "slow") {
     return JSON.parse(result.content[0].text);
   };
   const send = (text: string) => call("send_message", { text });
-  return { ...t, self, threadId, tools, call, send, queue: () => t.backend.getQueue(threadId) };
+  return { ...t, caller: runners.get(self)!, self, threadId, tools, call, send, queue: () => t.backend.getQueue(threadId) };
 }
 
 it("rotates queue revisions, preserves attribution and swaps only adjacent owned messages", async () => {
@@ -83,7 +96,7 @@ it("leaves approval gates and stop pauses intact", async () => {
 
 it("requires confirmed live background work with both matching IDs in the calling thread", async () => {
   const t = await fixture();
-  const stop = vi.spyOn(t.runners[0], "stopTask").mockResolvedValue();
+  const stop = vi.spyOn(t.caller, "stopTask").mockResolvedValue();
   const args = { threadId: t.self, taskId: "task", toolUseId: "call", confirm: true };
   const start = (background: boolean, extra = {}) => feedSdk(t.backend, t.self, {
     type: "system", subtype: "task_started", task_id: "task", tool_use_id: "call",
