@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { OpenTarget } from "@shared/openIn";
 import type { TemplateInput } from "@shared/templates";
 import type {
@@ -27,8 +27,8 @@ import { openCommand, type OpenCommand } from "./openIn";
 import type { Relauncher } from "./relaunch";
 import type { SpeechEngine } from "./speech";
 import type { RemoteAccess } from "./remote";
-import { MainPerfSampler } from "./perf";
-import type { PerfProcess } from "@shared/perf";
+import { LoopSampler, machineLoad, startCpuProfile } from "./perf";
+import type { LoopSample, MainPerfStats, PerfProcess } from "@shared/perf";
 
 /** What differs between hosts: the Electron app uses native dialogs, the browser sandbox does not. */
 export interface HostServices {
@@ -40,9 +40,16 @@ export interface HostServices {
   relaunch?: Pick<Relauncher, "info" | "build" | "relaunch">;
   /** What transcribes voice input: whisper.cpp, or a stand-in in the fake sandbox. */
   speech: SpeechEngine;
-  /** Every process of the app with its CPU and memory, for the performance monitor; the Electron app only. */
-  processMetrics?: () => PerfProcess[];
-  /** Records a trace of every process for the performance monitor and saves it; the Electron app only. */
+  /**
+   * The main process's own sample and every process of the app, for the performance monitor. Only the
+   * Electron app has them, where the backend runs in a process of its own; elsewhere the backend's
+   * process is the main one.
+   */
+  mainPerf?: () => Promise<{ main: LoopSample; processes: PerfProcess[] }>;
+  /**
+   * Records a trace of every process for the performance monitor, with a CPU profile of the main
+   * process, saves them and resolves with the trace's path (ending .json); the Electron app only.
+   */
   recordTrace?: (seconds: number) => Promise<string>;
   /** Remote access to this nimis from paired devices (see remote.ts). */
   remote?: Pick<RemoteAccess, "state" | "update" | "startPairing" | "revoke">;
@@ -81,7 +88,7 @@ export type Handlers = { [K in Exclude<keyof NimisApi, "onEvent">]: (...args: Pa
  * them over HTTP (src/sandbox/server.ts).
  */
 export function createHandlers(backend: Backend, host: HostServices): Handlers {
-  const perf = new MainPerfSampler(() => host.processMetrics?.() ?? null);
+  const perf = new LoopSampler();
   return {
     listProjects: () => backend.listProjects(),
     addProject: async (path?: string) => {
@@ -190,11 +197,22 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     updateRemoteAccess: (patch: RemoteAccessPatch) => (host.remote ?? noRemote()).update(patch),
     startRemotePairing: () => (host.remote ?? noRemote()).startPairing(),
     revokeRemoteDevice: (id: string | null) => (host.remote ?? noRemote()).revoke(id),
-    perfStats: async () => perf.stats(),
-    recordPerfTrace: (seconds: number) => {
-      if (!host.recordTrace) return Promise.reject(new Error("Recording a trace is only possible in the nimis app."));
-      if (!Number.isFinite(seconds) || seconds < 1 || seconds > 60) return Promise.reject(new Error("A trace lasts 1 to 60 seconds."));
-      return host.recordTrace(seconds);
+    perfStats: async (): Promise<MainPerfStats> => {
+      const own = perf.sample();
+      const fromMain = host.mainPerf ? await host.mainPerf() : null;
+      return { at: Date.now(), main: fromMain?.main ?? own, backend: fromMain ? own : null, ...machineLoad(), processes: fromMain?.processes ?? null };
+    },
+    recordPerfTrace: async (seconds: number) => {
+      if (!host.recordTrace) throw new Error("Recording a trace is only possible in the nimis app.");
+      if (!Number.isFinite(seconds) || seconds < 1 || seconds > 60) throw new Error("A trace lasts 1 to 60 seconds.");
+      // The trace doesn't name the backend's JavaScript functions, so profile this process alongside it.
+      const stopProfile = await startCpuProfile();
+      let profile: object = {};
+      const path = await host.recordTrace(seconds).finally(async () => {
+        profile = await stopProfile();
+      });
+      writeFileSync(`${path.replace(/\.json$/, "")}-backend.cpuprofile`, JSON.stringify(profile));
+      return path;
     },
   };
 }

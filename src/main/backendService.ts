@@ -12,6 +12,7 @@
 
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import type { LoopSample, PerfProcess } from "@shared/perf";
 import type { BackendEvent, BrowserState } from "@shared/types";
 import { createHandlers, type Handlers } from "./api";
 import { Backend, DEFAULT_SETTINGS } from "./backend";
@@ -59,6 +60,10 @@ export interface MainHost {
   bringToFront(): void;
   /** Quits the app, as from the menu. */
   quit(): void;
+  /** The main process's event loop and every process's CPU and memory, for the performance monitor. */
+  perf(): Promise<{ main: LoopSample; processes: PerfProcess[] }>;
+  /** Records a trace of every process for a few seconds and returns its path. */
+  recordTrace(seconds: number): Promise<string>;
   /** The threads' browser pages, which live in the main process's window. */
   browser: BrowserHost;
 }
@@ -171,6 +176,8 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
     createHandlers(backend, {
       pickDirectory: () => main.pickDirectory(),
       openPath: (path) => main.openPath(path),
+      mainPerf: () => main.perf(),
+      recordTrace: (seconds) => main.recordTrace(seconds),
       launch,
       relaunch: relauncher,
       speech,

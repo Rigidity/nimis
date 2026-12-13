@@ -1,7 +1,7 @@
 // Sums up what the performance monitor recorded (perfMonitor.ts) for the overlay and for the report
 // it copies, which is meant to be pasted into a thread so Claude can find the cause.
 
-import type { PerfProcess } from "@shared/perf";
+import type { LoopSample, PerfProcess } from "@shared/perf";
 import type { FrameRecord, InteractionRecord, PerfData } from "./perfMonitor";
 
 export interface Tally {
@@ -25,6 +25,14 @@ export interface ProcessTally {
   memoryMb: number;
 }
 
+/** A process's event loop delay and CPU over the window, and its heap at the end. */
+export interface LoopTally {
+  loopP99: number;
+  loopMax: number;
+  cpu: number;
+  heapMb: number;
+}
+
 export interface PerfSummary {
   seconds: number;
   frames: { count: number; totalMs: number; blockingMs: number; scriptMs: number; layoutMs: number; worst: FrameRecord[]; scripts: Tally[] };
@@ -32,14 +40,13 @@ export interface PerfSummary {
   renders: Tally[];
   events: EventTally[];
   main: {
-    loopP99: number;
-    loopMax: number;
-    cpu: number;
+    loop: LoopTally;
+    /** The backend's process, when it runs in one of its own (in the app, not the sandbox). */
+    backend: LoopTally | null;
     roundTripMean: number;
     roundTripMax: number;
     load: number;
     cores: number;
-    heapMb: number;
   } | null;
   page: { domNodes: number; heapMb: number | null } | null;
   processes: ProcessTally[];
@@ -100,18 +107,26 @@ export function summarize(data: PerfData, now: number, windowMs: number): PerfSu
     events: [...events.values()].sort((a, b) => b.totalMs - a.totalMs || b.count - a.count).map((t) => ({ ...t, totalMs: round(t.totalMs), maxMs: round(t.maxMs) })),
     main: mains.length
       ? {
-          loopP99: Math.max(...mains.map((m) => m.eventLoop.p99)),
-          loopMax: Math.max(...mains.map((m) => m.eventLoop.max)),
-          cpu: Math.round(mean(mains.map((m) => m.mainCpu))),
+          loop: loopTally(mains.map((m) => m.main))!,
+          backend: loopTally(mains.flatMap((m) => (m.backend ? [m.backend] : []))),
           roundTripMean: Math.round(mean(samples.map((s) => s.roundTripMs))),
           roundTripMax: Math.max(...samples.map((s) => s.roundTripMs)),
           load: mains.at(-1)!.load,
           cores: mains.at(-1)!.cores,
-          heapMb: mains.at(-1)!.heapMb,
         }
       : null,
     page: last ? { domNodes: last.domNodes, heapMb: last.heapMb } : null,
     processes: processTallies(mains.flatMap((m) => (m.processes ? [m.processes] : []))),
+  };
+}
+
+function loopTally(samples: LoopSample[]): LoopTally | null {
+  if (!samples.length) return null;
+  return {
+    loopP99: Math.max(...samples.map((m) => m.eventLoop.p99)),
+    loopMax: Math.max(...samples.map((m) => m.eventLoop.max)),
+    cpu: Math.round(samples.reduce((a, m) => a + m.cpu, 0) / samples.length),
+    heapMb: samples.at(-1)!.heapMb,
   };
 }
 
@@ -174,10 +189,13 @@ export function reportText(s: PerfSummary, data: Pick<PerfData, "timesListeners"
     lines.push(`- ${e.name}: ${e.count} (${round(e.count / s.seconds)}/s), ${kb} KB${data.timesListeners ? `, listeners ${ms(e.totalMs)} in all, max ${ms(e.maxMs)}` : ""}`);
   }
 
-  lines.push("", "## Main process and machine");
+  lines.push("", "## Main process, backend and machine");
   if (!s.main) lines.push("No samples.");
   else {
-    lines.push(`Event loop delay: p99 up to ${ms(s.main.loopP99)}, max ${ms(s.main.loopMax)}. Main CPU ${s.main.cpu}%. Heap ${s.main.heapMb} MB.`);
+    const loop = (name: string, l: LoopTally) =>
+      `${name} event loop delay: p99 up to ${ms(l.loopP99)}, max ${ms(l.loopMax)}. CPU ${l.cpu}% of a core. Heap ${l.heapMb} MB.`;
+    lines.push(loop("Main", s.main.loop));
+    if (s.main.backend) lines.push(loop("Backend", s.main.backend));
     lines.push(`Backend round trip: mean ${ms(s.main.roundTripMean)}, max ${ms(s.main.roundTripMax)}. Load ${s.main.load} on ${s.main.cores} cores.`);
   }
   if (s.page) lines.push(`Page: ${s.page.domNodes} DOM nodes${s.page.heapMb !== null ? `, ${s.page.heapMb} MB heap` : ""}.`);

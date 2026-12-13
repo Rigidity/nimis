@@ -78,7 +78,8 @@ function PerfPanel({ context }: { context: () => string }) {
           {stat("Slow input", worstInteraction ? `${s.interactions.count}, worst ${worstInteraction.duration} ms ${worstInteraction.name}` : "none", (worstInteraction?.duration ?? 0) > 100)}
           {topRender && stat("Top render", `${topRender.name} ${topRender.count}× ${Math.round(topRender.totalMs)} ms`)}
           {topEvent && stat("Top event", `${topEvent.name} ${topEvent.count}×${data.timesListeners ? ` ${Math.round(topEvent.totalMs)} ms` : ""}`)}
-          {s.main && stat("Main loop", `p99 ${s.main.loopP99} ms, max ${s.main.loopMax} ms`, s.main.loopMax > 100)}
+          {s.main && stat("Main loop", `p99 ${s.main.loop.loopP99} ms, max ${s.main.loop.loopMax} ms`, s.main.loop.loopMax > 100)}
+          {s.main?.backend && stat("Backend loop", `p99 ${s.main.backend.loopP99} ms, max ${s.main.backend.loopMax} ms`, s.main.backend.loopMax > 100)}
           {s.main && stat("Round trip", `mean ${s.main.roundTripMean} ms, max ${s.main.roundTripMax} ms`, s.main.roundTripMax > 100)}
           {s.main && stat("Mac load", `${s.main.load} on ${s.main.cores} cores`, s.main.load > s.main.cores)}
           {topProcess && stat("Busiest process", `${topProcess.type}${topProcess.label ? ` ${topProcess.label}` : ""} ${topProcess.cpu}%`, topProcess.cpu > 50)}

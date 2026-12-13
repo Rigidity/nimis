@@ -14,16 +14,26 @@ export interface PerfProcess {
   memoryMb: number;
 }
 
+/** One Node process's event loop, CPU and memory since the last sample. */
+export interface LoopSample {
+  /** How late the event loop ran timers, in ms. High numbers mean whatever this process does (calls, events, input) waited. */
+  eventLoop: { mean: number; p99: number; max: number };
+  /** Percent of one core. */
+  cpu: number;
+  heapMb: number;
+  rssMb: number;
+}
+
 export interface MainPerfStats {
   /** When this sample was taken (ms since the epoch). */
   at: number;
-  /** How late the main process's event loop ran timers since the last sample, in ms. High numbers mean IPC replies and events waited. */
-  eventLoop: { mean: number; p99: number; max: number };
-  /** The main process's CPU since the last sample, percent of one core. */
-  mainCpu: number;
-  /** The main process's heap and resident size, in MB. */
-  heapMb: number;
-  rssMb: number;
+  /**
+   * The main process: in the app, the one whose thread also passes input to the window and puts its
+   * frames on screen, so a late event loop here is lag the user feels. In the sandbox, its one process.
+   */
+  main: LoopSample;
+  /** The backend's own process, in the app; null where the backend runs in the main process (the sandbox). */
+  backend: LoopSample | null;
   /** The machine's 1-minute load average and core count: a load well above the cores means everything waits for CPU. */
   load: number;
   cores: number;

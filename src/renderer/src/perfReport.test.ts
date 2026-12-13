@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
-import type { MainPerfStats } from "@shared/perf";
+import type { LoopSample, MainPerfStats } from "@shared/perf";
 import type { PerfData } from "./perfMonitor";
 import { processTallies, reportText, summarize } from "./perfReport";
 
 const NOW = 1_000_000;
 
 function main(over: Partial<MainPerfStats> = {}): MainPerfStats {
-  return { at: NOW, eventLoop: { mean: 1, p99: 5, max: 8 }, mainCpu: 10, heapMb: 50, rssMb: 200, load: 3, cores: 10, processes: null, ...over };
+  return { at: NOW, main: loop(), backend: null, load: 3, cores: 10, processes: null, ...over };
+}
+
+function loop(over: Partial<LoopSample> = {}): LoopSample {
+  return { eventLoop: { mean: 1, p99: 5, max: 8 }, cpu: 10, heapMb: 50, rssMb: 200, ...over };
 }
 
 function data(over: Partial<PerfData> = {}): PerfData {
@@ -59,12 +63,14 @@ describe("summarize", () => {
   it("takes the worst of the main process's samples", () => {
     const d = data({
       samples: [
-        { at: NOW - 2000, main: main({ eventLoop: { mean: 1, p99: 40, max: 300 } }), roundTripMs: 250, domNodes: 1, heapMb: 1 },
+        { at: NOW - 2000, main: main({ main: loop({ eventLoop: { mean: 1, p99: 40, max: 300 } }), backend: loop({ cpu: 30 }) }), roundTripMs: 250, domNodes: 1, heapMb: 1 },
         { at: NOW, main: main(), roundTripMs: 10, domNodes: 5000, heapMb: 80 },
       ],
     });
     const s = summarize(d, NOW, 60_000);
-    expect(s.main).toMatchObject({ loopP99: 40, loopMax: 300, roundTripMax: 250, roundTripMean: 130 });
+    expect(s.main).toMatchObject({ loop: { loopP99: 40, loopMax: 300 }, roundTripMax: 250, roundTripMean: 130 });
+    // Only one sample came from a backend in a process of its own.
+    expect(s.main?.backend).toMatchObject({ cpu: 30, loopMax: 8 });
     expect(s.page).toEqual({ domNodes: 5000, heapMb: 80 });
   });
 });
