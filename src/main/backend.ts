@@ -1896,14 +1896,19 @@ export class Backend {
     });
   }
 
-  private rotationReady(id: string, sessionId: string, model: string, percent: number): boolean {
+  private rotationReady(id: string, sessionId: string, model: string, percent: number, phase: "idle" | "stopped" = "idle"): boolean {
     if (this.quitting) return false;
     const t = this.store.getThread(id);
+    // While stopping, the handoff itself holds any newly queued input.
+    // Recheck the other conditions, including decisions on watched workers.
+    if (phase === "idle") {
+      if (!this.runners.has(id) || this.handoffs.has(id) || this.store.listQueue(id).length) return false;
+    } else if (this.runners.has(id) || !this.handoffs.has(id)) return false;
     return !!t?.assistant && t.sessionId === sessionId && t.model === model && t.status === "idle"
-      && t.snoozedUntil === null && this.runners.has(id) && !this.inTurn(id) && !this.tasks.get(id)?.size
+      && t.snoozedUntil === null && !this.inTurn(id) && !this.tasks.get(id)?.size
       && !this.lastTurnStopped.has(id) && !this.hasPendingApproval(id) && !this.watchNews.has(id)
-      && !this.handoffs.has(id) && !this.resumes.has(id) && !this.compacting.has(id)
-      && !this.forcing.has(id) && !this.store.listQueue(id).length && this.canTakeNote(t)
+      && !this.resumes.has(id) && !this.compacting.has(id)
+      && !this.forcing.has(id) && this.canTakeNote(t)
       && this.getSettings().providers.includes(t.provider) && this.getSettings().assistantRotationPercent === percent
       && !this.store.watching(id).some(w => this.hasPendingApproval(w.threadId));
   }
@@ -1945,7 +1950,7 @@ export class Backend {
       this.handoffs.set(id, { provider, model, noteUuid: null });
       try {
         await this.stopForHandoff(id);
-        if (!this.quitting && !abort.signal.aborted && !this.deleting.has(id) && this.getSettings().assistantRotationPercent === percent
+        if (!abort.signal.aborted && this.rotationReady(id, sessionId, model, percent, "stopped")
           && this.store.rotateAssistant(id, sessionId, seq, summary, this.nextRotation)) this.emitThread(id);
       } finally {
         this.handoffs.delete(id);

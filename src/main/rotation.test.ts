@@ -111,6 +111,27 @@ describe("automatic assistant rotation", () => {
     t.backend.shutdown();
   });
 
+  it("resumes the old conversation if a watched approval appears during shutdown", async () => {
+    const t = await setup();
+    const project = await t.backend.addProject(makeClone(t.dir).clone);
+    const worker = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.results(worker.id).length === 1, "worker");
+    t.backend.watchThread(t.id, worker.id, ["failed"]);
+    const pending = deferred<void>();
+    t.stop.mockReturnValueOnce(pending.promise);
+    t.send("hello");
+    await waitFor(() => t.stop.mock.calls.length > 0, "stopping");
+    const old = t.thread(t.id)?.sessionId;
+    t.backend.sendMessage(worker.id, "question");
+    await waitFor(() => t.statusOf(worker.id) === "awaiting-approval", "worker decision");
+    t.send("next");
+    pending.resolve();
+    await t.done(2);
+    expect(t.thread(t.id)?.sessionId).toBe(old);
+    expect(t.sent.at(-1)).toBe("next");
+    t.backend.shutdown();
+  });
+
   it("leaves workers alone and keeps watches through a switch", async () => {
     const t = await setup();
     const project = await t.backend.addProject(makeClone(t.dir).clone);
