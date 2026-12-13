@@ -169,7 +169,7 @@ describe("urlItem", () => {
 
 describe("writtenText", () => {
   it("is nothing for a bare URL and the text for a link written with some", () => {
-    const pr = { url: "https://github.com/acme/app/pull/12", ref: "acme/app#12" };
+    const pr = { url: "https://github.com/acme/app/pull/12", ref: "acme/app#12", kind: "github-pr" as const };
     expect(writtenText("https://github.com/acme/app/pull/12", pr)).toBeNull();
     expect(writtenText("github.com/acme/app/pull/12/", pr)).toBeNull();
     expect(writtenText("the fix", pr)).toBe("the fix");
@@ -177,19 +177,36 @@ describe("writtenText", () => {
   });
 
   it("is nothing when the text is just the item's own ref, in any of its forms", () => {
-    const pr = { url: "https://github.com/acme/app/pull/12", ref: "acme/app#12" };
+    const pr = { url: "https://github.com/acme/app/pull/12", ref: "acme/app#12", kind: "github-pr" as const };
     for (const text of ["#12", "app#12", "acme/app#12", "ACME/App#12", " #12 ", "`#12`", "` acme/app#12 `"]) expect(writtenText(text, pr)).toBeNull();
-    const ticket = { url: "https://acme.atlassian.net/browse/CLD-1234", ref: "CLD-1234" };
+    const ticket = { url: "https://acme.atlassian.net/browse/CLD-1234", ref: "CLD-1234", kind: "jira" as const };
     expect(writtenText("CLD-1234", ticket)).toBeNull();
     expect(writtenText("cld-1234", ticket)).toBeNull();
   });
 
   it("keeps text that says anything else, including a different ref", () => {
-    const pr = { url: "https://github.com/acme/app/pull/12", ref: "acme/app#12" };
+    const pr = { url: "https://github.com/acme/app/pull/12", ref: "acme/app#12", kind: "github-pr" as const };
     for (const text of ["#11", "#120", "#1", "12", "other/app#12", "acme/other#12", "pp#12", "the fix in #12", "#12 (the fix)"]) expect(writtenText(text, pr)).toBe(text);
-    const ticket = { url: "https://acme.atlassian.net/browse/CLD-1234", ref: "CLD-1234" };
+    const ticket = { url: "https://acme.atlassian.net/browse/CLD-1234", ref: "CLD-1234", kind: "jira" as const };
     expect(writtenText("CLD-123", ticket)).toBe("CLD-123");
     expect(writtenText("#1234", ticket)).toBe("#1234");
+  });
+
+  it("is nothing when the text is a word for the item's kind and its own ref", () => {
+    // [PR #670](https://github.com/xch-dev/rue/pull/670) showed "PR #670 #670".
+    const pr = urlItem("https://github.com/xch-dev/rue/pull/670", [])!;
+    for (const text of ["PR #670", "pr #670", "PR#670", "`PR #670`", "Pull request #670", "PR xch-dev/rue#670", "PR rue#670"]) expect(writtenText(text, pr)).toBeNull();
+    const issue = urlItem("https://github.com/acme/app/issues/12", [])!;
+    expect(writtenText("issue #12", issue)).toBeNull();
+    const ticket = { url: "https://acme.atlassian.net/browse/CLD-1234", ref: "CLD-1234", kind: "jira" as const };
+    expect(writtenText("ticket CLD-1234", ticket)).toBeNull();
+  });
+
+  it("keeps a kind word with another ref, more words, or a word for another kind", () => {
+    const pr = urlItem("https://github.com/xch-dev/rue/pull/670", [])!;
+    for (const text of ["PR #671", "PR #670 (the fix)", "see PR #670", "issue #670", "PR", "PRs #670", "PR 670"]) expect(writtenText(text, pr)).toBe(text);
+    const issue = urlItem("https://github.com/acme/app/issues/12", [])!;
+    expect(writtenText("PR #12", issue)).toBe("PR #12");
   });
 });
 
