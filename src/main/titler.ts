@@ -74,6 +74,50 @@ NAME: <the name>
 BRANCH: <the branch name>`;
 }
 
+const words = new Intl.Segmenter("en", { granularity: "word" });
+const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
+const TITLE_CHARS = 80;
+
+/** End of the last allowed word, or null when all words fit. Keep paths, issue keys,
+ * versions and compound identifiers together. Adjacent dictionary words (e.g. Japanese)
+ * have no separator and count individually. */
+function wordLimit(text: string, maxWords: number): number | null {
+  let count = 0;
+  let end = 0;
+  for (const { index, segment, isWordLike } of words.segment(text)) {
+    if (!isWordLike) continue;
+    const joined = end > 0 && /^[./_\\-]+$|^::$/u.test(text.slice(end, index));
+    if (!joined && ++count > maxWords) {
+      // Include identifier suffixes like the ++ in C++, but no dangling separators.
+      return end + (text.slice(end, index).match(/^[+#]+/)?.[0].length ?? 0);
+    }
+    end = index + segment.length;
+  }
+  return null;
+}
+
+/** The same hard limits for every non-manual title. The prompt's shorter character target
+ * is a preference. Drop articles only when needed, before cutting off the end. */
+export function fitTitle(raw: string, maxWords: number): string {
+  let text = raw.trim().replace(/\s+/gu, " ");
+  let end = wordLimit(text, maxWords);
+  if (end !== null || text.length > TITLE_CHARS) {
+    text = text.replace(/ (?:a|an|the)(?= )/g, "");
+    end = wordLimit(text, maxWords);
+  }
+  if (end !== null) text = text.slice(0, end);
+  if (text.length <= TITLE_CHARS) return text;
+  const space = text.lastIndexOf(" ", TITLE_CHARS);
+  if (space > 0) return text.slice(0, space);
+  // A single oversized token. Never split a surrogate pair or combining sequence.
+  let prefix = "";
+  for (const { segment } of graphemes.segment(text)) {
+    if (prefix.length + segment.length >= TITLE_CHARS) break;
+    prefix += segment;
+  }
+  return prefix + "…";
+}
+
 /** Tools that change a file, and the input field holding its path. */
 const EDIT_TOOLS: Record<string, string> = { Edit: "file_path", MultiEdit: "file_path", Write: "file_path", NotebookEdit: "notebook_path" };
 
@@ -267,7 +311,7 @@ export function parseTitleReply(reply: string, currentTitle: string): string | n
     .trim();
   if (!title) throw new Error("The title model gave an empty reply.");
   if (/^keep$/i.test(title) || title === currentTitle) return null;
-  return truncate(title, 80);
+  return title;
 }
 
 /** The branch name from the model's BRANCH line, made safe for git, or null if it gave none. */

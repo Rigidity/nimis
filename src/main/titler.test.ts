@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, Thread, ThreadEvent } from "@shared/types";
-import { buildTitleContext, parseBranchReply, parseTitleReply, renderTitlePrompt, titleDue, titleSystemPrompt } from "./titler";
+import { buildTitleContext, fitTitle, parseBranchReply, parseTitleReply, renderTitlePrompt, titleDue, titleSystemPrompt } from "./titler";
 import { fromSdk } from "../test/sdkEvents";
 
 const thread = {
@@ -106,6 +106,33 @@ describe("renderTitlePrompt", () => {
   });
 });
 
+describe("fitTitle", () => {
+  it.each([
+    [2, "Fix login", "Fix login"],
+    [2, "Fix  the\nredirect loop", "Fix redirect"],
+    [5, "Investigate the nimis thread title settings", "Investigate nimis thread title settings"],
+    [10, "one two three four five six seven eight nine ten eleven", "one two three four five six seven eight nine ten"],
+    [2, "Fix src/main/titler.ts parsing", "Fix src/main/titler.ts"],
+    [3, "CLD-123 Fix titleMaxWords validation", "CLD-123 Fix titleMaxWords"],
+    [3, "Update gh-stack → v1.2.3 now", "Update gh-stack → v1.2.3"],
+    [3, "Use C++ foo_bar::baz instead", "Use C++ foo_bar::baz"],
+    [2, "修复登录页面错误", "修复登录"],
+    [2, "แก้ไขระบบการค้นหา", "แก้ไขระบบ"],
+    [2, "Corriger l’accès réseau", "Corriger l’accès"],
+  ] as const)("fits %i words in %j", (max, raw, expected) => {
+    expect(fitTitle(raw, max)).toBe(expected);
+    expect(fitTitle(expected, max)).toBe(expected);
+  });
+
+  it("keeps whole words at 80 characters and whole graphemes within a long token", () => {
+    expect(fitTitle("x".repeat(80), 2)).toBe("x".repeat(80));
+    expect(fitTitle("Fix " + "x".repeat(77), 2)).toBe("Fix");
+    const prefix = "x".repeat(78);
+    expect(fitTitle(prefix + "👩‍💻", 2)).toBe(prefix + "…");
+    expect(fitTitle(prefix + "e\u0301x", 2)).toBe(prefix + "…");
+  });
+});
+
 describe("parseTitleReply", () => {
   it.each([
     ["Fix login redirect", "Fix login redirect"],
@@ -128,10 +155,9 @@ describe("parseTitleReply", () => {
     expect(parseTitleReply('"Current"', "Current")).toBeNull();
   });
 
-  it("rejects an empty reply and caps a long one", () => {
+  it("rejects an empty reply", () => {
     expect(() => parseTitleReply(" \n ", "Current")).toThrow(/empty/);
     expect(() => parseTitleReply('""', "Current")).toThrow(/empty/);
-    expect(parseTitleReply("w ".repeat(100), "Current")!.length).toBeLessThanOrEqual(80);
   });
 });
 

@@ -251,7 +251,7 @@ describe("steering threads", () => {
     const thread = t.thread(created.id)!;
     // The fake agent reports its own model once it starts, so check the one it was started with.
     expect(t.runnerThreads.at(-1)).toMatchObject({ id: created.id, model: "claude-sonnet-5-5" });
-    expect(thread).toMatchObject({ workspace: "worktree", permissionMode: "default", effort: "low", titleSource: "user" });
+    expect(thread).toMatchObject({ workspace: "worktree", permissionMode: "default", effort: "low", titleSource: "auto" });
     expect(thread.worktreePath).toBeTruthy();
     // It says who sent it, so the new thread (and the user) can tell it isn't the user's.
     expect(t.userTexts(created.id)).toEqual([`Fix the flaky test\n\n(Sent by another nimis thread, id ${t.self}.)`]);
@@ -262,6 +262,18 @@ describe("steering threads", () => {
     expect(t.runnerThreads.find((r) => r.id === plain.id)).toMatchObject({ model: "claude-opus-5-5", effort: "medium", cwd: t.repo });
     // Empty before the note saying who sent it, so not sent.
     expect(await t.fails("create_thread", { watch: [], prompt: "  " })).toMatch(/empty/);
+  });
+
+  it("bounds suggestions but preserves an exact user-specified name", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ autoTitle: false, titleMaxWords: 2 });
+    const input = { watch: [], workspace: "local", prompt: "Fix flaky test", title: "Investigate intermittent login failures" };
+    const suggested = await t.json("create_thread", input);
+    expect(t.thread(suggested.id)).toMatchObject({ title: "Investigate intermittent", titleSource: "prompt" });
+    const exact = await t.json("create_thread", { ...input, exactTitle: true });
+    expect(t.thread(exact.id)).toMatchObject({ title: input.title, titleSource: "user" });
+    await waitFor(() => [suggested, exact].every(({ id }) => t.statusOf(id) === "idle"), "both turns");
+    expect(t.backend.titlingThreads()).toEqual([]);
   });
 
   it("records which thread started a thread, and forgets it when that thread is deleted", async () => {

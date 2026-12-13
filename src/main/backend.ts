@@ -169,6 +169,7 @@ type PendingWorktrees = Record<string, { branch: string; worktreePath: string }>
 import {
   BRANCH_CHARS,
   buildTitleContext,
+  fitTitle,
   parseBranchReply,
   parseTitleReply,
   type TitleReply,
@@ -200,9 +201,9 @@ const TITLE_BRANCH_CHARS = 40;
  * The branch name for a thread the title model gave none for: its title, in whole words, or while the
  * title is still the first message (the model was late), a few of that message's words.
  */
-function fallbackBranchName(thread: Pick<Thread, "title" | "titleSource">): string {
+function fallbackBranchName(thread: Pick<Thread, "title" | "titleSource">, prompt: string): string {
   return thread.titleSource === "prompt"
-    ? wordSlug(thread.title, { maxWords: FALLBACK_BRANCH_WORDS, maxChars: BRANCH_CHARS, dropFiller: true })
+    ? wordSlug(prompt.slice(0, 80).split("\n", 1)[0], { maxWords: FALLBACK_BRANCH_WORDS, maxChars: BRANCH_CHARS, dropFiller: true })
     : wordSlug(thread.title, { maxChars: TITLE_BRANCH_CHARS });
 }
 
@@ -564,7 +565,7 @@ export class Backend {
    */
   private reportingSessions = new Set<string>();
   /** Title generations in progress, at most one per thread. */
-  private titling = new Map<string, { abort: AbortController; done: Promise<boolean> }>();
+  private titling = new Map<string, { abort: AbortController; done: Promise<boolean>; force: boolean }>();
   /** The run renaming every open thread, while one is going (see regenerateOpenTitles). */
   private bulkTitling: Promise<BulkTitleResult> | null = null;
   /**
@@ -1368,6 +1369,9 @@ export class Backend {
     for (const [key, value] of Object.entries(patch)) {
       if (key in DEFAULT_SETTINGS) this.store.setSetting(key, value);
     }
+    if (patch.autoTitle === false) {
+      for (const [id, call] of this.titling) if (!call.force) this.cancelTitling(id);
+    }
     if (jiraSite) this.fillJiraUrls(jiraSite);
     if (stopAt !== undefined) this.updateUsageStop();
     return this.getSettings();
@@ -1526,7 +1530,7 @@ export class Backend {
    * for the kinds of news in `watch` (none if it's empty). With `input.fork`, the thread is a fork of
    * another (see prepareFork), in that thread's project.
    */
-  async createThread(input: CreateThreadInput, fromThread?: string, watch: WatchEvent[] = []): Promise<Thread> {
+  async createThread(input: CreateThreadInput & { suggestedTitle?: string }, fromThread?: string, watch: WatchEvent[] = []): Promise<Thread> {
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A thread needs a first message.");
     const settings = this.getSettings();
@@ -1561,12 +1565,14 @@ export class Backend {
       throw err;
     }
     const customTitle = input.title?.trim();
+    const suggestion = input.suggestedTitle?.trim().replace(/\s+/gu, " ");
+    const title = customTitle || fitTitle(suggestion || prompt.split("\n", 1)[0], this.getSettings().titleMaxWords);
     const thread = this.store.insertThread({
       id,
       projectId: project.id,
-      // Until a generated title arrives, the first line of the message stands in.
-      title: customTitle || prompt.split("\n")[0].slice(0, 80),
-      titleSource: customTitle ? "user" : "prompt",
+      title,
+      // A fitting suggestion skips the initial call but is checked after the first turn.
+      titleSource: customTitle ? "user" : title === suggestion ? "auto" : "prompt",
       titledAtTurn: 0,
       status: workspace === "worktree" ? "creating" : "idle",
       workspace,
@@ -1904,7 +1910,7 @@ export class Backend {
     killSignal: AbortSignal,
   ): Promise<void> {
     try {
-      const created = start.kind === "new" ? await this.createWorktree(thread, project, settings, start, signal) : start;
+      const created = start.kind === "new" ? await this.createWorktree(thread, project, settings, start, signal, prompt.text) : start;
       // Cancelled as the worktree was created, which was then removed: nothing is left to report on.
       if (!created) return;
       const { worktreePath, branch } = created;
@@ -1960,6 +1966,7 @@ export class Backend {
     settings: Settings,
     start: Extract<SetupStart, { kind: "new" }>,
     signal: AbortSignal,
+    prompt: string,
   ): Promise<{ worktreePath: string; branch: string } | null> {
     // A fork starts where its parent was (see prepareFork); anything else from the latest default branch.
     let base = thread.forkedFrom?.commit;
@@ -1981,7 +1988,7 @@ export class Backend {
       waitingOn = current;
       waitFor = current.catch(() => {});
     }
-    const { worktreePath, branch } = await this.reserveWorktreeName(thread, project, settings);
+    const { worktreePath, branch } = await this.reserveWorktreeName(thread, project, settings, prompt);
     try {
       signal.throwIfAborted();
       this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Creating worktree ${worktreePath} on ${branch} from ${base}` });
@@ -2007,7 +2014,7 @@ export class Backend {
    * PENDING_WORKTREES_KEY). When the name is taken by a local or remote branch, a worktree, a folder,
    * another thread, or another setup picking its name, the first free of "-2", "-3"… is added.
    */
-  private async reserveWorktreeName(thread: Thread, project: Project, settings: Settings): Promise<{ branch: string; worktreePath: string }> {
+  private async reserveWorktreeName(thread: Thread, project: Project, settings: Settings, prompt: string): Promise<{ branch: string; worktreePath: string }> {
     const threadId = thread.id;
     const [local, remote, worktrees] = await Promise.all([listBranches(project.path), listRemoteBranches(project.path), listWorktrees(project.path)]);
     // Nothing waits from here to the record being written, so two setups can't pick the same name.
@@ -2029,7 +2036,7 @@ export class Backend {
       // A branch "x/y" also rules out "x": git keeps them as a folder and a file.
       return branchSet.has(b) || branches.some((other) => other.startsWith(`${b}/`)) || paths.has(pathKey(path)) || existsSync(path);
     };
-    const base = this.branchNames.get(threadId) ?? fallbackBranchName(this.store.getThread(threadId) ?? thread);
+    const base = this.branchNames.get(threadId) ?? fallbackBranchName(this.store.getThread(threadId) ?? thread, prompt);
     this.branchNames.delete(threadId);
     const folder = join(settings.worktreesDir, slugify(project.name));
     for (let n = 1; ; n++) {
@@ -2972,7 +2979,7 @@ export class Backend {
       if (!this.endTitling(threadId, abort)) return;
       if (this.retitleAfter.delete(threadId)) void this.autoRetitle(threadId);
     });
-    this.titling.set(threadId, { abort, done });
+    this.titling.set(threadId, { abort, done, force });
     if (!current) this.emit({ type: "thread-titling", threadId, titling: true });
     return done;
   }
@@ -2982,8 +2989,9 @@ export class Backend {
     const turns = this.completedTurns(thread);
     const project = this.store.getProject(thread.projectId);
     // A placeholder or a name the user is replacing must change; a generated one may stand.
-    const allowKeep = !force && thread.titleSource === "auto";
-    const context = buildTitleContext(thread, project?.name ?? "", this.store.listEvents(threadId), allowKeep, this.getSettings().titleMaxWords);
+    const { titleMaxWords } = this.getSettings();
+    const allowKeep = !force && thread.titleSource === "auto" && fitTitle(thread.title, titleMaxWords) === thread.title;
+    const context = buildTitleContext(thread, project?.name ?? "", this.store.listEvents(threadId), allowKeep, titleMaxWords);
     let title: string | null;
     let branchName: string | null;
     try {
@@ -2998,13 +3006,22 @@ export class Backend {
       }
       this.countTitleCost(threadId, utility.provider, reply.costUsd);
       signal.throwIfAborted();
-      title = parseTitleReply(reply.text, thread.title);
+      const candidate = parseTitleReply(reply.text, thread.title);
+      // A failed explicit regeneration must never unpin a manual title.
+      if (!candidate && thread.titleSource === "user") throw new Error("The title model kept the manual name.");
+      // The limit can change while the model runs, even when it answers KEEP.
+      const fitted = fitTitle(candidate ?? thread.title, this.getSettings().titleMaxWords);
+      title = fitted === thread.title ? null : fitted;
       branchName = parseBranchReply(reply.text);
     } catch (err) {
       if (signal.aborted) return false;
       // Don't try again until the next check is due, so a failing title model isn't run after every turn.
       const latest = this.store.getThread(threadId);
-      if (latest && latest.titleSource !== "user") this.update(threadId, { titledAtTurn: turns, updatedAt: latest.updatedAt });
+      if (latest && latest.titleSource !== "user") {
+        // If the limit fell during generation, the provisional fallback still has to fit.
+        const title = latest.titleSource === "prompt" ? fitTitle(latest.title, this.getSettings().titleMaxWords) : latest.title;
+        this.update(threadId, { title, titledAtTurn: turns, updatedAt: latest.updatedAt });
+      }
       throw err;
     }
     // A rename or a delete while this ran wins.
