@@ -30,6 +30,6 @@ export function editHold(edit: OpenEdit | null, queue: ThreadQueue | null | unde
   const open = queue.items.find((m) => m.id === edit.id);
   const claimed = edit.claimed || (queue !== edit.openedWith && open?.editor === editor);
   if (!open) return { claimed, closed: true, takenOver: false };
-  const takenOver = claimed && open.editor !== null && open.editor !== editor;
-  return { claimed, closed: takenOver || (claimed && open.editor === null), takenOver };
+  const closed = claimed && open.editor !== editor;
+  return { claimed, closed, takenOver: closed && open.editor !== null };
 }

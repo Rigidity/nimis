@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronUp, CornerDownRight, GripVertical, ListOrdered, Paperclip, Pencil, Play, SendHorizontal, TriangleAlert, X, Zap } from "lucide-react";
 import { type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { ATTACHMENT_LIMIT_TEXT, type AttachmentInput, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, type QueuedMessage, type QueueSend, type ThreadQueue } from "@shared/types";
+import { ATTACHMENT_LIMIT_TEXT, type AttachmentInput, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, type QueuedMessage, type QueueSend } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
@@ -10,7 +10,7 @@ import { Shimmer } from "@/components/ai-elements/shimmer";
 import { cn } from "@/lib/utils";
 import { readUpload } from "./attachmentFiles";
 import { AttachmentList } from "./Attachments";
-import { editHold, queueHint } from "./queueView";
+import { editHold, type OpenEdit, queueHint } from "./queueView";
 import { type DropPlace, moveId } from "./reorder";
 import { useThreadQueue } from "./state";
 
@@ -23,11 +23,8 @@ export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: str
   const queue = useThreadQueue(threadId);
   /** Names this panel's editor to the backend, so only it can let go of a message it holds. */
   const [editor] = useState(() => crypto.randomUUID());
-  /**
-   * The message open in this panel's editor, its draft, whether the backend has shown it held by this
-   * editor yet, and the queue as it was when it opened (an older hold of this editor's may still show there).
-   */
-  const [editing, setEditing] = useState<{ id: string; text: string; attachments: AttachmentInput[]; claimed: boolean; openedWith: ThreadQueue | null } | null>(null);
+  /** The message open in this panel's editor, with its draft. */
+  const [editing, setEditing] = useState<(OpenEdit & { text: string; attachments: AttachmentInput[] }) | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
   const [drop, setDrop] = useState<{ id: string; place: DropPlace } | null>(null);
   const items = queue?.items ?? [];
@@ -44,8 +41,7 @@ export function QueuePanel({ threadId, busy, canSend, onError }: { threadId: str
       onUnload();
     };
   }, []);
-  // Closed here when the message is gone, its hold was let go (saving lets go before the save returns),
-  // or another window took it over; only the last is worth telling the user about.
+  // Saving lets go of the hold before the save call returns, so a let-go hold closes quietly.
   const { claimed, closed, takenOver } = editHold(editing, queue, editor);
   useEffect(() => {
     if (claimed && editing && !editing.claimed) setEditing({ ...editing, claimed: true });

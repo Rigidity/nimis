@@ -34,6 +34,14 @@ describe("editHold", () => {
     expect(editHold(edit(), queue([item({ editor: "me" })]), "me")).toEqual({ claimed: true, closed: false, takenOver: false });
   });
 
+  it("isn't fooled by its own earlier hold still showing when it reopens the message", () => {
+    const reopened = queue([item({ editor: "me" })]);
+    const again = { id: "m", claimed: false, openedWith: reopened };
+    expect(editHold(again, reopened, "me").claimed).toBe(false);
+    expect(editHold(again, queue([item({ editor: null })]), "me")).toEqual({ claimed: false, closed: false, takenOver: false });
+    expect(editHold(again, queue([item({ editor: "me" })]), "me")).toEqual({ claimed: true, closed: false, takenOver: false });
+  });
+
   it("closes quietly when its hold is let go, as when a save lands before the save call returns", () => {
     expect(editHold(edit(true), queue([item({ editor: null })]), "me")).toEqual({ claimed: true, closed: true, takenOver: false });
   });
