@@ -292,6 +292,8 @@ export const MIGRATIONS = [
    ALTER TABLE threads ADD COLUMN assistant INTEGER NOT NULL DEFAULT 0;
    CREATE UNIQUE INDEX projects_assistant ON projects(assistant) WHERE assistant = 1;
    CREATE UNIQUE INDEX threads_assistant ON threads(assistant) WHERE assistant = 1;`,
+  // What a thread's Codex session was last given as its instructions (see Store.sessionInstructions).
+  `ALTER TABLE threads ADD COLUMN session_instructions TEXT;`,
 ];
 
 /**
@@ -766,6 +768,19 @@ export class Store {
    * Moves a thread to another provider, for the assistant's new session (see
    * Backend.startNewSession). Its session must already be cleared: a session can't move providers.
    */
+  /**
+   * A fingerprint of the instructions nimis last gave the thread's Codex session, which keeps those it
+   * was started with when it's resumed (see CodexRunner). Null for one started before nimis kept them.
+   */
+  sessionInstructions(id: string): string | null {
+    const row = this.db.prepare("SELECT session_instructions FROM threads WHERE id = ?").get(id) as { session_instructions: string | null } | undefined;
+    return row?.session_instructions ?? null;
+  }
+
+  setSessionInstructions(id: string, fingerprint: string): void {
+    this.db.prepare("UPDATE threads SET session_instructions = ? WHERE id = ?").run(fingerprint, id);
+  }
+
   setThreadProvider(id: string, provider: ProviderId): void {
     this.db.prepare("UPDATE threads SET provider = ?, session_id = NULL WHERE id = ?").run(provider, id);
   }

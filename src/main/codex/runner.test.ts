@@ -50,7 +50,12 @@ function tool(name: string, extras: Partial<AgentTool> = {}): AgentTool {
 }
 
 function setup(
-  options: { thread?: Partial<Thread>; approve?: (name: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<ApprovalDecision>; gitDirs?: (cwd: string) => Promise<string[]> } = {},
+  options: {
+    thread?: Partial<Thread>;
+    approve?: (name: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<ApprovalDecision>;
+    gitDirs?: (cwd: string) => Promise<string[]>;
+    instructions?: RunnerHooks["sessionInstructions"];
+  } = {},
 ) {
   const server = new FakeCodexServer();
   const events: AgentEvent[] = [];
@@ -66,6 +71,7 @@ function setup(
       return options.approve ? options.approve(name, input, signal) : Promise.resolve({ allow: true, input });
     },
     nimis,
+    sessionInstructions: options.instructions,
   };
   // No git to ask by default, so a test's ticks don't race a git process.
   const runner = new CodexRunner({ ...thread, ...options.thread }, hooks, () => server, options.gitDirs ?? (async () => []));
@@ -103,6 +109,83 @@ describe("CodexRunner", () => {
     expect(records()).toEqual([{ kind: "session", sessionId: "codex-thread", model: "gpt-6-luna" }]);
     expect(events).toContainEqual({ type: "plan-usage", complete: true, windows: [{ id: "five_hour", utilization: 0.12, resetsAt: 100_000, status: "allowed" }] });
     await runner.stop();
+  });
+
+  describe("instructions a resumed session doesn't have", () => {
+    /** The sessionInstructions hook, as the backend gives it, keeping what's recorded. */
+    const known = (given: string | null) => {
+      const hook = { given, recorded: [] as string[], record: (fingerprint: string) => void hook.recorded.push(fingerprint) };
+      return hook;
+    };
+    const firstInput = (server: FakeCodexServer) => (server.last("turn/start")!.input as { text?: string }[])[0]!.text ?? "";
+    const finishTurn = async (server: FakeCodexServer) => {
+      server.notify("turn/completed", { threadId: server.last("turn/start")!.threadId, turn: { id: "x", status: "completed", durationMs: 1 } });
+      await tick();
+    };
+
+    it("records the instructions a new session starts with, and tells it nothing more", async () => {
+      const hook = known(null);
+      const { server, runner } = setup({ instructions: hook, thread: { assistant: true } });
+      runner.send({ text: "hi", images: [] }, "m1");
+      await tick();
+      expect(hook.recorded).toHaveLength(1);
+      expect(firstInput(server)).toBe("hi");
+      await runner.stop();
+    });
+
+    it("sends changed instructions ahead of a resumed session's next message, once", async () => {
+      const fresh = known(null);
+      const first = setup({ instructions: fresh, thread: { assistant: true } });
+      await tick();
+      const current = fresh.recorded[0]!;
+      await first.runner.stop();
+
+      // Resumed with the same instructions: nothing to say.
+      const same = known(current);
+      const unchanged = setup({ instructions: same, thread: { assistant: true, sessionId: "earlier" } });
+      unchanged.runner.send({ text: "hi", images: [] }, "m1");
+      await tick();
+      expect(firstInput(unchanged.server)).toBe("hi");
+      expect(same.recorded).toEqual([]);
+      await unchanged.runner.stop();
+
+      // Resumed after they changed: told once, before the message, and the new ones recorded.
+      const stale = known("an-older-version");
+      const { server, runner } = setup({ instructions: stale, thread: { assistant: true, sessionId: "earlier" } });
+      runner.send({ text: "hi", images: [] }, "m1");
+      await tick();
+      const input = server.last("turn/start")!.input as { text: string }[];
+      expect(input).toHaveLength(2);
+      expect(input[0]!.text).toMatch(/^From nimis: the instructions nimis gives you have changed/);
+      expect(input[0]!.text).toContain(ASSISTANT_INSTRUCTIONS);
+      expect(input[1]!.text).toBe("hi");
+      expect(stale.recorded).toEqual([current]);
+      await finishTurn(server);
+      runner.send({ text: "again", images: [] }, "m2");
+      await tick();
+      expect(firstInput(server)).toBe("again");
+      await runner.stop();
+    });
+
+    it("tells a session from before nimis kept track only when nimis says something of its own", async () => {
+      // A plain thread: what it was started with can't be known, and it would hear only about nimis's tools again.
+      const plain = known(null);
+      const ordinary = setup({ instructions: plain, thread: { sessionId: "earlier" } });
+      ordinary.runner.send({ text: "hi", images: [] }, "m1");
+      await tick();
+      expect(firstInput(ordinary.server)).toBe("hi");
+      expect(plain.recorded).toHaveLength(1);
+      await ordinary.runner.stop();
+
+      // The assistant: told how it works, since it may never have been.
+      const assistant = known(null);
+      const { server, runner } = setup({ instructions: assistant, thread: { assistant: true, sessionId: "earlier" } });
+      runner.send({ text: "hi", images: [] }, "m1");
+      await tick();
+      expect(firstInput(server)).toContain(ASSISTANT_INSTRUCTIONS);
+      expect(assistant.recorded).toHaveLength(1);
+      await runner.stop();
+    });
   });
 
   it("resumes a thread it ran before, without giving its tools again", async () => {
