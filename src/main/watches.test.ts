@@ -1,4 +1,5 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { groupThreadUpdates, parseThreadNews } from "../renderer/src/parseThreadNews";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
 import type { Thread } from "@shared/types";
@@ -121,6 +122,39 @@ describe("watch news delivery", () => {
     vi.advanceTimersByTime(4000);
     expect(t.queued(t.self)).toEqual([]);
     expect(t.notes(t.self)).toHaveLength(1);
+  });
+
+  it("keeps legacy queued rows and shows every urgent update when the timeline is collapsed", async () => {
+    const t = await fixture();
+    const older = [
+      '"Previous" (old): its PR acme/app#1 was merged.',
+      '"Previous" (old) finished its turn.',
+      '"Previous" (old) was stopped partway through its turn.',
+      '"Previous" (old): its PR acme/app#2 was closed.',
+    ];
+    t.store.enqueue({ id: "legacy", threadId: t.self, text: watchNote(older), attachments: [], createdAt: Date.now() });
+    t.backend["queuePaused"].set(t.self, "stopped");
+    t.tell(t.a, { kind: "failed", error: "oops" });
+    t.tell(t.b, { kind: "pr", ref: "acme/app#3", change: "conflicts" });
+    await Promise.resolve();
+    for (const approvalId of ["one", "two"]) {
+      t.tell(t.b, { kind: "approval", approvalId, toolName: "Bash", input: { command: "npm test" } });
+    }
+    t.tell(t.b, { kind: "question", approvalId: "three", question: "Continue?" });
+    await Promise.resolve();
+
+    expect(t.queued(t.self)).toHaveLength(1);
+    const [note] = t.queued(t.self);
+    expect(note).toContain(older.map((line) => "- " + line).join("\n"));
+    expect(note).toContain("approval one");
+    expect(note).toContain("approval two");
+    const updates = parseThreadNews(note)!;
+    expect(updates.slice(4).every((update) => update.project === t.project.name)).toBe(true);
+    const { visible, rest } = groupThreadUpdates(updates);
+    expect(visible.map((update) => update.status)).toEqual([
+      "Failed", "Conflicts", "Needs approval", "Needs approval", "Needs answer", "Merged", "Finished", "Stopped",
+    ]);
+    expect(rest).toMatchObject([{ id: "old", status: "Closed", pr: "acme/app#2" }]);
   });
 
   it("retries a failed queue update without another event, keeping paused messages in place", async () => {

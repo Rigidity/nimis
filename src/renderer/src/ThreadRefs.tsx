@@ -4,7 +4,7 @@
 
 import { CornerLeftUp, MessagesSquare } from "lucide-react";
 import { createContext, useContext, useRef } from "react";
-import { isBusy, type Thread } from "@shared/types";
+import { isBusy, type Project, type Thread } from "@shared/types";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -20,7 +20,7 @@ import { cn } from "@/lib/utils";
 import { ThreadStatusIcon, threadIndicator } from "./ThreadStatusIcon";
 
 /** Every thread, and how to open one, for the chips in a thread's view. */
-export const ThreadNavContext = createContext<{ threads: readonly Thread[]; open: (threadId: string) => void }>({ threads: [], open: () => {} });
+export const ThreadNavContext = createContext<{ threads: readonly Thread[]; projects: readonly Project[]; open: (threadId: string) => void }>({ threads: [], projects: [], open: () => {} });
 
 /** A thread by id, as a chip that opens it; "a deleted thread" once it's gone. */
 export function ThreadChip({ threadId, className }: { threadId: string; className?: string }) {
