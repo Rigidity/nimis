@@ -1,4 +1,4 @@
-import type { Nodes, PhrasingContent } from "mdast";
+import type { Heading, Nodes, Paragraph, PhrasingContent, Table, TableRow } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
@@ -10,28 +10,24 @@ export function speakableText(markdown: string): string {
   const root = fromMarkdown(markdown, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
   // A reference link may precede its definition. Collect blocks before rendering their labels.
   const definitions = new Map<string, string>();
-  const paragraphs: (string | PhrasingContent[])[] = [];
+  const blocks: (string | Heading | Paragraph | Table)[] = [];
 
   function visit(node: Nodes): void {
     switch (node.type) {
       case "heading":
       case "paragraph":
-        paragraphs.push(node.children);
+      case "table":
+        blocks.push(node);
         break;
       case "definition":
         if (!definitions.has(node.identifier)) definitions.set(node.identifier, node.url);
         break;
       case "html":
-        paragraphs.push(htmlText(parseFragment(node.value)));
+        blocks.push(htmlText(parseFragment(node.value)));
         break;
       case "code": {
         const lines = node.value ? node.value.split(/\r\n?|\n/).length : 0;
-        paragraphs.push(lines === 1 ? "A line of code." : `A code block, ${lines} lines.`);
-        break;
-      }
-      case "table": {
-        const rows = node.children.length - 1; // Exclude the header.
-        paragraphs.push(rows === 1 ? "A table with one row." : `A table with ${rows} rows.`);
+        blocks.push(lines === 1 ? "A line of code." : `A code block, ${lines} lines.`);
         break;
       }
       default:
@@ -40,10 +36,52 @@ export function speakableText(markdown: string): string {
   }
 
   visit(root);
-  return paragraphs
-    .map((block) => sentence((typeof block === "string" ? block : inline(block, definitions)).replace(/\s+/g, " ")))
+  return blocks
+    .flatMap((block) => {
+      if (typeof block === "string") return block;
+      return block.type === "table" ? tableRows(block, definitions) : inline(block.children, definitions);
+    })
+    .map((text) => sentence(text.replace(/\s+/g, " ")))
     .filter(Boolean)
     .join("\n\n");
+}
+
+// Keep every nonempty row as a separate, skippable paragraph. Read each value with its own
+// column heading so empty cells never shift a comparison and long tables need no column recap.
+function tableRows(table: Table, definitions: ReadonlyMap<string, string>): string[] {
+  // Paths can be the only difference between rows, or between Before and After.
+  const cells = (row: TableRow) => row.children.map((cell) => inline(cell.children, definitions, "table").trim());
+  const [header, ...rows] = table.children;
+  const headings = cells(header);
+  const spoken: string[] = [];
+  for (const [index, row] of rows.entries()) {
+    const values = cells(row);
+    if (!values.some(Boolean)) continue;
+    const parts = values[0] ? [] : [`Row ${index + 1}`];
+    for (const [column, value] of values.entries()) {
+      if (!value) continue;
+      const heading = headings[column] || (column ? `column ${column + 1}` : "");
+      parts.push(tableField(heading, value, column === 0));
+    }
+    spoken.push(parts.map((part, i) => i === parts.length - 1 || /[.,;:!?…]$/.test(part) ? part : part + ",").join(" "));
+  }
+  if (spoken.length) return spoken;
+  const labels = headings.filter(Boolean).join(", ");
+  return [labels ? `No entries for ${labels}` : "Empty table"];
+}
+
+function tableField(heading: string, value: string, first: boolean): string {
+  // Say what standalone symbols show without inferring a specific workflow state.
+  if (/^[✅✔✓]\uFE0F?$/.test(value)) value = "check mark";
+  if (/^[❌✗✘]\uFE0F?$/.test(value)) value = "cross mark";
+  if (/^[-–—]$/.test(value)) value = "not specified";
+  if (/^(PR|pull request)$/i.test(heading)) {
+    return /^pull request\b/i.test(value) ? value : `pull request ${value.replace(/^#(?=\d)/, "")}`;
+  }
+  // The subject and its status usually stand on their own. Keep comparison labels like Before and After.
+  if (first && /^(area|task|item|name|file|metric|group|project|component|feature|subject|option|work)$/i.test(heading)) return value;
+  if (!heading || (!first && /^status$/i.test(heading))) return value;
+  return `${heading} ${value}`;
 }
 
 function hidden(element: DefaultTreeAdapterTypes.Element): boolean {
@@ -62,7 +100,8 @@ function htmlText(node: DefaultTreeAdapterTypes.Node): string {
 }
 
 // Join prose across formatting boundaries (PR **#42**), keeping code out of pronunciation rules.
-function inline(nodes: PhrasingContent[], definitions: ReadonlyMap<string, string>): string {
+function inline(nodes: PhrasingContent[], definitions: ReadonlyMap<string, string>, context: "prose" | "table" = "prose"): string {
+  const paths = (text: string) => context === "table" ? text : shortenPaths(text);
   let result = "";
   let prose = "";
   function flush() {
@@ -100,7 +139,7 @@ function inline(nodes: PhrasingContent[], definitions: ReadonlyMap<string, strin
     switch (node.type) {
       case "text":
         // GFM leaves addresses without a scheme or www prefix as plain text.
-        prose += shortenPaths(node.value.replace(/(?<![\w.-])github\.com\/[^\s)]+/gi, (token) => {
+        prose += paths(node.value.replace(/(?<![\w.-])github\.com\/[^\s)]+/gi, (token) => {
           const url = token.replace(/[.,;:!?]+$/, "");
           const pull = githubPull(url);
           return pull ? `pull request ${pull}${token.slice(url.length)}` : token;
@@ -109,7 +148,7 @@ function inline(nodes: PhrasingContent[], definitions: ReadonlyMap<string, strin
       case "inlineCode":
         flush();
         // Shorten standalone paths, never fragments of expressions, URLs or globs.
-        result += /^[\w.@~/-]+(?::\d+(?::\d+)?)?$/.test(node.value) ? shortenPaths(node.value) : node.value;
+        result += /^[\w.@~/-]+(?::\d+(?::\d+)?)?$/.test(node.value) ? paths(node.value) : node.value;
         break;
       case "image":
       case "imageReference":
