@@ -243,6 +243,21 @@ describe("automatic assistant rotation", () => {
     t.backend.shutdown();
   });
 
+  it("cancels an outstanding summary when the assistant is deleted", async () => {
+    const t = await setup();
+    const pending = deferred<typeof safe>();
+    t.complete.mockReturnValueOnce(pending.promise);
+    t.send("hello");
+    await t.done(1);
+    const signal = t.complete.mock.calls[0][2];
+    await t.backend.deleteThread(t.id, false);
+    pending.resolve(safe);
+    await pending.promise;
+    expect(signal.aborted).toBe(true);
+    expect(t.thread(t.id)).toBeUndefined();
+    t.backend.shutdown();
+  });
+
   it("ignores a late summary after rotation was turned off", async () => {
     const t = await setup();
     const pending = deferred<typeof safe>();

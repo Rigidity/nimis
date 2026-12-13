@@ -4896,6 +4896,9 @@ export class Backend {
 
   /** Forgets everything about a thread's session: its runner, queued messages, stream and approvals. */
   private endSession(threadId: string): void {
+    // A delete or crash makes an outstanding summary useless. The switch
+    // itself also ends a session, after the summary has been accepted.
+    if (this.rotation?.id === threadId && !this.handoffs.has(threadId)) this.rotation.controller.abort();
     // Only waiting for a report turn that never began: the thread is idle, with no turn cut off.
     if (this.onlyAwaitingOwnTurn(threadId)) {
       this.clearOwnTurnWait(threadId);
