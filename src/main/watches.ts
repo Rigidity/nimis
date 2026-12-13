@@ -1,6 +1,7 @@
 // Thread watches: a thread watching another hears from nimis when that one finishes, fails or is
-// stopped, needs an answer, or its PR is merged, closed or starts to conflict. A thread watches the
-// threads it starts through nimis's tools, and any other it asks to (see Backend.watchThread).
+// stopped, needs an answer, or its PR is merged, closed or starts to conflict: whichever of these it
+// chose to watch for. An agent decides this for each thread it starts through nimis's tools, and can
+// watch any other (see Backend.watchThread).
 //
 // What happens to several watched threads at once goes to the watcher as one message, and news that
 // arrives while the watcher works is added to the note already waiting in its queue, so a busy
@@ -10,6 +11,23 @@ import { toolLabel, toolSummary } from "@shared/tools";
 import { NIMIS_NOTE } from "./prActivity";
 import { truncate } from "./titler";
 
+/** The kinds of news a watcher can choose to hear (see newsEvent). */
+export const WATCH_EVENTS = ["finished", "failed", "stopped", "needs-input", "pr"] as const;
+export type WatchEvent = (typeof WATCH_EVENTS)[number];
+
+/** What each kind of news is, for the agent choosing. */
+export const WATCH_EVENT_DESCRIPTIONS: Record<WatchEvent, string> = {
+  finished: "it finished its turn (and any background work), with the end of its last reply",
+  failed: "its turn failed",
+  stopped: "its turn was stopped partway (by the user or another thread)",
+  "needs-input": "it waits for a tool approval or an answer to a question",
+  pr: "a PR it's implementing was merged or closed, or started to conflict with its base branch",
+};
+
+export function isWatchEvent(value: unknown): value is WatchEvent {
+  return (WATCH_EVENTS as readonly unknown[]).includes(value);
+}
+
 /** Something a watched thread did that its watchers hear about. */
 export type WatchNews =
   | { kind: "finished"; lastReply: string | null; settled?: boolean }
@@ -18,6 +36,11 @@ export type WatchNews =
   | { kind: "approval"; toolName: string; input: Record<string, unknown> }
   | { kind: "question"; question: string }
   | { kind: "pr"; ref: string; change: "merged" | "closed" | "conflicts" };
+
+/** The kind of news `news` is, which a watcher hears only if it watches for it. */
+export function newsEvent(news: WatchNews): WatchEvent {
+  return news.kind === "approval" || news.kind === "question" ? "needs-input" : news.kind;
+}
 
 /** How much of a reply, error, command or question a note quotes. */
 const QUOTE_CHARS = 300;

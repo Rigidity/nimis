@@ -13,6 +13,7 @@ import type { Backend } from "./backend";
 import type { RelaunchTarget } from "./relaunch";
 import type { AgentToolCall, ToolServer } from "./runner";
 import { truncate } from "./titler";
+import { WATCH_EVENT_DESCRIPTIONS, WATCH_EVENTS, type WatchEvent } from "./watches";
 
 /** The server's name in `mcpServers`, and so the middle of its tools' names. */
 export const NIMIS_SERVER = "nimis";
@@ -66,6 +67,10 @@ const threadIdArg = z.string().describe("The thread's id, from list_threads or c
 const optionalThreadIdArg = z.string().optional().describe("The thread's id. Defaults to the calling thread.");
 const linkArg = z.string().describe('The link: its ref as get_thread shows it ("owner/repo#12", "ABC-123"), or anything link takes (a URL, "#12").');
 const role = z.enum(["implementing", "reviewing"]);
+const watchKinds = Object.entries(WATCH_EVENT_DESCRIPTIONS)
+  .map(([event, what]) => `"${event}" (${what})`)
+  .join(", ");
+const watchEvents = z.array(z.enum(WATCH_EVENTS as unknown as [WatchEvent, ...WatchEvent[]]));
 
 const TOOLS = {
   current_thread: def({
@@ -132,9 +137,12 @@ const TOOLS = {
 
   create_thread: def({
     description:
-      "Starts a new thread: a separate coding agent session that works on `prompt` on its own, by default in a new git worktree and branch. Its permission mode can't allow more than this thread's own; without one it gets the user's default, lowered to this thread's if that's higher. Returns its id. This thread watches it: nimis sends you a message when it finishes its turn, fails or is stopped, waits for an approval or an answer, or its PR is merged, closed or starts to conflict (unwatch_thread stops that), so there's no need to poll it with get_thread. It spends the user's usage like any session, so start one only when the work calls for it.",
+      "Starts a new thread: a separate coding agent session that works on `prompt` on its own, by default in a new git worktree and branch. Its permission mode can't allow more than this thread's own; without one it gets the user's default, lowered to this thread's if that's higher. Returns its id. With `watch`, nimis messages you when it has the news you chose, so there's no need to poll it with get_thread. It spends the user's usage like any session, so start one only when the work calls for it.",
     shape: {
       prompt: z.string().describe("The first message: what the new thread should do. Make it self-contained; the new thread can't see this one."),
+      watch: watchEvents.describe(
+        `Required: what you want to hear about it. nimis messages you (after your current turn, news at once together) when it has news of these kinds: ${watchKinds}. [] watches nothing (use get_thread to check on it). Change it later with watch_thread or unwatch_thread.`,
+      ),
       project: z.string().optional().describe("The project (id or name) to start it in. Defaults to this thread's project."),
       title: z.string().optional().describe("A title for the thread. Without one, nimis names it."),
       workspace: z
@@ -170,6 +178,7 @@ const TOOLS = {
           permissionMode,
         },
         self,
+        args.watch,
       );
       return { id: thread.id, title: thread.title, project: project.name, status: thread.status, provider: providerLabel(thread.provider), model: thread.model, permissionMode: thread.permissionMode };
     },
@@ -192,16 +201,17 @@ const TOOLS = {
 
   watch_thread: def({
     description:
-      "Watches another thread: nimis sends you a message when it finishes its turn, fails or is stopped, waits for an approval or an answer, or its PR is merged, closed or starts to conflict. News from several threads at once comes as one message, and waits until your current turn ends. You already watch the threads you started with create_thread. A thread can't watch one that already hears about it.",
-    shape: { threadId: threadIdArg },
+      "Watches another thread, or changes what you watch it for: nimis sends you a message when it has news of the kinds you choose. News from several threads at once comes as one message, and waits until your current turn ends. A thread can't watch one that already hears about it.",
+    shape: { threadId: threadIdArg, events: watchEvents.min(1).describe(`The kinds of news to hear, in place of any you watched it for before: ${watchKinds}.`) },
     run: ({ backend, self }, args) => {
       const target = mustThread(backend, args.threadId);
-      return backend.watchThread(self, target.id) ? "Watching it." : "Already watching it.";
+      backend.watchThread(self, target.id, args.events);
+      return `Watching it for: ${[...new Set(args.events)].join(", ")}.`;
     },
   }),
 
   unwatch_thread: def({
-    description: "Stops watching a thread (see watch_thread), including one you started.",
+    description: "Stops watching a thread (see watch_thread).",
     shape: { threadId: threadIdArg },
     run: ({ backend, self }, args) => {
       const target = mustThread(backend, args.threadId);
@@ -468,7 +478,7 @@ function threadDetails(backend: Backend, t: Thread, self: string) {
   };
 }
 
-/** The threads a thread watches and is watched by (see watch_thread), by id, where there are any. */
+/** The threads a thread watches and is watched by (see watch_thread), with what for, where there are any. */
 function watchDetails(backend: Backend, threadId: string) {
   const { watching, watchedBy } = backend.watchesOf(threadId);
   return { ...(watching.length ? { watching } : {}), ...(watchedBy.length ? { watchedBy } : {}) };

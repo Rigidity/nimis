@@ -70,7 +70,7 @@ export interface FakeRunnerOptions {
  *              before tools" mode
  * - "spawn"    starts two threads through nimis's own MCP tools, as a coordinator would: one in a
  *              new worktree working slowly ("slow"), and one in the project folder that calls Bash
- *              ("tool"), then sends that one a message (`mcp__nimis__create_thread`,
+ *              ("tool"), watching both, then sends that one a message (`mcp__nimis__create_thread`,
  *              `mcp__nimis__send_message`), each needing approval in "Ask before tools" mode
  * - "openpr"   opens a PR from the thread's branch with `gh pr create`, in the fake GitHub
  * - "mergepr"  merges the thread's open PR with `gh pr merge` (no number: the branch's PR), in the
@@ -600,8 +600,8 @@ export class FakeRunner implements AgentRunner {
       } else if (lower.includes("spawn")) {
         steps++;
         const calls = [
-          { input: { prompt: "Work slowly on the parser", title: "Parser work", workspace: "worktree" } },
-          { input: { prompt: "Run a tool to check the build", title: "Build check", workspace: "local" } },
+          { input: { prompt: "Work slowly on the parser", title: "Parser work", workspace: "worktree", watch: ["finished", "failed"] } },
+          { input: { prompt: "Run a tool to check the build", title: "Build check", workspace: "local", watch: ["finished", "failed", "needs-input"] } },
         ];
         this.assistant([{ type: "text", text: "I'll split this up between two threads." }]);
         const started: string[] = [];

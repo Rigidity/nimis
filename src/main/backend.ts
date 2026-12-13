@@ -52,7 +52,7 @@ import {
   replyText,
 } from "@shared/types";
 import { forkPoints } from "@shared/forks";
-import { publicLink, type StoredQueuedMessage, type Store } from "./db";
+import { publicLink, type StoredQueuedMessage, type Store, type ThreadWatch } from "./db";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
 import {
@@ -99,7 +99,7 @@ import {
   type ToolCall,
 } from "./links";
 import { NIMIS_NOTE, prActivity, prActivityMessage, withKnownConflicts } from "./prActivity";
-import { addToWatchNote, isWatchNote, watchLine, watchNote, type WatchNews } from "./watches";
+import { addToWatchNote, isWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
 import { nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import type { PromptTemplate, TemplateInput } from "@shared/templates";
@@ -1478,7 +1478,8 @@ export class Backend {
    * `fromThread` is the thread whose agent started this one through nimis's tools. With `input.fork`,
    * the thread is a fork of another (see prepareFork), in that thread's project.
    */
-  async createThread(input: CreateThreadInput, fromThread?: string): Promise<Thread> {
+  /** `fromThread` is the thread whose agent starts it, if one does, which watches it for `watch` (none if empty). */
+  async createThread(input: CreateThreadInput, fromThread?: string, watch: WatchEvent[] = []): Promise<Thread> {
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A thread needs a first message.");
     const settings = this.getSettings();
@@ -1536,8 +1537,8 @@ export class Backend {
       updatedAt: now,
       parentId: fromThread ?? null,
     });
-    // The thread that started it hears how it goes.
-    if (fromThread) this.store.addWatch(fromThread, id, now);
+    // Watched from the start, so no news is missed.
+    if (fromThread && watch.length) this.store.setWatch(fromThread, id, watch, now);
     this.emit({ type: "thread-updated", thread });
     const uuid = randomUUID();
     this.appendEvent(id, { kind: "user", text: prompt, uuid, ...withAttachments(attachments) });
@@ -3947,26 +3948,28 @@ export class Backend {
   // Watches
 
   /**
-   * Has `watcherId` watch `watchedId`: it hears from nimis when that thread finishes, fails or is
-   * stopped, needs an answer, or its PR is merged, closed or starts to conflict. Refuses a watch that
-   * would make news go round in a circle (a thread watching itself, or one that watches it), where each
-   * thread's turn on the news would end in news for the next, for ever.
+   * Has `watcherId` watch `watchedId` for these kinds of news (in place of any it watched for before):
+   * it hears from nimis when that thread finishes, fails or is stopped, needs an answer, or its PR is
+   * merged, closed or starts to conflict, as chosen. Refuses a watch that would make news go round in
+   * a circle (a thread watching itself, or one that hears about it), where each thread's turn on the
+   * news could end in news for the next, for ever.
    */
-  watchThread(watcherId: string, watchedId: string): boolean {
+  watchThread(watcherId: string, watchedId: string, events: WatchEvent[]): void {
     this.mustThread(watcherId);
     this.mustThread(watchedId);
+    if (!events.length) throw new Error("Choose at least one kind of news to watch for (unwatch stops watching).");
     if (watcherId === watchedId) throw new Error("A thread can't watch itself.");
     if (this.watchReaches(watchedId, watcherId)) throw new Error("That thread already hears about this one (directly or through threads it watches), so watching it would send news round in a circle.");
-    return this.store.addWatch(watcherId, watchedId, this.now());
+    this.store.setWatch(watcherId, watchedId, [...new Set(events)], this.now());
   }
 
-  /** Stops `watcherId` watching `watchedId`; whether it was. (watchThread returns whether it wasn't already.) */
+  /** Stops `watcherId` watching `watchedId`; whether it was. */
   unwatchThread(watcherId: string, watchedId: string): boolean {
     return this.store.removeWatch(watcherId, watchedId);
   }
 
-  /** The threads `threadId` watches, and those watching it, by id. */
-  watchesOf(threadId: string): { watching: string[]; watchedBy: string[] } {
+  /** The threads `threadId` watches, and those watching it, with the kinds of news each watch is for. */
+  watchesOf(threadId: string): { watching: ThreadWatch[]; watchedBy: ThreadWatch[] } {
     return { watching: this.store.watching(threadId), watchedBy: this.store.watchersOf(threadId) };
   }
 
@@ -3975,7 +3978,7 @@ export class Backend {
     const seen = new Set([from]);
     const next = [from];
     while (next.length) {
-      for (const id of this.store.watching(next.pop()!)) {
+      for (const { threadId: id } of this.store.watching(next.pop()!)) {
         if (id === to) return true;
         if (!seen.has(id)) {
           seen.add(id);
@@ -4006,8 +4009,9 @@ export class Backend {
     const thread = this.store.getThread(threadId);
     if (!thread) return;
     const line = watchLine(thread, news);
-    for (const watcherId of this.store.watchersOf(threadId)) {
-      if (watcherId === except || !this.mayHearNews(watcherId)) continue;
+    const event = newsEvent(news);
+    for (const { threadId: watcherId, events } of this.store.watchersOf(threadId)) {
+      if (!events.includes(event) || watcherId === except || !this.mayHearNews(watcherId)) continue;
       const lines = this.watchNews.get(watcherId);
       if (lines) lines.push(line);
       else {

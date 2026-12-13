@@ -31,6 +31,7 @@ import { byName, type PromptTemplate, type TemplateKind } from "@shared/template
 import { threadMatched } from "@shared/types";
 import type { LinkRecord } from "./links";
 import { parseQuery, snippet } from "./search";
+import { isWatchEvent, type WatchEvent } from "./watches";
 
 /**
  * Where the hash of each migration this database ran is kept (by index; null where it ran before
@@ -276,10 +277,12 @@ export const MIGRATIONS = [
   // Whether the thread settles on its own once its PRs are done: 1 or 0, or null to follow the setting.
   `ALTER TABLE threads ADD COLUMN auto_settle INTEGER;`,
   // Thread watches: the watcher hears from nimis when the watched thread finishes, fails or is
-  // stopped, needs an answer, or its PR is merged, closed or starts to conflict. Gone with either thread.
+  // stopped, needs an answer, or its PR is merged, closed or starts to conflict: the kinds of news
+  // (WatchEvent) listed in `events`, a JSON array. Gone with either thread.
   `CREATE TABLE thread_watches (
      watcher_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
      watched_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+     events TEXT NOT NULL,
      created_at INTEGER NOT NULL,
      PRIMARY KEY (watcher_id, watched_id)
    );
@@ -449,6 +452,22 @@ function toLink(r: Row): LinkRecord {
 }
 
 /** A stored link as the API shows it. */
+/** A watch, seen from one end: the thread at the other end, and the kinds of news it's for. */
+export interface ThreadWatch {
+  threadId: string;
+  events: WatchEvent[];
+}
+
+/** A watch's stored kinds of news, leaving out any this version doesn't know. */
+function watchEvents(json: unknown): WatchEvent[] {
+  try {
+    const parsed: unknown = JSON.parse(String(json));
+    return Array.isArray(parsed) ? parsed.filter(isWatchEvent) : [];
+  } catch {
+    return [];
+  }
+}
+
 export function publicLink({ dismissed: _, ...link }: LinkRecord): ThreadLink {
   return link;
 }
@@ -788,9 +807,11 @@ export class Store {
 
   // Watches
 
-  /** Has `watcherId` watch `watchedId` (see thread_watches); whether it didn't already. */
-  addWatch(watcherId: string, watchedId: string, now: number): boolean {
-    return this.db.prepare("INSERT OR IGNORE INTO thread_watches (watcher_id, watched_id, created_at) VALUES (?, ?, ?)").run(watcherId, watchedId, now).changes > 0;
+  /** Has `watcherId` watch `watchedId` for these kinds of news (see thread_watches), in place of any it watched for before. */
+  setWatch(watcherId: string, watchedId: string, events: WatchEvent[], now: number): void {
+    this.db
+      .prepare("INSERT INTO thread_watches (watcher_id, watched_id, events, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (watcher_id, watched_id) DO UPDATE SET events = excluded.events")
+      .run(watcherId, watchedId, JSON.stringify(events), now);
   }
 
   /** Stops `watcherId` watching `watchedId`; whether it did. */
@@ -798,14 +819,20 @@ export class Store {
     return this.db.prepare("DELETE FROM thread_watches WHERE watcher_id = ? AND watched_id = ?").run(watcherId, watchedId).changes > 0;
   }
 
-  /** The ids of the threads watching `watchedId`, oldest watch first. */
-  watchersOf(watchedId: string): string[] {
-    return (this.db.prepare("SELECT watcher_id FROM thread_watches WHERE watched_id = ? ORDER BY created_at, rowid").all(watchedId) as Row[]).map((r) => r.watcher_id as string);
+  /** The threads watching `watchedId`, oldest watch first, with what each watches for. */
+  watchersOf(watchedId: string): ThreadWatch[] {
+    return (this.db.prepare("SELECT watcher_id, events FROM thread_watches WHERE watched_id = ? ORDER BY created_at, rowid").all(watchedId) as Row[]).map((r) => ({
+      threadId: r.watcher_id as string,
+      events: watchEvents(r.events),
+    }));
   }
 
-  /** The ids of the threads `watcherId` watches, oldest watch first. */
-  watching(watcherId: string): string[] {
-    return (this.db.prepare("SELECT watched_id FROM thread_watches WHERE watcher_id = ? ORDER BY created_at, rowid").all(watcherId) as Row[]).map((r) => r.watched_id as string);
+  /** The threads `watcherId` watches, oldest watch first, with what it watches each for. */
+  watching(watcherId: string): ThreadWatch[] {
+    return (this.db.prepare("SELECT watched_id, events FROM thread_watches WHERE watcher_id = ? ORDER BY created_at, rowid").all(watcherId) as Row[]).map((r) => ({
+      threadId: r.watched_id as string,
+      events: watchEvents(r.events),
+    }));
   }
 
   // Links
