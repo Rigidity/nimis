@@ -95,6 +95,7 @@ export class KokoroReadAloud implements ReadAloudEngine {
   private running: Job | null = null;
   private idleTimer: NodeJS.Timeout | null = null;
   private closed = false;
+  private generating?: Promise<Float32Array>;
   private retiring?: Promise<void>;
 
   constructor(private readonly options: KokoroReadAloudOptions) {}
@@ -135,8 +136,9 @@ export class KokoroReadAloud implements ReadAloudEngine {
     this.queue = [];
     if (this.running) this.running.cancelled = true;
     // The old download/unpack still owns its temporary files until abort has settled.
-    // Native loading can't be interrupted either. Don't start a second load alongside it.
-    if (this.loaded) this.retiring = this.loaded.ready.then(() => {}, () => {});
+    // Native loading and generation can still hold a whole model until they return.
+    // Even a silent prepare after re-enable must wait, since it bypasses the speech queue.
+    if (this.loaded) this.retiring = (this.generating ?? this.loaded.ready).then(() => {}, () => {});
     this.unload(new Error("Read aloud was stopped."));
     if (this.current.status === "failed") this.setState({ status: "idle" });
     if (this.idleTimer) clearTimeout(this.idleTimer);
@@ -153,12 +155,14 @@ export class KokoroReadAloud implements ReadAloudEngine {
     try {
       const tts = await this.load().ready;
       if (job.cancelled) throw new Error(SUPERSEDED);
-      const samples = await tts.generate(job.text, job.sid, () => !job.cancelled);
+      this.generating = tts.generate(job.text, job.sid, () => !job.cancelled);
+      const samples = await this.generating;
       if (job.cancelled) throw new Error(SUPERSEDED);
       job.resolve(wavFile(samples, tts.sampleRate));
     } catch (err) {
       job.reject(err instanceof Error ? err : new Error(errorMessage(err)));
     } finally {
+      this.generating = undefined;
       this.running = null;
       this.touch();
       void this.pump();

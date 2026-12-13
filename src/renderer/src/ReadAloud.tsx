@@ -60,7 +60,8 @@ export function keepReadAloudWarm(api: Pick<NimisApi, "prepareReadAloud" | "onEv
     timer = undefined;
   };
   const off = api.onEvent((event) => {
-    if (event.type === "resync" && timer !== undefined) prepare(true);
+    // React can batch an off/on pair into a single render with the same final value.
+    if (timer !== undefined && (event.type === "resync" || (event.type === "read-aloud-enabled" && event.enabled))) prepare(true);
   });
   start();
   page.addEventListener("pagehide", stop);

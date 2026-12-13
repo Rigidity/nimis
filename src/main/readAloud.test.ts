@@ -305,6 +305,25 @@ describe("KokoroReadAloud", () => {
     expect(loadModel).toHaveBeenCalledTimes(3);
   });
 
+  it("waits for cancelled generation before prewarming again and drops queued work from every page", async () => {
+    const generating = gate();
+    const { engine, loads, spoken } = makeEngine({ gates: new Map([["Prefetch.", generating.promise]]) });
+    const old = engine.speak("Prefetch.", "af_heart", "phone/next");
+    await waitFor(() => engine.state().status === "ready", "generation to start");
+    const queued = engine.speak("Queued.", "af_heart", "desktop/current");
+    engine.reset();
+    engine.prepare();
+    engine.prepare();
+    await expect(queued).rejects.toThrow(/stopped/);
+    expect(loads()).toBe(1);
+    generating.open();
+    await expect(old).rejects.toThrow(SUPERSEDED);
+    await waitFor(() => engine.state().status === "ready", "prewarm after cancellation");
+    expect(loads()).toBe(2);
+    expect(spoken).toEqual([{ text: "Prefetch.", sid: 3, cancelled: true }]);
+    engine.close();
+  });
+
   it("refuses to speak once closed", async () => {
     const { engine } = makeEngine();
     engine.close();
