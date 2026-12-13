@@ -59,6 +59,33 @@ describe("the assistant", () => {
     t.backend.shutdown();
   });
 
+  it("publishes direct assistant watches on changes and restores them on restart", async () => {
+    const t = await setUp();
+    const { id } = await t.backend.createAssistant({});
+    const input = { projectId: t.project.id, prompt: "hello", workspace: "local" } as const;
+    t.backend.sendMessage(id, "hello");
+    await waitFor(() => t.results(id).length === 1, "assistant started");
+    const a = await t.backend.createThread(input, id, ["failed"]);
+    const b = await t.backend.createThread(input);
+    const latest = () => t.events.flatMap((e) => e.type === "thread-updated" && e.thread.id === id ? [e.thread.watchedThreadIds] : []).at(-1);
+    expect(latest()).toEqual([a.id]);
+    t.backend.watchThread(a.id, b.id, ["failed"]);
+    expect(latest()).toEqual([a.id]);
+    t.backend.watchThread(id, b.id, ["pr"]);
+    t.backend.watchThread(id, b.id, ["failed"]);
+    expect(latest()).toEqual([a.id, b.id]);
+    t.backend.unwatchThread(id, a.id);
+    expect(latest()).toEqual([b.id]);
+    await waitFor(() => t.idle(a.id) && t.idle(b.id) && t.idle(id), "workers done");
+    t.backend.shutdown();
+
+    const u = await makeBackend(t.dir);
+    expect(u.backend.listThreads().find((thread) => thread.assistant)?.watchedThreadIds).toEqual([b.id]);
+    await u.backend.deleteThread(b.id, false);
+    expect(u.events).toContainEqual(expect.objectContaining({ type: "thread-updated", thread: expect.objectContaining({ id, watchedThreadIds: [] }) }));
+    u.backend.shutdown();
+  });
+
   it("brings a home's first briefing up to date when its session starts, unless the user changed it", async () => {
     const t = await setUp();
     const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });

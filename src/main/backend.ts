@@ -1676,6 +1676,7 @@ export class Backend {
     // Watched from the start, so no news is missed.
     if (fromThread && watch.length) this.store.setWatch(fromThread, id, watch, now);
     this.emit({ type: "thread-updated", thread });
+    if (fromThread && watch.length) this.refreshAssistantWatches(fromThread);
     const uuid = randomUUID();
     this.appendEvent(id, { kind: "user", text: prompt, uuid, ...withAttachments(attachments) });
     this.detectLinks(id, (ctx) => linksInUserText(prompt, ctx));
@@ -3749,6 +3750,7 @@ export class Backend {
     this.forgetQueue(threadId);
     this.forgetUntold(this.store.getThread(threadId)?.links ?? []);
     const children = this.store.childThreadIds(threadId);
+    const watchers = this.store.watchersOf(threadId);
     this.store.deleteThread(threadId);
     this.cleanupTried.delete(threadId);
     this.settleWaiting.delete(threadId);
@@ -3758,6 +3760,7 @@ export class Backend {
     this.images?.removeThread(threadId);
     this.changes.forget(threadId);
     this.emit({ type: "thread-deleted", threadId });
+    for (const watcher of watchers) this.refreshAssistantWatches(watcher.threadId);
     // The threads it started have no parent now (the database forgot it).
     for (const id of children) {
       const child = this.store.getThread(id);
@@ -4832,14 +4835,21 @@ export class Backend {
     if (watcherId === watchedId) throw new Error("A thread can't watch itself.");
     if (this.watchReaches(watchedId, watcherId)) throw new Error("That thread already hears about this one (directly or through threads it watches), so watching it would send news round in a circle.");
     this.store.setWatch(watcherId, watchedId, events, this.now());
+    this.refreshAssistantWatches(watcherId);
     this.filterWatchNews(watcherId, watchedId, (item) => events.includes(item.event));
   }
 
   /** Stops `watcherId` watching `watchedId`; whether it was. */
   unwatchThread(watcherId: string, watchedId: string): boolean {
     const removed = this.store.removeWatch(watcherId, watchedId);
+    if (removed) this.refreshAssistantWatches(watcherId);
     this.filterWatchNews(watcherId, watchedId, () => false);
     return removed;
+  }
+
+  private refreshAssistantWatches(watcherId: string): void {
+    const thread = this.store.getThread(watcherId);
+    if (thread?.assistant) this.emit({ type: "thread-updated", thread });
   }
 
   /** The threads `threadId` watches, and those watching it, with the kinds of news each watch is for. */

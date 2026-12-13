@@ -1,5 +1,5 @@
 import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, FileDiff, FileText, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, MessageSquare, MessageSquarePlus, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, Volume2, X } from "lucide-react";
-import { type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { FileUIPart } from "ai";
 import {
@@ -68,7 +68,7 @@ import { LinkChips, LinksContext, RowLinks } from "./Links";
 import { jiraSites, linksLine } from "./linkView";
 import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
 import { SubagentPanel, type SubagentPanelTargets, useOpenSubagent } from "./Subagents";
-import { activity, count as countOf, waitingOnUser } from "./activity";
+import { activity, count as countOf, waitingOnUser, watchedWork } from "./activity";
 import { CommandPalette, type ThreadCommands } from "./CommandPalette";
 import { CompactNotice } from "./CompactNotice";
 import { shortcutFor, shortcutLabel } from "./shortcuts";
@@ -943,7 +943,7 @@ export function App() {
     const ancestors = ancestorIds(openThreadId, threadsRef.current);
     if (ancestors.length) setStartedOpen((s) => (ancestors.every((id) => s.has(id)) ? s : new Set([...s, ...ancestors])));
   }, [openThreadId]);
-  const threadNav = useMemo(() => ({ threads, projects: allProjects, open: (threadId: string) => setView({ kind: "thread", threadId }) }), [threads, allProjects]);
+  const threadNav = useMemo(() => ({ threads, tasks, projects: allProjects, open: (threadId: string) => setView({ kind: "thread", threadId }) }), [threads, tasks, allProjects]);
 
   const openResult = (threadId: string, seq: number | null) => setView({ kind: "thread", threadId, ...(seq === null ? {} : { at: { seq } }) });
 
@@ -1824,6 +1824,7 @@ const ThreadView = memo(function ThreadView({
             )}
             {/* On a plan, usage is measured against limits rather than in dollars. */}
             {!usage[thread.provider] && thread.costUsd > 0 && <span className="tabular-nums">${thread.costUsd.toFixed(2)}</span>}
+            {thread.assistant && !!thread.watchedThreadIds?.length && <WatchedMenu ids={thread.watchedThreadIds} />}
             {family && <ForkLinks family={family} onOpenThread={onOpenThread} />}
             <LinkChips threadId={thread.id} links={thread.links} repo={repo} />
           </div>
@@ -1974,6 +1975,37 @@ const ThreadView = memo(function ThreadView({
     </div>
   );
 });
+
+function WatchedMenu({ ids }: { ids: string[] }) {
+  const { threads, tasks, projects, open } = useContext(ThreadNavContext);
+  const groups = watchedWork(ids, threads, tasks);
+  if (!groups.length) return null;
+  const count = groups.reduce((total, [, rows]) => total + rows.length, 0);
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button className="no-drag flex items-center gap-1.5 hover:text-foreground" title="Threads the assistant watches">
+          Watching {count}
+          <ChevronDown className="size-3!" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-80 max-w-[calc(100vw-1rem)]">
+        {groups.map(([label, rows]) => (
+          <Fragment key={label}>
+            <DropdownMenuLabel className="text-xs text-muted-foreground">{label}</DropdownMenuLabel>
+            {rows.map((t) => (
+              <DropdownMenuItem key={t.id} onSelect={() => open(t.id)} title={t.title}>
+                <ThreadStatusIcon indicator={threadIndicator(t.status, false, tasks[t.id])} />
+                <span className="flex-1 truncate">{t.title}</span>
+                <span className="max-w-28 truncate text-xs text-muted-foreground">{projects.find((p) => p.id === t.projectId)?.name}</span>
+              </DropdownMenuItem>
+            ))}
+          </Fragment>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
 
 const NO_FORKS: ForkRef[] = [];
 

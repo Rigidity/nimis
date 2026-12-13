@@ -571,7 +571,7 @@ function toQueued(r: Row): StoredQueuedMessage {
 }
 
 // A thread's provider is fixed when it's created, so it isn't one of the columns an update can change.
-const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant">, string> = {
+const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "watchedThreadIds">, string> = {
   title: "title",
   titleSource: "title_source",
   titledAtTurn: "titled_at_turn",
@@ -730,6 +730,12 @@ export class Store {
 
   // Threads
 
+  private readThread(row: Row, links: ThreadLink[]): Thread {
+    const thread = toThread(row, links);
+    if (thread.assistant) thread.watchedThreadIds = this.watching(thread.id).map((watch) => watch.threadId);
+    return thread;
+  }
+
   listThreads(projectId?: string): Thread[] {
     const rows = projectId
       ? this.db.prepare("SELECT * FROM threads WHERE project_id = ? ORDER BY position, created_at").all(projectId)
@@ -741,12 +747,12 @@ export class Store {
       if (list) list.push(link);
       else links.set(link.threadId, [link]);
     }
-    return rows.map((r) => toThread(r as Row, links.get((r as Row).id as string) ?? []));
+    return rows.map((r) => this.readThread(r as Row, links.get((r as Row).id as string) ?? []));
   }
 
   getThread(id: string): Thread | undefined {
     const r = this.db.prepare("SELECT * FROM threads WHERE id = ?").get(id);
-    return r ? toThread(r as Row, this.listLinks(id)) : undefined;
+    return r ? this.readThread(r as Row, this.listLinks(id)) : undefined;
   }
 
   hasThread(id: string): boolean {
