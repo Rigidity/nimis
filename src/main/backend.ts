@@ -690,6 +690,7 @@ export class Backend {
   private refreshing: Promise<void> | null = null;
   private refreshAll = false;
   private refreshWanted = new Set<string>();
+  private refreshLinkedOnly = new Set<string>();
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   /** How often the timer looks at every thread's links (see scheduleRefresh); 0 with no timer. */
   private pollInterval = 0;
@@ -4404,22 +4405,25 @@ export class Backend {
   refreshLinks(threadId?: string, linkedOnly = false): Promise<void> {
     if (this.quitting) return Promise.resolve();
     if (threadId === undefined) this.refreshAll = true;
+    else if (linkedOnly) this.refreshLinkedOnly.add(threadId);
     else this.refreshWanted.add(threadId);
-    this.refreshing ??= this.refreshLoop(linkedOnly);
+    this.refreshing ??= this.refreshLoop();
     return this.refreshing;
   }
 
-  private async refreshLoop(linkedOnly: boolean): Promise<void> {
-    while (!this.quitting && (this.refreshAll || this.refreshWanted.size)) {
-      const only = this.refreshAll ? undefined : new Set(this.refreshWanted);
-      this.refreshAll = false;
-      this.refreshWanted.clear();
+  private async refreshLoop(): Promise<void> {
+    while (!this.quitting && (this.refreshLinkedOnly.size || this.refreshAll || this.refreshWanted.size)) {
+      // Reopened threads need their baseline before any queued Git lookups.
+      const linkedOnly = this.refreshLinkedOnly.size > 0;
+      const wanted = linkedOnly ? this.refreshLinkedOnly : this.refreshWanted;
+      const only = !linkedOnly && this.refreshAll ? undefined : new Set(wanted);
+      if (!linkedOnly) this.refreshAll = false;
+      wanted.clear();
       try {
         await this.refreshNow(only, linkedOnly);
       } catch (err) {
         console.warn(`[nimis] Couldn't check linked issues and PRs: ${errorMessage(err)}`);
       }
-      linkedOnly = false;
       // Threads that were busy when their PRs were merged may be idle by now.
       for (const id of [...this.settleWaiting]) this.autoSettle(id);
     }

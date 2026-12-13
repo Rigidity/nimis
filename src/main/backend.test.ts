@@ -3238,6 +3238,27 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
+  it("checks reopened threads before a queued full refresh, even behind a slow answer", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    await t.backend.settleThread(id);
+    const other = await t.start("other");
+    await t.backend.refreshLinks(other);
+    t.github.queries.length = 0;
+    let release!: () => void;
+    t.github.hold = new Promise((r) => (release = r));
+    const slow = t.backend.refreshLinks(other);
+    await waitFor(() => t.github.queries.length > 0, "the slow check to start");
+    void t.backend.refreshLinks();
+    t.backend.unsettleThread(id);
+    t.github.hold = null;
+    release();
+    await slow;
+    expect(t.github.queries[1]).toMatchObject({ numbers: [t.pr(id).number], heads: [] });
+    expect(t.github.queries[2]?.heads).toContain(t.thread(id)!.branch);
+    t.backend.shutdown();
+  });
+
   it("doesn't let a slow answer from before a merge undo the merge the thread saw meanwhile", async () => {
     const t = await ghProject();
     const id = await t.start("openpr");
