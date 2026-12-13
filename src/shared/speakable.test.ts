@@ -54,6 +54,8 @@ describe("speakableText", () => {
   it("reads HTML block content without comments, hidden text or scripts", () => {
     const html = "<details>\n<summary>Fix &amp; test</summary>\nDone<!-- note --><script>skip()</script><span hidden>secret</span>\n</details>";
     expect(speakableText(html)).toBe("Fix & test Done.");
+    expect(speakableText("Done <span hidden>**secret** <span>more</span></span><script>skip()</script> today.")).toBe("Done today.");
+    expect(speakableText('See <img alt="the chart"> and <b>results</b>.')).toBe("See the chart and results.");
   });
 
   it("preserves literal symbols, escaped punctuation, unfinished markup and inline code", () => {

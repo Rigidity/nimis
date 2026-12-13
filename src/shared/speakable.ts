@@ -46,12 +46,16 @@ export function speakableText(markdown: string): string {
     .join("\n\n");
 }
 
+function hidden(element: DefaultTreeAdapterTypes.Element): boolean {
+  return ["script", "style", "template", "head"].includes(element.tagName) || element.attrs.some((attr) => attr.name === "hidden");
+}
+
 // HTML blocks are leaves in Markdown. Parse them as inert fragments in both hosts.
 function htmlText(node: DefaultTreeAdapterTypes.Node): string {
   if ("value" in node) return node.value;
   if (!("childNodes" in node)) return "";
   if ("tagName" in node) {
-    if (["script", "style", "template", "head"].includes(node.tagName) || node.attrs.some((attr) => attr.name === "hidden")) return "";
+    if (hidden(node)) return "";
     if (node.tagName === "img") return node.attrs.find((attr) => attr.name === "alt")?.value ?? "";
   }
   return node.childNodes.map(htmlText).join(" ");
@@ -70,7 +74,29 @@ function inline(nodes: PhrasingContent[], definitions: ReadonlyMap<string, strin
     prose = "";
   }
 
+  // Inline opening and closing tags are separate nodes, with ordinary Markdown in between.
+  let omitted: { tag: string; depth: number } | undefined;
   function visit(node: PhrasingContent): void {
+    if (node.type === "html") {
+      if (omitted) {
+        const tag = /^<(\/?)([\w-]+)/.exec(node.value);
+        if (tag?.[2].toLowerCase() === omitted.tag) {
+          omitted.depth += tag[1] ? -1 : 1;
+          if (!omitted.depth) omitted = undefined;
+        }
+        return;
+      }
+      const element = parseFragment(node.value).childNodes[0];
+      if (!element || !("tagName" in element)) return;
+      if (hidden(element)) {
+        if (!/^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/.test(element.tagName)) {
+          omitted = { tag: element.tagName, depth: 1 };
+        }
+      } else if (element.tagName === "br") prose += " ";
+      else if (element.tagName === "img") prose += htmlText(element);
+      return;
+    }
+    if (omitted) return;
     switch (node.type) {
       case "text":
         // GFM leaves addresses without a scheme or www prefix as plain text.
