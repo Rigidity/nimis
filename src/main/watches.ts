@@ -1,6 +1,6 @@
 // Thread watches: a thread watching another hears from nimis when that one finishes, fails or is
-// stopped, needs an answer, or its PR is merged, closed or starts to conflict: whichever of these it
-// chose to watch for. An agent decides this for each thread it starts through nimis's tools, and can
+// stopped, needs an answer, or its PR changes, whichever it chose to watch for.
+// An agent decides this for each thread it starts through nimis's tools, and can
 // watch any other (see Backend.watchThread).
 //
 // What happens to several watched threads at once goes to the watcher as one message, and news that
@@ -13,7 +13,7 @@ export { addToWatchNote, isWatchNote, watchNote } from "@shared/watchNote";
 import { truncate } from "./titler";
 
 /** The kinds of news a watcher can choose to hear (see newsEvent). */
-export const WATCH_EVENTS = ["finished", "failed", "stopped", "needs-input", "pr"] as const;
+export const WATCH_EVENTS = ["finished", "failed", "stopped", "needs-input", "pr", "pr-ci", "pr-review"] as const;
 export type WatchEvent = (typeof WATCH_EVENTS)[number];
 
 /** What each kind of news is, for the agent choosing. */
@@ -22,6 +22,8 @@ export const WATCH_EVENT_DESCRIPTIONS: Record<WatchEvent, string> = {
   failed: "its turn failed",
   stopped: "its turn was stopped partway (by the user or another thread)",
   "needs-input": "it waits for a tool approval or an answer to a question",
+  "pr-ci": "CI settled on a linked PR head or its outcome changed (rollup only, never proof of required checks or permission to merge)",
+  "pr-review": "a linked PR's review decision changed or unresolved thread count increased or cleared (not authorization)",
   pr: "a PR it's implementing was merged or closed, or started to conflict with its base branch",
 };
 
@@ -36,6 +38,7 @@ export type WatchNews =
   | { kind: "stopped"; settled?: boolean }
   | { kind: "approval"; approvalId: string; toolName: string; input: Record<string, unknown> }
   | { kind: "question"; approvalId: string; question: string }
+  | { kind: "pr-ci" | "pr-review"; ref: string; head: string }
   | { kind: "pr"; ref: string; change: "merged" | "closed" | "conflicts" };
 
 /** The kind of news `news` is, which a watcher hears only if it watches for it. */
@@ -46,7 +49,7 @@ export function newsEvent(news: WatchNews): WatchEvent {
 /** How much of a reply, error, command or question a note quotes. */
 const QUOTE_CHARS = 300;
 
-type WatchLink = Pick<ThreadLink, "kind" | "ref" | "title" | "url">;
+type WatchLink = Pick<ThreadLink, "kind" | "ref" | "title" | "url"> & Partial<Pick<ThreadLink, "pr">>;
 type WatchThread = Pick<Thread, "id" | "title"> & { links?: WatchLink[] };
 
 /** Keep the repository and number even when GitHub hasn't supplied a title yet. */
@@ -60,6 +63,15 @@ export function watchLine(thread: WatchThread, news: WatchNews, project?: string
   const prefix = project?.trim() ? `In "${oneLine(project, 80)}", thread ` : "";
   const who = `${prefix}"${oneLine(thread.title, 80)}" (${thread.id})`;
   const prs = thread.links?.filter((link) => link.kind === "github-pr") ?? [];
+  if ("head" in news) {
+    const pr = prs.find((link) => link.ref === news.ref)?.pr;
+    if (pr?.head !== news.head) return "";
+    if (news.kind === "pr-ci" && (pr.running || !pr.checks || pr.checks === "pending")) return "";
+    const detail = news.kind === "pr-ci"
+      ? `CI rollup ${pr.checks}${pr.failed.length ? ` (${pr.failed.length} failed)` : ""}`
+      : `Review decision ${pr.review ?? "none"}, ${pr.unresolved} unresolved`;
+    return `${who}: its PR ${news.ref} at ${news.head} — ${detail}.`;
+  }
   if (news.kind === "pr") {
     const pr = prs.find((link) => link.ref.toLowerCase() === news.ref.toLowerCase());
     const label = pr ? prLabel(pr) : news.ref;
@@ -77,7 +89,7 @@ export function watchLine(thread: WatchThread, news: WatchNews, project?: string
   return line;
 }
 
-function newsLine(who: string, news: Exclude<WatchNews, { kind: "pr" }>): string {
+function newsLine(who: string, news: Exclude<WatchNews, { ref: string }>): string {
   switch (news.kind) {
     case "finished":
       return news.lastReply ? `${who} finished its turn. It ended with: ${quote(news.lastReply)}` : `${who} finished its turn.`;
