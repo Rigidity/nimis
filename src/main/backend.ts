@@ -4339,7 +4339,7 @@ export class Backend {
     if (this.launching) return;
     const thread = this.store.getThread(threadId);
     if (!thread) return;
-    const line = watchLine(thread, news);
+    const line = watchLine(thread, news, this.store.getProject(thread.projectId)?.name);
     const event = newsEvent(news);
     for (const { threadId: watcherId, events } of this.store.watchersOf(threadId)) {
       if (!events.includes(event) || watcherId === except || !this.mayHearNews(watcherId)) continue;

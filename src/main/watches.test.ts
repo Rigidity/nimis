@@ -49,7 +49,9 @@ describe("thread watches", () => {
     expect(t.backend.watchesOf(t.self)).toEqual({ watching: [{ threadId: child, events: ALL }], watchedBy: [] });
     await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "the note's turn");
     const [note] = t.notes(t.self);
-    expect(note).toContain(`(${child}) finished its turn. It ended with: "`);
+    // The automatic title may change after the note is queued.
+    expect(note).toContain(`In "${t.project.name}", thread "`);
+    expect(note).toContain(`" (${child}) finished its turn. It ended with: "`);
     // A turn of its own, answering the note.
     expect(t.results(t.self)).toHaveLength(2);
     // get_thread shows the watch both ways.
@@ -344,10 +346,10 @@ describe("thread watches", () => {
     await t.backend.refreshLinks(worker);
     await waitFor(() => t.notes(t.self).length === 1, "the PR note");
     const [note] = t.notes(t.self);
-    expect(note).toContain(`(${worker}): its PR acme/app#1 now conflicts with its base branch.`);
-    expect(note).toContain(`(${worker}): its PR acme/app#2 was merged.`);
-    expect(note).toContain(`(${worker}): its PR acme/app#3 was closed.`);
-    expect(note).not.toContain("acme/app#3 now conflicts");
+    expect(note).toContain(`(${worker}): its PR "One" [acme/app#1](https://github.com/acme/app/pull/1) now conflicts with its base branch.`);
+    expect(note).toContain(`(${worker}): its PR "Two" [acme/app#2](https://github.com/acme/app/pull/2) was merged.`);
+    expect(note).toContain(`(${worker}): its PR "Three" [acme/app#3](https://github.com/acme/app/pull/3) was closed.`);
+    expect(note.match(/now conflicts/g)).toHaveLength(1);
     // Already conflicting: no news when something else changes.
     await waitFor(() => t.idle(t.self), "the note's turn");
     t.github.setStatus("acme/app", 1, { checks: "failing" });
@@ -377,6 +379,23 @@ describe("thread watches", () => {
     await sleep(50);
     expect(t.notes(t.self)).toEqual([]);
     t.backend.shutdown();
+  });
+
+  it("uses stored PR metadata for turn news and never borrows another PR's title", () => {
+    const link = { kind: "github-pr" as const, ref: "acme/app#7", title: null, url: "https://github.com/acme/app/pull/7" };
+    const thread = { id: "t", title: "Authentication", links: [link] };
+    const named = { ...thread, links: [{ ...link, title: "Fix\nlogin" }] };
+    expect(watchLine(named, { kind: "finished", lastReply: null })).toContain('Linked PRs: "Fix login" [acme/app#7](https://github.com/acme/app/pull/7).');
+    expect(watchLine(thread, { kind: "pr", ref: link.ref, change: "closed" })).toContain("its PR [acme/app#7](https://github.com/acme/app/pull/7) was closed.");
+    expect(watchLine(named, { kind: "pr", ref: "acme/app#8", change: "merged" })).toContain("its PR acme/app#8 was merged.");
+  });
+
+  it("bounds linked PRs in routine updates and skips issues and blank titles", () => {
+    const links = [1, 2, 3, 4].map((n) => ({ kind: "github-pr" as const, ref: `org/repo#${n}`, title: " ", url: null }));
+    const thread = { id: "t", title: "Fix login", links: [...links, { ...links[0], kind: "github-issue" as const }] };
+    expect(watchLine(thread, { kind: "stopped" }, "My\napp")).toBe(
+      'In "My app", thread "Fix login" (t) was stopped partway through its turn. Linked PRs: org/repo#2, org/repo#3, org/repo#4, plus 1 more.',
+    );
   });
 
   it("writes notes that can be grown, on one line per item", () => {
