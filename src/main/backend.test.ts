@@ -3032,6 +3032,16 @@ describe("link status and auto-settle", () => {
     expect(await t.backend.addLink(id, "other/lib#3")).toMatchObject({ kind: "github-issue", url: "https://github.com/other/lib/issues/3" });
   });
 
+  it("keeps a short ref with leading zeros addressable after resolving it", async () => {
+    const t = await ghProject();
+    const id = await t.start("hello", "local");
+    const first = await t.backend.addLink(id, "#012", "reviewing");
+    t.github.put("acme/app", { kind: "github-pr", number: 12, title: "Fix", state: "open" });
+    const resolved = await t.backend.addLink(id, "#012");
+    expect(resolved).toMatchObject({ id: first.id, kind: "github-pr", role: "reviewing" });
+    expect(await t.backend.findLink(id, "#012")).toEqual(resolved);
+  });
+
   it("skips explicit URLs and falls back to an issue when GitHub is offline", async () => {
     const t = await ghProject();
     const id = await t.start("hello", "local");

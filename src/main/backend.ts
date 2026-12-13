@@ -4158,7 +4158,10 @@ export class Backend {
       const project = this.store.getProject(thread.projectId);
       if (project && ref && isIssueNumber(ref.number)) {
         const answer = await this.githubAsker.ask(ref.repo, project.path, [ref.number], []);
-        if (answer?.items[ref.number]?.kind === "github-pr") found = githubLink(ref.repo, "github-pr", ref.number);
+        if (answer?.items[ref.number]?.kind === "github-pr") {
+          // Keep the parsed key for mergeLink and findLink, even for a padded number like #012.
+          found = { ...githubLink(ref.repo, "github-pr", ref.number), ref: found.ref };
+        }
       }
     }
     if (found.kind === "jira" && found.url) this.learnJiraSite(normalizeJiraSite(found.url));
