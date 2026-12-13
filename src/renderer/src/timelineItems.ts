@@ -16,6 +16,7 @@ import {
   toolResultImages,
   usageWindowLabel,
 } from "@shared/types";
+import type { ProviderId } from "@shared/providers";
 
 export type ToolItem = {
   key: string;
@@ -44,6 +45,8 @@ export type Item =
   /** nimis settled the thread because its PRs were merged or closed; `links` are its PR links then. */
   | { kind: "auto-settled"; key: string; links: ThreadLink[] }
   | { kind: "worktree-removed"; key: string; path: string; branch: string | null; branchKept: boolean }
+  /** The assistant started a new session here, on this provider and model. */
+  | { kind: "new-session"; key: string; provider: ProviderId; model: string | null }
   /** `setup` is true for a failure to create or set up the worktree. */
   | { kind: "error"; key: string; text: string; setup: boolean }
   /**
@@ -220,6 +223,9 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
         break;
       case "worktree-removed":
         items.push({ kind: "worktree-removed", key, path: event.path, branch: event.branch, branchKept: event.branchKept });
+        break;
+      case "new-session":
+        items.push({ kind: "new-session", key, provider: event.provider, model: event.model });
         break;
       case "usage":
         usage = event.usage;

@@ -21,6 +21,7 @@ import {
   HardDrive,
   type LucideIcon,
   Pencil,
+  RotateCcw,
   Settings as SettingsIcon,
   Shield,
   Sparkles,
@@ -62,6 +63,7 @@ import {
   settleThread,
   snoozeChoices,
   snoozeThread,
+  startNewSession,
   threadAutoSettles,
   unsettleThread,
   unsnoozeThread,
@@ -231,6 +233,9 @@ function threadItems(t: Thread, { view, titling, compacting, settings }: Palette
       items.push({ id: "unsnooze", label: "Unsnooze thread", icon: AlarmClockOff, run: () => void unsnoozeThread(t.id) });
     }
     // The assistant never settles.
+    if (t.assistant) {
+      items.push({ id: "new-session", label: "Start a new session", keywords: ["rotate", "fresh", "clear", "context"], icon: RotateCcw, run: () => void startNewSession(t.id) });
+    }
     if (!t.assistant) items.push({ id: "settle", label: "Settle thread", keywords: ["done", "finish"], icon: CircleCheck, disabled: isSettingUp(t.status), run: () => void settleThread(t.id) });
     const autoSettle = threadAutoSettles(t, autoSettleDefault(settings));
     if (!t.assistant) items.push({

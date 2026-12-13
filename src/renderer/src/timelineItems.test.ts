@@ -71,6 +71,8 @@ describe("buildItems", () => {
     // And where disk cleanup removed its worktree.
     const removed = buildItems(stored(toolUse("a"), { kind: "worktree-removed", path: "/w/x", branch: "b", branchKept: true }));
     expect(removed.at(-1)).toEqual({ kind: "worktree-removed", key: "2", path: "/w/x", branch: "b", branchKept: true });
+    const session = buildItems(stored(toolUse("a"), { kind: "new-session", provider: "codex", model: "gpt-6.3-astra" }));
+    expect(session.at(-1)).toEqual({ kind: "new-session", key: "2", provider: "codex", model: "gpt-6.3-astra" });
   });
 
   it("gives a turn's summary the usage recorded for it, and no later turn's", () => {

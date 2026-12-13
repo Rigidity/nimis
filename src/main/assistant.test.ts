@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { makeBackend, makeClone, tempDir, waitFor } from "../test/helpers";
+import { PROVIDERS } from "@shared/providers";
 import { autoSettles } from "@shared/types";
 import { ASSISTANT_BRIEFING } from "./assistant";
 import { nimisMcp } from "./mcp";
@@ -145,5 +146,85 @@ describe("the assistant", () => {
     expect(t.sent[1]).toMatchObject({ url: "https://ntfy.example.com/", body: { topic: "other" } });
     await expect(t.backend.testNotification("", "")).rejects.toThrow(/Enter an ntfy topic/);
     t.backend.shutdown();
+  });
+
+  describe("new sessions", () => {
+    const userTexts = (t: Awaited<ReturnType<typeof setUp>>, id: string) => t.backend.getEvents(id).flatMap((e) => (e.event.kind === "user" ? [e.event.text] : []));
+
+    it("has the old session update its notes, then starts a new one that's told where to pick up", async () => {
+      const t = await setUp();
+      const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      t.backend.sendMessage(assistant.id, "hello");
+      await waitFor(() => t.results(assistant.id).length === 1 && t.idle(assistant.id), "its first turn");
+      const oldSession = t.thread(assistant.id)!.sessionId;
+      expect(oldSession).not.toBeNull();
+      // It hears about a thread it watches, which the new session is told about.
+      const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" }, assistant.id, ["finished"]);
+      await waitFor(() => t.results(worker.id).length > 0 && t.idle(worker.id) && t.idle(assistant.id), "the worker's turn and its news");
+      const turnsBefore = t.results(assistant.id).length;
+
+      await t.backend.startNewSession(assistant.id);
+      await expect(t.backend.startNewSession(assistant.id)).rejects.toThrow(/already on its way|Wait for the assistant/);
+      await waitFor(() => t.backend.getEvents(assistant.id).some((e) => e.event.kind === "new-session"), "the new session");
+      await waitFor(() => t.results(assistant.id).length === turnsBefore + 2 && t.idle(assistant.id), "the new session's first turn");
+
+      const texts = userTexts(t, assistant.id);
+      expect(texts.at(-2)).toMatch(/starting a new session for you\. .*notes\//);
+      expect(texts.at(-1)).toMatch(/this is a new session for you/);
+      expect(texts.at(-1)).toContain(`(${worker.id})`);
+      // The notes' turn ran on the old session; the new one started without it.
+      const events = t.backend.getEvents(assistant.id).map((e) => e.event);
+      const at = (match: (e: (typeof events)[number]) => boolean) => events.findIndex(match);
+      const out = at((e) => e.kind === "user" && /starting a new session/.test(e.text));
+      const divider = at((e) => e.kind === "new-session");
+      const into = at((e) => e.kind === "user" && /this is a new session/.test(e.text));
+      expect(out).toBeGreaterThan(-1);
+      expect(events.slice(out, divider).some((e) => e.kind === "turn-end")).toBe(true);
+      expect(divider).toBeLessThan(into);
+      expect(t.runnerThreads.at(-1)).toMatchObject({ id: assistant.id, sessionId: null });
+      expect(t.thread(assistant.id)!.sessionId).not.toBe(oldSession);
+      t.backend.shutdown();
+    });
+
+    it("can switch the assistant to another provider, and only for the assistant, when it's idle", async () => {
+      const t = await setUp();
+      await t.backend.updateSettings({ providers: ["claude", "codex"] });
+      const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      // No session yet: it switches at once, with nothing to hand over.
+      await t.backend.startNewSession(assistant.id, PROVIDERS.codex.defaultModel);
+      await waitFor(() => t.results(assistant.id).length === 1 && t.idle(assistant.id), "the new session's first turn");
+      // (The fake agent then reports a model of its own, as a session does.)
+      expect(t.thread(assistant.id)?.provider).toBe("codex");
+      expect(t.runnerThreads.at(-1)).toMatchObject({ provider: "codex", model: PROVIDERS.codex.defaultModel, sessionId: null });
+      expect(t.backend.getEvents(assistant.id)[0].event).toEqual({ kind: "new-session", provider: "codex", model: PROVIDERS.codex.defaultModel });
+
+      t.backend.sendMessage(assistant.id, "slow");
+      await waitFor(() => t.statusOf(assistant.id) === "running", "a slow turn");
+      await expect(t.backend.startNewSession(assistant.id)).rejects.toThrow(/Wait for the assistant/);
+      await waitFor(() => t.idle(assistant.id), "the slow turn");
+      await t.backend.updateSettings({ providers: ["codex"] });
+      await expect(t.backend.startNewSession(assistant.id, "sonnet")).rejects.toThrow(/turned off/);
+
+      const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+      await expect(t.backend.startNewSession(other.id)).rejects.toThrow(/Only the assistant/);
+      t.backend.shutdown();
+    });
+
+    it("is called off when the turn updating its notes is stopped", async () => {
+      const t = await setUp();
+      const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      t.backend.sendMessage(assistant.id, "hello");
+      await waitFor(() => t.results(assistant.id).length === 1 && t.idle(assistant.id), "its first turn");
+      await t.backend.startNewSession(assistant.id);
+      await t.backend.interruptThread(assistant.id);
+      await waitFor(() => t.idle(assistant.id), "the stopped turn");
+      await new Promise((r) => setTimeout(r, 100));
+      expect(t.eventKinds(assistant.id)).not.toContain("new-session");
+      expect(t.backend.getEvents(assistant.id).some((e) => e.event.kind === "error" && /wasn't started/.test(e.event.text))).toBe(true);
+      // And can be asked for again.
+      await t.backend.startNewSession(assistant.id);
+      await waitFor(() => t.eventKinds(assistant.id).includes("new-session"), "the new session");
+      t.backend.shutdown();
+    });
   });
 });

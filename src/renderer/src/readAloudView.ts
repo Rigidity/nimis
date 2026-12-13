@@ -60,6 +60,7 @@ export function turnReplies(events: readonly StoredEvent[]): TurnReply[] {
       case "linked":
       case "auto-settled":
       case "worktree-removed":
+      case "new-session":
         break;
       default: {
         const unhandled: never = event;

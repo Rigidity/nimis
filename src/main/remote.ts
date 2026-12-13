@@ -63,6 +63,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   createAssistant: true,
   assistantFolder: true,
   testNotification: true,
+  startNewSession: true,
   listThreads: true,
   reorderThreads: true,
   createThread: true,

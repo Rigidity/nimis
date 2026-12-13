@@ -622,7 +622,12 @@ export type ThreadEvent =
    * Settings' disk cleanup removed the thread's worktree, keeping the thread. `branch` is the worktree's
    * branch, which was kept if `branchKept` (it had unmerged commits) and deleted otherwise.
    */
-  | { kind: "worktree-removed"; path: string; branch: string | null; branchKept: boolean };
+  | { kind: "worktree-removed"; path: string; branch: string | null; branchKept: boolean }
+  /**
+   * The assistant started a new session here, with this provider and model: what came before isn't in
+   * its conversation any more, only in its notes (see Backend.startNewSession).
+   */
+  | { kind: "new-session"; provider: ProviderId; model: string | null };
 
 export interface StoredEvent {
   seq: number;
@@ -1451,6 +1456,11 @@ export interface NimisApi {
   createAssistant(input: CreateAssistantInput): Promise<Thread>;
   /** Where the assistant's home folder goes unless the user picks another: next to the worktrees folder. */
   assistantFolder(): Promise<string>;
+  /**
+   * Starts the assistant on a new session, with `model` (another provider's, to switch to it) or the
+   * one it has. Its current session first brings its notes up to date (see Backend.startNewSession).
+   */
+  startNewSession(threadId: string, model?: string): Promise<void>;
   /** Sends a test notification to the ntfy topic in Settings (saved or not), to check it reaches the phone. */
   testNotification(topic: string, token: string): Promise<void>;
   /**

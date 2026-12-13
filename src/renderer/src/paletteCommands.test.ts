@@ -106,7 +106,7 @@ describe("the thread on screen's commands", () => {
   });
 
   it("leave out naming and settling for the assistant", () => {
-    expect(ids(input({ currentThread: thread("as", { assistant: true }) }), "This thread")).toEqual(["snooze", "mode", "effort", "model", "open-editor", "open-terminal", "open-finder"]);
+    expect(ids(input({ currentThread: thread("as", { assistant: true }) }), "This thread")).toEqual(["snooze", "new-session", "mode", "effort", "model", "open-editor", "open-terminal", "open-finder"]);
   });
 
   it("follow the thread's state", () => {

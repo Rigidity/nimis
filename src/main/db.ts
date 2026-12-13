@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { DEFAULT_PROVIDER, isProviderId } from "@shared/providers";
+import { DEFAULT_PROVIDER, isProviderId, type ProviderId } from "@shared/providers";
 import { claudeRecord, taskType } from "./claude/events";
 import type {
   EffortLevel,
@@ -763,6 +763,14 @@ export class Store {
   }
 
   /** Returns the updated thread, or undefined if it no longer exists. */
+  /**
+   * Moves a thread to another provider, for the assistant's new session (see
+   * Backend.startNewSession). Its session must already be cleared: a session can't move providers.
+   */
+  setThreadProvider(id: string, provider: ProviderId): void {
+    this.db.prepare("UPDATE threads SET provider = ?, session_id = NULL WHERE id = ?").run(provider, id);
+  }
+
   updateThread(id: string, patch: Partial<Thread>): Thread | undefined {
     const sets: string[] = [];
     const values: (string | number | null)[] = [];

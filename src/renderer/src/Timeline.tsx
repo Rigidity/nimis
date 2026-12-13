@@ -2,6 +2,7 @@ import { AlertCircle, Bot, ChevronRight, CircleStop, FilePen, FileText, FoldVert
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStickToBottomContext } from "use-stick-to-bottom";
+import { modelLabel, providerLabel } from "@shared/providers";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, type StoredEvent } from "@shared/types";
 import { QUESTION_TOOL, questionsIn } from "@shared/questions";
 import { PATCH_TOOL, patchText, toolLabel, toolSummary } from "@shared/tools";
@@ -649,6 +650,18 @@ const ItemList = memo(function ItemList({
               Removed the worktree <code className="break-all">{item.path}</code> to free disk space.
               {item.branch && (item.branchKept ? ` Its branch ${item.branch} was kept: it has commits that aren't merged.` : ` Its branch ${item.branch} was deleted.`)}
             </span>
+          </div>
+        );
+      case "new-session":
+        return (
+          <div key={item.key} className="flex items-center gap-3 text-xs text-muted-foreground">
+            <div className="h-px flex-1 bg-border" />
+            <span className="flex items-center gap-1.5">
+              <RotateCcw className="size-3.25" />
+              New session · {providerLabel(item.provider)}
+              {item.model ? ` · ${modelLabel(item.model)}` : ""}
+            </span>
+            <div className="h-px flex-1 bg-border" />
           </div>
         );
       case "error":

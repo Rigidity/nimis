@@ -101,7 +101,7 @@ import {
 } from "./links";
 import { NIMIS_NOTE, prActivity, prActivityMessage, withKnownConflicts } from "./prActivity";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
-import { ASSISTANT_TITLE, defaultAssistantFolder, prepareAssistantFolder } from "./assistant";
+import { ASSISTANT_TITLE, defaultAssistantFolder, handoffInNote, handoffOutNote, prepareAssistantFolder } from "./assistant";
 import { addToWatchNote, isWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
 import { nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
@@ -623,6 +623,8 @@ export class Backend {
   private linkCalls = new Map<string, Map<string, ToolCall>>();
   /** Threads whose agent settled them through nimis's tools: they're settled once their turn ends (see settleWhenTurnEnds). */
   private settleAfterTurn = new Set<string>();
+  /** The assistant's new sessions on their way, with the provider and model each runs on (see startNewSession). */
+  private handoffs = new Map<string, { provider: ProviderId; model: string }>();
   /** News for each watcher, gathered until the end of the current task and then sent as one note (see tellWatchers). */
   private watchNews = new Map<string, string[]>();
   /**
@@ -1600,6 +1602,52 @@ export class Backend {
     await sendNtfy(url, token, { title: "nimis", message: "Notifications from your assistant will show up like this." }, this.options.fetch);
   }
 
+  /**
+   * Starts the assistant on a new session (see Thread.assistant): its conversation so far is left
+   * behind, and its notes carry what matters. `model` switches it, to another provider's if it's
+   * theirs. Its current session is first asked to bring its notes up to date; the new one starts once
+   * that turn ends (see handOver), with a message saying where to pick up. A turn that fails or is
+   * stopped calls it off. With no session yet, the new one starts now.
+   */
+  async startNewSession(threadId: string, model?: string): Promise<void> {
+    const thread = this.mustThread(threadId);
+    if (!thread.assistant) throw new Error("Only the assistant starts new sessions.");
+    if (this.handoffs.has(threadId)) throw new Error("A new session is already on its way: the assistant is updating its notes for it.");
+    // So the next turn to end is the one updating its notes.
+    if (isBusy(thread.status) || isSettingUp(thread.status) || this.pending.has(threadId) || this.hasActiveTasks(threadId) || this.store.listQueue(threadId).length) {
+      throw new Error("Wait for the assistant to finish what it's doing (and its queued messages) before starting a new session.");
+    }
+    const settings = this.getSettings();
+    const target = model ? threadModel({ model }, settings) : { provider: thread.provider, model: thread.model ?? PROVIDERS[thread.provider].defaultModel };
+    if (!settings.providers.includes(target.provider)) throw new Error(`${providerLabel(target.provider)} is turned off. Turn it on in Settings to run the assistant with ${agentName(target.provider)}.`);
+    this.checkUsageStop(target.provider);
+    this.handoffs.set(threadId, target);
+    if (!thread.sessionId && !this.runners.has(threadId)) return this.handOver(threadId);
+    try {
+      this.deliverMessage(threadId, handoffOutNote(target.provider !== thread.provider ? agentName(target.provider) : null), { unsnooze: false });
+    } catch (err) {
+      this.handoffs.delete(threadId);
+      throw err;
+    }
+  }
+
+  /** The new session's turn: its old one's turn has ended, so it's stopped, and the next one is told where to pick up. */
+  private async handOver(threadId: string): Promise<void> {
+    const target = this.handoffs.get(threadId);
+    this.handoffs.delete(threadId);
+    const thread = this.store.getThread(threadId);
+    if (!target || !thread || this.deleting.has(threadId)) return;
+    await this.stopRunner(threadId);
+    if (target.provider !== thread.provider) this.store.setThreadProvider(threadId, target.provider);
+    this.update(threadId, { sessionId: null, model: target.model });
+    this.appendEvent(threadId, { kind: "new-session", provider: target.provider, model: target.model });
+    const watching = this.store.watching(threadId).flatMap(({ threadId: id }) => {
+      const t = this.store.getThread(id);
+      return t ? [{ id, title: t.title, project: this.store.getProject(t.projectId)?.name ?? t.projectId, status: t.settledAt !== null ? "settled" : t.status }] : [];
+    });
+    this.sendNimisNote(threadId, handoffInNote(watching), "its new session");
+  }
+
   /** Where the assistant's home folder goes unless the user picks another (see defaultAssistantFolder). */
   assistantFolder(): string {
     return defaultAssistantFolder(this.getSettings().worktreesDir);
@@ -2259,6 +2307,14 @@ export class Backend {
       if (this.settleAfterTurn.delete(threadId) && !waiting && record.ok) {
         this.settleQuietly(threadId);
         return;
+      }
+      // The assistant's notes are up to date for its new session, or the turn writing them didn't finish.
+      if (this.handoffs.has(threadId) && !waiting && !this.hasActiveTasks(threadId)) {
+        if (record.ok) void this.handOver(threadId);
+        else {
+          this.handoffs.delete(threadId);
+          this.appendEvent(threadId, { kind: "error", text: "The new session wasn't started: the turn updating the assistant's notes for it didn't finish. Start a new session again when it's ready." });
+        }
       }
       if (!waiting) {
         // A finished turn may have shown what the thread is really about, and opened or merged a PR.
@@ -4264,6 +4320,10 @@ export class Backend {
     }
     // First, while the turn's messages are still pending: a turn cut off waiting for an approval is still busy.
     this.clearApprovals(threadId);
+    // The turn updating the assistant's notes for a new session ended with its session (handOver takes it off first).
+    if (this.handoffs.delete(threadId)) {
+      this.appendEvent(threadId, { kind: "error", text: "The new session wasn't started: the assistant's session ended before it had updated its notes. Start a new session again." });
+    }
     // A message being sent now stays queued; whatever ended the session says what the queue does next.
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
     this.runners.delete(threadId);

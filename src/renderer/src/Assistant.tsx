@@ -1,4 +1,4 @@
-import { BellRing, Sparkles } from "lucide-react";
+import { BellRing, RotateCcw, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 import { providerLabel } from "@shared/providers";
 import { type PermissionMode, type Settings, type Thread } from "@shared/types";
@@ -19,16 +19,42 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
   const [mode, setMode] = useState<PermissionMode>(settings.defaultPermissionMode);
   const [folder, setFolder] = useState("");
   const [creating, setCreating] = useState(false);
+  const [sessionModel, setSessionModel] = useState(assistant?.model ?? settings.defaultModel);
 
   useEffect(() => {
     if (!assistant && !home) void window.nimis.assistantFolder().then((f) => setFolder((typed) => typed || f));
   }, [assistant, home]);
 
   if (assistant) {
+    const startNew = async () => {
+      setCreating(true);
+      try {
+        await window.nimis.startNewSession(assistant.id, sessionModel);
+        toast.success("The assistant is updating its notes; the new session starts when it's done.");
+      } catch (err) {
+        showError(err);
+      } finally {
+        setCreating(false);
+      }
+    };
     return (
       <Card className="gap-0 py-0">
-        <SettingRow title="Agent" description="Switching it needs a new session, which a later version will hand over to.">
-          <span className="text-sm">{providerLabel(assistant.provider)}</span>
+        <SettingRow
+          title="New session"
+          description={`Now on ${providerLabel(assistant.provider)}. A new session leaves the conversation behind, keeping its notes; pick another agent's model to switch to it.`}
+          details={
+            <>
+              <p>Before the new session starts, the current one is asked to bring its notes up to date. The new one reads them and gets a list of the threads it's watching.</p>
+              <p>A long conversation costs more each turn and gets compacted; a new session starts clean.</p>
+            </>
+          }
+        >
+          <div className="flex items-center gap-2">
+            <ModelSelect value={sessionModel} onChange={setSessionModel} providers={settings.providers} />
+            <Button size="sm" variant="outline" onClick={() => void startNew()} disabled={creating}>
+              <RotateCcw /> Start
+            </Button>
+          </div>
         </SettingRow>
         <SettingRow title="Home folder" description="Its briefing (CLAUDE.md and AGENTS.md) and its notes. Change the briefing to change how it works.">
           <span className="truncate font-mono text-xs" title={home}>
