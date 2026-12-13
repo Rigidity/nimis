@@ -95,6 +95,11 @@ export interface RunnerHooks {
      * a dangerous rm...), not a question for the user or one of their own ask rules.
      */
     safetyCheck?: SafetyCheck | null,
+    /**
+     * Set when only the user should answer: the call matched one of their own ask rules, or the agent
+     * says it needs them in person. A thread watching this one can deny it, but not allow it.
+     */
+    userOnly?: boolean,
   ): Promise<ApprovalDecision>;
   /** The session ended, either because it was stopped or because it failed. */
   onExit(error: Error | null): void;

@@ -405,6 +405,8 @@ interface PendingApproval {
   resolve: (result: ApprovalDecision) => void;
   /** Which of Claude Code's safety checks asked, if one did. */
   safetyCheck: SafetyCheck | null;
+  /** Only the user should allow it (see RunnerHooks.requestApproval). */
+  userOnly: boolean;
 }
 
 /** Where setUpWorktree starts. */
@@ -2035,11 +2037,11 @@ export class Backend {
       const created: AgentRunner = (runner = this.createRunner(thread, {
         onEvent: (event) => this.onAgentEvent(threadId, event),
         nimis: nimisMcp(this, threadId),
-        requestApproval: (toolName, input, toolUseId, reason, signal, agentId, safetyCheck) =>
+        requestApproval: (toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly) =>
           // The relaunch tool asks the user itself, once it knows what it would relaunch into (see relaunchApp).
           toolName === RELAUNCH_TOOL && !safetyCheck
             ? Promise.resolve({ allow: true, input })
-            : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck),
+            : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly),
         browser: this.options.browser && browserTools(threadId, thread.projectId, this.options.browser),
         onExit: (error) => {
           // A session stopped earlier can finish exiting after a new one has started; leave that one be.
@@ -3250,6 +3252,7 @@ export class Backend {
     signal: AbortSignal,
     agentId?: string,
     safetyCheck: SafetyCheck | null = null,
+    userOnly = false,
   ): Promise<ApprovalDecision> {
     const answer = safetyCheck ? this.bypassAnswer(threadId) : null;
     if (answer) {
@@ -3269,7 +3272,7 @@ export class Backend {
     return new Promise((resolve) => {
       // Only the first of several approvals at once starts the thread needing the user.
       const alreadyWaiting = this.hasPendingApproval(threadId);
-      this.approvals.set(request.id, { request, resolve, safetyCheck });
+      this.approvals.set(request.id, { request, resolve, safetyCheck, userOnly });
       signal.addEventListener("abort", () => this.settleApproval(request.id, false, "Cancelled.", false), { once: true });
       this.update(threadId, { status: "awaiting-approval" });
       // It can't go on without you, so it doesn't wait out its snooze.
@@ -3303,26 +3306,40 @@ export class Backend {
    * Answers a pending approval or question of `threadId`'s for the agent of `fromThread`, which must
    * watch it for "needs-input" (see watchThread): allows or denies the call, or answers its questions
    * (`answers`) or dismisses them. Its own permission mode already decided whether it could make the
-   * call that asks this. It can't allow removing the home folder, the filesystem root or another
-   * top-level path; only the user can.
+   * call that asks this, which names `threadId` so that decision can see whose it is. It can deny, but
+   * not allow, what only the user should (see userOnlyReason).
    */
-  answerForThread(fromThread: string, approvalId: string, decision: { allow: boolean; message?: string; answers?: QuestionAnswers }): ApprovalRequest {
+  answerForThread(fromThread: string, threadId: string, approvalId: string, decision: { allow: boolean; message?: string; answers?: QuestionAnswers }): ApprovalRequest {
     const pending = this.approvals.get(approvalId);
-    if (!pending) throw new Error("No approval or question with that id is waiting. It may have been answered or cancelled already; get_thread shows what's waiting.");
+    if (!pending || pending.request.threadId !== threadId) throw new Error("That thread has no approval or question with that id waiting. It may have been answered or cancelled already; get_thread shows what's waiting.");
     const { request } = pending;
     if (request.threadId === fromThread) throw new Error("A thread can't answer its own approvals or questions.");
     const watch = this.store.watching(fromThread).find((w) => w.threadId === request.threadId);
     if (!watch?.events.includes("needs-input")) throw new Error('Only a thread watching that thread for "needs-input" can answer its approvals and questions (watch_thread).');
     const questions = questionsIn(request.toolName, request.input);
-    if (decision.answers !== undefined && !questions) throw new Error("This approval isn't a question; allow or deny it.");
     if (decision.allow && questions && decision.answers === undefined) throw new Error("Answer this question with answer_question rather than allowing it.");
-    if (decision.allow && pending.safetyCheck === "wide-removal") {
-      throw new Error("Only the user can approve removing the filesystem root, the home folder or another top-level path. Deny it, or leave it for the user.");
-    }
+    const userOnly = decision.allow && this.userOnlyReason(pending);
+    if (userOnly) throw new Error(`Only the user can allow this: ${userOnly}. Deny it, or leave it for the user.`);
     const updatedInput = decision.answers !== undefined ? { ...request.input, answers: checkAnswers(request.input, decision.answers) } : undefined;
     const message = decision.allow ? undefined : questions ? DISMISSED_BY_THREAD : `Denied by the thread watching this one (${fromThread})${decision.message?.trim() ? `: ${decision.message.trim()}` : "."}`;
     this.settleApproval(approvalId, decision.allow, message, fromThread, updatedInput);
     return request;
+  }
+
+  /**
+   * Why only the user may allow this approval, or null if a watching thread may too: the user's own
+   * ask rules and calls that need them in person, a wide removal, a relaunch of nimis, Codex widening
+   * its sandbox, and a safety check in bypass mode that the user's setting says to ask them about.
+   */
+  private userOnlyReason({ request, safetyCheck, userOnly }: PendingApproval): string | null {
+    if (userOnly) return "it matched one of the user's own ask rules, or needs them in person";
+    if (safetyCheck === "wide-removal") return "it removes the filesystem root, the home folder or another top-level path";
+    if (request.toolName === RELAUNCH_TOOL) return "relaunching nimis stops every thread and runs other code";
+    if (request.toolName === "RequestPermissions") return "it widens what the thread's sandbox allows";
+    if (safetyCheck && this.store.getThread(request.threadId)?.permissionMode === "bypassPermissions" && this.getSettings().bypassAsks === "ask") {
+      return "the user's settings ask them about Claude Code's safety checks in bypass mode";
+    }
+    return null;
   }
 
   /** Answers a pending AskUserQuestion call: Claude Code runs it with the answers added to its input. */

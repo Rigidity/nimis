@@ -224,18 +224,17 @@ const TOOLS = {
 
   answer_approval: def({
     description:
-      'Allows or denies a tool call another thread is waiting to have approved, as the user would, or dismisses its questions (allow: false). Only for a thread you watch for "needs-input"; get_thread lists what it\'s waiting for, by id. Allow only what the user would want, given what they asked for: you answer for them, and they see that you did. Removing the home folder, the filesystem root or another top-level path is left to the user.',
+      'Allows or denies a tool call another thread is waiting to have approved, as the user would, or dismisses its questions (allow: false). Only for a thread you watch for "needs-input"; get_thread lists what it\'s waiting for, by id. Allow only what the user would want, given what they asked for: you answer for them, and they see that you did. Some you can only deny: ones matching ask rules the user set, removing the home folder, the filesystem root or another top-level path, relaunching nimis, and widening a sandbox are left to the user.',
     shape: {
+      threadId: z.string().describe("The id of the thread whose approval it is."),
       approvalId: z.string().describe("The approval's id, from the news about it or get_thread's waitingFor."),
       allow: z.boolean().describe("true runs the call; false denies it (or dismisses a question)."),
       message: z.string().optional().describe("When denying: why, or what to do instead. The other thread's agent reads it."),
     },
     destructive: true,
     run: ({ backend, self }, args) => {
-      const request = backend.answerForThread(self, args.approvalId, { allow: args.allow, message: args.message });
-      const done = questionsIn(request.toolName, request.input) ? "Dismissed its questions." : args.allow ? `Allowed its ${toolLabel(request.toolName)} call.` : `Denied its ${toolLabel(request.toolName)} call.`;
-      // The thread, for the timeline to name (see toolThreadId).
-      return { threadId: request.threadId, done };
+      const request = backend.answerForThread(self, args.threadId, args.approvalId, { allow: args.allow, message: args.message });
+      return questionsIn(request.toolName, request.input) ? "Dismissed its questions." : args.allow ? `Allowed its ${toolLabel(request.toolName)} call.` : `Denied its ${toolLabel(request.toolName)} call.`;
     },
   }),
 
@@ -243,12 +242,13 @@ const TOOLS = {
     description:
       'Answers the questions another thread asked (AskUserQuestion), as the user would. Only for a thread you watch for "needs-input"; get_thread lists its questions and their options under waitingFor. Answer every question: with an option\'s label (several, comma-separated, where it allows several), or your own words.',
     shape: {
+      threadId: z.string().describe("The id of the thread that asked."),
       approvalId: z.string().describe("The question's id, from the news about it or get_thread's waitingFor."),
       answers: z.record(z.string(), z.string()).describe("Each question's full text, mapped to its answer."),
     },
     run: ({ backend, self }, args) => {
-      const request = backend.answerForThread(self, args.approvalId, { allow: true, answers: args.answers });
-      return { threadId: request.threadId, done: "Answered." };
+      backend.answerForThread(self, args.threadId, args.approvalId, { allow: true, answers: args.answers });
+      return "Answered.";
     },
   }),
 

@@ -125,9 +125,12 @@ describe("ClaudeRunner", () => {
     const signal = new AbortController().signal;
     // nimis's decision goes back to Claude Code as a permission result.
     expect(await canUseTool("Bash", { command: "ls" }, { signal, toolUseID: "toolu_1", agentID: "task_1", decisionReason: "asks" })).toEqual({ behavior: "allow", updatedInput: { command: "ls -a" } });
-    expect(requestApproval).toHaveBeenCalledWith("Bash", { command: "ls" }, "toolu_1", "asks", signal, "task_1", null);
+    expect(requestApproval).toHaveBeenCalledWith("Bash", { command: "ls" }, "toolu_1", "asks", signal, "task_1", null, false);
     await canUseTool("Bash", { command: "rm -rf x" }, { signal, toolUseID: "toolu_3", decisionReason: "dangerous rm", decisionReasonType: "safetyCheck" });
-    expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "rm -rf x" }, "toolu_3", "dangerous rm", signal, undefined, "check");
+    expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "rm -rf x" }, "toolu_3", "dangerous rm", signal, undefined, "check", false);
+    // One that matched an ask rule the user set is theirs to allow.
+    await canUseTool("Bash", { command: "git push" }, { signal, toolUseID: "toolu_5", matchedAskRule: "Bash(git push:*)" });
+    expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "git push" }, "toolu_5", undefined, signal, undefined, null, true);
     // A denial goes back with its reason, so the tool doesn't run and Claude is told why.
     requestApproval.mockResolvedValueOnce({ allow: false, message: "The user said no." });
     expect(await canUseTool("Bash", { command: "rm -rf y" }, { signal, toolUseID: "toolu_4" })).toEqual({ behavior: "deny", message: "The user said no." });

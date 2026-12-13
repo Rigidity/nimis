@@ -24,12 +24,10 @@ export function parseSenderNote(text: string): { text: string; senderId: string 
 export function toolThreadId(name: string, input: unknown, resultText: string | undefined, isError = false): string | null {
   const short = /^mcp__nimis__(\w+)$/.exec(name)?.[1];
   if (!short || isError) return null;
-  // These name the thread in their result: the one started, or the one whose approval was answered.
-  const resultKey = short === "create_thread" ? "id" : short === "answer_approval" || short === "answer_question" ? "threadId" : null;
-  if (resultKey) {
+  if (short === "create_thread") {
     if (resultText === undefined) return null;
     try {
-      const id = (JSON.parse(resultText) as Record<string, unknown>)[resultKey];
+      const id = (JSON.parse(resultText) as { id?: unknown }).id;
       return typeof id === "string" ? id : null;
     } catch {
       return null;

@@ -405,11 +405,14 @@ describe("answering a watched thread's approvals and questions", () => {
     const other = await t.start("hello");
     const worker = await t.start("hello", "default");
     await t.call("watch_thread", { threadId: worker, events: ["needs-input"] }, other);
+    // Another thread waiting too, which isn't the worker's.
+    const bystander = await t.start("hello", "default");
+    t.backend.sendMessage(bystander, "run a tool");
     t.backend.sendMessage(worker, "run a tool");
-    await waitFor(() => !!waiting(t, worker), "the approval");
+    await waitFor(() => !!waiting(t, worker) && !!waiting(t, bystander), "the approvals");
     const details = JSON.parse((await t.call("get_thread", { threadId: worker }, other)).text);
     expect(details.waitingFor).toEqual([expect.objectContaining({ approvalId: waiting(t, worker)!.id, tool: "Bash", call: expect.any(String) })]);
-    expect(JSON.parse((await t.call("answer_approval", { approvalId: waiting(t, worker)!.id, allow: true }, other)).text).done).toBe("Allowed its Bash call.");
+    expect((await t.call("answer_approval", { threadId: worker, approvalId: waiting(t, worker)!.id, allow: true }, other)).text).toBe("Allowed its Bash call.");
     await waitFor(() => t.results(worker).length === 2 && t.idle(worker), "the turn to finish");
     expect(answers(t, worker)).toEqual([expect.objectContaining({ allowed: true, byThread: other })]);
     expect(t.backend.getEvents(worker).some((e) => e.event.kind === "denied")).toBe(false);
@@ -417,9 +420,11 @@ describe("answering a watched thread's approvals and questions", () => {
     t.backend.sendMessage(worker, "run a tool");
     await waitFor(() => !!waiting(t, worker), "the second approval");
     const toolUseId = waiting(t, worker)!.toolUseId;
-    expect(JSON.parse((await t.call("answer_approval", { approvalId: waiting(t, worker)!.id, allow: false, message: "use the test script" }, other)).text).done).toBe("Denied its Bash call.");
+    expect((await t.call("answer_approval", { threadId: worker, approvalId: waiting(t, worker)!.id, allow: false, message: "use the test script" }, other)).text).toBe("Denied its Bash call.");
     await waitFor(() => t.results(worker).length === 3 && t.idle(worker), "the turn to finish");
     expect(answers(t, worker)[1]).toMatchObject({ toolUseId, allowed: false, byThread: other });
+    // Denied by the thread, not the user.
+    expect(t.backend.getEvents(worker).some((e) => e.event.kind === "denied")).toBe(false);
     const denial = t.backend.getEvents(worker).flatMap((e) => (e.event.kind === "tool-results" ? e.event.results : [])).find((r) => r.toolId === toolUseId);
     expect(denial?.text).toContain(`Denied by the thread watching this one (${other}): use the test script`);
     t.backend.shutdown();
@@ -435,19 +440,21 @@ describe("answering a watched thread's approvals and questions", () => {
     const { approvalId } = JSON.parse((await t.call("get_thread", { threadId: worker }, other)).text).waitingFor[0];
     expect(JSON.parse((await t.call("get_thread", { threadId: worker }, other)).text).waitingFor[0].questions[0]).toMatchObject({ question: "Which date library should I use?", options: expect.arrayContaining(["Day.js"]) });
     // Allowing isn't answering, and every question needs an answer.
-    expect(await t.call("answer_approval", { approvalId, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/answer_question/) });
-    expect(await t.call("answer_question", { approvalId, answers: { "Which date library should I use?": "Day.js" } }, other)).toMatchObject({ error: true, text: expect.stringMatching(/Answer "Which checks/) });
+    expect(await t.call("answer_approval", { threadId: worker, approvalId, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/answer_question/) });
+    expect(await t.call("answer_question", { threadId: worker, approvalId, answers: { "Which date library should I use?": "Day.js" } }, other)).toMatchObject({ error: true, text: expect.stringMatching(/Answer "Which checks/) });
     const all = { "Which date library should I use?": "Day.js", "Which checks should run before each commit?": "Tests" };
-    expect(JSON.parse((await t.call("answer_question", { approvalId, answers: all }, other)).text)).toEqual({ threadId: worker, done: "Answered." });
+    expect((await t.call("answer_question", { threadId: worker, approvalId, answers: all }, other)).text).toBe("Answered.");
     await waitFor(() => t.results(worker).length === 2 && t.idle(worker), "the turn to finish");
     expect(answers(t, worker)).toEqual([expect.objectContaining({ allowed: true, byThread: other })]);
     expect(t.backend.getEvents(worker).some((e) => e.event.kind === "reply" && JSON.stringify(e.event).includes("Day.js"))).toBe(true);
 
     t.backend.sendMessage(worker, "ask a question");
     await waitFor(() => !!waiting(t, worker), "the next questions");
-    expect(JSON.parse((await t.call("answer_approval", { approvalId: waiting(t, worker)!.id, allow: false }, other)).text).done).toBe("Dismissed its questions.");
+    expect((await t.call("answer_approval", { threadId: worker, approvalId: waiting(t, worker)!.id, allow: false }, other)).text).toBe("Dismissed its questions.");
     await waitFor(() => t.results(worker).length === 3 && t.idle(worker), "the turn to finish");
     expect(answers(t, worker)[1]).toMatchObject({ allowed: false, byThread: other });
+    const results = t.backend.getEvents(worker).flatMap((e) => (e.event.kind === "tool-results" ? e.event.results : []));
+    expect(results.at(-1)?.text).toContain("The thread watching yours dismissed your questions");
     t.backend.shutdown();
   });
 
@@ -459,27 +466,59 @@ describe("answering a watched thread's approvals and questions", () => {
     t.backend.sendMessage(worker, "run a tool");
     await waitFor(() => !!waiting(t, worker), "the approval");
     const approvalId = waiting(t, worker)!.id;
-    expect(await t.call("answer_approval", { approvalId, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/needs-input/) });
-    expect(await t.call("answer_approval", { approvalId, allow: true }, worker)).toMatchObject({ error: true, text: expect.stringMatching(/its own/) });
-    expect(await t.call("answer_approval", { approvalId: "nope", allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/No approval/) });
+    expect(await t.call("answer_approval", { threadId: worker, approvalId, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/needs-input/) });
+    expect(await t.call("answer_approval", { threadId: worker, approvalId, allow: true }, worker)).toMatchObject({ error: true, text: expect.stringMatching(/its own/) });
+    expect(await t.call("answer_approval", { threadId: worker, approvalId: "nope", allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/no approval/) });
     await t.call("watch_thread", { threadId: worker, events: ["needs-input"] }, other);
-    expect(await t.call("answer_question", { approvalId, answers: {} }, other)).toMatchObject({ error: true, text: expect.stringMatching(/isn't a question/) });
-    expect(JSON.parse((await t.call("answer_approval", { approvalId, allow: true }, other)).text).done).toBe("Allowed its Bash call.");
+    expect(await t.call("answer_question", { threadId: worker, approvalId, answers: {} }, other)).toMatchObject({ error: true, text: expect.stringMatching(/isn't a question/) });
+    expect((await t.call("answer_approval", { threadId: worker, approvalId, allow: true }, other)).text).toBe("Allowed its Bash call.");
     // Answered once: a second answer finds nothing waiting.
-    expect(await t.call("answer_approval", { approvalId, allow: false }, other)).toMatchObject({ error: true, text: expect.stringMatching(/No approval/) });
+    expect(await t.call("answer_approval", { threadId: worker, approvalId, allow: false }, other)).toMatchObject({ error: true, text: expect.stringMatching(/no approval/) });
     await waitFor(() => t.idle(worker), "the turn to finish");
 
-    // Claude Code's safety checks: an ordinary one can be allowed, a wide removal only denied.
-    await t.backend.setPermissionMode(worker, "bypassPermissions");
+    // Claude Code's safety checks, outside bypass mode: an ordinary one can be allowed, a wide removal only denied.
     t.backend.sendMessage(worker, "safety");
     await waitFor(() => !!waiting(t, worker), "the hook write's check");
-    expect(JSON.parse((await t.call("answer_approval", { approvalId: waiting(t, worker)!.id, allow: true }, other)).text).done).toBe("Allowed its Bash call.");
+    expect((await t.call("answer_approval", { threadId: worker, approvalId: waiting(t, worker)!.id, allow: true }, other)).text).toBe("Allowed its Bash call.");
     await waitFor(() => waiting(t, worker)?.input.command === "rm -rf ~/", "the wide removal's check");
     const removal = waiting(t, worker)!.id;
-    expect(await t.call("answer_approval", { approvalId: removal, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/Only the user/) });
+    expect(await t.call("answer_approval", { threadId: worker, approvalId: removal, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/Only the user can allow this: it removes/) });
     expect(waiting(t, worker)?.id).toBe(removal);
-    expect(JSON.parse((await t.call("answer_approval", { approvalId: removal, allow: false }, other)).text).done).toBe("Denied its Bash call.");
+    expect((await t.call("answer_approval", { threadId: worker, approvalId: removal, allow: false }, other)).text).toBe("Denied its Bash call.");
     await waitFor(() => t.idle(worker), "the turn to finish");
+
+    // In bypass mode, with the user's setting to ask them about safety checks: theirs to allow.
+    await t.backend.setPermissionMode(worker, "bypassPermissions");
+    t.backend.sendMessage(worker, "safety");
+    await waitFor(() => !!waiting(t, worker), "the hook write's check in bypass mode");
+    expect(await t.call("answer_approval", { threadId: worker, approvalId: waiting(t, worker)!.id, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/settings ask them/) });
+    expect((await t.call("answer_approval", { threadId: worker, approvalId: waiting(t, worker)!.id, allow: false }, other)).text).toBe("Denied its Bash call.");
+    t.backend.shutdown();
+  });
+
+  it("leaves to the user what matched their ask rules, a relaunch of nimis and a wider sandbox, and checks whose approval it is", async () => {
+    const t = await setUp();
+    const other = await t.start("hello");
+    const worker = await t.start("hello");
+    await t.call("watch_thread", { threadId: worker, events: ["needs-input"] }, other);
+    const backend = t.backend as unknown as {
+      requestApproval(id: string, tool: string, input: Record<string, unknown>, toolUseId: string, reason: string | undefined, signal: AbortSignal, agentId?: string, safetyCheck?: null, userOnly?: boolean): Promise<unknown>;
+    };
+    const signal = new AbortController().signal;
+    void backend.requestApproval(worker, "Bash", { command: "git push" }, "toolu_rule", undefined, signal, undefined, null, true);
+    void backend.requestApproval(worker, "mcp__nimis__relaunch_nimis", { relaunchInto: "main" }, "toolu_relaunch", undefined, signal);
+    void backend.requestApproval(worker, "RequestPermissions", { permissions: {} }, "toolu_perms", undefined, signal);
+    // Every one is news, each with its id.
+    await waitFor(() => t.notes(other).join("").split("is waiting for approval").length === 4, "news of all three");
+    const ids = t.backend.pendingApprovals().map((a) => a.id);
+    for (const id of ids) expect(t.notes(other).join("")).toContain(`approval ${id} to use`);
+    for (const [id, why] of [ids[0], ids[1], ids[2]].map((id, i) => [id, [/ask rules/, /relaunching nimis/, /widens/][i]] as const)) {
+      expect(await t.call("answer_approval", { threadId: worker, approvalId: id, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(why) });
+    }
+    // Named for the wrong thread: refused, whatever it would do.
+    expect(await t.call("answer_approval", { threadId: other, approvalId: ids[0], allow: false }, other)).toMatchObject({ error: true, text: expect.stringMatching(/no approval/) });
+    for (const id of ids) expect((await t.call("answer_approval", { threadId: worker, approvalId: id, allow: false }, other)).error).toBe(false);
+    expect(t.backend.pendingApprovals()).toEqual([]);
     t.backend.shutdown();
   });
 

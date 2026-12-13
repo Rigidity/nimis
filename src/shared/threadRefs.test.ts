@@ -29,10 +29,8 @@ describe("toolThreadId", () => {
     expect(toolThreadId("mcp__nimis__create_thread", { prompt: "x" }, "No project", true)).toBeNull();
   });
 
-  it("names the thread whose approval or question an answer was for, once it's answered", () => {
-    expect(toolThreadId("mcp__nimis__answer_approval", { approvalId: "a", allow: true }, JSON.stringify({ threadId: "w", done: "Allowed its Bash call." }))).toBe("w");
-    expect(toolThreadId("mcp__nimis__answer_question", { approvalId: "a", answers: {} }, JSON.stringify({ threadId: "w", done: "Answered." }))).toBe("w");
-    expect(toolThreadId("mcp__nimis__answer_approval", { approvalId: "a", allow: true }, undefined)).toBeNull();
-    expect(toolThreadId("mcp__nimis__answer_approval", { approvalId: "a", allow: true }, "No approval", true)).toBeNull();
+  it("names the thread whose approval or question an answer is for, before it's answered", () => {
+    expect(toolThreadId("mcp__nimis__answer_approval", { threadId: "w", approvalId: "a", allow: true }, undefined)).toBe("w");
+    expect(toolThreadId("mcp__nimis__answer_question", { threadId: "w", approvalId: "a", answers: {} }, undefined)).toBe("w");
   });
 });

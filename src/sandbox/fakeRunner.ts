@@ -497,7 +497,7 @@ export class FakeRunner implements AgentRunner {
     // nimis's own notes (a PR's checks failed, say) get a plain echo, whatever trigger words they happen to contain.
     const lower = text.startsWith(NIMIS_NOTE) ? "" : text.toLowerCase();
     // Except news that a thread it watches waits for approvals: it approves them, as a coordinator would.
-    const approvals = text.startsWith(NIMIS_NOTE) ? [...text.matchAll(/is waiting for approval (\S+) to use/g)].map((m) => m[1]!) : [];
+    const approvals = text.startsWith(NIMIS_NOTE) ? [...text.matchAll(/\(([\w-]+)\) is waiting for approval (\S+) to use/g)].map((m) => ({ threadId: m[1]!, approvalId: m[2]! })) : [];
     let steps = 1;
     const costBefore = this.totalCost;
     const result = (fields: Record<string, unknown>) => {
@@ -603,8 +603,8 @@ export class FakeRunner implements AgentRunner {
       } else if (approvals.length) {
         steps++;
         this.assistant([{ type: "text", text: "The thread I'm watching needs an approval; that's what it was asked to do, so I'll allow it." }]);
-        for (const approvalId of approvals) {
-          const call = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { approvalId, allow: true } };
+        for (const { threadId, approvalId } of approvals) {
+          const call = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { threadId, approvalId, allow: true } };
           this.assistant([{ type: "tool_use", id: call.id, name: "mcp__nimis__answer_approval", input: call.input }]);
           await callTool(call.id, "mcp__nimis__answer_approval", call.input, () => this.hooks.nimis.call("answer_approval", call.input));
         }

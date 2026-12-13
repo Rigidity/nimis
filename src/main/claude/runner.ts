@@ -91,6 +91,11 @@ interface AskDetails {
  * permissions.blockReadsOutsideWorkingDirectories), or one from an older CLI that doesn't give the
  * type never counts.
  */
+/** Whether only the user should answer this ask (see RunnerHooks.requestApproval's userOnly): one of their own ask rules matched, or it needs them in person. */
+export function forUserOnly(options: AskDetails): boolean {
+  return !!options.requiresUserInteraction || options.matchedAskRule !== undefined || options.askRuleSource !== undefined;
+}
+
 export function safetyCheckOf(options: AskDetails): SafetyCheck | null {
   if (options.requiresUserInteraction || options.matchedAskRule !== undefined || options.askRuleSource !== undefined) return null;
   const isCheck =
@@ -137,7 +142,7 @@ export class ClaudeRunner implements AgentRunner {
         forwardSubagentText: true,
         canUseTool: (toolName, input, options) => {
           const { signal, decisionReason, toolUseID, agentID } = options;
-          return hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID, safetyCheckOf(options)).then(toPermissionResult);
+          return hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID, safetyCheckOf(options), forUserOnly(options)).then(toPermissionResult);
         },
       },
     });
