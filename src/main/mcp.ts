@@ -153,7 +153,8 @@ const TOOLS = {
         `Required: what you want to hear about it. nimis messages you (after your current turn, news at once together) when it has news of these kinds: ${watchKinds}. [] watches nothing (use get_thread to check on it). Change it later with watch_thread or unwatch_thread.`,
       ),
       project: z.string().optional().describe("The project (id or name) to start it in. Defaults to this thread's project."),
-      title: z.string().optional().describe("A title for the thread. Without one, nimis names it."),
+      title: z.string().optional().describe("Optional short suggestion. nimis may shorten or refresh it. Omit to let nimis name the thread."),
+      exactTitle: z.boolean().optional().describe("Only set true when the user explicitly specified the exact title. This disables automatic naming for this thread."),
       workspace: z
         .enum(["worktree", "local"])
         .optional()
@@ -179,7 +180,7 @@ const TOOLS = {
         {
           projectId: project.id,
           prompt: withSender(args.prompt, self),
-          title: args.title,
+          ...(args.exactTitle ? { title: args.title } : { suggestedTitle: args.title }),
           workspace: args.workspace ?? "worktree",
           provider: args.provider,
           model: args.model,
