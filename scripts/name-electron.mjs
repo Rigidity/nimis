@@ -21,6 +21,7 @@ if (process.platform === "darwin") {
     for (const key of ["CFBundleName", "CFBundleDisplayName"]) {
       execFileSync("plutil", ["-replace", key, "-string", NAME, plist]);
     }
+    execFileSync("plutil", ["-replace", "NSAppleEventsUsageDescription", "-string", "Nimis pauses playing music during Read aloud and resumes it afterward.", plist]);
     // The signature covers Info.plist, so sign the bundle again (ad hoc, as Electron ships it).
     execFileSync("codesign", ["--force", "--sign", "-", bundle], { stdio: "ignore" });
     // Launch Services caches bundle names; have it read this one again. Best effort.

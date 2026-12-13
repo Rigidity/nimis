@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 import { showError } from "./errors";
 import { SettingRow } from "./FormParts";
 import { OptionSelect } from "./OptionSelect";
-import { type PlayerState, ReadAloudPlayer } from "./readAloudPlayer";
+import { browserReadingMusic, type PlayerState, ReadAloudPlayer } from "./readAloudPlayer";
 import { useModelState } from "./modelState";
 import { READ_ALOUD_RATES, repliesToRead, type SeenReplies, type TurnReply } from "./readAloudView";
 
@@ -31,8 +31,11 @@ export const player = new ReadAloudPlayer({
   releaseUrl: (url) => URL.revokeObjectURL(url),
   storage: globalThis.localStorage,
   mediaSession: "mediaSession" in navigator ? navigator.mediaSession : undefined,
+  setReadingMusic: globalThis.window?.setReadingMusic ?? browserReadingMusic((navigator as Navigator & { audioSession?: { type: string } }).audioSession),
   onError: showError,
 });
+
+globalThis.window?.addEventListener("pagehide", () => player.stop());
 
 export function usePlayer(): PlayerState {
   return useSyncExternalStore(player.subscribe, player.getState);

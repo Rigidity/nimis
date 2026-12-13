@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type PlayerAudio, ReadAloudPlayer } from "./readAloudPlayer";
+import { browserReadingMusic, type PlayerAudio, type PlayerDeps, ReadAloudPlayer } from "./readAloudPlayer";
 
 /** An audio element: events arrive a task later, as a browser's do. `blocked` refuses to play, as a phone does without a tap. */
 class FakeAudio implements PlayerAudio {
@@ -8,6 +8,11 @@ class FakeAudio implements PlayerAudio {
   ended = false;
   paused = true;
   blocked = false;
+  error: MediaError | null = null;
+  fail() {
+    this.error = { message: "decode failed" } as MediaError;
+    this.fire("error");
+  }
   played: string[] = [];
   private listeners = new Map<string, (() => void)[]>();
 
@@ -18,7 +23,7 @@ class FakeAudio implements PlayerAudio {
     setTimeout(() => this.listeners.get(type)?.forEach((l) => l()), 0);
   }
   async play() {
-    if (this.blocked && !this.src.startsWith("silence")) throw new Error("NotAllowedError");
+    if (this.blocked && !this.src.startsWith("silence")) throw new DOMException("Blocked", "NotAllowedError");
     this.paused = false;
     this.ended = false;
     this.played.push(this.src);
@@ -40,12 +45,14 @@ class FakeAudio implements PlayerAudio {
 
 const tick = () => new Promise((r) => setTimeout(r, 5));
 
-function makePlayer(options: { fail?: (text: string) => boolean; speak?: () => Promise<string>; page?: string; mediaSession?: MediaSession } = {}) {
+function makePlayer(options: { setReadingMusic?: PlayerDeps["setReadingMusic"]; fail?: (text: string) => boolean; speak?: () => Promise<string>; page?: string; mediaSession?: MediaSession } = {}) {
   const audio = new FakeAudio();
   const spoken: { text: string; reading: string }[] = [];
   const errors: unknown[] = [];
   const released: string[] = [];
+  const music: boolean[] = [];
   const player = new ReadAloudPlayer({
+    setReadingMusic: options.setReadingMusic ?? (async (active) => { music.push(active); }),
     page: options.page ?? "page",
     speak: options.speak ?? (async (text, _voice, reading) => {
       spoken.push({ text, reading });
@@ -59,13 +66,71 @@ function makePlayer(options: { fail?: (text: string) => boolean; speak?: () => P
     onError: (err) => errors.push(err),
     mediaSession: options.mediaSession,
   });
-  return { player, audio, spoken, errors, released };
+  return { player, audio, spoken, errors, released, music };
 }
 
 const reply = (seq: number, text: string) => ({ threadId: "t", seq, title: "Thread", text });
 const long = Array.from({ length: 12 }, (_, i) => `Sentence number ${i + 1} is here and it is long enough to matter.`).join(" ");
 
 describe("ReadAloudPlayer", () => {
+  it("requests a temporary browser interruption through the queue and restores the previous type", () => {
+    const session = { type: "playback" };
+    const { player } = makePlayer({ setReadingMusic: browserReadingMusic(session) });
+    player.read(reply(1, "First."));
+    player.read(reply(2, "Second."), { queue: true });
+    expect(session.type).toBe("transient-solo");
+    player.skip(1);
+    expect(session.type).toBe("transient-solo");
+    player.keepOnly(new Set());
+    expect(session.type).toBe("playback");
+    expect(browserReadingMusic(undefined)).toBeUndefined();
+  });
+
+  it("doesn't start speech if cancelled while waiting for music to pause", async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => (finish = resolve));
+    const changes: boolean[] = [];
+    const { player, audio } = makePlayer({ setReadingMusic: async (active) => {
+      changes.push(active);
+      if (active) await pending;
+    } });
+    player.read(reply(1, "Hello."), { queue: true });
+    await tick();
+    expect(audio.played).toEqual([]);
+    player.stop();
+    finish();
+    await tick();
+    expect(changes).toEqual([true, false]);
+    expect(audio.played).toEqual([]);
+  });
+
+  it("holds music across replacements, skips and queued readings until the last ends", async () => {
+    const { player, audio, music } = makePlayer();
+    player.read(reply(1, long));
+    await tick();
+    player.skip(1);
+    player.read(reply(2, "Replacement."));
+    player.read(reply(3, "Queued."), { queue: true });
+    await tick();
+    audio.finish();
+    await tick();
+    expect(music).toEqual([true]);
+    audio.finish();
+    await tick();
+    player.stop();
+    expect(music).toEqual([true, false]);
+  });
+
+  it("restores on a media error", async () => {
+    const { player, audio, errors, music } = makePlayer();
+    player.read(reply(1, "Hello."));
+    await tick();
+    audio.fail();
+    await tick();
+    expect(errors).toHaveLength(1);
+    expect(music).toEqual([true, false]);
+  });
+
   it("asks for the pieces after the first along with it, not once it's back", async () => {
     let resolve!: (v: string) => void;
     const asked: string[] = [];
@@ -150,15 +215,17 @@ describe("ReadAloudPlayer", () => {
   });
 
   it("waits for Play when the page isn't allowed to play without a tap", async () => {
-    const { player, audio } = makePlayer();
+    const { player, audio, music } = makePlayer();
     audio.blocked = true;
     player.read(reply(3, "Hello."), { queue: true });
     await tick();
     expect(player.getState()).toMatchObject({ paused: true, loading: false });
+    expect(music).toEqual([true, false]);
     audio.blocked = false;
     player.togglePause();
     await tick();
     expect(audio.played).toContain("url:Hello.");
+    expect(music).toEqual([true, false, true]);
   });
 
   it("plays silence on a tap first, to be allowed to play later", async () => {
@@ -182,22 +249,24 @@ describe("ReadAloudPlayer", () => {
   });
 
   it("reports a piece that couldn't be spoken, and stops", async () => {
-    const { player, errors } = makePlayer({ fail: () => true });
+    const { player, errors, music } = makePlayer({ fail: () => true });
     player.read(reply(1, "Hi."));
     await tick();
     expect(errors).toHaveLength(1);
     expect(player.getState().reading).toBeNull();
+    expect(music).toEqual([true, false]);
   });
 
   it("ignores a failure for a reading that was stopped meanwhile", async () => {
     let fail!: (err: Error) => void;
     // The first piece hangs, then fails after the reading's stopped.
-    const { player, errors } = makePlayer({ speak: () => new Promise((_, reject) => (fail = reject)) });
+    const { player, errors, music } = makePlayer({ speak: () => new Promise((_, reject) => (fail = reject)) });
     player.read(reply(1, "Hi."));
     player.stop();
     fail(new Error("late"));
     await tick();
     expect(errors).toEqual([]);
+    expect(music).toEqual([true, false]);
   });
 
   it("applies the speed to what's playing, and keeps it", async () => {

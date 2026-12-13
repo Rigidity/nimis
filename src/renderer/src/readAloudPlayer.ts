@@ -37,11 +37,12 @@ export interface PlayerState {
 export interface PlayerAudio {
   src: string;
   playbackRate: number;
+  readonly error?: MediaError | null;
   readonly ended: boolean;
   readonly paused: boolean;
   play(): Promise<void>;
   pause(): void;
-  addEventListener(type: "ended" | "pause" | "play", listener: () => void): void;
+  addEventListener(type: "error" | "ended" | "pause" | "play", listener: () => void): void;
 }
 
 export interface PlayerDeps {
@@ -58,7 +59,23 @@ export interface PlayerDeps {
   storage?: Pick<Storage, "getItem" | "setItem">;
   /** The lock screen's and headphones' controls, where the browser has them. */
   mediaSession?: MediaSession;
+  setReadingMusic?(active: boolean): Promise<void>;
   onError(err: unknown): void;
+}
+
+// Browsers decide which other apps to interrupt and resume. Preserve the prior session
+// type across the queue, including the initial tap that unlocks playback.
+export function browserReadingMusic(session?: { type: string }): PlayerDeps["setReadingMusic"] {
+  if (!session) return;
+  let priorType: string;
+  return async (active) => {
+    if (active) {
+      priorType = session.type;
+      session.type = "transient-solo";
+    } else if (session.type === "transient-solo") {
+      session.type = priorType;
+    }
+  };
 }
 
 /** How many pieces ahead of the one playing are spoken, so each is ready before the one before it ends. */
@@ -74,6 +91,17 @@ export class ReadAloudPlayer {
   private playing: string | null = null;
   private unlocked = false;
   private count = 0;
+  private music: Promise<void> | null = null;
+
+  private interruptMusic(): void {
+    this.music ??= this.deps.setReadingMusic?.(true).catch(console.warn) ?? null;
+  }
+
+  private restoreMusic(): void {
+    if (!this.music) return;
+    this.music = null;
+    void this.deps.setReadingMusic?.(false).catch(console.warn);
+  }
 
   constructor(private readonly deps: PlayerDeps) {
     this.state = { reading: null, index: 0, loading: false, paused: false, queued: [], prefs: loadReadAloudPrefs(deps.storage) };
@@ -121,6 +149,7 @@ export class ReadAloudPlayer {
       if (!same(this.state.reading) && !this.state.queued.some(same)) this.set({ queued: [...this.state.queued, reading] });
       return;
     }
+    this.interruptMusic();
     if (!queue) this.unlock();
     this.start(reading, this.state.queued);
   }
@@ -153,6 +182,7 @@ export class ReadAloudPlayer {
   /** Stops reading, and drops what was waiting. */
   stop(): void {
     this.clear();
+    this.restoreMusic();
     this.set({ reading: null, index: 0, loading: false, paused: false, queued: [] });
   }
 
@@ -191,11 +221,12 @@ export class ReadAloudPlayer {
     let url: string;
     try {
       url = await current;
+      if (this.music) await this.music;
     } catch (err) {
       // A reading that was stopped or replaced meanwhile doesn't matter any more.
       if (this.state.reading === reading && this.state.index === index) {
-        this.deps.onError(err);
         this.stop();
+        this.deps.onError(err);
       }
       return;
     }
@@ -209,12 +240,21 @@ export class ReadAloudPlayer {
   }
 
   private async playAudio(): Promise<void> {
+    const url = this.playing;
+    this.interruptMusic();
     try {
       await this.element().play();
       this.unlocked = true;
-    } catch {
+    } catch (err) {
+      if (!url || this.playing !== url || this.state.paused) return;
       // Not allowed without a tap (auto-read, on a phone that hasn't played anything yet): wait for Play.
-      if (this.playing) this.set({ paused: true });
+      if (err instanceof Error && err.name === "NotAllowedError") {
+        this.restoreMusic();
+        this.set({ paused: true });
+      } else {
+        this.stop();
+        this.deps.onError(err);
+      }
     }
   }
 
@@ -243,7 +283,13 @@ export class ReadAloudPlayer {
     const audio = this.deps.createAudio();
     // Each only for a piece's own playing, not the silence unlock() plays.
     const ours = () => this.playing !== null && audio.src === this.playing;
-    audio.addEventListener("ended", () => ours() && this.skip(1));
+    audio.addEventListener("ended", () => ours() && audio.ended && this.skip(1));
+    audio.addEventListener("error", () => {
+      if (!ours() || !audio.error) return;
+      const error = audio.error;
+      this.stop();
+      this.deps.onError(new Error(error.message || "Couldn't play read aloud audio."));
+    });
     // Paused or played from outside (the lock screen, headphones, a call taking the audio). Not the
     // pause before a skip: by the time its event arrives, the next piece is playing.
     audio.addEventListener("pause", () => ours() && audio.paused && !audio.ended && !this.state.paused && this.set({ paused: true }));
