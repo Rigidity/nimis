@@ -1,4 +1,4 @@
-import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, FileDiff, FileText, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, MessageSquare, MessageSquarePlus, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, FileDiff, FileText, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, MessageSquare, MessageSquarePlus, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, Volume2, X } from "lucide-react";
 import { type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { FileUIPart } from "ai";
@@ -109,6 +109,7 @@ import { liveResults, resultMessage } from "./searchView";
 import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
 import { voiceShortcutLabel } from "./voice";
 import { insertIntoDraft, useSpeechState, VoiceInput } from "./VoiceInput";
+import { ReadAloudBar, ReadAloudDeviceSettings, useReadAloudState } from "./ReadAloud";
 import { UsageHistoryView } from "./UsageHistoryView";
 import { UsageMeter, UsageStopBanner } from "./UsageMeter";
 import { onProfilerRender } from "./perfMonitor";
@@ -1838,6 +1839,8 @@ const ThreadView = memo(function ThreadView({
             openAgent={openAgent}
             onOpenAgent={onOpenAgent}
             agentPanel={panel === "agent" ? agentTargets : null}
+            title={thread.title}
+            readAloud={!!settings?.readAloud}
           />
           </Profiler>
         </LinksContext.Provider>
@@ -1849,6 +1852,7 @@ const ThreadView = memo(function ThreadView({
             <QueuePanel key={thread.id} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
             <UsageStopBanner provider={thread.provider} usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
             <CompactNotice threadId={thread.id} events={events} show={capabilities(thread.provider).compact && !busy && !compacting && canSend && thread.settledAt === null} />
+            <ReadAloudBar threadId={thread.id} onOpenThread={onOpenThread} />
             <Profiler id="composer" onRender={onProfilerRender}>
             <Composer
               threadId={thread.id}
@@ -2392,6 +2396,7 @@ const SETTINGS_SECTIONS = [
   { id: "notifications", label: "Notifications", icon: Bell, description: "When a thread finishes, fails or asks to approve a tool call." },
   { id: "usage", label: "Usage", icon: Gauge, description: "Plan limits, and where usage went." },
   { id: "voice", label: "Voice input", icon: Mic, description: "Talk into the composer. Transcribed on this computer; recordings never leave it." },
+  { id: "read-aloud", label: "Read aloud", icon: Volume2, description: "Hear replies, on this computer or your phone. Spoken on this computer; replies never leave it." },
   { id: "templates", label: "Templates", icon: FileText, description: "Prompts to start threads from, and snippets to insert into replies. Saved as you change them." },
   { id: "disk", label: "Disk", icon: HardDrive, description: "The worktrees nimis made, and the space they take." },
   { id: "remote-access", label: "Remote access", icon: Smartphone, description: "Use nimis from your phone or another computer. Changes apply at once." },
@@ -2440,6 +2445,8 @@ function SettingsView({
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setDraft((d) => ({ ...d, [key]: value }));
   /** To warn when voice input can't work: whisper.cpp isn't installed. */
   const speech = useSpeechState();
+  /** To say why reading aloud fails. */
+  const readAloud = useReadAloudState();
 
   /** The section shown. On a phone, none at first: the page is a list of them to pick from, like a phone's settings app. */
   const active: SettingsSection | null = section ?? (narrow ? null : "general");
@@ -2799,6 +2806,34 @@ function SettingsView({
                 />
               </SettingRow>
             )}
+          </Card>
+        );
+      case "read-aloud":
+        return (
+          <Card className="gap-0 py-0">
+            <SettingRow
+              id="read-aloud"
+              title="Read aloud"
+              description={
+                <>
+                  Read aloud under the reply that ends each turn, on every device.
+                  {draft.readAloud && readAloud.status === "failed" && <SettingWarning>The voice model didn't load: {readAloud.error}</SettingWarning>}
+                </>
+              }
+              details={
+                <>
+                  <p>
+                    Kokoro, a small open speech model, speaks replies on this computer, and the device you're on plays them, so a phone keeps playing with its screen
+                    locked. The model (350 MB) is downloaded from GitHub the first time a reply is read, and leaves memory after 10 minutes unused.
+                  </p>
+                  <p>Code blocks and tables are named rather than read out, links read as their text, and file paths as the file's name.</p>
+                </>
+              }
+              compact
+            >
+              <Checkbox id="read-aloud" checked={draft.readAloud} onCheckedChange={(v) => set("readAloud", v === true)} />
+            </SettingRow>
+            {draft.readAloud && <ReadAloudDeviceSettings />}
           </Card>
         );
       case "templates":

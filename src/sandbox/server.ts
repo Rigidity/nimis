@@ -6,6 +6,7 @@
 //   npm run sandbox -- --fake --api-key   the fake acts like an API key login: no plan usage
 //   npm run sandbox -- --fake --speech-fail   voice input's model fails to download (see fakeSpeech.ts)
 //   npm run sandbox -- --fake --speech-missing   voice input acts as if whisper.cpp isn't installed
+//   npm run sandbox -- --fake --read-aloud-fail   Read aloud's model fails to download (see fakeReadAloud.ts)
 //   npm run sandbox -- --port 4800 --dir .sandbox-other
 //
 // All state (database, demo repo, worktrees) lives in the --dir folder, .sandbox by default.
@@ -26,7 +27,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { createServer as createViteServer } from "vite";
 import { rendererConfig, rendererRoot } from "../../renderer.vite";
-import type { BackendEvent, SpeechState } from "@shared/types";
+import type { BackendEvent, ReadAloudState, SpeechState } from "@shared/types";
 import { createHandlers } from "../main/api";
 import { Backend, DEFAULT_SETTINGS } from "../main/backend";
 import { Store } from "../main/db";
@@ -39,6 +40,8 @@ import { DEMO_PAGES, FakeBrowserHost } from "./fakeBrowser";
 import { FakeRunner, readFakeTranscript, useFakeTranscriptFile } from "./fakeRunner";
 import { FakeTitler } from "./fakeTitler";
 import { FakeSpeech } from "./fakeSpeech";
+import { FakeReadAloud } from "./fakeReadAloud";
+import { KokoroReadAloud } from "../main/readAloud";
 import { WhisperCppSpeech } from "../main/speech";
 import { listenOnFreePort, lockFolder, portFree } from "./instance";
 
@@ -50,6 +53,7 @@ const { values: args } = parseArgs({
     "api-key": { type: "boolean", default: false },
     "speech-fail": { type: "boolean", default: false },
     "speech-missing": { type: "boolean", default: false },
+    "read-aloud-fail": { type: "boolean", default: false },
     port: { type: "string", default: process.env.NIMIS_SANDBOX_PORT },
     dir: { type: "string", default: process.env.NIMIS_SANDBOX_DIR ?? join(root, ".sandbox") },
   },
@@ -156,6 +160,11 @@ const emitSpeech = (state: SpeechState) => emit({ type: "speech-updated", state 
 const speech = args.fake
   ? new FakeSpeech(emitSpeech, undefined, args["speech-missing"] ? "missing" : args["speech-fail"] ? "fail" : null)
   : new WhisperCppSpeech({ modelsDir: join(dir, "models"), emit: emitSpeech });
+// Likewise Read aloud: a tone in the fake sandbox, Kokoro in the real one.
+const emitReadAloud = (state: ReadAloudState) => emit({ type: "read-aloud-updated", state });
+const readAloud = args.fake
+  ? new FakeReadAloud(emitReadAloud, undefined, args["read-aloud-fail"])
+  : new KokoroReadAloud({ modelsDir: join(dir, "models"), emit: emitReadAloud });
 const handlers = createHandlers(backend, {
   // Browsers can't open a native folder picker; the HTTP bridge asks for a path and passes it to addProject.
   pickDirectory: async () => null,
@@ -165,6 +174,7 @@ const handlers = createHandlers(backend, {
   launch: async (command) => console.log(`[sandbox] ${command.file} ${command.args.join(" ")} ignored`),
   relaunch: relauncher,
   speech,
+  readAloud,
   remote,
 });
 const calls = handlers as Record<string, (...a: unknown[]) => unknown>;
@@ -255,6 +265,7 @@ const shutdown = () => {
   backend.shutdown();
   // whisper-server is a process of its own, which would outlive the sandbox with its model loaded.
   speech.close();
+  readAloud.close();
   void remote.stop();
   for (const res of clients) res.end();
   void vite.close();

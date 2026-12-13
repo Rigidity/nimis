@@ -41,6 +41,8 @@ import {
 import { ToolImages } from "./ToolImages";
 import { QuestionForm, QuestionList } from "./Question";
 import { forkAnchors as anchorsFor, type ForkRef, forksByReply } from "./forkView";
+import { ReadAloudButton, useAutoRead } from "./ReadAloud";
+import { type TurnReply, turnReplies } from "./readAloudView";
 
 const TOOL_ICONS: Record<string, LucideIcon> = {
   Bash: SquareTerminal,
@@ -327,8 +329,14 @@ export const Timeline = memo(function Timeline({
   openAgent,
   onOpenAgent,
   agentPanel,
+  title,
+  readAloud,
 }: {
   threadId: string;
+  /** The thread's title, which Read aloud's player shows. */
+  title: string;
+  /** Whether replies can be read aloud (on in Settings). */
+  readAloud: boolean;
   /** What the thread's agent is called ("Claude", "Codex"). */
   agent: string;
   /** Whether the thread's stored events have arrived yet. */
@@ -371,6 +379,13 @@ export const Timeline = memo(function Timeline({
   }, [events]);
   // Each reply a fork can start from shows Fork under its last block.
   const forkAnchors = useMemo(() => anchorsFor(timeline.items, forkSeqs), [timeline, forkSeqs]);
+  // Each reply that ends a turn can be read aloud, from under its last block.
+  const replies = useMemo(() => (readAloud ? turnReplies(events) : []), [events, readAloud]);
+  const readAnchors = useMemo(() => {
+    const bySeq = new Map(replies.map((r) => [r.seq, r]));
+    return new Map([...anchorsFor(timeline.items, new Set(bySeq.keys()))].map(([key, seq]) => [key, bySeq.get(seq)!]));
+  }, [timeline, replies]);
+  useAutoRead(threadId, title, replies, loaded && readAloud);
 
   const ctx = useMemo((): Ctx => {
     const placed = placeApprovals(timeline, approvals);
@@ -393,11 +408,13 @@ export const Timeline = memo(function Timeline({
       openAgent,
       orphanApprovals: placed.orphans,
       forkAnchors,
+      readAnchors,
+      title,
       forksAt: forksByReply(forks),
       onFork,
       onOpenThread,
     };
-  }, [threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, forks, onFork, onOpenThread, onOpenAgent, openAgent]);
+  }, [threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, onOpenThread, onOpenAgent, openAgent]);
 
   // The first row mounted. Opening a long thread used to build every message and tool call in it at
   // once, freezing the window for a second or more; only the latest rows go in at first, and the
@@ -468,29 +485,33 @@ export const Timeline = memo(function Timeline({
 });
 
 /**
- * Under a turn's last reply: Fork from here (shown on hover), and the forks already started from it,
- * which open them.
+ * Under a turn's last reply: Read aloud, Fork from here (each shown on hover), and the forks already
+ * started from it, which open them. `seq` is set when a fork can start from it, `reply` when it can
+ * be read aloud.
  */
-function ReplyForks({ seq, ctx }: { seq: number; ctx: Ctx }) {
-  const forks = ctx.forksAt.get(seq) ?? [];
+function ReplyActions({ seq, reply, ctx }: { seq: number | undefined; reply: TurnReply | undefined; ctx: Ctx }) {
+  const forks = seq === undefined ? [] : (ctx.forksAt.get(seq) ?? []);
   const { onFork, onOpenThread } = ctx;
   return (
     <div data-unringed className="-mt-1 -ml-2 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+      {reply && <ReadAloudButton threadId={ctx.threadId} title={ctx.title} reply={reply} />}
       {forks.map((f) => (
         <Button key={f.id} variant="ghost" size="xs" className="max-w-60 text-muted-foreground" title="Open this fork" onClick={() => onOpenThread(f.id)}>
           <GitFork />
           <span className="truncate">{f.title}</span>
         </Button>
       ))}
-      <Button
-        variant="ghost"
-        size="xs"
-        className="text-muted-foreground opacity-0 transition-opacity group-hover/reply:opacity-100 focus-visible:opacity-100"
-        title="Start a new thread that carries on from this reply, in a worktree of its own"
-        onClick={() => onFork(seq)}
-      >
-        <GitFork /> Fork from here
-      </Button>
+      {seq !== undefined && (
+        <Button
+          variant="ghost"
+          size="xs"
+          className="text-muted-foreground opacity-0 transition-opacity group-hover/reply:opacity-100 focus-visible:opacity-100"
+          title="Start a new thread that carries on from this reply, in a worktree of its own"
+          onClick={() => onFork(seq)}
+        >
+          <GitFork /> Fork from here
+        </Button>
+      )}
     </div>
   );
 }
@@ -536,6 +557,10 @@ type Ctx = {
   orphanApprovals: ApprovalRequest[];
   /** The rows a fork can start after (the last block of a turn's last reply), with the reply's seq. */
   forkAnchors: Map<string, number>;
+  /** The rows Read aloud is offered under (the last block of a turn's last reply), with the reply. */
+  readAnchors: Map<string, TurnReply>;
+  /** The thread's title, for Read aloud. */
+  title: string;
   /** The forks started after each reply, by its seq. */
   forksAt: Map<number, ForkRef[]>;
   onFork: (seq: number) => void;
@@ -583,12 +608,13 @@ const ItemList = memo(function ItemList({
       }
       case "assistant-text": {
         const forkSeq = ctx.forkAnchors.get(item.key);
+        const reply = ctx.readAnchors.get(item.key);
         return (
           <Message key={item.key} from="assistant" className="group/reply max-w-full" data-seq={Number.parseInt(item.key, 10)}>
             <MessageContent className="w-full">
               <MessageResponse components={RESPONSE_COMPONENTS}>{item.text}</MessageResponse>
             </MessageContent>
-            {forkSeq !== undefined && <ReplyForks seq={forkSeq} ctx={ctx} />}
+            {(forkSeq !== undefined || reply) && <ReplyActions seq={forkSeq} reply={reply} ctx={ctx} />}
           </Message>
         );
       }

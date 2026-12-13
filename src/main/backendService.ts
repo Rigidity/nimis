@@ -23,6 +23,7 @@ import { launch } from "./openIn";
 import { readDatabaseState, Relauncher } from "./relaunch";
 import { proxyTo, RemoteAccess, serveStatic, type CallTable } from "./remote";
 import { WhisperCppSpeech } from "./speech";
+import { KokoroReadAloud } from "./readAloud";
 
 export interface BackendConfig {
   /** The app's data folder: the database, images and voice models live here. */
@@ -166,6 +167,8 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
   backend = makeBackend(store, emit, { browser: main.browser, imagesDir: join(config.userData, "images"), relauncher });
   // Models are downloaded the first time voice input is used; whisper-server starts with the first recording.
   const speech = new WhisperCppSpeech({ modelsDir: join(config.userData, "models"), emit: (state) => emit({ type: "speech-updated", state }) });
+  // Read aloud's model is downloaded and loaded the first time a reply is read.
+  const readAloud = new KokoroReadAloud({ modelsDir: join(config.userData, "models"), emit: (state) => emit({ type: "read-aloud-updated", state }) });
   // Paired devices get the same UI: from electron-vite's dev server in development, else the built files.
   remote = new RemoteAccess({
     store,
@@ -181,6 +184,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
       launch,
       relaunch: relauncher,
       speech,
+      readAloud,
       remote,
     }),
     notifier,
@@ -208,6 +212,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
       notifier.clearAll();
       running.shutdown();
       speech.close();
+      readAloud.close();
       await access.stop();
     },
   };

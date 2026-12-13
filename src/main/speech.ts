@@ -325,8 +325,8 @@ async function waitForServer(port: number, signal: AbortSignal): Promise<void> {
   throw new Error("whisper-server didn't start in time");
 }
 
-/** 16 kHz mono samples as a 16-bit WAV file, which whisper-server reads without ffmpeg. */
-export function wavFile(samples: Float32Array): Buffer {
+/** Mono samples (16 kHz unless `rate` says otherwise) as a 16-bit WAV file, which whisper-server reads without ffmpeg and every browser plays. */
+export function wavFile(samples: Float32Array, rate = SPEECH_SAMPLE_RATE): Buffer {
   const data = Buffer.alloc(samples.length * 2);
   for (let i = 0; i < samples.length; i++) {
     const s = Math.max(-1, Math.min(1, samples[i]!));
@@ -340,8 +340,8 @@ export function wavFile(samples: Float32Array): Buffer {
   header.writeUInt32LE(16, 16); // fmt chunk size
   header.writeUInt16LE(1, 20); // PCM
   header.writeUInt16LE(1, 22); // mono
-  header.writeUInt32LE(SPEECH_SAMPLE_RATE, 24);
-  header.writeUInt32LE(SPEECH_SAMPLE_RATE * 2, 28); // bytes per second
+  header.writeUInt32LE(rate, 24);
+  header.writeUInt32LE(rate * 2, 28); // bytes per second
   header.writeUInt16LE(2, 32); // bytes per sample frame
   header.writeUInt16LE(16, 34); // bits per sample
   header.write("data", 36);
@@ -358,6 +358,6 @@ function readText(file: string): string | null {
   }
 }
 
-function errorMessage(err: unknown): string {
+export function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }

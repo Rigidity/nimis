@@ -16,6 +16,7 @@ import type {
   QueuedMessagePatch,
   RemoteAccessPatch,
   QueueSend,
+  ReadAloudVoice,
   ScheduleInput,
   Settings,
   SpeechContext,
@@ -26,6 +27,7 @@ import { decodePcm16 } from "@shared/pcm";
 import { openCommand, type OpenCommand } from "./openIn";
 import type { Relauncher } from "./relaunch";
 import type { SpeechEngine } from "./speech";
+import type { ReadAloudEngine } from "./readAloud";
 import type { RemoteAccess } from "./remote";
 import { LoopSampler, machineLoad, startCpuProfile } from "./perf";
 import type { LoopSample, MainPerfStats, PerfProcess } from "@shared/perf";
@@ -51,6 +53,8 @@ export interface HostServices {
    * process, saves them and resolves with the trace's path (ending .json); the Electron app only.
    */
   recordTrace?: (seconds: number) => Promise<string>;
+  /** What speaks replies for Read aloud: Kokoro, or a stand-in in the fake sandbox. */
+  readAloud?: ReadAloudEngine;
   /** Remote access to this nimis from paired devices (see remote.ts). */
   remote?: Pick<RemoteAccess, "state" | "update" | "startPairing" | "revoke">;
 }
@@ -73,6 +77,13 @@ export function speechPrompt(backend: Backend, context: SpeechContext = {}): str
   const project = projectId ? backend.listProjects().find((p) => p.id === projectId) : undefined;
   const parts = [backend.getSettings().voiceVocabulary.trim(), project?.name, thread?.title].filter((s): s is string => !!s?.trim());
   return parts.join(", ").slice(0, 600);
+}
+
+/** Read aloud's engine. Throws if Read aloud is off in Settings, or this host has none. */
+function readAloudEngine(backend: Backend, host: HostServices): ReadAloudEngine {
+  if (!backend.getSettings().readAloud) throw new Error("Read aloud is off in Settings.");
+  if (!host.readAloud) throw new Error("Read aloud isn't available here.");
+  return host.readAloud;
 }
 
 const noRelaunch = () => Promise.reject(new Error("Relaunching is only possible in the nimis app."));
@@ -193,6 +204,12 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     prepareSpeech: async () => host.speech.prepare(voiceModel(backend)),
     transcribe: async (audio: string, context?: SpeechContext) =>
       host.speech.transcribe(voiceModel(backend), decodePcm16(audio), speechPrompt(backend, context)),
+    readAloudState: async () => host.readAloud?.state() ?? { status: "idle" },
+    prepareReadAloud: async () => readAloudEngine(backend, host).prepare(),
+    readAloud: async (text: string, voice: ReadAloudVoice, reading: string) => {
+      if (typeof text !== "string" || typeof reading !== "string") throw new Error("Read aloud needs the text to speak.");
+      return (await readAloudEngine(backend, host).speak(text, voice, reading)).toString("base64");
+    },
     getRemoteAccess: () => (host.remote ?? noRemote()).state(),
     updateRemoteAccess: (patch: RemoteAccessPatch) => (host.remote ?? noRemote()).update(patch),
     startRemotePairing: () => (host.remote ?? noRemote()).startPairing(),

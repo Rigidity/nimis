@@ -1,0 +1,273 @@
+// Read aloud's player: one audio element for the page, playing a reply piece by piece as the Mac
+// speaks each (see speakable.ts for the pieces, src/main/readAloud.ts for the speaking). Plain audio,
+// rather than the browser's own speech, so a phone keeps playing with its screen locked, and its lock
+// screen and headphones can pause it and skip through it (the Media Session API). Kept free of React,
+// and given what it plays through, so it can be unit tested.
+
+import type { ReadAloudVoice } from "@shared/types";
+import { loadReadAloudPrefs, type ReadAloudPrefs, saveReadAloudPrefs } from "./readAloudView";
+import { speakableText, speechPieces } from "./speakable";
+
+/** A reply being read. */
+export interface Reading {
+  /** Unique to this time it's read, so the Mac can tell a new reading from what's left of an old one. */
+  id: string;
+  threadId: string;
+  seq: number;
+  /** The thread's title, which the lock screen shows. */
+  title: string;
+  pieces: string[];
+}
+
+export interface PlayerState {
+  /** What's being read, or null when nothing is. */
+  reading: Reading | null;
+  /** The piece of it being read. */
+  index: number;
+  /** Waiting for the Mac to speak the piece. */
+  loading: boolean;
+  /** Paused by the user (or by something else that took the audio, such as a call). */
+  paused: boolean;
+  /** Replies waiting to be read after this one (auto-read's, when one arrives mid-reading). */
+  queued: Reading[];
+  prefs: ReadAloudPrefs;
+}
+
+/** The parts of an audio element the player uses. */
+export interface PlayerAudio {
+  src: string;
+  playbackRate: number;
+  readonly ended: boolean;
+  readonly paused: boolean;
+  play(): Promise<void>;
+  pause(): void;
+  addEventListener(type: "ended" | "pause" | "play", listener: () => void): void;
+}
+
+export interface PlayerDeps {
+  /** Speaks a piece on the Mac: base64 of a WAV file (NimisApi.readAloud). */
+  speak(text: string, voice: ReadAloudVoice, reading: string): Promise<string>;
+  createAudio(): PlayerAudio;
+  /** A moment of silence to play, played on a tap so a phone lets the page play audio later without one. */
+  silence: string;
+  /** An address the audio element can play a WAV file from, and its release. */
+  audioUrl(base64: string): string;
+  releaseUrl(url: string): void;
+  storage?: Pick<Storage, "getItem" | "setItem">;
+  /** The lock screen's and headphones' controls, where the browser has them. */
+  mediaSession?: MediaSession;
+  onError(err: unknown): void;
+}
+
+/** How many pieces ahead of the one playing are spoken, so each is ready before the one before it ends. */
+const LOOKAHEAD = 2;
+
+
+export class ReadAloudPlayer {
+  private state: PlayerState;
+  private readonly listeners = new Set<() => void>();
+  private audio: PlayerAudio | null = null;
+  /** The current reading's pieces, spoken or being spoken, by index. */
+  private urls = new Map<number, Promise<string>>();
+  /** The address the audio element is playing a piece from, to tell its events from the silence's. */
+  private playing: string | null = null;
+  private unlocked = false;
+  private count = 0;
+
+  constructor(private readonly deps: PlayerDeps) {
+    this.state = { reading: null, index: 0, loading: false, paused: false, queued: [], prefs: loadReadAloudPrefs(deps.storage) };
+  }
+
+  getState = (): PlayerState => this.state;
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  setPrefs(patch: Partial<ReadAloudPrefs>): void {
+    const prefs = { ...this.state.prefs, ...patch };
+    saveReadAloudPrefs(this.deps.storage, prefs);
+    if (this.audio) this.audio.playbackRate = prefs.rate;
+    this.set({ prefs });
+  }
+
+  /**
+   * Lets this page play audio later without a tap (auto-read's), which a phone allows once it has
+   * played some on one. Call it from a tap or click.
+   */
+  unlock(): void {
+    if (this.unlocked) return;
+    const audio = this.element();
+    if (this.playing !== null) return; // Already playing: unlocked by that.
+    audio.src = this.deps.silence;
+    void audio.play().then(
+      () => (this.unlocked = true),
+      () => {},
+    );
+  }
+
+  /**
+   * Reads a reply: at once, in place of whatever's being read, or (`queue`, for auto-read) after it
+   * and what's already waiting. Call it from a tap or click unless it's queued.
+   */
+  read(reply: { threadId: string; seq: number; title: string; text: string }, { queue = false } = {}): void {
+    const pieces = speechPieces(speakableText(reply.text));
+    if (!pieces.length) return;
+    const reading: Reading = { id: `${reply.threadId}:${reply.seq}:${++this.count}`, threadId: reply.threadId, seq: reply.seq, title: reply.title, pieces };
+    if (queue && this.state.reading) {
+      const same = (r: Reading) => r.threadId === reply.threadId && r.seq === reply.seq;
+      if (!same(this.state.reading) && !this.state.queued.some(same)) this.set({ queued: [...this.state.queued, reading] });
+      return;
+    }
+    if (!queue) this.unlock();
+    this.start(reading, this.state.queued);
+  }
+
+  /** Whether the reply at `seq` in `threadId` is being read. */
+  isReading(threadId: string, seq: number): boolean {
+    return this.state.reading?.threadId === threadId && this.state.reading.seq === seq;
+  }
+
+  togglePause(): void {
+    if (!this.state.reading) return;
+    if (this.state.paused) {
+      this.set({ paused: false });
+      if (!this.state.loading && this.playing) void this.playAudio();
+    } else {
+      this.set({ paused: true });
+      this.audio?.pause();
+    }
+  }
+
+  /** Moves `delta` pieces on (or back), within the reading. Past the end goes on to the next reading. */
+  skip(delta: number): void {
+    const reading = this.state.reading;
+    if (!reading) return;
+    const index = this.state.index + delta;
+    if (index >= reading.pieces.length) return this.next();
+    void this.playPiece(Math.max(0, index));
+  }
+
+  /** Stops reading, and drops what was waiting. */
+  stop(): void {
+    this.clear();
+    this.set({ reading: null, index: 0, loading: false, paused: false, queued: [] });
+    this.updateSession();
+  }
+
+  private start(reading: Reading, queued: Reading[]): void {
+    this.clear();
+    this.set({ reading, index: 0, loading: true, paused: false, queued });
+    void this.playPiece(0);
+  }
+
+  /** On to the next reading waiting, or done. */
+  private next(): void {
+    const [following, ...rest] = this.state.queued;
+    if (following) this.start(following, rest);
+    else this.stop();
+  }
+
+  private async playPiece(index: number): Promise<void> {
+    const reading = this.state.reading!;
+    this.audio?.pause();
+    this.playing = null;
+    this.set({ index, loading: true });
+    this.updateSession();
+    let url: string;
+    try {
+      url = await this.piece(reading, index);
+    } catch (err) {
+      // A reading that was stopped or replaced meanwhile doesn't matter any more.
+      if (this.state.reading === reading && this.state.index === index) {
+        this.deps.onError(err);
+        this.stop();
+      }
+      return;
+    }
+    if (this.state.reading !== reading || this.state.index !== index) return;
+    for (let i = index + 1; i <= index + LOOKAHEAD && i < reading.pieces.length; i++) void this.piece(reading, i).catch(() => {});
+    const audio = this.element();
+    this.playing = url;
+    audio.src = url;
+    audio.playbackRate = this.state.prefs.rate;
+    this.set({ loading: false });
+    if (!this.state.paused) await this.playAudio();
+    this.updateSession();
+  }
+
+  private async playAudio(): Promise<void> {
+    try {
+      await this.element().play();
+      this.unlocked = true;
+    } catch {
+      // Not allowed without a tap (auto-read, on a phone that hasn't played anything yet): wait for Play.
+      if (this.playing) this.set({ paused: true });
+    }
+  }
+
+  /** The piece at `index`, spoken (or being spoken) by the Mac, as an address to play. */
+  private piece(reading: Reading, index: number): Promise<string> {
+    let url = this.urls.get(index);
+    if (!url) {
+      url = this.deps.speak(reading.pieces[index]!, this.state.prefs.voice, reading.id).then((b64) => this.deps.audioUrl(b64));
+      this.urls.set(index, url);
+      // A failure is reported by playPiece when the piece's turn comes; it's spoken again then.
+      url.catch(() => this.urls.get(index) === url && this.urls.delete(index));
+    }
+    return url;
+  }
+
+  /** Stops the audio and lets go of the current reading's pieces. */
+  private clear(): void {
+    this.audio?.pause();
+    this.playing = null;
+    for (const url of this.urls.values()) url.then((u) => this.deps.releaseUrl(u), () => {});
+    this.urls = new Map();
+  }
+
+  private element(): PlayerAudio {
+    if (this.audio) return this.audio;
+    const audio = this.deps.createAudio();
+    // Each only for a piece's own playing, not the silence unlock() plays.
+    const ours = () => this.playing !== null && audio.src === this.playing;
+    audio.addEventListener("ended", () => ours() && this.skip(1));
+    // Paused or played from outside (the lock screen, headphones, a call taking the audio). Not the
+    // pause before a skip: by the time its event arrives, the next piece is playing.
+    audio.addEventListener("pause", () => ours() && audio.paused && !audio.ended && !this.state.paused && this.set({ paused: true }));
+    audio.addEventListener("play", () => ours() && this.state.paused && this.set({ paused: false }));
+    const session = this.deps.mediaSession;
+    if (session) {
+      const handle = (action: MediaSessionAction, handler: () => void) => {
+        try {
+          session.setActionHandler(action, handler);
+        } catch {
+          // Not supported here.
+        }
+      };
+      handle("play", () => this.state.paused && this.togglePause());
+      handle("pause", () => !this.state.paused && this.togglePause());
+      handle("stop", () => this.stop());
+      handle("previoustrack", () => this.skip(-1));
+      handle("nexttrack", () => this.skip(1));
+    }
+    this.audio = audio;
+    return audio;
+  }
+
+  /** What the lock screen shows: the piece being read, from which thread. */
+  private updateSession(): void {
+    const session = this.deps.mediaSession;
+    if (!session) return;
+    const { reading, index, paused } = this.state;
+    session.playbackState = !reading ? "none" : paused ? "paused" : "playing";
+    if (typeof MediaMetadata === "undefined") return;
+    session.metadata = reading ? new MediaMetadata({ title: reading.pieces[index] ?? reading.title, artist: reading.title, album: "nimis" }) : null;
+  }
+
+  private set(patch: Partial<PlayerState>): void {
+    this.state = { ...this.state, ...patch };
+    for (const listener of this.listeners) listener();
+  }
+}
