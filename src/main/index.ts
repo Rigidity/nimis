@@ -18,6 +18,7 @@ import { wakeAlarm } from "./electronWake";
 import type { WakeRequest } from "./wake";
 import { ElectronBrowserHost } from "./electronBrowser";
 import { ReadAloudMusic } from "./readAloudMusic";
+import { externalLinkAllowed, localLinkSender, viewLocalLink } from "./localLink";
 import { LoopSampler, startCpuProfile } from "./perf";
 import type { NotificationSpec } from "./notifications";
 import { defaultRunRoot, LAUNCH_ENV, launchedFor, removePidFile, writePidFile } from "./relaunch";
@@ -208,6 +209,18 @@ function showNotification(id: string, spec: NotificationSpec): void {
 
 // The window
 
+// Like the alarm test, this capability stays out of backend RPC and HTTP.
+ipcMain.handle("nimis:view-local-link", (event, url: unknown) => {
+  const win = mainWindow;
+  if (!win || quitting || !localLinkSender(process.platform, win.webContents, event)) {
+    throw new Error("Local links require the Mac desktop window.");
+  }
+  return viewLocalLink(url, {
+    preview: (path) => win.previewFile(path),
+    reveal: (path) => shell.showItemInFolder(path),
+  });
+});
+
 // Preview is available only to the desktop settings window. No remote or MCP route.
 ipcMain.handle("nimis:alarm-test", (event, start: boolean) => {
   if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame || quitting || process.platform !== "darwin") {
@@ -273,9 +286,11 @@ function createWindow(): void {
   });
   mainWindow.on("blur", sendWindowState);
 
+  mainWindow.webContents.on("will-navigate", (event) => event.preventDefault());
+
   // Open external links in the browser, never inside the app window.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url);
+    if (externalLinkAllowed(url)) void shell.openExternal(url);
     return { action: "deny" };
   });
 
