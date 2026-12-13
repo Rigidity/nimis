@@ -96,7 +96,11 @@ describe("thread titles", () => {
     expect(s.requests).toHaveLength(3);
   });
 
-  it.each(["KEEP", "Fix login redirect loop", "Fix login page today"])("checks %s against the limit at write time", async (reply) => {
+  it.each([
+    ["KEEP", "Fix login"],
+    ["Fix login redirect loop", "Fix login"],
+    ["Repair OAuth redirect loop", "Repair OAuth"],
+  ])("checks %s against the limit at write time", async (reply, expected) => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const t = await makeProject({ titler: {
@@ -112,7 +116,7 @@ describe("thread titles", () => {
     expect(t.thread(thread.id)!.title).toBe("Fix login redirect loop");
     release();
     await settled(t, thread.id);
-    expect(t.thread(thread.id)!.title).toBe("Fix login");
+    expect(t.thread(thread.id)!.title).toBe(expected);
   });
 
   it("cancels automatic work when disabled and still bounds explicit regeneration", async () => {
@@ -124,14 +128,21 @@ describe("thread titles", () => {
     await settled(t, thread.id);
     expect(s.aborted()).toBe(1);
     expect(t.thread(thread.id)).toMatchObject({ title: "First line", titleSource: "prompt" });
-    await t.backend.regenerateTitle(thread.id);
+    await t.backend.updateSettings({ autoTitle: true });
+    const explicit = t.backend.regenerateTitle(thread.id);
+    expect(t.backend.titlingThreads()).toContain(thread.id);
+    await t.backend.updateSettings({ autoTitle: false });
+    await explicit;
+    expect(s.aborted()).toBe(1);
     expect(t.thread(thread.id)!.title).toBe("Generated long");
   });
 
-  it("never shortens or unpins a manual title on KEEP", async () => {
-    const s = scriptedTitler(() => "KEEP");
+  it.each([
+    ["Keep this exact long human title", "KEEP"],
+    ["Fix login", "Fix login redirect"],
+  ])("keeps a manual title pinned when %s would stay unchanged", async (title, reply) => {
+    const s = scriptedTitler(() => reply);
     const t = await makeProject({ titler: s.titler });
-    const title = "Keep this exact long human title";
     const thread = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "Fix", title });
     await settled(t, thread.id);
     await t.backend.updateSettings({ titleMaxWords: 2 });

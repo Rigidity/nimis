@@ -1369,11 +1369,11 @@ export class Backend {
     for (const [key, value] of Object.entries(patch)) {
       if (key in DEFAULT_SETTINGS) this.store.setSetting(key, value);
     }
+    if (jiraSite) this.fillJiraUrls(jiraSite);
+    if (stopAt !== undefined) this.updateUsageStop();
     if (patch.autoTitle === false) {
       for (const [id, call] of this.titling) if (!call.force) this.cancelTitling(id);
     }
-    if (jiraSite) this.fillJiraUrls(jiraSite);
-    if (stopAt !== undefined) this.updateUsageStop();
     return this.getSettings();
   }
 
@@ -3007,10 +3007,10 @@ export class Backend {
       this.countTitleCost(threadId, utility.provider, reply.costUsd);
       signal.throwIfAborted();
       const candidate = parseTitleReply(reply.text, thread.title);
-      // A failed explicit regeneration must never unpin a manual title.
-      if (!candidate && thread.titleSource === "user") throw new Error("The title model kept the manual name.");
       // The limit can change while the model runs, even when it answers KEEP.
       const fitted = fitTitle(candidate ?? thread.title, this.getSettings().titleMaxWords);
+      // Neither KEEP nor a replacement shortened back to the same name should unpin a manual title.
+      if (thread.titleSource === "user" && (!candidate || fitted === thread.title)) throw new Error("The title model kept the manual name.");
       title = fitted === thread.title ? null : fitted;
       branchName = parseBranchReply(reply.text);
     } catch (err) {
