@@ -136,6 +136,10 @@ export function installHttpBridge(): void {
     listThreads: fn("listThreads"),
     reorderThreads: fn("reorderThreads"),
     createThread: fn("createThread"),
+    createAssistant: fn("createAssistant"),
+    assistantFolder: fn("assistantFolder"),
+    testNotification: fn("testNotification"),
+    startNewSession: fn("startNewSession"),
     sendMessage: fn("sendMessage"),
     getQueue: fn("getQueue"),
     updateQueuedMessage: fn("updateQueuedMessage"),
@@ -216,6 +220,8 @@ export function installHttpBridge(): void {
     updateRemoteAccess: fn("updateRemoteAccess"),
     startRemotePairing: fn("startRemotePairing"),
     revokeRemoteDevice: fn("revokeRemoteDevice"),
+    createVoiceToken: fn("createVoiceToken"),
+    revokeVoiceToken: fn("revokeVoiceToken"),
     onEvent(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

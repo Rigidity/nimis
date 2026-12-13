@@ -165,6 +165,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
     cannotRestart: config.rendererUrl ? "nimis is running from `npm run dev`, so it can't start itself again as it is. Restart `npm run dev` instead, or relaunch into a branch." : undefined,
   });
   backend = makeBackend(store, emit, { browser: main.browser, imagesDir: join(config.userData, "images"), relauncher });
+  const running = backend;
   // Models are downloaded the first time voice input is used; whisper-server starts with the first recording.
   const speech = new WhisperCppSpeech({ modelsDir: join(config.userData, "models"), emit: (state) => emit({ type: "speech-updated", state }) });
   // Read aloud's model is downloaded and loaded the first time a reply is read.
@@ -174,6 +175,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
     store,
     serveApp: config.rendererUrl ? proxyTo(config.rendererUrl) : serveStatic(config.rendererDir),
     onChange: (state) => emit({ type: "remote-access-updated", state }),
+    voice: (text, signal) => running.askAssistant(text, { signal }),
   });
   const handlers = withNotifications(
     createHandlers(backend, {
@@ -192,7 +194,6 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
   );
   void remote.start(handlers as CallTable);
 
-  const running = backend;
   const access = remote;
   return {
     handlers,

@@ -68,9 +68,11 @@ export interface FakeRunnerOptions {
  *              uses: links octo/demo#21 to the thread as "reviewing" (`mcp__nimis__link`), then
  *              lists the threads (`mcp__nimis__list_threads`), each needing approval in "Ask
  *              before tools" mode
+ * - "notify"   sends the user a phone notification with nimis's notify_user (the assistant only; the
+ *              sandbox logs it rather than sending it to ntfy), needing approval in "Ask before tools" mode
  * - "spawn"    starts two threads through nimis's own MCP tools, as a coordinator would: one in a
  *              new worktree working slowly ("slow"), and one in the project folder that calls Bash
- *              ("tool"), then sends that one a message (`mcp__nimis__create_thread`,
+ *              ("tool"), watching both, then sends that one a message (`mcp__nimis__create_thread`,
  *              `mcp__nimis__send_message`), each needing approval in "Ask before tools" mode
  * - "openpr"   opens a PR from the thread's branch with `gh pr create`, in the fake GitHub
  * - "mergepr"  merges the thread's open PR with `gh pr merge` (no number: the branch's PR), in the
@@ -92,6 +94,7 @@ export interface FakeRunnerOptions {
  * - "burn"     moves the weekly limit 30 points instead of 1, to reach the usage at which nimis stops
  *              all work (Settings.usageStopPercent)
  * - nimis's resume note (after a restart) calls Bash again, like "tool"
+ * - news from nimis that a thread it watches waits for approvals allows each (`mcp__nimis__answer_approval`)
  * - anything else gets a short echo reply
  *
  * Like the real SDK, each result lists the uuids of the messages it answered, and messages queued
@@ -495,6 +498,8 @@ export class FakeRunner implements AgentRunner {
       });
     // nimis's own notes (a PR's checks failed, say) get a plain echo, whatever trigger words they happen to contain.
     const lower = text.startsWith(NIMIS_NOTE) ? "" : text.toLowerCase();
+    // Except news that a thread it watches waits for approvals: it approves them, as a coordinator would.
+    const approvals = text.startsWith(NIMIS_NOTE) ? [...text.matchAll(/\(([\w-]+)\) is waiting for approval (\S+) to use/g)].map((m) => ({ threadId: m[1]!, approvalId: m[2]! })) : [];
     let steps = 1;
     const costBefore = this.totalCost;
     const result = (fields: Record<string, unknown>) => {
@@ -597,11 +602,28 @@ export class FakeRunner implements AgentRunner {
         }
         await wait(300);
         this.assistant([{ type: "text", text: !ran ? "OK, I won't." : outcome.failed ? `That didn't work: ${outcome.text.trim()}` : `Done: ${outcome.text.trim()}` }]);
+      } else if (approvals.length) {
+        steps++;
+        this.assistant([{ type: "text", text: "The thread I'm watching needs an approval; that's what it was asked to do, so I'll allow it." }]);
+        for (const { threadId, approvalId } of approvals) {
+          const call = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { threadId, approvalId, allow: true } };
+          this.assistant([{ type: "tool_use", id: call.id, name: "mcp__nimis__answer_approval", input: call.input }]);
+          await callTool(call.id, "mcp__nimis__answer_approval", call.input, () => this.hooks.nimis.call("answer_approval", call.input));
+        }
+        await wait(300);
+        this.assistant([{ type: "text", text: "Approved." }]);
+      } else if (/\bnotify\b/.test(lower)) {
+        steps++;
+        const call = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { title: "Parser done", message: "The parser fix is merged; nothing needs you.", priority: "default" } };
+        this.assistant([{ type: "tool_use", id: call.id, name: "mcp__nimis__notify_user", input: call.input }]);
+        await callTool(call.id, "mcp__nimis__notify_user", call.input, () => this.hooks.nimis.call("notify_user", call.input));
+        await wait(300);
+        this.assistant([{ type: "text", text: "I've let you know on your phone." }]);
       } else if (lower.includes("spawn")) {
         steps++;
         const calls = [
-          { input: { prompt: "Work slowly on the parser", title: "Parser work", workspace: "worktree" } },
-          { input: { prompt: "Run a tool to check the build", title: "Build check", workspace: "local" } },
+          { input: { prompt: "Work slowly on the parser", title: "Parser work", workspace: "worktree", watch: ["finished", "failed"] } },
+          { input: { prompt: "Run a tool to check the build", title: "Build check", workspace: "local", watch: ["finished", "failed", "needs-input"] } },
         ];
         this.assistant([{ type: "text", text: "I'll split this up between two threads." }]);
         const started: string[] = [];

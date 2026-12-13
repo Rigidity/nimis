@@ -45,6 +45,7 @@ function input(patch: Partial<PaletteInput> = {}): PaletteInput {
     newThreadFromTemplate: vi.fn(),
     templates: [],
     openSettings: vi.fn(),
+    openAssistantSettings: vi.fn(),
     openUsageHistory: vi.fn(),
     ...patch,
   };
@@ -66,6 +67,19 @@ describe("places to go", () => {
 
   it("include the performance monitor, off at first", () => {
     expect(item(input(), "perf-monitor")?.label).toBe("Show performance monitor");
+  });
+
+  it("include setting up the assistant, then opening it from anywhere but itself", () => {
+    const i = input();
+    expect(ids(i, "Go to")).toContain("assistant-setup");
+    item(i, "assistant-setup")!.run?.();
+    expect(i.openAssistantSettings).toHaveBeenCalled();
+    const assistant = thread("as", { assistant: true });
+    const there = input({ threads: [assistant, thread("a")], currentThread: thread("a") });
+    expect(ids(there, "Go to")).not.toContain("assistant-setup");
+    item(there, "assistant")!.run?.();
+    expect(there.openThread).toHaveBeenCalledWith("as");
+    expect(ids(input({ threads: [assistant], currentThread: assistant }), "Go to")).not.toContain("assistant");
   });
 });
 
@@ -89,6 +103,10 @@ describe("the thread on screen's commands", () => {
       "browser",
       "open-editor", "open-terminal", "open-finder",
     ]);
+  });
+
+  it("leave out naming and settling for the assistant", () => {
+    expect(ids(input({ currentThread: thread("as", { assistant: true }) }), "This thread")).toEqual(["snooze", "new-session", "mode", "effort", "model", "open-editor", "open-terminal", "open-finder"]);
   });
 
   it("follow the thread's state", () => {

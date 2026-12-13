@@ -45,9 +45,13 @@ export function autoSettleDefault(settings: Settings | null): boolean {
 }
 
 /** Whether the thread settles on its own once its PRs are done (see autoSettles), going by Settings once they've loaded. */
-export const threadAutoSettles = (thread: Pick<Thread, "autoSettle">, fallback: boolean) => autoSettles(thread, { autoSettleMerged: fallback });
+export const threadAutoSettles = (thread: Pick<Thread, "autoSettle" | "assistant">, fallback: boolean) => autoSettles(thread, { autoSettleMerged: fallback });
 
 export const setAutoSettle = (threadId: string, on: boolean) => window.nimis.setAutoSettle(threadId, on).catch(showError);
+
+/** Starts the assistant on a new session with the model it has; Settings → Assistant can switch it too. */
+export const startNewSession = (threadId: string) =>
+  window.nimis.startNewSession(threadId).then(() => void toast("The assistant is updating its notes; the new session starts when it's done."), showError);
 
 export const regenerateTitle = (threadId: string) => window.nimis.regenerateTitle(threadId).catch(showError);
 export const interruptThread = (threadId: string) => window.nimis.interruptThread(threadId).catch(showError);

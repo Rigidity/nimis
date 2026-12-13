@@ -7,6 +7,7 @@ import type {
   BrowserRect,
   BrowserViewport,
   ChangeSection,
+  CreateAssistantInput,
   CreateThreadInput,
   EffortLevel,
   LinkRole,
@@ -56,7 +57,7 @@ export interface HostServices {
   /** What speaks replies for Read aloud: Kokoro, or a stand-in in the fake sandbox. */
   readAloud?: ReadAloudEngine;
   /** Remote access to this nimis from paired devices (see remote.ts). */
-  remote?: Pick<RemoteAccess, "state" | "update" | "startPairing" | "revoke">;
+  remote?: Pick<RemoteAccess, "state" | "update" | "startPairing" | "revoke" | "createVoiceToken" | "revokeVoiceToken">;
 }
 
 /** The speech model Settings chose for voice input. Throws if voice input is off. */
@@ -115,6 +116,10 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     listThreads: (projectId?: string) => backend.listThreads(projectId),
     reorderThreads: (projectId: string, ids: string[]) => backend.reorderThreads(projectId, ids),
     createThread: (input: CreateThreadInput) => backend.createThread(input),
+    createAssistant: (input: CreateAssistantInput) => backend.createAssistant(input),
+    assistantFolder: async () => backend.assistantFolder(),
+    testNotification: (topic: string, token: string) => backend.testNotification(topic, token),
+    startNewSession: (threadId: string, model?: string) => backend.startNewSession(threadId, model),
     sendMessage: (threadId: string, text: string, attachments?: AttachmentUpload[]) => backend.sendMessage(threadId, text, undefined, attachments),
     getQueue: (threadId: string) => backend.getQueue(threadId),
     updateQueuedMessage: (id: string, patch: QueuedMessagePatch) => backend.updateQueuedMessage(id, patch),
@@ -214,6 +219,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     updateRemoteAccess: (patch: RemoteAccessPatch) => (host.remote ?? noRemote()).update(patch),
     startRemotePairing: () => (host.remote ?? noRemote()).startPairing(),
     revokeRemoteDevice: (id: string | null) => (host.remote ?? noRemote()).revoke(id),
+    createVoiceToken: () => (host.remote ?? noRemote()).createVoiceToken(),
+    revokeVoiceToken: () => (host.remote ?? noRemote()).revokeVoiceToken(),
     perfStats: async (): Promise<MainPerfStats> => {
       const own = perf.sample();
       const fromMain = host.mainPerf ? await host.mainPerf() : null;

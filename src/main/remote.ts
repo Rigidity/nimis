@@ -4,6 +4,8 @@
 // - It listens on 127.0.0.1 (reach it from elsewhere through `tailscale serve`, which adds HTTPS) or
 //   on the Mac's Tailscale address, never on every interface.
 // - Nothing but the pairing page answers without a paired device's cookie, not even the page's files.
+// - The voice shortcut (Siri's, on a phone) sends dictation to the assistant at POST /voice with a
+//   token of its own (Authorization: Bearer), made in Settings, that can do nothing else.
 // - A device pairs with a one-time code shown on the Mac (single use, short-lived, burned after a few
 //   wrong tries) and gets a random token, of which only a hash is stored. Revoking a device, or turning
 //   remote access off, cuts it off at once, open event streams included.
@@ -17,12 +19,16 @@ import type { AddressInfo } from "node:net";
 import { networkInterfaces } from "node:os";
 import { extname, resolve, sep } from "node:path";
 import type { BackendEvent, NimisApi, RemoteAccessPatch, RemoteAccessState, RemoteBind, RemoteDevice } from "@shared/types";
-import { eventData, openEventStream, readBody, sendJson, serveCall } from "./httpApi";
+import { BodyTooLarge, eventData, openEventStream, readBody, sendJson, serveCall } from "./httpApi";
 
 export const DEFAULT_REMOTE_PORT = 4780;
 /** Where the settings table keeps remote access's own values, outside the user's Settings. */
 const CONFIG_KEY = "remoteAccess";
 const DEVICES_KEY = "remoteDevices";
+const VOICE_KEY = "remoteVoice";
+/** Dictation is a few sentences; a voice request is refused past this. */
+const MAX_VOICE_BODY = 16 * 1024;
+const REFUSED_VOICE_TOKEN = "nimis didn't accept this shortcut's token. Make a new one in nimis: Settings, Assistant, Voice shortcut.";
 /** How long a pairing code works, and how many wrong codes use it up. */
 export const PAIRING_MS = 10 * 60_000;
 export const PAIRING_TRIES = 5;
@@ -60,6 +66,10 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   updateProject: true,
   removeProject: true,
   reorderProjects: true,
+  createAssistant: true,
+  assistantFolder: true,
+  testNotification: true,
+  startNewSession: true,
   listThreads: true,
   reorderThreads: true,
   createThread: true,
@@ -129,6 +139,8 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   updateRemoteAccess: true,
   startRemotePairing: true,
   revokeRemoteDevice: true,
+  createVoiceToken: true,
+  revokeVoiceToken: true,
   listDiskWorktrees: true,
   measureWorktree: true,
   removeDiskWorktree: true,
@@ -150,7 +162,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
 };
 
 /** The calls that answer with remote access's state. */
-const REMOTE_ACCESS_CALLS = new Set<string>(["getRemoteAccess", "updateRemoteAccess", "startRemotePairing", "revokeRemoteDevice"] satisfies ApiCall[]);
+const REMOTE_ACCESS_CALLS = new Set<string>(["getRemoteAccess", "updateRemoteAccess", "startRemotePairing", "revokeRemoteDevice", "revokeVoiceToken"] satisfies ApiCall[]);
 
 export function remoteCallAllowed(name: string): boolean {
   return Object.hasOwn(REMOTE_CALLS, name) && REMOTE_CALLS[name as ApiCall];
@@ -169,6 +181,13 @@ interface StoredDevice extends RemoteDevice {
   tokenHash: string;
 }
 
+interface StoredVoice {
+  /** SHA-256 of the token, hex. The token itself is only in the user's shortcut. */
+  tokenHash: string;
+  createdAt: number;
+  lastUsedAt: number | null;
+}
+
 /** The part of Store remote access keeps its values in. */
 export interface RemoteStore {
   getValue<T>(key: string): T | null;
@@ -181,6 +200,11 @@ export interface RemoteAccessOptions {
   serveApp(req: IncomingMessage, res: ServerResponse): void;
   /** Remote access changed; Settings pages (the Mac's and paired devices') show the new state. */
   onChange(state: RemoteAccessState): void;
+  /**
+   * Gives the assistant what was said to the voice shortcut and answers with what to say back (see
+   * Backend.askAssistant). `signal` aborts when the shortcut stops waiting. Without it, the shortcut is refused.
+   */
+  voice?: (text: string, signal: AbortSignal) => Promise<string>;
   /** The Mac's Tailscale addresses; read from its network interfaces unless given (tests). */
   tailnetAddresses?: () => string[];
   /** How often to look again for a missing Tailscale address (tests shorten it). */
@@ -302,6 +326,7 @@ export class RemoteAccess {
 
   state(): RemoteAccessState {
     const { enabled, bind, port } = this.config();
+    const voice = this.voiceToken();
     const pairing = this.pairing && this.pairing.expiresAt > this.now() ? { code: formatCode(this.pairing.code), expiresAt: this.pairing.expiresAt } : null;
     return {
       enabled,
@@ -311,7 +336,25 @@ export class RemoteAccess {
       error: enabled ? this.error : null,
       pairing,
       devices: this.devices().map(({ tokenHash: _hash, ...device }) => device),
+      voice: voice && { createdAt: voice.createdAt, lastUsedAt: voice.lastUsedAt },
     };
+  }
+
+  /** Makes the voice shortcut's token, replacing any earlier one. The token is only in this answer. */
+  createVoiceToken(): { token: string; state: RemoteAccessState } {
+    const token = randomBytes(32).toString("base64url");
+    this.options.store.setSetting(VOICE_KEY, { tokenHash: sha256(token), createdAt: this.now(), lastUsedAt: null } satisfies StoredVoice);
+    return { token, state: this.changed() };
+  }
+
+  revokeVoiceToken(): RemoteAccessState {
+    if (!this.voiceToken()) return this.state();
+    this.options.store.setSetting(VOICE_KEY, null);
+    return this.changed();
+  }
+
+  private voiceToken(): StoredVoice | null {
+    return this.options.store.getValue<StoredVoice>(VOICE_KEY);
   }
 
   async update(patch: RemoteAccessPatch): Promise<RemoteAccessState> {
@@ -517,6 +560,7 @@ export class RemoteAccess {
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const path = new URL(req.url ?? "/", "http://remote").pathname;
     if (path === "/pair") return this.pairPage(req, res);
+    if (path === "/voice") return this.voice(req, res);
 
     const device = this.authenticate(req);
     if (!device) {
@@ -561,6 +605,51 @@ export class RemoteAccess {
     if (path.startsWith("/api/")) return sendJson(res, 404, { error: "Not found." });
     if (req.method !== "GET" && req.method !== "HEAD") return sendJson(res, 405, { error: "Not allowed." });
     this.options.serveApp(req, res);
+  }
+
+  /**
+   * The voice shortcut: a POST with the voice token as a bearer token and what was said as the body
+   * (`{"text": …}`, or plain text). The answer is plain text to read aloud, errors included, since the
+   * shortcut speaks whatever comes back.
+   */
+  private async voice(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const say = (status: number, text: string) => {
+      // The shortcut may have stopped waiting.
+      if (res.destroyed || res.writableEnded) return;
+      res.writeHead(status, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+      res.end(text);
+    };
+    if (req.method !== "POST") return say(405, "Send what was said with POST.");
+    const stored = this.voiceToken();
+    const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
+    if (!stored || !bearer || !sameText(sha256(bearer), stored.tokenHash)) return say(401, REFUSED_VOICE_TOKEN);
+    if (!this.options.voice) return say(503, "This nimis can't take voice messages.");
+    let text: string;
+    try {
+      const body = await readBody(req, MAX_VOICE_BODY);
+      if (req.headers["content-type"]?.startsWith("application/json")) {
+        const parsed = JSON.parse(body) as unknown;
+        text = typeof parsed === "string" ? parsed : String((parsed as { text?: unknown } | null)?.text ?? "");
+      } else text = body;
+    } catch (err) {
+      res.shouldKeepAlive = false;
+      return say(err instanceof BodyTooLarge ? 413 : 400, err instanceof BodyTooLarge ? "That was too long to send." : "nimis couldn't read what the shortcut sent.");
+    }
+    // The token may have been turned off or replaced while the body came in.
+    const current = this.voiceToken();
+    if (!current || current.tokenHash !== stored.tokenHash) return say(401, REFUSED_VOICE_TOKEN);
+    const now = this.now();
+    if (now - (current.lastUsedAt ?? 0) >= SEEN_EVERY_MS) {
+      this.options.store.setSetting(VOICE_KEY, { ...current, lastUsedAt: now } satisfies StoredVoice);
+      this.changed();
+    }
+    const gone = new AbortController();
+    res.once("close", () => gone.abort());
+    try {
+      say(200, await this.options.voice(text, gone.signal));
+    } catch (err) {
+      say(500, err instanceof Error ? err.message : String(err));
+    }
   }
 
   private async pairPage(req: IncomingMessage, res: ServerResponse): Promise<void> {

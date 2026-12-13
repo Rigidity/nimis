@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -7,6 +7,7 @@ import {
   type ApprovalRequest,
   type AttachmentUpload,
   type BackendEvent,
+  type CreateAssistantInput,
   type CreateThreadInput,
   type EffortLevel,
   EFFORT_LEVELS,
@@ -49,9 +50,10 @@ import {
   describeUsageStop,
   type UsageStop,
   usageStopFor,
+  replyText,
 } from "@shared/types";
 import { forkPoints } from "@shared/forks";
-import { publicLink, type StoredQueuedMessage, type Store } from "./db";
+import { publicLink, type StoredQueuedMessage, type Store, type ThreadWatch } from "./db";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
 import {
@@ -98,6 +100,10 @@ import {
   type ToolCall,
 } from "./links";
 import { NIMIS_NOTE, prActivity, prActivityMessage, withKnownConflicts } from "./prActivity";
+import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
+import { ASSISTANT_TITLE, clip, defaultAssistantFolder, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
+import { speakableText } from "@shared/speakable";
+import { addToWatchNote, isWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
 import { nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import type { PromptTemplate, TemplateInput } from "@shared/templates";
@@ -109,7 +115,7 @@ import { agentInput, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
 import type { AttentionReason, ChangeSection, ChangeTotals, DiskWorktree, PrStatus, ProviderStatus, PruneResult, ThreadChanges, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
-import { checkAnswers, questionsIn, type QuestionAnswers } from "@shared/questions";
+import { checkAnswers, DISMISSED_BY_THREAD, questionsIn, type QuestionAnswers } from "@shared/questions";
 import type { AgentEvent, AgentRecord, AgentRunner, ApprovalDecision, RunnerFactory, SafetyCheck, TranscriptReader } from "./runner";
 import { createRunner as providerRunner, ProviderTitler, readTranscript } from "./providers";
 import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProviders, isProviderId, modelFits, modelLabel, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
@@ -312,6 +318,8 @@ export interface BackendOptions {
   countChangesOnStart?: boolean;
   /** Restarting nimis itself, where the host can (see relaunch.ts). Without it, relaunchApp fails. */
   relauncher?: AppRelauncher;
+  /** How notifications reach ntfy; tests and the sandbox catch them instead. */
+  fetch?: typeof fetch;
 }
 
 /** What the backend needs of the host's Relauncher. */
@@ -343,6 +351,8 @@ export const DEFAULT_SETTINGS: Settings = {
   cleanUpSettledAfterHours: 72,
   resumeOnLaunch: true,
   jiraSite: "",
+  ntfyTopic: "",
+  ntfyToken: "",
   autoLink: true,
   autoSettleMerged: DEFAULT_SETTLE_MERGED,
   notifyPrActivity: false,
@@ -401,6 +411,10 @@ function anyActive(tasks: Map<string, Task> | null | undefined): boolean {
 interface PendingApproval {
   request: ApprovalRequest;
   resolve: (result: ApprovalDecision) => void;
+  /** Which of Claude Code's safety checks asked, if one did. */
+  safetyCheck: SafetyCheck | null;
+  /** Only the user should allow it (see RunnerHooks.requestApproval). */
+  userOnly: boolean;
 }
 
 /** Where setUpWorktree starts. */
@@ -610,6 +624,24 @@ export class Backend {
   private linkCalls = new Map<string, Map<string, ToolCall>>();
   /** Threads whose agent settled them through nimis's tools: they're settled once their turn ends (see settleWhenTurnEnds). */
   private settleAfterTurn = new Set<string>();
+  /** The assistant's new sessions on their way, with the provider and model each runs on (see startNewSession). */
+  private handoffs = new Map<string, { provider: ProviderId; model: string; noteUuid: string | null }>();
+  /** Code following the events appended to threads, such as askAssistant waiting for a reply. */
+  private eventFollowers = new Set<(threadId: string, event: ThreadEvent) => void>();
+  /** News for each watcher, gathered until the end of the current task and then sent as one note (see tellWatchers). */
+  private watchNews = new Map<string, string[]>();
+  /**
+   * True while the constructor cuts off what nimis quit in the middle of: that's no news of the
+   * threads' own, and telling watchers would start their sessions at launch, before resuming is decided.
+   */
+  private launching = true;
+  /**
+   * Threads another thread's agent is stopping or settling mid-turn, with that thread's id: it doesn't
+   * need telling what it did itself (see tellWatchers). Until the stopped turn's attention check.
+   */
+  private stoppedBy = new Map<string, string>();
+  /** Threads being settled while they worked, until the attention check that follows: their watchers hear they were stopped. */
+  private cutShort = new Set<string>();
   /** The GitHub check in progress, if any (see refreshLinks), and what's been asked for since it started. */
   private refreshing: Promise<void> | null = null;
   private refreshAll = false;
@@ -777,6 +809,8 @@ export class Backend {
     this.pollInterval = options.githubPollIntervalMs ?? GITHUB_POLL_MS;
     if (this.pollInterval > 0) this.scheduleRefresh(0);
     if (options.countChangesOnStart !== false) void this.changes.countAll();
+    // After the attention checks the cut-offs above queued (see launching).
+    queueMicrotask(() => (this.launching = false));
   }
 
   /** How long to wait for a report turn (see backgroundWorkEnded). */
@@ -1297,6 +1331,15 @@ export class Backend {
       if (choice !== undefined && choice !== CUSTOM_APP && !openPresets(key).some((p) => p.id === choice)) throw new Error(`"${choice}" isn't one of the ${key}s nimis offers.`);
       if (merged[key] === CUSTOM_APP && !merged[`${key}Command`].trim()) throw new Error(`Enter the ${key} command to use, or choose one of the ${key}s offered.`);
     }
+    if (patch.ntfyTopic !== undefined) {
+      const topic = normalizeNtfyTopic(patch.ntfyTopic);
+      if (topic === null) throw new Error(`That isn't an ntfy topic. Use its address, like "https://ntfy.sh/your-topic", or just the topic's name; a user name and password go in the access token.`);
+      patch = { ...patch, ntfyTopic: topic };
+    }
+    if (patch.ntfyToken !== undefined) {
+      if (!validNtfyToken(patch.ntfyToken)) throw new Error(INVALID_TOKEN);
+      patch = { ...patch, ntfyToken: patch.ntfyToken.trim() };
+    }
     let jiraSite: string | null = null;
     if (patch.jiraSite !== undefined) {
       jiraSite = normalizeJiraSite(patch.jiraSite);
@@ -1382,6 +1425,7 @@ export class Backend {
   async addProject(input: string): Promise<Project> {
     const path = projectPath(input);
     const existing = this.store.findProjectByPath(path);
+    if (existing?.assistant) throw new Error(`${path} is the assistant's home, not a project for threads.`);
     if (existing) return this.withGitHubRepo(existing);
     if (!(await isGitRepo(path))) throw new Error(`${path} is not a git repository.`);
     const project = this.store.insertProject({ id: randomUUID(), name: basename(path), path, setupScript: "", createdAt: Date.now() });
@@ -1459,10 +1503,11 @@ export class Backend {
   }
 
   /**
-   * `fromThread` is the thread whose agent started this one through nimis's tools. With `input.fork`,
-   * the thread is a fork of another (see prepareFork), in that thread's project.
+   * `fromThread` is the thread whose agent started this one through nimis's tools, which watches it
+   * for the kinds of news in `watch` (none if it's empty). With `input.fork`, the thread is a fork of
+   * another (see prepareFork), in that thread's project.
    */
-  async createThread(input: CreateThreadInput, fromThread?: string): Promise<Thread> {
+  async createThread(input: CreateThreadInput, fromThread?: string, watch: WatchEvent[] = []): Promise<Thread> {
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A thread needs a first message.");
     const settings = this.getSettings();
@@ -1474,6 +1519,7 @@ export class Backend {
     const fork = input.fork ? await this.prepareFork(input.fork.threadId, input.fork.seq) : null;
     const project = fork?.project ?? this.store.getProject(input.projectId);
     if (!project) throw new Error("Unknown project.");
+    if (project.assistant) throw new Error("The assistant's project holds only the assistant. Start threads in another project.");
     const workspace = fork ? "worktree" : input.workspace;
     // Up to date before the thread's first links are found, so they land where they were found. A
     // stuck filesystem mustn't hold up the thread, though; detection waits for it then.
@@ -1520,6 +1566,8 @@ export class Backend {
       updatedAt: now,
       parentId: fromThread ?? null,
     });
+    // Watched from the start, so no news is missed.
+    if (fromThread && watch.length) this.store.setWatch(fromThread, id, watch, now);
     this.emit({ type: "thread-updated", thread });
     const uuid = randomUUID();
     this.appendEvent(id, { kind: "user", text: prompt, uuid, ...withAttachments(attachments) });
@@ -1537,6 +1585,245 @@ export class Backend {
       void this.autoRetitle(id);
     }
     return thread;
+  }
+
+  /**
+   * Sends the user a notification on their phone, through the ntfy topic in Settings, for the
+   * assistant (the one thread that may: see notify_user).
+   */
+  async notifyUser(fromThread: string, n: Notification): Promise<void> {
+    if (!this.mustThread(fromThread).assistant) throw new Error("Only the assistant notifies the user. Your watchers hear about your turn when it ends.");
+    const { ntfyTopic, ntfyToken } = this.getSettings();
+    if (!ntfyTopic) throw new Error("The user hasn't set up phone notifications (an ntfy topic in Settings → Notifications), so this can't reach them. Say it in your reply instead.");
+    await sendNtfy(ntfyTopic, ntfyToken, n, this.options.fetch);
+  }
+
+  /** Sends a test notification to `topic`, for the user checking Settings before saving them. */
+  async testNotification(topic: string, token: string): Promise<void> {
+    const url = normalizeNtfyTopic(topic);
+    if (!url) throw new Error(url === "" ? "Enter an ntfy topic first." : `That isn't an ntfy topic. Use its address, like "https://ntfy.sh/your-topic", or just the topic's name; a user name and password go in the access token.`);
+    await sendNtfy(url, token, { title: "nimis", message: "Notifications from your assistant will show up like this." }, this.options.fetch);
+  }
+
+  /**
+   * Sends the user's spoken message to the assistant (from the voice shortcut: see remote.ts) and waits
+   * up to `waitMs` for the turn answering it, returning its reply as text to read aloud. When the turn
+   * takes longer, the answer says so, and the reply goes to the user's phone through ntfy once it ends,
+   * if they've set that up.
+   */
+  async askAssistant(text: string, how: { waitMs?: number; signal?: AbortSignal } = {}): Promise<string> {
+    const assistant = this.store.listThreads().find((t) => t.assistant);
+    if (!assistant) throw new Error("The assistant isn't set up yet. Set it up in nimis first.");
+    const said = typeof text === "string" ? text.trim() : "";
+    if (!said) throw new Error("Nothing was said.");
+    // The message's turn: once the message is sent (now, or from the queue), the last thing said in it.
+    let sent = false;
+    let uuid = "";
+    let reply = "";
+    let ended!: (outcome: { ok: boolean; reply: string }) => void;
+    const turn = new Promise<{ ok: boolean; reply: string }>((resolve) => (ended = resolve));
+    const end = (ok: boolean) => {
+      this.eventFollowers.delete(follow);
+      ended({ ok, reply: speakableText(reply) });
+    };
+    const follow = (threadId: string, event: ThreadEvent) => {
+      if (threadId !== assistant.id) return;
+      if (event.kind === "user") {
+        if (event.uuid === uuid) sent = true;
+      } else if (!sent || ("agent" in event && event.agent)) return;
+      else if (event.kind === "reply") {
+        const words = replyText(event, "\n\n");
+        if (words.trim()) reply = words;
+      } else if (event.kind === "turn-end") {
+        // A turn the agent started itself (to report a background task, say) answers nothing.
+        if (event.answers ? event.answers.includes(uuid) : !this.stampsUuids.has(threadId)) end(event.ok);
+      } else if (event.kind === "error" && event.closes?.includes(uuid)) end(false);
+    };
+    this.eventFollowers.add(follow);
+    try {
+      uuid = this.deliverMessage(assistant.id, said, { unsnooze: true }) ?? "";
+    } catch (err) {
+      this.eventFollowers.delete(follow);
+      throw err;
+    }
+    // Sent at once: its user event came before its uuid was known.
+    if (this.store.listQueue(assistant.id).every((m) => m.id !== uuid)) sent = true;
+    let timer: NodeJS.Timeout | undefined;
+    let onAbort = () => {};
+    const outcome = await Promise.race([
+      turn,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), how.waitMs ?? VOICE_WAIT_MS);
+        // The shortcut gave up waiting: its reply goes to the phone instead.
+        onAbort = () => resolve(null);
+        how.signal?.addEventListener("abort", onAbort, { once: true });
+        if (how.signal?.aborted) resolve(null);
+      }),
+    ]);
+    clearTimeout(timer);
+    how.signal?.removeEventListener("abort", onAbort);
+    if (outcome) return voiceAnswer(outcome);
+
+    // Too long to wait for: the reply goes to the phone when it comes, unless it never does (the thread was deleted, say).
+    const giveUp = setTimeout(() => this.eventFollowers.delete(follow), VOICE_FOLLOW_UP_MS);
+    giveUp.unref();
+    const push = this.getSettings().ntfyTopic;
+    void turn.then(async (late) => {
+      clearTimeout(giveUp);
+      const { ntfyTopic, ntfyToken } = this.getSettings();
+      if (!ntfyTopic) return;
+      await sendNtfy(ntfyTopic, ntfyToken, { title: "Assistant", message: clip(voiceAnswer(late), VOICE_PUSH_CHARS) }, this.options.fetch).catch((err: unknown) =>
+        console.warn(`[nimis] Couldn't send the assistant's reply to the phone: ${errorMessage(err)}`),
+      );
+    });
+    return push ? "Working on it. I'll send the answer to your phone." : "Working on it. The answer will be in nimis.";
+  }
+
+  /**
+   * Starts the assistant on a new session (see Thread.assistant): its conversation so far is left
+   * behind, and its notes carry what matters. `model` switches it, to another provider's if it's
+   * theirs. Its current session is first asked to bring its notes up to date; once the turn answering
+   * that ends, the new session starts (see handOver), with a message saying where to pick up. A turn
+   * that fails, is stopped, or leaves background work running calls it off, and so does the session
+   * ending. Messages that arrive meanwhile wait in the queue, for the new session. With no session
+   * yet, it just switches: the user's next message starts the new one.
+   */
+  async startNewSession(threadId: string, model?: string): Promise<void> {
+    const thread = this.mustThread(threadId);
+    if (!thread.assistant) throw new Error("Only the assistant starts new sessions.");
+    if (this.handoffs.has(threadId)) throw new Error("A new session is already on its way: the assistant is updating its notes for it.");
+    // So the turn it's asked to update its notes in starts now.
+    if (isBusy(thread.status) || isSettingUp(thread.status) || this.pending.has(threadId) || this.hasActiveTasks(threadId) || this.store.listQueue(threadId).length) {
+      throw new Error("Wait for the assistant to finish what it's doing (and its queued messages) before starting a new session.");
+    }
+    const settings = this.getSettings();
+    const target = model ? threadModel({ model }, settings) : { provider: thread.provider, model: thread.model ?? PROVIDERS[thread.provider].defaultModel };
+    if (!settings.providers.includes(target.provider)) throw new Error(`${providerLabel(target.provider)} is turned off. Turn it on in Settings to run the assistant with ${agentName(target.provider)}.`);
+    this.checkUsageStop(target.provider);
+    if (!thread.sessionId && !this.runners.has(threadId)) {
+      this.handoffs.set(threadId, { ...target, noteUuid: null });
+      return this.handOver(threadId, false);
+    }
+    this.checkCanSend(thread);
+    this.checkUsageStop(thread.provider);
+    const noteUuid = this.sendNow(threadId, handoffOutNote(target.provider !== thread.provider ? agentName(target.provider) : null), []);
+    this.handoffs.set(threadId, { ...target, noteUuid });
+  }
+
+  /** Calls off the assistant's new session, saying why, and lets the messages held for it go to the current one. */
+  private callOffHandoff(threadId: string, why: string): void {
+    if (!this.handoffs.delete(threadId)) return;
+    this.appendEvent(threadId, { kind: "error", text: `The new session wasn't started: ${why} Start a new session again when it's ready.` });
+    this.drainQueue(threadId);
+  }
+
+  /**
+   * Switches the assistant to its new session. Everything that says which session it's on changes at
+   * once, before the old one has finished stopping, so nothing sent meanwhile can resume it; messages
+   * stay held until the new one has been told where to pick up (unless `tell` is false: there was no
+   * session to pick up from).
+   */
+  private async handOver(threadId: string, tell = true): Promise<void> {
+    const target = this.handoffs.get(threadId);
+    const thread = this.store.getThread(threadId);
+    if (!target || !thread || this.deleting.has(threadId)) {
+      this.handoffs.delete(threadId);
+      return;
+    }
+    // No longer the notes turn's: the session ending now is this switch, not a reason to call it off.
+    target.noteUuid = null;
+    if (target.provider !== thread.provider) this.store.setThreadProvider(threadId, target.provider);
+    this.update(threadId, { sessionId: null, model: target.model });
+    this.appendEvent(threadId, { kind: "new-session", provider: target.provider, model: target.model });
+    await this.stopRunner(threadId);
+    this.handoffs.delete(threadId);
+    if (tell && this.store.getThread(threadId) && !this.deleting.has(threadId)) {
+      const watching = this.store.watching(threadId).flatMap(({ threadId: id }) => {
+        const t = this.store.getThread(id);
+        return t ? [{ id, title: t.title, project: this.store.getProject(t.projectId)?.name ?? t.projectId, status: t.settledAt !== null ? "settled" : t.status }] : [];
+      });
+      try {
+        const current = this.mustThread(threadId);
+        this.checkCanSend(current);
+        this.checkUsageStop(current.provider);
+        this.sendNow(threadId, handoffInNote(watching), []);
+      } catch (err) {
+        this.appendEvent(threadId, { kind: "error", text: `The new session wasn't told to read its notes: ${errorMessage(err)} Tell it to when you next write to it.` });
+      }
+    }
+    this.drainQueue(threadId);
+  }
+
+  /** Where the assistant's home folder goes unless the user picks another (see defaultAssistantFolder). */
+  assistantFolder(): string {
+    return defaultAssistantFolder(this.getSettings().worktreesDir);
+  }
+
+  /**
+   * Sets up the user's assistant (see Thread.assistant): makes its home folder (a git repository with
+   * its briefing), the project for it, and its thread, in that folder. It starts with nothing to do,
+   * so nothing runs until the user writes to it. There's one; once deleted, it can be set up again,
+   * in the same project.
+   */
+  async createAssistant(input: CreateAssistantInput): Promise<Thread> {
+    if (this.store.listThreads().some((t) => t.assistant)) throw new Error("The assistant is already set up.");
+    const settings = this.getSettings();
+    const { provider, model } = threadModel({ provider: input.provider, model: input.model ?? undefined }, settings);
+    if (!settings.providers.includes(provider)) throw new Error(`${providerLabel(provider)} is turned off. Turn it on in Settings to run the assistant with ${agentName(provider)}.`);
+    let project = this.store.listProjects().find((p) => p.assistant);
+    // Its home stays where it was first made, with the notes it keeps there.
+    if (project && input.folder !== undefined && projectPath(input.folder) !== project.path) throw new Error(`The assistant's home is ${project.path}.`);
+    if (!project) {
+      const folder = projectPath(input.folder ?? this.assistantFolder());
+      this.checkAssistantFolder(folder);
+      await prepareAssistantFolder(folder);
+      // Set up twice at once: the first one won.
+      if (this.store.listProjects().some((p) => p.assistant)) throw new Error("The assistant is already set up.");
+      project = this.store.insertProject({ id: randomUUID(), name: ASSISTANT_TITLE, path: folder, setupScript: "", createdAt: Date.now(), assistant: true });
+      this.emit({ type: "projects-changed" });
+    } else {
+      await prepareAssistantFolder(project.path);
+    }
+    if (this.store.listThreads().some((t) => t.assistant)) throw new Error("The assistant is already set up.");
+    const now = Date.now();
+    const thread = this.store.insertThread({
+      id: randomUUID(),
+      projectId: project.id,
+      title: ASSISTANT_TITLE,
+      // Named by the user, so naming leaves it alone.
+      titleSource: "user",
+      titledAtTurn: 0,
+      status: "idle",
+      workspace: "local",
+      cwd: project.path,
+      worktreePath: null,
+      branch: null,
+      sessionId: null,
+      provider,
+      model,
+      permissionMode: input.permissionMode ?? settings.defaultPermissionMode,
+      effort: settings.defaultEffort,
+      costUsd: 0,
+      error: null,
+      createdAt: now,
+      updatedAt: now,
+      assistant: true,
+    });
+    this.emit({ type: "thread-updated", thread });
+    return thread;
+  }
+
+  /**
+   * Refuses a home for the assistant that would touch the user's work: one of their projects, a folder
+   * holding one (or the worktrees), where its briefing would reach every session below it, or a folder
+   * with files in it that isn't a git repository already.
+   */
+  private checkAssistantFolder(folder: string): void {
+    const inside = (path: string) => path === folder || path.startsWith(folder + sep);
+    const project = this.store.listProjects().find((p) => inside(p.path));
+    if (project) throw new Error(`${folder} ${project.path === folder ? "is" : "holds"} one of your projects (${project.name}). Pick a folder of its own for the assistant.`);
+    if (inside(projectPath(this.getSettings().worktreesDir))) throw new Error(`${folder} holds the worktrees folder. Pick a folder of its own for the assistant.`);
+    if (existsSync(folder) && !existsSync(join(folder, ".git")) && readdirSync(folder).length) throw new Error(`${folder} already has files in it. Pick an empty folder, or one that's a git repository, for the assistant.`);
   }
 
   /**
@@ -1767,13 +2054,16 @@ export class Backend {
     this.deliverMessage(threadId, text, { fromThread, uploads, unsnooze: fromThread === undefined });
   }
 
-  /** See sendMessage. `unsnooze` brings a snoozed thread back. */
-  private deliverMessage(threadId: string, text: string, how: { fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean }): void {
+  /**
+   * See sendMessage. `unsnooze` brings a snoozed thread back. Returns the uuid the message is (or,
+   * from the queue, will be) sent as, or null for an empty one.
+   */
+  private deliverMessage(threadId: string, text: string, how: { fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean }): string | null {
     const { fromThread, uploads } = how;
     const thread = this.mustThread(threadId);
     this.checkCanSend(thread);
     const trimmed = text.trim();
-    if (!trimmed && !uploads?.length) return;
+    if (!trimmed && !uploads?.length) return null;
     if (isCompactCommand(trimmed) && !capabilities(thread.provider).compact) throw new Error(`${providerLabel(thread.provider)} threads can't be compacted.`);
     this.checkUsageStop(thread.provider, fromThread);
     const attachments = saveAttachments(this.images, threadId, uploads);
@@ -1783,14 +2073,16 @@ export class Backend {
     if (thread.settledAt !== null) this.unsettleThread(threadId);
     if (thread.snoozedUntil !== null && how.unsnooze) this.unsnoozeThread(threadId);
     const waiting = this.store.listQueue(threadId).length > 0 && !this.queuePaused.has(threadId);
-    if (!this.resumes.has(threadId) && (isBusy(thread.status) || waiting)) {
-      this.store.enqueue({ id: randomUUID(), threadId, text: trimmed, attachments, createdAt: Date.now() });
+    // During the assistant's switch to a new session, messages wait for the new one (see startNewSession).
+    if (!this.resumes.has(threadId) && (isBusy(thread.status) || waiting || this.handoffs.has(threadId))) {
+      const id = randomUUID();
+      this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now() });
       this.emitQueue(threadId);
       // An idle thread whose queue is waiting on nothing (it was cut off, say) starts on it now.
       this.drainQueue(threadId);
-      return;
+      return id;
     }
-    this.sendNow(threadId, trimmed, attachments);
+    return this.sendNow(threadId, trimmed, attachments);
   }
 
   /** Throws if a message can't be sent to the thread now. */
@@ -1809,8 +2101,7 @@ export class Backend {
    * Records the message and sends it to the session: as a new turn if the thread is free, or into the
    * running turn (steering it) if not. `steer` asks Claude Code to fold it into the running turn.
    */
-  private sendNow(threadId: string, text: string, attachments: MessageAttachment[], steer = false): void {
-    const uuid = randomUUID();
+  private sendNow(threadId: string, text: string, attachments: MessageAttachment[], steer = false, uuid: string = randomUUID()): string {
     this.appendEvent(threadId, { kind: "user", text, uuid, ...withAttachments(attachments) });
     // nimis's own notes quote CI output, which can name anything.
     if (!text.startsWith(NIMIS_NOTE)) this.detectLinks(threadId, (ctx) => linksInUserText(text, ctx));
@@ -1818,6 +2109,7 @@ export class Backend {
     const held = this.resumes.get(threadId)?.held;
     if (held) held.push({ text, uuid, ...withAttachments(attachments) });
     else this.startTurn(threadId, text, uuid, 1, steer, attachments);
+    return uuid;
   }
 
   // Queue
@@ -1960,13 +2252,14 @@ export class Backend {
   private dispatchQueued(item: StoredQueuedMessage, steer = false): void {
     this.takeOffQueue(item);
     this.emitQueue(item.threadId);
-    this.sendNow(item.threadId, item.text, item.attachments, steer);
+    // Sent as the queued message's id, so whoever queued it knows it (see askAssistant).
+    this.sendNow(item.threadId, item.text, item.attachments, steer, item.id);
   }
 
   /** Sends the first queued message if the thread is free, the queue isn't paused and it isn't being edited. */
   private drainQueue(threadId: string): void {
     const thread = this.store.getThread(threadId);
-    if (!thread || this.quitting || this.queuePaused.has(threadId) || this.forcing.has(threadId)) return;
+    if (!thread || this.quitting || this.queuePaused.has(threadId) || this.forcing.has(threadId) || this.handoffs.has(threadId)) return;
     if (isBusy(thread.status) || isSettingUp(thread.status) || thread.settledAt !== null || this.resumes.has(threadId) || this.deleting.has(threadId)) return;
     const head = this.store.listQueue(threadId)[0];
     if (!head || this.queueEditing.has(head.id) || this.stopped(thread.provider)) return;
@@ -2012,11 +2305,11 @@ export class Backend {
       const created: AgentRunner = (runner = this.createRunner(thread, {
         onEvent: (event) => this.onAgentEvent(threadId, event),
         nimis: nimisMcp(this, threadId),
-        requestApproval: (toolName, input, toolUseId, reason, signal, agentId, safetyCheck) =>
+        requestApproval: (toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly) =>
           // The relaunch tool asks the user itself, once it knows what it would relaunch into (see relaunchApp).
           toolName === RELAUNCH_TOOL && !safetyCheck
             ? Promise.resolve({ allow: true, input })
-            : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck),
+            : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly),
         browser: this.options.browser && browserTools(threadId, thread.projectId, this.options.browser),
         onExit: (error) => {
           // A session stopped earlier can finish exiting after a new one has started; leave that one be.
@@ -2126,6 +2419,13 @@ export class Backend {
       if (this.settleAfterTurn.delete(threadId) && !waiting && record.ok) {
         this.settleQuietly(threadId);
         return;
+      }
+      // The turn updating the assistant's notes for its new session ended (see startNewSession).
+      const handoff = this.handoffs.get(threadId);
+      if (handoff?.noteUuid && !record.agent && record.answers?.includes(handoff.noteUuid)) {
+        if (!record.ok) this.callOffHandoff(threadId, "the turn updating the assistant's notes for it didn't finish.");
+        else if (this.hasActiveTasks(threadId)) this.callOffHandoff(threadId, "the assistant left work running in the background, which a new session would stop.");
+        else void this.handOver(threadId);
       }
       if (!waiting) {
         // A finished turn may have shown what the thread is really about, and opened or merged a PR.
@@ -2479,7 +2779,9 @@ export class Backend {
     if (this.partials.delete(threadId) && this.store.hasThread(threadId)) this.emit({ type: "thread-partial", threadId, text: null });
   }
 
-  async interruptThread(threadId: string): Promise<void> {
+  /** `fromThread` is the thread whose agent stops it, if one does. */
+  async interruptThread(threadId: string, fromThread?: string): Promise<void> {
+    this.noteStoppedBy(threadId, fromThread);
     if (this.resumes.has(threadId)) {
       // Stopped before its session was resumed: there's nothing to interrupt, only the cut-off turn to close.
       this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
@@ -2550,7 +2852,8 @@ export class Backend {
   /** Sets a title by hand, which nimis then leaves alone. An empty title hands naming back to nimis. */
   async renameThread(threadId: string, title: string): Promise<void> {
     const thread = this.mustThread(threadId);
-    const trimmed = title.trim();
+    // The assistant isn't named by nimis: a blank name gives it back its own.
+    const trimmed = title.trim() || (thread.assistant ? ASSISTANT_TITLE : "");
     if (!trimmed) return this.regenerateTitle(threadId);
     // Confirming the title as it is doesn't make it the user's.
     if (trimmed === thread.title) return;
@@ -2561,7 +2864,7 @@ export class Backend {
 
   /** Generates a new title now, replacing even one the user set, and lets nimis keep it current. */
   async regenerateTitle(threadId: string): Promise<void> {
-    this.mustThread(threadId);
+    if (this.mustThread(threadId).assistant) throw new Error("The assistant keeps the name it has; rename it to change it.");
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
     this.checkUsageStop(this.utilityModel().provider);
     await this.retitle(threadId, true);
@@ -2736,13 +3039,18 @@ export class Backend {
 
   /**
    * Marks a thread as done for now. Its session stops (cutting off a running turn and cancelling any
-   * approval), it isn't named again, and automatic cleanup may delete it once it's due.
+   * approval), it isn't named again, and automatic cleanup may delete it once it's due. `fromThread`
+   * is the thread whose agent settles it, if one does.
    */
-  async settleThread(threadId: string): Promise<void> {
+  async settleThread(threadId: string, fromThread?: string): Promise<void> {
     const thread = this.mustThread(threadId);
     if (thread.settledAt !== null) return;
+    if (thread.assistant) throw new Error("The assistant doesn't settle: it's there for good.");
     if (isSettingUp(thread.status)) throw new Error("This thread is still being set up.");
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
+    this.noteStoppedBy(threadId, fromThread);
+    // Work it's doing now is cut short, not finished: that's what its watchers hear.
+    if (isBusy(thread.status) || this.hasActiveTasks(threadId)) this.cutShort.add(threadId);
     this.cancelTitling(threadId);
     this.cleanupTried.delete(threadId);
     this.settleWaiting.delete(threadId);
@@ -2768,6 +3076,7 @@ export class Backend {
    */
   settleWhenTurnEnds(threadId: string): Promise<void> {
     const thread = this.mustThread(threadId);
+    if (thread.assistant) return this.settleThread(threadId);
     if (!isBusy(thread.status) || !this.runners.has(threadId)) return this.settleThread(threadId);
     this.settleAfterTurn.add(threadId);
     return Promise.resolve();
@@ -3221,6 +3530,7 @@ export class Backend {
     signal: AbortSignal,
     agentId?: string,
     safetyCheck: SafetyCheck | null = null,
+    userOnly = false,
   ): Promise<ApprovalDecision> {
     const answer = safetyCheck ? this.bypassAnswer(threadId) : null;
     if (answer) {
@@ -3240,13 +3550,16 @@ export class Backend {
     return new Promise((resolve) => {
       // Only the first of several approvals at once starts the thread needing the user.
       const alreadyWaiting = this.hasPendingApproval(threadId);
-      this.approvals.set(request.id, { request, resolve });
+      this.approvals.set(request.id, { request, resolve, safetyCheck, userOnly });
       signal.addEventListener("abort", () => this.settleApproval(request.id, false, "Cancelled.", false), { once: true });
       this.update(threadId, { status: "awaiting-approval" });
       // It can't go on without you, so it doesn't wait out its snooze.
       this.unsnoozeThread(threadId);
       this.emit({ type: "approval-requested", request });
       if (!alreadyWaiting) this.emit({ type: "thread-attention", threadId, reason: "approval" });
+      // Each one, since a watcher can answer each (see answerForThread).
+      const question = questionsIn(toolName, input)?.[0];
+      this.tellWatchers(threadId, question ? { kind: "question", approvalId: request.id, question: question.question } : { kind: "approval", approvalId: request.id, toolName, input });
     });
   }
 
@@ -3267,6 +3580,44 @@ export class Backend {
     this.settleApproval(id, allow, message, true);
   }
 
+  /**
+   * Answers a pending approval or question of `threadId`'s for the agent of `fromThread`, which must
+   * watch it for "needs-input" (see watchThread): allows or denies the call, or answers its questions
+   * (`answers`) or dismisses them. Its own permission mode already decided whether it could make the
+   * call that asks this, which names `threadId` so that decision can see whose it is. It can deny, but
+   * not allow, what only the user should (see userOnlyReason).
+   */
+  answerForThread(fromThread: string, threadId: string, approvalId: string, decision: { allow: boolean; message?: string; answers?: QuestionAnswers }): ApprovalRequest {
+    const pending = this.approvals.get(approvalId);
+    if (!pending || pending.request.threadId !== threadId) throw new Error("That thread has no approval or question with that id waiting. It may have been answered or cancelled already; get_thread shows what's waiting.");
+    const { request } = pending;
+    if (request.threadId === fromThread) throw new Error("A thread can't answer its own approvals or questions.");
+    const watch = this.store.watching(fromThread).find((w) => w.threadId === request.threadId);
+    if (!watch?.events.includes("needs-input")) throw new Error('Only a thread watching that thread for "needs-input" can answer its approvals and questions (watch_thread).');
+    const questions = questionsIn(request.toolName, request.input);
+    if (decision.allow && questions && decision.answers === undefined) throw new Error("Answer this question with answer_question rather than allowing it.");
+    const userOnly = decision.allow && this.userOnlyReason(pending);
+    if (userOnly) throw new Error(`Only the user can allow this: ${userOnly}. Deny it, or leave it for the user.`);
+    const updatedInput = decision.answers !== undefined ? { ...request.input, answers: checkAnswers(request.input, decision.answers) } : undefined;
+    const message = decision.allow ? undefined : questions ? DISMISSED_BY_THREAD : `Denied by the thread watching this one (${fromThread})${decision.message?.trim() ? `: ${decision.message.trim()}` : "."}`;
+    this.settleApproval(approvalId, decision.allow, message, fromThread, updatedInput);
+    return request;
+  }
+
+  /**
+   * Why only the user may allow this approval, or null if a watching thread may too: what the runner
+   * marked as theirs (their ask rules and hooks, leaving or widening a sandbox, calls that need them in
+   * person), a relaunch of nimis, and Claude Code's safety checks (writes to its settings, hooks, .git or
+   * shell config, wide removals), which can hand a thread standing permissions.
+   */
+  private userOnlyReason({ request, safetyCheck, userOnly }: PendingApproval): string | null {
+    if (userOnly) return "the user's own rules or settings ask them about it, it goes beyond the thread's sandbox, or it needs them in person";
+    if (safetyCheck === "wide-removal") return "it removes the filesystem root, the home folder or another top-level path";
+    if (safetyCheck) return "it's one of Claude Code's safety checks, which the user decides";
+    if (request.toolName === RELAUNCH_TOOL) return "relaunching nimis stops every thread and runs other code";
+    return null;
+  }
+
   /** Answers a pending AskUserQuestion call: Claude Code runs it with the answers added to its input. */
   answerQuestion(id: string, answers: QuestionAnswers): void {
     const pending = this.approvals.get(id);
@@ -3276,13 +3627,18 @@ export class Backend {
     this.settleApproval(id, true, undefined, true, { ...pending.request.input, answers: checked });
   }
 
-  /** `byUser` is false when nimis declines on its own (session ended or cancelled), which isn't a denial. */
-  private settleApproval(id: string, allow: boolean, message: string | undefined, byUser: boolean, updatedInput?: Record<string, unknown>): void {
+  /**
+   * `by` is true when the user answered, a thread's id when that thread's agent did (see
+   * answerForThread), and false when nimis declines on its own (session ended or cancelled), which
+   * isn't a denial.
+   */
+  private settleApproval(id: string, allow: boolean, message: string | undefined, by: boolean | string, updatedInput?: Record<string, unknown>): void {
     const pending = this.approvals.get(id);
     if (!pending) return;
     this.approvals.delete(id);
     const { threadId, input, toolUseId } = pending.request;
-    if (!allow && byUser) this.appendEvent(threadId, { kind: "denied", toolUseId });
+    if (typeof by === "string") this.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed: allow, byThread: by });
+    else if (!allow && by) this.appendEvent(threadId, { kind: "denied", toolUseId });
     pending.resolve(allow ? { allow: true, input: updatedInput ?? input } : { allow: false, message: message || "The user denied this tool call." });
     this.emit({ type: "approval-resolved", id, threadId });
     // A background sub-agent can ask after the turn that started it has ended; then nothing is running.
@@ -3550,10 +3906,15 @@ export class Backend {
         this.changedDuringCheck?.add(`${threadId} ${record.ref.toLowerCase()}`);
       }
       if (change === "added") this.appendEvent(threadId, { kind: "linked", link: publicLink(record) });
-      // Seen being merged or closed just now, not linked that way: that's what auto-settle waits for.
-      // Only for a PR the thread is implementing: one it's only reviewing being closed doesn't finish its work.
-      if (change === "updated" && record.kind === "github-pr" && record.role === "implementing" && OPEN_STATES.has(existing!.state) && DONE_STATES.has(record.state) && !this.uncheckedSinceSettled.get(threadId)?.has(record.ref.toLowerCase())) {
+      // Seen being merged or closed just now, not linked that way: that's what auto-settle waits for, and
+      // watchers hear about. Only for a PR the thread is implementing: one it's only reviewing being
+      // closed doesn't finish its work. Not news if it happened while the thread was settled.
+      const implementing = change === "updated" && record.kind === "github-pr" && record.role === "implementing" && !this.uncheckedSinceSettled.get(threadId)?.has(record.ref.toLowerCase());
+      if (implementing && OPEN_STATES.has(existing!.state) && DONE_STATES.has(record.state)) {
         done = true;
+        this.tellWatchers(threadId, { kind: "pr", ref: record.ref, change: record.state === "merged" ? "merged" : "closed" });
+      } else if (implementing && OPEN_STATES.has(record.state) && existing!.pr?.conflicts === false && record.pr?.conflicts === true) {
+        this.tellWatchers(threadId, { kind: "pr", ref: record.ref, change: "conflicts" });
       }
       return publicLink(record);
     });
@@ -3879,11 +4240,11 @@ export class Backend {
   }
 
   /** Sends a thread a message from nimis itself, as the user would (it isn't unsnoozed). Logs why it couldn't, if it couldn't. */
-  private sendNimisNote(threadId: string, text: string): void {
+  private sendNimisNote(threadId: string, text: string, about = "its PR"): void {
     try {
       this.deliverMessage(threadId, text, { unsnooze: false });
     } catch (err) {
-      console.warn(`[nimis] Couldn't tell thread ${threadId} about its PR: ${errorMessage(err)}`);
+      console.warn(`[nimis] Couldn't tell thread ${threadId} about ${about}: ${errorMessage(err)}`);
     }
   }
 
@@ -3911,6 +4272,127 @@ export class Backend {
     if (thread.status === "error" || this.lastTurnStopped.has(threadId)) return;
     this.appendEvent(threadId, { kind: "auto-settled", links: prs });
     this.settleQuietly(threadId);
+  }
+
+  // Watches
+
+  /**
+   * Has `watcherId` watch `watchedId` for these kinds of news (in place of any it watched for before):
+   * it hears from nimis when that thread finishes, fails or is stopped, needs an answer, or its PR is
+   * merged, closed or starts to conflict, as chosen. Refuses a watch that would make news go round in
+   * a circle (a thread watching itself, or one that hears about it), where each thread's turn on the
+   * news could end in news for the next, for ever.
+   */
+  watchThread(watcherId: string, watchedId: string, events: WatchEvent[]): void {
+    this.mustThread(watcherId);
+    this.mustThread(watchedId);
+    if (!events.length) throw new Error("Choose at least one kind of news to watch for (unwatch stops watching).");
+    if (watcherId === watchedId) throw new Error("A thread can't watch itself.");
+    if (this.watchReaches(watchedId, watcherId)) throw new Error("That thread already hears about this one (directly or through threads it watches), so watching it would send news round in a circle.");
+    this.store.setWatch(watcherId, watchedId, events, this.now());
+  }
+
+  /** Stops `watcherId` watching `watchedId`; whether it was. */
+  unwatchThread(watcherId: string, watchedId: string): boolean {
+    return this.store.removeWatch(watcherId, watchedId);
+  }
+
+  /** The threads `threadId` watches, and those watching it, with the kinds of news each watch is for. */
+  watchesOf(threadId: string): { watching: ThreadWatch[]; watchedBy: ThreadWatch[] } {
+    return { watching: this.store.watching(threadId), watchedBy: this.store.watchersOf(threadId) };
+  }
+
+  /** Whether `from` watches `to`, directly or through threads it watches. */
+  private watchReaches(from: string, to: string): boolean {
+    const seen = new Set([from]);
+    const next = [from];
+    while (next.length) {
+      for (const { threadId: id } of this.store.watching(next.pop()!)) {
+        if (id === to) return true;
+        if (!seen.has(id)) {
+          seen.add(id);
+          next.push(id);
+        }
+      }
+    }
+    return false;
+  }
+
+  /** How the turn of a thread that just stopped working ended, for its watchers. */
+  private turnNews(thread: Thread, cutShort: boolean): WatchNews {
+    const settled = thread.settledAt !== null;
+    if (thread.status === "error") return { kind: "failed", error: thread.error, settled };
+    if (cutShort || this.lastTurnStopped.has(thread.id)) return { kind: "stopped", settled };
+    // Its last message, if that's a reply: a turn that ended without one (on a tool call, say) has nothing to quote.
+    const last = this.store.listMessageEvents(thread.id, 1).at(-1)?.event;
+    return { kind: "finished", lastReply: replyText(last) || null, settled };
+  }
+
+  /**
+   * Gathers news of a thread for each thread watching it, except settled ones and ones being deleted
+   * or settling once their turn ends (they're done). It's sent once the current task ends (see
+   * sendWatchNews), so what happens at once arrives together.
+   */
+  private tellWatchers(threadId: string, news: WatchNews, except?: string): void {
+    if (this.launching) return;
+    const thread = this.store.getThread(threadId);
+    if (!thread) return;
+    const line = watchLine(thread, news);
+    const event = newsEvent(news);
+    for (const { threadId: watcherId, events } of this.store.watchersOf(threadId)) {
+      if (!events.includes(event) || watcherId === except || !this.mayHearNews(watcherId)) continue;
+      const lines = this.watchNews.get(watcherId);
+      if (lines) lines.push(line);
+      else {
+        this.watchNews.set(watcherId, [line]);
+        queueMicrotask(() => this.sendWatchNews(watcherId));
+      }
+    }
+  }
+
+  /** Remembers that `fromThread`'s agent is stopping a working thread, so it isn't told about it. */
+  private noteStoppedBy(threadId: string, fromThread: string | undefined): void {
+    const thread = this.store.getThread(threadId);
+    if (fromThread && thread && (isBusy(thread.status) || this.hasActiveTasks(threadId))) this.stoppedBy.set(threadId, fromThread);
+  }
+
+  /** Not a watcher that's done: settled, being deleted, or settling once its turn ends or its PRs are (see autoSettle). */
+  private mayHearNews(watcherId: string): boolean {
+    const watcher = this.store.getThread(watcherId);
+    return !!watcher && watcher.settledAt === null && !this.deleting.has(watcherId) && !this.settleAfterTurn.has(watcherId) && !this.settleWaiting.has(watcherId);
+  }
+
+  /**
+   * Sends a watcher the news gathered for it: added to the note already waiting in its queue if there
+   * is one, else as a message from nimis, which waits in the queue while the watcher works. News it
+   * can't take now (it's being set up, its provider's usage is stopped, say) is dropped, and logged.
+   */
+  private sendWatchNews(watcherId: string): void {
+    const lines = this.watchNews.get(watcherId);
+    this.watchNews.delete(watcherId);
+    if (!lines?.length || this.quitting || !this.mayHearNews(watcherId)) return;
+    const queue = this.store.listQueue(watcherId);
+    const last = queue.at(-1);
+    if (last && isWatchNote(last.text) && !this.queueEditing.has(last.id) && this.forcing.get(watcherId) !== last.id) {
+      this.store.updateQueuedMessage(last.id, addToWatchNote(last.text, lines), last.attachments);
+      this.emitQueue(watcherId);
+      return;
+    }
+    const text = watchNote(lines);
+    // Behind messages the user left paused, it waits with them rather than going ahead.
+    if (queue.length && this.queuePaused.has(watcherId)) {
+      try {
+        this.checkCanSend(this.mustThread(watcherId));
+        this.checkUsageStop(this.mustThread(watcherId).provider);
+      } catch (err) {
+        console.warn(`[nimis] Couldn't tell thread ${watcherId} about the threads it watches: ${errorMessage(err)}`);
+        return;
+      }
+      this.store.enqueue({ id: randomUUID(), threadId: watcherId, text, attachments: [], createdAt: Date.now() });
+      this.emitQueue(watcherId);
+      return;
+    }
+    this.sendNimisNote(watcherId, text, "the threads it watches");
   }
 
   /** Saves the Jira site nimis came across, if none is set yet, and gives links waiting for it their URLs. */
@@ -3949,6 +4431,8 @@ export class Backend {
     }
     // First, while the turn's messages are still pending: a turn cut off waiting for an approval is still busy.
     this.clearApprovals(threadId);
+    // The session ended while updating the assistant's notes for a new one (handOver's own stop has no note uuid).
+    if (this.handoffs.get(threadId)?.noteUuid) this.callOffHandoff(threadId, "the assistant's session ended before it had updated its notes.");
     // A message being sent now stays queued; whatever ended the session says what the queue does next.
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
     this.runners.delete(threadId);
@@ -3997,13 +4481,21 @@ export class Backend {
       // One whose PRs were merged while it worked settles now it's idle, rather than after the next
       // look at its links, and so doesn't call the user over first.
       this.autoSettle(threadId);
+      const stoppedBy = this.stoppedBy.get(threadId);
+      const cutShort = this.cutShort.delete(threadId);
+      this.stoppedBy.delete(threadId);
       const thread = this.store.getThread(threadId);
-      // A snoozed one is left alone until it wakes, which calls the user over then.
-      if (!thread || this.quitting || !this.mayCallOver(thread)) return;
+      if (!thread || this.quitting || this.deleting.has(threadId)) return;
       if (thread.status !== "idle" && thread.status !== "error") return;
       // Its turn is over, but work it started in the background still runs: it isn't done until that
       // ends (see backgroundWorkEnded). A failed turn needs a look now.
       if (thread.status === "idle" && this.hasActiveTasks(threadId)) return;
+      // Watchers hear even while it's snoozed (snoozing is the user putting it off, not them), and when
+      // it was settled as its turn ended (it settled itself, say).
+      // The thread that stopped or settled it knows.
+      this.tellWatchers(threadId, this.turnNews(thread, cutShort), stoppedBy);
+      // A snoozed one is left alone until it wakes, which calls the user over then.
+      if (!this.mayCallOver(thread)) return;
       this.callOver(thread, thread.status === "error" ? "failed" : "finished");
     });
   }
@@ -4050,6 +4542,7 @@ export class Backend {
     if (!this.store.hasThread(threadId)) return;
     const stored = this.store.appendEvent(threadId, event);
     this.emit({ type: "thread-event", event: stored });
+    for (const follow of this.eventFollowers) follow(threadId, event);
     return stored;
   }
 }

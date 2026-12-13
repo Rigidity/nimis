@@ -1,5 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { get, type IncomingMessage } from "node:http";
+import { get, type IncomingMessage, request } from "node:http";
 import { createConnection, createServer } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
@@ -25,7 +25,7 @@ afterEach(async () => {
   await Promise.all(running.splice(0).map((r) => r.stop()));
 });
 
-async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryMs?: number } = {}) {
+async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryMs?: number; voice?: (text: string, signal: AbortSignal) => Promise<string> } = {}) {
   const store = new Store(join(tempDir(), "nimis.db"));
   let now = 1_000_000;
   const changes: RemoteAccessState[] = [];
@@ -507,6 +507,114 @@ describe("RemoteAccess", () => {
     await call(env, "listProjects", [], cookie);
     expect(env.remote.state().devices[0].lastSeenAt).toBe(pairedAt + 61_000);
     expect(env.changes.length).toBe(changes + 1);
+  });
+
+  describe("the voice shortcut", () => {
+    const voice = (env: Env, token: string | null, body: string, type = "application/json") =>
+      fetch(`${env.base}/voice`, { method: "POST", headers: { "content-type": type, ...(token ? { authorization: `Bearer ${token}` } : {}) }, body });
+
+    it("gives the assistant what was said with the voice token, and answers with what to say back", async () => {
+      const heard: string[] = [];
+      const env = await setup({ voice: async (text) => (heard.push(text), `You said ${text}.`) });
+      await env.enable();
+      expect(env.remote.state().voice).toBeNull();
+      const { token, state } = env.remote.createVoiceToken();
+      expect(state.voice).toEqual({ createdAt: 1_000_000, lastUsedAt: null });
+      // Only its hash is kept.
+      expect(JSON.stringify(env.store.getValue("remoteVoice"))).not.toContain(token);
+
+      const res = await voice(env, token, JSON.stringify({ text: "hello there" }));
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toMatch(/^text\/plain/);
+      expect(await res.text()).toBe("You said hello there.");
+      // Plain text works too.
+      expect(await (await voice(env, token, "and this", "text/plain")).text()).toBe("You said and this.");
+      expect(heard).toEqual(["hello there", "and this"]);
+      expect(env.remote.state().voice?.lastUsedAt).toBe(1_000_000);
+    });
+
+    it("refuses a wrong, missing, replaced or revoked token, and a device's cookie", async () => {
+      const heard: string[] = [];
+      const env = await setup({ voice: async (text) => (heard.push(text), "ok") });
+      await env.enable();
+      // None made yet.
+      expect((await voice(env, "anything", "{}")).status).toBe(401);
+      const { token: first } = env.remote.createVoiceToken();
+      expect((await voice(env, null, JSON.stringify({ text: "hi" }))).status).toBe(401);
+      expect((await voice(env, `${first}x`, JSON.stringify({ text: "hi" }))).status).toBe(401);
+      const cookie = await paired(env);
+      const withCookie = await fetch(`${env.base}/voice`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ text: "hi" }) });
+      expect(withCookie.status).toBe(401);
+      // A new token replaces the first.
+      const { token: second } = env.remote.createVoiceToken();
+      expect((await voice(env, first, JSON.stringify({ text: "hi" }))).status).toBe(401);
+      expect((await voice(env, second, JSON.stringify({ text: "hi" }))).status).toBe(200);
+      expect(env.remote.revokeVoiceToken().voice).toBeNull();
+      const revoked = await voice(env, second, JSON.stringify({ text: "hi" }));
+      expect(revoked.status).toBe(401);
+      expect(await revoked.text()).toMatch(/Voice shortcut/);
+      expect(heard).toEqual(["hi"]);
+      // And the token is no key to the rest of nimis.
+      const call = await fetch(`${env.base}/api/call/listProjects`, { method: "POST", headers: { authorization: `Bearer ${second}`, "content-type": "application/json" }, body: "[]" });
+      expect(call.status).toBe(401);
+    });
+
+    it("refuses a request whose token was turned off while it came in, and tells the assistant when the shortcut stops waiting", async () => {
+      const heard: string[] = [];
+      let aborted: Promise<void> = Promise.resolve();
+      const env = await setup({
+        voice: (text, signal) => {
+          heard.push(text);
+          aborted = new Promise((resolve) => signal.addEventListener("abort", () => resolve()));
+          return new Promise<string>(() => {});
+        },
+      });
+      await env.enable();
+      const { token } = env.remote.createVoiceToken();
+      const send = (onResponse: (res: IncomingMessage) => void) => {
+        const req = request(`${env.base}/voice`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "text/plain" } }, onResponse);
+        req.on("error", () => {});
+        return req;
+      };
+
+      // Turned off between the headers and the body.
+      const status = await new Promise<number>((resolve) => {
+        const req = send((res) => resolve(res.statusCode!));
+        req.write("hel");
+        setTimeout(() => {
+          env.remote.revokeVoiceToken();
+          req.end("lo");
+        }, 50);
+      });
+      expect(status).toBe(401);
+      expect(heard).toEqual([]);
+      expect(env.remote.state().voice).toBeNull();
+
+      // A new token; the shortcut hangs up while the assistant works.
+      const { token: next } = env.remote.createVoiceToken();
+      const req = request(`${env.base}/voice`, { method: "POST", headers: { authorization: `Bearer ${next}`, "content-type": "text/plain" } });
+      req.on("error", () => {});
+      req.end("hello");
+      await waitFor(() => heard.length === 1, "the assistant hearing it");
+      req.destroy();
+      await aborted;
+    });
+
+    it("says what went wrong, as text to read out", async () => {
+      const env = await setup({
+        voice: async () => {
+          throw new Error("The assistant isn't set up yet.");
+        },
+      });
+      await env.enable();
+      const { token } = env.remote.createVoiceToken();
+      const res = await voice(env, token, JSON.stringify({ text: "hi" }));
+      expect(res.status).toBe(500);
+      expect(await res.text()).toBe("The assistant isn't set up yet.");
+      expect((await fetch(`${env.base}/voice`, { headers: { authorization: `Bearer ${token}` } })).status).toBe(405);
+      expect((await voice(env, token, "{not json")).status).toBe(400);
+      expect((await voice(env, token, "x".repeat(20_000), "text/plain")).status).toBe(413);
+    });
   });
 
   it("refuses an oversized pairing form without reading it all", async () => {

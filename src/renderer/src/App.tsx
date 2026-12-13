@@ -75,6 +75,7 @@ import { shortcutFor, shortcutLabel } from "./shortcuts";
 import { ChangeCounts, ChangesPanel, useChangesPanel } from "./ChangesPanel";
 import { type PanelChange, type PanelId, type PanelState, panelActionLabel, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelPlacement, useThreadTab } from "./panelLayout";
 import { useChangeTotals } from "./changeTotals";
+import { AssistantCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
 import { ActivitySummary } from "./ActivitySummary";
 import { useAttentionAlerts, useWindowFocused } from "./alerts";
 import { Badge } from "@/components/ui/badge";
@@ -616,21 +617,29 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
           <ContextMenuItem onSelect={() => actions.rename(t.id)}>
             <Pencil /> Rename
           </ContextMenuItem>
-          <ContextMenuItem disabled={titling} onSelect={() => void regenerateTitle(t.id)}>
-            <Sparkles /> Regenerate name
-          </ContextMenuItem>
+          {!t.assistant && (
+            <ContextMenuItem disabled={titling} onSelect={() => void regenerateTitle(t.id)}>
+              <Sparkles /> Regenerate name
+            </ContextMenuItem>
+          )}
           <SnoozeSubmenu thread={t} choices={choices} label="Snooze" />
-          <ContextMenuItem disabled={isSettingUp(t.status)} onSelect={() => void settleThread(t.id)}>
-            <CircleCheck /> Settle
-          </ContextMenuItem>
-          <AutoSettleMenuItem thread={t} fallback={autoSettle} />
+          {/* The assistant never settles. */}
+          {!t.assistant && (
+            <>
+              <ContextMenuItem disabled={isSettingUp(t.status)} onSelect={() => void settleThread(t.id)}>
+                <CircleCheck /> Settle
+              </ContextMenuItem>
+              <AutoSettleMenuItem thread={t} fallback={autoSettle} />
+            </>
+          )}
           <OpenInMenuItems threadId={t.id} apps={openApps} />
         </>
       }
       // Not on a busy thread, where a stray click would cut its turn off; the menu and header still offer it.
-      action={isSettingUp(t.status) || isBusy(t.status) ? undefined : { label: "Settle", icon: <CircleCheck />, onClick: () => void settleThread(t.id) }}
+      action={t.assistant || isSettingUp(t.status) || isBusy(t.status) ? undefined : { label: "Settle", icon: <CircleCheck />, onClick: () => void settleThread(t.id) }}
       depth={depth}
-      drag={depth > 0 ? undefined : {
+      // The assistant is pinned above the projects.
+      drag={depth > 0 || t.assistant ? undefined : {
         dragging,
         anyDragging,
         dropPlace,
@@ -763,7 +772,7 @@ function Logo({ className }: { className?: string }) {
 }
 
 export function App() {
-  const { projects, threads, approvals, titling, compacting, tasks, settings, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
+  const { projects: allProjects, threads, approvals, titling, compacting, tasks, settings, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
   useReadAloudCleanup(threads, settings);
   const sidebar = useSidebarWidth();
   const [view, setView] = useState<View>({ kind: "empty" });
@@ -790,6 +799,9 @@ export function App() {
   const searchRef = useRef<HTMLInputElement>(null);
   const found = useSearch(search);
   // Not once the last project has gone, which takes the field with it.
+  // The assistant's project only holds the assistant, which is pinned above the rest: it's no place for threads.
+  const projects = useMemo(() => allProjects.filter((p) => !p.assistant), [allProjects]);
+  const assistant = useMemo(() => threads.find((t) => t.assistant), [threads]);
   const searching = projects.length > 0 && search.trim() !== "";
   useMinuteTick();
 
@@ -850,7 +862,7 @@ export function App() {
     view.kind === "new-thread" || view.kind === "project-settings" ? projects.find((p) => p.id === view.projectId) : undefined;
 
   /** The project a new thread goes in by default: the one on screen, else the first. */
-  const defaultProjectId = currentThread?.projectId ?? currentProject?.id ?? projects[0]?.id ?? null;
+  const defaultProjectId = (currentThread?.assistant ? undefined : currentThread?.projectId) ?? currentProject?.id ?? projects[0]?.id ?? null;
   const newThread = (projectId: string, workspace: Workspace = "worktree") =>
     setView({ kind: "new-thread", projectId, workspace, request: ++newThreadRequests.current });
   // Kept for the app's lifetime, so the memoized thread view and timeline don't re-render for them.
@@ -1007,7 +1019,7 @@ export function App() {
 
   const topStrip = (
     <>
-      <ActivitySummary threads={threads} projects={projects} tasks={tasks} isSeen={isSeen} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
+      <ActivitySummary threads={threads} projects={allProjects} tasks={tasks} isSeen={isSeen} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
       <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={() => setView({ kind: "usage-history" })} />
     </>
   );
@@ -1064,8 +1076,32 @@ export function App() {
 
         {searching && (
           <nav className="flex-1 overflow-y-auto px-2 pt-2 pb-3 pointer-coarse:overscroll-none">
-            <SearchResults found={found} threads={threads} projects={projects} activeThreadId={openThreadId} onOpen={openResult} />
+            <SearchResults found={found} threads={threads} projects={allProjects} activeThreadId={openThreadId} onOpen={openResult} />
           </nav>
+        )}
+        {/* The assistant, pinned above the projects: it isn't one of them. */}
+        {assistant && (
+          <div className={cn("px-2 pt-2", searching && "hidden")}>
+            <ActiveThreadRow
+              thread={assistant}
+              repo={null}
+              titling={false}
+              active={openThreadId === assistant.id}
+              renaming={renamingId === assistant.id}
+              trailing={timeAgo(assistant.updatedAt)}
+              attention={waitingOnUser(assistant, isSeen, tasks[assistant.id])}
+              tasks={tasks[assistant.id]}
+              dragging={false}
+              anyDragging={dragging !== null}
+              acceptsDrop={false}
+              dropPlace={null}
+              snoozeChoices={snoozeChoices(settings)}
+              autoSettle={autoSettleDefault(settings)}
+              openApps={openApps}
+              actions={rowActions}
+              depth={0}
+            />
+          </div>
         )}
         <div className={cn("flex min-h-10 items-center justify-between pt-3 pr-2.5 pb-1 pl-4 text-xs font-medium text-muted-foreground", searching && "hidden")}>
           Projects
@@ -1315,7 +1351,8 @@ export function App() {
             onPlan={Object.keys(usage).length > 0}
             onSaved={setSettings}
             templates={templates}
-            projects={projects}
+            projects={allProjects}
+            threads={threads}
             section={view.section}
             onSection={(section) => setView({ kind: "settings", section })}
             onOpenThread={(threadId) => setView({ kind: "thread", threadId })}
@@ -1362,6 +1399,7 @@ export function App() {
         newThreadFromTemplate={newThreadFromTemplate}
         templates={templates}
         openSettings={() => setView({ kind: "settings" })}
+        openAssistantSettings={() => setView({ kind: "settings", section: "assistant" })}
         openUsageHistory={() => setView({ kind: "usage-history" })}
       />
       </Profiler>
@@ -1572,9 +1610,10 @@ const ThreadView = memo(function ThreadView({
   const { events, loaded } = useThreadEvents(thread.id, showError);
   // The replies it can be forked after; the latest is what the header's Fork forks from.
   const { forkSeqs, latestForkPoint } = useMemo(() => {
-    const seqs = capabilities(thread.provider).fork ? forkPoints(events).map((p) => p.seq) : [];
+    // Not the assistant: a fork would be a thread in its project, which holds only the assistant.
+    const seqs = capabilities(thread.provider).fork && !thread.assistant ? forkPoints(events).map((p) => p.seq) : [];
     return { forkSeqs: new Set(seqs), latestForkPoint: seqs.at(-1) ?? null };
-  }, [events, thread.provider]);
+  }, [events, thread.provider, thread.assistant]);
   const forkAt = useCallback((seq: number) => onFork(thread.projectId, thread.id, seq), [onFork, thread.projectId, thread.id]);
   const narrow = useNarrow();
   const browser = useBrowserPanel(thread.id);
@@ -1804,7 +1843,7 @@ const ThreadView = memo(function ThreadView({
               <AlarmClockOff />
             </IconButton>
           ))}
-        {thread.settledAt === null ? (
+        {thread.assistant ? null : thread.settledAt === null ? (
           <IconButton label="Settle thread" onClick={() => void settleThread(thread.id)} disabled={settingUp || removing}>
             <CircleCheck />
           </IconButton>
@@ -2391,10 +2430,11 @@ function ProjectSettings({ project }: { project: Project }) {
 /** The parts of the Settings page, in the order its side menu lists them. */
 const SETTINGS_SECTIONS = [
   { id: "general", label: "General", icon: SlidersHorizontal, description: "Where worktrees go and what opens them." },
+  { id: "assistant", label: "Assistant", icon: Sparkles, description: "One long-lived thread to talk to, which hands work to other threads and follows them." },
   { id: "new-threads", label: "New threads", icon: MessageSquarePlus, description: "What new threads start with. Each thread can change them." },
   { id: "threads", label: "Threads", icon: MessagesSquare, description: "Naming, snoozing and cleaning up threads." },
   { id: "github", label: "GitHub & Jira", icon: GitPullRequest, description: "Linking threads to issues, PRs and tickets, and following up on them." },
-  { id: "notifications", label: "Notifications", icon: Bell, description: "When a thread finishes, fails or asks to approve a tool call." },
+  { id: "notifications", label: "Notifications", icon: Bell, description: "When a thread needs you, and the assistant's notifications to your phone." },
   { id: "usage", label: "Usage", icon: Gauge, description: "Plan limits, and where usage went." },
   { id: "voice", label: "Voice input", icon: Mic, description: "Talk into the composer. Transcribed on this computer; recordings never leave it." },
   { id: "read-aloud", label: "Read aloud", icon: Volume2, description: "Hear replies, on this computer or your phone. Spoken on this computer; replies never leave it." },
@@ -2415,11 +2455,13 @@ function SettingsView({
   onSaved,
   templates,
   projects,
+  threads,
   section,
   onSection,
   onOpenThread,
   onOpenUsageHistory,
 }: {
+  threads: Thread[];
   settings: Settings;
   onPlan: boolean;
   onSaved: (s: Settings) => void;
@@ -2714,23 +2756,26 @@ function SettingsView({
         );
       case "notifications":
         return (
-          <Card className="gap-0 py-0">
-            <SettingRow id="alert-sound" title="Play a sound" description="Not for the thread you're looking at." compact>
-              <Checkbox id="alert-sound" checked={draft.alertSound} onCheckedChange={(v) => set("alertSound", v === true)} />
-            </SettingRow>
-            <SettingRow id="alert-bounce" title="Bounce the Dock icon" description="Once, while you're in another app. Flashes the taskbar button on Windows and Linux." compact>
-              <Checkbox id="alert-bounce" checked={draft.alertBounce} onCheckedChange={(v) => set("alertBounce", v === true)} />
-            </SettingRow>
-            <SettingRow
-              id="alert-notify"
-              title="Show a notification"
-              description="While you're in another app. Approvals can be answered from it."
-              details="An approval's has Allow and Deny (Deny and Open when it can't show the whole call); a question's and the others have Open. Click one to open its thread; it goes once you open the thread in nimis."
-              compact
-            >
-              <Checkbox id="alert-notify" checked={draft.alertNotify} onCheckedChange={(v) => set("alertNotify", v === true)} />
-            </SettingRow>
-          </Card>
+          <>
+            <Card className="gap-0 py-0">
+              <SettingRow id="alert-sound" title="Play a sound" description="Not for the thread you're looking at." compact>
+                <Checkbox id="alert-sound" checked={draft.alertSound} onCheckedChange={(v) => set("alertSound", v === true)} />
+              </SettingRow>
+              <SettingRow id="alert-bounce" title="Bounce the Dock icon" description="Once, while you're in another app. Flashes the taskbar button on Windows and Linux." compact>
+                <Checkbox id="alert-bounce" checked={draft.alertBounce} onCheckedChange={(v) => set("alertBounce", v === true)} />
+              </SettingRow>
+              <SettingRow
+                id="alert-notify"
+                title="Show a notification"
+                description="While you're in another app. Approvals can be answered from it."
+                details="An approval's has Allow and Deny (Deny and Open when it can't show the whole call); a question's and the others have Open. Click one to open its thread; it goes once you open the thread in nimis."
+                compact
+              >
+                <Checkbox id="alert-notify" checked={draft.alertNotify} onCheckedChange={(v) => set("alertNotify", v === true)} />
+              </SettingRow>
+            </Card>
+            <PhoneNotificationsCard topic={draft.ntfyTopic} token={draft.ntfyToken} onTopic={(v) => set("ntfyTopic", v)} onToken={(v) => set("ntfyToken", v)} />
+          </>
         );
       case "usage":
         return (
@@ -2839,11 +2884,20 @@ function SettingsView({
           </Card>
         );
       case "templates":
-        return <TemplatesSettings templates={templates} projects={projects} providers={settings.providers} />;
+        return <TemplatesSettings templates={templates} projects={projects.filter((p) => !p.assistant)} providers={settings.providers} />;
       case "disk":
         return <DiskCleanupCard projects={projects} onOpenThread={onOpenThread} />;
       case "remote-access":
         return <RemoteAccessCard />;
+      case "assistant": {
+        const assistant = threads.find((t) => t.assistant);
+        return (
+          <>
+            <AssistantCard settings={settings} assistant={assistant} home={projects.find((p) => p.assistant)?.path} onOpenThread={onOpenThread} />
+            {assistant && <VoiceShortcutCard />}
+          </>
+        );
+      }
       default: {
         const unhandled: never = current;
         return unhandled;

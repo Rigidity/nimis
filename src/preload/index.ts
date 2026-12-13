@@ -45,6 +45,10 @@ const api: NimisApi = {
   listThreads: call("listThreads"),
   reorderThreads: call("reorderThreads"),
   createThread: call("createThread"),
+  createAssistant: call("createAssistant"),
+  assistantFolder: call("assistantFolder"),
+  testNotification: call("testNotification"),
+  startNewSession: call("startNewSession"),
   sendMessage: call("sendMessage"),
   getQueue: call("getQueue"),
   updateQueuedMessage: call("updateQueuedMessage"),
@@ -125,6 +129,8 @@ const api: NimisApi = {
   updateRemoteAccess: call("updateRemoteAccess"),
   startRemotePairing: call("startRemotePairing"),
   revokeRemoteDevice: call("revokeRemoteDevice"),
+  createVoiceToken: call("createVoiceToken"),
+  revokeVoiceToken: call("revokeVoiceToken"),
   onEvent(listener) {
     listeners.add(listener);
     return () => listeners.delete(listener);

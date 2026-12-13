@@ -42,6 +42,7 @@ export function forkPoints(events: readonly StoredEvent[]): ForkPoint[] {
       case "auto-settled":
       case "worktree-removed":
         break;
+      case "new-session":
       case "session":
       case "compacted":
       case "task":

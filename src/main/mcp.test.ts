@@ -76,6 +76,10 @@ describe("nimis MCP server", () => {
       "get_thread",
       "create_thread",
       "send_message",
+      "watch_thread",
+      "unwatch_thread",
+      "answer_approval",
+      "answer_question",
       "interrupt_thread",
       "settle_thread",
       "unsettle_thread",
@@ -233,7 +237,7 @@ describe("steering threads", () => {
     const t = await setUp();
     // Creating the worktree fetches from origin, which here is a made-up GitHub repository.
     sh(t.repo, "remote", "remove", "origin");
-    const created = await t.json("create_thread", { prompt: "Fix the flaky test", title: "Flaky test", effort: "low", model: "claude-sonnet-5-5" });
+    const created = await t.json("create_thread", { watch: [], prompt: "Fix the flaky test", title: "Flaky test", effort: "low", model: "claude-sonnet-5-5" });
     expect(created).toMatchObject({ title: "Flaky test", project: t.project.name, status: "creating" });
     await waitFor(() => t.statusOf(created.id) === "idle", "the new thread's first turn");
     const thread = t.thread(created.id)!;
@@ -244,17 +248,17 @@ describe("steering threads", () => {
     // It says who sent it, so the new thread (and the user) can tell it isn't the user's.
     expect(t.userTexts(created.id)).toEqual([`Fix the flaky test\n\n(Sent by another nimis thread, id ${t.self}.)`]);
 
-    expect(await t.fails("create_thread", { prompt: "x", project: "nope" })).toMatch(/No project/);
+    expect(await t.fails("create_thread", { watch: [], prompt: "x", project: "nope" })).toMatch(/No project/);
     // Without a model or effort, the user's defaults.
-    const plain = await t.json("create_thread", { prompt: "Another", workspace: "local" });
+    const plain = await t.json("create_thread", { watch: [], prompt: "Another", workspace: "local" });
     expect(t.runnerThreads.find((r) => r.id === plain.id)).toMatchObject({ model: "claude-opus-5-5", effort: "medium", cwd: t.repo });
     // Empty before the note saying who sent it, so not sent.
-    expect(await t.fails("create_thread", { prompt: "  " })).toMatch(/empty/);
+    expect(await t.fails("create_thread", { watch: [], prompt: "  " })).toMatch(/empty/);
   });
 
   it("records which thread started a thread, and forgets it when that thread is deleted", async () => {
     const t = await setUp();
-    const created = await t.json("create_thread", { prompt: "Child work", workspace: "local" });
+    const created = await t.json("create_thread", { watch: [], prompt: "Child work", workspace: "local" });
     await waitFor(() => t.statusOf(created.id) === "idle", "the child's first turn");
     expect(t.thread(created.id)!.parentId).toBe(t.self);
     // Agents see it too.
@@ -274,24 +278,24 @@ describe("steering threads", () => {
     await t.backend.setPermissionMode(t.self, "acceptEdits");
     // Its own mode and anything below it are allowed.
     for (const mode of ["acceptEdits", "default", "plan"] as const) {
-      const created = await t.json("create_thread", { prompt: `in ${mode}`, workspace: "local", permissionMode: mode });
+      const created = await t.json("create_thread", { watch: [], prompt: `in ${mode}`, workspace: "local", permissionMode: mode });
       expect(created.permissionMode).toBe(mode);
       expect(t.thread(created.id)!.permissionMode).toBe(mode);
     }
     // Anything above it is refused, and nothing is started.
     const before = t.backend.listThreads().length;
     for (const mode of ["auto", "bypassPermissions"]) {
-      expect(await t.fails("create_thread", { prompt: "more", workspace: "local", permissionMode: mode })).toMatch(/"Accept edits" mode.*allows more/);
+      expect(await t.fails("create_thread", { watch: [], prompt: "more", workspace: "local", permissionMode: mode })).toMatch(/"Accept edits" mode.*allows more/);
     }
     expect(t.backend.listThreads()).toHaveLength(before);
     // Without one, the user's default, lowered to the agent's own when the default allows more.
     await t.backend.updateSettings({ defaultPermissionMode: "bypassPermissions" });
-    expect((await t.json("create_thread", { prompt: "lowered", workspace: "local" })).permissionMode).toBe("acceptEdits");
+    expect((await t.json("create_thread", { watch: [], prompt: "lowered", workspace: "local" })).permissionMode).toBe("acceptEdits");
     await t.backend.updateSettings({ defaultPermissionMode: "plan" });
-    expect((await t.json("create_thread", { prompt: "kept", workspace: "local" })).permissionMode).toBe("plan");
+    expect((await t.json("create_thread", { watch: [], prompt: "kept", workspace: "local" })).permissionMode).toBe("plan");
     // The thread's mode now, not the one it started with, is the limit.
     await t.backend.setPermissionMode(t.self, "plan");
-    expect(await t.fails("create_thread", { prompt: "edits", workspace: "local", permissionMode: "default" })).toMatch(/"Plan only" mode/);
+    expect(await t.fails("create_thread", { watch: [], prompt: "edits", workspace: "local", permissionMode: "default" })).toMatch(/"Plan only" mode/);
   });
 
   it("orders permission modes from plan to bypass", () => {
@@ -441,7 +445,7 @@ describe("steering threads", () => {
   it("won't start a thread for a thread that has stopped", async () => {
     const t = await setUp();
     await t.backend.settleThread(t.self);
-    expect(await t.fails("create_thread", { prompt: "orphan", workspace: "local" })).toMatch(/has stopped/);
+    expect(await t.fails("create_thread", { watch: [], prompt: "orphan", workspace: "local" })).toMatch(/has stopped/);
     expect(t.backend.listThreads()).toHaveLength(1);
   });
 
@@ -450,12 +454,12 @@ describe("steering threads", () => {
     // Each new thread starts the next.
     let caller = t.tools;
     for (let hop = 1; hop <= 11; hop++) {
-      const result = await caller.call("create_thread", { prompt: `step ${hop}`, workspace: "local" });
+      const result = await caller.call("create_thread", { watch: [], prompt: `step ${hop}`, workspace: "local" });
       expect(result.isError, result.content[0].text).toBeUndefined();
       caller = nimisMcp(t.backend, JSON.parse(result.content[0].text).id);
     }
     // One thread starting many.
-    for (let i = 1; i <= 11; i++) expect((await t.tools.call("create_thread", { prompt: `more ${i}`, workspace: "local" })).isError).toBeUndefined();
+    for (let i = 1; i <= 11; i++) expect((await t.tools.call("create_thread", { watch: [], prompt: `more ${i}`, workspace: "local" })).isError).toBeUndefined();
     expect(t.backend.listThreads()).toHaveLength(23);
   }, 60_000);
 
@@ -567,6 +571,8 @@ describe("the fake agent's spawn trigger", () => {
     // Each of the coordinator's nimis tool calls names the thread it started or messaged, as the timeline shows it.
     const named = buildItems(t.backend.getEvents(coordinator.id))
       .flatMap((item) => (item.kind === "tools" ? item.tools : []))
+      // It may also answer the build check's approval, once nimis tells it about it.
+      .filter((tool) => tool.name !== "mcp__nimis__answer_approval")
       .map((tool) => [tool.name, toolThreadId(tool.name, tool.input, tool.result?.text, tool.result?.isError)]);
     const buildCheck = children.find((c) => c.title === "Build check")!.id;
     const parser = children.find((c) => c.title === "Parser work")!.id;

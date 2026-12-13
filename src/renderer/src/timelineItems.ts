@@ -16,6 +16,7 @@ import {
   toolResultImages,
   usageWindowLabel,
 } from "@shared/types";
+import type { ProviderId } from "@shared/providers";
 
 export type ToolItem = {
   key: string;
@@ -28,6 +29,8 @@ export type ToolItem = {
   denied: boolean;
   /** The bypassAsks setting answered this call's safety check without asking the user. */
   auto?: "approved" | "rejected";
+  /** The thread whose agent answered this call's approval or question, as a watcher of this one may. */
+  answeredBy?: string;
 };
 
 /** A rendered row. Tool results are folded into the call they answer, and adjacent calls are grouped. */
@@ -42,6 +45,8 @@ export type Item =
   /** nimis settled the thread because its PRs were merged or closed; `links` are its PR links then. */
   | { kind: "auto-settled"; key: string; links: ThreadLink[] }
   | { kind: "worktree-removed"; key: string; path: string; branch: string | null; branchKept: boolean }
+  /** The assistant started a new session here, on this provider and model. */
+  | { kind: "new-session"; key: string; provider: ProviderId; model: string | null }
   /** `setup` is true for a failure to create or set up the worktree. */
   | { kind: "error"; key: string; text: string; setup: boolean }
   /**
@@ -153,6 +158,8 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
   const tools = new Map<string, ToolItem>();
   const denied = new Set<string>();
   const autoAnswered = new Map<string, "approved" | "rejected">();
+  /** The thread that answered each tool call, by tool-use id (see ToolItem.answeredBy). */
+  const answeredBy = new Map<string, string>();
   let stopped = false;
   let usage: PlanUsage | null = null;
   let shares: Record<string, number> = {};
@@ -217,6 +224,9 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
       case "worktree-removed":
         items.push({ kind: "worktree-removed", key, path: event.path, branch: event.branch, branchKept: event.branchKept });
         break;
+      case "new-session":
+        items.push({ kind: "new-session", key, provider: event.provider, model: event.model });
+        break;
       case "usage":
         usage = event.usage;
         shares = event.shares ?? {};
@@ -230,11 +240,13 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
       }
       case "auto-answered": {
         const auto = event.allowed ? "approved" : "rejected";
-        autoAnswered.set(event.toolUseId, auto);
+        if (event.byThread) answeredBy.set(event.toolUseId, event.byThread);
+        else autoAnswered.set(event.toolUseId, auto);
         if (!event.allowed) denied.add(event.toolUseId);
         const tool = tools.get(event.toolUseId);
         if (tool) {
-          tool.auto = auto;
+          if (event.byThread) tool.answeredBy = event.byThread;
+          else tool.auto = auto;
           if (!event.allowed) tool.denied = true;
         }
         break;
@@ -269,6 +281,8 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
             const tool: ToolItem = { key: `${key}.${i}`, id, name: block.name, input: block.input, denied: denied.has(id) };
             const auto = autoAnswered.get(id);
             if (auto) tool.auto = auto;
+            const by = answeredBy.get(id);
+            if (by) tool.answeredBy = by;
             tools.set(id, tool);
             toolOwner.set(id, parent);
             pushTool(scope, tool);

@@ -39,6 +39,7 @@ const thread: Thread = {
   forkedFrom: null,
   parentId: null,
   autoSettle: null,
+  assistant: false,
 };
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -55,12 +56,12 @@ function setup(
   const exits: (Error | null)[] = [];
   const tools = [tool("get_thread", { readOnly: true }), tool("send_message")];
   const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "Use nimis's tools.", tools }), call: async () => ({ content: [] }) };
-  const approvals: { name: string; input: Record<string, unknown>; toolUseId: string; signal: AbortSignal }[] = [];
+  const approvals: { name: string; input: Record<string, unknown>; toolUseId: string; signal: AbortSignal; userOnly?: boolean }[] = [];
   const hooks: RunnerHooks = {
     onEvent: (e) => events.push(e),
     onExit: (e) => exits.push(e),
-    requestApproval: (name, input, toolUseId, _reason, signal) => {
-      approvals.push({ name, input, toolUseId, signal });
+    requestApproval: (name, input, toolUseId, _reason, signal, _agentId, _safetyCheck, userOnly) => {
+      approvals.push({ name, input, toolUseId, signal, userOnly });
       return options.approve ? options.approve(name, input, signal) : Promise.resolve({ allow: true, input });
     },
     nimis,
@@ -188,6 +189,17 @@ describe("CodexRunner", () => {
     expect(approvals).toEqual([expect.objectContaining({ name: "Bash", input: { command: "rm -rf dist" }, toolUseId: "c1" })]);
     expect(records()).toContainEqual(expect.objectContaining({ kind: "reply", blocks: [{ type: "tool", id: "c1", name: "Bash", input: { command: "rm -rf dist" } }] }));
     await runner.stop();
+  });
+
+  it("leaves to the user only what goes beyond the sandbox: every ask in Auto and Plan, and widening it", async () => {
+    for (const [mode, userOnly] of [["default", false], ["acceptEdits", false], ["auto", true], ["plan", true]] as const) {
+      const { server, runner, approvals } = setup({ thread: { permissionMode: mode } });
+      await tick();
+      await server.request("item/commandExecution/requestApproval", { threadId: "codex-thread", itemId: "c1", command: "ls" }).answer;
+      await server.request("item/permissions/requestApproval", { threadId: "codex-thread", itemId: "x", permissions: {} }).answer;
+      expect(approvals.map((a) => [a.name, a.userOnly])).toEqual([["Bash", userOnly], ["RequestPermissions", true]]);
+      await runner.stop();
+    }
   });
 
   it("withdraws an approval Codex settled by itself, and those left open when the turn ends", async () => {

@@ -1,5 +1,5 @@
 // Read aloud's text: a reply's markdown made into what's worth hearing, and cut into the pieces the
-// speech model speaks one at a time. Kept free of React so it can be unit tested.
+// speech model speaks one at a time. Shared: the voice shortcut (Backend.askAssistant) answers with it too.
 
 /**
  * A reply's markdown as plain text to listen to: code blocks and tables are named rather than read

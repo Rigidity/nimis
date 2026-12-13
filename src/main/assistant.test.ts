@@ -1,0 +1,340 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { makeBackend, makeClone, tempDir, waitFor } from "../test/helpers";
+import { PROVIDERS } from "@shared/providers";
+import { autoSettles } from "@shared/types";
+import { speakableText } from "@shared/speakable";
+import { replyText } from "@shared/types";
+import { ASSISTANT_BRIEFING } from "./assistant";
+import { nimisMcp } from "./mcp";
+
+async function setUp() {
+  const dir = tempDir();
+  const { clone } = makeClone(dir);
+  /** What reached ntfy: each request's address and JSON body. */
+  const sent: { url: string; body: Record<string, unknown> }[] = [];
+  const fetch: typeof globalThis.fetch = async (url, init) => {
+    sent.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+    return new Response("{}", { status: 200 });
+  };
+  const t = await makeBackend(dir, { backend: { fetch } });
+  const project = await t.backend.addProject(clone);
+  const call = async (from: string, name: Parameters<ReturnType<typeof nimisMcp>["call"]>[0], input: Record<string, unknown> = {}) => {
+    const result = await nimisMcp(t.backend, from).call(name, input);
+    return { text: result.content[0].text, error: result.isError === true };
+  };
+  const idle = (id: string) => t.statusOf(id) === "idle" && !t.backend.getQueue(id).items.length;
+  return { ...t, dir, project, call, idle, sent };
+}
+
+describe("the assistant", () => {
+  it("is set up with a home folder of its own, a project for it, and a thread that waits for the user", async () => {
+    const t = await setUp();
+    const folder = t.backend.assistantFolder();
+    expect(folder).toBe(join(t.dir, "assistant"));
+    const assistant = await t.backend.createAssistant({ model: "sonnet", permissionMode: "acceptEdits" });
+
+    // Its home: a git repository of its own, with its briefing for either agent.
+    expect(existsSync(join(folder, ".git"))).toBe(true);
+    expect(readFileSync(join(folder, "CLAUDE.md"), "utf8")).toBe(ASSISTANT_BRIEFING);
+    expect(readFileSync(join(folder, "AGENTS.md"), "utf8")).toBe(ASSISTANT_BRIEFING);
+
+    const project = t.backend.listProjects().find((p) => p.id === assistant.projectId)!;
+    expect(project).toMatchObject({ name: "Assistant", path: folder, assistant: true });
+    expect(assistant).toMatchObject({ assistant: true, title: "Assistant", workspace: "local", cwd: folder, status: "idle", permissionMode: "acceptEdits", provider: "claude" });
+    // Nothing runs until the user writes to it.
+    expect(t.backend.getEvents(assistant.id)).toEqual([]);
+    expect(t.runnersCreated()).toBe(0);
+
+    // There's one.
+    await expect(t.backend.createAssistant({})).rejects.toThrow(/already set up/);
+
+    // Talking to it runs a turn in its home, and naming leaves its title alone.
+    t.backend.sendMessage(assistant.id, "hello");
+    await waitFor(() => t.results(assistant.id).length > 0 && t.idle(assistant.id), "its first turn");
+    expect(t.runnerThreads.at(-1)?.cwd).toBe(folder);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(t.thread(assistant.id)?.title).toBe("Assistant");
+    t.backend.shutdown();
+  });
+
+  it("never settles, by the user, an agent or its PRs, and holds no other threads", async () => {
+    const t = await setUp();
+    const assistant = await t.backend.createAssistant({});
+    await expect(t.backend.settleThread(assistant.id)).rejects.toThrow(/doesn't settle/);
+    expect(autoSettles(t.thread(assistant.id)!, { autoSettleMerged: true })).toBe(false);
+
+    const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => t.results(other.id).length > 0 && t.idle(other.id), "the other thread's turn");
+    expect(await t.call(other.id, "settle_thread", { threadId: assistant.id })).toMatchObject({ error: true, text: expect.stringMatching(/doesn't settle/) });
+    // Nor by itself, idle or in the middle of a turn (where a thread settling itself waits for the turn to end).
+    expect(await t.call(assistant.id, "settle_thread", { threadId: assistant.id })).toMatchObject({ error: true, text: expect.stringMatching(/doesn't settle/) });
+    t.backend.sendMessage(assistant.id, "slow");
+    await waitFor(() => t.statusOf(assistant.id) === "running", "its turn to start");
+    expect(await t.call(assistant.id, "settle_thread", { threadId: assistant.id })).toMatchObject({ error: true, text: expect.stringMatching(/doesn't settle/) });
+    await waitFor(() => t.idle(assistant.id), "its turn to end");
+    expect(t.thread(assistant.id)?.settledAt).toBeNull();
+
+    // Its project is no place for threads, and agents aren't shown it.
+    await expect(t.backend.createThread({ projectId: assistant.projectId, prompt: "hi", workspace: "local" })).rejects.toThrow(/only the assistant/);
+    const projects = JSON.parse((await t.call(other.id, "list_projects")).text) as { id: string }[];
+    expect(projects.map((p) => p.id)).toEqual([t.project.id]);
+    expect(JSON.parse((await t.call(other.id, "get_thread", { threadId: assistant.id })).text)).toMatchObject({ assistant: true });
+    expect(await t.call(other.id, "create_thread", { project: "Assistant", prompt: "hi", workspace: "local", watch: [] })).toMatchObject({ error: true, text: expect.stringMatching(/No project is/) });
+    await expect(t.backend.addProject(t.thread(assistant.id)!.cwd)).rejects.toThrow(/the assistant's home/);
+
+    // Its name is its own: a blank one gives it back, and nimis doesn't name it.
+    await t.backend.renameThread(assistant.id, "Jarvis");
+    await t.backend.renameThread(assistant.id, "  ");
+    expect(t.thread(assistant.id)).toMatchObject({ title: "Assistant", titleSource: "user" });
+    await expect(t.backend.regenerateTitle(assistant.id)).rejects.toThrow(/keeps the name/);
+    t.backend.shutdown();
+  });
+
+  it("can be set up again once deleted, in the same home, keeping a briefing the user changed", async () => {
+    const t = await setUp();
+    const first = await t.backend.createAssistant({});
+    const folder = t.backend.listProjects().find((p) => p.assistant)!.path;
+    writeFileSync(join(folder, "CLAUDE.md"), "Be brief.\n");
+    await t.backend.deleteThread(first.id, false);
+    // Its home stays where it was made.
+    await expect(t.backend.createAssistant({ folder: join(t.dir, "elsewhere") })).rejects.toThrow(/home is/);
+    const second = await t.backend.createAssistant({});
+    expect(second.projectId).toBe(first.projectId);
+    expect(second.cwd).toBe(folder);
+    expect(readFileSync(join(folder, "CLAUDE.md"), "utf8")).toBe("Be brief.\n");
+    t.backend.shutdown();
+  });
+
+  it("won't make its home in one of the user's projects, or run with a provider that's off", async () => {
+    const t = await setUp();
+    await expect(t.backend.createAssistant({ folder: t.project.path })).rejects.toThrow(/is one of your projects/);
+    // A folder holding a project would put its briefing in every session there.
+    await expect(t.backend.createAssistant({ folder: t.dir })).rejects.toThrow(/holds one of your projects/);
+    const full = join(t.dir, "full");
+    mkdirSync(full);
+    writeFileSync(join(full, "notes.txt"), "mine");
+    await expect(t.backend.createAssistant({ folder: full })).rejects.toThrow(/already has files/);
+    expect(existsSync(join(full, ".git"))).toBe(false);
+    await expect(t.backend.createAssistant({ provider: "codex" })).rejects.toThrow(/turned off/);
+    expect(t.backend.listProjects().filter((p) => p.assistant)).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("notifies the user on their phone through ntfy, when it chooses to; no other thread can", async () => {
+    const t = await setUp();
+    const assistant = await t.backend.createAssistant({});
+    const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => t.results(other.id).length > 0 && t.idle(other.id), "the other thread's turn");
+    const tools = (id: string) => nimisMcp(t.backend, id).server().tools.map((tool) => tool.name);
+    expect(tools(assistant.id)).toContain("notify_user");
+    expect(tools(other.id)).not.toContain("notify_user");
+
+    // Not set up yet: the assistant is told to say it in its reply instead.
+    expect(await t.call(assistant.id, "notify_user", { message: "Done." })).toMatchObject({ error: true, text: expect.stringMatching(/hasn't set up phone notifications/) });
+    await expect(t.backend.updateSettings({ ntfyTopic: "not a topic" })).rejects.toThrow(/isn't an ntfy topic/);
+    await expect(t.backend.updateSettings({ ntfyToken: "tk one" })).rejects.toThrow(/access token has spaces/);
+    await t.backend.updateSettings({ ntfyTopic: "jarvis-7f3k", ntfyToken: "tk_1" });
+    expect(t.backend.getSettings().ntfyTopic).toBe("https://ntfy.sh/jarvis-7f3k");
+
+    expect(await t.call(assistant.id, "notify_user", { title: "Parser", message: "The fix is merged.", priority: "high" })).toEqual({ error: false, text: "Sent." });
+    expect(t.sent).toEqual([{ url: "https://ntfy.sh/", body: { topic: "jarvis-7f3k", title: "Parser", message: "The fix is merged.", priority: 4 } }]);
+    expect(await t.call(other.id, "notify_user", { message: "Hi" })).toMatchObject({ error: true, text: expect.stringMatching(/Only the assistant/) });
+    expect(t.sent).toHaveLength(1);
+
+    // Settings' test goes to the topic typed, saved or not.
+    await t.backend.testNotification("https://ntfy.example.com/other", "");
+    expect(t.sent[1]).toMatchObject({ url: "https://ntfy.example.com/", body: { topic: "other" } });
+    await expect(t.backend.testNotification("", "")).rejects.toThrow(/Enter an ntfy topic/);
+    t.backend.shutdown();
+  });
+
+  describe("the voice shortcut", () => {
+    const lastReply = (t: Awaited<ReturnType<typeof setUp>>, id: string) => {
+      const replies = t.backend.getEvents(id).flatMap((e) => (e.event.kind === "reply" && !e.event.agent && replyText(e.event).trim() ? [replyText(e.event, "\n\n")] : []));
+      return speakableText(replies.at(-1) ?? "");
+    };
+
+    it("sends what was said to the assistant and answers with its reply, to read aloud", async () => {
+      const t = await setUp();
+      await expect(t.backend.askAssistant("hello")).rejects.toThrow(/isn't set up/);
+      const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      await expect(t.backend.askAssistant("   ")).rejects.toThrow(/Nothing was said/);
+
+      const answer = await t.backend.askAssistant("  hello  ");
+      expect(t.backend.getEvents(assistant.id).find((e) => e.event.kind === "user")?.event).toMatchObject({ text: "hello" });
+      expect(answer).toBe(lastReply(t, assistant.id));
+      expect(answer.length).toBeGreaterThan(0);
+      t.backend.shutdown();
+    });
+
+    it("waits for a message queued behind a running turn, and answers with that message's reply", async () => {
+      const t = await setUp();
+      const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      t.backend.sendMessage(assistant.id, "slow");
+      await waitFor(() => t.statusOf(assistant.id) === "running", "a slow turn");
+      const answer = await t.backend.askAssistant("hello", { waitMs: 30_000 });
+      const texts = t.backend.getEvents(assistant.id).flatMap((e) => (e.event.kind === "user" ? [e.event.text] : []));
+      expect(texts).toEqual(["slow", "hello"]);
+      expect(answer).toBe(lastReply(t, assistant.id));
+      t.backend.shutdown();
+    }, 20_000);
+
+    it("answers at once when the session dies, and tells apart messages that say the same thing", async () => {
+      const t = await setUp();
+      const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      expect(await t.backend.askAssistant("crash", { waitMs: 10_000 })).toMatch(/didn't finish/);
+
+      // The same words already waiting in the queue: the shortcut's answer is its own message's reply.
+      await waitFor(() => t.statusOf(assistant.id) !== "running", "the crash to settle");
+      t.backend.sendMessage(assistant.id, "slow");
+      await waitFor(() => t.statusOf(assistant.id) === "running", "a slow turn");
+      t.backend.sendMessage(assistant.id, "tool");
+      const answer = t.backend.askAssistant("tool", { waitMs: 30_000 }).then(() => t.backend.getEvents(assistant.id).length);
+      expect(t.backend.getQueue(assistant.id).items.map((m) => m.text)).toEqual(["tool", "tool"]);
+      const seen = await answer;
+      const events = t.backend.getEvents(assistant.id).map((e) => e.event);
+      const lastTool = events.findLastIndex((e) => e.kind === "user" && e.text === "tool");
+      const own = events[lastTool]!.kind === "user" ? (events[lastTool] as { uuid?: string }).uuid : undefined;
+      const answeredAt = events.findIndex((e) => e.kind === "turn-end" && !e.agent && !!own && !!e.answers?.includes(own));
+      // It answered once its own message's turn had ended, not the first "tool"'s.
+      expect(answeredAt).toBeGreaterThan(lastTool);
+      expect(answeredAt).toBeLessThan(seen);
+      t.backend.shutdown();
+    }, 30_000);
+
+    it("says it's working on a long turn, and sends the reply to the phone when it ends", async () => {
+      const t = await setUp();
+      const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      expect(await t.backend.askAssistant("slow", { waitMs: 100 })).toBe("Working on it. The answer will be in nimis.");
+      await waitFor(() => t.idle(assistant.id), "the slow turn");
+      expect(t.sent).toEqual([]);
+
+      await t.backend.updateSettings({ ntfyTopic: "nimis-test" });
+      expect(await t.backend.askAssistant("slow again", { waitMs: 100 })).toBe("Working on it. I'll send the answer to your phone.");
+      await waitFor(() => t.sent.length === 1, "the reply on the phone");
+      expect(t.sent[0]!.body).toMatchObject({ topic: "nimis-test", title: "Assistant", message: lastReply(t, assistant.id) });
+      t.backend.shutdown();
+    }, 30_000);
+  });
+
+  describe("new sessions", () => {
+    const userTexts = (t: Awaited<ReturnType<typeof setUp>>, id: string) => t.backend.getEvents(id).flatMap((e) => (e.event.kind === "user" ? [e.event.text] : []));
+
+    it("has the old session update its notes, then starts a new one that's told where to pick up", async () => {
+      const t = await setUp();
+      const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      t.backend.sendMessage(assistant.id, "hello");
+      await waitFor(() => t.results(assistant.id).length === 1 && t.idle(assistant.id), "its first turn");
+      const oldSession = t.thread(assistant.id)!.sessionId;
+      expect(oldSession).not.toBeNull();
+      // It hears about a thread it watches, which the new session is told about.
+      const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" }, assistant.id, ["finished"]);
+      await waitFor(() => t.results(worker.id).length > 0 && t.idle(worker.id) && t.idle(assistant.id), "the worker's turn and its news");
+      const turnsBefore = t.results(assistant.id).length;
+
+      await t.backend.startNewSession(assistant.id);
+      await expect(t.backend.startNewSession(assistant.id)).rejects.toThrow(/already on its way/);
+      await waitFor(() => t.backend.getEvents(assistant.id).some((e) => e.event.kind === "new-session"), "the new session");
+      await waitFor(() => t.results(assistant.id).length === turnsBefore + 2 && t.idle(assistant.id), "the new session's first turn");
+
+      const texts = userTexts(t, assistant.id);
+      expect(texts.at(-2)).toMatch(/starting a new session for you\. .*notes\//);
+      expect(texts.at(-1)).toMatch(/this is a new session for you/);
+      expect(texts.at(-1)).toContain(`(${worker.id})`);
+      // The notes' turn ran on the old session; the new one started without it.
+      const events = t.backend.getEvents(assistant.id).map((e) => e.event);
+      const at = (match: (e: (typeof events)[number]) => boolean) => events.findIndex(match);
+      const out = at((e) => e.kind === "user" && /starting a new session/.test(e.text));
+      const divider = at((e) => e.kind === "new-session");
+      const into = at((e) => e.kind === "user" && /this is a new session/.test(e.text));
+      expect(out).toBeGreaterThan(-1);
+      expect(events.slice(out, divider).some((e) => e.kind === "turn-end")).toBe(true);
+      expect(divider).toBeLessThan(into);
+      expect(t.runnerThreads.at(-1)).toMatchObject({ id: assistant.id, sessionId: null });
+      expect(t.thread(assistant.id)!.sessionId).not.toBe(oldSession);
+      t.backend.shutdown();
+    });
+
+    it("can switch the assistant to another provider, and only for the assistant, when it's idle", async () => {
+      const t = await setUp();
+      await t.backend.updateSettings({ providers: ["claude", "codex"] });
+      const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      // No session yet: it switches at once, with nothing to hand over, and starts no turn.
+      await t.backend.startNewSession(assistant.id, PROVIDERS.codex.defaultModel);
+      expect(t.thread(assistant.id)?.provider).toBe("codex");
+      expect(t.backend.getEvents(assistant.id).map((e) => e.event)).toEqual([{ kind: "new-session", provider: "codex", model: PROVIDERS.codex.defaultModel }]);
+      expect(t.runnersCreated()).toBe(0);
+      // The user's next message starts it.
+      t.backend.sendMessage(assistant.id, "hello");
+      await waitFor(() => t.results(assistant.id).length === 1 && t.idle(assistant.id), "the new session's first turn");
+      // (The fake agent then reports a model of its own, as a session does.)
+      expect(t.runnerThreads.at(-1)).toMatchObject({ provider: "codex", model: PROVIDERS.codex.defaultModel, sessionId: null });
+
+      t.backend.sendMessage(assistant.id, "slow");
+      await waitFor(() => t.statusOf(assistant.id) === "running", "a slow turn");
+      await expect(t.backend.startNewSession(assistant.id)).rejects.toThrow(/Wait for the assistant/);
+      await waitFor(() => t.idle(assistant.id), "the slow turn");
+      await t.backend.updateSettings({ providers: ["codex"] });
+      await expect(t.backend.startNewSession(assistant.id, "sonnet")).rejects.toThrow(/turned off/);
+
+      const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+      await expect(t.backend.startNewSession(other.id)).rejects.toThrow(/Only the assistant/);
+      t.backend.shutdown();
+    });
+
+    it("is called off when the turn updating its notes is stopped", async () => {
+      const t = await setUp();
+      const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      t.backend.sendMessage(assistant.id, "hello");
+      await waitFor(() => t.results(assistant.id).length === 1 && t.idle(assistant.id), "its first turn");
+      await t.backend.startNewSession(assistant.id);
+      await t.backend.interruptThread(assistant.id);
+      await waitFor(() => t.idle(assistant.id), "the stopped turn");
+      await new Promise((r) => setTimeout(r, 100));
+      expect(t.eventKinds(assistant.id)).not.toContain("new-session");
+      expect(t.backend.getEvents(assistant.id).some((e) => e.event.kind === "error" && /wasn't started/.test(e.event.text))).toBe(true);
+      // And can be asked for again.
+      await t.backend.startNewSession(assistant.id);
+      await waitFor(() => t.eventKinds(assistant.id).includes("new-session"), "the new session");
+      t.backend.shutdown();
+    });
+
+    it("is called off when the session ends before the notes are updated", async () => {
+      const t = await setUp();
+      const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      t.backend.sendMessage(assistant.id, "hello");
+      await waitFor(() => t.results(assistant.id).length === 1 && t.idle(assistant.id), "its first turn");
+      await t.backend.startNewSession(assistant.id);
+      // The session dies mid-turn, as a crashed CLI's does.
+      (t.runners.at(-1) as unknown as { crash(): void }).crash();
+      await waitFor(() => t.backend.getEvents(assistant.id).some((e) => e.event.kind === "error" && /ended before it had updated its notes/.test(e.event.text)), "the call-off");
+      await new Promise((r) => setTimeout(r, 100));
+      expect(t.eventKinds(assistant.id)).not.toContain("new-session");
+      t.backend.shutdown();
+    });
+
+    it("holds messages sent while the notes are updated for the new session", async () => {
+      const t = await setUp();
+      const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      t.backend.sendMessage(assistant.id, "hello");
+      await waitFor(() => t.results(assistant.id).length === 1 && t.idle(assistant.id), "its first turn");
+      await t.backend.startNewSession(assistant.id);
+      t.backend.sendMessage(assistant.id, "and then this");
+      expect(t.backend.getQueue(assistant.id).items).toHaveLength(1);
+      await waitFor(() => t.results(assistant.id).length === 4 && t.idle(assistant.id), "the held message's turn");
+
+      const events = t.backend.getEvents(assistant.id).map((e) => e.event);
+      const divider = events.findIndex((e) => e.kind === "new-session");
+      const into = events.findIndex((e) => e.kind === "user" && /this is a new session/.test(e.text));
+      const held = events.findIndex((e) => e.kind === "user" && e.text === "and then this");
+      expect(divider).toBeGreaterThan(-1);
+      expect(into).toBeGreaterThan(divider);
+      expect(held).toBeGreaterThan(into);
+      // Both ran on the new session's runner.
+      expect(t.runnerThreads.at(-1)).toMatchObject({ id: assistant.id, sessionId: null });
+      t.backend.shutdown();
+    });
+  });
+});

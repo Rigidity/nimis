@@ -101,6 +101,7 @@ const remote = new RemoteAccess({
   store,
   serveApp: (req, res) => vite.middlewares(req, res),
   onChange: (state) => emit({ type: "remote-access-updated", state }),
+  voice: (text, signal) => backend.askAssistant(text, { signal }),
 });
 const github = args.fake ? new FakeGitHub({ seed: true }) : undefined;
 if (args.fake) useFakeTranscriptFile(join(dir, "fake-transcripts.json"));
@@ -109,13 +110,19 @@ if (args.fake) useFakeTranscriptFile(join(dir, "fake-transcripts.json"));
 const browser = new FakeBrowserHost((threadId, state) => emit({ type: "browser-updated", threadId, state }));
 // Only the fake sandbox can relaunch, and only pretend to (see fakeRelaunch.ts); the real one has nothing to relaunch.
 const relauncher = args.fake ? fakeRelauncher(join(dir, "relaunch"), root, join(dir, "nimis.db"), (state) => emit({ type: "relaunch-updated", state })) : undefined;
+/** With the fake agent, phone notifications are logged here rather than sent to ntfy. */
+const logNotification: typeof fetch = async (url, init) => {
+  console.log(`nimis sandbox: notification for ${String(url)}: ${String(init?.body)}`);
+  return new Response("{}", { status: 200 });
+};
+
 const backend = new Backend(
   store,
   emit,
   args.fake ? (thread, hooks) => new FakeRunner(thread, hooks, { plan: !args["api-key"], github, browseUrl: `${url}/browser-demo/` }) : undefined,
   args.fake ? new FakeTitler() : undefined,
   github,
-  { browser, imagesDir: join(dir, "images"), relauncher, ...(args.fake ? { githubPollIntervalMs: 10_000, readTranscript: readFakeTranscript, findAgent: () => "fake agent" } : {}) },
+  { browser, imagesDir: join(dir, "images"), relauncher, ...(args.fake ? { githubPollIntervalMs: 10_000, readTranscript: readFakeTranscript, findAgent: () => "fake agent", fetch: logNotification } : {}) },
 );
 
 // Keep sandbox worktrees inside the sandbox folder unless the user changed the setting.

@@ -1,0 +1,269 @@
+import { BellRing, Copy, KeyRound, Mic, RotateCcw, Sparkles } from "lucide-react";
+import { useEffect, useState } from "react";
+import { providerLabel } from "@shared/providers";
+import { type PermissionMode, type RemoteAccessState, type Settings, type Thread } from "@shared/types";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { toast } from "sonner";
+import { errorText, showError } from "./errors";
+import { timeAgoPhrase } from "./time";
+import { ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
+
+/**
+ * Settings → Assistant: sets up the user's long-lived assistant (see Thread.assistant), or, once it's
+ * there, says where it lives and opens it.
+ */
+/** `home`: the assistant's home folder, once it has one (it stays there, even when the assistant is deleted and set up again). */
+export function AssistantCard({ settings, assistant, home, onOpenThread }: { settings: Settings; assistant: Thread | undefined; home: string | undefined; onOpenThread: (threadId: string) => void }) {
+  const [model, setModel] = useState(settings.defaultModel);
+  const [mode, setMode] = useState<PermissionMode>(settings.defaultPermissionMode);
+  const [folder, setFolder] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [sessionModel, setSessionModel] = useState(assistant?.model ?? settings.defaultModel);
+
+  useEffect(() => {
+    if (!assistant && !home) void window.nimis.assistantFolder().then((f) => setFolder((typed) => typed || f));
+  }, [assistant, home]);
+
+  if (assistant) {
+    const startNew = async () => {
+      setCreating(true);
+      try {
+        await window.nimis.startNewSession(assistant.id, sessionModel);
+        toast.success("The assistant is updating its notes; the new session starts when it's done.");
+      } catch (err) {
+        showError(err);
+      } finally {
+        setCreating(false);
+      }
+    };
+    return (
+      <Card className="gap-0 py-0">
+        <SettingRow
+          title="New session"
+          description={`Now on ${providerLabel(assistant.provider)}. A new session leaves the conversation behind, keeping its notes; pick another agent's model to switch to it.`}
+          details={
+            <>
+              <p>Before the new session starts, the current one is asked to bring its notes up to date. The new one reads them and gets a list of the threads it's watching.</p>
+              <p>A long conversation costs more each turn and gets compacted; a new session starts clean.</p>
+            </>
+          }
+        >
+          <div className="flex items-center gap-2">
+            <ModelSelect value={sessionModel} onChange={setSessionModel} providers={settings.providers} />
+            <Button size="sm" variant="outline" onClick={() => void startNew()} disabled={creating}>
+              <RotateCcw /> Start
+            </Button>
+          </div>
+        </SettingRow>
+        <SettingRow title="Home folder" description="Its briefing (CLAUDE.md and AGENTS.md) and its notes. Change the briefing to change how it works.">
+          <span className="truncate font-mono text-xs" title={home}>
+            {home}
+          </span>
+        </SettingRow>
+        <div className="flex justify-end border-t px-4.5 py-3">
+          <Button size="sm" onClick={() => onOpenThread(assistant.id)}>
+            <Sparkles /> Open the assistant
+          </Button>
+        </div>
+      </Card>
+    );
+  }
+
+  const create = async () => {
+    setCreating(true);
+    try {
+      const thread = await window.nimis.createAssistant({ model, permissionMode: mode, folder: home ? undefined : folder.trim() || undefined });
+      onOpenThread(thread.id);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  return (
+    <Card className="gap-0 py-0">
+      <SettingRow title="Model" description="Also picks the agent it runs with.">
+        <ModelSelect value={model} onChange={setModel} providers={settings.providers} />
+      </SettingRow>
+      <SettingRow title="Permissions" description="How its own tool calls are handled. The threads it starts can't have more.">
+        <PermissionSelect value={mode} onChange={setMode} />
+      </SettingRow>
+      {home ? (
+        <SettingRow title="Home folder" description="Where it lived before, with its briefing and notes. It's set up there again.">
+          <span className="truncate font-mono text-xs" title={home}>
+            {home}
+          </span>
+        </SettingRow>
+      ) : (
+        <SettingRow id="assistant-folder" title="Home folder" description="An empty folder, or a git repository. Made, as a git repository, if it isn't one; its briefing and notes go here.">
+          <Input id="assistant-folder" className="font-mono text-xs" value={folder} onChange={(e) => setFolder(e.target.value)} />
+        </SettingRow>
+      )}
+      <div className="flex justify-end border-t px-4.5 py-3">
+        <Button size="sm" onClick={() => void create()} disabled={creating}>
+          <Sparkles /> Set up the assistant
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
+/**
+ * Settings → Notifications: the ntfy topic the assistant's notifications go to (see notify_user),
+ * with a test that sends one to the phone before the settings are saved.
+ */
+export function PhoneNotificationsCard({ topic, token, onTopic, onToken }: { topic: string; token: string; onTopic: (v: string) => void; onToken: (v: string) => void }) {
+  const [sending, setSending] = useState(false);
+  const test = async () => {
+    setSending(true);
+    try {
+      await window.nimis.testNotification(topic, token);
+      toast.success("Sent. It should be on your phone now.");
+    } catch (err) {
+      showError(err);
+    } finally {
+      setSending(false);
+    }
+  };
+  return (
+    <Card className="gap-0 py-0">
+      <SettingRow
+        id="ntfy-topic"
+        title="Phone notifications"
+        description="The ntfy topic the assistant notifies you on. Subscribe to it in the ntfy app."
+        details={
+          <>
+            <p>The assistant decides when something is worth a notification: work you asked for is done, or something needs you.</p>
+            <p>Anyone who knows a topic's name can read it on ntfy.sh, so make it hard to guess, or use your own ntfy server and an access token.</p>
+            <p>To reach the iPhone app while the phone is locked, your own server needs <code>upstream-base-url: "https://ntfy.sh"</code> in its config; ntfy.sh passes the wake-up on to Apple.</p>
+          </>
+        }
+      >
+        <Input id="ntfy-topic" className="font-mono text-xs" placeholder="https://ntfy.sh/your-topic" value={topic} onChange={(e) => onTopic(e.target.value)} />
+      </SettingRow>
+      <SettingRow id="ntfy-token" title="Access token" description="Only for a topic that needs one.">
+        <Input id="ntfy-token" type="password" className="font-mono text-xs" value={token} onChange={(e) => onToken(e.target.value)} />
+      </SettingRow>
+      <div className="flex justify-end border-t px-4.5 py-3">
+        <Button size="sm" variant="outline" onClick={() => void test()} disabled={sending || !topic.trim()}>
+          <BellRing /> Send a test
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
+/**
+ * Settings → Assistant: the voice shortcut's token (see NimisApi.createVoiceToken). A Siri Shortcut
+ * sends what the user says to the assistant over remote access and reads its reply aloud.
+ */
+export function VoiceShortcutCard() {
+  const [state, setState] = useState<RemoteAccessState | null>(null);
+  const [unavailable, setUnavailable] = useState<string | null>(null);
+  /** The token just made, shown this once, with when it was made. */
+  const [made, setMade] = useState<{ token: string; createdAt: number } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    window.nimis.getRemoteAccess().then(setState, (err: unknown) => setUnavailable(errorText(err)));
+    return window.nimis.onEvent((e) => {
+      if (e.type === "remote-access-updated") setState(e.state);
+    });
+  }, []);
+  if (unavailable) return null;
+  if (!state) return null;
+
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true);
+    try {
+      await action();
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const make = () =>
+    run(async () => {
+      const { token, state: next } = await window.nimis.createVoiceToken();
+      setMade(next.voice && { token, createdAt: next.voice.createdAt });
+      setState(next);
+    });
+  const turnOff = () =>
+    run(async () => {
+      setState(await window.nimis.revokeVoiceToken());
+      setMade(null);
+    });
+  const copy = (text: string) =>
+    navigator.clipboard.writeText(text).then(
+      () => toast.success("Copied."),
+      (err: unknown) => showError(err),
+    );
+  // Gone once it's turned off or replaced (from another window, say).
+  const token = made && state.voice?.createdAt === made.createdAt ? made.token : null;
+  // A phone can't reach the Mac's loopback address: then it's tailscale serve's, which nimis doesn't know.
+  const address = `${state.bind === "tailnet" && state.url ? state.url : "https://<your Mac's tailscale serve address>"}/voice`;
+
+  return (
+    <Card className="gap-0 py-0">
+      <SettingRow
+        title="Voice shortcut"
+        description={
+          state.voice
+            ? `Made ${timeAgoPhrase(state.voice.createdAt)}, ${state.voice.lastUsedAt ? `last used ${timeAgoPhrase(state.voice.lastUsedAt)}` : "not used yet"}.`
+            : "Talk to the assistant through Siri, even with your phone locked: a Shortcut sends what you say and reads the reply aloud."
+        }
+        details={
+          <>
+            <p>It reaches nimis through remote access, so turn that on (Settings → Remote access) and reach it from your phone through Tailscale.</p>
+            <p>The Shortcut waits up to 50 seconds for the reply. When the assistant takes longer, Siri says so, and the reply comes as a phone notification once it's done (when phone notifications are set up).</p>
+            <p>The token only sends messages to the assistant; it can't do anything else in nimis.</p>
+          </>
+        }
+      >
+        <div className="flex items-center gap-2">
+          {state.voice && (
+            <Button size="sm" variant="ghost" onClick={() => void turnOff()} disabled={busy}>
+              Turn off
+            </Button>
+          )}
+          <Button size="sm" variant="outline" onClick={() => void make()} disabled={busy}>
+            <KeyRound /> {state.voice ? "New token" : "Make a token"}
+          </Button>
+        </div>
+      </SettingRow>
+      {!state.enabled && state.voice && <p className="border-t px-4.5 py-3 text-xs text-warning">Remote access is off, so the shortcut can't reach nimis. Turn it on in Settings → Remote access.</p>}
+      {token && (
+        <div className="flex flex-col gap-3 border-t px-4.5 py-3.5 text-sm">
+          <p className="text-muted-foreground">Copy the token now: nimis won't show it again. A new token replaces this one.</p>
+          <div className="flex items-center gap-2">
+            <Input readOnly className="font-mono text-xs" value={token} onFocus={(e) => e.target.select()} aria-label="Voice token" />
+            <Button size="sm" variant="outline" onClick={() => void copy(token)}>
+              <Copy /> Copy
+            </Button>
+          </div>
+          <div>
+            <p className="mb-1.5 flex items-center gap-1.5 font-medium">
+              <Mic className="size-4" /> In the Shortcuts app, make a shortcut named what you'll say to Siri (“Ask nimis”), with:
+            </p>
+            <ol className="ml-5 list-decimal space-y-1 text-muted-foreground">
+              <li>
+                <span className="text-foreground">Dictate Text</span>.
+              </li>
+              <li>
+                <span className="text-foreground">Get Contents of URL</span>: <code className="font-mono text-xs break-all">{address}</code>, method POST, a header <code className="font-mono text-xs">Authorization</code> of <code className="font-mono text-xs">Bearer</code> and the token, and a JSON request body with a <code className="font-mono text-xs">text</code> field set to the Dictated Text.
+              </li>
+              <li>
+                <span className="text-foreground">Speak Text</span>, with the Contents of URL.
+              </li>
+            </ol>
+            <p className="mt-1.5 text-xs text-muted-foreground">Use the address your phone reaches nimis at: your Mac's tailscale serve address, or the Tailnet address remote access shows.</p>
+          </div>
+        </div>
+      )}
+    </Card>
+  );
+}

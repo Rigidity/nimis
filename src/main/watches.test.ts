@@ -1,0 +1,534 @@
+import { describe, expect, it } from "vitest";
+import { FakeGitHub } from "../sandbox/fakeGitHub";
+import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
+import type { Thread } from "@shared/types";
+import { nimisMcp, type NimisToolName } from "./mcp";
+import { addToWatchNote, isWatchNote, WATCH_EVENTS, watchLine, watchNote } from "./watches";
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Every kind of news. */
+const ALL = [...WATCH_EVENTS];
+
+/** A project whose origin is acme/app on a fake GitHub, with one local thread (the watcher) that has finished its first turn. */
+async function setUp() {
+  const github = new FakeGitHub({ repo: "acme/app" });
+  const dir = tempDir();
+  const { clone } = makeClone(dir);
+  sh(clone, "config", "remote.origin.gh-resolved", "acme/app");
+  const t = await makeBackend(dir, { github });
+  const project = await t.backend.addProject(clone);
+  const idle = (id: string) => t.statusOf(id) === "idle" && !t.backend.getQueue(id).items.length;
+  /** A local thread, finished with its first turn. */
+  const start = async (prompt = "hello", permissionMode: Thread["permissionMode"] = "bypassPermissions") => {
+    const thread = await t.backend.createThread({ projectId: project.id, prompt, workspace: "local", permissionMode });
+    await waitFor(() => t.results(thread.id).length > 0 && idle(thread.id), "the first turn");
+    return thread.id;
+  };
+  const self = await start();
+  const tools = nimisMcp(t.backend, self);
+  const call = async (name: NimisToolName, input: Record<string, unknown> = {}, from = self) => {
+    const result = await (from === self ? tools : nimisMcp(t.backend, from)).call(name, input);
+    return { text: result.content[0].text, error: result.isError === true };
+  };
+  const userTexts = (id: string) => t.backend.getEvents(id).flatMap((e) => (e.event.kind === "user" ? [e.event.text] : []));
+  /** The watch notes a thread was sent. */
+  const notes = (id: string) => userTexts(id).filter(isWatchNote);
+  /** Starts a thread through create_thread from the watcher, watching it for `watch` (all news by default), and returns its id. */
+  const child = async (prompt: string, permissionMode?: Thread["permissionMode"], watch: string[] = ALL) => {
+    const { text, error } = await call("create_thread", { prompt, workspace: "local", watch, ...(permissionMode ? { permissionMode } : {}) });
+    expect(error, text).toBe(false);
+    return JSON.parse(text).id as string;
+  };
+  return { ...t, dir, github, project, self, start, call, notes, userTexts, idle, child };
+}
+
+describe("thread watches", () => {
+  it("tells the thread that started another how its turn ended, in one note it takes a turn on", async () => {
+    const t = await setUp();
+    const child = await t.child("do the work");
+    expect(t.backend.watchesOf(t.self)).toEqual({ watching: [{ threadId: child, events: ALL }], watchedBy: [] });
+    await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "the note's turn");
+    const [note] = t.notes(t.self);
+    expect(note).toContain(`(${child}) finished its turn. It ended with: "`);
+    // A turn of its own, answering the note.
+    expect(t.results(t.self)).toHaveLength(2);
+    // get_thread shows the watch both ways.
+    expect(JSON.parse((await t.call("get_thread", { threadId: child })).text)).toMatchObject({ watchedBy: [{ threadId: t.self, events: ALL }] });
+    expect(JSON.parse((await t.call("current_thread")).text)).toMatchObject({ watching: [{ threadId: child, events: ALL }] });
+  });
+
+  it("makes the starting thread choose what to watch a new one for, if anything", async () => {
+    const t = await setUp();
+    // Choosing is required.
+    const missing = await t.call("create_thread", { prompt: "do the work", workspace: "local" });
+    expect(missing).toMatchObject({ error: true, text: expect.stringMatching(/watch/) });
+    expect(await t.call("create_thread", { prompt: "x", workspace: "local", watch: ["everything"] })).toMatchObject({ error: true });
+    // Nothing: not watched, and no news.
+    const unwatched = await t.child("do the work", undefined, []);
+    // Only failures: a turn that finishes is no news, one that fails is.
+    const failures = await t.child("do the work", undefined, ["failed"]);
+    await waitFor(() => t.results(unwatched).length === 1 && t.results(failures).length === 1 && t.idle(unwatched) && t.idle(failures), "both first turns");
+    expect(t.backend.watchesOf(t.self).watching).toEqual([{ threadId: failures, events: ["failed"] }]);
+    t.backend.sendMessage(unwatched, "fail now");
+    await waitFor(() => t.results(unwatched).length === 2, "the unwatched thread's failure");
+    await sleep(100);
+    expect(t.notes(t.self)).toEqual([]);
+    t.backend.sendMessage(failures, "fail now");
+    await waitFor(() => t.notes(t.self).length === 1, "the failure note");
+    expect(t.notes(t.self)[0]).toContain(`(${failures}) failed`);
+    // watch_thread changes what it's watched for; it needs at least one kind.
+    expect(await t.call("watch_thread", { threadId: failures, events: [] })).toMatchObject({ error: true });
+    expect((await t.call("watch_thread", { threadId: failures, events: ["finished", "pr", "finished"] })).text).toBe("Watching it for: finished, pr.");
+    expect(t.backend.watchesOf(t.self).watching).toEqual([{ threadId: failures, events: ["finished", "pr"] }]);
+    // Kinds given twice are kept once, however the watch was made.
+    const twice = await t.child("do the work", undefined, ["failed", "failed"]);
+    expect(t.backend.watchesOf(twice).watchedBy).toEqual([{ threadId: t.self, events: ["failed"] }]);
+    t.backend.shutdown();
+  });
+
+  it("says when a watched thread fails, waits for an approval or a question, or is stopped", async () => {
+    const t = await setUp();
+    const failing = await t.child("fail now");
+    await waitFor(() => t.notes(t.self).some((n) => n.includes(`(${failing}) failed`)), "the failure note");
+
+    const asking = await t.child("run a tool", "default");
+    await waitFor(() => t.notes(t.self).some((n) => /is waiting for approval \S+ to use Bash: "/.test(n) && n.includes(`(${asking})`)), "the approval note");
+
+    const questioning = await t.child("ask a question");
+    await waitFor(() => t.notes(t.self).some((n) => n.includes(`(${questioning}) is waiting for an answer to its question `) && n.includes(`: "Which date library should I use?"`)), "the question note");
+
+    const slow = await t.start("hello");
+    await t.call("watch_thread", { threadId: slow, events: ALL });
+    await waitFor(() => t.idle(t.self), "the watcher to be free");
+    t.backend.sendMessage(slow, "slow work");
+    await waitFor(() => t.statusOf(slow) === "running", "the slow turn");
+    await t.backend.interruptThread(slow);
+    await waitFor(() => t.notes(t.self).some((n) => n.includes(`(${slow}) was stopped partway through its turn.`)), "the stop note");
+    t.backend.shutdown();
+  });
+
+  it("gathers news that arrives while the watcher works into the note waiting in its queue", async () => {
+    const t = await setUp();
+    const [a, b] = [await t.start("one"), await t.start("two")];
+    await t.call("watch_thread", { threadId: a, events: ALL });
+    await t.call("watch_thread", { threadId: b, events: ALL });
+    t.backend.sendMessage(t.self, "slow work");
+    await waitFor(() => t.statusOf(t.self) === "running", "the watcher's slow turn");
+    t.backend.sendMessage(a, "more");
+    t.backend.sendMessage(b, "more");
+    await waitFor(() => t.queued(t.self).length === 1 && t.queued(t.self)[0].includes(`(${a})`) && t.queued(t.self)[0].includes(`(${b})`), "both in one queued note");
+    await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "the note's turn");
+  });
+
+  it("waits for a watched thread's background work before saying it finished, in one note", async () => {
+    const t = await setUp();
+    const worker = await t.start("hello");
+    await t.call("watch_thread", { threadId: worker, events: ALL });
+    t.backend.sendMessage(worker, "background");
+    // Not told at the end of the turn that started it, then again when it reports: once, after the report.
+    await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "the note", 20_000);
+    expect(t.results(worker)).toHaveLength(3);
+    await sleep(200);
+    expect(t.notes(t.self)).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
+  it("tells the watcher when a thread it started settles itself as its turn ends", async () => {
+    const t = await setUp();
+    const worker = await t.start("slow work");
+    await t.call("watch_thread", { threadId: worker, events: ALL });
+    t.backend.sendMessage(worker, "slow work");
+    await waitFor(() => t.statusOf(worker) === "running", "the slow turn");
+    await t.call("settle_thread", { threadId: worker }, worker);
+    await waitFor(() => t.notes(t.self).length === 1, "the note");
+    expect(t.thread(worker)?.settledAt).not.toBeNull();
+    expect(t.notes(t.self)[0]).toMatch(new RegExp(`\\(${worker}\\) finished its turn\\..* It has been settled since\\.`));
+    t.backend.shutdown();
+  });
+
+  it("reports while either side is snoozed, without waking the watcher", async () => {
+    const t = await setUp();
+    const worker = await t.start("hello");
+    await t.call("watch_thread", { threadId: worker, events: ALL });
+    t.backend.snoozeThread(t.self, 60);
+    // Snoozed once its turn is under way: a message of the user's would wake it.
+    t.backend.sendMessage(worker, "slow work");
+    await waitFor(() => t.statusOf(worker) === "running", "the slow turn");
+    t.backend.snoozeThread(worker, 60);
+    await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "the note's turn");
+    expect(t.thread(worker)?.snoozedUntil).not.toBeNull();
+    expect(t.thread(t.self)?.snoozedUntil).not.toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("queues news behind messages the user left paused, rather than going ahead of them", async () => {
+    const t = await setUp();
+    const worker = await t.start("hello");
+    await t.call("watch_thread", { threadId: worker, events: ALL });
+    t.backend.sendMessage(t.self, "slow work");
+    await waitFor(() => t.statusOf(t.self) === "running", "the watcher's slow turn");
+    t.backend.sendMessage(t.self, "queued");
+    // Stopping a turn pauses what's queued behind it.
+    await t.backend.interruptThread(t.self);
+    await waitFor(() => t.statusOf(t.self) === "idle" && t.backend.getQueue(t.self).paused !== null, "the stop");
+    t.backend.sendMessage(worker, "more");
+    await waitFor(() => t.queued(t.self).length === 2, "the note in the queue");
+    expect(t.queued(t.self)[0]).toBe("queued");
+    expect(t.statusOf(t.self)).toBe("idle");
+    t.backend.shutdown();
+  });
+
+  it("sends nothing to a watcher that's settling once its turn ends", async () => {
+    const t = await setUp();
+    const worker = await t.start("hello");
+    await t.call("watch_thread", { threadId: worker, events: ALL });
+    t.backend.sendMessage(t.self, "slow work");
+    await waitFor(() => t.statusOf(t.self) === "running", "the watcher's slow turn");
+    await t.call("settle_thread");
+    t.backend.sendMessage(worker, "more");
+    await waitFor(() => t.results(worker).length === 2 && t.idle(worker), "the worker's turn");
+    await waitFor(() => t.thread(t.self)?.settledAt !== null, "the watcher to settle");
+    await sleep(100);
+    expect([...t.notes(t.self), ...t.queued(t.self)]).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("tells watchers nothing about what nimis cut off by quitting, and starts no session at launch", async () => {
+    const t = await setUp();
+    // Not watched for approvals, so the fake coordinator leaves its approval waiting.
+    const child = await t.child("run a tool", "default", ["finished", "failed", "stopped"]);
+    await waitFor(() => t.backend.pendingApprovals().length === 1 && t.idle(t.self), "the child's approval");
+    // Not resumed at launch: the child is cut off as nimis starts.
+    await t.backend.updateSettings({ resumeOnLaunch: false });
+    t.backend.shutdown();
+    await sleep(50);
+    const again = await makeBackend(t.dir);
+    await sleep(200);
+    expect(again.statusOf(child)).not.toBe("awaiting-approval");
+    expect(again.runnerThreads).toEqual([]);
+    expect(again.backend.getEvents(t.self).flatMap((e) => (e.event.kind === "user" && isWatchNote(e.event.text) ? [e] : []))).toHaveLength(0);
+    again.backend.shutdown();
+  });
+
+  it("doesn't tell a watcher about a stop or settle it made itself, but tells other watchers", async () => {
+    const t = await setUp();
+    const other = await t.start("hello");
+    const [a, b] = [await t.child("one"), await t.child("two")];
+    await t.call("watch_thread", { threadId: a, events: ALL }, other);
+    await waitFor(() => t.notes(t.self).length >= 1 && t.idle(t.self) && t.idle(a) && t.idle(b), "the children's first turns and their news");
+    const before = t.notes(t.self).length;
+    t.backend.sendMessage(a, "slow work");
+    t.backend.sendMessage(b, "slow work");
+    await waitFor(() => t.statusOf(a) === "running" && t.statusOf(b) === "running", "the slow turns");
+    expect((await t.call("interrupt_thread", { threadId: a })).text).toMatch(/Stopped/);
+    expect((await t.call("settle_thread", { threadId: b })).text).toBe("Settled.");
+    await waitFor(() => t.notes(other).some((n) => n.includes(`(${a}) was stopped`)), "the other watcher's note");
+    await sleep(100);
+    expect(t.notes(t.self)).toHaveLength(before);
+    expect(t.queued(t.self)).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("says a thread settled while its background work ran was stopped, not finished, except to the thread that settled it", async () => {
+    const t = await setUp();
+    const other = await t.start("hello");
+    const worker = await t.child("hello", "bypassPermissions");
+    await t.call("watch_thread", { threadId: worker, events: ALL }, other);
+    await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self) && t.notes(other).length === 1 && t.idle(other), "the first turn's news");
+    t.backend.sendMessage(worker, "background");
+    // Its turn has ended; the command runs on in the background.
+    await waitFor(() => t.results(worker).length === 2, "the turn that starts the background command");
+    expect((await t.call("settle_thread", { threadId: worker })).text).toBe("Settled.");
+    await waitFor(() => t.notes(other).length === 2, "the other watcher's note");
+    expect(t.notes(other)[1]).toContain(`(${worker}) was stopped partway through its turn. It has been settled since.`);
+    await sleep(100);
+    expect(t.notes(t.self)).toHaveLength(1);
+    expect(t.queued(t.self)).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("sends nothing to a watcher about to settle because its PR was merged, so it still settles", async () => {
+    const t = await setUp();
+    const status = { head: "a", checks: "passing" as const, failed: [], running: 0, review: null, unresolved: 0, conflicts: false };
+    t.github.put("acme/app", { kind: "github-pr", number: 4, title: "Mine", state: "open", status });
+    await t.backend.addLink(t.self, "acme/app#4", "implementing");
+    await t.backend.refreshLinks(t.self);
+    const worker = await t.start("hello");
+    await t.call("watch_thread", { threadId: worker, events: ALL });
+    t.backend.sendMessage(t.self, "slow work");
+    await waitFor(() => t.statusOf(t.self) === "running", "the watcher's slow turn");
+    t.github.setState("acme/app", 4, "merged");
+    await t.backend.refreshLinks(t.self);
+    t.backend.sendMessage(worker, "more");
+    await waitFor(() => t.results(worker).length === 2 && t.idle(worker), "the worker's turn");
+    await waitFor(() => t.thread(t.self)?.settledAt !== null, "the watcher to settle");
+    expect([...t.notes(t.self), ...t.queued(t.self)]).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("adds no news to a queued note the user is editing", async () => {
+    const t = await setUp();
+    const [a, b] = [await t.start("one"), await t.start("two")];
+    await t.call("watch_thread", { threadId: a, events: ALL });
+    await t.call("watch_thread", { threadId: b, events: ALL });
+    t.backend.sendMessage(t.self, "slow work");
+    await waitFor(() => t.statusOf(t.self) === "running", "the watcher's slow turn");
+    t.backend.sendMessage(a, "more");
+    await waitFor(() => t.queued(t.self).length === 1, "a's note");
+    const note = t.backend.getQueue(t.self).items[0];
+    t.backend.updateQueuedMessage(note.id, { editing: true, editor: "window" });
+    t.backend.sendMessage(b, "more");
+    await waitFor(() => t.queued(t.self).length === 2, "b's own note");
+    expect(t.queued(t.self)[0]).toBe(note.text);
+    expect(t.queued(t.self)[1]).toContain(`(${b})`);
+    t.backend.shutdown();
+  });
+
+  it("refuses watches that would send news round in a circle", async () => {
+    const t = await setUp();
+    const [a, b] = [await t.start("a"), await t.start("b")];
+    expect(await t.call("watch_thread", { threadId: t.self, events: ALL })).toMatchObject({ error: true, text: expect.stringMatching(/itself/) });
+    expect((await t.call("watch_thread", { threadId: a, events: ALL })).text).toMatch(/^Watching it for/);
+    // Watching it again only changes what for.
+    expect((await t.call("watch_thread", { threadId: a, events: ["pr"] })).text).toBe("Watching it for: pr.");
+    // a → b, then self → a → b: b watching self or a closes a circle.
+    expect((await t.call("watch_thread", { threadId: b, events: ALL }, a)).text).toMatch(/^Watching it for/);
+    expect(await t.call("watch_thread", { threadId: t.self, events: ALL }, b)).toMatchObject({ error: true, text: expect.stringMatching(/circle/) });
+    expect(await t.call("watch_thread", { threadId: a, events: ALL }, b)).toMatchObject({ error: true, text: expect.stringMatching(/circle/) });
+    // Two watching the same thread is no circle.
+    expect((await t.call("watch_thread", { threadId: b, events: ALL })).text).toMatch(/^Watching it for/);
+    expect((await t.call("unwatch_thread", { threadId: b })).text).toBe("No longer watching it.");
+    expect((await t.call("unwatch_thread", { threadId: b })).text).toBe("You weren't watching it.");
+  });
+
+  it("sends nothing to a watcher that unwatched or was settled, and forgets watches with either thread", async () => {
+    const t = await setUp();
+    const [a, b] = [await t.start("a"), await t.start("b")];
+    await t.call("watch_thread", { threadId: a, events: ALL });
+    await t.call("watch_thread", { threadId: b, events: ALL });
+    await t.call("unwatch_thread", { threadId: a });
+    t.backend.sendMessage(a, "more");
+    await waitFor(() => t.results(a).length === 2 && t.idle(a), "a's turn");
+
+    await t.backend.settleThread(t.self);
+    t.backend.sendMessage(b, "more");
+    await waitFor(() => t.results(b).length === 2 && t.idle(b), "b's turn");
+    await sleep(50);
+    expect(t.notes(t.self)).toEqual([]);
+    // Not taken back from settled by the news.
+    expect(t.thread(t.self)?.settledAt).not.toBeNull();
+
+    await t.backend.deleteThread(b, false);
+    expect(t.backend.watchesOf(t.self)).toEqual({ watching: [], watchedBy: [] });
+    t.backend.unsettleThread(t.self);
+    await t.call("watch_thread", { threadId: a, events: ALL });
+    await t.backend.deleteThread(t.self, false);
+    expect(t.backend.watchesOf(a)).toEqual({ watching: [], watchedBy: [] });
+  });
+
+  it("says when a watched thread's PR is merged, closed or starts to conflict", async () => {
+    const t = await setUp();
+    const status = { head: "a", checks: "passing" as const, failed: [], running: 0, review: null, unresolved: 0, conflicts: false };
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open", status });
+    t.github.put("acme/app", { kind: "github-pr", number: 2, title: "Two", state: "open", status });
+    t.github.put("acme/app", { kind: "github-pr", number: 3, title: "Three", state: "open", status });
+    const worker = await t.start("hello");
+    for (const n of [1, 2, 3]) await t.backend.addLink(worker, `acme/app#${n}`, "implementing");
+    await t.backend.refreshLinks(worker);
+    await t.call("watch_thread", { threadId: worker, events: ALL });
+
+    t.github.setStatus("acme/app", 1, { conflicts: true });
+    t.github.setState("acme/app", 2, "merged");
+    t.github.setState("acme/app", 3, "closed");
+    t.github.setStatus("acme/app", 3, { conflicts: true });
+    await t.backend.refreshLinks(worker);
+    await waitFor(() => t.notes(t.self).length === 1, "the PR note");
+    const [note] = t.notes(t.self);
+    expect(note).toContain(`(${worker}): its PR acme/app#1 now conflicts with its base branch.`);
+    expect(note).toContain(`(${worker}): its PR acme/app#2 was merged.`);
+    expect(note).toContain(`(${worker}): its PR acme/app#3 was closed.`);
+    expect(note).not.toContain("acme/app#3 now conflicts");
+    // Already conflicting: no news when something else changes.
+    await waitFor(() => t.idle(t.self), "the note's turn");
+    t.github.setStatus("acme/app", 1, { checks: "failing" });
+    await t.backend.refreshLinks(worker);
+    await sleep(50);
+    expect(t.notes(t.self)).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
+  it("says nothing of PRs a watched thread only reviews, or that were merged while it was settled", async () => {
+    const t = await setUp();
+    const status = { head: "a", checks: "passing" as const, failed: [], running: 0, review: null, unresolved: 0, conflicts: false };
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "Theirs", state: "open", status });
+    t.github.put("acme/app", { kind: "github-pr", number: 2, title: "Mine", state: "open", status });
+    const worker = await t.start("hello");
+    await t.backend.addLink(worker, "acme/app#1", "reviewing");
+    await t.backend.addLink(worker, "acme/app#2", "implementing");
+    await t.backend.refreshLinks(worker);
+    await t.call("watch_thread", { threadId: worker, events: ALL });
+    t.github.setState("acme/app", 1, "merged");
+    await t.backend.refreshLinks(worker);
+    await t.backend.settleThread(worker);
+    t.github.setState("acme/app", 2, "merged");
+    t.backend.unsettleThread(worker);
+    await t.backend.refreshLinks(worker);
+    await waitFor(() => t.thread(worker)?.links.find((l) => l.ref === "acme/app#2")?.state === "merged", "the merge to be seen");
+    await sleep(50);
+    expect(t.notes(t.self)).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("writes notes that can be grown, on one line per item", () => {
+    const line = watchLine({ id: "t1", title: "Fix\nlogin" }, { kind: "finished", lastReply: "Done.\n\nAll tests pass." });
+    expect(line).toBe('"Fix login" (t1) finished its turn. It ended with: "Done. All tests pass."');
+    const note = watchNote([line]);
+    expect(isWatchNote(note)).toBe(true);
+    const grown = addToWatchNote(note, [watchLine({ id: "t2", title: "B" }, { kind: "stopped" })]);
+    expect(isWatchNote(grown)).toBe(true);
+    expect(grown).toContain(`- ${line}\n- "B" (t2) was stopped`);
+    expect(isWatchNote(`${note} and more`)).toBe(false);
+    expect(watchLine({ id: "t", title: "T" }, { kind: "approval", approvalId: "a1", toolName: "Bash", input: { command: "git push" } })).toBe('"T" (t) is waiting for approval a1 to use Bash: "git push"');
+    expect(watchLine({ id: "t", title: "T" }, { kind: "approval", approvalId: "a2", toolName: "mcp__nimis__list_threads", input: {} })).toBe('"T" (t) is waiting for approval a2 to use nimis · list_threads.');
+  });
+});
+
+describe("answering a watched thread's approvals and questions", () => {
+  /** The approval or question `id` waits on now. */
+  const waiting = (t: Awaited<ReturnType<typeof setUp>>, id: string) => t.backend.pendingApprovals().find((a) => a.threadId === id);
+  /** The auto-answered events stored for a thread. */
+  const answers = (t: Awaited<ReturnType<typeof setUp>>, id: string) => t.backend.getEvents(id).flatMap((e) => (e.event.kind === "auto-answered" ? [e.event] : []));
+
+  it("lets a watcher allow or deny a tool call, recording which thread answered", async () => {
+    const t = await setUp();
+    // Watched for approvals by `other`, not the fake coordinator (which would answer itself).
+    const other = await t.start("hello");
+    const worker = await t.start("hello", "default");
+    await t.call("watch_thread", { threadId: worker, events: ["needs-input"] }, other);
+    // Another thread waiting too, which isn't the worker's.
+    const bystander = await t.start("hello", "default");
+    t.backend.sendMessage(bystander, "run a tool");
+    t.backend.sendMessage(worker, "run a tool");
+    await waitFor(() => !!waiting(t, worker) && !!waiting(t, bystander), "the approvals");
+    const details = JSON.parse((await t.call("get_thread", { threadId: worker }, other)).text);
+    expect(details.waitingFor).toEqual([expect.objectContaining({ approvalId: waiting(t, worker)!.id, tool: "Bash", call: expect.any(String) })]);
+    expect((await t.call("answer_approval", { threadId: worker, approvalId: waiting(t, worker)!.id, allow: true }, other)).text).toBe("Allowed its Bash call.");
+    await waitFor(() => t.results(worker).length === 2 && t.idle(worker), "the turn to finish");
+    expect(answers(t, worker)).toEqual([expect.objectContaining({ allowed: true, byThread: other })]);
+    expect(t.backend.getEvents(worker).some((e) => e.event.kind === "denied")).toBe(false);
+
+    t.backend.sendMessage(worker, "run a tool");
+    await waitFor(() => !!waiting(t, worker), "the second approval");
+    const toolUseId = waiting(t, worker)!.toolUseId;
+    expect((await t.call("answer_approval", { threadId: worker, approvalId: waiting(t, worker)!.id, allow: false, message: "use the test script" }, other)).text).toBe("Denied its Bash call.");
+    await waitFor(() => t.results(worker).length === 3 && t.idle(worker), "the turn to finish");
+    expect(answers(t, worker)[1]).toMatchObject({ toolUseId, allowed: false, byThread: other });
+    // Denied by the thread, not the user.
+    expect(t.backend.getEvents(worker).some((e) => e.event.kind === "denied")).toBe(false);
+    const denial = t.backend.getEvents(worker).flatMap((e) => (e.event.kind === "tool-results" ? e.event.results : [])).find((r) => r.toolId === toolUseId);
+    expect(denial?.text).toContain(`Denied by the thread watching this one (${other}): use the test script`);
+    t.backend.shutdown();
+  });
+
+  it("lets a watcher answer or dismiss questions", async () => {
+    const t = await setUp();
+    const other = await t.start("hello");
+    const worker = await t.start("hello");
+    await t.call("watch_thread", { threadId: worker, events: ["needs-input"] }, other);
+    t.backend.sendMessage(worker, "ask a question");
+    await waitFor(() => !!waiting(t, worker), "the questions");
+    const { approvalId } = JSON.parse((await t.call("get_thread", { threadId: worker }, other)).text).waitingFor[0];
+    expect(JSON.parse((await t.call("get_thread", { threadId: worker }, other)).text).waitingFor[0].questions[0]).toMatchObject({ question: "Which date library should I use?", options: expect.arrayContaining(["Day.js"]) });
+    // Allowing isn't answering, and every question needs an answer.
+    expect(await t.call("answer_approval", { threadId: worker, approvalId, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/answer_question/) });
+    expect(await t.call("answer_question", { threadId: worker, approvalId, answers: { "Which date library should I use?": "Day.js" } }, other)).toMatchObject({ error: true, text: expect.stringMatching(/Answer "Which checks/) });
+    const all = { "Which date library should I use?": "Day.js", "Which checks should run before each commit?": "Tests" };
+    expect((await t.call("answer_question", { threadId: worker, approvalId, answers: all }, other)).text).toBe("Answered.");
+    await waitFor(() => t.results(worker).length === 2 && t.idle(worker), "the turn to finish");
+    expect(answers(t, worker)).toEqual([expect.objectContaining({ allowed: true, byThread: other })]);
+    expect(t.backend.getEvents(worker).some((e) => e.event.kind === "reply" && JSON.stringify(e.event).includes("Day.js"))).toBe(true);
+
+    t.backend.sendMessage(worker, "ask a question");
+    await waitFor(() => !!waiting(t, worker), "the next questions");
+    expect((await t.call("answer_approval", { threadId: worker, approvalId: waiting(t, worker)!.id, allow: false }, other)).text).toBe("Dismissed its questions.");
+    await waitFor(() => t.results(worker).length === 3 && t.idle(worker), "the turn to finish");
+    expect(answers(t, worker)[1]).toMatchObject({ allowed: false, byThread: other });
+    const results = t.backend.getEvents(worker).flatMap((e) => (e.event.kind === "tool-results" ? e.event.results : []));
+    expect(results.at(-1)?.text).toContain("The thread watching yours dismissed your questions");
+    t.backend.shutdown();
+  });
+
+  it("answers only for a thread watching for needs-input, never its own, and leaves wide removals to the user", async () => {
+    const t = await setUp();
+    const other = await t.start("hello");
+    const worker = await t.start("hello", "default");
+    await t.call("watch_thread", { threadId: worker, events: ["finished"] }, other);
+    t.backend.sendMessage(worker, "run a tool");
+    await waitFor(() => !!waiting(t, worker), "the approval");
+    const approvalId = waiting(t, worker)!.id;
+    expect(await t.call("answer_approval", { threadId: worker, approvalId, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/needs-input/) });
+    expect(await t.call("answer_approval", { threadId: worker, approvalId, allow: true }, worker)).toMatchObject({ error: true, text: expect.stringMatching(/its own/) });
+    expect(await t.call("answer_approval", { threadId: worker, approvalId: "nope", allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/no approval/) });
+    await t.call("watch_thread", { threadId: worker, events: ["needs-input"] }, other);
+    expect(await t.call("answer_question", { threadId: worker, approvalId, answers: {} }, other)).toMatchObject({ error: true, text: expect.stringMatching(/isn't a question/) });
+    expect((await t.call("answer_approval", { threadId: worker, approvalId, allow: true }, other)).text).toBe("Allowed its Bash call.");
+    // Answered once: a second answer finds nothing waiting.
+    expect(await t.call("answer_approval", { threadId: worker, approvalId, allow: false }, other)).toMatchObject({ error: true, text: expect.stringMatching(/no approval/) });
+    await waitFor(() => t.idle(worker), "the turn to finish");
+
+    // Claude Code's safety checks are the user's, in any mode: a watcher can only deny them.
+    for (const mode of ["default", "bypassPermissions"] as const) {
+      await t.backend.setPermissionMode(worker, mode);
+      t.backend.sendMessage(worker, "safety");
+      await waitFor(() => !!waiting(t, worker), `the hook write's check in ${mode}`);
+      const check = waiting(t, worker)!.id;
+      expect(await t.call("answer_approval", { threadId: worker, approvalId: check, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/Only the user can allow this: it's one of Claude Code's safety checks/) });
+      expect(waiting(t, worker)?.id).toBe(check);
+      expect((await t.call("answer_approval", { threadId: worker, approvalId: check, allow: false }, other)).text).toBe("Denied its Bash call.");
+      if (mode === "default") {
+        await waitFor(() => waiting(t, worker)?.input.command === "rm -rf ~/", "the wide removal's check");
+        const removal = waiting(t, worker)!.id;
+        expect(await t.call("answer_approval", { threadId: worker, approvalId: removal, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/it removes/) });
+        expect((await t.call("answer_approval", { threadId: worker, approvalId: removal, allow: false }, other)).text).toBe("Denied its Bash call.");
+      }
+      await waitFor(() => t.idle(worker) || !!waiting(t, worker), "the turn to finish");
+      while (waiting(t, worker)) await t.call("answer_approval", { threadId: worker, approvalId: waiting(t, worker)!.id, allow: false }, other);
+      await waitFor(() => t.idle(worker), "the turn to finish");
+    }
+    t.backend.shutdown();
+  });
+
+  it("leaves to the user what their rules or a runner marked as theirs, a relaunch of nimis and a safety check, and checks whose approval it is", async () => {
+    const t = await setUp();
+    const other = await t.start("hello");
+    const worker = await t.start("hello");
+    await t.call("watch_thread", { threadId: worker, events: ["needs-input"] }, other);
+    const backend = t.backend as unknown as {
+      requestApproval(id: string, tool: string, input: Record<string, unknown>, toolUseId: string, reason: string | undefined, signal: AbortSignal, agentId?: string, safetyCheck?: string | null, userOnly?: boolean): Promise<unknown>;
+    };
+    const signal = new AbortController().signal;
+    void backend.requestApproval(worker, "Bash", { command: "git push" }, "toolu_rule", undefined, signal, undefined, null, true);
+    void backend.requestApproval(worker, "mcp__nimis__relaunch_nimis", { relaunchInto: "main" }, "toolu_relaunch", undefined, signal);
+    void backend.requestApproval(worker, "Write", { file_path: "~/.claude/settings.json" }, "toolu_check", undefined, signal, undefined, "check");
+    // Every one is news, each with its id.
+    await waitFor(() => t.notes(other).join("").split("is waiting for approval").length === 4, "news of all three");
+    const ids = t.backend.pendingApprovals().map((a) => a.id);
+    for (const id of ids) expect(t.notes(other).join("")).toContain(`approval ${id} to use`);
+    for (const [id, why] of [ids[0], ids[1], ids[2]].map((id, i) => [id, [/rules or settings/, /relaunching nimis/, /safety checks/][i]] as const)) {
+      expect(await t.call("answer_approval", { threadId: worker, approvalId: id, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(why) });
+    }
+    // Named for the wrong thread: refused, whatever it would do.
+    expect(await t.call("answer_approval", { threadId: other, approvalId: ids[0], allow: false }, other)).toMatchObject({ error: true, text: expect.stringMatching(/no approval/) });
+    for (const id of ids) expect((await t.call("answer_approval", { threadId: worker, approvalId: id, allow: false }, other)).error).toBe(false);
+    expect(t.backend.pendingApprovals()).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("has the fake coordinator approve its child's call, from the news", async () => {
+    const t = await setUp();
+    const child = await t.child("run a tool", "default", ["needs-input"]);
+    await waitFor(() => answers(t, child).length === 1 && t.idle(child), "the coordinator's answer");
+    expect(answers(t, child)[0]).toMatchObject({ allowed: true, byThread: t.self });
+    t.backend.shutdown();
+  });
+});

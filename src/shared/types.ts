@@ -172,6 +172,8 @@ export interface Project {
    * hasn't looked yet. Not stored: the backend looks it up from the project's remotes.
    */
   githubRepo: string | null;
+  /** Whether this is the assistant's project: its home folder, holding only the assistant's thread (see Thread.assistant). */
+  assistant: boolean;
 }
 
 export type ThreadStatus = "creating" | "setting-up" | "idle" | "running" | "awaiting-approval" | "error";
@@ -249,14 +251,29 @@ export interface Thread {
    * null to follow Settings.autoSettleMerged (see autoSettles).
    */
   autoSettle: boolean | null;
+  /**
+   * Whether this is the user's long-lived assistant: one thread, in its own project (its home
+   * folder), that hands work to other threads. It's pinned in the sidebar and never settles.
+   */
+  assistant: boolean;
+}
+
+/** What the user picks when setting up the assistant (see NimisApi.createAssistant). */
+export interface CreateAssistantInput {
+  /** The agent it runs with: the model's provider when not given. Switched later only by a new session (not yet). */
+  provider?: ProviderId;
+  model?: string | null;
+  permissionMode?: PermissionMode;
+  /** Its home folder; NimisApi.assistantFolder() suggests one. Made, and made a git repository, if it isn't one. */
+  folder?: string;
 }
 
 /** Settings.autoSettleMerged until changed. */
 export const DEFAULT_SETTLE_MERGED = true;
 
 /** Whether a thread settles on its own once the PRs it's implementing are done: its own choice, else the setting's. */
-export function autoSettles(thread: Pick<Thread, "autoSettle">, settings: Pick<Settings, "autoSettleMerged">): boolean {
-  return thread.autoSettle ?? settings.autoSettleMerged;
+export function autoSettles(thread: Pick<Thread, "autoSettle" | "assistant">, settings: Pick<Settings, "autoSettleMerged">): boolean {
+  return !thread.assistant && (thread.autoSettle ?? settings.autoSettleMerged);
 }
 
 /**
@@ -571,7 +588,11 @@ export type ThreadEvent =
   /** The user denied this tool call (with or without a reason). */
   | { kind: "denied"; toolUseId: string }
   /** The bypassAsks setting answered this tool call's safety check, without asking the user. */
-  | { kind: "auto-answered"; toolUseId: string; allowed: boolean }
+  /**
+   * An approval or question answered without the user: by the "Safety checks in bypass mode" setting,
+   * or, with `byThread`, by the agent of a thread watching this one (see answer_approval).
+   */
+  | { kind: "auto-answered"; toolUseId: string; allowed: boolean; byThread?: string }
   /** The user stopped the turn; the turn's result that follows is not a failure. */
   | { kind: "interrupted" }
   /**
@@ -601,7 +622,12 @@ export type ThreadEvent =
    * Settings' disk cleanup removed the thread's worktree, keeping the thread. `branch` is the worktree's
    * branch, which was kept if `branchKept` (it had unmerged commits) and deleted otherwise.
    */
-  | { kind: "worktree-removed"; path: string; branch: string | null; branchKept: boolean };
+  | { kind: "worktree-removed"; path: string; branch: string | null; branchKept: boolean }
+  /**
+   * The assistant started a new session here, with this provider and model: what came before isn't in
+   * its conversation any more, only in its notes (see Backend.startNewSession).
+   */
+  | { kind: "new-session"; provider: ProviderId; model: string | null };
 
 export interface StoredEvent {
   seq: number;
@@ -806,6 +832,13 @@ export interface Settings {
   voiceVocabulary: string;
   /** Whether replies can be read aloud (by a speech model on this machine), on every device. Each device picks its voice, speed and auto-read itself. */
   readAloud: boolean;
+  /**
+   * The ntfy topic the assistant's notifications go to (its full URL, on ntfy.sh or the user's own
+   * server), read by the ntfy app on their phone; empty for none (see notify_user).
+   */
+  ntfyTopic: string;
+  /** An access token for an ntfy topic that needs one; empty for none. */
+  ntfyToken: string;
 }
 
 export interface CreateThreadInput {
@@ -1332,6 +1365,8 @@ export interface RemoteAccessState {
   /** The one-time code a new device enters at /pair, while one is offered. */
   pairing: { code: string; expiresAt: number } | null;
   devices: RemoteDevice[];
+  /** The voice shortcut's token, when one has been made (see NimisApi.createVoiceToken). */
+  voice: { createdAt: number; lastUsedAt: number | null } | null;
   /** The id of the paired device that asked, when a paired device asked (never in events, which every device gets). */
   thisDevice?: string;
 }
@@ -1419,6 +1454,17 @@ export interface NimisApi {
   /** Puts one project's threads in the sidebar in this order. */
   reorderThreads(projectId: string, ids: string[]): Promise<void>;
   createThread(input: CreateThreadInput): Promise<Thread>;
+  /** Sets up the user's assistant (see Thread.assistant); there's only one. */
+  createAssistant(input: CreateAssistantInput): Promise<Thread>;
+  /** Where the assistant's home folder goes unless the user picks another: next to the worktrees folder. */
+  assistantFolder(): Promise<string>;
+  /**
+   * Starts the assistant on a new session, with `model` (another provider's, to switch to it) or the
+   * one it has. Its current session first brings its notes up to date (see Backend.startNewSession).
+   */
+  startNewSession(threadId: string, model?: string): Promise<void>;
+  /** Sends a test notification to the ntfy topic in Settings (saved or not), to check it reaches the phone. */
+  testNotification(topic: string, token: string): Promise<void>;
   /**
    * Sends the message, or queues it if the thread is busy (or other messages are waiting their turn).
    * The text can be empty when there are attachments.
@@ -1625,6 +1671,13 @@ export interface NimisApi {
   startRemotePairing(): Promise<RemoteAccessState>;
   /** Signs a paired device out (or every one, with null), closing its connections now. */
   revokeRemoteDevice(id: string | null): Promise<RemoteAccessState>;
+  /**
+   * Makes the token a voice shortcut (Siri's) sends its dictation to the assistant with, over remote
+   * access (POST /voice), replacing any earlier one. It's returned this once; nimis keeps only its hash.
+   */
+  createVoiceToken(): Promise<{ token: string; state: RemoteAccessState }>;
+  /** Turns the voice shortcut's token off. */
+  revokeVoiceToken(): Promise<RemoteAccessState>;
 
   /** The main process's and the machine's numbers since the last call, for the performance monitor. */
   perfStats(): Promise<MainPerfStats>;

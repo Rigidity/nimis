@@ -8,11 +8,15 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { formatPercent, isBusy, leastPermissive, PERMISSION_MODES, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
 import { allModels, PROVIDER_IDS, type ProviderId } from "@shared/providers";
+import { questionsIn } from "@shared/questions";
 import { withSenderNote } from "@shared/threadRefs";
+import { toolLabel, toolSummary } from "@shared/tools";
 import type { Backend } from "./backend";
 import type { RelaunchTarget } from "./relaunch";
 import type { AgentToolCall, ToolServer } from "./runner";
 import { truncate } from "./titler";
+import { NOTIFY_PRIORITIES } from "./ntfy";
+import { WATCH_EVENT_DESCRIPTIONS, WATCH_EVENTS } from "./watches";
 
 /** The server's name in `mcpServers`, and so the middle of its tools' names. */
 export const NIMIS_SERVER = "nimis";
@@ -66,10 +70,14 @@ const threadIdArg = z.string().describe("The thread's id, from list_threads or c
 const optionalThreadIdArg = z.string().optional().describe("The thread's id. Defaults to the calling thread.");
 const linkArg = z.string().describe('The link: its ref as get_thread shows it ("owner/repo#12", "ABC-123"), or anything link takes (a URL, "#12").');
 const role = z.enum(["implementing", "reviewing"]);
+const watchKinds = Object.entries(WATCH_EVENT_DESCRIPTIONS)
+  .map(([event, what]) => `"${event}" (${what})`)
+  .join(", ");
+const watchEvents = z.array(z.enum(WATCH_EVENTS));
 
 const TOOLS = {
   current_thread: def({
-    description: "Shows the thread you are running in: its id, title, project, status, branch and links.",
+    description: "Shows the thread you are running in: its id, title, project, status, branch, links, and the threads it watches and is watched by.",
     shape: {},
     readOnly: true,
     run: ({ backend, self }) => threadDetails(backend, mustThread(backend, self), self),
@@ -81,7 +89,8 @@ const TOOLS = {
     readOnly: true,
     run: ({ backend }) => {
       const threads = backend.listThreads();
-      return backend.listProjects().map((p) => ({
+      // Not the assistant's home, which holds only the assistant.
+      return backend.listProjects().filter((p) => !p.assistant).map((p) => ({
         id: p.id,
         name: p.name,
         path: p.path,
@@ -132,9 +141,12 @@ const TOOLS = {
 
   create_thread: def({
     description:
-      "Starts a new thread: a separate coding agent session that works on `prompt` on its own, by default in a new git worktree and branch. Its permission mode can't allow more than this thread's own; without one it gets the user's default, lowered to this thread's if that's higher. Returns its id; follow it with get_thread. It spends the user's usage like any session, so start one only when the work calls for it.",
+      "Starts a new thread: a separate coding agent session that works on `prompt` on its own, by default in a new git worktree and branch. Its permission mode can't allow more than this thread's own; without one it gets the user's default, lowered to this thread's if that's higher. Returns its id. With `watch`, nimis messages you when it has the news you chose, so there's no need to poll it with get_thread. It spends the user's usage like any session, so start one only when the work calls for it.",
     shape: {
       prompt: z.string().describe("The first message: what the new thread should do. Make it self-contained; the new thread can't see this one."),
+      watch: watchEvents.describe(
+        `Required: what you want to hear about it. nimis messages you (after your current turn, news at once together) when it has news of these kinds: ${watchKinds}. [] watches nothing (use get_thread to check on it). Change it later with watch_thread or unwatch_thread.`,
+      ),
       project: z.string().optional().describe("The project (id or name) to start it in. Defaults to this thread's project."),
       title: z.string().optional().describe("A title for the thread. Without one, nimis names it."),
       workspace: z
@@ -170,6 +182,7 @@ const TOOLS = {
           permissionMode,
         },
         self,
+        args.watch,
       );
       return { id: thread.id, title: thread.title, project: project.name, status: thread.status, provider: providerLabel(thread.provider), model: thread.model, permissionMode: thread.permissionMode };
     },
@@ -190,6 +203,70 @@ const TOOLS = {
     },
   }),
 
+  watch_thread: def({
+    description:
+      "Watches another thread, or changes what you watch it for: nimis sends you a message when it has news of the kinds you choose. News from several threads at once comes as one message, and waits until your current turn ends. A thread can't watch one that already hears about it.",
+    shape: { threadId: threadIdArg, events: watchEvents.min(1).describe(`The kinds of news to hear, in place of any you watched it for before: ${watchKinds}.`) },
+    run: ({ backend, self }, args) => {
+      const target = mustThread(backend, args.threadId);
+      backend.watchThread(self, target.id, args.events);
+      const events = backend.watchesOf(self).watching.find((w) => w.threadId === target.id)?.events ?? [];
+      return `Watching it for: ${events.join(", ")}.`;
+    },
+  }),
+
+  unwatch_thread: def({
+    description: "Stops watching a thread (see watch_thread).",
+    shape: { threadId: threadIdArg },
+    run: ({ backend, self }, args) => {
+      const target = mustThread(backend, args.threadId);
+      return backend.unwatchThread(self, target.id) ? "No longer watching it." : "You weren't watching it.";
+    },
+  }),
+
+  answer_approval: def({
+    description:
+      'Allows or denies a tool call another thread is waiting to have approved, as the user would, or dismisses its questions (allow: false). Only for a thread you watch for "needs-input"; get_thread lists what it\'s waiting for, by id. Allow only what the user would want, given what they asked for: you answer for them, and they see that you did. Some you can only deny, leaving them to the user: ones the user\'s ask rules or hooks asked about, ones that leave or widen a sandbox, Claude Code\'s safety checks (such as removing a top-level path or writing its settings), and relaunching nimis.',
+    shape: {
+      threadId: z.string().describe("The id of the thread whose approval it is."),
+      approvalId: z.string().describe("The approval's id, from the news about it or get_thread's waitingFor."),
+      allow: z.boolean().describe("true runs the call; false denies it (or dismisses a question)."),
+      message: z.string().optional().describe("When denying: why, or what to do instead. The other thread's agent reads it."),
+    },
+    destructive: true,
+    run: ({ backend, self }, args) => {
+      const request = backend.answerForThread(self, args.threadId, args.approvalId, { allow: args.allow, message: args.message });
+      return questionsIn(request.toolName, request.input) ? "Dismissed its questions." : args.allow ? `Allowed its ${toolLabel(request.toolName)} call.` : `Denied its ${toolLabel(request.toolName)} call.`;
+    },
+  }),
+
+  notify_user: def({
+    description:
+      "Sends the user a notification on their phone, for when something needs them or work they asked for is done and they may be away. They may read it on glasses or hear it, so keep it short: what happened and anything they need to do, in a sentence or two. Don't notify about routine progress; your replies are there for that. Only the assistant has this.",
+    shape: {
+      message: z.string().min(1).max(1000).describe("What to tell them, in a sentence or two."),
+      title: z.string().max(80).optional().describe("A few words that say what it's about."),
+      priority: z.enum(NOTIFY_PRIORITIES).optional().describe('"high" for something that needs them soon, "low" for news that can wait. Default "default".'),
+    },
+    run: async ({ backend, self }, { message, title, priority }) => {
+      await backend.notifyUser(self, { message, title, priority });
+      return "Sent.";
+    },
+  }),
+  answer_question: def({
+    description:
+      'Answers the questions another thread asked (AskUserQuestion), as the user would. Only for a thread you watch for "needs-input"; get_thread lists its questions and their options under waitingFor. Answer every question: with an option\'s label (several, comma-separated, where it allows several), or your own words.',
+    shape: {
+      threadId: z.string().describe("The id of the thread that asked."),
+      approvalId: z.string().describe("The question's id, from the news about it or get_thread's waitingFor."),
+      answers: z.record(z.string(), z.string()).describe("Each question's full text, mapped to its answer."),
+    },
+    run: ({ backend, self }, args) => {
+      backend.answerForThread(self, args.threadId, args.approvalId, { allow: true, answers: args.answers });
+      return "Answered.";
+    },
+  }),
+
   interrupt_thread: def({
     description: "Stops another thread's current turn, like the user pressing Stop. Its session stays open for further messages.",
     shape: { threadId: threadIdArg },
@@ -198,7 +275,7 @@ const TOOLS = {
       if (args.threadId === self) throw new Error("A thread can't interrupt itself; end your turn instead.");
       const target = mustThread(backend, args.threadId);
       if (!isBusy(target.status)) return `Nothing to stop: the thread is ${target.status}.`;
-      await backend.interruptThread(target.id);
+      await backend.interruptThread(target.id, self);
       return "Stopped its current turn.";
     },
   }),
@@ -215,7 +292,7 @@ const TOOLS = {
         await backend.settleWhenTurnEnds(self);
         return "This thread will be settled when its current turn ends.";
       }
-      await backend.settleThread(target.id);
+      await backend.settleThread(target.id, self);
       return "Settled.";
     },
   }),
@@ -333,7 +410,7 @@ const TOOLS = {
 export type NimisToolName = keyof typeof TOOLS;
 
 const INSTRUCTIONS =
-  "nimis is the app running this session: it runs coding agent threads (Claude Code and others) for the user, each usually in its own git worktree. These tools let you see and steer the user's other threads (list, read, start, message, stop, settle, rename), add projects, relaunch nimis (to try a change to nimis itself), and link the GitHub issues and PRs and Jira tickets a thread is implementing or reviewing. Threads are named by id; current_thread gives yours.";
+  "nimis is the app running this session: it runs coding agent threads (Claude Code and others) for the user, each usually in its own git worktree. These tools let you see and steer the user's other threads (list, read, start, message, watch, answer their approvals and questions, stop, settle, rename), add projects, relaunch nimis (to try a change to nimis itself), and link the GitHub issues and PRs and Jira tickets a thread is implementing or reviewing. Threads are named by id; current_thread gives yours.";
 
 /** nimis's tools for the thread `threadId`'s session. */
 export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
@@ -346,7 +423,8 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
       // A relaunch builds for minutes and then waits for the user; Claude Code would move a call that
       // long to the background, ending the turn before the answer.
       keepInForeground: true,
-      tools: entries.map(([name, d]) => ({
+      // Only the assistant notifies the user (see Backend.notifyUser); other threads aren't offered it.
+      tools: entries.filter(([name]) => name !== "notify_user" || backend.getThread(threadId)?.assistant).map(([name, d]) => ({
         name,
         description: d.description,
         shape: d.shape,
@@ -384,7 +462,8 @@ function mustThread(backend: Backend, id: string): Thread {
 }
 
 function mustProject(backend: Backend, idOrName: string) {
-  const projects = backend.listProjects();
+  // Not the assistant's home, which list_projects doesn't show either.
+  const projects = backend.listProjects().filter((p) => !p.assistant);
   const byId = projects.find((p) => p.id === idOrName);
   if (byId) return byId;
   const byName = projects.filter((p) => p.name.toLowerCase() === idOrName.trim().toLowerCase());
@@ -426,6 +505,7 @@ function threadSummary(t: Thread, self: string, names: Map<string, string>) {
     project: names.get(t.projectId) ?? t.projectId,
     status: t.status,
     ...(t.id === self ? { you: true } : {}),
+    ...(t.assistant ? { assistant: true } : {}),
     ...(t.settledAt !== null ? { settled: true } : {}),
     ...(t.snoozedUntil !== null ? { snoozedUntil: new Date(t.snoozedUntil).toISOString() } : {}),
     ...(t.branch ? { branch: t.branch } : {}),
@@ -445,7 +525,30 @@ function threadDetails(backend: Backend, t: Thread, self: string) {
     costUsd: usd(t.costUsd),
     lastActivity: new Date(t.updatedAt).toISOString(),
     links: t.links.map(linkDetails),
+    ...watchDetails(backend, t.id),
+    ...waitingFor(backend, t.id),
   };
+}
+
+/** The approvals and questions the thread waits on, by id, where there are any (see answer_approval). */
+function waitingFor(backend: Backend, threadId: string) {
+  const waiting = backend
+    .pendingApprovals()
+    .filter((a) => a.threadId === threadId)
+    .map((a) => {
+      const questions = questionsIn(a.toolName, a.input);
+      if (questions) {
+        return { approvalId: a.id, questions: questions.map((q) => ({ question: q.question, options: q.options.map((o) => o.label), ...(q.multiSelect ? { multiSelect: true } : {}) })) };
+      }
+      return { approvalId: a.id, tool: toolLabel(a.toolName), call: truncate(toolSummary(a.input) || JSON.stringify(a.input), RECENT_CHARS), ...(a.reason ? { reason: a.reason } : {}) };
+    });
+  return waiting.length ? { waitingFor: waiting } : {};
+}
+
+/** The threads a thread watches and is watched by (see watch_thread), with what for, where there are any. */
+function watchDetails(backend: Backend, threadId: string) {
+  const { watching, watchedBy } = backend.watchesOf(threadId);
+  return { ...(watching.length ? { watching } : {}), ...(watchedBy.length ? { watchedBy } : {}) };
 }
 
 /** The messages among `events` (see Store.listMessageEvents): the user's, the agent's text, and nimis's errors, shortened. */

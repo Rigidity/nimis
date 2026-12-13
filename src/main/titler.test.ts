@@ -81,6 +81,12 @@ describe("buildTitleContext", () => {
     expect(renderTitlePrompt(ctx)).toContain(`(${ctx.omitted} earlier messages left out)`);
   });
 
+  it("leaves nimis's own notes out of the conversation", () => {
+    const ctx = buildTitleContext(thread, "p", stored([user("Coordinate the release"), user("From nimis: news from threads you're watching."), user("Now the changelog")]), false, 4);
+    expect(ctx.firstMessage).toBe("Coordinate the release");
+    expect(ctx.conversation).toEqual([{ role: "user", text: "Now the changelog" }]);
+  });
+
   it("truncates a long first message", () => {
     const ctx = buildTitleContext(thread, "p", stored([user("z".repeat(10_000))]), false, 4);
     expect(ctx.firstMessage.length).toBe(3000);

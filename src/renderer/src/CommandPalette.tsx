@@ -41,6 +41,8 @@ export function CommandPalette(props: {
   /** Every template and snippet. */
   templates: readonly PromptTemplate[];
   openSettings: () => void;
+  /** Settings' Assistant section, to set one up. */
+  openAssistantSettings: () => void;
   openUsageHistory: () => void;
 }) {
   const [search, setSearch] = useState("");
@@ -79,6 +81,7 @@ export function CommandPalette(props: {
     newThreadFromTemplate: props.newThreadFromTemplate,
     templates: props.templates,
     openSettings: props.openSettings,
+    openAssistantSettings: props.openAssistantSettings,
     openUsageHistory: props.openUsageHistory,
   };
   const groups = props.open ? paletteGroups(input) : [];

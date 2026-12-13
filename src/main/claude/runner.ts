@@ -84,6 +84,22 @@ interface AskDetails {
 }
 
 /**
+ * Whether only the user should answer this ask (see RunnerHooks.requestApproval's userOnly): one of
+ * their own ask rules or PreToolUse hooks asked for it, it asks to leave the sandbox, their settings or
+ * their organization's say to ask them, or it needs them in person. A hook that asks alongside another
+ * ask can't be seen: the SDK doesn't pass on hook_asked. AskUserQuestion
+ * always needs user interaction, since its card is where it's answered; answering it is what a
+ * watching thread's answer_question is for, so that alone doesn't make it the user's.
+ */
+export function forUserOnly(toolName: string, options: AskDetails): boolean {
+  if (options.decisionReasonType === "rule" || options.decisionReasonType === "hook" || options.decisionReasonType === "sandboxOverride") return true;
+  // The user's own blockReadsOutsideWorkingDirectories, and an organization's managed settings, ask the user in person.
+  if (options.decisionReasonCode === "outside_reads_blocked" || options.decisionReasonCode === "org_ask_ceiling") return true;
+  if (options.matchedAskRule !== undefined || options.askRuleSource !== undefined) return true;
+  return !!options.requiresUserInteraction && toolName !== "AskUserQuestion";
+}
+
+/**
  * Whether Claude Code asks only because of one of its safety checks, and which kind. A compound Bash
  * command reports "subcommandResults", whose reason is the nested safety check's warning; without one,
  * a subcommand hit something else (an ask rule), so it doesn't count. An ask with a matched ask rule,
@@ -137,7 +153,7 @@ export class ClaudeRunner implements AgentRunner {
         forwardSubagentText: true,
         canUseTool: (toolName, input, options) => {
           const { signal, decisionReason, toolUseID, agentID } = options;
-          return hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID, safetyCheckOf(options)).then(toPermissionResult);
+          return hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID, safetyCheckOf(options), forUserOnly(toolName, options)).then(toPermissionResult);
         },
       },
     });
