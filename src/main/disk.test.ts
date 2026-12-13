@@ -178,17 +178,6 @@ describe("disk cleanup", () => {
     expect(t.backend.getEvents(thread.id).at(-1)?.event).toMatchObject({ kind: "worktree-removed", branch, branchKept: true });
   });
 
-  it("uses the registered branch before pruning a missing folder", async () => {
-    const t = await setup();
-    const thread = await t.worktreeThread();
-    sh(thread.worktreePath!, "switch", "-c", "test/switched");
-    rmSync(thread.worktreePath!, { recursive: true });
-    await t.backend.deleteThread(thread.id, true);
-    const branches = await listBranches(t.repo);
-    expect(branches).toContain(thread.branch);
-    expect(branches).not.toContain("test/switched");
-  });
-
   it("keeps a settled thread's branch with unmerged commits, and says so on the thread", async () => {
     const t = await setup();
     const thread = await t.worktreeThread();
@@ -349,9 +338,14 @@ describe("disk cleanup", () => {
     await t.backend.updateSettings({ worktreesDir: join(link, "worktrees") });
     const thread = await t.worktreeThread();
     expect(thread.worktreePath!.startsWith(link)).toBe(true);
+    sh(thread.worktreePath!, "switch", "-c", "test/switched");
     rmSync(thread.worktreePath!, { recursive: true, force: true });
     const row = (await t.backend.listDiskWorktrees()).find((w) => w.missing);
     expect(row).toMatchObject({ thread: { id: thread.id } });
+    await t.backend.deleteThread(thread.id, true);
+    const branches = await listBranches(t.repo);
+    expect(branches).toContain(thread.branch);
+    expect(branches).not.toContain("test/switched");
   });
 
   it("a worktree git only partly removes leaves its settled thread in error, and cleanup keeps the thread", async () => {

@@ -3564,8 +3564,8 @@ export class Backend {
 
   /** Detached or no longer registered: the last displayed branch isn't a deletion target. */
   private async cleanupBranch(repo: string, path: string): Promise<string | null> {
-    const target = realPath(path);
-    return (await listWorktrees(repo)).find((w) => realPath(w.path) === target)?.branch ?? null;
+    const target = diskPathKey(path);
+    return (await listWorktrees(repo)).find((w) => diskPathKey(w.path) === target)?.branch ?? null;
   }
 
   /**
@@ -4434,10 +4434,10 @@ export class Backend {
       if (!byPath) {
         const entries = await listWorktrees(project.path).catch(() => []);
         if (this.quitting) return;
-        byPath = new Map(entries.map((w) => [realPath(w.path), w.branch]));
+        byPath = new Map(entries.map((w) => [diskPathKey(w.path), w.branch]));
         branches.set(project.path, byPath);
       }
-      const branch = byPath.get(realPath(thread.worktreePath));
+      const branch = byPath.get(diskPathKey(thread.worktreePath));
       if (!branch || branch === thread.branch) continue;
       const latest = this.store.getThread(thread.id);
       if (latest?.worktreePath !== thread.worktreePath || this.deleting.has(thread.id)) continue;
