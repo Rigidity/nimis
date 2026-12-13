@@ -80,6 +80,9 @@ describe("thread watches", () => {
     expect(await t.call("watch_thread", { threadId: failures, events: [] })).toMatchObject({ error: true });
     expect((await t.call("watch_thread", { threadId: failures, events: ["finished", "pr", "finished"] })).text).toBe("Watching it for: finished, pr.");
     expect(t.backend.watchesOf(t.self).watching).toEqual([{ threadId: failures, events: ["finished", "pr"] }]);
+    // Kinds given twice are kept once, however the watch was made.
+    const twice = await t.child("do the work", undefined, ["failed", "failed"]);
+    expect(t.backend.watchesOf(twice).watchedBy).toEqual([{ threadId: t.self, events: ["failed"] }]);
     t.backend.shutdown();
   });
 
@@ -122,10 +125,9 @@ describe("thread watches", () => {
     const worker = await t.start("hello");
     await t.call("watch_thread", { threadId: worker, events: ALL });
     t.backend.sendMessage(worker, "background");
-    await waitFor(() => t.results(worker).length === 2, "the turn that starts the background command");
-    await sleep(30);
-    expect(t.notes(t.self)).toEqual([]);
+    // Not told at the end of the turn that started it, then again when it reports: once, after the report.
     await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "the note", 20_000);
+    expect(t.results(worker)).toHaveLength(3);
     await sleep(200);
     expect(t.notes(t.self)).toHaveLength(1);
     t.backend.shutdown();
@@ -223,6 +225,24 @@ describe("thread watches", () => {
     await waitFor(() => t.notes(other).some((n) => n.includes(`(${a}) was stopped`)), "the other watcher's note");
     await sleep(100);
     expect(t.notes(t.self)).toHaveLength(before);
+    expect(t.queued(t.self)).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("says a thread settled while its background work ran was stopped, not finished, except to the thread that settled it", async () => {
+    const t = await setUp();
+    const other = await t.start("hello");
+    const worker = await t.child("hello", "bypassPermissions");
+    await t.call("watch_thread", { threadId: worker, events: ALL }, other);
+    await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self) && t.notes(other).length === 1 && t.idle(other), "the first turn's news");
+    t.backend.sendMessage(worker, "background");
+    // Its turn has ended; the command runs on in the background.
+    await waitFor(() => t.results(worker).length === 2, "the turn that starts the background command");
+    expect((await t.call("settle_thread", { threadId: worker })).text).toBe("Settled.");
+    await waitFor(() => t.notes(other).length === 2, "the other watcher's note");
+    expect(t.notes(other)[1]).toContain(`(${worker}) was stopped partway through its turn. It has been settled since.`);
+    await sleep(100);
+    expect(t.notes(t.self)).toHaveLength(1);
     expect(t.queued(t.self)).toEqual([]);
     t.backend.shutdown();
   });

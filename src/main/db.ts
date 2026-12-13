@@ -451,7 +451,6 @@ function toLink(r: Row): LinkRecord {
   };
 }
 
-/** A stored link as the API shows it. */
 /** A watch, seen from one end: the thread at the other end, and the kinds of news it's for. */
 export interface ThreadWatch {
   threadId: string;
@@ -468,6 +467,7 @@ function watchEvents(json: unknown): WatchEvent[] {
   }
 }
 
+/** A stored link as the API shows it. */
 export function publicLink({ dismissed: _, ...link }: LinkRecord): ThreadLink {
   return link;
 }
@@ -811,7 +811,7 @@ export class Store {
   setWatch(watcherId: string, watchedId: string, events: WatchEvent[], now: number): void {
     this.db
       .prepare("INSERT INTO thread_watches (watcher_id, watched_id, events, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (watcher_id, watched_id) DO UPDATE SET events = excluded.events")
-      .run(watcherId, watchedId, JSON.stringify(events), now);
+      .run(watcherId, watchedId, JSON.stringify([...new Set(events)]), now);
   }
 
   /** Stops `watcherId` watching `watchedId`; whether it did. */

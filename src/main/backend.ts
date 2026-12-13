@@ -624,6 +624,8 @@ export class Backend {
    * need telling what it did itself (see tellWatchers). Until the stopped turn's attention check.
    */
   private stoppedBy = new Map<string, string>();
+  /** Threads being settled while they worked, until the attention check that follows: their watchers hear they were stopped. */
+  private cutShort = new Set<string>();
   /** The GitHub check in progress, if any (see refreshLinks), and what's been asked for since it started. */
   private refreshing: Promise<void> | null = null;
   private refreshAll = false;
@@ -1475,10 +1477,10 @@ export class Backend {
   }
 
   /**
-   * `fromThread` is the thread whose agent started this one through nimis's tools. With `input.fork`,
-   * the thread is a fork of another (see prepareFork), in that thread's project.
+   * `fromThread` is the thread whose agent started this one through nimis's tools, which watches it
+   * for the kinds of news in `watch` (none if it's empty). With `input.fork`, the thread is a fork of
+   * another (see prepareFork), in that thread's project.
    */
-  /** `fromThread` is the thread whose agent starts it, if one does, which watches it for `watch` (none if empty). */
   async createThread(input: CreateThreadInput, fromThread?: string, watch: WatchEvent[] = []): Promise<Thread> {
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A thread needs a first message.");
@@ -2757,15 +2759,17 @@ export class Backend {
 
   /**
    * Marks a thread as done for now. Its session stops (cutting off a running turn and cancelling any
-   * approval), it isn't named again, and automatic cleanup may delete it once it's due.
+   * approval), it isn't named again, and automatic cleanup may delete it once it's due. `fromThread`
+   * is the thread whose agent settles it, if one does.
    */
-  /** `fromThread` is the thread whose agent settles it, if one does. */
   async settleThread(threadId: string, fromThread?: string): Promise<void> {
     const thread = this.mustThread(threadId);
     if (thread.settledAt !== null) return;
     if (isSettingUp(thread.status)) throw new Error("This thread is still being set up.");
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
     this.noteStoppedBy(threadId, fromThread);
+    // Work it's doing now is cut short, not finished: that's what its watchers hear.
+    if (isBusy(thread.status) || this.hasActiveTasks(threadId)) this.cutShort.add(threadId);
     this.cancelTitling(threadId);
     this.cleanupTried.delete(threadId);
     this.settleWaiting.delete(threadId);
@@ -3960,7 +3964,7 @@ export class Backend {
     if (!events.length) throw new Error("Choose at least one kind of news to watch for (unwatch stops watching).");
     if (watcherId === watchedId) throw new Error("A thread can't watch itself.");
     if (this.watchReaches(watchedId, watcherId)) throw new Error("That thread already hears about this one (directly or through threads it watches), so watching it would send news round in a circle.");
-    this.store.setWatch(watcherId, watchedId, [...new Set(events)], this.now());
+    this.store.setWatch(watcherId, watchedId, events, this.now());
   }
 
   /** Stops `watcherId` watching `watchedId`; whether it was. */
@@ -3990,10 +3994,10 @@ export class Backend {
   }
 
   /** How the turn of a thread that just stopped working ended, for its watchers. */
-  private turnNews(thread: Thread): WatchNews {
+  private turnNews(thread: Thread, cutShort: boolean): WatchNews {
     const settled = thread.settledAt !== null;
     if (thread.status === "error") return { kind: "failed", error: thread.error, settled };
-    if (this.lastTurnStopped.has(thread.id)) return { kind: "stopped", settled };
+    if (cutShort || this.lastTurnStopped.has(thread.id)) return { kind: "stopped", settled };
     // Its last message, if that's a reply: a turn that ended without one (on a tool call, say) has nothing to quote.
     const last = this.store.listMessageEvents(thread.id, 1).at(-1)?.event;
     return { kind: "finished", lastReply: replyText(last) || null, settled };
@@ -4151,6 +4155,7 @@ export class Backend {
       // look at its links, and so doesn't call the user over first.
       this.autoSettle(threadId);
       const stoppedBy = this.stoppedBy.get(threadId);
+      const cutShort = this.cutShort.delete(threadId);
       this.stoppedBy.delete(threadId);
       const thread = this.store.getThread(threadId);
       if (!thread || this.quitting || this.deleting.has(threadId)) return;
@@ -4160,8 +4165,8 @@ export class Backend {
       if (thread.status === "idle" && this.hasActiveTasks(threadId)) return;
       // Watchers hear even while it's snoozed (snoozing is the user putting it off, not them), and when
       // it was settled as its turn ended (it settled itself, say).
-      const news = this.turnNews(thread);
-      this.tellWatchers(threadId, news, news.kind === "stopped" ? stoppedBy : undefined);
+      // The thread that stopped or settled it knows.
+      this.tellWatchers(threadId, this.turnNews(thread, cutShort), stoppedBy);
       // A snoozed one is left alone until it wakes, which calls the user over then.
       if (!this.mayCallOver(thread)) return;
       this.callOver(thread, thread.status === "error" ? "failed" : "finished");

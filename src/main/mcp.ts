@@ -13,7 +13,7 @@ import type { Backend } from "./backend";
 import type { RelaunchTarget } from "./relaunch";
 import type { AgentToolCall, ToolServer } from "./runner";
 import { truncate } from "./titler";
-import { WATCH_EVENT_DESCRIPTIONS, WATCH_EVENTS, type WatchEvent } from "./watches";
+import { WATCH_EVENT_DESCRIPTIONS, WATCH_EVENTS } from "./watches";
 
 /** The server's name in `mcpServers`, and so the middle of its tools' names. */
 export const NIMIS_SERVER = "nimis";
@@ -70,7 +70,7 @@ const role = z.enum(["implementing", "reviewing"]);
 const watchKinds = Object.entries(WATCH_EVENT_DESCRIPTIONS)
   .map(([event, what]) => `"${event}" (${what})`)
   .join(", ");
-const watchEvents = z.array(z.enum(WATCH_EVENTS as unknown as [WatchEvent, ...WatchEvent[]]));
+const watchEvents = z.array(z.enum(WATCH_EVENTS));
 
 const TOOLS = {
   current_thread: def({
@@ -206,7 +206,8 @@ const TOOLS = {
     run: ({ backend, self }, args) => {
       const target = mustThread(backend, args.threadId);
       backend.watchThread(self, target.id, args.events);
-      return `Watching it for: ${[...new Set(args.events)].join(", ")}.`;
+      const events = backend.watchesOf(self).watching.find((w) => w.threadId === target.id)?.events ?? [];
+      return `Watching it for: ${events.join(", ")}.`;
     },
   }),
 
