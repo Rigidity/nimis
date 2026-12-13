@@ -1,4 +1,3 @@
-import * as speakable from "@shared/speakable";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { browserReadingMusic, type PlayerAudio, type PlayerDeps, ReadAloudPlayer } from "./readAloudPlayer";
 
@@ -326,18 +325,48 @@ describe("ReadAloudPlayer", () => {
     expect(audio.played).toEqual(["url:First.", "url:Second."]);
   });
 
-  it("briefly pauses at a preserved blank line between pieces", async () => {
+  it("plays Markdown continuously within a paragraph, then waits 300 ms between paragraphs and 750 ms between replies", async () => {
     vi.useFakeTimers();
-    vi.spyOn(speakable, "speakableText").mockReturnValueOnce("Again.\n\nAgain.");
-    const { player, audio } = makePlayer();
-    player.read(reply(1, "Again.\n\nAgain."), { queue: true });
+    const { player, audio, music } = makePlayer();
+    player.read(reply(1, "**Fix\nready**. Again.\n\n*Again.*"), { queue: true });
+    player.read(reply(2, "**[PR #42](https://github.com/org/repo/pull/42)** merged."), { queue: true });
     await vi.advanceTimersByTimeAsync(1);
     audio.finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(audio.played).toEqual(["url:Fix ready.", "url:Again."]);
+
+    audio.finish();
     await vi.advanceTimersByTimeAsync(299);
-    expect(player.getState().index).toBe(0);
-    await vi.advanceTimersByTimeAsync(1);
     expect(player.getState().index).toBe(1);
-    expect(audio.played).toEqual(["url:Again.", "url:Again."]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(audio.played).toEqual(["url:Fix ready.", "url:Again.", "url:Again."]);
+
+    audio.finish();
+    await vi.advanceTimersByTimeAsync(749);
+    expect(audio.played).toHaveLength(3);
+    expect(music).toEqual([true]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(audio.src).toBe("url:pull request 42 merged.");
+    audio.finish();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(player.getState().reading).toBeNull();
+    expect(music).toEqual([true, false]);
+  });
+
+  it("cancels a Markdown paragraph pause and the queued reply on manual stop", async () => {
+    vi.useFakeTimers();
+    const { player, audio, music } = makePlayer();
+    player.read(reply(1, "## Summary\n\n- **First** step"), { queue: true });
+    player.read(reply(2, "[Next](https://example.com)"), { queue: true });
+    await vi.advanceTimersByTimeAsync(1);
+    audio.finish();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(music).toEqual([true]);
+    player.stop();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(audio.played).toEqual(["url:Summary."]);
+    expect(player.getState()).toMatchObject({ reading: null, queued: [] });
+    expect(music).toEqual([true, false]);
   });
 
   it("reads a queued reply at once when nothing's being read", async () => {

@@ -140,7 +140,7 @@ const TARGET_PIECE = 280;
  * that's over before much more is spoken, then a few sentences at a time, each ready before the
  * one before it ends. Flush the current piece at every paragraph boundary.
  */
-export function speechPieces(text: string): string[] {
+export function speechPieces(text: string, onParagraphStart?: (index: number) => void): string[] {
   const pieces: string[] = [];
   for (const paragraph of text.split(/\n\s*\n/)) {
     const sentences = paragraph
@@ -148,6 +148,7 @@ export function speechPieces(text: string): string[] {
       .map((s) => s.trim())
       .filter(Boolean)
       .flatMap(splitLong);
+    if (pieces.length && sentences.length) onParagraphStart?.(pieces.length);
     let current = "";
     for (const s of sentences) {
       if (!pieces.length) {

@@ -85,20 +85,6 @@ const LOOKAHEAD = 2;
 const READING_GAP_MS = 750;
 const PARAGRAPH_GAP_MS = 300;
 
-function paragraphStarts(text: string, pieces: string[]): Set<number> {
-  const starts = new Set<number>();
-  if (!text.includes("\n\n")) return starts;
-  // Pieces omit the whitespace between them. Match in order, including repeated sentences.
-  let offset = 0;
-  for (const [index, piece] of pieces.entries()) {
-    const start = text.indexOf(piece, offset);
-    if (start < 0) break;
-    if (text.slice(offset, start).includes("\n\n")) starts.add(index);
-    offset = start + piece.length;
-  }
-  return starts;
-}
-
 export class ReadAloudPlayer {
   private state: PlayerState;
   private readonly listeners = new Set<() => void>();
@@ -162,8 +148,8 @@ export class ReadAloudPlayer {
    * and what's already waiting. Call it from a tap or click unless it's queued.
    */
   read(reply: { threadId: string; seq: number; title: string; text: string }, { queue = false } = {}): void {
-    const text = speakableText(reply.text);
-    const pieces = speechPieces(text);
+    const paragraphStarts = new Set<number>();
+    const pieces = speechPieces(speakableText(reply.text), (index) => paragraphStarts.add(index));
     if (!pieces.length) return;
     const reading: Reading = {
       id: `${this.deps.page}/${reply.threadId}:${reply.seq}:${++this.count}`,
@@ -171,7 +157,7 @@ export class ReadAloudPlayer {
       seq: reply.seq,
       title: reply.title,
       pieces,
-      paragraphStarts: paragraphStarts(text, pieces),
+      paragraphStarts,
     };
     if (queue && this.state.reading) {
       const same = (r: Reading) => r.threadId === reply.threadId && r.seq === reply.seq;
