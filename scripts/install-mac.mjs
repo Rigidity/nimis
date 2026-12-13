@@ -58,12 +58,23 @@ function open(fallback) {
 // Only signal a timed-out process running the exact new executable.
 function pids(owned = false) {
   const binary = join(target, "Contents/MacOS/nimis");
-  return run("/bin/ps", "-axo", "pid=,command=").split("\n").flatMap(line => {
-    const match = line.trim().match(/^(\d+)\s+(.+)$/);
-    const command = match?.[2] ?? "";
-    const same = command === binary || command.startsWith(binary + " ");
-    return same && (!owned || command.split(" ").includes(token)) ? [Number(match[1])] : [];
-  });
+  // Never buffer unrelated command lines. The entire process table can
+  // exceed Node's output limit and may contain other applications' secrets.
+  let matches;
+  try { matches = run("/usr/bin/pgrep", "-x", "nimis"); }
+  catch (error) {
+    if (error.status === 1) return [];
+    throw error;
+  }
+  return matches.split("\n").filter(pid => {
+    try {
+      if (run("/bin/ps", "-p", pid, "-o", "comm=") !== binary) return false;
+      return !owned || run("/bin/ps", "-p", pid, "-o", "command=").split(/\s+/).includes(token);
+    } catch (error) {
+      if (error.status === 1) return false; // Exited during the check.
+      throw error;
+    }
+  }).map(Number);
 }
 async function ready() {
   for (let i = 0; i < 450; i++) {
