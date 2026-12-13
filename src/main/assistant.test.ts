@@ -254,7 +254,10 @@ describe("the assistant", () => {
 
       const texts = userTexts(t, assistant.id);
       expect(texts.at(-2)).toMatch(/starting a new session for you\. .*notes\//);
+      expect(texts.at(-2)).toContain("Leave out conversation-wide shipping permission");
+      expect(texts.at(-2)).toContain("Preserve task-specific holds and revocations");
       expect(texts.at(-1)).toMatch(/this is a new session for you/);
+      expect(texts.at(-1)).toContain("Start in normal mode");
       expect(texts.at(-1)).toContain(`(${worker.id})`);
       // The notes' turn ran on the old session; the new one started without it.
       const events = t.backend.getEvents(assistant.id).map((e) => e.event);

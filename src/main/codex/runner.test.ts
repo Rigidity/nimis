@@ -118,6 +118,7 @@ describe("CodexRunner", () => {
     expect(server.count("thread/start")).toBe(0);
     expect(server.last("thread/resume")).toMatchObject({ threadId: "earlier", cwd: "/work/tree" });
     expect(server.last("thread/resume")).not.toHaveProperty("dynamicTools");
+    expect(server.last("thread/resume")!.developerInstructions).not.toContain(ASSISTANT_INSTRUCTIONS);
     await runner.stop();
   });
 
