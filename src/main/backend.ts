@@ -3413,7 +3413,9 @@ export class Backend {
     const unchecked = thread.links.filter((l) => pollable(l)).map((l) => l.ref.toLowerCase());
     if (unchecked.length) {
       this.uncheckedSinceSettled.set(threadId, new Set(unchecked));
-      void this.refreshLinks(threadId);
+      // Get the linked PRs' state before a reply can merge one. Discovering
+      // branch PRs can wait for the next regular refresh or the end of the turn.
+      void this.refreshLinks(threadId, true);
     }
   }
 
@@ -4399,24 +4401,25 @@ export class Backend {
    * threads whose PRs were seen being merged or closed, once they're idle (see autoSettle). Checks
    * never overlap; one asked for meanwhile runs after. Never rejects.
    */
-  refreshLinks(threadId?: string): Promise<void> {
+  refreshLinks(threadId?: string, linkedOnly = false): Promise<void> {
     if (this.quitting) return Promise.resolve();
     if (threadId === undefined) this.refreshAll = true;
     else this.refreshWanted.add(threadId);
-    this.refreshing ??= this.refreshLoop();
+    this.refreshing ??= this.refreshLoop(linkedOnly);
     return this.refreshing;
   }
 
-  private async refreshLoop(): Promise<void> {
+  private async refreshLoop(linkedOnly: boolean): Promise<void> {
     while (!this.quitting && (this.refreshAll || this.refreshWanted.size)) {
       const only = this.refreshAll ? undefined : new Set(this.refreshWanted);
       this.refreshAll = false;
       this.refreshWanted.clear();
       try {
-        await this.refreshNow(only);
+        await this.refreshNow(only, linkedOnly);
       } catch (err) {
         console.warn(`[nimis] Couldn't check linked issues and PRs: ${errorMessage(err)}`);
       }
+      linkedOnly = false;
       // Threads that were busy when their PRs were merged may be idle by now.
       for (const id of [...this.settleWaiting]) this.autoSettle(id);
     }
@@ -4425,12 +4428,12 @@ export class Backend {
     this.retimeRefresh();
   }
 
-  private async refreshNow(only: Set<string> | undefined): Promise<void> {
+  private async refreshNow(only: Set<string> | undefined, linkedOnly: boolean): Promise<void> {
     const threads = this.store.listThreads().filter((t) => t.settledAt === null && !this.deleting.has(t.id) && (!only || only.has(t.id)));
     // One local Git read per project, even when GitHub or automatic linking is off.
     const branches = new Map<string, Map<string, string | null>>();
     for (const thread of threads) {
-      if (!thread.worktreePath || !thread.branch) continue;
+      if (linkedOnly || !thread.worktreePath || !thread.branch) continue;
       const project = this.store.getProject(thread.projectId);
       if (!project) continue;
       let byPath = branches.get(project.path);
@@ -4447,7 +4450,7 @@ export class Backend {
       this.update(thread.id, { branch, updatedAt: latest.updatedAt });
     }
     if (this.githubAsker.unavailable) return;
-    const autoLink = this.getSettings().autoLink;
+    const autoLink = !linkedOnly && this.getSettings().autoLink;
     // What to ask about each repository, by lowercase "owner/repo".
     const asks = new Map<string, { repo: string; cwd: string; numbers: Set<number>; heads: Set<string> }>();
     const ask = (repo: string, cwd: string) => {

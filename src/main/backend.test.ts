@@ -3229,9 +3229,11 @@ describe("link status and auto-settle", () => {
     const id = await t.start("openpr");
     await waitFor(() => t.github.queries.length > 0, "the check after the turn");
     await t.backend.settleThread(id);
+    t.github.queries.length = 0;
     // Replying takes it back; the check that starts then finds the PR still open, and the turn merges it.
     t.backend.sendMessage(id, "mergepr");
     await waitFor(() => t.thread(id)!.settledAt !== null, "the thread to settle again");
+    expect(t.github.queries[0]).toMatchObject({ numbers: [t.pr(id).number], heads: [] });
     expect(t.settledBy(id)).toEqual([[`${t.pr(id).ref} merged`]]);
     t.backend.shutdown();
   });
