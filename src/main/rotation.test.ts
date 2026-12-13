@@ -144,6 +144,7 @@ describe("automatic assistant rotation", () => {
     await waitFor(() => !!t.store.continuity(t.id), "handoff");
     expect(t.thread(worker.id)?.sessionId).toBe(session);
     expect(t.store.watching(t.id)[0].threadId).toBe(worker.id);
+    expect(t.backend.listThreads().find((thread) => thread.assistant)?.watchedThreadIds).toEqual([worker.id]);
     t.send("next");
     await t.done(2);
     expect(t.sent.at(-1)).toContain(worker.id);

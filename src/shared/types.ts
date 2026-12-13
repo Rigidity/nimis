@@ -256,6 +256,8 @@ export interface Thread {
    * folder), that hands work to other threads. It's pinned in the sidebar and never settles.
    */
   assistant: boolean;
+  /** Direct persistent watches, in watch order. Only present on the assistant. */
+  watchedThreadIds?: string[];
 }
 
 /** What the user picks when setting up the assistant (see NimisApi.createAssistant). */

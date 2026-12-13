@@ -71,3 +71,18 @@ export function tasksText(tasks: TaskCounts | undefined, subagent = "sub-agent")
   if (tasks?.otherTasks) parts.push(count(tasks.otherTasks, "background task"));
   return parts.join(" and ");
 }
+
+/** Each watched thread appears once, even when a pending approval overlaps background work. */
+export function watchedWork(ids: string[], threads: readonly Thread[], tasks: Readonly<Record<string, TaskCounts>>) {
+  const byId = new Map(threads.map((thread) => [thread.id, thread]));
+  const groups: Record<string, Thread[]> = { "Waiting for input": [], Failed: [], Running: [], Finished: [] };
+  for (const id of ids) {
+    const thread = byId.get(id);
+    if (!thread) continue;
+    if (thread.status === "awaiting-approval") groups["Waiting for input"].push(thread);
+    else if (thread.status === "error") groups.Failed.push(thread);
+    else if (thread.status === "idle" && !taskCount(tasks[id])) groups.Finished.push(thread);
+    else groups.Running.push(thread);
+  }
+  return Object.entries(groups).filter(([, rows]) => rows.length);
+}
