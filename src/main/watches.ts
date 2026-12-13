@@ -7,6 +7,7 @@
 // arrives while the watcher works is added to the note already waiting in its queue, so a busy
 // watcher takes one turn for it all rather than one per event.
 
+import type { Thread, ThreadLink } from "@shared/types";
 import { toolLabel, toolSummary } from "@shared/tools";
 import { NIMIS_NOTE } from "./prActivity";
 import { truncate } from "./titler";
@@ -49,13 +50,38 @@ const HEAD = `${NIMIS_NOTE} news from threads you're watching.`;
 const FOOT =
   "get_thread shows more of a thread, including what it's waiting for, which answer_approval and answer_question answer if you watch it for needs-input; unwatch_thread stops news from one. Act on this only if your work calls for it; it needs no reply.";
 
-/** One line of a note about `thread`. */
-export function watchLine(thread: { id: string; title: string }, news: WatchNews): string {
-  const line = newsLine(`"${oneLine(thread.title, 80)}" (${thread.id})`, news);
-  return "settled" in news && news.settled ? `${line} It has been settled since.` : line;
+type WatchLink = Pick<ThreadLink, "kind" | "ref" | "title" | "url">;
+type WatchThread = Pick<Thread, "id" | "title"> & { links?: WatchLink[] };
+
+/** Keep the repository and number even when GitHub hasn't supplied a title yet. */
+function prLabel(pr: WatchLink): string {
+  const ref = pr.url ? `[${pr.ref}](${pr.url})` : pr.ref;
+  return pr.title?.trim() ? `"${oneLine(pr.title, 160)}" ${ref}` : ref;
 }
 
-function newsLine(who: string, news: WatchNews): string {
+/** One line of a note about `thread`. */
+export function watchLine(thread: WatchThread, news: WatchNews, project?: string): string {
+  const prefix = project?.trim() ? `In "${oneLine(project, 80)}", thread ` : "";
+  const who = `${prefix}"${oneLine(thread.title, 80)}" (${thread.id})`;
+  const prs = thread.links?.filter((link) => link.kind === "github-pr") ?? [];
+  if (news.kind === "pr") {
+    const pr = prs.find((link) => link.ref.toLowerCase() === news.ref.toLowerCase());
+    const label = pr ? prLabel(pr) : news.ref;
+    const change = news.change === "conflicts" ? "now conflicts with its base branch" : `was ${news.change}`;
+    return `${who}: its PR ${label} ${change}.`;
+  }
+
+  let line = newsLine(who, news);
+  if ("settled" in news && news.settled) line += " It has been settled since.";
+  // Keep routine updates short even for threads with many linked PRs.
+  if (prs.length) {
+    const shown = prs.slice(-3);
+    line += ` Linked PRs: ${shown.map(prLabel).join(", ")}${prs.length > shown.length ? `, plus ${prs.length - shown.length} more` : ""}.`;
+  }
+  return line;
+}
+
+function newsLine(who: string, news: Exclude<WatchNews, { kind: "pr" }>): string {
   switch (news.kind) {
     case "finished":
       return news.lastReply ? `${who} finished its turn. It ended with: ${quote(news.lastReply)}` : `${who} finished its turn.`;
@@ -69,8 +95,6 @@ function newsLine(who: string, news: WatchNews): string {
     }
     case "question":
       return `${who} is waiting for an answer to its question ${news.approvalId}: ${quote(news.question)}`;
-    case "pr":
-      return news.change === "conflicts" ? `${who}: its PR ${news.ref} now conflicts with its base branch.` : `${who}: its PR ${news.ref} was ${news.change}.`;
   }
 }
 

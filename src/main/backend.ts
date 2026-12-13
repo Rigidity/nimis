@@ -4358,7 +4358,7 @@ export class Backend {
     const urgent = event === "needs-input" || event === "failed" || (news.kind === "pr" && news.change === "conflicts");
     const source = news.kind === "pr" ? news.ref : "approvalId" in news ? news.approvalId : "turn";
     const key = news.kind === "pr" ? news.change : "approvalId" in news ? news.kind : JSON.stringify(news);
-    const line = watchLine(thread, news);
+    const line = watchLine(thread, news, this.store.getProject(thread.projectId)?.name);
     for (const { threadId: watcherId, events } of this.store.watchersOf(threadId)) {
       if (!events.includes(event) || watcherId === except || !this.mayHearNews(watcherId)) continue;
       let batch = this.watchNews.get(watcherId);
