@@ -10,6 +10,7 @@ interface Merge {
 
 interface Turn {
   thread: string;
+  seq: number;
   ok: number;
   at: number;
   duration: number | null;
@@ -26,7 +27,7 @@ interface Turn {
 // Project only accounting fields. A stopped result can have an interruption marker
 // between the usage snapshot and the result. Never pair across another event.
 const history = `
-  SELECT e.thread_id thread, t.assistant, t.provider, e.at, json_extract(e.json,'$.ok') ok, json_extract(e.json,'$.kind') kind,
+  SELECT e.thread_id thread, e.seq, t.assistant, t.provider, e.at, json_extract(e.json,'$.ok') ok, json_extract(e.json,'$.kind') kind,
     json_extract(e.json,'$.provider') target, json_extract(e.json,'$.model') model,
     json_extract(e.json,'$.durationMs') duration, json_extract(e.json,'$.turns') requests,
     json_extract(e.json,'$.turnCostUsd') usd, u.seq IS NOT NULL plan,
@@ -37,7 +38,11 @@ const history = `
   LEFT JOIN events u ON u.thread_id=e.thread_id
     AND u.seq=e.seq-CASE WHEN json_extract(p.json,'$.kind')='interrupted' THEN 2 ELSE 1 END
     AND json_extract(u.json,'$.kind')='usage'
-  LEFT JOIN json_each(u.json,'$.usage.windows') w ON json_extract(w.value,'$.id')='seven_day'
+  -- Ambiguous windows must not duplicate the turn or its cost.
+  LEFT JOIN json_each(u.json,'$.usage.windows') w ON w.key=(
+    SELECT min(key) FROM json_each(u.json,'$.usage.windows')
+    WHERE json_extract(value,'$.id')='seven_day' HAVING count(*)=1
+  )
   WHERE json_extract(e.json,'$.kind')='turn-end'
      OR (t.assistant=1 AND json_extract(e.json,'$.kind') IN ('new-session','session'))
   ORDER BY e.thread_id,e.seq`;
@@ -45,13 +50,20 @@ const history = `
 // A PR can appear on several threads. Keep its first observation only, excluding
 // cross-provider duplicates from both providers' numerators.
 const completions = `
-  SELECT min(e.at) at, CASE WHEN count(DISTINCT t.provider)=1 THEN t.provider END provider,
-    e.thread_id thread
-  FROM events e JOIN threads t ON t.id=e.thread_id, json_each(e.json,'$.links') l
-  WHERE json_extract(e.json,'$.kind')='auto-settled' AND t.assistant=0
-    AND json_extract(l.value,'$.kind')='github-pr' AND json_extract(l.value,'$.role')='implementing'
-    AND json_extract(l.value,'$.state')='merged' AND length(json_extract(l.value,'$.ref'))>0
-  GROUP BY lower(json_extract(l.value,'$.ref'))`;
+  WITH observations AS (
+    SELECT e.at, e.thread_id thread, e.seq, t.provider, lower(json_extract(l.value,'$.ref')) ref
+    FROM events e JOIN threads t ON t.id=e.thread_id, json_each(e.json,'$.links') l
+    WHERE json_extract(e.json,'$.kind')='auto-settled' AND t.assistant=0
+      AND json_extract(l.value,'$.kind')='github-pr' AND json_extract(l.value,'$.role')='implementing'
+      AND json_extract(l.value,'$.state')='merged' AND length(json_extract(l.value,'$.ref'))>0
+  ), ranked AS (
+    SELECT *, row_number() OVER (PARTITION BY ref ORDER BY at, thread, seq) position,
+      min(provider) OVER (PARTITION BY ref) firstProvider,
+      max(provider) OVER (PARTITION BY ref) lastProvider
+    FROM observations
+  )
+  SELECT at, thread, seq, CASE WHEN firstProvider=lastProvider THEN provider END provider
+  FROM ranked WHERE position=1`;
 
 const valid = (value: number | null): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
 const round = (n: number) => Number(n.toFixed(4));
@@ -85,6 +97,7 @@ function weekly(turns: Turn[], merged: Merge[]) {
     const { reported, utilization, reset } = t;
     if (!valid(reported) || reported < latest || reported > t.at || !valid(reset) || reset <= t.at || !valid(utilization) || utilization > 1) {
       missing++;
+      latest = Math.max(latest, t.at);
       current = undefined;
       continue;
     }
@@ -140,13 +153,12 @@ export function efficiency(db: DatabaseSync) {
       group(provider)[row.assistant ? "assistant" : "workers"].push(row as unknown as Turn);
     }
   }
-  // The bare thread_id in the grouped SQLite query comes from the min(at)
-  // row. Only use the implementing thread's own last result at settlement.
+  // Sequence breaks ties when a new turn ends in the same millisecond as settlement.
   for (const row of db.prepare(completions).iterate()) {
     const provider = group(isProviderId(row.provider) ? row.provider : "unknown");
     const at = Number(row.at);
-    const last = provider.workers.findLast((t) => t.thread === row.thread && t.at <= at);
-    provider.merged.push({ at, planResult: last?.plan && last.ok ? last.at : null });
+    const last = provider.workers.findLast((t) => t.thread === row.thread && t.seq < Number(row.seq));
+    provider.merged.push({ at, planResult: last?.plan && last.ok && last.at <= at ? last.at : null });
   }
   return Object.fromEntries(Array.from(groups, ([provider, { assistant, workers, merged }]) => {
     const turns = [...assistant, ...workers];

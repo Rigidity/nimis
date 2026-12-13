@@ -81,3 +81,30 @@ test("counts only distinct observed implementation merges within the metered int
   expect(report.codex.spans?.at(-1)).toMatchObject({ sharedPlanPoints: 4, observedMerges: 2, eligibleMerges: 1, mergesPerPoint: 0.25 });
   expect(JSON.stringify(report)).not.toContain("private");
 });
+
+test("a cached snapshot predating a gap cannot anchor the next interval", () => {
+  usage("w", 10, 0.1);
+  event("w", 10, result);
+  event("w", 30, result);
+  usage("w", 40, 0.2, 1000, 20);
+  event("w", 40, result);
+  usage("w", 50, 0.3);
+  event("w", 50, result);
+  expect(efficiency(db).codex.spans?.map((s) => s.sharedPlanPoints)).toEqual([0, 0]);
+});
+
+test("a later result at the same time cannot qualify an earlier settlement", () => {
+  usage("w", 10, 0.1);
+  event("w", 10, result);
+  event("w", 15, { kind: "auto-settled", links: [pr] });
+  usage("w", 15, 0.15);
+  event("w", 15, result);
+  expect(efficiency(db).codex.spans).toMatchObject([{ observedMerges: 1, eligibleMerges: 0 }]);
+});
+
+test("ambiguous weekly windows count the turn once and leave the meter unknown", () => {
+  const window = { id: "seven_day", utilization: 0.2, resetsAt: 1000 };
+  event("w", 10, { kind: "usage", usage: { at: 10, windows: [window, window] } });
+  event("w", 10, { ...result, turnCostUsd: 1 });
+  expect(efficiency(db).codex).toMatchObject({ workers: { results: 1, directListUsd: 1 }, missingWeekly: 1, spans: [] });
+});
