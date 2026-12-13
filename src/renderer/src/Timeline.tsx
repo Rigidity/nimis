@@ -17,6 +17,8 @@ import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
 import { AttachmentList } from "./Attachments";
 import { AutoSettledRow, LinkedRow, RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
+import { ThreadNews } from "./ThreadNews";
+import { parseThreadNews } from "./parseThreadNews";
 import { SenderLine, ToolThreadLine } from "./ThreadRefs";
 import { useLiveTasks, useThreadPartial } from "./state";
 import { EARLIER_ROWS, firstShownRow, rowOfMessage } from "./timelineWindow";
@@ -599,6 +601,8 @@ const ItemList = memo(function ItemList({
     const index = from + i;
     switch (item.kind) {
       case "user": {
+        const updates = !item.attachments && parseThreadNews(item.text);
+        if (updates) return <ThreadNews key={item.key} seq={item.key} updates={updates} text={item.text} />;
         // A message another thread's agent sent ends with a note naming it, shown as a link instead.
         const sent = parseSenderNote(item.text);
         const text = sent?.text ?? item.text;
