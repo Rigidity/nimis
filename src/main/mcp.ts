@@ -447,7 +447,8 @@ function mustThread(backend: Backend, id: string): Thread {
 }
 
 function mustProject(backend: Backend, idOrName: string) {
-  const projects = backend.listProjects();
+  // Not the assistant's home, which list_projects doesn't show either.
+  const projects = backend.listProjects().filter((p) => !p.assistant);
   const byId = projects.find((p) => p.id === idOrName);
   if (byId) return byId;
   const byName = projects.filter((p) => p.name.toLowerCase() === idOrName.trim().toLowerCase());

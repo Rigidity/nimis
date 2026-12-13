@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { makeBackend, makeClone, tempDir, waitFor } from "../test/helpers";
@@ -59,8 +59,12 @@ describe("the assistant", () => {
     const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
     await waitFor(() => t.results(other.id).length > 0 && t.idle(other.id), "the other thread's turn");
     expect(await t.call(other.id, "settle_thread", { threadId: assistant.id })).toMatchObject({ error: true, text: expect.stringMatching(/doesn't settle/) });
-    // Nor by itself.
+    // Nor by itself, idle or in the middle of a turn (where a thread settling itself waits for the turn to end).
     expect(await t.call(assistant.id, "settle_thread", { threadId: assistant.id })).toMatchObject({ error: true, text: expect.stringMatching(/doesn't settle/) });
+    t.backend.sendMessage(assistant.id, "slow");
+    await waitFor(() => t.statusOf(assistant.id) === "running", "its turn to start");
+    expect(await t.call(assistant.id, "settle_thread", { threadId: assistant.id })).toMatchObject({ error: true, text: expect.stringMatching(/doesn't settle/) });
+    await waitFor(() => t.idle(assistant.id), "its turn to end");
     expect(t.thread(assistant.id)?.settledAt).toBeNull();
 
     // Its project is no place for threads, and agents aren't shown it.
@@ -68,6 +72,14 @@ describe("the assistant", () => {
     const projects = JSON.parse((await t.call(other.id, "list_projects")).text) as { id: string }[];
     expect(projects.map((p) => p.id)).toEqual([t.project.id]);
     expect(JSON.parse((await t.call(other.id, "get_thread", { threadId: assistant.id })).text)).toMatchObject({ assistant: true });
+    expect(await t.call(other.id, "create_thread", { project: "Assistant", prompt: "hi", workspace: "local", watch: [] })).toMatchObject({ error: true, text: expect.stringMatching(/No project is/) });
+    await expect(t.backend.addProject(t.thread(assistant.id)!.cwd)).rejects.toThrow(/the assistant's home/);
+
+    // Its name is its own: a blank one gives it back, and nimis doesn't name it.
+    await t.backend.renameThread(assistant.id, "Jarvis");
+    await t.backend.renameThread(assistant.id, "  ");
+    expect(t.thread(assistant.id)).toMatchObject({ title: "Assistant", titleSource: "user" });
+    await expect(t.backend.regenerateTitle(assistant.id)).rejects.toThrow(/keeps the name/);
     t.backend.shutdown();
   });
 
@@ -77,8 +89,9 @@ describe("the assistant", () => {
     const folder = t.backend.listProjects().find((p) => p.assistant)!.path;
     writeFileSync(join(folder, "CLAUDE.md"), "Be brief.\n");
     await t.backend.deleteThread(first.id, false);
-    const second = await t.backend.createAssistant({ folder: join(t.dir, "elsewhere") });
-    // The home it had, not the one asked for: there's one assistant project.
+    // Its home stays where it was made.
+    await expect(t.backend.createAssistant({ folder: join(t.dir, "elsewhere") })).rejects.toThrow(/home is/);
+    const second = await t.backend.createAssistant({});
     expect(second.projectId).toBe(first.projectId);
     expect(second.cwd).toBe(folder);
     expect(readFileSync(join(folder, "CLAUDE.md"), "utf8")).toBe("Be brief.\n");
@@ -87,7 +100,14 @@ describe("the assistant", () => {
 
   it("won't make its home in one of the user's projects, or run with a provider that's off", async () => {
     const t = await setUp();
-    await expect(t.backend.createAssistant({ folder: t.project.path })).rejects.toThrow(/already one of your projects/);
+    await expect(t.backend.createAssistant({ folder: t.project.path })).rejects.toThrow(/is one of your projects/);
+    // A folder holding a project would put its briefing in every session there.
+    await expect(t.backend.createAssistant({ folder: t.dir })).rejects.toThrow(/holds one of your projects/);
+    const full = join(t.dir, "full");
+    mkdirSync(full);
+    writeFileSync(join(full, "notes.txt"), "mine");
+    await expect(t.backend.createAssistant({ folder: full })).rejects.toThrow(/already has files/);
+    expect(existsSync(join(full, ".git"))).toBe(false);
     await expect(t.backend.createAssistant({ provider: "codex" })).rejects.toThrow(/turned off/);
     expect(t.backend.listProjects().filter((p) => p.assistant)).toEqual([]);
     t.backend.shutdown();

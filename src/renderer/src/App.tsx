@@ -1610,9 +1610,10 @@ const ThreadView = memo(function ThreadView({
   const { events, loaded } = useThreadEvents(thread.id, showError);
   // The replies it can be forked after; the latest is what the header's Fork forks from.
   const { forkSeqs, latestForkPoint } = useMemo(() => {
-    const seqs = capabilities(thread.provider).fork ? forkPoints(events).map((p) => p.seq) : [];
+    // Not the assistant: a fork would be a thread in its project, which holds only the assistant.
+    const seqs = capabilities(thread.provider).fork && !thread.assistant ? forkPoints(events).map((p) => p.seq) : [];
     return { forkSeqs: new Set(seqs), latestForkPoint: seqs.at(-1) ?? null };
-  }, [events, thread.provider]);
+  }, [events, thread.provider, thread.assistant]);
   const forkAt = useCallback((seq: number) => onFork(thread.projectId, thread.id, seq), [onFork, thread.projectId, thread.id]);
   const narrow = useNarrow();
   const browser = useBrowserPanel(thread.id);
@@ -2887,7 +2888,7 @@ function SettingsView({
         return <RemoteAccessCard />;
       case "assistant": {
         const assistant = threads.find((t) => t.assistant);
-        return <AssistantCard settings={settings} assistant={assistant} folder={projects.find((p) => p.id === assistant?.projectId)?.path} onOpenThread={onOpenThread} />;
+        return <AssistantCard settings={settings} assistant={assistant} home={projects.find((p) => p.assistant)?.path} onOpenThread={onOpenThread} />;
       }
       default: {
         const unhandled: never = current;

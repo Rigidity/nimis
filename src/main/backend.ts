@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -1406,6 +1406,7 @@ export class Backend {
   async addProject(input: string): Promise<Project> {
     const path = projectPath(input);
     const existing = this.store.findProjectByPath(path);
+    if (existing?.assistant) throw new Error(`${path} is the assistant's home, not a project for threads.`);
     if (existing) return this.withGitHubRepo(existing);
     if (!(await isGitRepo(path))) throw new Error(`${path} is not a git repository.`);
     const project = this.store.insertProject({ id: randomUUID(), name: basename(path), path, setupScript: "", createdAt: Date.now() });
@@ -1584,9 +1585,11 @@ export class Backend {
     const { provider, model } = threadModel({ provider: input.provider, model: input.model ?? undefined }, settings);
     if (!settings.providers.includes(provider)) throw new Error(`${providerLabel(provider)} is turned off. Turn it on in Settings to run the assistant with ${agentName(provider)}.`);
     let project = this.store.listProjects().find((p) => p.assistant);
+    // Its home stays where it was first made, with the notes it keeps there.
+    if (project && input.folder !== undefined && projectPath(input.folder) !== project.path) throw new Error(`The assistant's home is ${project.path}.`);
     if (!project) {
       const folder = projectPath(input.folder ?? this.assistantFolder());
-      if (this.store.findProjectByPath(folder)) throw new Error(`${folder} is already one of your projects. Pick a folder of its own for the assistant.`);
+      this.checkAssistantFolder(folder);
       await prepareAssistantFolder(folder);
       // Set up twice at once: the first one won.
       if (this.store.listProjects().some((p) => p.assistant)) throw new Error("The assistant is already set up.");
@@ -1622,6 +1625,19 @@ export class Backend {
     });
     this.emit({ type: "thread-updated", thread });
     return thread;
+  }
+
+  /**
+   * Refuses a home for the assistant that would touch the user's work: one of their projects, a folder
+   * holding one (or the worktrees), where its briefing would reach every session below it, or a folder
+   * with files in it that isn't a git repository already.
+   */
+  private checkAssistantFolder(folder: string): void {
+    const inside = (path: string) => path === folder || path.startsWith(folder + sep);
+    const project = this.store.listProjects().find((p) => inside(p.path));
+    if (project) throw new Error(`${folder} ${project.path === folder ? "is" : "holds"} one of your projects (${project.name}). Pick a folder of its own for the assistant.`);
+    if (inside(projectPath(this.getSettings().worktreesDir))) throw new Error(`${folder} holds the worktrees folder. Pick a folder of its own for the assistant.`);
+    if (existsSync(folder) && !existsSync(join(folder, ".git")) && readdirSync(folder).length) throw new Error(`${folder} already has files in it. Pick an empty folder, or one that's a git repository, for the assistant.`);
   }
 
   /**
@@ -2637,7 +2653,8 @@ export class Backend {
   /** Sets a title by hand, which nimis then leaves alone. An empty title hands naming back to nimis. */
   async renameThread(threadId: string, title: string): Promise<void> {
     const thread = this.mustThread(threadId);
-    const trimmed = title.trim();
+    // The assistant isn't named by nimis: a blank name gives it back its own.
+    const trimmed = title.trim() || (thread.assistant ? ASSISTANT_TITLE : "");
     if (!trimmed) return this.regenerateTitle(threadId);
     // Confirming the title as it is doesn't make it the user's.
     if (trimmed === thread.title) return;
@@ -2648,7 +2665,7 @@ export class Backend {
 
   /** Generates a new title now, replacing even one the user set, and lets nimis keep it current. */
   async regenerateTitle(threadId: string): Promise<void> {
-    this.mustThread(threadId);
+    if (this.mustThread(threadId).assistant) throw new Error("The assistant keeps the name it has; rename it to change it.");
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
     this.checkUsageStop(this.utilityModel().provider);
     await this.retitle(threadId, true);
