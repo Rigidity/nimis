@@ -2816,7 +2816,7 @@ function SettingsView({
               title="Read aloud"
               description={
                 <>
-                  Read aloud under the reply that ends each turn, on every device.
+                  Offer to read the reply that ends each turn, on every device.
                   {draft.readAloud && readAloud.status === "failed" && <SettingWarning>The voice model didn't load: {readAloud.error}</SettingWarning>}
                 </>
               }
