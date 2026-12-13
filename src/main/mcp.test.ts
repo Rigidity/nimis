@@ -127,6 +127,13 @@ describe("nimis MCP server", () => {
     await client.connect(clientSide);
     const { tools } = await client.listTools();
     expect(tools.map((tool) => tool.name)).toEqual([
+      "list_schedules",
+      "preview_schedule",
+      "create_schedule",
+      "update_schedule",
+      "set_schedule_paused",
+      "run_schedule_now",
+      "delete_schedule",
       "current_thread",
       "list_projects",
       "add_project",

@@ -1,0 +1,170 @@
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { expect, it } from "vitest";
+import { makeBackend, makeProject, waitFor } from "../test/helpers";
+import { isScheduleMutation, nimisMcp, type NimisToolName } from "./mcp";
+import type { PermissionMode, ScheduleInput } from "@shared/types";
+
+async function fixture() {
+  let clock = Date.now();
+  const { backend, store, project, dir } = await makeProject({ backend: { scheduleTimer: false, sweepIntervalMs: 0, now: () => clock } });
+  const projectId = project.id;
+  async function thread(permissionMode: PermissionMode = "default") {
+    const t = await backend.createThread({ projectId, prompt: "hello", workspace: "local", permissionMode });
+    await waitFor(() => backend.getThread(t.id)?.status === "idle", "fixture thread");
+    return t.id;
+  }
+  const owner = await thread();
+  const tools = nimisMcp(backend, owner);
+  const input: ScheduleInput = {
+    projectId, name: "morning", prompt: "report", threadId: null, workspace: "local",
+    model: "claude-haiku-5-5", permissionMode: "default", effort: "low", when: { kind: "cron", cron: "@daily" },
+  };
+  const create = { requestId: "abc", confirm: true, input };
+  async function call(name: NimisToolName, args: Record<string, unknown>) {
+    const result = await tools.call(name, args);
+    if (result.isError) throw new Error(result.content[0].text);
+    return JSON.parse(result.content[0].text);
+  }
+  return { dir, backend, store, thread, projectId, owner, create, input, call, tools, due: (at: number) => {
+    clock = at;
+    return backend.runDueSchedules();
+  } };
+}
+
+function revision(s: { id: string; updatedAt: number }) {
+  return { id: s.id, expectedUpdatedAt: s.updatedAt, confirm: true };
+}
+
+it("uses native timing, preserves pause and consumes revisions even with a frozen clock", async () => {
+  const t = await fixture();
+  const s = await t.call("create_schedule", t.create);
+  expect(await t.call("preview_schedule", { when: t.input.when })).toMatchObject({ timeZone: s.timeZone, nextRunAt: s.nextRunAt });
+  const pause = await t.call("set_schedule_paused", { ...revision(s), paused: true });
+  expect(pause.nextRunAt).toBeNull();
+  await expect(t.call("delete_schedule", revision(s))).rejects.toThrow(/changed/);
+  const edit = await t.call("update_schedule", { ...revision(pause), input: { ...t.input, prompt: "updated" } });
+  expect(edit.paused).toBe(true);
+  const run = t.call("run_schedule_now", revision(edit));
+  await expect(t.call("run_schedule_now", revision(edit))).rejects.toThrow(/changed/);
+  const { threadId } = await run;
+  expect(t.backend.getThread(threadId)?.parentId).toBe(t.owner);
+  const [after] = (await t.call("list_schedules", { projectId: t.projectId })).schedules;
+  expect(after).toMatchObject({ managed: true, paused: true, lastThreadId: threadId });
+  await expect(t.call("run_schedule_now", revision(edit))).rejects.toThrow(/changed/);
+  const resumed = await t.call("set_schedule_paused", { ...revision(after), paused: false });
+  expect(resumed.nextRunAt).toBe(s.nextRunAt);
+  await t.call("delete_schedule", revision(resumed));
+  await expect(t.call("create_schedule", t.create)).rejects.toThrow(/already used/);
+  expect(t.backend.listSchedules()).toEqual([]);
+});
+
+it("rejects invalid, duplicate, unconfirmed, aborted and overprivileged requests", async () => {
+  const t = await fixture();
+  for (const patch of [
+    { prompt: " " }, { when: { kind: "once", at: 1 } }, { when: { kind: "cron", cron: "0 0 31 2 *" } },
+    { permissionMode: "auto" }, { threadId: t.owner }, { projectId: "gone" }, { id: "injected" },
+  ]) await expect(t.call("create_schedule", { ...t.create, input: { ...t.input, ...patch } })).rejects.toThrow();
+  await expect(t.call("create_schedule", { ...t.create, confirm: false })).rejects.toThrow();
+  expect((await t.tools.call("create_schedule", t.create, { signal: AbortSignal.abort() })).isError).toBe(true);
+  const s = await t.call("create_schedule", t.create);
+  await expect(t.call("create_schedule", { ...t.create, requestId: "other" })).rejects.toThrow(/already/);
+  t.store.updateThread(t.owner, { permissionMode: "auto" });
+  await expect(t.call("update_schedule", { ...revision(s), input: { ...t.input, permissionMode: "auto" } })).rejects.toThrow(/permissions/);
+  t.store.updateThread(t.owner, { permissionMode: "plan" });
+  await t.due(s.nextRunAt);
+  expect(t.backend.listSchedules()[0].lastError).toMatch(/permissions/);
+  expect(t.backend.listThreads()).toHaveLength(1);
+});
+
+it("checks actual target mode on create, update, resume, manual and timer runs", async () => {
+  const t = await fixture();
+  const threadId = await t.thread("auto");
+  const input = { ...t.input, threadId };
+  await expect(t.call("create_schedule", { ...t.create, input })).rejects.toThrow(/permissions/);
+  const s = await t.call("create_schedule", t.create);
+  await expect(t.call("update_schedule", { ...revision(s), input })).rejects.toThrow(/permissions/);
+  t.store.updateThread(threadId, { permissionMode: "default" });
+  const updated = await t.call("update_schedule", { ...revision(s), input });
+  t.store.updateThread(threadId, { permissionMode: "auto" });
+  await expect(t.call("run_schedule_now", revision(updated))).rejects.toThrow(/permissions/);
+  await t.due(updated.nextRunAt);
+  expect(t.backend.listSchedules()[0].lastError).toMatch(/permissions/);
+  const paused = t.backend.setSchedulePaused(s.id, true);
+  await expect(t.call("set_schedule_paused", { ...revision(paused), paused: false })).rejects.toThrow(/permissions/);
+  t.store.updateThread(threadId, { permissionMode: "default" });
+  await t.call("run_schedule_now", revision(paused));
+  expect(JSON.stringify(t.backend.getEvents(threadId))).toContain("Sent by another nimis thread, id " + t.owner);
+});
+
+it("protects UI and other owners' definitions and redacts native names, prompts and errors", async () => {
+  const t = await fixture();
+  const native = t.backend.createSchedule({ ...t.input, name: "", prompt: "private" });
+  t.store.saveSchedule({ ...native, lastError: "private error" });
+  expect(JSON.stringify(await t.call("list_schedules", { projectId: t.projectId }))).not.toContain("private");
+  await expect(t.call("delete_schedule", revision(native))).rejects.toThrow(/cannot manage/);
+  const s = await t.call("create_schedule", t.create);
+  expect((await nimisMcp(t.backend, await t.thread()).call("delete_schedule", revision(s))).isError).toBe(true);
+  const edited = t.backend.updateSchedule(s.id, t.input);
+  await expect(t.call("run_schedule_now", revision(edited))).rejects.toThrow(/cannot manage/);
+});
+
+it("rechecks the creator after async project lookup, and after reopening the database", async () => {
+  const t = await fixture();
+  const s = await t.call("create_schedule", t.create);
+  const pending = t.call("run_schedule_now", revision(s));
+  t.store.updateThread(t.owner, { permissionMode: "plan" });
+  await expect(pending).rejects.toThrow(/permissions/);
+  t.backend.shutdown();
+  const reopened = await makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: () => s.nextRunAt } });
+  await waitFor(() => reopened.backend.listSchedules()[0].lastRunAt === s.nextRunAt, "catch-up");
+  expect(reopened.backend.listSchedules()[0].lastError).toMatch(/permissions/);
+  expect(reopened.backend.listThreads()).toHaveLength(1);
+});
+
+it("never leaves a delegated message in a busy target's queue", async () => {
+  const t = await fixture();
+  const threadId = await t.thread();
+  const s = await t.call("create_schedule", { ...t.create, input: { ...t.input, threadId } });
+  t.store.updateThread(threadId, { status: "running" });
+  await t.due(s.nextRunAt);
+  expect(t.backend.listSchedules()[0].lastError).toMatch(/busy/);
+  expect(t.backend.getQueue(threadId).items).toHaveLength(0);
+});
+
+it("keeps delegated work out of the previous scheduler's due query", async () => {
+  const t = await fixture();
+  const s = await t.call("create_schedule", t.create);
+  const native = t.backend.createSchedule({ ...t.input, prompt: "native" });
+  const db = new DatabaseSync(join(t.dir, "nimis.db"), { readOnly: true });
+  try {
+    expect(db.prepare("SELECT id FROM schedules WHERE paused = 0 AND next_run_at <= ?").all(s.nextRunAt)).toEqual([{ id: native.id }]);
+    expect(t.backend.listSchedules().map((item) => item.nextRunAt)).toEqual([s.nextRunAt, s.nextRunAt]);
+  } finally {
+    db.close();
+  }
+});
+
+it("fails closed after the owner settles", async () => {
+  const t = await fixture();
+  const s = await t.call("create_schedule", t.create);
+  t.store.updateThread(t.owner, { settledAt: Date.now() });
+  await expect(t.call("delete_schedule", revision(s))).rejects.toThrow(/active owner/);
+  await t.due(s.nextRunAt);
+  expect(t.backend.listSchedules()[0].lastError).toMatch(/active owner/);
+  expect(t.backend.listThreads()).toHaveLength(1);
+});
+
+it("reserves provider approvals for every schedule mutation to the user and revalidates replacement arguments", async () => {
+  const t = await fixture();
+  const entries = t.tools.server().tools.filter((tool) => tool.name.includes("schedule"));
+  expect(entries).toHaveLength(7);
+  for (const entry of entries) {
+    const writes = !["list_schedules", "preview_schedule"].includes(entry.name);
+    expect(isScheduleMutation("mcp__nimis__" + entry.name)).toBe(writes);
+    expect(!!entry.readOnly).toBe(!writes);
+  }
+  const create = entries.find((entry) => entry.name === "create_schedule")!;
+  expect((await create.run({ ...t.create, confirm: false }, {})).isError).toBe(true);
+  expect(t.backend.listSchedules()).toEqual([]);
+});

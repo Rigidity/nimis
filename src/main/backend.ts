@@ -107,7 +107,7 @@ import { ROTATION_PROMPT, continueConversation, readSummary, rotationInput } fro
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText } from "@shared/speakable";
 import { addToWatchNote, isWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
-import { nimisMcp, RELAUNCH_TOOL } from "./mcp";
+import { isScheduleMutation, nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import type { PromptTemplate, TemplateInput } from "@shared/templates";
 import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, type ProviderUsage, type TaskEvent, type TaskType, MIN_VIEWPORT_WIDTH } from "@shared/types";
@@ -860,9 +860,13 @@ export class Backend {
       emit,
       {
         now: () => this.now(),
-        getThread: (id) => this.store.getThread(id),
-        createThread: (input) => this.createThread(input),
-        sendMessage: (threadId, text) => this.sendMessage(threadId, text),
+        getThread: (id) => this.deleting.has(id) ? undefined : this.store.getThread(id),
+        createThread: (input, owner, recheck) => this.createThread(input, owner, [], recheck),
+        sendMessage: (threadId, text, owner) => {
+          // A queued message loses its delegation and could run later under different permissions.
+          if (owner && (this.handoffs.has(threadId) || this.resumes.has(threadId))) throw new Error("Scheduled target is switching sessions.");
+          this.sendMessage(threadId, text, owner);
+        },
         queued: (threadId) => this.store.listQueue(threadId).map((m) => m.text),
       },
       options.scheduleTimer !== false,
@@ -1309,6 +1313,10 @@ export class Backend {
 
   // Schedules
 
+  get scheduleTools() {
+    return this.scheduler;
+  }
+
   listSchedules(): Schedule[] {
     return this.scheduler.list();
   }
@@ -1597,7 +1605,7 @@ export class Backend {
    * for the kinds of news in `watch` (none if it's empty). With `input.fork`, the thread is a fork of
    * another (see prepareFork), in that thread's project.
    */
-  async createThread(input: CreateThreadInput & { suggestedTitle?: string }, fromThread?: string, watch: WatchEvent[] = []): Promise<Thread> {
+  async createThread(input: CreateThreadInput & { suggestedTitle?: string }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void): Promise<Thread> {
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A thread needs a first message.");
     const settings = this.getSettings();
@@ -1616,7 +1624,9 @@ export class Backend {
     await Promise.race([this.lookUpGitHubRepo(project.path), sleep(REPO_LOOKUP_WAIT_MS, undefined, { ref: false })]);
     if (!this.store.getProject(project.id)) throw new Error("Unknown project.");
     // The thread that asked was deleted or settled meanwhile, so nothing wants this one any more.
-    if (fromThread !== undefined && (!this.runners.has(fromThread) || this.deleting.has(fromThread))) {
+    // A schedule may outlive its owner's runner. Check durable authority again after the lookup.
+    recheckSchedule?.();
+    if (fromThread !== undefined && ((!recheckSchedule && !this.runners.has(fromThread)) || this.deleting.has(fromThread))) {
       throw new Error("The thread that asked for this one has stopped.");
     }
     // Work may have stopped while waiting.
@@ -3912,6 +3922,7 @@ export class Backend {
     if (userOnly) return "the user's own rules or settings ask them about it, it goes beyond the thread's sandbox, or it needs them in person";
     if (safetyCheck === "wide-removal") return "it removes the filesystem root, the home folder or another top-level path";
     if (safetyCheck) return "it's one of Claude Code's safety checks, which the user decides";
+    if (isScheduleMutation(request.toolName)) return "changing a schedule can commit future usage or remove planned work";
     if (request.toolName === RELAUNCH_TOOL) return "relaunching nimis stops every thread and runs other code";
     return null;
   }

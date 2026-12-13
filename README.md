@@ -23,6 +23,16 @@ Add a local Git repository and start a thread. Claude Code is enabled by default
 
 Choose **Worktree** for a fresh branch based on the remote default branch, or **Local** to work in your existing checkout. New worktrees live under `~/.nimis/worktrees/` by default.
 
+## Native schedules through nimis MCP
+
+Use `list_schedules({projectId})` for timing and status in the calling thread's repository. The assistant can specify any ordinary repository. Only the creating thread can change a `managed` entry. UI-created schedules and definitions subsequently edited in the UI stay under UI control. The list omits prompt bodies and error text.
+
+1. Call `preview_schedule({when})` before committing usage. A one-off uses `{"kind":"once","at":<Unix milliseconds>}`. Cron such as `{"kind":"cron","cron":"0 9 * * 1-5"}` runs at 9 am on weekdays in the **Mac's local timezone**, which can differ from the phone's. Check the returned zone and local time. Native daylight saving rules apply. A skipped hour rolls forward and a repeated hour uses the first occurrence.
+2. Only on explicit user request, including consent to recurrence, call `create_schedule({requestId,confirm:true,input})`. Supply a stable unique request ID per creation. Replays are rejected even after deletion. The full input has `projectId`, `name`, `prompt`, `when`, `threadId`, `workspace`, `model`, `permissionMode` and `effort`. Use null for a new thread or another active same-project thread ID to send a message with that thread's settings. Matching pending or paused prompts to the same destination are rejected.
+3. For each change supply `id`, the last observed `updatedAt` as `expectedUpdatedAt`, and `confirm:true`. Confirmation declares user intent and does not override provider approvals. Use `update_schedule` with a complete replacement input, `set_schedule_paused` with a boolean `paused`, or `delete_schedule`. Resume skips missed times. `run_schedule_now` dispatches even while paused and leaves the next time unchanged. Retry with the same revision. On conflict inspect the list before deciding whether another action is warranted.
+
+Runs can spend usage. Missed runs coalesce at startup. Dispatch success says nothing about completion. The creator must remain unsettled and both its original and current permissions must cover the schedule. Existing recipients must also fit its permission mode and be idle with an empty queue. Failed dispatches appear in Schedules. Editing the definition in the UI disables further MCP changes and retains execution limits. To replace the delegation entirely, delete it and create a schedule in the UI.
+
 ## Wake-up alarms on Mac
 
 Enable **Settings → Notifications → Allow wake-up alarms** to let the assistant and worker threads call the `wake_user` MCP tool. This is separate from ordinary chimes and phone notifications. Example requests include
