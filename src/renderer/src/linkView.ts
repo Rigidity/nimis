@@ -138,16 +138,24 @@ export function urlItem(href: string | undefined, sites: string[]): UrlItem | nu
   return { url, ...item };
 }
 
+/** Words a link's text may put before an item's ref to say what it is ("PR #12"), which the chip's icon already shows. */
+const KIND_WORDS: Record<LinkKind, RegExp> = {
+  "github-pr": /^(?:pr|pull request)(?:\s+|(?=#))/,
+  "github-issue": /^issue(?:\s+|(?=#))/,
+  jira: /^(?:ticket|issue)\s+/,
+};
+
 /**
  * The text a link written in markdown shows besides its ref: null when the text is the URL (a bare,
  * autolinked URL) or just the item's own ref ("#12", "app#12", "acme/app#12", "CLD-1234", ignoring
- * case, spaces and backticks), since the chip shows the ref anyway.
+ * case, spaces and backticks), alone or after a word for its kind ("PR #12", "issue #3"), since the
+ * chip shows the ref and its kind anyway.
  */
-export function writtenText(text: string | null, item: Pick<UrlItem, "url" | "ref">): string | null {
+export function writtenText(text: string | null, item: Pick<UrlItem, "url" | "ref" | "kind">): string | null {
   if (text === null) return null;
   const bare = (u: string) => u.replace(/^https?:\/\//i, "").replace(/\/$/, "");
   if (bare(text) === bare(item.url)) return null;
-  const written = text.replace(/^[\s`]+|[\s`]+$/g, "").toLowerCase();
+  const written = text.replace(/^[\s`]+|[\s`]+$/g, "").toLowerCase().replace(KIND_WORDS[item.kind], "");
   const ref = item.ref.toLowerCase();
   const hash = ref.lastIndexOf("#");
   const refs = hash > 0 ? [ref, ref.slice(ref.lastIndexOf("/") + 1), ref.slice(hash)] : [ref];
