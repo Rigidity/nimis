@@ -2,6 +2,7 @@
 // new sighting changes a link the thread already has. Pure functions, so they're tested on their own;
 // the backend feeds them user messages, tool calls with their results, and branch names.
 
+import { stripVTControlCharacters } from "node:util";
 import { GITHUB_URL_SOURCE, GITHUB_URL_TARGET, JIRA_URL_SOURCE, JIRA_URL_TARGET } from "@shared/links";
 import type { GitHubState, LinkKind, LinkRole, LinkSource, PrStatus, ThreadLink } from "@shared/types";
 import type { Remote } from "./git";
@@ -268,8 +269,8 @@ export function mayLink(name: string): boolean {
 /**
  * Links shown by a tool call that succeeded, given the text of its result. Only specific signals
  * count, never arbitrary output (a `gh pr list` would link dozens): `gh pr`/`gh issue` commands on
- * one PR or issue, the PR `gh pr create` made, GitHub MCP calls on one PR or issue, and Atlassian
- * MCP calls on one ticket. Only an Atlassian call teaches the Jira site: other output (a README, a
+ * one PR or issue, PRs created individually or by a stack submission, GitHub MCP calls on one PR or issue,
+ * and Atlassian MCP calls on one ticket. Only an Atlassian call teaches the Jira site: other output (a README, a
  * grep) can mention someone else's.
  */
 export function linksInToolCall(call: ToolCall, result: string, ctx: LinkContext): Detection {
@@ -327,16 +328,31 @@ function createdPr(result: string): FoundLink | null {
   return m && m[3].toLowerCase() === "pull" ? { ...githubUrlLink(m), role: "implementing", upgrades: true } : null;
 }
 
-/** `gh pr …` and `gh issue …` commands on one PR or issue, and the PR `gh pr create` made. */
+/** A submission also reports existing layers. Only its creation receipts identify new PRs. */
+function stackCreatedPrs(result: string, args: string[]): FoundLink[] {
+  const state = args.includes("--open") ? "open" : args.includes("--auto") ? "draft" : undefined;
+  const receipt = /^[ \t]*✓ Created PR #([1-9]\d*) \(https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/\1\) for \S+[ \t]*$/gm;
+  return Array.from(stripVTControlCharacters(result).matchAll(receipt), ([, number, repo]) => ({
+    ...githubLink(repo, "github-pr", number), role: "implementing", upgrades: true, state,
+  }));
+}
+
 function ghCommandLinks(command: string, result: string, ctx: LinkContext): FoundLink[] {
   const links: FoundLink[] = [];
+  const submissions: string[][] = [];
   for (const words of shellCommands(command)) {
     // gh must be the command itself (after any VAR=value assignments), not an argument to echo, say.
     const at = words.findIndex((w) => !/^\w+=/.test(w));
-    if (at < 0 || !(words[at] === "gh" || words[at].endsWith("/gh")) || (words[at + 1] !== "pr" && words[at + 1] !== "issue")) continue;
+    if (at < 0 || !(words[at] === "gh" || words[at].endsWith("/gh"))) continue;
+    const [group, sub] = [words[at + 1], words[at + 2]];
+    if (group === "stack" && sub === "submit") {
+      const args = words.slice(at + 3);
+      if (!args.includes("--help") && !args.includes("-h")) submissions.push(args);
+      continue;
+    }
+    if (group !== "pr" && group !== "issue") continue;
     // GH_REPO=owner/repo gh … picks the repository like -R does.
     const envRepo = words.slice(0, at).find((w) => w.startsWith("GH_REPO="))?.slice("GH_REPO=".length);
-    const [group, sub] = [words[at + 1], words[at + 2]];
     if (group === "pr" && sub === "create") {
       const pr = createdPr(result);
       // A PR just opened is open, or a draft: knowing that lets a merge seen later count as one.
@@ -377,8 +393,14 @@ function ghCommandLinks(command: string, result: string, ctx: LinkContext): Foun
     else if (n && repo) links.push({ ...githubLink(repo, kind, n), role, upgrades });
     // Anything else is a branch name, which says nothing about which PR without asking GitHub.
   }
-  // What a single `gh pr view`/`gh issue view` printed describes that one item.
+  // A view in the same shell command can describe a different layer. Apply its details
+  // before adding newly created stack PRs.
   if (links.length === 1) Object.assign(links[0], githubDetails(result));
+  if (submissions.length) {
+    // With multiple submissions we cannot attribute individual creation lines to flags.
+    const created = stackCreatedPrs(result, submissions.length === 1 ? submissions[0] : []);
+    return [...created, ...links];
+  }
   return links;
 }
 

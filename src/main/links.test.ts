@@ -366,6 +366,48 @@ describe("gh commands", () => {
     expect(bash("gh pr create --fill", "")).toEqual([]);
   });
 
+  it("links every PR gh stack submit created, skipping existing layers and unrelated output", () => {
+    // Creation line recorded in #120.
+    const output = [
+      "https://github.com/acme/app/pull/8",
+      "  ✓ Created PR #110 (https://github.com/OWNER/REPO/pull/110) for feature/base",
+      "✓ Updated PR #111 (https://github.com/OWNER/REPO/pull/111) for feature/middle",
+      "\x1b[32m✓\x1b[0m Created PR #112 (https://github.com/OWNER/REPO/pull/112) for feature/top",
+    ].join("\r\n");
+    expect(bash("cd repo && gh stack submit --auto --open", output)).toMatchObject([
+      { kind: "github-pr", ref: "OWNER/REPO#110", role: "implementing", upgrades: true, state: "open" },
+      { kind: "github-pr", ref: "OWNER/REPO#112", role: "implementing", upgrades: true, state: "open" },
+    ]);
+  });
+
+  it("requires a stack submission and a complete creation line with a matching PR URL", () => {
+    const created = "✓ Created PR #12 (https://github.com/acme/app/pull/12) for topic";
+    expect(bash("gh stack submit --auto", created)).toMatchObject([{ ref: "acme/app#12", state: "draft" }]);
+    for (const command of ["gh stack submit --help", "gh stack push", "gh stack view", "echo gh stack submit", "cat <<EOF\ngh stack submit\nEOF"]) {
+      expect(bash(command, created)).toEqual([]);
+    }
+    expect(bash("gh stack submit", [
+      "example: " + created,
+      created.replace("#12", "#13"),
+      created.replace("/pull/", "/issues/"),
+      created.replace("github.com", "github.com.example.org"),
+      created.replace(" for topic", ""),
+    ].join("\n"))).toEqual([]);
+  });
+
+  it("keeps a new layer separate from other commands in the same shell output", () => {
+    const created = "✓ Created PR #12 (https://github.com/acme/app/pull/12) for topic";
+    const [layer] = bash("gh stack submit --auto && gh pr view", created + "\ntitle:\tOther layer\nstate:\tOPEN");
+    expect(layer.state).toBe("draft");
+    expect(layer.title).toBeUndefined();
+    const layers = bash("gh stack submit --auto && gh stack submit --open", created);
+    expect(layers).toHaveLength(1);
+    expect(layers[0].state).toBeUndefined();
+    expect(bash("gh stack submit && gh pr view 123", "title:\tTopic\nstate:\tOPEN")).toMatchObject([
+      { ref: "acme/app#123", title: "Topic", state: "open" },
+    ]);
+  });
+
   it("records a PR gh pr create opened as a draft as one", () => {
     const url = "https://github.com/acme/app/pull/13\n";
     expect(bash("gh pr create --draft --fill", url)).toMatchObject([{ state: "draft" }]);
