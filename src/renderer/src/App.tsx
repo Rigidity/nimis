@@ -2268,7 +2268,11 @@ function NewThread({
           ) : (
             <>Runs directly in {project.path}. </>
           )}
-          <Kbd>↩</Kbd> to start, <Kbd>⇧</Kbd> <Kbd>↩</Kbd> for a new line
+          {touchScreen() ? (
+            <>Tap ↑ to start. Return adds a new line.</>
+          ) : (
+            <><Kbd>↩</Kbd> to start, <Kbd>⇧</Kbd> <Kbd>↩</Kbd> for a new line</>
+          )}
         </p>
       </div>
     </div>

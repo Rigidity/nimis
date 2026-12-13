@@ -1,5 +1,7 @@
 "use client";
 
+import { touchScreen } from "@/narrow";
+import { shouldSubmitOnEnter } from "@/promptEnter";
 import { Button } from "@/components/ui/button";
 import {
   Command,
@@ -824,14 +826,12 @@ export const PromptInputTextarea = ({
 }: PromptInputTextareaProps) => {
   const controller = useOptionalPromptInputController();
   const attachments = usePromptInputAttachments();
+  const touch = touchScreen();
   const [isComposing, setIsComposing] = useState(false);
 
   const handleKeyDown: KeyboardEventHandler<HTMLTextAreaElement> = (e) => {
     if (e.key === "Enter") {
-      if (isComposing || e.nativeEvent.isComposing) {
-        return;
-      }
-      if (e.shiftKey) {
+      if (!shouldSubmitOnEnter(e.nativeEvent, touch, isComposing)) {
         return;
       }
       e.preventDefault();
@@ -902,6 +902,7 @@ export const PromptInputTextarea = ({
     <InputGroupTextarea
       className={cn("field-sizing-content max-h-48 min-h-16", className)}
       name="message"
+      enterKeyHint={touch ? "enter" : undefined}
       onCompositionEnd={() => setIsComposing(false)}
       onCompositionStart={() => setIsComposing(true)}
       onKeyDown={handleKeyDown}
