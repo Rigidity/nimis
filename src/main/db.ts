@@ -295,6 +295,7 @@ export const MIGRATIONS = [
   // What a thread's Codex session was last given as its instructions (see Store.sessionInstructions).
   `ALTER TABLE threads ADD COLUMN session_instructions TEXT;`,
   `ALTER TABLE thread_links ADD COLUMN review_head TEXT;`,
+  `ALTER TABLE threads ADD COLUMN assistant_continuity TEXT;`,
 ];
 
 /**
@@ -766,10 +767,26 @@ export class Store {
     return this.getThread(t.id)!;
   }
 
-  /**
-   * Moves a thread to another provider, for the assistant's new session (see
-   * Backend.startNewSession). Its session must already be cleared: a session can't move providers.
-   */
+  /** One atomic switch. A crash leaves either the resumable session or its handoff. */
+  rotateAssistant(id: string, sessionId: string, seq: number, summary: string): boolean {
+    return this.db.prepare(`UPDATE threads SET session_id = NULL, assistant_continuity = ?
+      WHERE id = ? AND assistant = 1 AND session_id = ? AND (SELECT MAX(seq) FROM events WHERE thread_id = ?) = ?`)
+      .run(JSON.stringify({ seq, summary, pending: true }), id, sessionId, id, seq).changes === 1;
+  }
+
+  continuity(id: string): { seq: number; summary: string; pending?: boolean } | null {
+    const json = this.db.prepare("SELECT assistant_continuity FROM threads WHERE id = ?").get(id)?.assistant_continuity;
+    return typeof json === "string" ? JSON.parse(json) : null;
+  }
+
+  acknowledgeContinuity(id: string): void {
+    this.db.prepare("UPDATE threads SET assistant_continuity = json_remove(assistant_continuity, '$.pending') WHERE id = ?").run(id);
+  }
+
+  resetAssistant(id: string, provider: ProviderId): void {
+    this.db.prepare("UPDATE threads SET assistant_continuity = NULL, session_id = NULL, provider = ? WHERE id = ? AND assistant = 1").run(provider, id);
+  }
+
   /**
    * A fingerprint of the instructions nimis last gave the thread's Codex session, which keeps those it
    * was started with when it's resumed (see CodexRunner). Null for one started before nimis kept them.
@@ -781,10 +798,6 @@ export class Store {
 
   setSessionInstructions(id: string, fingerprint: string): void {
     this.db.prepare("UPDATE threads SET session_instructions = ? WHERE id = ?").run(fingerprint, id);
-  }
-
-  setThreadProvider(id: string, provider: ProviderId): void {
-    this.db.prepare("UPDATE threads SET provider = ?, session_id = NULL WHERE id = ?").run(provider, id);
   }
 
   /** Returns the updated thread, or undefined if it no longer exists. */
@@ -968,6 +981,14 @@ export class Store {
       .prepare("SELECT COUNT(*) AS n FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'")
       .get(threadId) as Row;
     return r.n as number;
+  }
+
+  /** Only this conversation's messages, never tool output or older sessions. */
+  rotationEvents(threadId: string, since: number): StoredEvent[] {
+    return this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > MAX(?,
+      COALESCE((SELECT MAX(seq) FROM events WHERE thread_id = ? AND json_extract(json,'$.kind') = 'new-session'), 0))
+      AND json_extract(json,'$.agent') IS NULL AND json_extract(json,'$.kind') IN ('user','reply','turn-end','compacted')
+      ORDER BY seq LIMIT 2001`).all(threadId, since, threadId).map(row => storedEvent(threadId, row as Row));
   }
 
   listEvents(threadId: string): StoredEvent[] {

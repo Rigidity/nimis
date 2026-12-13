@@ -14,7 +14,7 @@ import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import type { ImageMediaType } from "../attachments";
 import type { Transcript } from "../resume";
 import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type RunnerHooks, sessionPrompt, type SafetyCheck, type ToolServer } from "../runner";
-import { claudeEvents } from "./events";
+import { liveClaudeEvents } from "./events";
 
 /** A push-based async iterable used as the streaming prompt for a Claude Code session. */
 class MessageQueue implements AsyncIterable<SDKUserMessage> {
@@ -162,6 +162,7 @@ export class ClaudeRunner implements AgentRunner {
 
     this.exited = (async () => {
       try {
+        const claudeEvents = liveClaudeEvents();
         for await (const message of q) for (const event of claudeEvents(message)) hooks.onEvent(event);
         hooks.onExit(null);
       } catch (err) {

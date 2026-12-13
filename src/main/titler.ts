@@ -50,6 +50,8 @@ export interface TitleReply {
 
 /** Writes a title with `model` (the utility model setting), a fast and cheap one, good enough for a few words. */
 export interface Titler {
+  /** Optional isolated one-shot call, absent in the scripted sandbox. */
+  complete?(system: string, prompt: string, signal: AbortSignal, model: { provider: ProviderId; model: string }): Promise<TitleReply>;
   generate(context: TitleContext, signal: AbortSignal, model: { provider: ProviderId; model: string }): Promise<TitleReply>;
 }
 

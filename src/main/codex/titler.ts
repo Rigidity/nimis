@@ -11,6 +11,10 @@ export class CodexTitler implements Titler {
   constructor(private transport: TransportFactory = processTransport) {}
 
   async generate(context: TitleContext, signal: AbortSignal, utility: { model: string }): Promise<TitleReply> {
+    return this.complete(titleSystemPrompt(context.maxWords), renderTitlePrompt(context), signal, utility);
+  }
+
+  async complete(system: string, prompt: string, signal: AbortSignal, utility: { model: string }): Promise<TitleReply> {
     const conn = new CodexConnection(this.transport(tmpdir()));
     let finish!: (text: string) => void;
     let fail!: (error: Error) => void;
@@ -43,11 +47,11 @@ export class CodexTitler implements Titler {
         approvalPolicy: "never",
         sandbox: "read-only",
         ephemeral: true,
-        developerInstructions: titleSystemPrompt(context.maxWords),
+        developerInstructions: system,
       });
       const threadId = isObj(started) && isObj(started.thread) ? started.thread.id : null;
       if (typeof threadId !== "string") throw new Error("Couldn't generate a title: Codex started no thread.");
-      await conn.request("turn/start", { threadId, input: codexInput({ text: renderTitlePrompt(context), images: [] }), effort: "low" });
+      await conn.request("turn/start", { threadId, input: codexInput({ text: prompt, images: [] }), effort: "low" });
     };
     try {
       // Whichever fails first (starting, the turn, the timer, a cancel) is the error.

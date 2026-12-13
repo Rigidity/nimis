@@ -295,3 +295,31 @@ export function claudeEvents(message: unknown): AgentEvent[] {
   if (record) events.push({ type: "record", event: record });
   return events;
 }
+
+// Pair the last main request with its own model's capacity. Result usage
+// aggregates multiple requests and modelUsage counts even auxiliary calls.
+export function liveClaudeEvents() {
+  let last: { model: string; tokens: number; session: string } | undefined;
+  return (message: unknown): AgentEvent[] => {
+    const events = claudeEvents(message);
+    if (!isObj(message) || id(message.parent_tool_use_id)) return events;
+    if (message.type === "assistant") {
+      const inner = isObj(message.message) ? message.message : {};
+      const tokens = contextTokens(inner.usage);
+      last = tokens && !message.error && typeof inner.model === "string" && typeof message.session_id === "string"
+        ? { model: inner.model, tokens, session: message.session_id } : undefined;
+    }
+    if (message.type === "system" && ["init", "compact_boundary"].includes(String(message.subtype))) last = undefined;
+    if (message.type === "result") {
+      const usage = last && isObj(message.modelUsage) ? message.modelUsage[last.model] : null;
+      const capacity = isObj(usage) ? num(usage.contextWindow) : undefined;
+      for (const e of events) {
+        if (last && last.session === message.session_id && capacity && e.type === "record" && e.event.kind === "turn-end" && e.event.ok) {
+          e.event.context = { tokens: last.tokens, capacity };
+        }
+      }
+      last = undefined;
+    }
+    return events;
+  };
+}

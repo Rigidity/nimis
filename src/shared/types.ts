@@ -579,6 +579,8 @@ export type ThreadEvent =
       durationMs: number;
       turns: number;
       sessionCostUsd: number | null;
+      /** Latest request only, paired with the provider's reported context capacity. */
+      context?: { tokens: number; capacity: number };
       turnCostUsd?: number;
       answers?: string[];
     }
@@ -789,6 +791,8 @@ export interface Settings {
   cleanUpSettledAfterHours: number;
   /** Pick up threads that were working when nimis quit, without waiting for a message. */
   resumeOnLaunch: boolean;
+  /** Assistant only. null disables automatic rotation. */
+  assistantRotationPercent: number | null;
   /**
    * The Jira site tickets open on, like "https://acme.atlassian.net", or "" while unknown. nimis
    * fills it in from the first Atlassian URL it sees.

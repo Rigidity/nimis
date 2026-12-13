@@ -5,6 +5,10 @@ import { renderTitlePrompt, type TitleContext, type TitleReply, type Titler, tit
 /** Names threads with a one-shot call through Claude Code, using the user's own login. */
 export class ClaudeTitler implements Titler {
   async generate(context: TitleContext, signal: AbortSignal, utility: { model: string }): Promise<TitleReply> {
+    return this.complete(titleSystemPrompt(context.maxWords), renderTitlePrompt(context), signal, utility);
+  }
+
+  async complete(system: string, prompt: string, signal: AbortSignal, utility: { model: string }): Promise<TitleReply> {
     const abortController = new AbortController();
     const abort = () => abortController.abort();
     signal.addEventListener("abort", abort, { once: true });
@@ -16,10 +20,10 @@ export class ClaudeTitler implements Titler {
     }, 60_000);
     try {
       const q = query({
-        prompt: renderTitlePrompt(context),
+        prompt,
         options: {
           model: utility.model,
-          systemPrompt: titleSystemPrompt(context.maxWords),
+          systemPrompt: system,
           thinking: { type: "disabled" },
           // No tools, no MCP servers, no hooks, no project settings, and nothing saved to the user's
           // session history: just one answer. Their user settings still load, so the call signs in

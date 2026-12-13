@@ -33,7 +33,11 @@ export async function readTranscript(thread: Pick<Thread, "provider" | "sessionI
 
 /** Names threads with whichever provider the utility model belongs to. */
 export class ProviderTitler implements Titler {
-  private titlers: Record<ProviderId, Titler> = { claude: new ClaudeTitler(), codex: new CodexTitler() };
+  private titlers = { claude: new ClaudeTitler(), codex: new CodexTitler() };
+
+  complete(system: string, prompt: string, signal: AbortSignal, model: { provider: ProviderId; model: string }): Promise<TitleReply> {
+    return this.titlers[model.provider].complete(system, prompt, signal, model);
+  }
 
   generate(context: TitleContext, signal: AbortSignal, model: { provider: ProviderId; model: string }): Promise<TitleReply> {
     return this.titlers[model.provider].generate(context, signal, model);

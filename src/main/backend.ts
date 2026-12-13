@@ -102,6 +102,7 @@ import {
 } from "./links";
 import { ciChanged, reviewChanged, withPreviousCI, NIMIS_NOTE, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
+import { ROTATION_PROMPT, continueConversation, readSummary, rotationInput } from "./rotation";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText } from "@shared/speakable";
 import { addToWatchNote, isWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
@@ -367,6 +368,7 @@ function checkSnoozeMinutes(value: unknown): number[] {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
+  assistantRotationPercent: 75,
   providers: [DEFAULT_PROVIDER],
   branchPrefix: "nimis/",
   worktreesDir: join(homedir(), ".nimis", "worktrees"),
@@ -662,6 +664,9 @@ export class Backend {
   /** Threads whose agent settled them through nimis's tools: they're settled once their turn ends (see settleWhenTurnEnds). */
   private settleAfterTurn = new Set<string>();
   /** The assistant's new sessions on their way, with the provider and model each runs on (see startNewSession). */
+  private continuityMessage = new Map<string, string>();
+  private rotation?: { id: string; controller: AbortController };
+  private nextRotation = 0;
   private handoffs = new Map<string, { provider: ProviderId; model: string; noteUuid: string | null }>();
   /** Code following the events appended to threads, such as askAssistant waiting for a reply. */
   private eventFollowers = new Set<(threadId: string, event: ThreadEvent) => void>();
@@ -1285,6 +1290,7 @@ export class Backend {
       // A branch name already suggested still names a worktree being set up.
       if (titles) this.cancelTitling(id, true);
       if (thread.provider !== stop.provider) continue;
+      if (this.rotation?.id === id) this.rotation.controller.abort();
       if (this.resumes.has(id)) {
         this.dropResume(id);
         this.cutOff(id, why);
@@ -1366,6 +1372,10 @@ export class Backend {
   }
 
   async updateSettings(patch: Partial<Settings>): Promise<Settings> {
+    const rotation = patch.assistantRotationPercent;
+    if (rotation !== undefined && rotation !== null && !(Number.isInteger(rotation) && rotation >= 1 && rotation <= 100)) {
+      throw new Error("Assistant rotation must be a whole percentage from 1 to 100, or off.");
+    }
     const hours = patch.cleanUpSettledAfterHours;
     if (hours !== undefined && !(typeof hours === "number" && Number.isFinite(hours) && hours > 0)) {
       throw new Error("The cleanup delay must be a positive number of hours.");
@@ -1422,6 +1432,7 @@ export class Backend {
     for (const [key, value] of Object.entries(patch)) {
       if (key in DEFAULT_SETTINGS) this.store.setSetting(key, value);
     }
+    if (rotation !== undefined || patch.providers) this.rotation?.controller.abort();
     if (typeof patch.readAloud === "boolean") this.emit({ type: "read-aloud-enabled", enabled: patch.readAloud });
     if (jiraSite) this.fillJiraUrls(jiraSite);
     if (stopAt !== undefined) this.updateUsageStop();
@@ -1839,16 +1850,15 @@ export class Backend {
     }
     // No longer the notes turn's: the session ending now is this switch, not a reason to call it off.
     target.noteUuid = null;
-    if (target.provider !== thread.provider) this.store.setThreadProvider(threadId, target.provider);
+    this.continuityMessage.delete(threadId);
+    this.store.resetAssistant(threadId, target.provider);
+    this.nextRotation = 0;
     this.update(threadId, { sessionId: null, model: target.model });
     this.appendEvent(threadId, { kind: "new-session", provider: target.provider, model: target.model });
     await this.stopRunner(threadId);
     this.handoffs.delete(threadId);
     if (tell && this.store.getThread(threadId) && !this.deleting.has(threadId)) {
-      const watching = this.store.watching(threadId).flatMap(({ threadId: id }) => {
-        const t = this.store.getThread(id);
-        return t ? [{ id, title: t.title, project: this.store.getProject(t.projectId)?.name ?? t.projectId, status: t.settledAt !== null ? "settled" : t.status }] : [];
-      });
+      const watching = this.assistantWatches(threadId);
       try {
         const current = this.mustThread(threadId);
         this.checkCanSend(current);
@@ -1859,6 +1869,75 @@ export class Backend {
       }
     }
     this.drainQueue(threadId);
+  }
+
+  private assistantWatches(threadId: string) {
+    return this.store.watching(threadId).flatMap(({ threadId: id }) => {
+      const t = this.store.getThread(id);
+      return t ? [{ id, title: t.title, project: this.store.getProject(t.projectId)?.name ?? t.projectId, status: t.settledAt !== null ? "settled" : t.status }] : [];
+    });
+  }
+
+  private rotationReady(id: string, sessionId: string, model: string, percent: number): boolean {
+    if (this.quitting) return false;
+    const t = this.store.getThread(id);
+    return !!t?.assistant && t.sessionId === sessionId && t.model === model && t.status === "idle"
+      && t.snoozedUntil === null && this.runners.has(id) && !this.inTurn(id) && !this.tasks.get(id)?.size
+      && !this.lastTurnStopped.has(id) && !this.hasPendingApproval(id) && !this.watchNews.has(id)
+      && !this.handoffs.has(id) && !this.resumes.has(id) && !this.compacting.has(id)
+      && !this.forcing.has(id) && !this.store.listQueue(id).length && this.canTakeNote(t)
+      && this.getSettings().providers.includes(t.provider) && this.getSettings().assistantRotationPercent === percent
+      && !this.store.watching(id).some(w => this.hasPendingApproval(w.threadId));
+  }
+
+  /** A live, successful answer is the only trigger. Never scan old usage on launch. */
+  private async maybeRotate(id: string, seq: number, tokens: number, capacity: number): Promise<void> {
+    if (!this.titler.complete || this.quitting || this.rotation || this.now() < this.nextRotation) return;
+    const t = this.store.getThread(id);
+    if (!t?.assistant || !t.sessionId || !t.model) return;
+    const { sessionId, provider, model } = t;
+    const percent = this.getSettings().assistantRotationPercent;
+    if (!percent || !Number.isSafeInteger(tokens) || !Number.isSafeInteger(capacity)
+      || tokens <= 0 || tokens > capacity || tokens * 100 < percent * capacity
+      || !this.rotationReady(id, sessionId, model, percent)) return;
+    const previous = this.store.continuity(id);
+    const events = this.store.rotationEvents(id, previous?.seq ?? 0);
+    if (events.length > 2000 || events.at(-1)?.seq !== seq) return;
+    const prior = events.slice(0, -1).findLastIndex(e => e.event.kind === "turn-end");
+    const latest = events.slice(prior + 1);
+    if (previous?.pending || (previous && prior < 0) || latest.some(e => e.event.kind === "compacted")) return;
+    if (!latest.some(e => e.event.kind === "user" && !isCompactCommand(e.event.text))) return;
+    const input = rotationInput(events, previous?.summary, this.assistantWatches(id));
+    if (!input) return;
+
+    // Incoming work wins during summarization. Rate-limit retries even on
+    // malformed answers, provider errors and semantic deferrals.
+    const abort = new AbortController();
+    this.rotation = { id, controller: abort };
+    this.nextRotation = this.now() + 5 * 60_000;
+    try {
+      const reply = await this.titler.complete(ROTATION_PROMPT, input, abort.signal, { provider, model });
+      this.countTitleCost(id, provider, reply.costUsd);
+      if (abort.signal.aborted || !this.rotationReady(id, sessionId, model, percent)) return;
+      const summary = readSummary(reply.text);
+      if (!summary) return;
+
+      // Reuse the manual switch's queue barrier only while stopping. Keep
+      // the old session resumable until stop succeeds. No welcome turn.
+      this.handoffs.set(id, { provider, model, noteUuid: null });
+      try {
+        await this.stopRunner(id);
+        if (!this.quitting && !abort.signal.aborted && !this.deleting.has(id) && this.getSettings().assistantRotationPercent === percent
+          && this.store.rotateAssistant(id, sessionId, seq, summary)) this.emitThread(id);
+      } finally {
+        this.handoffs.delete(id);
+        if (!this.quitting) this.drainQueue(id);
+      }
+    } catch (err) {
+      if (!abort.signal.aborted) throw err;
+    } finally {
+      this.rotation = undefined;
+    }
   }
 
   /** Where the assistant's home folder goes unless the user picks another (see defaultAssistantFolder). */
@@ -2320,6 +2399,7 @@ export class Backend {
    */
   async sendQueuedMessage(id: string, how: QueueSend): Promise<void> {
     const item = this.mustQueued(id);
+    if (this.handoffs.has(item.threadId)) throw new Error("Wait for the session switch to finish.");
     if (this.queueEditing.has(id)) throw new Error("Finish editing this message first.");
     const threadId = item.threadId;
     const thread = this.mustThread(threadId);
@@ -2438,20 +2518,33 @@ export class Backend {
    * `userMessages` is how many of the user's messages it stands for (see `pending`).
    */
   private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[]): void {
-    const stop = this.stopped(this.mustThread(threadId).provider);
+    const currentThread = this.mustThread(threadId);
+    const stop = this.stopped(currentThread.provider);
     if (stop) {
       // Messages are refused before they get here while work is stopped; this is a turn starting by
       // itself, such as a new thread's first once its setup finishes. It isn't sent.
       this.cutOff(threadId, describeUsageStop(stop));
       return;
     }
+    if (this.rotation?.id === threadId) this.rotation.controller.abort();
+    // Keep the handoff pending through startup errors, /compact and a
+    // restart between receiving the new session id and sending its input.
+    if (currentThread.assistant && !this.continuityMessage.has(threadId) && !isCompactCommand(text)) {
+      const continuity = this.store.continuity(threadId);
+      if (continuity?.pending) {
+        text = continueConversation(continuity.summary, this.assistantWatches(threadId), text);
+        this.continuityMessage.set(threadId, uuid);
+      }
+    }
     let runner = this.runners.get(threadId);
     if (!runner) {
-      const thread = this.mustThread(threadId);
+      const thread = currentThread;
       // A home set up before nimis told the assistant how to work has the old briefing, which said less.
       if (thread.assistant) refreshBriefing(thread.cwd);
       const created: AgentRunner = (runner = this.createRunner(thread, {
-        onEvent: (event) => this.onAgentEvent(threadId, event),
+        onEvent: (event) => {
+          if (!thread.assistant || this.runners.get(threadId) === created) this.onAgentEvent(threadId, event);
+        },
         nimis: nimisMcp(this, threadId),
         sessionInstructions: { given: this.store.sessionInstructions(threadId), record: (fingerprint) => this.store.setSessionInstructions(threadId, fingerprint) },
         requestApproval: (toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly) =>
@@ -2462,7 +2555,7 @@ export class Backend {
         browser: this.options.browser && browserTools(threadId, thread.projectId, this.options.browser),
         onExit: (error) => {
           // A session stopped earlier can finish exiting after a new one has started; leave that one be.
-          if (this.runners.has(threadId) && this.runners.get(threadId) !== created) return;
+          if ((this.runners.has(threadId) || this.handoffs.has(threadId)) && this.runners.get(threadId) !== created) return;
           const onPlan = this.reportingSessions.has(threadId);
           this.endSession(threadId);
           const current = this.store.getThread(threadId);
@@ -2552,6 +2645,13 @@ export class Backend {
     if (record.kind === "session") {
       this.update(threadId, { sessionId: record.sessionId, ...(record.model ? { model: record.model } : {}) });
     }
+    const continuity = this.continuityMessage.get(threadId);
+    if (continuity && own && record.kind === "turn-end" && (record.answers?.includes(continuity) ?? true)) {
+      this.continuityMessage.delete(threadId);
+      if (record.ok) this.store.acknowledgeContinuity(threadId);
+    }
+    const answered = record.kind === "turn-end" && own && record.ok && record.context && !this.compacting.has(threadId) && !this.handoffs.has(threadId)
+      && this.pending.get(threadId)?.some(m => record.answers?.includes(m.uuid));
     if (record.kind === "turn-end") this.onTurnEnd(threadId, record);
     if (record.kind === "task") this.trackTask(threadId, record);
     if (record.kind === "turn-end") this.setCompacting(threadId, false);
@@ -2584,7 +2684,13 @@ export class Backend {
     }
     // A tool call (the thread's own or a sub-agent's) may have changed files, and so may a turn.
     if (record.kind === "tool-results" || record.kind === "turn-end") this.changes.schedule(threadId);
-    if (record.kind === "turn-end") this.afterResult(threadId, !record.ok);
+    if (record.kind === "turn-end") {
+      this.afterResult(threadId, !record.ok);
+      if (answered && stored && record.context) {
+        void this.maybeRotate(threadId, stored.seq, record.context.tokens, record.context.capacity)
+          .catch(() => console.warn("[nimis] Assistant rotation deferred."));
+      }
+    }
   }
 
   /** A turn ended: what it answered, what it cost, and where the thread stands now. Runs before the turn-end is stored. */
@@ -3974,6 +4080,7 @@ export class Backend {
     for (const timer of this.ownTurnWaits.values()) clearTimeout(timer);
     this.ownTurnWaits.clear();
     this.quitting = true;
+    this.rotation?.controller.abort();
     for (const batch of this.watchNews.values()) {
       clearTimeout(batch.timer);
       clearTimeout(batch.retryTimer);
@@ -4777,6 +4884,7 @@ export class Backend {
     // A message being sent now stays queued; whatever ended the session says what the queue does next.
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
     this.runners.delete(threadId);
+    this.continuityMessage.delete(threadId);
     this.pending.delete(threadId);
     this.linkCalls.delete(threadId);
     // A session that ended (crashed, say) mid-turn needs a look, not settling.

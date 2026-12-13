@@ -215,6 +215,8 @@ export class CodexEvents {
   private answers: string[] = [];
   private requests = 0;
   private failure: string | undefined;
+  private turnId?: string;
+  private requestContext?: { tokens: number; capacity: number };
   private contextTokens: number | undefined;
   private compactedThisTurn = false;
   /** Messages steered into the running turn, which it answers whether or not Codex got to them. */
@@ -264,6 +266,8 @@ export class CodexEvents {
     if (typeof params.threadId === "string" && this.threadId && params.threadId !== this.threadId) return [];
     switch (method) {
       case "turn/started":
+        this.turnId = isObj(params.turn) ? str(params.turn.id) : undefined;
+        this.requestContext = undefined;
         this.answers = [];
         this.requests = 0;
         this.failure = undefined;
@@ -281,6 +285,11 @@ export class CodexEvents {
       case "thread/tokenUsage/updated": {
         this.requests++;
         const usage = isObj(params.tokenUsage) && isObj(params.tokenUsage.last) ? params.tokenUsage.last : null;
+        const capacity = isObj(params.tokenUsage) ? params.tokenUsage.modelContextWindow : undefined;
+        if (this.threadId && params.threadId === this.threadId && this.turnId && params.turnId === this.turnId) {
+          this.requestContext = usage && typeof usage.inputTokens === "number" && typeof capacity === "number"
+            ? { tokens: usage.inputTokens, capacity } : undefined;
+        }
         // A compaction reports a request with no input; the context is still the size it was.
         if (usage && typeof usage.inputTokens === "number" && usage.inputTokens > 0) this.contextTokens = usage.inputTokens;
         return [];
@@ -411,8 +420,10 @@ export class CodexEvents {
         turns: Math.max(1, this.requests),
         sessionCostUsd: null,
         answers: this.answers,
+        ...(ok && !this.compactedThisTurn && this.turnId && turn.id === this.turnId && this.requestContext && { context: this.requestContext }),
       }),
     ];
+    this.turnId = undefined;
     this.answers = [];
     this.streaming = null;
     return events;
