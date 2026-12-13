@@ -63,9 +63,9 @@ export const StatusBadge = ({ label, icon }: { label: string; icon: ReactNode })
 export const ToolHeader = ({ className, title, state, summary, icon: Icon = WrenchIcon, badge, status: statusOverride }: ToolHeaderProps) => {
   const status = TOOL_STATUS[state];
   return (
-    <CollapsibleTrigger className={cn("flex min-h-9 w-full items-center gap-2.5 px-3 text-left text-sm hover:bg-accent/50", className)}>
+    <CollapsibleTrigger className={cn("flex min-h-9 w-full items-center gap-2.5 px-3 text-left text-sm hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset pointer-coarse:min-h-11", className)}>
       <Icon className="size-4 shrink-0 text-muted-foreground" />
-      <span className="shrink-0 font-medium">{title}</span>
+      <span className="max-w-[45%] truncate font-medium">{title}</span>
       <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">{summary}</span>
       {badge}
       {statusOverride ||

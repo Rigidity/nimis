@@ -38,6 +38,7 @@ import {
   subagentStatus,
   type Timeline as TimelineData,
   type ToolItem,
+  toolCallOpen,
   toolCallState,
   turnSpend,
 } from "./timelineItems";
@@ -103,7 +104,8 @@ function PendingApproval({ request, who }: { request: ApprovalRequest; who?: str
   return questions ? <QuestionForm request={request} questions={questions} who={who} /> : <Approval request={request} who={who} />;
 }
 
-function ToolCall({ item, approval, live, threadId, who }: { item: ToolItem; approval?: ApprovalRequest; live: boolean; threadId?: string; who: string }) {
+function ToolCall({ item, approval, live, ctx }: { item: ToolItem; approval?: ApprovalRequest; live: boolean; ctx: Ctx }) {
+  const { threadId, agent: who, setToolOpen } = ctx;
   const state = toolCallState(item, !!approval, live);
   const questions = questionsIn(item.name, item.input);
   const command = bashCommand(item.name, item.input);
@@ -114,10 +116,10 @@ function ToolCall({ item, approval, live, threadId, who }: { item: ToolItem; app
   // The thread one of nimis's own tools read, messaged, started or changed, unless it's this one.
   const named = toolThreadId(item.name, item.input, item.result?.text, item.result?.isError);
   const otherThread = named !== threadId ? named : null;
+  // Pending decisions show the full input. Questions already have a separate form below.
+  const open = toolCallOpen(item.id, ctx, !!approval && !questions);
   return (
-    // Open while waiting for approval so the full input is visible before deciding. A question's form
-    // below shows all of it already.
-    <Tool defaultOpen={!!approval && !questions} className="rounded-none border-0 not-first:border-t">
+    <Tool open={open} onOpenChange={(value) => setToolOpen(item.id, value)} className="rounded-none border-0 not-first:border-t">
       <ToolHeader
         title={label}
         summary={questions ? questions[0]!.question : toolSummary(item.input)}
@@ -341,12 +343,14 @@ export const Timeline = memo(function Timeline({
   agentPanel,
   title,
   readAloud,
+  collapseToolCalls,
 }: {
   threadId: string;
   /** The thread's title, which Read aloud's player shows. */
   title: string;
   /** Whether replies can be read aloud (on in Settings). */
   readAloud: boolean;
+  collapseToolCalls: boolean;
   /** What the thread's agent is called ("Claude", "Codex"). */
   agent: string;
   /** Whether the thread's stored events have arrived yet. */
@@ -397,6 +401,9 @@ export const Timeline = memo(function Timeline({
   }, [timeline, replies]);
   useAutoRead(threadId, title, replies, loaded && readAloud);
 
+  // Keep explicit choices for this thread view, even when an approval moves from a
+  // standalone card to its tool row or a sub-agent panel remounts.
+  const [toolOverrides, setToolOverrides] = useState(() => new Map<string, boolean>());
   const ctx = useMemo((): Ctx => {
     const placed = placeApprovals(timeline, approvals);
     // Once per change, not per row: the list and every card ask for these.
@@ -411,6 +418,9 @@ export const Timeline = memo(function Timeline({
       agent,
       onError,
       timeline,
+      collapseToolCalls,
+      toolOverrides,
+      setToolOpen: (id, open) => setToolOverrides((previous) => new Map(previous).set(id, open)),
       approvalFor: new Map(approvals.map((a) => [a.toolUseId, a])),
       approvalsOn: (agent) => placed.byAgent.get(agent.toolUseId) ?? [],
       statusOf: (agent) => statuses.get(agent) ?? "interrupted",
@@ -424,7 +434,7 @@ export const Timeline = memo(function Timeline({
       onFork,
       onOpenThread,
     };
-  }, [threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, onOpenThread, onOpenAgent, openAgent]);
+  }, [collapseToolCalls, toolOverrides, threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, onOpenThread, onOpenAgent, openAgent]);
 
   // The first row mounted. Opening a long thread used to build every message and tool call in it at
   // once, freezing the window for a second or more; only the latest rows go in at first, and the
@@ -464,7 +474,7 @@ export const Timeline = memo(function Timeline({
             <ItemList items={timeline.items} from={from} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} />
             {ctx.orphanApprovals.map((a) => (
               <div key={a.id} className="overflow-hidden rounded-lg border bg-card">
-                <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false }} approval={a} live who={ctx.agent} />
+                <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false }} approval={a} live ctx={ctx} />
               </div>
             ))}
             <StreamingReply threadId={threadId} working={running && approvals.length === 0} compacting={compacting} />
@@ -556,6 +566,9 @@ type Ctx = {
   agent: string;
   onError: (err: unknown) => void;
   timeline: TimelineData;
+  collapseToolCalls: boolean;
+  toolOverrides: ReadonlyMap<string, boolean>;
+  setToolOpen: (id: string, open: boolean) => void;
   approvalFor: Map<string, ApprovalRequest>;
   /** Approvals to show on this sub-agent's card (see placeApprovals). */
   approvalsOn: (agent: Subagent) => AgentApproval[];
@@ -636,7 +649,7 @@ const ItemList = memo(function ItemList({
             {item.tools.map((t) => {
               const agent = isAgentTool(t.name) ? ctx.timeline.agents.get(t.id) : undefined;
               if (agent) return <SubagentCard key={t.key} agent={agent} ctx={ctx} />;
-              return <ToolCall key={t.key} item={t} approval={ctx.approvalFor.get(t.id)} live={liveAfter !== null && index > liveAfter} threadId={ctx.threadId} who={ctx.agent} />;
+              return <ToolCall key={t.key} item={t} approval={ctx.approvalFor.get(t.id)} live={liveAfter !== null && index > liveAfter} ctx={ctx} />;
             })}
           </div>
         );
