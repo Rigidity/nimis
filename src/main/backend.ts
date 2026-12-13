@@ -3,6 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { withSenderNote } from "@shared/threadRefs";
 import { GITHUB_URL_TARGET } from "@shared/links";
 import {
   type ApprovalRequest,
@@ -14,6 +15,7 @@ import {
   EFFORT_LEVELS,
   isCompactCommand,
   PERMISSION_MODES,
+  permissionWithin,
   WORKSPACES,
   type ForkOrigin,
   type LinkRole,
@@ -652,6 +654,9 @@ export class Backend {
    * (see QueuedMessage.editor). In memory only: a restart closes every editor.
    */
   private queueEditing = new Map<string, string>();
+  // Only sends witnessed by this backend are controllable. Sender notes are ordinary, forgeable text.
+  private queueAuthors = new Map<string, string>();
+  private queueRevisions = new Map<string, string>();
   /**
    * The queued message each thread is sending now: its running turn was interrupted for it, and it's
    * sent once that turn's result arrives, so it comes after the stopped turn in the timeline.
@@ -2298,6 +2303,7 @@ export class Backend {
     if (waiting || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))) {
       const id = randomUUID();
       this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now() });
+      if (fromThread && !attachments.length) this.queueAuthors.set(id, fromThread);
       this.emitQueue(threadId);
       // An idle thread whose queue is waiting on nothing (it was cut off, say) starts on it now.
       this.drainQueue(threadId);
@@ -2380,8 +2386,67 @@ export class Backend {
     };
   }
 
+  sendAgentMessage(threadId: string, text: string, self: string) {
+    const messageId = this.deliverMessage(threadId, text, { fromThread: self, unsnooze: false });
+    if (!messageId || !this.store.getQueued(messageId)) return null;
+    return { status: "Queued", messageId, revision: this.queueRevisions.get(threadId) };
+  }
+
+  private controlTarget(self: string, threadId: string): Thread {
+    const caller = this.mustThread(self);
+    const target = this.mustThread(threadId);
+    if (!this.runners.has(self) || caller.permissionMode === "plan" || !permissionWithin(target.permissionMode, caller.permissionMode)
+      || caller.projectId !== target.projectId || (target.assistant && self !== threadId)
+      || caller.settledAt !== null || target.settledAt !== null || this.quitting
+      || this.deleting.has(self) || this.deleting.has(threadId) || this.hasPendingApproval(self) || this.hasPendingApproval(threadId)
+      || this.pendingStops.has(self) || this.pendingStops.has(threadId) || this.handoffs.has(self) || this.handoffs.has(threadId)) {
+      throw new Error("Thread unavailable for agent control.");
+    }
+    return target;
+  }
+
+  changeAgentQueue(self: string, { threadId, messageId, revision }: { threadId: string; messageId: string; revision: string },
+    change: { kind: "edit"; text: string } | { kind: "remove" } | { kind: "move"; neighborId: string }) {
+    const target = this.controlTarget(self, threadId);
+    const queue = this.getQueue(threadId);
+    if (self === threadId || !revision || revision !== this.queueRevisions.get(threadId)
+      || queue.paused !== null || queue.items.some((m) => m.editor !== null || m.sending)) {
+      throw new Error("Queue changed, paused or in use.");
+    }
+    const ownedIndex = (id: string) => {
+      const index = queue.items.findIndex((m) => m.id === id);
+      if (index < 0 || this.queueAuthors.get(id) !== self || queue.items[index].attachments.length) {
+        throw new Error("Only your own untouched queued messages can be changed.");
+      }
+      return index;
+    };
+    const index = ownedIndex(messageId);
+    // Synchronous check and mutation. Unlike the UI, never release an editor or trigger a drain.
+    if (change.kind === "edit") {
+      const text = change.text.trim();
+      if (!text || isCompactCommand(text)) throw new Error("Supply nonempty message text without a compact command.");
+      this.checkUsageStop(target.provider, self);
+      this.store.updateQueuedMessage(messageId, withSenderNote(text, self), []);
+    } else if (change.kind === "remove") {
+      this.store.dequeue(messageId);
+      this.forgetQueuedItem(queue.items[index]);
+    } else {
+      const neighbor = ownedIndex(change.neighborId);
+      if (Math.abs(index - neighbor) !== 1) throw new Error("Only adjacent messages can swap places.");
+      const ids = queue.items.map((m) => m.id);
+      [ids[index], ids[neighbor]] = [ids[neighbor], ids[index]];
+      this.store.reorderQueue(threadId, ids);
+    }
+    this.emitQueue(threadId);
+    return { messageId, revision: this.queueRevisions.get(threadId) };
+  }
+
   private emitQueue(threadId: string): void {
-    if (this.store.getThread(threadId)) this.emit({ type: "queue-updated", queue: this.getQueue(threadId) });
+    if (!this.store.getThread(threadId)) return;
+    const queue = this.getQueue(threadId);
+    if (queue.items.length) this.queueRevisions.set(threadId, randomUUID());
+    else this.queueRevisions.delete(threadId);
+    this.emit({ type: "queue-updated", queue });
   }
 
   private mustQueued(id: string): StoredQueuedMessage {
@@ -2411,6 +2476,7 @@ export class Backend {
         const attachments = patch.attachments === undefined ? item.attachments : saveAttachments(this.images, item.threadId, patch.attachments, item.attachments);
         if (!text && !attachments.length) throw new Error("A queued message can't be empty. Remove it instead.");
         this.store.updateQueuedMessage(id, text, attachments);
+        this.queueAuthors.delete(id);
       }
       if (patch.editing === false || saving) this.queueEditing.delete(id);
     }
@@ -2434,12 +2500,14 @@ export class Backend {
 
   /** After removal, forget the editor and any pause on a now empty queue. */
   private forgetQueuedItem(item: StoredQueuedMessage): void {
+    this.queueAuthors.delete(item.id);
     this.queueEditing.delete(item.id);
     if (!this.store.listQueue(item.threadId).length) this.clearQueuePause(item.threadId);
   }
 
   reorderQueue(threadId: string, ids: string[]): void {
     this.store.reorderQueue(threadId, ids);
+    for (const m of this.store.listQueue(threadId)) this.queueAuthors.delete(m.id);
     this.emitQueue(threadId);
     this.drainQueue(threadId);
   }
@@ -2574,7 +2642,11 @@ export class Backend {
 
   /** Forgets the thread's queue state as the thread goes. */
   private forgetQueue(threadId: string): void {
-    for (const m of this.store.listQueue(threadId)) this.queueEditing.delete(m.id);
+    this.queueRevisions.delete(threadId);
+    for (const m of this.store.listQueue(threadId)) {
+      this.queueAuthors.delete(m.id);
+      this.queueEditing.delete(m.id);
+    }
     this.clearQueuePause(threadId);
     this.forcing.delete(threadId);
   }
@@ -3055,6 +3127,17 @@ export class Backend {
   /** The tasks running in each thread's session, by thread id; threads running none are left out. */
   liveTasks(): Record<string, LiveTasks> {
     return Object.fromEntries([...this.tasks].map(([id, tasks]) => [id, liveTasks(tasks)]));
+  }
+
+  async stopOwnBackgroundTask(self: string, threadId: string, taskId: string, toolUseId: string): Promise<void> {
+    const thread = this.controlTarget(self, threadId);
+    const task = this.tasks.get(threadId)?.get(taskId);
+    if (threadId !== self || thread.provider !== "claude" || !task?.active || !task.backgrounded
+      || task.parent !== null || !toolUseId || task.toolUseId !== toolUseId
+      || (task.type !== "agent" && task.type !== "command")) {
+      throw new Error("No matching stoppable background task in this thread.");
+    }
+    await this.stopTask(threadId, taskId);
   }
 
   async stopTask(threadId: string, taskId: string): Promise<void> {
@@ -4907,6 +4990,7 @@ export class Backend {
     const queue = this.store.listQueue(watcherId);
     const last = queue.at(-1);
     if (last && isWatchNote(last.text) && !this.queueEditing.has(last.id) && this.forcing.get(watcherId) !== last.id) {
+      this.queueAuthors.delete(last.id);
       this.store.updateQueuedMessage(last.id, addToWatchNote(last.text, lines), last.attachments);
       this.emitQueue(watcherId);
       return;
