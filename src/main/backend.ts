@@ -4496,15 +4496,16 @@ export class Backend {
    * the project's GitHub repository is known, otherwise once it has been looked up. Never throws.
    */
   private detectLinks(threadId: string, detect: (ctx: LinkContext) => Detection): void {
-    const projectId = this.store.getThread(threadId)?.projectId;
-    if (!projectId || !this.getSettings().autoLink) return;
+    const thread = this.store.getThread(threadId);
+    if (!thread || !this.getSettings().autoLink) return;
     const run = (ctx: LinkContext) => {
       const { links, jiraSite } = detect(ctx);
       this.learnJiraSite(jiraSite);
-      if (links.length) this.saveLinks(threadId, links, "auto");
+      // The assistant looks up work across threads. Still learn the Jira site, but leave linking to explicit requests.
+      if (!thread.assistant && links.length) this.saveLinks(threadId, links, "auto");
     };
     const report = (err: unknown) => console.warn(`[nimis] Couldn't link thread ${threadId}: ${errorMessage(err)}`);
-    const ctx = this.linkContext(projectId);
+    const ctx = this.linkContext(thread.projectId);
     try {
       if (ctx instanceof Promise) ctx.then(run).catch(report);
       else run(ctx);
@@ -4690,7 +4691,7 @@ export class Backend {
         const item = pollable(link);
         if (item) ask(item.repo, project.path).numbers.add(item.number);
       }
-      const branchRepo = autoLink && thread.branch ? (await this.linkContext(project.id)).repo : null;
+      const branchRepo = autoLink && !thread.assistant && thread.branch ? (await this.linkContext(project.id)).repo : null;
       if (branchRepo) ask(branchRepo, project.path).heads.add(thread.branch!);
       asked.set(thread.id, { branchRepo });
     }
