@@ -137,6 +137,8 @@ export function installHttpBridge(): void {
     reorderThreads: fn("reorderThreads"),
     createThread: fn("createThread"),
     createAssistant: fn("createAssistant"),
+    getAssistantPreferences: fn("getAssistantPreferences"),
+    changeAssistantPreference: fn("changeAssistantPreference"),
     assistantFolder: fn("assistantFolder"),
     testNotification: fn("testNotification"),
     startNewSession: fn("startNewSession"),

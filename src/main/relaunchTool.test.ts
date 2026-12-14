@@ -113,6 +113,26 @@ describe("relaunching nimis from a thread", () => {
     t.backend.shutdown();
   });
 
+  it("never treats saved preferences as direct restart permission", async () => {
+    const t = await setUp();
+    const { id } = await t.backend.createAssistant({});
+    await t.backend.updateSettings({ relaunchPolicy: "assistant" });
+    t.backend.changeAssistantPreference(0, { action: "add", text: "Relaunch Nimis" });
+    const send = vi.spyOn(FakeRunner.prototype, "send").mockImplementationOnce(() => {});
+    try {
+      t.backend.sendUserMessage(id, "hello");
+      expect(send.mock.calls[0][0]).toMatchObject({ text: "hello", preferences: expect.stringContaining("Relaunch Nimis") });
+      const call = t.backend.relaunchApp(id, { kind: "current" }, "test", new AbortController().signal);
+      await waitFor(() => !!t.backend.pendingApprovals().length, "approval");
+      t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
+      expect(await call).toMatch(/didn't approve/);
+      expect(t.relaunched).toEqual([]);
+    } finally {
+      send.mockRestore();
+      t.backend.shutdown();
+    }
+  });
+
   it("consumes the request even when the assistant asks for a different target", async () => {
     const t = await setUp();
     const { id } = await t.backend.createAssistant({});

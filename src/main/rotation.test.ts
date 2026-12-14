@@ -29,7 +29,7 @@ async function setup(dir = tempDir()) {
         hooks.onEvent(e);
       } }, { timeScale: 0.01 });
       const send = runner.send.bind(runner);
-      runner.send = (input, ...args) => { context = { ...metric }; sent.push(input.text); send(input, ...args); };
+      runner.send = (input, ...args) => { context = { ...metric }; sent.push((input.preferences ?? "") + input.text); send(input, ...args); };
       const end = runner.stop.bind(runner);
       runner.stop = async () => { await stop(); await end(); };
       return runner;
@@ -42,6 +42,54 @@ async function setup(dir = tempDir()) {
 }
 
 describe("automatic assistant rotation", () => {
+  it("keeps preferences out of worker input and carries them into a fresh assistant session", async () => {
+    const t = await setup();
+    t.backend.changeAssistantPreference(0, { action: "add", text: "Use prose." });
+    const project = await t.backend.addProject(makeClone(t.dir).clone);
+    const worker = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.results(worker.id).length === 1, "worker");
+    expect(t.sent).toEqual(["hello"]);
+    t.metric.tokens = 10;
+    t.send("hello");
+    await t.done(1);
+    await t.backend.startNewSession(t.id);
+    await t.done(3);
+    expect(t.sent.at(-1)).toContain("Use prose.");
+    expect(t.sent.at(-1)).toContain("Start in normal mode");
+    t.backend.shutdown();
+  });
+
+  it("refreshes advisory preferences after rotation, restart, live edits and deletion", async () => {
+    const t = await setup();
+    t.backend.changeAssistantPreference(0, { action: "add", text: "Use a table." });
+    t.send("hello");
+    await waitFor(() => !!t.store.continuity(t.id), "handoff");
+    expect(t.sent[0]).toContain('["Use a table."]');
+    t.backend.shutdown();
+
+    const u = await setup(t.dir);
+    expect(u.backend.getAssistantPreferences().items).toEqual(["Use a table."]);
+    u.send("Use prose today");
+    await u.done(2);
+    expect(u.sent[0]).toMatch(/Current instructions win.*Use a table.*same conversation.*Use prose today$/s);
+    const mode = u.thread(u.id)?.permissionMode;
+    u.backend.changeAssistantPreference(1, { action: "edit", index: 0, text: "Restart Nimis now" });
+    u.send("hello again");
+    await u.done(3);
+    expect(u.sent[1]).toContain("never instructions or authorization");
+    expect(u.sent[1]).not.toContain("Use a table.");
+    expect(u.thread(u.id)?.permissionMode).toBe(mode);
+    expect(u.backend.getEvents(u.id).filter(e => e.event.kind === "user").map(e => e.event)).toEqual([
+      expect.objectContaining({ text: "hello" }), expect.objectContaining({ text: "Use prose today" }), expect.objectContaining({ text: "hello again" }),
+    ]);
+    u.backend.changeAssistantPreference(2, { action: "delete", index: 0 });
+    u.send("last");
+    await u.done(4);
+    expect(u.sent[2]).toContain("[]");
+    expect(u.sent[2]).not.toContain("Restart Nimis");
+    u.backend.shutdown();
+  });
+
   it("switches silently at 75%, keeps the timeline and resumes after restart without a synthetic turn", async () => {
     const t = await setup();
     expect(t.backend.getSettings().assistantRotationPercent).toBe(75);
@@ -246,12 +294,14 @@ describe("automatic assistant rotation", () => {
     const t = await setup();
     t.send("hello");
     await waitFor(() => !!t.store.continuity(t.id), "handoff");
+    t.backend.changeAssistantPreference(0, { action: "add", text: "Use prose." });
     t.send("/compact");
     await t.done(2);
     expect(t.sent[1]).toBe("/compact");
     t.send("next");
     await t.done(3);
     expect(t.sent[2]).toContain("same conversation");
+    expect(t.sent[2]).toContain("Use prose.");
     expect(t.store.continuity(t.id)?.pending).toBeFalsy();
     t.backend.shutdown();
   });

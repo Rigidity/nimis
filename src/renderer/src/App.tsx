@@ -81,6 +81,7 @@ import { type PanelChange, type PanelId, type PanelState, panelActionLabel, pane
 import { useChangeTotals } from "./changeTotals";
 import { GoalsCard } from "./Goals";
 import { AssistantCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
+import { AssistantPreferencesCard } from "./AssistantPreferences";
 import { ActivitySummary } from "./ActivitySummary";
 import { useAttentionAlerts, useWindowFocused } from "./alerts";
 import { Badge } from "@/components/ui/badge";
@@ -3063,6 +3064,7 @@ function SettingsView({
           <>
             {assistant && <GoalsCard assistant={assistant} projects={projects} open={onOpenThread} />}
             <AssistantCard settings={settings} assistant={assistant} home={projects.find((p) => p.assistant)?.path} onOpenThread={onOpenThread} />
+            <AssistantPreferencesCard />
             <Card className="gap-0 py-0">
               <SettingRow
                 title="Automatic session rotation"

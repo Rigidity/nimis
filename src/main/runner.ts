@@ -121,6 +121,8 @@ export interface RunnerHooks {
 
 /** A message as a session is sent it: its text (with any attached files' paths listed), and its images. */
 export interface AgentInput {
+  /** Advisory settings context, separate from commands and the user's message. */
+  preferences?: string;
   text: string;
   images: { mediaType: string; data: string }[];
 }
