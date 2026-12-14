@@ -1,6 +1,8 @@
 // What a thread has changed, next to the chat: its worktree's commits since its base and what isn't
 // committed yet, file by file, with each file's diff on demand.
 
+import { Button } from "@/components/ui/button";
+import { diffQuotes, type DiffQuote } from "./diffQuotes";
 import { ChevronRight, FileDiff, Loader2, RotateCw, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type ChangeSection, type ChangeTotals, type FileChange, type FileChangeStatus, isSettingUp, sameTotals, type Thread, type ThreadChanges } from "@shared/types";
@@ -133,16 +135,50 @@ function useThreadChanges(thread: Thread) {
   return { changes, error, loading, version, refresh };
 }
 
-export function ChangesPanel({ thread, tab, onPlacement, onHide }: { thread: Thread; tab: boolean; onPlacement?: (tab: boolean) => void; onHide: () => void }) {
+function selectedQuotes(panel: HTMLElement | null) {
+  const selection = window.getSelection();
+  if (!selection?.rangeCount || selection.isCollapsed) return [];
+  const range = selection.getRangeAt(0);
+  const node = range.commonAncestorContainer;
+  const pre = (node instanceof Element ? node : node.parentElement)?.closest("pre");
+  const file = pre?.closest<HTMLElement>("[data-diff-path]");
+  if (!pre || !file?.dataset.diffPath || !panel?.contains(file)) return [];
+
+  // Shiki splits each line across spans. Count text within just the visible pre.
+  const prefix = range.cloneRange();
+  prefix.selectNodeContents(pre);
+  prefix.setEnd(range.startContainer, range.startOffset);
+  const start = prefix.toString().length;
+  return diffQuotes(pre.textContent, start, start + range.toString().length, file.dataset.diffPath, file.dataset.oldPath);
+}
+
+export function ChangesPanel({ thread, tab, onPlacement, onHide, onQuote }: { thread: Thread; onQuote: (quotes: DiffQuote[]) => void; tab: boolean; onPlacement?: (tab: boolean) => void; onHide: () => void }) {
   const { changes, error, loading, version, refresh } = useThreadChanges(thread);
+  const list = useRef<HTMLDivElement>(null);
+  const [selection, setSelection] = useState<DiffQuote[] | null>(null);
+  useEffect(() => {
+    const update = () => {
+      const quotes = selectedQuotes(list.current);
+      setSelection(quotes.length ? quotes : null);
+    };
+    document.addEventListener("selectionchange", update);
+    return () => document.removeEventListener("selectionchange", update);
+  }, []);
   const worktree = thread.worktreePath !== null;
 
   const empty = changes && changes.committed.length === 0 && changes.uncommitted.length === 0;
   return (
     <SidePanel widthKey={WIDTH_KEY} label="Resize the changes" tab={tab}>
       <div className="flex items-center gap-2 border-b py-1.5 pr-2 pl-3 text-sm">
-        <span className="font-medium">Changes</span>
-        {changes && changes.totals.files > 0 && (
+        {selection ? (
+          <Button size="sm" variant="secondary" className="h-7" onMouseDown={(event) => event.preventDefault()} onClick={() => {
+            window.getSelection()?.removeAllRanges();
+            onQuote(selection);
+          }}>
+            Quote lines
+          </Button>
+        ) : <span className="font-medium">Changes</span>}
+        {!selection && changes && changes.totals.files > 0 && (
           <>
             <ChangeCounts totals={changes.totals} className="text-xs" />
             <span className="text-xs text-muted-foreground">
@@ -156,7 +192,7 @@ export function ChangesPanel({ thread, tab, onPlacement, onHide }: { thread: Thr
         </PanelButton>
         <PlacementButtons tab={tab} name="changes" onPlacement={onPlacement} onHide={onHide} />
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto pointer-coarse:overscroll-none">
+      <div ref={list} className="min-h-0 flex-1 overflow-y-auto pointer-coarse:overscroll-none">
         {changes && (
           <p className="px-3 pt-2.5 pb-1 text-xs text-muted-foreground">
             {changes.base ? (
@@ -262,7 +298,11 @@ function FileRow({ threadId, section, file, version }: { threadId: string; secti
         </button>
       </CollapsibleTrigger>
       <CollapsibleContent className="px-3 pt-1 pb-2">
-        {open && <FileDiffView threadId={threadId} section={section} path={file.path} untracked={!!file.untracked} version={version} />}
+        {open && (
+          <div data-diff-path={file.path} data-old-path={file.oldPath ?? undefined}>
+            <FileDiffView threadId={threadId} section={section} path={file.path} untracked={!!file.untracked} version={version} />
+          </div>
+        )}
       </CollapsibleContent>
     </Collapsible>
   );

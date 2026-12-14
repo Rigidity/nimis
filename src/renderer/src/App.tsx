@@ -72,6 +72,7 @@ import { activity, count as countOf, waitingOnUser, watchedWork } from "./activi
 import { CommandPalette, type ThreadCommands } from "./CommandPalette";
 import { CompactNotice } from "./CompactNotice";
 import { shortcutFor, shortcutLabel } from "./shortcuts";
+import { type DiffQuote, quoteBlock, quoteLabel } from "./diffQuotes";
 import { ChangeCounts, ChangesPanel, useChangesPanel } from "./ChangesPanel";
 import { type PanelChange, type PanelId, type PanelState, panelActionLabel, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelPlacement, useThreadTab } from "./panelLayout";
 import { useChangeTotals } from "./changeTotals";
@@ -1448,7 +1449,11 @@ const Composer = memo(function Composer({
   voice,
   snippets,
   dropZone,
+  quotes,
+  removeQuotes,
 }: {
+  quotes: DiffQuote[];
+  removeQuotes: (quotes: DiffQuote[]) => void;
   threadId: string;
   permissionMode: PermissionMode;
   effort: EffortLevel;
@@ -1488,9 +1493,10 @@ const Composer = memo(function Composer({
   // Rejects when it fails, so the composer keeps the attachments to try again.
   const send = async (files: FileUIPart[]) => {
     try {
-      const text = draft.trim();
+      const text = [...quotes.map(quoteBlock), draft.trim()].filter(Boolean).join("\n\n");
       if (!text && !files.length) return;
       setDraft("");
+      removeQuotes(quotes);
       try {
         await window.nimis.sendMessage(threadId, text, composerUploads(files));
       } catch (err) {
@@ -1513,6 +1519,16 @@ const Composer = memo(function Composer({
       <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => send(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
         <ComposerDropZone zone={dropZone} disabled={!canSend || guard.sending} />
         <ComposerAttachments />
+        {quotes.length > 0 && (
+          <div className="flex max-h-28 w-full flex-wrap gap-1 overflow-y-auto px-3 pt-2">
+            {quotes.map((quote, index) => (
+              <Button key={index} type="button" variant="secondary" size="sm" className="max-w-full"
+                title={quote.lines.join("\n")} aria-label={`Remove ${quoteLabel(quote)}`} onClick={() => removeQuotes([quote])}>
+                <FileText /><span className="truncate font-mono text-xs">{quoteLabel(quote)}</span><X />
+              </Button>
+            ))}
+          </div>
+        )}
         <PromptInputBody>
           <PromptInputTextarea ref={textareaRef} className="min-h-13" placeholder={placeholder} value={draft} disabled={!canSend} readOnly={guard.sending} onChange={(e) => setDraft(e.target.value)} />
         </PromptInputBody>
@@ -1522,7 +1538,7 @@ const Composer = memo(function Composer({
             <VoiceInput enabled={voice} disabled={!canSend || guard.sending} context={{ threadId }} onText={insertIntoDraft(textareaRef, draft, setDraft)} />
             <SnippetMenu snippets={snippets} onPick={insertSnippet} returnFocus={focusComposer} disabled={!canSend || guard.sending} />
             <AttachButton disabled={!canSend || guard.sending} />
-            <ComposerSend threadId={threadId} busy={busy} canSend={canSend && !guard.sending} hasText={!!draft.trim()} />
+            <ComposerSend threadId={threadId} busy={busy} canSend={canSend && !guard.sending} hasText={!!draft.trim() || quotes.length > 0} />
           </div>
         </PromptInputFooter>
       </PromptInput>
@@ -1692,6 +1708,10 @@ const ThreadView = memo(function ThreadView({
   // Opening the thread, or its worktree finishing setup, puts the cursor in the composer, unless
   // something else is taking keys (a title being renamed, a queued message being edited, a dialog).
   // Not on a touch screen, where it would bring up the keyboard over the thread you came to read.
+  const [quotes, setQuotes] = useState<DiffQuote[]>([]);
+  const removeQuotes = useCallback((sent: DiffQuote[]) => {
+    setQuotes((current) => current.filter((quote) => !sent.includes(quote)));
+  }, []);
   const composer = useRef<HTMLTextAreaElement>(null);
   const chat = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -1918,6 +1938,8 @@ const ThreadView = memo(function ThreadView({
               voice={!!settings && settings.voiceModel !== "off"}
               snippets={snippets}
               dropZone={chat}
+              quotes={quotes}
+              removeQuotes={removeQuotes}
             />
             </Profiler>
           </div>
@@ -1926,7 +1948,11 @@ const ThreadView = memo(function ThreadView({
       {panel && (
         <div className={cn("row-span-2 row-start-2 flex min-h-0", panels.shown === "chat" ? "col-start-2" : "col-span-2 col-start-1")}>
           {panel === "changes" ? (
-            <ChangesPanel thread={thread} tab={panels.shown === "changes"} onPlacement={narrow ? undefined : (inTab) => place("changes", inTab)} onHide={() => showChanges(false)} />
+            <ChangesPanel onQuote={(added) => {
+              setQuotes((current) => [...current, ...added]);
+              setTab("chat");
+              requestAnimationFrame(() => composer.current?.focus());
+            }} thread={thread} tab={panels.shown === "changes"} onPlacement={narrow ? undefined : (inTab) => place("changes", inTab)} onHide={() => showChanges(false)} />
           ) : panel === "agent" ? (
             <SubagentPanel
               tab={panels.shown === "agent"}
