@@ -41,6 +41,7 @@ export class Goals {
   private dirty = false;
   private stopping = false;
   private timer?: NodeJS.Timeout;
+  private deadlines = new Map<string, NodeJS.Timeout>();
 
   constructor(private store: Store, private host: Host) {
     this.current = store.getValue<AssistantGoal>(KEY);
@@ -84,7 +85,28 @@ export class Goals {
     job.state = "working";
     job.startedAt = this.host.now();
     job.engine = "Standard";
+    const deadline = setTimeout(() => this.expire(id), this.current!.minutes * 60000);
+    this.deadlines.set(id, deadline.unref());
     this.save();
+  }
+
+  private clearDeadline(id: string) {
+    clearTimeout(this.deadlines.get(id));
+    this.deadlines.delete(id);
+  }
+
+  private expire(id: string) {
+    if (this.closed || !this.worker(id) || !this.deadlines.has(id)) return;
+    this.clearDeadline(id);
+    this.pause("Worker time limit reached. Review interrupted issues.");
+    void this.host.stop(id).catch(error => console.warn("Could not stop expired worker", error));
+  }
+
+  /** Revoking the owner also stops peers still running after an automatic pause. */
+  stopOwned(owner: string) {
+    const g = this.current;
+    if (g?.owner !== owner || this.stopping || g.state === "cancelled" || g.state === "exhausted") return;
+    return this.control(g.id, "pause");
   }
 
   engine(id: string, engine: string) {
@@ -107,12 +129,13 @@ export class Goals {
     } else if (action === "resume" && g.state === "paused") {
       g.state = "active";
       g.reason = "";
-    } else if (action === "cancel" || (action === "pause" && g.state === "active")) {
+    } else if (action === "cancel" || (action === "pause" && (g.state === "active" || g.state === "paused"))) {
       g.state = action === "cancel" ? "cancelled" : "paused";
       g.reason = "Assignments stopped. Interrupted issues need manual review.";
       this.generation++;
       this.save();
       const ids = g.jobs.flatMap(j => j.state === "working" && j.threadId ? [j.threadId] : []);
+      for (const worker of ids) this.clearDeadline(worker);
       this.stopping = true;
       try {
         await Promise.all(ids.map(worker => this.host.stop(worker)));
@@ -140,8 +163,13 @@ export class Goals {
   }
 
   checkWorker(id: string) {
-    if (!this.worker(id)) return;
+    const job = this.worker(id);
+    if (!job) return;
     const g = this.current!;
+    if (job.startedAt === undefined || this.host.now() - job.startedAt >= g.minutes * 60000) {
+      this.pause("Worker time limit reached during setup.");
+      throw new Error("Setup exceeded the worker time limit.");
+    }
     if (this.closed || g.state !== "active") throw new Error("Assignment stopped before setup finished.");
     try {
       this.owner(g);
@@ -163,6 +191,7 @@ export class Goals {
         job.detail = t.status === "awaiting-approval" ? "Waiting for approval" : t.status;
         continue;
       }
+      this.clearDeadline(job.threadId);
       if (!t || t.status === "error" || !this.store.lastTurnSucceeded(t.id)) {
         job.state = "blocked";
         if (t?.status === "error") this.pause("A worker failed. Check it before starting more work.");
@@ -178,6 +207,11 @@ export class Goals {
 
   wake() {
     if (this.closed || !this.current) return;
+    for (const job of this.current.jobs) {
+      if (job.state === "working" && job.threadId && job.startedAt !== undefined && this.host.now() - job.startedAt >= this.current.minutes * 60000) {
+        this.expire(job.threadId);
+      }
+    }
     if (this.running) { this.dirty = true; return; }
     queueMicrotask(() => void this.run());
   }
@@ -191,18 +225,10 @@ export class Goals {
     const version = this.generation;
     try {
       this.reconcile(g);
-      // Even when a failed peer paused replenishment, other workers keep their deadlines.
-      const overdue = g.jobs.filter(j => j.state === "working" && j.threadId && j.startedAt !== undefined && this.host.now() - j.startedAt >= g.minutes * 60000);
-      if (overdue.length) {
-        this.pause("Worker time limit reached. Review interrupted issues.");
-        await Promise.all(overdue.map(j => this.host.stop(j.threadId!)));
-        return;
-      }
       while (g.state === "active" && !this.closed && version === this.generation) {
         this.owner(g);
         g.reason = "";
         const working = g.jobs.filter(j => j.state === "working");
-
         const job = g.jobs.find(j => j.state === "waiting");
         if (!job || g.jobs.filter(j => j.threadId).length >= g.limit) {
           if (!working.length) {
@@ -226,13 +252,15 @@ export class Goals {
         this.save();
         try {
           await this.host.launch(g, job, () => {
-            if (this.closed || version !== this.generation || duplicate()) throw new Error("Assignment changed.");
+            if (this.closed || version !== this.generation) throw new Error("Goal stopped.");
+            this.reconcile(g);
+            if (g.state !== "active" || version !== this.generation || duplicate()) throw new Error("Assignment changed.");
             if (this.pending(g)) throw new Error("Waiting for approval.");
             this.owner(g);
           });
         } catch (error) {
           if (!job.threadId) job.state = "waiting";
-          if (!job.threadId && this.pending(g)) break;
+          if (!this.closed && !job.threadId && this.pending(g)) break;
           throw error;
         }
         if (!this.closed) this.save();
@@ -256,6 +284,7 @@ export class Goals {
     // Runner teardown clears approvals and can change awaiting-approval back to running.
     if (this.current && this.pending(this.current)) this.pause("Approval interrupted by shutdown. Inspect the worker before resuming.");
     this.closed = true;
+    for (const id of this.deadlines.keys()) this.clearDeadline(id);
     clearTimeout(this.timer);
   }
 }

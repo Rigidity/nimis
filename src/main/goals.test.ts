@@ -109,7 +109,7 @@ describe("assistant goals", () => {
     await waitFor(() => launch.mock.calls.length > 0, "lookup");
     const approval = workers.get(b)!.hooks.requestApproval("Bash", {}, "test", undefined, new AbortController().signal);
     release();
-    await waitFor(() => goals.current!.jobs[2].detail === "Waiting for approval", "held slot");
+    await waitFor(() => goals.current!.jobs.find(j => j.threadId === b)?.detail === "Waiting for approval", "held slot");
     expect(backend.listThreads(input.projectId)).toHaveLength(2);
     backend.resolveApproval(backend.pendingApprovals()[0].id, true);
     await approval;
@@ -180,6 +180,41 @@ describe("assistant goals", () => {
     await waitFor(() => goals.current!.jobs[0].state === "blocked", "timeout");
     expect(goals.current!.state).toBe("paused");
     expect(sends).toHaveLength(1);
+    backend.shutdown();
+  });
+
+  it.each(["timeout", "failure"])("aborts a pending assignment on %s while a lookup is stalled", async cause => {
+    const { goals, input, backend, sends, workers, advance, finish } = await fixture();
+    goals.start({ ...input, slots: 2 });
+    await waitFor(() => sends.length === 2, "running");
+    const create = backend.createThread.bind(backend);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const launch = vi.spyOn(backend, "createThread").mockImplementationOnce(async (...args) => {
+      await gate;
+      return create(...args);
+    });
+    finish(sends[0], "REVIEW: OK");
+    await waitFor(() => launch.mock.calls.length === 1, "lookup");
+    if (cause === "timeout") {
+      advance();
+      goals.wake();
+      await waitFor(() => backend.getThread(sends[1])?.status === "idle", "independent deadline");
+    } else workers.get(sends[1])!.hooks.onExit(new Error("worker crashed"));
+    release();
+    await waitFor(() => goals.current!.state === "paused" && !goals.current!.jobs.some(j => j.state === "claimed"), "assignment withheld");
+    expect(backend.listThreads(input.projectId)).toHaveLength(2);
+    backend.shutdown();
+  });
+
+  it("revoking owner permissions stops peers even after automatic pause", async () => {
+    const { goals, input, backend, sends, workers, owner } = await fixture();
+    goals.start({ ...input, slots: 2 });
+    await waitFor(() => sends.length === 2, "both running");
+    workers.get(sends[0])!.hooks.onExit(new Error("worker crashed"));
+    await waitFor(() => goals.current!.state === "paused", "automatic pause");
+    await backend.setPermissionMode(owner.id, "plan");
+    expect(backend.getThread(sends[1])?.status).toBe("idle");
     backend.shutdown();
   });
 });

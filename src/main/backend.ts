@@ -1594,7 +1594,9 @@ export class Backend {
 
   async removeProject(id: string): Promise<void> {
     const threads = this.store.listThreads(id);
-    if (id === this.goals.current?.projectId || threads.some(t => t.id === this.goals.current?.owner)) this.goals.pause("Project removed.");
+    if (id === this.goals.current?.projectId || threads.some(t => t.id === this.goals.current?.owner)) {
+      if (this.goals.current) await this.goals.stopOwned(this.goals.current.owner);
+    }
     await Promise.all(threads.map((t) => this.cancelSetup(t.id)));
     for (const t of threads) {
       this.dropResume(t.id);
@@ -1672,8 +1674,8 @@ export class Backend {
     // Up to date before the thread's first links are found, so they land where they were found. A
     // stuck filesystem mustn't hold up the thread, though; detection waits for it then.
     const lookup = this.lookUpGitHubRepo(project.path);
-    if (bindGoal) await lookup;
-    else await Promise.race([lookup, sleep(REPO_LOOKUP_WAIT_MS, undefined, { ref: false })]);
+    const resolved = await Promise.race([lookup, sleep(REPO_LOOKUP_WAIT_MS, undefined, { ref: false })]);
+    if (bindGoal && !resolved) throw new Error("Could not confirm the GitHub repository before assignment.");
     if (!this.store.getProject(project.id)) throw new Error("Unknown project.");
     // The thread that asked was deleted or settled meanwhile, so nothing wants this one any more.
     // A schedule may outlive its owner's runner. Check durable authority again after the lookup.
@@ -3243,8 +3245,7 @@ export class Backend {
 
   /** `fromThread` is the thread whose agent stops it, if one does. */
   async interruptThread(threadId: string, fromThread?: string): Promise<void> {
-    const stoppingGoal = this.goals.current?.owner === threadId && this.goals.current.state === "active"
-      ? this.goals.control(this.goals.current.id, "pause") : undefined;
+    const stoppingGoal = this.goals.stopOwned(threadId);
     if (stoppingGoal) void stoppingGoal.catch(error => console.warn("Could not stop goal workers", error));
     if (this.goals.worker(threadId)) {
       this.goals.pause("Worker stopped explicitly. Check remaining workers before resuming.");
@@ -3283,8 +3284,7 @@ export class Backend {
 
   async setPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
     if (this.goals.worker(threadId) && mode !== "default" && mode !== "plan") throw new Error("Stop the goal worker before increasing its permissions.");
-    if (mode === "plan" && this.goals.current?.owner === threadId && this.goals.current.state === "active")
-      await this.goals.control(this.goals.current.id, "pause");
+    if (mode === "plan" && this.goals.current?.owner === threadId) await this.goals.stopOwned(threadId);
     // The stored mode decides whether bypassAsks answers the session's safety checks, so it moves into
     // bypass only once the session has, and out of it before the session does.
     if (this.rotation?.id === threadId) this.rotation.controller.abort();
@@ -3746,11 +3746,10 @@ export class Backend {
     }
     if (inProgress) return inProgress;
     if (!this.store.hasThread(threadId)) return Promise.reject(new Error("Unknown thread."));
-    if (this.goals.current?.owner === threadId && this.goals.current.state === "active") {
-      return this.goals.control(this.goals.current.id, "pause").then(() => this.deleteThread(threadId, removeWorktreeToo));
-    }
+    const stoppingGoal = this.goals.stopOwned(threadId);
     if (this.goals.worker(threadId)) this.goals.pause("Thread deleted.");
-    const deletion = this.deleteThreadNow(threadId, removeWorktreeToo).finally(() => {
+    const remove = () => this.deleteThreadNow(threadId, removeWorktreeToo);
+    const deletion = (stoppingGoal ? stoppingGoal.then(remove) : remove()).finally(() => {
       this.deleting.delete(threadId);
       // A snoozed thread due back while it was being deleted, and kept after all, comes back now.
       if (!this.quitting) this.wakeSnoozed();
