@@ -12,7 +12,7 @@ describe("Timeline watch notes", () => {
 - "Build" (t1): its PR old/repo#9 was merged.
 
 get_thread shows more of a thread, including what it's waiting for, which answer_approval and answer_question answer if you watch it for needs-input; unwatch_thread stops news from one. Act on this only if your work calls for it; it needs no reply.`;
-    const grown = addToWatchNote(legacy, ['"Docs" (t2) finished: "See PR #2"']);
+    const grown = addToWatchNote(legacy, ['"Docs" (t2) finished: "See PR #2"'])!;
     expect(grown).not.toContain("get_thread");
     expect(parseThreadNews(grown)).toMatchObject([{ status: "Merged" }, { id: "t2", status: "Finished" }]);
     expect(parseThreadNews(legacy)).toMatchObject([{ id: "t1", status: "Merged", pr: "old/repo#9" }]);

@@ -8,7 +8,7 @@ describe("undelivered watch notes", () => {
 
   it("keeps the latest complete snapshot per goal across mixed appends", () => {
     const first = watchNote(["Goal g: active, 2 review", finished, "Goal h: paused, 2 blocked"]);
-    const next = addToWatchNote(first, ["Goal g: active, waiting for approval, 2 verified, 3 decision", ci]);
+    const next = addToWatchNote(first, ["Goal g: active, waiting for approval, 2 verified, 3 decision", ci])!;
     expect(next).toBe(watchNote([finished, "Goal h: paused, 2 blocked",
       "Goal g: active, waiting for approval, 2 verified, 3 decision", ci]));
     expect(next).not.toMatch(/get_thread|get_goal|unwatch_thread|2 review/);
@@ -22,7 +22,7 @@ describe("undelivered watch notes", () => {
     const question = '"Build" (a) asks q: "Continue?"';
     const approval = '"Build" (a) is waiting for approval req to use Bash.';
     const distinct = [finished, changed, failure, failure, changed, clipped, clipped, question, approval, approval.replace("req", "req2")];
-    const note = addToWatchNote(watchNote([finished, ci]), [ci, ...distinct]);
+    const note = addToWatchNote(watchNote([finished, ci]), [ci, ...distinct])!;
     expect(watchNoteLines(note)).toEqual([ci, ...distinct].map(line => "- " + line));
   });
 
@@ -30,14 +30,23 @@ describe("undelivered watch notes", () => {
     const review = ci.replace("CI rollup passing", "Review decision approved, 0 unresolved");
     const lines = [ci.replace("#1", "#2"), ci.replace("(a)", "(b)"), review,
       ci, ci.replace("passing", "failing"), ci, ci.replace("abc", "def"), ci];
-    const note = addToWatchNote(watchNote([ci]), lines);
+    const note = addToWatchNote(watchNote([ci]), lines)!;
     expect(watchNoteLines(note)).toEqual(lines.map(line => "- " + line));
+  });
+
+  it("keeps repeated warnings when the same totals could hide new findings", () => {
+    for (const status of ["CI rollup failing (1 failed)", "Review decision approved, 1 unresolved",
+      "Review decision changes-requested, 0 unresolved"]) {
+      const line = ci.replace("CI rollup passing", status);
+      expect(watchNoteLines(addToWatchNote(watchNote([line]), [line])!)).toEqual(["- " + line, "- " + line]);
+    }
   });
 
   it("requires the exact envelope and a list before appending", () => {
     const note = watchNote([finished]);
-    for (const other of ["From Nimis: Updates", note + " edited", "Quoted " + note, note.replace("- ", "")]) {
+    for (const other of ["From Nimis: Updates", note + " edited", "Quoted " + note, note.replace("- ", ""), note.replace("- ", "- User edit\n- ")]) {
       expect(isWatchNote(other)).toBe(false);
+      expect(addToWatchNote(other, [ci])).toBeNull();
     }
   });
 });

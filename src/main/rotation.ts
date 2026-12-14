@@ -1,6 +1,7 @@
 import { parseSenderNote } from "@shared/threadRefs";
 import { isCompactCommand, replyText, type StoredEvent } from "@shared/types";
-import { goalSnapshot, isNimisNote, NIMIS_NOTE, watchNoteLines } from "@shared/watchNote";
+import { goalSnapshot } from "@shared/watchUpdate";
+import { isNimisNote, NIMIS_NOTE, watchNoteLines } from "@shared/watchNote";
 
 // A separate, ephemeral call. No turn on the assistant, access to its tools,
 // notes update, or synthetic user request for recovery to replay.

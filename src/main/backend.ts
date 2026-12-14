@@ -117,7 +117,7 @@ import { changePreference, preferenceContext, readPreferences } from "./assistan
 import type { PreferenceChange } from "@shared/assistantPreferences";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText } from "@shared/speakable";
-import { addToWatchNote, isWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
+import { addToWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
 import { COMPLETE_WORKER_TOOL, isScheduleMutation, nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import type { PromptTemplate, TemplateInput } from "@shared/templates";
@@ -5535,11 +5535,14 @@ export class Backend {
   private deliverWatchNews(watcherId: string, lines: string[]): void {
     const queue = this.store.listQueue(watcherId);
     const last = queue.at(-1);
-    if (last && !last.attachments.length && isWatchNote(last.text) && !this.queueEditing.has(last.id) && this.forcing.get(watcherId) !== last.id) {
-      this.queueAuthors.delete(last.id);
-      this.store.updateQueuedMessage(last.id, addToWatchNote(last.text, lines), last.attachments);
-      this.emitQueue(watcherId);
-      return;
+    if (last && !last.attachments.length && !this.queueEditing.has(last.id) && this.forcing.get(watcherId) !== last.id) {
+      const combined = addToWatchNote(last.text, lines);
+      if (combined) {
+        this.queueAuthors.delete(last.id);
+        this.store.updateQueuedMessage(last.id, combined, last.attachments);
+        this.emitQueue(watcherId);
+        return;
+      }
     }
     const text = watchNote(lines);
     // Behind messages the user left paused, it waits with them rather than going ahead.

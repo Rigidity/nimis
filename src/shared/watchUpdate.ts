@@ -1,0 +1,52 @@
+// The queue and timeline must agree on which rows are generated reports.
+export interface WorkerUpdate {
+  id: string;
+  warning?: boolean;
+  title: string;
+  project?: string;
+  status: string;
+  /** Includes details omitted from the row, such as the final reply and settlement. */
+  body: string;
+  request?: string;
+  error?: string;
+  pr?: string;
+}
+
+export function goalSnapshot(line: string) {
+  const match = /^Goal ([\w-]+): (active|paused|exhausted)((?:, waiting for approval)?(?:, \d+ (?:decision|review|blocked|verified))*)$/.exec(line);
+  if (match) return { id: match[1], state: match[2], jobs: match[3] };
+}
+
+export function parseWatchLine(line: string) {
+  const legacy = /^- Assistant goal: (active|paused|exhausted)((?:, waiting for approval)?(?:, \d+ (?:decision|review|blocked|verified))*)\. Inspect get_goal for current details\. Report only, no authorization to act or ship\.$/.exec(line);
+  const goal = goalSnapshot(line.slice(2)) ?? (legacy && { id: undefined, state: legacy[1], jobs: legacy[2] });
+  if (goal) return { goal: true as const, ...goal };
+  return workerUpdate(line);
+}
+
+function workerUpdate(line: string): WorkerUpdate | null {
+  const match = /^- (?:In "(.+?)", thread )?"(.+?)" \(([^()\s]+)\)(?= (?:finished|failed|stopped|was stopped|asks|is waiting)|: its PR)(.*)$/.exec(line);
+  if (!match) return null;
+  const [, project, title, id, body] = match;
+  const linked = /(?<=[".]) Linked PRs: (.+)\.$/.exec(body);
+  const event = linked ? body.slice(0, linked.index) : body;
+  const thread = { project, title, id, body, pr: linked?.[1] };
+  const approval = /^ is waiting for approval \S+ to use (.+)$/.exec(event);
+  if (approval) return { ...thread, status: "Needs approval", request: approval[1] };
+  const question = /^ (?:asks|is waiting for an answer to its question) \S+: "(.+)"$/.exec(event);
+  if (question) return { ...thread, status: "Needs answer", request: question[1] };
+  const status = /^: its PR (\S+ at \S+) — ((?:CI rollup|Review decision) .+)\.$/.exec(event);
+  if (status) return {
+    ...thread, pr: status[1], status: status[2],
+    warning: /CI rollup failing|changes-requested|[1-9]\d* unresolved/.test(status[2]),
+  };
+  const pr = /^: its PR (.+) (was merged|was closed|now conflicts with its base branch)\.$/.exec(event);
+  if (pr) return { ...thread, pr: pr[1], warning: pr[2] === "now conflicts with its base branch", status: pr[2] === "was merged" ? "Merged" : pr[2] === "was closed" ? "Closed" : "Conflicts" };
+
+  const action = event.replace(/ (?:Settled|It has been settled since)\.$/, "");
+  if (/^ finished(?:\.|: ".*")$/.test(action) || /^ finished its turn\.( It ended with: ".*")?$/.test(action)) return { ...thread, status: "Finished" };
+  const failure = /^ failed(?:\.|: "(.*)")$/.exec(action);
+  if (failure) return { ...thread, status: "Failed", warning: true, error: failure[1] };
+  if (action === " stopped." || action === " was stopped partway through its turn.") return { ...thread, status: "Stopped" };
+  return null;
+}

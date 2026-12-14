@@ -189,6 +189,19 @@ describe("watch news delivery", () => {
     expect(parseThreadNews(news)?.map(row => row.id)).toEqual([t.a, t.a]);
   });
 
+  it.each(["edited", "attached"])("never rewrites an %s queue entry", async kind => {
+    const t = await fixture();
+    const note = watchNote(["Goal g: active, 2 review"]);
+    const text = kind === "edited" ? note.replace("- Goal", "- My own text\n- Goal") : note;
+    const attachments = kind === "attached" ? [{ kind: "file" as const, name: "x", path: "/tmp/x", size: 1 }] : [];
+    t.store.enqueue({ id: "original", threadId: t.self, text, attachments, createdAt: Date.now() });
+    t.backend["queuePaused"].set(t.self, "stopped");
+    t.tell(t.a, { kind: "failed", error: "broken" });
+    await Promise.resolve();
+    expect(t.queued(t.self)).toEqual([text, expect.stringContaining("broken")]);
+    expect(t.store.listQueue(t.self)[0].attachments).toEqual(attachments);
+  });
+
   it("keeps legacy queued rows and shows every urgent update when the timeline is collapsed", async () => {
     const t = await fixture();
     const older = [
@@ -706,7 +719,7 @@ describe("thread watches", () => {
     expect(line).toBe('"Fix login" (t1) finished: "Done. All tests pass."');
     const note = watchNote([line]);
     expect(isWatchNote(note)).toBe(true);
-    const grown = addToWatchNote(note, [watchLine({ id: "t2", title: "B" }, { kind: "stopped" })]);
+    const grown = addToWatchNote(note, [watchLine({ id: "t2", title: "B" }, { kind: "stopped" })])!;
     expect(isWatchNote(grown)).toBe(true);
     expect(grown).toContain(`- ${line}\n- "B" (t2) stopped`);
     expect(isWatchNote(`${note} and more`)).toBe(false);
