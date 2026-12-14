@@ -1,0 +1,128 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { buildSeal, configuredSigner, requirement, signApproved, signBundle, verifySigner } from "../scripts/mac-signing.mjs";
+
+const pin = "abcdef0123".repeat(4);
+const other = "0".repeat(40);
+const identity = `  1) ${pin.toUpperCase()} "nimis Local Code Signing"`;
+const org = `  2) ${other} "Apple Development: Example"`;
+const dr = `identifier "com.rigidity.nimis" and certificate leaf = H"${pin}"`;
+
+function temporary(t) {
+  const dir = mkdtempSync(join(tmpdir(), "nimis-signing-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  return dir;
+}
+
+test("missing, malformed and ambiguous configuration never selects a key", t => {
+  const file = join(temporary(t), "pin");
+  assert.throws(() => configuredSigner(file), /Cannot read/);
+  for (const value of ["", "-", "nimis Local Code Signing", pin.slice(1), pin + "\n" + other]) {
+    writeFileSync(file, value);
+    assert.throws(() => configuredSigner(file), /fingerprint/);
+  }
+  writeFileSync(file, pin.toUpperCase() + "\n");
+  assert.equal(configuredSigner(file), pin);
+});
+
+test("only the pinned, valid, dedicated identity may sign, with no retry on failure", () => {
+  for (const list of ["", org, org.replace(other, pin), identity.replace(pin.toUpperCase(), other),
+    identity + " (CSSMERR_TP_CERT_EXPIRED)", identity + "\n" + identity]) {
+    const calls = [];
+    assert.throws(() => signBundle("app", pin, (...args) => { calls.push(args); return list; }), /one valid/);
+    assert.deepEqual(calls, [["/usr/bin/security", "find-identity", "-v", "-p", "codesigning"]]);
+  }
+  const calls = [];
+  assert.throws(() => signBundle("app", pin, (...args) => {
+    if (args[0] === "/usr/bin/security") return org + "\n" + identity;
+    calls.push(args);
+    throw Error("Key locked");
+  }), /Key locked/);
+  assert.deepEqual(calls, [["/usr/bin/codesign", "--force", "--timestamp=none", "--sign", pin, "-r=designated => " + dr, "app"]]);
+});
+
+test("requires both the exact embedded requirement and independent signature verification", () => {
+  for (const bad of ["identifier \"com.rigidity.nimis\"", requirement(other), dr + " or always", "cdhash H\"" + pin + "\""]) {
+    assert.throws(() => verifySigner("app", pin, false, () => "designated => " + bad), /Unexpected/);
+  }
+  assert.throws(() => verifySigner("app", pin, false, (...args) => {
+    if (args[0] === "-d") return "designated => " + dr;
+    assert.deepEqual(args, ["--verify", "--strict", "-R=" + dr, "app"]);
+    throw Error("Wrong signer");
+  }), /Wrong signer/);
+});
+
+test("macOS distinguishes two disposable builds and round-trips the stable requirement", { skip: process.platform !== "darwin" }, t => {
+  const dir = temporary(t);
+  const run = (cmd, ...args) => execFileSync("/usr/bin/" + cmd, args, { encoding: "utf8", stdio: "pipe" }).trim();
+  assert.equal(run("csreq", "-r=" + requirement(pin), "-t"), dr);
+  const seals = ["one", "two"].map(version => {
+    const app = join(dir, version + ".app");
+    const contents = join(app, "Contents");
+    mkdirSync(join(contents, "MacOS"), { recursive: true });
+    copyFileSync("/usr/bin/true", join(contents, "MacOS/test"));
+    writeFileSync(join(contents, "Info.plist"),
+      `{ CFBundleIdentifier="org.example.fixture"; CFBundleExecutable=test; CFBundlePackageType=APPL; CFBundleVersion=${version}; }`);
+    run("codesign", "--force", "--sign", "-", app);
+    run("codesign", "--verify", "--deep", "--strict", app);
+    verifySigner(app, pin, true);
+    assert.throws(() => verifySigner(app, pin), /Unexpected/);
+    assert.notEqual(buildSeal(app, pin), buildSeal(app, other));
+    const seal = buildSeal(app, pin);
+    const unexpected = () => assert.fail("must reject before looking for a key");
+    assert.throws(() => signApproved(app, other, seal, unexpected), /changed since approval/);
+    assert.throws(() => signApproved(app, pin, undefined, unexpected), /changed since approval/);
+    // The same embedded DR on two different builds is necessary but
+    // insufficient. Without a real certificate neither may pass verification.
+    run("codesign", "--force", "--sign", "-", "--identifier", "com.rigidity.nimis",
+      "-r=designated => " + requirement(pin), app);
+    assert.equal(run("codesign", "-d", "-r-", app), "designated => " + dr);
+    assert.throws(() => verifySigner(app, pin, false, (...args) => run("codesign", ...args)));
+    assert.throws(() => signApproved(app, pin, seal, unexpected), /changed since approval/);
+    return seal;
+  });
+  assert.notEqual(...seals);
+});
+
+// Run the real packaging entry point with a tiny packager and a command
+// allowlist. Even a regression here must never invoke the real Keychain.
+test("staging seals the package without looking up or using a persistent key", { skip: process.platform !== "darwin" }, t => {
+  const cwd = temporary(t);
+  const packager = join(cwd, "node_modules/@electron/packager");
+  mkdirSync(packager, { recursive: true });
+  mkdirSync(join(cwd, "node_modules/electron"));
+  writeFileSync(join(cwd, "node_modules/electron/package.json"), '{"version":"1"}');
+  writeFileSync(join(cwd, "mac-signing.sha1"), pin);
+  for (const file of ["package-mac.mjs", "mac-signing.mjs"])
+    copyFileSync(new URL("../scripts/" + file, import.meta.url), join(cwd, file));
+  writeFileSync(join(packager, "index.js"), `
+    import { mkdirSync } from "node:fs";
+    export function packager() {
+      mkdirSync("packed/nimis.app/Contents/Resources/app", { recursive: true });
+      return ["packed"];
+    }
+  `);
+  writeFileSync(join(cwd, "commands.mjs"), `
+    import child from "node:child_process";
+    import { syncBuiltinESMExports } from "node:module";
+    child.execFileSync = (cmd, args) => {
+      if (["git", "sips", "iconutil"].includes(cmd)) return "fixture";
+      if (cmd === "/usr/bin/codesign" && (args[0] === "--verify" || args.slice(0,4).join(" ") === "--force --deep --sign -")) return "";
+      throw Error("Unexpected command " + cmd);
+    };
+    child.spawnSync = (cmd, args) => {
+      if (cmd !== "/usr/bin/codesign" || args[0] !== "-d") throw Error("Unexpected command " + cmd);
+      return { status: 0, stderr: "CDHash=${other}" };
+    };
+    syncBuiltinESMExports();
+  `);
+  const run = (...args) => execFileSync(process.execPath, ["--import", "./commands.mjs", "package-mac.mjs", ...args],
+    { cwd, encoding: "utf8", stdio: "pipe", env: { NIMIS_SMOKE_DIR: cwd } });
+  assert.throws(() => run(), /Expected --stage/);
+  assert.match(run("--stage", "main"), new RegExp("^nimis-seal=" + pin + ":" + other + "\\n"));
+  assert.throws(() => run("--sign"), /Unexpected command .*security/);
+});

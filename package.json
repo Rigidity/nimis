@@ -17,7 +17,7 @@
     "relaunch": "tsx scripts/relaunch.ts",
     "efficiency": "tsx scripts/efficiency.ts",
     "test": "vitest run",
-    "package:mac": "npm run build && node scripts/package-mac.mjs",
+    "package:mac": "npm run build && node scripts/package-mac.mjs --sign",
     "install:mac": "npm run package:mac && node scripts/install-mac.mjs install"
   },
   "dependencies": {

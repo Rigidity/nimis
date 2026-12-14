@@ -4283,7 +4283,10 @@ export class Backend {
       RELAUNCH_TOOL,
       { relaunchInto: prepared.label, effect, ...(prepared.warning ? { warning: prepared.warning } : {}) },
       toolUseId,
-      "Relaunching nimis stops every thread's session.",
+      "Relaunching nimis stops every thread's session." +
+        (prepared.built?.macSeal
+          ? ` This signs commit ${prepared.built.commit.slice(0, 7)} with your local nimis identity. Only approve code you trust with nimis’s permissions.`
+          : ""),
       signal,
     );
     if (!decision.allow) return "Not relaunched: the user didn't approve it. Nothing changed.";

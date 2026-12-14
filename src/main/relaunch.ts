@@ -53,6 +53,7 @@ export function defaultDatabasePath(): string {
 
 /** A build ready to launch. */
 export interface BuiltApp {
+  macSeal?: string;
   dir: string;
   branch: string;
   commit: string;
@@ -328,16 +329,29 @@ async function buildUnlocked(o: BuildOptions): Promise<BuiltApp> {
   await run("npm run build", dir, line);
   if (!existsSync(join(dir, "out", "main", "index.js"))) throw new Error(`Building ${o.branch} didn't produce out/main/index.js.`);
 
+  let macSeal: string | undefined;
   if (process.platform === "darwin" && !o.run) {
     step("Packaging nimis.app");
-    const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-    await run(`node ${quote(macScript("package-mac.mjs"))} ${quote(o.branch)}`, dir, line);
+    macSeal = await packageForRelaunch(o.branch, dir, run, line);
   }
 
   step("Checking the database version");
   const migrations = await (o.readMigrations ?? readMigrations)(dir);
   const subject = await git(dir, "log", "-1", "--format=%s", commit);
-  return { dir, branch: o.branch, commit, subject, migrations };
+  return { dir, branch: o.branch, commit, subject, migrations, ...(macSeal && { macSeal }) };
+}
+
+/** Only an explicit install or an approved relaunch may use the persistent key. */
+export async function packageForRelaunch(branch: string, dir: string, run: CommandRunner, line: (s: string) => void): Promise<string> {
+  let seal: string | undefined;
+  const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+  await run(`node ${quote(macScript("package-mac.mjs"))} --stage ${quote(branch)}`, dir, output => {
+    const match = /^nimis-seal=([a-f0-9]{40}:[a-f0-9]{40})$/.exec(output);
+    if (match) seal = match[1];
+    else line(output);
+  });
+  if (!seal) throw new Error("Missing macOS package signature");
+  return seal;
 }
 
 /** The Electron binary a build's packages installed. */
@@ -352,6 +366,7 @@ export const START_TIMEOUT_MS = 90_000;
 export const KILL_GRACE_MS = 10_000;
 
 export interface LaunchOptions {
+  macSeal?: string;
   /** The folder of the app that's quitting, to start again if the new one doesn't come up. */
   fallback?: string | null;
   /** The id of the relaunch a thread asked for, passed to whichever app starts (see LAUNCH_ENV). */
@@ -403,7 +418,7 @@ async function stageMac(node: string, root: string, dir: string, pid: number | n
   try {
     await new Promise<void>((resolve, reject) => {
       const child = spawn(node, [macScript("install-mac.mjs"), "prepare", root, String(pid ?? 0),
-        o.relaunchId ?? "", o.commit ?? "", installed ?? ""], {
+        o.relaunchId ?? "", o.commit ?? "", installed ?? "", o.macSeal ?? ""], {
         cwd: dir, env: cleanEnv(), stdio: ["ignore", log, log],
       });
       child.once("error", reject).once("exit", code => {
@@ -592,7 +607,7 @@ export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> 
   }
 
   if (o.launch) o.launch(o.root, built.dir, running?.pid ?? null);
-  else await launchWhenExited(o.root, built.dir, running?.pid ?? null, { commit: built.commit, fallback: process.platform === "darwin" ? running?.dir : undefined });
+  else await launchWhenExited(o.root, built.dir, running?.pid ?? null, { commit: built.commit, macSeal: built.macSeal, fallback: process.platform === "darwin" ? running?.dir : undefined });
   recordLaunch(o.root, built);
   if (!running) {
     o.log("Started nimis.");
@@ -763,7 +778,7 @@ export class Relauncher {
     })
       .then((built) => {
         this.ready = built;
-        this.set({ status: "ready", branch, commit: built.commit, subject: built.subject, warning: migrationWarning(built, this.o.database()) });
+        this.set({ status: "ready", branch, commit: built.commit, subject: built.subject, macSeal: built.macSeal, warning: migrationWarning(built, this.o.database()) });
         return built;
       })
       // Anything going wrong, reading the database included, ends the build, so another can start.
@@ -775,9 +790,10 @@ export class Relauncher {
   }
 
   /** Quits into the ready build. `confirmed` is the warning the user agreed to, if it had one. */
-  async relaunch(confirmed: string | null): Promise<void> {
+  async relaunch(confirmed: string | null, macSeal?: string): Promise<void> {
     const built = this.ready;
     if (!built || this.state.status !== "ready") throw new Error("There's no build ready to relaunch into.");
+    if (built.macSeal !== (macSeal ?? undefined)) throw new Error("The build changed. Review the current build before relaunching.");
     await this.launchBuild(built, confirmed, null);
   }
 
@@ -844,7 +860,7 @@ export class Relauncher {
     this.set({ status: "relaunching", branch });
     try {
       await (this.o.launch ?? launchWhenExited)(this.o.root, dir, this.o.appPid ?? process.pid, {
-        fallback: this.o.cannotRestart ? null : this.o.running, relaunchId: id, commit: built?.commit,
+        fallback: this.o.cannotRestart ? null : this.o.running, relaunchId: id, commit: built?.commit, macSeal: built?.macSeal,
       });
     } catch (error) {
       this.set(before);

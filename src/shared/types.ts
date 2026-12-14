@@ -1400,6 +1400,8 @@ export type RelaunchState =
       branch: string;
       commit: string;
       subject: string;
+      /** Binds Settings approval to the displayed macOS package. */
+      macSeal?: string;
       /** Why relaunching into it needs confirming (its code is older than the database, say), or null. */
       warning: string | null;
     }
@@ -1659,7 +1661,7 @@ export interface NimisApi {
   /** Starts building `branch` from the remote; progress arrives as relaunch-updated events. */
   buildForRelaunch(branch: string): Promise<void>;
   /** Quits and starts the build that's ready. Rejects if it has a warning other than `confirmed`, the one the user agreed to. */
-  relaunch(confirmed: string | null): Promise<void>;
+  relaunch(confirmed: string | null, macSeal?: string): Promise<void>;
 
   /** Where the speech model for voice input is. */
   speechState(): Promise<SpeechState>;

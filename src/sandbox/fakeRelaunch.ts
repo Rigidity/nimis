@@ -28,6 +28,7 @@ export function fakeRelauncher(root: string, running: string, database: string, 
       dir: running,
       branch: o.branch,
       commit: FAKE_COMMIT,
+      macSeal: process.platform === "darwin" ? "simulated-" + o.branch : undefined,
       subject: "Show the branch a thread runs on",
       migrations: o.branch.includes("old") ? migrations.slice(0, -2) : migrations,
     };
