@@ -73,7 +73,8 @@ describe("nimis MCP server", () => {
     expect(wake).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
     t.backend.shutdown();
-    const restarted = await makeBackend(t.dir, { backend: { wake, fetch } });
+    const restarted = await makeBackend(t.dir, { backend: { wake, fetch, now: () => new Date(2026, 0, 1, 23).getTime() } });
+    await restarted.backend.updateSettings({ phoneQuietHours: { enabled: true, start: "22:00", end: "08:00" } });
     const coordinator = nimisMcp(restarted.backend, assistant.id);
     expect((await coordinator.call("wake_user", batch)).isError).toBe(true);
     expect(wake).not.toHaveBeenCalled();

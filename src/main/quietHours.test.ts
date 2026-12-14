@@ -94,3 +94,56 @@ it("catches up on startup after missing the end and records an acknowledgement d
   start().close();
   expect(fetch).toHaveBeenCalledTimes(1);
 });
+
+it("does not publish a rejected enqueue later or forward a recap through redirects", async () => {
+  const store = new Store(":memory:");
+  const settings = { phoneQuietHours: { ...overnight }, ntfyTopic: "https://example.invalid/test", ntfyToken: "privateToken" };
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
+  const queue = new PhoneDigest(store, () => settings, () => at(23), fetch);
+  vi.spyOn(store, "setSetting").mockImplementationOnce(() => { throw new Error("disk full"); });
+  expect(() => queue.defer({ message: "Rejected" })).toThrow("disk full");
+  queue.defer({ message: "Accepted" });
+  settings.phoneQuietHours.enabled = false;
+  queue.refresh();
+  const request = fetch.mock.calls[0][1]!;
+  expect(JSON.parse(String(request.body)).message).toBe("Accepted");
+  expect(request.redirect).toBe("error");
+  queue.close();
+});
+
+it("respects new quiet hours during backoff and drops failed deliveries when the topic is cleared", async () => {
+  const { start, fetch, settings } = setup();
+  fetch.mockRejectedValueOnce(new Error("offline"));
+  const queue = start();
+  queue.defer({ message: "Private" });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  settings.phoneQuietHours.end = "09:00";
+  queue.refresh();
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  settings.ntfyTopic = "";
+  queue.refresh();
+  queue.close();
+  settings.ntfyTopic = "https://example.invalid/test";
+  settings.phoneQuietHours.enabled = false;
+  start().close();
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("retries a failed local acknowledgement without sending a second recap", async () => {
+  const store = new Store(":memory:");
+  const settings = { phoneQuietHours: { ...overnight }, ntfyTopic: "https://example.invalid/test", ntfyToken: "" };
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
+  vi.useFakeTimers({ now: at(7, 59) });
+  const queue = new PhoneDigest(store, () => settings, () => Date.now(), fetch);
+  queue.defer({ message: "Ready" });
+  const write = store.setSetting.bind(store);
+  vi.spyOn(store, "setSetting").mockImplementationOnce(write)
+    .mockImplementationOnce(() => { throw new Error("disk full"); })
+    .mockImplementationOnce(() => { throw new Error("disk full"); });
+  await vi.advanceTimersByTimeAsync(180_000);
+  queue.close();
+  new PhoneDigest(store, () => settings, () => Date.now(), fetch).close();
+  expect(fetch).toHaveBeenCalledTimes(1);
+});

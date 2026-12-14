@@ -438,13 +438,13 @@ in notes/, and commit them.
     }, 30_000);
 
     it("says it's working on a long turn, and sends the reply to the phone when it ends", async () => {
-      const t = await setUp();
+      const t = await setUp(undefined, () => new Date(2026, 0, 1, 23).getTime());
       const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
       expect(await t.backend.askAssistant("slow", { waitMs: 100 })).toBe("Working on it. The answer will be in Nimis.");
       await waitFor(() => t.idle(assistant.id), "the slow turn");
       expect(t.sent).toEqual([]);
 
-      await t.backend.updateSettings({ ntfyTopic: "nimis-test" });
+      await t.backend.updateSettings({ ntfyTopic: "nimis-test", phoneQuietHours: { enabled: true, start: "22:00", end: "08:00" } });
       expect(await t.backend.askAssistant("slow again", { waitMs: 100 })).toBe("Working on it. I'll send the answer to your phone.");
       await waitFor(() => t.sent.length === 1, "the reply on the phone");
       expect(t.sent[0]!.body).toMatchObject({ topic: "nimis-test", title: "Assistant", message: lastReply(t, assistant.id) });
