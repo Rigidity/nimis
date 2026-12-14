@@ -1,3 +1,4 @@
+import { githubLink } from "@shared/links";
 import { handoffInNote, handoffOutNote, prActivityMessage, reviewPushMessage, type LedgerEntry, type PrActivity } from "@shared/notices";
 import { isNimisNote, NIMIS_NOTE } from "@shared/watchNote";
 
@@ -36,7 +37,7 @@ export function parseNotice(text: string): Notice | null {
     for (const push of pushes) {
       const match = /^- ([\w.-]+\/[\w.-]+)#(\d+): ([\da-f]+) -> ([\da-f]+)$/.exec(push);
       if (!match) return null;
-      rows.push(`https://github.com/${match[1]}/pull/${match[2]} · ${match[3].slice(0, 7)} → ${match[4].slice(0, 7)}`);
+      rows.push(`${githubLink(match[1], "github-pr", match[2]).url} · ${match[3].slice(0, 7)} → ${match[4].slice(0, 7)}`);
     }
     return { heading: "Read-only re-review", rows };
   }
@@ -45,7 +46,7 @@ export function parseNotice(text: string): Notice | null {
   if (!ref) return null;
   const [, repo, number] = ref;
   const activity: PrActivity = { failed: [], newThreads: 0, changesRequested: false, conflicts: false };
-  const rows = [`https://github.com/${repo}/pull/${number}`];
+  const rows = [githubLink(repo, "github-pr", number).url];
   // Keep paragraphs in check summaries together. Only the final paragraph
   // contains the fixed notice footer, in both versions.
   const sections = body.slice(0, body.lastIndexOf("\n\n")).split(/\n\n(?=Find out why \(|New review comments on PR |PR )/);

@@ -3,7 +3,8 @@
 // the backend feeds them user messages, tool calls with their results, and branch names.
 
 import { stripVTControlCharacters } from "node:util";
-import { GITHUB_URL_SOURCE, GITHUB_URL_TARGET, JIRA_URL_SOURCE, JIRA_URL_TARGET } from "@shared/links";
+export { githubLink, parseGitHubRef } from "@shared/links";
+import { githubLink, parseGitHubRef, GITHUB_URL_SOURCE, GITHUB_URL_TARGET, JIRA_URL_SOURCE, JIRA_URL_TARGET } from "@shared/links";
 import type { GitHubState, LinkKind, LinkRole, LinkSource, PrStatus, ThreadLink } from "@shared/types";
 import { parseSenderNote } from "@shared/threadRefs";
 import type { Remote } from "./git";
@@ -105,16 +106,6 @@ export function pickGitHubRepo(remotes: Remote[]): string | null {
     if (repo) return repo;
   }
   return null;
-}
-
-/** The repository and number of a GitHub ref, "owner/repo#12", or null for anything else. */
-export function parseGitHubRef(ref: string): { repo: string; number: number } | null {
-  const m = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(ref);
-  return m ? { repo: m[1], number: Number(m[2]) } : null;
-}
-
-export function githubLink(repo: string, kind: "github-issue" | "github-pr", n: number | string): FoundLink {
-  return { kind, ref: `${repo}#${n}`, url: `https://github.com/${repo}/${kind === "github-pr" ? "pull" : "issues"}/${n}` };
 }
 
 function githubUrlLink(m: RegExpExecArray): FoundLink {

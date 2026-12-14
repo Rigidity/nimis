@@ -78,8 +78,22 @@ get_thread shows more of a thread, including what it's waiting for, which answer
     const updates = parseThreadNews(watchNote(lines.map((line) => `"Build" (t1): its PR ${line}.`)))!;
     const { visible, rest } = groupThreadUpdates(updates);
     expect(updates).toHaveLength(lines.length);
-    expect(visible[0].status).toBe("CI rollup failing (1 failed)");
-    expect([...visible, ...rest]).toEqual([1, 0, 2, 3, 4].map(i => ({ ...updates[i], count: 1 })));
+    expect(visible[1].status).toBe("CI rollup failing (1 failed)");
+    expect([...visible, ...rest]).toEqual(updates.map(update => ({ ...update, count: 1 })));
+  });
+
+  it("keeps both directions of a PR transition visible in order beyond overflow", () => {
+    const routine = [1, 2, 3, 4].map(i => `"Docs" (t${i}) finished.`);
+    for (const pair of [
+      ["CI rollup passing", "CI rollup failing"],
+      ["Review decision approved, 0 unresolved", "Review decision changes-requested, 1 unresolved"],
+    ]) {
+      for (const statuses of [pair, [...pair].reverse()]) {
+        const lines = statuses.map(s => `"Build" (b): its PR a/b#1 at abc — ${s}.`);
+        const { visible } = groupThreadUpdates(parseThreadNews(watchNote([...routine, ...lines]))!);
+        expect(visible.slice(0, 2).map(row => row.status)).toEqual(statuses);
+      }
+    }
   });
 
   it("starts a new run after an urgent event on the same thread", () => {

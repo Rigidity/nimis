@@ -57,7 +57,7 @@ function workerUpdate(line: string): WorkerUpdate | null {
     const ci = /^CI rollup (passing|failing|success|failure)(?: \(\d+ failed\))?$/.test(detail);
     if (!ci && !/^Review decision (approved|changes-requested|review-required|none), \d+ unresolved$/.test(detail)) return null;
     return {
-      ...thread, pr: `${ref} at ${head}`, status: detail,
+      ...thread, status: detail,
       rollup: { ref, head, kind: ci ? "ci" : "review" },
       warning: /CI rollup fail|changes-requested|[1-9]\d* (unresolved|failed)/.test(detail),
     };

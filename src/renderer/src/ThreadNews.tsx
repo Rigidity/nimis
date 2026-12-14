@@ -1,3 +1,4 @@
+import { githubLink, parseGitHubRef } from "@shared/links";
 import { Bell, ChevronRight } from "lucide-react";
 import { useContext, type ReactNode } from "react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -23,7 +24,8 @@ function UpdateRow({ update }: { update: UpdateRowData }) {
   const name = [project, thread?.title || update.title].filter(Boolean).join(" / ");
   const ref = update.rollup?.ref ?? update.pr;
   const head = update.rollup?.head;
-  const url = ref?.replace(/^([\w.-]+\/[\w.-]+)#(\d+)$/, "https://github.com/$1/pull/$2");
+  const parsed = ref && parseGitHubRef(ref);
+  const url = parsed ? githubLink(parsed.repo, "github-pr", parsed.number).url : ref;
   const link = thread?.links.find((l) => l.ref === ref);
   const pr = link?.url ?? url?.replace(/\[[^\]]+\]\((https:\/\/github\.com\/[^)]+)\)/g, "$1");
 

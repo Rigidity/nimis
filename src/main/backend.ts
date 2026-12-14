@@ -306,6 +306,8 @@ interface PrNote {
 const OPEN_STATES = new Set<string | null>(["open", "draft"]);
 const DONE_STATES = new Set<string | null>(["merged", "closed"]);
 
+const WATCH_AUTHOR = Symbol("watch news");
+
 interface WatchItem {
   status?: Extract<WatchNews, { head: string }>;
   event: WatchEvent;
@@ -687,7 +689,9 @@ export class Backend {
    */
   private queueEditing = new Map<string, string>();
   // Only sends witnessed by this backend are controllable. Sender notes are ordinary, forgeable text.
-  private queueAuthors = new Map<string, string>();
+  // A save, reorder or restart clears authorship. Never replace queued
+  // snapshots based only on the shape of the text.
+  private queueAuthors = new Map<string, string | typeof WATCH_AUTHOR>();
   private queueRevisions = new Map<string, string>();
   /**
    * The queued message each thread is sending now: its running turn was interrupted for it, and it's
@@ -2476,7 +2480,7 @@ export class Backend {
    * See sendMessage. `unsnooze` brings a snoozed thread back. Returns the uuid the message is (or,
    * from the queue, will be) sent as, or null for an empty one.
    */
-  private deliverMessage(threadId: string, text: string, how: { fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; direct?: boolean }): string | null {
+  private deliverMessage(threadId: string, text: string, how: { fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; direct?: boolean; watch?: boolean }): string | null {
     const { fromThread, uploads } = how;
     const thread = this.mustThread(threadId);
     this.checkCanSend(thread);
@@ -2498,7 +2502,8 @@ export class Backend {
     if (waiting || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))) {
       const id = randomUUID();
       this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now() });
-      if (fromThread && !attachments.length) this.queueAuthors.set(id, fromThread);
+      if (how.watch) this.queueAuthors.set(id, WATCH_AUTHOR);
+      else if (fromThread && !attachments.length) this.queueAuthors.set(id, fromThread);
       this.emitQueue(threadId);
       // An idle thread whose queue is waiting on nothing (it was cut off, say) starts on it now.
       this.drainQueue(threadId);
@@ -5535,10 +5540,9 @@ export class Backend {
   private deliverWatchNews(watcherId: string, lines: string[]): void {
     const queue = this.store.listQueue(watcherId);
     const last = queue.at(-1);
-    if (last && !last.attachments.length && !this.queueEditing.has(last.id) && this.forcing.get(watcherId) !== last.id) {
+    if (last && this.queueAuthors.get(last.id) === WATCH_AUTHOR && !last.attachments.length && !this.queueEditing.has(last.id) && this.forcing.get(watcherId) !== last.id) {
       const combined = addToWatchNote(last.text, lines);
       if (combined) {
-        this.queueAuthors.delete(last.id);
         this.store.updateQueuedMessage(last.id, combined, last.attachments);
         this.emitQueue(watcherId);
         return;
@@ -5550,11 +5554,13 @@ export class Backend {
       const watcher = this.mustThread(watcherId);
       this.checkCanSend(watcher);
       this.checkUsageStop(watcher.provider);
-      this.store.enqueue({ id: randomUUID(), threadId: watcherId, text, attachments: [], createdAt: Date.now() });
+      const id = randomUUID();
+      this.store.enqueue({ id, threadId: watcherId, text, attachments: [], createdAt: Date.now() });
+      this.queueAuthors.set(id, WATCH_AUTHOR);
       this.emitQueue(watcherId);
       return;
     }
-    this.deliverMessage(watcherId, text, { unsnooze: false });
+    this.deliverMessage(watcherId, text, { unsnooze: false, watch: true });
   }
 
   /** Saves the Jira site nimis came across, if none is set yet, and gives links waiting for it their URLs. */

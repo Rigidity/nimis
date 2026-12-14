@@ -219,6 +219,21 @@ describe("watch news delivery", () => {
     expect(t.store.listQueue(t.self)[0].attachments).toEqual(attachments);
   });
 
+  it("preserves saved edits even when the result still looks generated", async () => {
+    const t = await fixture();
+    const deliver = (line: string) => t.backend["deliverWatchNews"](t.self, [line]);
+    const saved = watchNote(["Goal g: active, 3 decision"]);
+    t.store.enqueue({ id: "unknown", threadId: t.self, text: saved, attachments: [], createdAt: Date.now() });
+    t.backend["queuePaused"].set(t.self, "stopped");
+    deliver("Goal g: active, 2 review");
+    const original = t.store.listQueue(t.self)[1];
+    expect(original.text).toContain("2 review");
+    t.backend.updateQueuedMessage(original.id, { editor: "test", text: saved });
+    deliver("Goal g: active, 2 verified");
+    deliver("Goal g: active, 2 verified, 3 blocked");
+    expect(t.queued(t.self)).toEqual([saved, saved, watchNote(["Goal g: active, 2 verified, 3 blocked"])]);
+  });
+
   it("keeps legacy queued rows and shows every urgent update when the timeline is collapsed", async () => {
     const t = await fixture();
     const older = [
@@ -227,8 +242,9 @@ describe("watch news delivery", () => {
       '"Previous" (old) was stopped partway through its turn.',
       '"Previous" (old): its PR acme/app#2 was closed.',
     ];
-    t.store.enqueue({ id: "legacy", threadId: t.self, text: watchNote(older), attachments: [], createdAt: Date.now() });
+    t.store.enqueue({ id: "first", threadId: t.self, text: "Earlier message", attachments: [], createdAt: Date.now() });
     t.backend["queuePaused"].set(t.self, "stopped");
+    t.backend["deliverWatchNews"](t.self, older);
     t.tell(t.a, { kind: "failed", error: "oops" });
     t.tell(t.b, { kind: "pr", ref: "acme/app#3", change: "conflicts" });
     await Promise.resolve();
@@ -238,8 +254,8 @@ describe("watch news delivery", () => {
     t.tell(t.b, { kind: "question", approvalId: "three", question: "Continue?" });
     await Promise.resolve();
 
-    expect(t.queued(t.self)).toHaveLength(1);
-    const [note] = t.queued(t.self);
+    expect(t.queued(t.self)).toHaveLength(2);
+    const [, note] = t.queued(t.self);
     expect(note).toContain(older.map((line) => "- " + line).join("\n"));
     expect(note).toContain("approval one");
     expect(note).toContain("approval two");
@@ -333,8 +349,8 @@ describe("thread watches", () => {
     await refresh();
     await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "combined news");
     expect(parseThreadNews(t.notes(t.self)[0])).toMatchObject([
-      { pr: "acme/app#1 at abc", status: "CI rollup failing" },
-      { pr: "acme/app#1 at abc", status: "Review decision changes-requested, 2 unresolved" },
+      { rollup: { ref: "acme/app#1", head: "abc" }, status: "CI rollup failing" },
+      { rollup: { ref: "acme/app#1", head: "abc" }, status: "Review decision changes-requested, 2 unresolved" },
     ]);
     await refresh();
     t.github.setStatus("acme/app", 1, { running: 1, checks: "pending", unresolved: 1 });

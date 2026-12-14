@@ -46,6 +46,10 @@ export function groupThreadUpdates(updates: ThreadUpdate[]) {
   const rows: UpdateRowData[] = [];
   // A different outcome on the same thread breaks a run, even if the old status returns.
   const latest = new Map<string, UpdateRowData>();
+  // Keep CI and review transitions in order. Promoting just the failing
+  // row would make passing → failing look identical to failing → passing.
+  const subject = (u: ThreadUpdate) => u.rollup && JSON.stringify([u.id, u.rollup.ref, u.rollup.kind]);
+  const priority = new Set(updates.filter(u => u.warning && u.rollup).map(subject));
   // Each goal line is a complete snapshot. Showing older ones next to it
   // would make resolved blockers look current. Keep the history in Details.
   const legacyGoals = updates.filter(update => update.goal && !update.goalId);
@@ -56,7 +60,7 @@ export function groupThreadUpdates(updates: ThreadUpdate[]) {
       }
       continue;
     }
-    if (update.warning || update.request) {
+    if (update.warning || update.request || (update.rollup && priority.has(subject(update)))) {
       latest.delete(update.id);
       urgent.push({ ...update, count: 1 });
       continue;
