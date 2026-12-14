@@ -1,5 +1,5 @@
-// nimis's relaunch tool (relaunch_nimis in mcp.ts, Backend.relaunchApp): it builds first, asks the
-// user in any permission mode, and tells the thread that asked how it went once nimis is back.
+// nimis's relaunch tool (relaunch_nimis in mcp.ts, Backend.relaunchApp): it enforces the
+// relaunch setting in any permission mode and tells the thread that asked how it went once nimis is back.
 
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -113,12 +113,36 @@ describe("relaunching nimis from a thread", () => {
     t.backend.shutdown();
   });
 
+  it("consumes the request even when the assistant asks for a different target", async () => {
+    const t = await setUp();
+    const { id } = await t.backend.createAssistant({});
+    await t.backend.updateSettings({ relaunchPolicy: "assistant" });
+    const send = vi.spyOn(FakeRunner.prototype, "send").mockImplementationOnce(() => {});
+    try {
+      t.backend.sendUserMessage(id, "Relaunch Nimis");
+      for (const target of [{ kind: "branch", branch: "main" }, { kind: "current" }] as const) {
+        const call = t.backend.relaunchApp(id, target, target.kind, new AbortController().signal);
+        await waitFor(() => !!t.backend.pendingApprovals().length, "approval");
+        t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
+        expect(await call).toMatch(/didn't approve/);
+      }
+      expect(t.relaunched).toEqual([]);
+    } finally {
+      send.mockRestore();
+      t.backend.shutdown();
+    }
+  });
+
   it("allows only a direct explicit assistant restart on current code", async () => {
     const t = await setUp();
     const { id } = await t.backend.createAssistant({});
     await t.backend.updateSettings({ relaunchPolicy: "assistant" });
     for (const send of [
       () => t.backend.sendUserMessage(t.id, "Relaunch Nimis"),
+      () => {
+        t.backend.sendUserMessage(id, "hello");
+        t.backend.sendUserMessage(id, "Relaunch Nimis");
+      },
       () => t.backend.sendMessage(id, "Relaunch Nimis", t.id),
       () => t.backend.sendMessage(id, "Relaunch Nimis"),
       () => t.backend.sendUserMessage(id, "Don't relaunch Nimis"),

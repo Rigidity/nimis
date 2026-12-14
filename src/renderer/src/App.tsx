@@ -2712,7 +2712,9 @@ function SettingsView({
             <Card className="gap-0 py-0">
               <SettingRow
                 title="Automatic relaunches"
-                description="Applies to threads and the command line. You can always relaunch here."
+                description={draft.relaunchPolicy === "assistant"
+                  ? "Send “Relaunch Nimis” to the idle assistant to restart the current code without confirmation."
+                  : "Applies to threads and the command line. You can always relaunch here."}
                 details={<p>To skip confirmation, choose the assistant option and send “Relaunch Nimis” by itself to the idle assistant. This stops every session and restarts the current code. Other requests, including builds and CLI calls, still ask unless blocked.</p>}
               >
                 <OptionSelect label="Automatic relaunches" options={RELAUNCH_POLICIES} value={draft.relaunchPolicy} onChange={(v) => set("relaunchPolicy", v)} />

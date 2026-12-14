@@ -40,7 +40,7 @@ export function leastPermissive(a: PermissionMode, b: PermissionMode): Permissio
 export type RelaunchPolicy = "ask" | "assistant" | "never";
 export const RELAUNCH_POLICIES: { value: RelaunchPolicy; label: string }[] = [
   { value: "ask", label: "Ask every time" },
-  { value: "assistant", label: "Allow on explicit request to the assistant" },
+  { value: "assistant", label: "Assistant on explicit request" },
   { value: "never", label: "Never allow automatic relaunches" },
 ];
 

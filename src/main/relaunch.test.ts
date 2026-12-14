@@ -2,7 +2,8 @@ import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { confirmCliRelaunch } from "./confirmCliRelaunch";
 import type { RelaunchState } from "@shared/types";
 import { commit, makeRepo, sh, tempDir, waitFor, waitForPid } from "../test/helpers";
 import { realPath } from "./git";
@@ -533,8 +534,11 @@ it("gets a packaged app's branch and origin without a checkout or launch record"
   expect(await describeCheckout(root, dir)).toEqual(build);
 });
 
+vi.mock("./confirmCliRelaunch", () => ({ confirmCliRelaunch: vi.fn() }));
+
 describe("relaunching from the command line", () => {
   function cli(overrides: Partial<Parameters<typeof relaunchFromCli>[0]> = {}) {
+    vi.mocked(confirmCliRelaunch).mockReset().mockResolvedValue(true);
     const root = tempDir();
     const database = join(tempDir(), "nimis.db");
     new Store(database);
@@ -549,7 +553,6 @@ describe("relaunching from the command line", () => {
       database,
       log: (l: string) => log.push(l),
       quitTimeoutMs: 1_000,
-      confirm: async () => true,
       verify: async () => {},
       build: async (o: BuildOptions) => ({ ...built, branch: o.branch }),
       launch: (_root: string, dir: string, pid: number | null) => launches.push({ dir, pid }),
@@ -559,13 +562,32 @@ describe("relaunching from the command line", () => {
     return { root, options, log, launches, run: () => relaunchFromCli(options) };
   }
 
+  it("fails closed when the native prompt is cancelled, unavailable or unexpected", async () => {
+    const { confirmCliRelaunch: prompt } = await vi.importActual<typeof import("./confirmCliRelaunch")>("./confirmCliRelaunch");
+    const run = vi.fn().mockRejectedValueOnce(new Error("cancel")).mockResolvedValueOnce({ stdout: "yes" }).mockResolvedValueOnce({ stdout: "Relaunch\n" });
+    for (const result of [false, false, true]) expect(await prompt("details", "darwin", run)).toBe(result);
+    expect(run).toHaveBeenCalledWith("/usr/bin/osascript", ["-e", expect.stringContaining('default button "Cancel"'), "details"]);
+    expect(await prompt("details", "linux", vi.fn().mockRejectedValue(new Error("missing")))).toBe(false);
+    expect(await prompt("details", "win32", run)).toBe(false);
+  });
+
+  it("rechecks the approved build before handing over", async () => {
+    const t = cli({ verify: async () => {
+      expect(confirmCliRelaunch).toHaveBeenCalledOnce();
+      throw new Error("changed build");
+    } });
+    await expect(t.run()).rejects.toThrow(/changed build/);
+    expect(t.launches).toEqual([]);
+    expect(launchedSlot(t.root)).toBeNull();
+  });
+
   it.each(["ask", "assistant", "never"])("enforces %s on main even with --force", async policy => {
-    const prompts: string[] = [];
-    const t = cli({ force: true, confirm: async message => { prompts.push(message); return false; } });
+    const t = cli({ force: true });
+    vi.mocked(confirmCliRelaunch).mockResolvedValue(false);
     const store = new Store(t.options.database);
     store.setSetting("relaunchPolicy", policy);
     await expect(t.run()).rejects.toThrow(policy === "never" ? /disabled/ : /confirmed/);
-    expect(prompts).toEqual(policy === "never" ? [] : [expect.stringMatching(/c0ffee1234.*main/s)]);
+    expect(vi.mocked(confirmCliRelaunch).mock.calls).toEqual(policy === "never" ? [] : [[expect.stringMatching(/c0ffee1234.*main/s)]]);
     expect(t.launches).toEqual([]);
     expect(launchedSlot(t.root)).toBeNull();
   });
@@ -573,10 +595,10 @@ describe("relaunching from the command line", () => {
   it("asks on an existing profile with no preference and rechecks it before launch", async () => {
     const t = cli();
     const store = new Store(t.options.database);
-    t.options.confirm = async () => {
+    vi.mocked(confirmCliRelaunch).mockImplementation(async () => {
       store.setSetting("relaunchPolicy", "never");
       return true;
-    };
+    });
     await expect(t.run()).rejects.toThrow(/disabled/);
     expect(t.launches).toEqual([]);
   });
