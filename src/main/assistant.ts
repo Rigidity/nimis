@@ -1,7 +1,7 @@
 // The user's assistant: one long-lived thread that hands work to other threads (see Thread.assistant).
 // Its home is a folder of its own, a git repository nimis makes, where its briefing and notes live.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { git } from "./git";
 import { NIMIS_NOTE } from "./prActivity";
@@ -279,6 +279,16 @@ Keep ongoing work, progress and task limits in notes/, and commit them.
 Personal preferences belong in Settings → Assistant. Never record grants here.
 `;
 
+/** Stock briefing before personal preferences moved to Settings. */
+const NOTES_BRIEFING = `# The user's assistant
+
+This folder is your home. Nimis tells you how to work as the user's assistant; add here anything
+particular to this user (their projects, preferences, how they like to be told things).
+
+Keep notes worth remembering across sessions (the user's preferences, ongoing work and where it stands)
+in notes/, and commit them.
+`;
+
 /** The briefing homes were given before nimis told the assistant how to work itself; replaced where nobody changed it (see refreshBriefing). */
 export const FIRST_BRIEFING = `# The user's assistant
 
@@ -311,12 +321,16 @@ export async function prepareAssistantFolder(folder: string): Promise<void> {
   }
 }
 
-/** Replaces the first briefing in the assistant's home with the current one, where it's still as nimis wrote it. */
+/** Upgrade only unchanged stock briefings in the assistant's home. */
 export function refreshBriefing(folder: string): void {
   for (const name of ["CLAUDE.md", "AGENTS.md"]) {
     const file = join(folder, name);
     try {
-      if (readFileSync(file, "utf8") === FIRST_BRIEFING) writeFileSync(file, ASSISTANT_BRIEFING);
+      // A linked briefing can share its contents with unrelated notes or another home.
+      const stat = lstatSync(file);
+      if (!stat.isFile() || stat.nlink !== 1) continue;
+      const contents = readFileSync(file, "utf8");
+      if (contents === FIRST_BRIEFING || contents === NOTES_BRIEFING) writeFileSync(file, ASSISTANT_BRIEFING);
     } catch {
       // Not there (the user removed it): nothing to replace.
     }

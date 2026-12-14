@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, symlinkSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { makeBackend, makeClone, tempDir, waitFor } from "../test/helpers";
@@ -6,7 +6,7 @@ import { PROVIDERS } from "@shared/providers";
 import { autoSettles } from "@shared/types";
 import { speakableText } from "@shared/speakable";
 import { replyText } from "@shared/types";
-import { ASSISTANT_BRIEFING, ASSISTANT_INSTRUCTIONS, FIRST_BRIEFING } from "./assistant";
+import { ASSISTANT_BRIEFING, ASSISTANT_INSTRUCTIONS, FIRST_BRIEFING, refreshBriefing } from "./assistant";
 import { nimisMcp } from "./mcp";
 
 async function setUp(watchBatchMs?: number) {
@@ -204,6 +204,49 @@ describe("the assistant", () => {
     await u.backend.deleteThread(b.id, false);
     expect(u.events).toContainEqual(expect.objectContaining({ type: "thread-updated", thread: expect.objectContaining({ id, watchedThreadIds: [] }) }));
     u.backend.shutdown();
+  });
+
+  // Pin the shipped text independently of the upgrade matcher.
+  const previousBriefing = `# The user's assistant
+
+This folder is your home. Nimis tells you how to work as the user's assistant; add here anything
+particular to this user (their projects, preferences, how they like to be told things).
+
+Keep notes worth remembering across sessions (the user's preferences, ongoing work and where it stands)
+in notes/, and commit them.
+`;
+
+  it.each([
+    ["CLAUDE.md", "AGENTS.md"],
+    ["AGENTS.md", "CLAUDE.md"],
+  ])("upgrades stock %s while preserving customized %s and mixed notes", async (stock, custom) => {
+    const t = await setUp();
+    try {
+      const { id, cwd } = await t.backend.createAssistant({});
+      const edited = previousBriefing + "\n";
+      const notes = "Use short replies. Ship this once. Hold the release until Friday.";
+      mkdirSync(join(cwd, "notes"));
+      writeFileSync(join(cwd, "notes", "work.md"), notes);
+      writeFileSync(join(cwd, stock), previousBriefing);
+      writeFileSync(join(cwd, custom), edited);
+      t.backend.sendMessage(id, "hello");
+      await waitFor(() => t.results(id).length > 0 && t.idle(id), "first turn after upgrade");
+      expect(readFileSync(join(cwd, stock), "utf8")).toBe(ASSISTANT_BRIEFING);
+      expect(readFileSync(join(cwd, custom), "utf8")).toBe(edited);
+      expect(readFileSync(join(cwd, "notes", "work.md"), "utf8")).toBe(notes);
+    } finally {
+      t.backend.shutdown();
+    }
+  });
+
+  it("does not rewrite another file through a linked briefing", () => {
+    const folder = tempDir();
+    const target = join(folder, "shared.md");
+    writeFileSync(target, previousBriefing);
+    symlinkSync(target, join(folder, "CLAUDE.md"));
+    linkSync(target, join(folder, "AGENTS.md"));
+    refreshBriefing(folder);
+    expect(readFileSync(target, "utf8")).toBe(previousBriefing);
   });
 
   it("brings a home's first briefing up to date when its session starts, unless the user changed it", async () => {
