@@ -179,6 +179,7 @@ export function installHttpBridge(): void {
     openThreadIn: fn("openThreadIn"),
     openAttachment: fn("openAttachment"),
     readAttachment: fn("readAttachment"),
+    previewAttachment: fn("previewAttachment"),
     getChanges: fn("getChanges"),
     getFileDiff: fn("getFileDiff"),
     changeTotals: fn("changeTotals"),

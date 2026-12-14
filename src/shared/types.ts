@@ -1584,6 +1584,8 @@ export interface NimisApi {
   openAttachment(threadId: string, path: string): Promise<void>;
   /** A file attached to one of the thread's messages (its `path`), as base64, for a device that can't open it on the Mac. Refuses any other path. */
   readAttachment(threadId: string, path: string): Promise<string>;
+  /** A bounded UTF-8 prefix of a text attachment. */
+  previewAttachment(threadId: string, path: string): Promise<import("./textPreview").TextPreview>;
 
   /**
    * What the thread has changed in its worktree (or, for a thread in the project folder, the

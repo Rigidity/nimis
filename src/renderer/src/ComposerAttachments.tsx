@@ -1,3 +1,4 @@
+import { decodePreview, PREVIEW_BYTES } from "@shared/textPreview";
 import { Paperclip, Upload } from "lucide-react";
 import type { FileUIPart } from "ai";
 import { toast } from "sonner";
@@ -47,7 +48,7 @@ export function ComposerAttachments() {
               <RemoveButton name={name} onRemove={remove} />
             </Thumbnail>
           ) : (
-            <AttachedFile key={file.id} name={name} onRemove={remove} />
+            <AttachedFile key={file.id} name={name} onRemove={remove} preview={async () => decodePreview(new Uint8Array(await file.source.slice(0, PREVIEW_BYTES + 1).arrayBuffer()))} />
           );
         })}
       </div>

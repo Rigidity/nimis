@@ -1,4 +1,6 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
+import { canPreviewText, decodePreview, PREVIEW_BYTES } from "@shared/textPreview";
+import { constants, existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { OpenTarget } from "@shared/openIn";
 import type { TemplateInput } from "@shared/templates";
 import type {
@@ -172,6 +174,17 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     },
     openAttachment: (threadId: string, path: string) => host.openPath(backend.attachmentPath(threadId, path)),
     readAttachment: (threadId: string, path: string) => readFileSync(backend.attachmentPath(threadId, path)).toString("base64"),
+    previewAttachment: async (threadId: string, path: string) => {
+      const file = backend.attachmentPath(threadId, path);
+      if (!canPreviewText(file)) throw new Error("No text preview for this file.");
+      const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+      try {
+        const { buffer, bytesRead } = await handle.read(Buffer.alloc(PREVIEW_BYTES + 1));
+        return decodePreview(buffer.subarray(0, bytesRead));
+      } finally {
+        await handle.close();
+      }
+    },
 
     getChanges: (threadId: string) => backend.getChanges(threadId),
     getFileDiff: (threadId: string, section: ChangeSection, path: string, untracked: boolean) => backend.getFileDiff(threadId, section, path, untracked),
