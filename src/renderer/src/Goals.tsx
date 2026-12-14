@@ -67,7 +67,7 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
       </div>
       {!goal && !editing && <p className="text-muted-foreground">Keep a limited number of workers on straightforward issues. Review each result here.</p>}
       {editing && (!goal || ended) && <>
-        <div className="flex items-center justify-between">Repository
+        <div className="grid gap-1.5">Repository
           <OptionSelect label="Goal repository" value={project} options={repos.map(p => ({ value: p.id, label: p.name }))} onChange={setProject} />
         </div>
         <p className="text-muted-foreground">{repo || "Choose a project with a GitHub remote."}</p>
