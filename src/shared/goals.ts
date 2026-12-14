@@ -38,6 +38,7 @@ export interface GoalPolicy extends GoalAccess, Pick<GoalInput, "projectId" | "s
 }
 
 export interface GoalGrant {
+  retryRevoke?: boolean;
   revision: string;
   policy: GoalPolicy | null;
 }

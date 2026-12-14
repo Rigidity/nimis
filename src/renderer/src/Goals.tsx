@@ -28,6 +28,18 @@ const publishingLabels = {
   deliver: "Hands-free PR through merge",
 };
 
+function ModeWarning({ mode, provider }: { mode: PermissionMode; provider: Thread["provider"] }) {
+  return <>
+    {provider === "codex" && mode === "auto" && <p>Codex can run commands in its workspace with network access without asking.</p>}
+    {mode === "bypassPermissions" && <p className="text-warning">Bypass lets workers run commands without approval, including outside the worktree. {provider === "claude" ? "Claude safety checks use the current Safety checks in bypass mode setting." : "Codex bypass runs without Claude safety prompts."}</p>}
+  </>;
+}
+
+function workerOptions(mode: PermissionMode, ceiling: PermissionMode, provider: Thread["provider"]) {
+  return PERMISSION_MODES.filter(m => m.value === mode || (m.value !== "plan" && permissionWithin(m.value, ceiling)))
+    .map(({ value }) => ({ value, label: workerModeLabel(value, provider) }));
+}
+
 function AgentStarts({ grant, repos, assistant, ceiling, busy, save }: {
   grant: GoalGrant; repos: Project[]; assistant: Thread; ceiling: PermissionMode;
   busy: boolean; save: (policy: GoalPolicy | null) => void;
@@ -36,6 +48,10 @@ function AgentStarts({ grant, repos, assistant, ceiling, busy, save }: {
   const policy = grant.policy;
   const project = repos.find(p => p.id === (draft ?? policy)?.projectId);
   const target = project?.githubRepo ?? undefined;
+  if (grant.retryRevoke) return <div role="alert" className="grid gap-2 text-warning">
+    Agent starts blocked. Keep Nimis open and retry saving the revocation before restarting.
+    <Button size="sm" variant="outline" disabled={busy} onClick={() => save(null)}>Retry revocation</Button>
+  </div>;
   if (policy) return <div className="grid gap-2 rounded-md border p-3">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <strong>Agent starts enabled</strong>
@@ -59,13 +75,12 @@ function AgentStarts({ grant, repos, assistant, ceiling, busy, save }: {
       <OptionSelect label="Authorized project" value={draft.projectId} options={repos.map(p => ({ value: p.id, label: p.name }))}
         onChange={projectId => setDraft({ ...draft, projectId, publishing: "local" })} />
     </label>
-    <p className="break-all text-muted-foreground">{project?.path} {target}</p>
+    <p className="break-all text-muted-foreground">{project?.path}<br />{target}</p>
     <label className="flex items-center gap-2"><Checkbox checked={draft.projectAgents} onCheckedChange={v => setDraft({ ...draft, projectAgents: v === true })} />Also trust agents in this project’s chats</label>
     <div className="grid gap-3 sm:grid-cols-2">
       <div>Worker permissions
         <OptionSelect label="Agent worker permissions" value={draft.permissionMode} onChange={permissionMode => setDraft({ ...draft, permissionMode })}
-          options={PERMISSION_MODES.filter(m => m.value === draft.permissionMode || (m.value !== "plan" && permissionWithin(m.value, ceiling)))
-            .map(({ value }) => ({ value, label: workerModeLabel(value, assistant.provider) }))} />
+          options={workerOptions(draft.permissionMode, ceiling, assistant.provider)} />
       </div>
       <div>Publishing ceiling
         <OptionSelect label="Publishing ceiling" value={draft.publishing} onChange={publishing => setDraft({ ...draft, publishing })}
@@ -77,7 +92,7 @@ function AgentStarts({ grant, repos, assistant, ceiling, busy, save }: {
         <Input type="number" min={1} max={[6, 50, 120][i]} value={draft[key] || ""} onChange={e => setDraft({ ...draft, [key]: Number(e.target.value) })} />
       </label>)}
     </div>
-    {draft.permissionMode === "bypassPermissions" && <p className="text-warning">Bypass allows commands outside the worktree without approval.</p>}
+    <ModeWarning mode={draft.permissionMode} provider={assistant.provider} />
     {draft.publishing === "deliver" && <p className="text-warning">Workers may merge their own PRs after tests, independent review, checks and required approvals.</p>}
     <p>Publishing limits are instructions. They do not restrict shell access. New goals replace finished reports. Native continuation and progress updates stay off.</p>
     {invalid && <p role="alert">Check worker permissions and select a GitHub project for publishing.</p>}
@@ -189,7 +204,7 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
   const active = goal?.state === "active";
   const ended = goal && (goal.state === "cancelled" || goal.state === "exhausted");
   const done = goal?.state === "exhausted" && goal.jobs.every(j => j.state === "verified" || j.state === "excluded");
-  const revoked = goal?.grantRevision && goal.grantRevision !== grant?.revision;
+  const revoked = goal?.grantRevision && (!grant?.policy || goal.grantRevision !== grant.revision);
   const editable = !revoked && goal && (goal.state === "paused" || goal.state === "exhausted");
   const label = (key: number) => goal?.general ? goal.general.tasks[key - 1] ?? "Outcome" : "#" + key;
   return (
@@ -204,7 +219,7 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
         {(!goal || ended) && !editing && <Button size="sm" variant="outline" onClick={() => edit()}>New goal</Button>}
         {editable && !editing && <Button size="sm" variant="outline" onClick={() => edit(goal, goal.id)}>Edit goal</Button>}
       </div>
-      {grant && (!editing || grant.policy) && <AgentStarts key={grant.revision} grant={grant} repos={repos} busy={busy}
+      {grant && (!editing || grant.policy || grant.retryRevoke) && <AgentStarts key={grant.revision} grant={grant} repos={repos} busy={busy}
         assistant={assistant} ceiling={workerCeiling(defaultMode, assistant.permissionMode)}
         save={policy => void run(() => window.nimis.setGoalGrant(policy, grant.revision))} />}
       {revoked && !ended && <p role="alert">Agent authorization revoked. Cancel this goal to start a new one.</p>}
@@ -257,8 +272,7 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
         <div className="grid gap-3 sm:grid-cols-2">
           <div>Worker permissions
             <OptionSelect label="Worker permissions" value={permissionMode} onChange={setPermissionMode}
-              options={PERMISSION_MODES.filter(m => m.value === permissionMode || (m.value !== "plan" && permissionWithin(m.value, ceiling)))
-                .map(({ value }) => ({ value, label: workerModeLabel(value, assistant.provider) }))} />
+              options={workerOptions(permissionMode, ceiling, assistant.provider)} />
           </div>
           <div>Publishing
             <OptionSelect label="Publishing" value={publishing} onChange={setPublishing}
@@ -268,8 +282,7 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
         </div>
         <p className="text-muted-foreground">Worker permissions are capped by the assistant and the new-thread default. Start a new goal to increase either limit.</p>
         {invalidMode && <p role="alert" className="text-warning">Check worker permissions. Plan mode prevents starting a goal.</p>}
-        {assistant.provider === "codex" && permissionMode === "auto" && <p>Codex can run commands in its workspace with network access without asking.</p>}
-        {permissionMode === "bypassPermissions" && <p className="text-warning">Bypass lets workers run commands without approval, including outside the worktree. {assistant.provider === "claude" ? "Claude safety checks use the current Safety checks in bypass mode setting." : "Codex bypass runs without Claude safety prompts."}</p>}
+        <ModeWarning mode={permissionMode} provider={assistant.provider} />
         {publishing === "deliver" ? <p className="text-warning">{invalidTarget ? "Choose a matching GitHub repository." : `Allows workers to merge their own PRs into ${target}’s default branch after tests, independent review, current checks and required approvals. Holds and protections still apply.`} These instructions do not restrict shell access.</p> :
         <p>{publishing === "local" ? "No pushes or pull requests." : "Only the worker’s branch on this project’s origin. No force pushes or default branch pushes."} Never merge. These instructions do not restrict shell access.</p>}
         <p className="text-muted-foreground">Starts {assistant.model ?? assistant.provider} workers in new worktrees. Uses plan allowance and may continue after restart. A new goal replaces the previous report.</p>

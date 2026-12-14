@@ -928,6 +928,30 @@ describe("native assignment goals", () => {
     return { ...t, report };
   }
 
+  it("runs start_goal over Codex dynamic tools under a grant without prompting", async () => {
+    const server = new FakeCodexServer();
+    const { backend, project } = await makeProject({
+      runner: (th, hooks) => new CodexRunner(th, hooks, () => th.assistant ? server : new FakeCodexServer(), async () => []),
+      backend: { findAgent: () => "/opt/codex" },
+    });
+    await backend.updateSettings({ providers: ["claude", "codex"] });
+    const owner = await backend.createAssistant({ provider: "codex", permissionMode: "default" });
+    const limits = { projectId: project.id, slots: 2, limit: 2, minutes: 10 };
+    await backend.goals.setGrant({ ...limits, permissionMode: "default", publishing: "local", projectAgents: false }, "");
+    backend.sendUserMessage(owner.id, "Start a goal to check the tests and documentation.");
+    await waitFor(() => !!server.last("turn/start"), "assistant started");
+    const input = { ...limits, repo: "", scope: "Check the project", issues: [], exclude: [], native: false,
+      general: { tasks: ["Check tests", "Check docs"], constraints: "Local", criteria: "Report results" } };
+    const response = server.request("item/tool/call", {
+      threadId: "codex-thread", callId: "start", namespace: "nimis", tool: "start_goal", arguments: { input },
+    });
+    await tick();
+    expect(backend.pendingApprovals()).toHaveLength(0);
+    expect(await response.answer).toMatchObject({ result: { success: true } });
+    expect(backend.goals.current?.jobs).toHaveLength(2);
+    backend.shutdown();
+  });
+
   it("does not report a downgrade while native continuations still use bypass", async () => {
     const server = new FakeCodexServer();
     const t = await makeProject({ runner: (th, hooks) => new CodexRunner(th, hooks, () => server, async () => []), backend: { findAgent: () => "/opt/codex" } });

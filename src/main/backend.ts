@@ -2523,11 +2523,12 @@ export class Backend {
 
   agentGoalContext(id: string) {
     const turn = this.pending.get(id)?.[0]?.goalTurn;
-    if (!turn || turn.grantRevision !== this.goals.grant.revision) return;
-    const { policy } = this.goals.grant;
+    if (!turn) return;
+    const { policy, revision } = this.goals.grant;
+    if (!policy || turn.grantRevision !== revision) return;
     const draft = this.goals.proposal;
     return { policy, proposal: draft && draft.revision === turn.proposalRevision &&
-      draft.input.projectId === policy?.projectId && !draft.changeId ? draft : null };
+      draft.input.projectId === policy.projectId && !draft.changeId ? draft : null };
   }
 
   startRequestedGoal(id: string, args: AgentStart = {}) {

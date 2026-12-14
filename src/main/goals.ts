@@ -54,6 +54,7 @@ export const definition = z.union([
 ]);
 
 const GRANT_KEY = "goalGrant.v1";
+const REVOKED_KEY = "revokedGoalGrant.v1";
 const policySchema = accessSchema.extend({
   projectId: common.projectId, slots: common.slots, limit: common.limit, minutes: common.minutes,
   projectAgents: z.boolean(),
@@ -273,12 +274,24 @@ export class Goals {
     }
   }
 
+  private revokeFailed = false;
+
   get grant(): GoalGrant {
-    return this.store.getValue<GoalGrant>(GRANT_KEY) ?? { revision: "", policy: null };
+    const grant = this.store.getValue<GoalGrant>(GRANT_KEY) ?? { revision: "", policy: null };
+    if (this.revokeFailed || (grant.policy && this.store.getValue<string>(REVOKED_KEY) === grant.revision))
+      return { revision: grant.revision, policy: null, retryRevoke: true };
+    return grant;
+  }
+
+  private authorized(revision: string) {
+    const grant = this.grant;
+    return !!grant.policy && !grant.retryRevoke && grant.revision === revision;
   }
 
   async setGrant(policy: GoalPolicy | null, expected: string) {
-    if (this.closed || this.grant.revision !== expected) throw new Error("Goal authorization changed. Refresh first.");
+    const current = this.grant;
+    if (this.closed || current.revision !== expected) throw new Error("Goal authorization changed. Refresh first.");
+    if (policy && (current.policy || current.retryRevoke)) throw new Error("Revoke the existing authorization first.");
     const next = policy === null ? null : policySchema.parse(policy);
     if (next) {
       const project = this.store.getProject(next.projectId);
@@ -288,29 +301,49 @@ export class Goals {
         throw new Error("Check the project, assistant and new-thread permissions.");
       if (next.publishing !== "local" && !next.target) throw new Error("Publishing needs a pinned GitHub repository.");
     }
-    this.store.setSetting(GRANT_KEY, { revision: randomUUID(), policy: next });
-    const stopping = this.current?.grantRevision && this.stopOwned(this.current.owner);
-    this.host.changed();
-    await stopping;
+    try {
+      this.store.setSetting(GRANT_KEY, { revision: randomUUID(), policy: next });
+      this.revokeFailed = false;
+    } catch (error) {
+      if (next) throw error;
+      // Block all starts locally even if both storage writes fail. A separate
+      // tombstone protects restart without invalidating a later grant.
+      this.revokeFailed = true;
+      try { this.store.setSetting(REVOKED_KEY, expected); }
+      catch (failure) { console.warn("Could not persist goal authorization stop", failure); }
+      throw error;
+    } finally {
+      if (!next) {
+        const stopping = this.current?.grantRevision && this.stopOwned(this.current.owner);
+        this.host.changed();
+        await stopping;
+      }
+    }
+    if (next) this.host.changed();
+  }
+
+  private eligible(thread: Thread, policy: GoalPolicy) {
+    return thread.permissionMode !== "plan" && !this.worker(thread.id) &&
+      (thread.assistant || (policy.projectAgents && policy.projectId === thread.projectId));
   }
 
   // Issued only for an immediate renderer message. Do not recreate on resume.
   agentTurn(thread: Thread): GoalTurn | undefined {
     const { policy, revision } = this.grant;
-    if (!policy || thread.permissionMode === "plan" || this.worker(thread.id) ||
-        (!thread.assistant && (!policy.projectAgents || policy.projectId !== thread.projectId))) return;
+    if (!policy || !this.eligible(thread, policy)) return;
     return { grantRevision: revision, goalRevision: this.current?.revision ?? null, proposalRevision: this.proposal?.revision };
   }
 
   startForAgent(caller: Thread, turn: GoalTurn, args: AgentStart) {
-    const { policy } = this.grant;
-    if (!policy || this.agentTurn(caller)?.grantRevision !== turn.grantRevision)
+    const { policy, revision } = this.grant;
+    if (!policy || revision !== turn.grantRevision || !this.eligible(caller, policy))
       throw new Error("Agent starts unavailable or revoked.");
     const { input, proposalRevision, publishing = "local" } = agentStart.parse(args);
-    if (!!input === !!proposalRevision || proposalRevision !== turn.proposalRevision)
-      throw new Error("Supply one new plan or the existing proposal revision. Check for a pending proposal.");
+    if (!!input === !!proposalRevision)
+      throw new Error("Supply one new plan or the existing proposal revision.");
     const draft = this.proposal;
-    if (proposalRevision !== draft?.revision || draft?.changeId !== undefined)
+    if (turn.proposalRevision !== draft?.revision ||
+        (proposalRevision && (proposalRevision !== draft?.revision || draft.changeId !== undefined)))
       throw new Error("Proposal changed or requires manual editing.");
     const plan = input ?? draft!.input;
     if (plan.projectId !== policy.projectId || plan.slots > policy.slots || plan.limit > policy.limit ||
@@ -319,7 +352,7 @@ export class Goals {
     // Only the user can enable extra status turns or native continuation.
     const access = { target: policy.target, publishing, permissionMode: workerCeiling(policy.permissionMode, caller.permissionMode) };
     this.start({ ...plan, updates: false, native: false }, undefined, turn.goalRevision,
-      draft ? { revision: draft.revision, confirm: true } : null, access, caller.assistant ? undefined : caller.id, turn.grantRevision);
+      draft ? { revision: draft.revision, confirm: !!proposalRevision } : null, access, caller.assistant ? undefined : caller.id, turn.grantRevision);
   }
 
   get proposal() {
@@ -355,7 +388,7 @@ export class Goals {
     const ceiling = workerCeiling(this.host.defaultMode(), owner.permissionMode, prior ?? undefined);
     if (access.permissionMode === "plan" || !permissionWithin(access.permissionMode, ceiling))
       throw new Error("Review worker permissions. Check the assistant and new-thread settings.");
-    if (prior?.grantRevision && prior.grantRevision !== this.grant.revision)
+    if (prior?.grantRevision && !this.authorized(prior.grantRevision))
       throw new Error("Agent authorization revoked. Start a new goal.");
     if (prior && PUBLISHING.indexOf(access.publishing) > PUBLISHING.indexOf(prior.access.publishing))
       throw new Error("Start a new goal to increase publishing access.");
@@ -502,7 +535,7 @@ export class Goals {
   }
 
   private owner(g: AssistantGoal) {
-    if (g.grantRevision && g.grantRevision !== this.grant.revision)
+    if (g.grantRevision && !this.authorized(g.grantRevision))
       throw new Error("Agent authorization revoked. Start a new goal.");
     const owner = this.store.getThread(g.owner);
     if (!owner?.assistant || owner.permissionMode === "plan" || owner.provider !== g.provider || owner.model !== g.model ||

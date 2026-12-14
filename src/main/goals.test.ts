@@ -36,7 +36,7 @@ async function fixture(github = true, provider: "codex" | "claude" = "claude") {
   return { ...t, dir, advance: () => { now += 31 * 60000; }, sends, stops, boot, owner, input, workers, finish, goals: t.backend.goals };
 }
 
-function failSettingWrite(dir: string, key: "assistantGoal.v1" | "assistantGoalProposal.v1" | "queuePauses" | "backgroundTasks") {
+function failSettingWrite(dir: string, key: "goalGrant.v1" | "assistantGoal.v1" | "assistantGoalProposal.v1" | "queuePauses" | "backgroundTasks") {
   const db = new DatabaseSync(join(dir, "nimis.db"));
   try {
     db.exec(`CREATE TRIGGER fail_goal_write BEFORE INSERT ON settings
@@ -110,6 +110,7 @@ describe("standing authorization for agent starts", () => {
     const agent = send("Can you start this goal?", t.id);
     expect((await agent.nimis.call("start_goal", { input })).isError).toBe(true);
     finish(t.id, "no project grant");
+    await goals.setGrant(null, goals.grant.revision);
     await goals.setGrant({ ...policy, projectAgents: true }, goals.grant.revision);
     const other = await backend.addProject(makeClone(tempDir()).clone);
     const outside = await backend.createThread({ projectId: other.id, prompt: "hello", workspace: "local", permissionMode: "default" });
@@ -146,7 +147,67 @@ describe("standing authorization for agent starts", () => {
     backend.shutdown();
   });
 
-  it("keeps explicit user-only approvals and rejects a replaced proposal across restart", async () => {
+  it("starts a distinct plan without consuming a pending draft and clamps delivery to the project caller", async () => {
+    const { backend, goals, owner, policy, input, send, finish, sends, workers } = await setup(true);
+    await backend.updateSettings({ defaultPermissionMode: "auto" });
+    await backend.setPermissionMode(owner.id, "auto");
+    await goals.setGrant({ ...policy, publishing: "deliver", permissionMode: "auto" }, "");
+    goals.propose({ ...input, projectId: "unrelated" });
+    const draft = goals.proposal;
+    const t = await backend.createThread({ projectId: input.projectId, prompt: "Hi", workspace: "local", permissionMode: "default" });
+    await waitFor(() => sends.includes(t.id), "agent");
+    finish(t.id, "ready");
+    const agent = send("Start a new goal to fix issue one and take it through merge", t.id);
+    const urls = vi.spyOn(git, "originUrls").mockResolvedValueOnce(["git@github.com:acme/demo.git"]);
+    expect((await agent.nimis.call("start_goal", { input: { ...input, issues: [1] }, publishing: "deliver" })).isError).toBeFalsy();
+    await waitFor(() => sends.length === 3, "delivery");
+    urls.mockRestore();
+    expect(goals.current?.access).toMatchObject({ permissionMode: "default", publishing: "deliver" });
+    expect(backend.getThread(sends[2])?.permissionMode).toBe("default");
+    expect(goals.proposal).toEqual(draft);
+    const status = () => workers.get(sends[2])!.hooks.nimis.call("goal_delivery_status", {});
+    expect((await status()).isError).toBeFalsy();
+    await goals.setGrant(null, goals.grant.revision);
+    expect((await status()).isError).toBe(true);
+    backend.shutdown();
+  });
+
+  it("fails closed on a failed revocation write and retains the stop across restart", async () => {
+    const { backend, goals, policy, input, send, sends, stops, dir, boot } = await setup();
+    await goals.setGrant(policy, "");
+    const revision = goals.grant.revision;
+    const agent = send("Start this goal");
+    expect((await agent.nimis.call("start_goal", { input })).isError).toBeFalsy();
+    await waitFor(() => sends.length === 3, "both workers");
+    const restore = failSettingWrite(dir, "goalGrant.v1");
+    await expect(goals.setGrant(null, revision)).rejects.toThrow("injected write failure");
+    expect(stops).toEqual(expect.arrayContaining(sends.slice(1)));
+    expect(goals.grant).toMatchObject({ policy: null, retryRevoke: true });
+    expect(goals.current?.state).toBe("paused");
+    restore();
+    backend.shutdown();
+    const { backend: next } = await boot();
+    expect(next.goals.grant.policy).toBeNull();
+    const g = next.goals.current!;
+    await expect(next.goals.control(g.id, "resume", g.revision)).rejects.toThrow("revoked");
+    await next.goals.setGrant(null, revision);
+    expect(next.goals.grant.retryRevoke).toBeUndefined();
+    next.shutdown();
+  });
+
+  it("invalidates in-flight starts even if revocation cannot update the original grant", async () => {
+    const { backend, goals, policy, input, send, dir } = await setup();
+    await goals.setGrant(policy, "");
+    const agent = send();
+    const restore = failSettingWrite(dir, "goalGrant.v1");
+    await expect(goals.setGrant(null, goals.grant.revision)).rejects.toThrow("injected write failure");
+    restore();
+    expect((await agent.nimis.call("start_goal", { input })).isError).toBe(true);
+    expect(goals.current).toBeNull();
+    backend.shutdown();
+  });
+
+  it("keeps explicit user-only approvals and never restores a pending turn grant across restart", async () => {
     const { goals, policy, input, send, backend, boot, owner } = await setup();
     await goals.setGrant(policy, "");
     goals.propose(input);
