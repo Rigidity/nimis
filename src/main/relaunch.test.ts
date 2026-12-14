@@ -23,6 +23,7 @@ import {
   launchWhenExited,
   loginShell,
   migrationWarning,
+  packageForRelaunch,
   readDatabaseState,
   readMigrations,
   readPidFile,
@@ -948,6 +949,32 @@ describe("the app's relauncher", () => {
     expect(t.states.at(-1)).toMatchObject({ status: "ready", branch: "feature" });
     await t.r.relaunchInto(prepared, "r1");
     expect(launchedSlot(t.root)).toEqual({ dir: "/slot", branch: "feature", commit: "c0ffee1234" });
+  });
+
+  it("uses staging mode before approval and requires a complete package seal", async () => {
+    const seal = "a".repeat(40) + ":" + "b".repeat(40);
+    const stage = (output: string) => packageForRelaunch("feature", "/slot", async (command, dir, line) => {
+      expect(command).toMatch(/package-mac\.mjs' --stage 'feature'$/);
+      expect(dir).toBe("/slot");
+      line(output);
+    }, () => {});
+    await expect(stage("nimis-seal=" + seal)).resolves.toBe(seal);
+    for (const output of ["", "nimis-seal=" + seal.slice(1)])
+      await expect(stage(output)).rejects.toThrow("Missing macOS package signature");
+  });
+
+  it("requires Settings approval for the exact ready macOS package even for a rebuild of the same commit", async () => {
+    let version = 0;
+    const t = relauncher(async o => ({ ...built(o), macSeal: String(++version) }));
+    await t.r.build("main");
+    await ready(t);
+    expect((await t.r.info())?.state).toMatchObject({ macSeal: "1" });
+    await t.r.prepare({ kind: "branch", branch: "main" });
+    await expect(t.r.relaunch(null, "1")).rejects.toThrow("The build changed");
+    await expect(t.r.relaunch(null)).rejects.toThrow("The build changed");
+    expect(t.quits()).toBe(0);
+    await t.r.relaunch(null, "2");
+    expect(t.quits()).toBe(1);
   });
 
   it("hands the approved macOS package seal to the installer and stays running on rejection", async () => {

@@ -3380,7 +3380,7 @@ function RelaunchCard() {
   };
   const relaunch = async () => {
     try {
-      await window.nimis.relaunch(state.status === "ready" ? state.warning : null);
+      if (state.status === "ready") await window.nimis.relaunch(state.warning, state.macSeal);
     } catch (err) {
       showError(err);
     }
@@ -3427,7 +3427,7 @@ function RelaunchCard() {
                 <p>
                   <span className="font-medium">{state.branch}</span> is built at <code>{state.commit.slice(0, 7)}</code>: {state.subject}
                 </p>
-                <p>On macOS, relaunch signs this build. Only trust code that should inherit nimis’s permissions.</p>
+                {state.macSeal && <p>Relaunch signs this build. Only approve code you trust with nimis’s permissions.</p>}
                 {state.warning && <SettingWarning className="text-xs">{state.warning}</SettingWarning>}
               </div>
               <Button onClick={() => void relaunch()} variant={state.warning ? "outline" : "default"}>

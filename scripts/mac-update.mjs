@@ -1,5 +1,6 @@
 // The filesystem transaction is separate from LaunchServices so it can be
 // exercised with temporary directories and no process or GUI access.
+import { buildSeal, verifySigner } from "./mac-signing.mjs";
 import { lstatSync, renameSync } from "node:fs";
 import { join } from "node:path";
 
@@ -8,6 +9,18 @@ export function identity(path) {
   if (!stat) return "";
   if (!stat.isDirectory()) throw Error("Expected an app directory at " + path);
   return stat.dev + "/" + stat.ino;
+}
+
+// Only the previous installation can be ad hoc. A validly signed replacement
+// must still be the exact bundle the parent handed off before quitting.
+export function handoffValidator(validate, pin, seal, verify = verifySigner, readSeal = buildSeal) {
+  return (app, expected) => {
+    validate(app, expected);
+    if (expected) {
+      verify(app, pin);
+      if (readSeal(app, pin) !== seal) throw Error("Signed app changed during handoff");
+    } else if (pin) verify(app, pin, true);
+  };
 }
 
 export async function replace({ stage, target, original, commit, validate, running, open, ready, stop }) {

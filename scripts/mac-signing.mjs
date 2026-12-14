@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 const config = join(process.env.NIMIS_SMOKE_DIR || join(homedir(), ".nimis"), "mac-signing.sha1");
 const name = "nimis Local Code Signing";
-const bundle = "com.rigidity.nimis";
+export const bundleId = "com.rigidity.nimis";
 const run = (cmd, ...args) => execFileSync(cmd, args, { encoding: "utf8" }).trim();
 const codesign = (...args) => run("/usr/bin/codesign", ...args);
 
@@ -31,7 +31,7 @@ function checkIdentity(pin, list) {
 
 export function requirement(pin) {
   if (!/^[a-f0-9]{40}$/.test(pin)) throw Error("Invalid certificate fingerprint");
-  return `identifier "${bundle}" and certificate leaf = H"${pin}"`;
+  return `identifier "${bundleId}" and certificate leaf = H"${pin}"`;
 }
 
 // Check both the actual signer and what macOS will remember for future updates.

@@ -87,3 +87,42 @@ test("macOS distinguishes two disposable builds and round-trips the stable requi
   });
   assert.notEqual(...seals);
 });
+
+// Run the real packaging entry point with a tiny packager and a command
+// allowlist. Even a regression here must never invoke the real Keychain.
+test("staging seals the package without looking up or using a persistent key", { skip: process.platform !== "darwin" }, t => {
+  const cwd = temporary(t);
+  const packager = join(cwd, "node_modules/@electron/packager");
+  mkdirSync(packager, { recursive: true });
+  mkdirSync(join(cwd, "node_modules/electron"));
+  writeFileSync(join(cwd, "node_modules/electron/package.json"), '{"version":"1"}');
+  writeFileSync(join(cwd, "mac-signing.sha1"), pin);
+  for (const file of ["package-mac.mjs", "mac-signing.mjs"])
+    copyFileSync(new URL("../scripts/" + file, import.meta.url), join(cwd, file));
+  writeFileSync(join(packager, "index.js"), `
+    import { mkdirSync } from "node:fs";
+    export function packager() {
+      mkdirSync("packed/nimis.app/Contents/Resources/app", { recursive: true });
+      return ["packed"];
+    }
+  `);
+  writeFileSync(join(cwd, "commands.mjs"), `
+    import child from "node:child_process";
+    import { syncBuiltinESMExports } from "node:module";
+    child.execFileSync = (cmd, args) => {
+      if (["git", "sips", "iconutil"].includes(cmd)) return "fixture";
+      if (cmd === "/usr/bin/codesign" && (args[0] === "--verify" || args.slice(0,4).join(" ") === "--force --deep --sign -")) return "";
+      throw Error("Unexpected command " + cmd);
+    };
+    child.spawnSync = (cmd, args) => {
+      if (cmd !== "/usr/bin/codesign" || args[0] !== "-d") throw Error("Unexpected command " + cmd);
+      return { status: 0, stderr: "CDHash=${other}" };
+    };
+    syncBuiltinESMExports();
+  `);
+  const run = (...args) => execFileSync(process.execPath, ["--import", "./commands.mjs", "package-mac.mjs", ...args],
+    { cwd, encoding: "utf8", stdio: "pipe", env: { NIMIS_SMOKE_DIR: cwd } });
+  assert.throws(() => run(), /Expected --stage/);
+  assert.match(run("--stage", "main"), new RegExp("^nimis-seal=" + pin + ":" + other + "\\n"));
+  assert.throws(() => run("--sign"), /Unexpected command .*security/);
+});

@@ -1,7 +1,7 @@
 // Run under plain Node, outside the bundle being replaced. "install" only
 // publishes a first install. "prepare" returns before the caller quits.
-import { buildSeal, configuredSigner, signApproved, verifySigner } from "./mac-signing.mjs";
-import { identity, replace } from "./mac-update.mjs";
+import { bundleId, buildSeal, configuredSigner, signApproved, verifySigner } from "./mac-signing.mjs";
+import { identity, replace, handoffValidator } from "./mac-update.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import { accessSync, constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -30,7 +30,7 @@ function destination() {
 
 function validate(app, expected) {
   if (!lstatSync(app).isDirectory() ||
-      run("/usr/bin/plutil", "-extract", "CFBundleIdentifier", "raw", join(app, "Contents/Info.plist")) !== "com.rigidity.nimis")
+      run("/usr/bin/plutil", "-extract", "CFBundleIdentifier", "raw", join(app, "Contents/Info.plist")) !== bundleId)
     throw Error(`Refusing to replace ${app}`);
   const dir = resources(app);
   const build = JSON.parse(readFileSync(join(dir, "build.json")));
@@ -104,6 +104,7 @@ async function stop() {
 if (mode === "apply") {
   if (dirname(import.meta.dirname) !== parent || !import.meta.dirname.startsWith(join(parent, ".nimis-")))
     throw Error("Expected a staging folder");
+  if (pin && !seal?.startsWith(pin + ":")) throw Error("Configured identity changed during staging");
   process.send?.("ready");
   process.disconnect?.();
   try {
@@ -113,13 +114,7 @@ if (mode === "apply") {
       await sleep(200);
     }
     const stage = import.meta.dirname;
-    const validateHandoff = (app, expected) => {
-      validate(app, expected);
-      if (expected) {
-        verifySigner(app, pin);
-        if (buildSeal(app, pin) !== seal) throw Error("Signed app changed during handoff");
-      } else if (pin) verifySigner(app, pin, true);
-    };
+    const validateHandoff = handoffValidator(validate, pin, seal);
     await replace({ stage, target, original, commit, validate: validateHandoff, running: () => pids().length, open, ready, stop });
     rmSync(stage, { recursive: true });
   } finally {

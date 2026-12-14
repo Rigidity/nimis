@@ -21,7 +21,7 @@ const PREPARED: PreparedRelaunch = { label: "mine at c0ffee1 (Fix the top bar), 
 /** A relauncher that records what it's asked, prepares PREPARED (or fails, or waits), and "quits" by shutting the backend down. */
 type Launched = { id: string; fellBack: boolean } | null;
 
-function fakeRelauncher(o: { fail?: string; warning?: string; migrates?: number; gate?: Promise<void>; launchFails?: string; launchedFor?: Launched } = {}) {
+function fakeRelauncher(o: { built?: PreparedRelaunch["built"]; fail?: string; warning?: string; migrates?: number; gate?: Promise<void>; launchFails?: string; launchedFor?: Launched } = {}) {
   const targets: RelaunchTarget[] = [];
   const relaunched: PreparedRelaunch[] = [];
   const ids: string[] = [];
@@ -32,7 +32,7 @@ function fakeRelauncher(o: { fail?: string; warning?: string; migrates?: number;
       targets.push(target);
       await o.gate;
       if (o.fail) throw new Error(o.fail);
-      return { ...PREPARED, warning: o.warning ?? null, migrates: o.migrates ?? 0 };
+      return { ...PREPARED, built: o.built ?? null, warning: o.warning ?? null, migrates: o.migrates ?? 0 };
     },
     relaunchInto: async (prepared, id) => {
       if (o.launchFails) throw new Error(o.launchFails);
@@ -194,10 +194,13 @@ describe("relaunching nimis from a thread", () => {
     expect(t.relaunched).toEqual([]);
   });
 
-  it("changes nothing when the user declines", async () => {
-    const t = await setUp();
+  it("shows the signing decision on the approval card and changes nothing when the user declines", async () => {
+    const t = await setUp("bypassPermissions", {
+      built: { branch: "mine", commit: "c0ffee1234", subject: "Fix the top bar", dir: "/slot", migrations: [], macSeal: "seal" },
+    });
     t.backend.sendMessage(t.id, "relaunch");
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval");
+    expect(t.backend.pendingApprovals()[0].reason).toContain("signs commit c0ffee1 with your local nimis identity");
     t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
     await waitFor(() => t.statusOf(t.id) === "idle", "the turn to end");
     expect(lastText(t, t.id)).toBe("The relaunch tool said: Not relaunched: the user didn't approve it. Nothing changed.");

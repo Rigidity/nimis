@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { identity, replace } from "../scripts/mac-update.mjs";
+import { handoffValidator, identity, replace } from "../scripts/mac-update.mjs";
 
 // No macOS commands or application processes. Only the renames are real.
 function fixture(t) {
@@ -102,4 +102,24 @@ test("keeps backup if a process still uses the candidate", async t => {
   } }), /Cannot safely roll back/);
   assert.equal(identity(join(f.stage, "previous.app")), f.original);
   assert.equal(identity(f.target), f.candidate);
+});
+
+test("handoff requires the approved signed copy even for the same commit and signer", async t => {
+  for (const actual of ["approved", "swapped"]) {
+    const f = fixture(t);
+    const validate = handoffValidator((app, commit) => {
+      if (app === f.next) assert.equal(commit, "abc");
+    }, "pinned", "approved", (app, pin, legacy = false) => {
+      assert.equal(pin, "pinned");
+      assert.equal(legacy, app === f.target);
+    }, () => actual);
+    if (actual === "approved") {
+      await f.run({ validate });
+      assert.deepEqual(f.calls, [[false, f.candidate]]);
+    } else {
+      await assert.rejects(f.run({ validate }), /changed during handoff/);
+      assert.deepEqual(f.calls, [[true, f.original]]);
+      assert.equal(identity(f.target), f.original);
+    }
+  }
 });
