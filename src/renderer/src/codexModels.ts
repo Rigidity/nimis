@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState } from "react";
-import type { ModelChoice } from "@shared/providers";
+import { type ModelChoice, modelRefreshMs } from "@shared/providers";
 
 export const CodexModels = createContext<ModelChoice[] | undefined>(undefined);
 export const useCodexModels = () => useContext(CodexModels);
@@ -19,7 +19,7 @@ export function useModelDiscovery(enabled: boolean) {
       if (disposed) return;
       const choices = status?.find((s) => s.provider === "codex")?.models;
       setModels(choices);
-      timer = setTimeout(refresh, (choices ? 60 : 5) * 60_000);
+      timer = setTimeout(refresh, modelRefreshMs(choices));
     }
     void refresh();
     return () => {

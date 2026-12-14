@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { type ModelChoice, providerOfModel } from "@shared/providers";
+import { type ModelChoice, modelRefreshMs, providerOfModel } from "@shared/providers";
 import { isObj } from "./events";
 import { CodexConnection, processTransport, type TransportFactory } from "./rpc";
 
@@ -15,7 +15,7 @@ function newestModels(rows: unknown[]): ModelChoice[] {
     const family = match ? `gpt:${match[2] ?? ""}` : value;
     const previous = families.get(family);
     if (previous && value.localeCompare(previous.value, "en", { numeric: true }) <= 0) continue;
-    const label = typeof row.displayName === "string" && row.displayName.trim() || value;
+    const label = (typeof row.displayName === "string" && row.displayName.trim()) || value;
     families.set(family, { value, label });
   }
   return [...families.values()];
@@ -60,7 +60,7 @@ export function cachedCodexModels(load: () => Promise<ModelChoice[]> = listCodex
     if (!cached || Date.now() >= expires) {
       expires = Infinity;
       cached = load().catch(() => []).then((models) => {
-        expires = Date.now() + (models.length ? 60 : 5) * 60_000;
+        expires = Date.now() + modelRefreshMs(models);
         return models.length ? models : undefined;
       });
     }

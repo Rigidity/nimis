@@ -9,6 +9,11 @@ export interface ModelChoice {
   label: string;
 }
 
+/** Refresh a successful discovery hourly, retrying sooner when using bundled models. */
+export function modelRefreshMs(models: ModelChoice[] | undefined): number {
+  return (models?.length ? 60 : 5) * 60_000;
+}
+
 /** What a provider's sessions can do beyond the basics (send a message, stop a turn, approve a call). */
 export interface ProviderCapabilities {
   /** Fork a thread from one of its replies (see src/shared/forks.ts). */
