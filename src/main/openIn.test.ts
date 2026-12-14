@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
+import { PREVIEW_BYTES } from "@shared/textPreview";
+import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { openedNote, openLabel } from "@shared/openIn";
@@ -150,8 +151,22 @@ describe("from a device without the Mac's screen", () => {
     const first = t.backend.getEvents(thread.id)[0].event;
     const file = first.kind === "user" ? first.attachments?.[0] : undefined;
     expect(file?.kind).toBe("file");
-    expect(handlers.readAttachment(thread.id, (file as { path: string }).path)).toBe(data);
-    expect(() => handlers.readAttachment(thread.id, join(t.repo, "README.md"))).toThrow(/isn't attached/);
+    if (file?.kind !== "file") throw new Error("Missing attachment");
+    const other = join(t.repo, "README.md");
+    expect(handlers.readAttachment(thread.id, file.path)).toBe(data);
+    expect(() => handlers.readAttachment(thread.id, other)).toThrow(/isn't attached/);
+    await expect(handlers.previewAttachment(thread.id, file.path)).resolves.toEqual({ text: "# notes", truncated: false });
+    await expect(handlers.previewAttachment(thread.id, other)).rejects.toThrow(/isn't attached/);
+    await expect(handlers.previewAttachment("another", file.path)).rejects.toThrow(/isn't attached/);
+
+    const long = "x".repeat(PREVIEW_BYTES + 20);
+    writeFileSync(file.path, long);
+    await expect(handlers.previewAttachment(thread.id, file.path)).resolves.toEqual({ text: long.slice(0, PREVIEW_BYTES), truncated: true });
+    expect(handlers.readAttachment(thread.id, file.path)).toBe(Buffer.from(long).toString("base64"));
+    renameSync(file.path, file.path + ".pdf");
+    await expect(handlers.previewAttachment(thread.id, file.path + ".pdf")).rejects.toThrow(/No text preview/);
+    symlinkSync(other, file.path);
+    await expect(handlers.previewAttachment(thread.id, file.path)).rejects.toThrow(/isn't attached/);
   });
 
   it("adds a project at a typed path instead of opening the folder dialog", async () => {

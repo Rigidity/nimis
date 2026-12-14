@@ -1,5 +1,7 @@
-import { FileText, X } from "lucide-react";
-import { useState } from "react";
+import { canPreviewText, decodePreview, PREVIEW_BYTES, type TextPreview } from "@shared/textPreview";
+import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Eye, FileText, X } from "lucide-react";
+import { useRef, useState } from "react";
 import { type AttachmentInput, base64Bytes, isShownImageType, type ToolImage } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -39,7 +41,15 @@ export function AttachmentList({
               {remove && <RemoveButton name={a.name} onRemove={remove} />}
             </SavedThumbnail>
           ) : (
-            <AttachedFile key={i} name={a.name} size={a.kind === "file" ? a.size : base64Bytes(a.kind === "upload" ? a.data : "")} onOpen={a.kind === "file" && !onRemove ? () => void openAttachment(threadId, a.path, a.name).catch(showError) : undefined} title={a.kind === "file" ? a.path : undefined} onRemove={remove} />
+            <AttachedFile
+              key={a.kind === "file" ? `${i}:${a.path}` : i}
+              name={a.name}
+              size={a.kind === "file" ? a.size : base64Bytes(a.kind === "upload" ? a.data : "")}
+              onOpen={a.kind === "file" && !onRemove ? () => void openAttachment(threadId, a.path, a.name).catch(showError) : undefined}
+              title={a.kind === "file" ? a.path : undefined}
+              preview={previewReader(a, threadId)}
+              onRemove={remove}
+            />
           );
         })}
       </div>
@@ -90,18 +100,32 @@ export function RemoveButton({ name, onRemove }: { name: string; onRemove: () =>
   );
 }
 
+function previewReader(a: AttachmentInput, threadId: string) {
+  // Sanitizing the saved name can strip the extension.
+  if (a.kind === "file" && canPreviewText(a.path)) return () => window.nimis.previewAttachment(threadId, a.path);
+  if (a.kind === "upload") {
+    // A queued edit already holds base64. Decode only enough complete groups for the prefix.
+    return async () => {
+      const prefix = a.data.slice(0, Math.ceil((PREVIEW_BYTES + 1) / 3) * 4);
+      return decodePreview(Uint8Array.from(atob(prefix), (c) => c.charCodeAt(0)));
+    };
+  }
+}
+
 /** A file by name (and size, when known). With `onOpen`, clicking it opens it; `title` shows on hover. */
-export function AttachedFile({ name, size, title, onOpen, onRemove }: { name: string; size?: number; title?: string; onOpen?: () => void; onRemove?: () => void }) {
+export function AttachedFile({ name, size, title, preview, onOpen, onRemove }: { name: string; preview?: () => Promise<TextPreview>; size?: number; title?: string; onOpen?: () => void; onRemove?: () => void }) {
+  const showPreview = preview && canPreviewText(name);
   const body = (
     <>
-      <FileText className="size-4 shrink-0 text-muted-foreground" />
+      {!showPreview && <FileText className="size-4 shrink-0 text-muted-foreground" />}
       <span className="min-w-0 truncate font-medium">{name}</span>
       {size !== undefined && <span className="shrink-0 text-muted-foreground">{fileSize(size)}</span>}
     </>
   );
-  const chip = "flex h-8 max-w-60 items-center gap-1.5 rounded-md border bg-background px-2 text-xs";
+  const chip = cn("flex h-8 min-w-0 max-w-60 items-center gap-1.5 rounded-md border bg-background px-2 text-xs", showPreview && "rounded-l-none");
   return (
-    <div className="relative">
+    <div className="relative flex max-w-full items-center">
+      {showPreview && <PreviewButton name={name} read={preview} />}
       {onOpen ? (
         <button type="button" className={cn(chip, "hover:border-ring")} title={title ?? name} onClick={onOpen}>
           {body}
@@ -114,4 +138,42 @@ export function AttachedFile({ name, size, title, onOpen, onRemove }: { name: st
       {onRemove && <RemoveButton name={name} onRemove={onRemove} />}
     </div>
   );
+}
+
+function PreviewButton({ name, read }: { name: string; read: () => Promise<TextPreview> }) {
+  const [result, setResult] = useState<TextPreview | null | undefined>();
+  const request = useRef(0);
+
+  async function onOpenChange(open: boolean) {
+    // Ignore late responses after a close or reopen.
+    const id = ++request.current;
+    setResult(undefined);
+    if (!open) return;
+    const value = await read().catch(() => null);
+    if (id === request.current) setResult(value);
+  }
+
+  return (
+    <Dialog onOpenChange={onOpenChange}>
+      <DialogTrigger asChild>
+        <Button type="button" size="icon-sm" variant="outline" className="rounded-r-none border-r-0 shadow-none" title="Preview text" aria-label={`Preview ${name}`}>
+          <Eye />
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="max-h-[90dvh] grid-cols-1 overflow-auto sm:max-w-2xl">
+        <DialogTitle className="truncate pr-6">{name}</DialogTitle>
+        <DialogDescription role="status">{previewStatus(result)}</DialogDescription>
+        {result?.text && (
+          <pre tabIndex={0} className="max-h-[60dvh] overflow-auto rounded-md bg-muted p-3 text-sm whitespace-pre-wrap wrap-anywhere">{result.text}</pre>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function previewStatus(result: TextPreview | null | undefined) {
+  if (result === undefined) return "Loading preview…";
+  if (result === null) return "Preview unavailable. Check that the file is available and contains UTF-8 text.";
+  if (result.truncated) return `Showing the first ${PREVIEW_BYTES / 1024} KiB of text.`;
+  return result.text ? "Plain text" : "This file is empty.";
 }

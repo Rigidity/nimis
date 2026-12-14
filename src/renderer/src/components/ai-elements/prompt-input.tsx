@@ -76,8 +76,10 @@ import {
 // Provider Context & Types
 // ============================================================================
 
+type DraftFile = FileUIPart & { id: string; source: File };
+
 export type AttachmentsContext = {
-  files: (FileUIPart & { id: string })[];
+  files: DraftFile[];
   add: (files: File[] | FileList) => void;
   remove: (id: string) => void;
   clear: () => void;
@@ -153,7 +155,7 @@ export function PromptInputProvider({
 
   // ----- attachments state (global when wrapped)
   const [attachmentFiles, setAttachmentFiles] = useState<
-    (FileUIPart & { id: string })[]
+    DraftFile[]
   >([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const openRef = useRef<() => void>(() => {});
@@ -169,6 +171,7 @@ export function PromptInputProvider({
         incoming.map((file) => ({
           id: nanoid(),
           type: "file" as const,
+          source: file,
           url: URL.createObjectURL(file),
           mediaType: file.type,
           filename: file.name,
@@ -479,7 +482,7 @@ export const PromptInput = ({
   const formRef = useRef<HTMLFormElement | null>(null);
 
   // ----- Local attachments (only used when no provider)
-  const [items, setItems] = useState<(FileUIPart & { id: string })[]>([]);
+  const [items, setItems] = useState<DraftFile[]>([]);
   const files = usingProvider ? controller.attachments.files : items;
 
   // Keep a ref to files for cleanup on unmount (avoids stale closure)
@@ -547,11 +550,12 @@ export const PromptInput = ({
             message: "Too many files. Some were not added.",
           });
         }
-        const next: (FileUIPart & { id: string })[] = [];
+        const next: DraftFile[] = [];
         for (const file of capped) {
           next.push({
             id: nanoid(),
             type: "file",
+            source: file,
             url: URL.createObjectURL(file),
             mediaType: file.type,
             filename: file.name,
@@ -728,7 +732,7 @@ export const PromptInput = ({
 
     // Convert blob URLs to data URLs asynchronously
     Promise.all(
-      files.map(async ({ id, ...item }) => {
+      files.map(async ({ id, source, ...item }) => {
         if (item.url && item.url.startsWith("blob:")) {
           const dataUrl = await convertBlobUrlToDataUrl(item.url);
           // If conversion failed, keep the original blob URL
