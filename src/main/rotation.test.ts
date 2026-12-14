@@ -57,7 +57,12 @@ describe("automatic assistant rotation", () => {
     t.backend.shutdown();
 
     const u = await setup(t.dir);
+    const final = deferred<typeof safe>();
+    u.complete.mockResolvedValueOnce(safe).mockReturnValueOnce(final.promise);
     u.send("Inspect the cache");
+    await u.done(2);
+    expect(u.store.rotationCheckpoint(u.id)).toMatchObject({ seq: 2000, openQuestion: true });
+    final.resolve(safe);
     await waitFor(() => !!u.store.continuity(u.id), "rotation");
     expect(u.complete).toHaveBeenCalledTimes(2);
     expect(u.complete.mock.calls[0][1]).toContain("Check the index");
@@ -153,6 +158,10 @@ describe("automatic assistant rotation", () => {
       await t.backend.startNewSession(t.id);
       await t.done(3);
       expect(t.store.rotationCheckpoint(t.id)).toBeNull();
+      t.send("Fresh index");
+      await waitFor(() => !!t.store.continuity(t.id), "rotation after reset");
+      expect(t.complete.mock.calls.at(-1)?.[1]).toContain("Fresh index");
+      expect(t.complete.mock.calls.at(-1)?.[1]).not.toContain("private-example");
     } finally {
       log.mockRestore();
       t.backend.shutdown();
