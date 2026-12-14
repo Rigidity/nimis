@@ -35,7 +35,7 @@ describe("Timeline watch notes", () => {
     expect(text.split(failed)).toHaveLength(3);
     expect(text).toContain(question);
     expect(parseThreadNews(text)).toBeNull();
-    expect(addToWatchNote(text, [failed])).toBeNull();
+    expect(addToWatchNote(text, [failed])).toBe(watchNote([failed, failed, question, failed]));
   });
 
   it("still recognizes a stored note from before project labels", () => {

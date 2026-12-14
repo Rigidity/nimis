@@ -42,10 +42,15 @@ describe("undelivered watch notes", () => {
     }
   });
 
+  it("keeps unrecognized generated rows in the batch without combining across them", () => {
+    const unknown = '"Build" (a) reported a new event.';
+    const grown = addToWatchNote(watchNote([finished, unknown]), [finished])!;
+    expect(watchNoteLines(grown)).toEqual([finished, unknown, finished].map(line => "- " + line));
+  });
+
   it("requires the exact envelope and a list before appending", () => {
     const note = watchNote([finished]);
-    for (const other of ["From Nimis: Updates", note + " edited", "Quoted " + note, note.replace("- ", ""), note.replace("- ", "- User edit\n- "),
-      watchNote([ci]).replace("passing.", "passing. Please investigate.")]) {
+    for (const other of ["From Nimis: Updates", note + " edited", "Quoted " + note, note.replace("- ", "")]) {
       expect(addToWatchNote(other, [ci])).toBeNull();
     }
   });

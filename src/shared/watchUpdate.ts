@@ -42,17 +42,24 @@ function validPrList(list: string): boolean {
 function workerUpdate(line: string): WorkerUpdate | null {
   // Titles and excerpts are quoted without escaping. Only an ID followed
   // by an event can be the boundary. Keep ambiguous reports in full.
-  const [boundary, second] = line.matchAll(/" \(([^()\s]+)\)(?= (?:finished|failed|stopped|was stopped|asks|is waiting)|: its PR)/g);
-  if (!boundary || second) return null;
-  const who = /^- (?:In "(.+?)", thread )?"(.+)$/.exec(line.slice(0, boundary.index));
-  if (!who) return null;
-  const [, project, title] = who;
-  const id = boundary[1];
-  const body = line.slice(boundary.index + boundary[0].length);
+  let update: WorkerUpdate | null = null;
+  for (const boundary of line.matchAll(/" \(([^()\s]+)\)/g)) {
+    const body = line.slice(boundary.index + boundary[0].length);
+    const event = workerEvent(body);
+    if (!event) continue;
+    if (update) return null;
+    const who = /^- (?:In "(.+?)", thread )?"(.+)$/.exec(line.slice(0, boundary.index));
+    if (!who) return null;
+    update = { ...event, project: who[1], title: who[2], id: boundary[1] };
+  }
+  return update;
+}
+
+function workerEvent(body: string): Omit<WorkerUpdate, "project" | "title" | "id"> | null {
   const linked = /(?<=[".]) Linked PRs: (.+)\.$/.exec(body);
   if (linked && !validPrList(linked[1])) return null;
   const event = linked ? body.slice(0, linked.index) : body;
-  const thread = { project, title, id, body, pr: linked?.[1] };
+  const thread = { body, pr: linked?.[1] };
   const approval = /^ is waiting for approval \S+ to use ([\w.-]+(?: · [\w.-]+(?: [\w.-]+)*)*(?:\.|: ".*"))$/.exec(event);
   if (approval) return { ...thread, status: "Needs approval", request: approval[1] };
   const question = /^ (?:asks|is waiting for an answer to its question) \S+: "(.+)"$/.exec(event);

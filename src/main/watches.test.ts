@@ -459,12 +459,12 @@ describe("thread watches", () => {
     t.backend.shutdown();
   });
 
-  it("delivers one turn when a quoted test name is followed by a platform", async () => {
+  it.each(["passed.", "failed on CI.", "stopped responding."])("delivers one turn for a quoted test on a platform that %s", async outcome => {
     const t = await setUp();
     onTestFinished(() => t.backend.shutdown());
     t.backend.sendMessage(t.self, "slow work");
     await waitFor(() => t.statusOf(t.self) === "running", "the watcher's slow turn");
-    const first = watchLine({ id: "a", title: "Build" }, { kind: "finished", lastReply: 'Test "login" (Chrome) passed.' });
+    const first = watchLine({ id: "a", title: "Build" }, { kind: "finished", lastReply: `Test "login" (Chrome) ${outcome}` });
     const second = watchLine({ id: "b", title: "Test" }, { kind: "failed", error: "lint" });
     t.backend["deliverWatchNews"](t.self, [first]);
     t.backend["deliverWatchNews"](t.self, [second]);
