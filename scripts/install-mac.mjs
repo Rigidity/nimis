@@ -1,9 +1,10 @@
 // Run under plain Node, outside the bundle being replaced. "install" only
 // publishes a first install. "prepare" returns before the caller quits.
 import { bundleId, buildSeal, configuredSigner, signApproved, verifySigner } from "./mac-signing.mjs";
-import { identity, replace, handoffValidator } from "./mac-update.mjs";
+import { appName, findInstallation, identity, matchesPath } from "./mac-app.mjs";
+import { publish, replace, handoffValidator } from "./mac-update.mjs";
 import { execFileSync, spawn } from "node:child_process";
-import { accessSync, constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { accessSync, constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -15,17 +16,15 @@ const smoke = process.env.NIMIS_SMOKE_DIR;
 const run = (cmd, ...args) => execFileSync(cmd, args, { encoding: "utf8" }).trim();
 const resources = app => join(app, "Contents/Resources/app");
 const present = path => !!lstatSync(path, { throwIfNoEntry: false });
+const roots = smoke ? [smoke] : ["/Applications", join(homedir(), "Applications")];
 function destination() {
-  if (smoke) return join(smoke, "nimis.app");
-  const system = "/Applications/nimis.app";
-  const local = join(homedir(), "Applications/nimis.app");
-  if (present(system) && present(local)) throw Error("Found two Nimis installations. Resolve the duplicate first.");
-  if (present(local)) return local;
-  if (!present(system)) {
-    try { accessSync("/Applications", constants.W_OK); }
-    catch { return local; }
+  const existing = findInstallation(roots);
+  if (existing) return existing;
+  if (!smoke) {
+    try { accessSync(roots[0], constants.W_OK); }
+    catch { return join(roots[1], appName); }
   }
-  return system;
+  return join(roots[0], appName);
 }
 
 function validate(app, expected) {
@@ -44,7 +43,7 @@ function validate(app, expected) {
 // A restart without replacement needs no key or configuration.
 const pin = (mode === "install" || commit) ? configuredSigner() : null;
 const target = destination();
-if (mode === "apply" && destinationAtStart !== target) throw Error("Install location changed");
+if (mode === "apply" && (destinationAtStart !== target || identity(target) !== original)) throw Error("Install location changed");
 const token = "--nimis-launch=" + randomUUID();
 const parent = dirname(target);
 const lock = join(parent, ".nimis-update.lock");
@@ -52,16 +51,15 @@ const alive = pid => {
   try { process.kill(pid, 0); return true; } catch { return false; }
 };
 
-function open(fallback) {
+function open(fallback, app) {
   const env = { NIMIS_RUN_DIR: root, NIMIS_LAUNCH_WATCHED: "1", NIMIS_LAUNCH_ID: id,
     NIMIS_LAUNCH_FELL_BACK: fallback ? "1" : "0", ...(smoke ? { NIMIS_SMOKE_DIR: smoke } : {}) };
   const args = Object.entries(env).flatMap(([key, value]) => ["--env", key + "=" + value]);
-  run("/usr/bin/open", "-n", ...args, target, "--args", token);
+  run("/usr/bin/open", "-n", ...args, app, "--args", token);
 }
 
 // Only signal a timed-out process running the exact new executable.
-function pids(owned = false) {
-  const binary = join(target, "Contents/MacOS/nimis");
+function pids(app, owned = false) {
   // Never buffer unrelated command lines. The entire process table can
   // exceed Node's output limit and may contain other applications' secrets.
   let matches;
@@ -72,7 +70,7 @@ function pids(owned = false) {
   }
   return matches.split("\n").filter(pid => {
     try {
-      if (run("/bin/ps", "-p", pid, "-o", "comm=") !== binary) return false;
+      if (!matchesPath(run("/bin/ps", "-p", pid, "-o", "comm="), app, "Contents/MacOS/nimis")) return false;
       return !owned || run("/bin/ps", "-p", pid, "-o", "command=").split(/\s+/).includes(token);
     } catch (error) {
       if (error.status === 1) return false; // Exited during the check.
@@ -80,24 +78,24 @@ function pids(owned = false) {
     }
   }).map(Number);
 }
-async function ready() {
+async function ready(app) {
   for (let i = 0; i < 450; i++) {
     await sleep(200);
     try {
       const record = JSON.parse(readFileSync(join(root, "nimis.pid")));
-      if (record.dir === resources(target) && alive(record.pid) && pids(true).includes(record.pid)) return true;
+      if (matchesPath(record.dir, app, "Contents/Resources/app") && alive(record.pid) && pids(app, true).includes(record.pid)) return true;
     } catch { /* No ready record yet. */ }
   }
   return false;
 }
 
-async function stop() {
+async function stop(app) {
   for (const signal of ["SIGTERM", "SIGKILL"]) {
-    for (const pid of pids(true)) {
+    for (const pid of pids(app, true)) {
       try { process.kill(pid, signal); }
       catch (error) { if (error.code !== "ESRCH") throw error; }
     }
-    for (let i = 0; i < 50 && pids(true).length; i++) await sleep(200);
+    for (let i = 0; i < 50 && pids(app, true).length; i++) await sleep(200);
   }
 }
 
@@ -115,7 +113,7 @@ if (mode === "apply") {
     }
     const stage = import.meta.dirname;
     const validateHandoff = handoffValidator(validate, pin, seal);
-    await replace({ stage, target, original, commit, validate: validateHandoff, running: () => pids().length, open, ready, stop });
+    await replace({ stage, target, roots, original, commit, validate: validateHandoff, running: app => pids(app).length, open, ready, stop });
     rmSync(stage, { recursive: true });
   } finally {
     rmSync(lock, { recursive: true });
@@ -126,18 +124,19 @@ if (mode === "apply") {
   mkdirSync(lock);
   let delegated = false;
   try {
+    if (destination() !== target) throw Error("Install location changed");
     const before = identity(target);
     if (before) {
       if (mode === "install") throw Error(`${target} already exists. Use relaunch to update.`);
       validate(target);
       if (pin) verifySigner(target, pin, true);
     }
-    if (installed && (!before || installed !== resources(target))) throw Error("Running bundle is outside the install location");
+    if (installed && (!before || !matchesPath(installed, target, "Contents/Resources/app"))) throw Error("Running bundle is outside the install location");
     const stage = mkdtempSync(join(parent, ".nimis-"));
-    const next = join(stage, "nimis.app");
+    const next = join(stage, appName);
     try {
       if (pin) {
-        run("/bin/cp", "-cR", resolve("dist/mac/nimis.app"), next);
+        run("/bin/cp", "-cR", resolve("dist/mac", appName), next);
         validate(next, commit);
         // Older updaters could silently replace this app with an ad hoc build.
         if (!present(join(resources(next), "scripts/mac-signing.mjs")))
@@ -149,14 +148,14 @@ if (mode === "apply") {
         verifySigner(next, pin);
       }
       if (mode === "install") {
-        if (present(target)) throw Error("Destination changed during install");
-        renameSync(next, target);
+        if (findInstallation(roots)) throw Error("Destination changed during install");
+        publish(next, target);
         console.log("Installed", target);
       } else {
         const helper = join(stage, "apply.mjs");
         copyFileSync(import.meta.filename, helper);
-        copyFileSync(join(import.meta.dirname, "mac-update.mjs"), join(stage, "mac-update.mjs"));
-        copyFileSync(join(import.meta.dirname, "mac-signing.mjs"), join(stage, "mac-signing.mjs"));
+        for (const file of ["mac-app.mjs", "mac-update.mjs", "mac-signing.mjs"])
+          copyFileSync(join(import.meta.dirname, file), join(stage, file));
         const signedSeal = pin ? buildSeal(next, pin) : "";
         const child = spawn(process.execPath, [helper, "apply", root, waitPid, id, commit, installed, signedSeal, target, before], {
           detached: true, cwd: stage, stdio: ["ignore", "inherit", "inherit", "ipc"],

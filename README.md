@@ -105,11 +105,12 @@ Use a dedicated local signing identity for this Mac. macOS can recognize updates
 
 Run `npm ci` in a trusted clean checkout containing the signing changes.
 
-- **New installation** — Run `npm run install:mac`. It creates `/Applications/nimis.app`, using `~/Applications` if necessary, and refuses to overwrite an existing app. Quit any previous desktop instance normally, then open the installed app in Finder.
+- **New installation** — Run `npm run install:mac`. It creates `/Applications/Nimis.app`, using `~/Applications` if necessary, and refuses to overwrite an existing app. Quit any previous desktop instance normally, then open the installed app in Finder.
+- **Existing signed `nimis.app`** — An approved rebuild from this version replaces the app in its current Applications folder as `Nimis.app`. Run `npm run relaunch -- main` from an updated checkout once the change lands for a one-step migration. In-app updates use the running version’s scripts, so the old updater first installs the new code as `nimis.app`. Rebuild and relaunch again with the new updater to change the filename. A same-code restart keeps the current spelling. Rebuilding an older signed branch that lacks filename support returns the app to `nimis.app` so its bundled updater can still restart it. Keep the existing signing identity and profile. Resolve duplicate installs in either Applications folder before updating, especially on case-sensitive volumes where the old updater only checks the lowercase name.
 - **Existing ad hoc installation** — Once the changes are on your remote, use `npm run relaunch -- main` (or the trusted remote branch containing them) from the updated checkout. The old app’s updater still signs ad hoc. Keep the existing app and profile in place. Expect to approve Desktop and possibly other permissions again on the first transition.
 - **Later updates** — Use a branch containing the signing changes. Missing configuration, an unavailable key or a different installed signer stops replacement. A same-code restart needs no key. Back up the identity securely. Losing, expiring or replacing the certificate requires deliberate migration and may require new grants. Changing the pin alone cannot rotate an installed identity. Avoid older CLI checkouts that lack these checks.
 
-**Live verification** — After migration, exercise a Desktop worktree. Save the output of `codesign -d -r- /Applications/nimis.app` and `codesign -d -vvv /Applications/nimis.app` (adjust the path if needed). Relaunch into a different trusted commit and repeat. Expect a different CDHash, the same identifier and leaf fingerprint in the requirement, successful `codesign --verify --deep --strict /Applications/nimis.app`, and Desktop access without another prompt. Test the real worktree operation because macOS may attribute access to another process. No script edits privacy settings.
+**Live verification** — After migration, exercise a Desktop worktree. Save the output of `codesign -d -r- /Applications/Nimis.app` and `codesign -d -vvv /Applications/Nimis.app` (adjust the path if needed). Relaunch into a different trusted commit and repeat. Expect a different CDHash, the same identifier and leaf fingerprint in the requirement, successful `codesign --verify --deep --strict /Applications/Nimis.app`, and Desktop access without another prompt. Test the real worktree operation because macOS may attribute access to another process. No script edits privacy settings.
 
 Settings, threads and paired devices stay in the existing profile under `~/Library/Application Support/nimis`. Launching from Finder loads the login shell’s PATH. Keep Node, npm, Git and your agent CLIs installed for builds and agent work.
 
@@ -124,7 +125,7 @@ Settings, `relaunch_nimis` and `npm run relaunch` build in private slots, stage 
 | `npm run typecheck` | Check TypeScript across the app. |
 | `npm test` | Run the Vitest suite. |
 | `node --test test/mac*.test.mjs` | Exercise macOS signing, replacement and rollback in temporary directories with mocked launches. |
-| `npm run package:mac` | Build and sign `dist/mac/nimis.app` without installing it. |
+| `npm run package:mac` | Build and sign `dist/mac/Nimis.app` without installing it. |
 | `npm run build` | Build the desktop app into `out/`. |
 | `npm run relaunch -- my-branch` | Build a remote branch in `~/.nimis/app` and restart nimis using your existing database. |
 
