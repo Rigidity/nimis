@@ -1,3 +1,4 @@
+import { useCodexModels } from "./codexModels";
 import { AlertCircle, Bot, ChevronRight, CircleStop, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, XCircle, type LucideIcon } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -610,6 +611,7 @@ const ItemList = memo(function ItemList({
   settingUp?: boolean;
   lastSetupKey?: string;
 }) {
+  const codexModels = useCodexModels();
   return items.slice(from).map((item, i) => {
     const index = from + i;
     switch (item.kind) {
@@ -676,7 +678,7 @@ const ItemList = memo(function ItemList({
             <span className="flex items-center gap-1.5">
               <RotateCcw className="size-3.25" />
               New session · {providerLabel(item.provider)}
-              {item.model ? ` · ${modelLabel(item.model)}` : ""}
+              {item.model ? ` · ${modelLabel(item.model, codexModels)}` : ""}
             </span>
             <div className="h-px flex-1 bg-border" />
           </div>

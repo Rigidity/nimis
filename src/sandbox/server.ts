@@ -173,6 +173,11 @@ const readAloud = args.fake
   ? new FakeReadAloud(emitReadAloud, undefined, args["read-aloud-fail"])
   : new KokoroReadAloud({ modelsDir: join(dir, "models", "read-aloud"), emit: emitReadAloud });
 const handlers = createHandlers(backend, {
+  codexModels: args.fake ? async () => [
+    { value: "gpt-6.4-astra", label: "GPT-6.4-Astra" },
+    { value: "gpt-6.2-sol", label: "GPT-6.2-Sol" },
+    { value: "gpt-6-luna", label: "GPT-6-Luna" },
+  ] : undefined,
   // Browsers can't open a native folder picker; the HTTP bridge asks for a path and passes it to addProject.
   pickDirectory: async () => null,
   // Don't open Finder windows on the host from a test browser.

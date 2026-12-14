@@ -1,3 +1,4 @@
+import { CodexModels, useModelDiscovery, useCodexModels } from "./codexModels";
 import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, FileDiff, FileText, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, MessageSquare, MessageSquarePlus, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, Volume2, X } from "lucide-react";
 import { type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -254,7 +255,7 @@ function ModelEffortMenu(props: {
   onEffortChange: (effort: EffortLevel) => void;
   providers?: readonly ProviderId[];
 }) {
-  const summary = `${modelLabel(props.model)} · ${effortLabel(props.effort)}`;
+  const summary = `${modelLabel(props.model, useCodexModels())} · ${effortLabel(props.effort)}`;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -285,7 +286,7 @@ function ModelEffortMenu(props: {
  * that isn't listed (set before the list changed) selectable under its provider.
  */
 function ModelRadioGroups({ value, onChange, providers = PROVIDER_IDS }: { value: string; onChange: (model: string) => void; providers?: readonly ProviderId[] }) {
-  return modelGroups(value, providers).map(({ provider, models }, i) => {
+  return modelGroups(value, providers, useCodexModels()).map(({ provider, models }, i) => {
     return (
       <Fragment key={provider}>
         {i > 0 && <DropdownMenuSeparator />}
@@ -776,6 +777,7 @@ function Logo({ className }: { className?: string }) {
 
 export function App() {
   const { projects: allProjects, threads, approvals, titling, compacting, tasks, settings, usage, templates, setSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
+  const codexModels = useModelDiscovery(settings?.providers.includes("codex") ?? false);
   useReadAloudCleanup(threads, settings);
   const sidebar = useSidebarWidth();
   const [view, setView] = useState<View>({ kind: "empty" });
@@ -1269,6 +1271,7 @@ export function App() {
       </aside>
       </Profiler>
 
+      <CodexModels.Provider value={codexModels}>
       <ThreadNavContext.Provider value={threadNav}>
       <Profiler id="main" onRender={onProfilerRender}>
       <main ref={main} className={cn("relative flex min-w-0 flex-1 flex-col", !showMain && "hidden")}>
@@ -1406,6 +1409,7 @@ export function App() {
         openUsageHistory={() => setView({ kind: "usage-history" })}
       />
       </Profiler>
+      </CodexModels.Provider>
     </div>
   );
 }
@@ -1627,6 +1631,7 @@ const ThreadView = memo(function ThreadView({
   /** The snippets offered in the thread's project. */
   snippets: PromptTemplate[];
 }) {
+  const codexModels = useCodexModels();
   const { events, loaded } = useThreadEvents(thread.id, showError);
   // The replies it can be forked after; the latest is what the header's Fork forks from.
   const { forkSeqs, latestForkPoint } = useMemo(() => {
@@ -1845,7 +1850,7 @@ const ThreadView = memo(function ThreadView({
             {thread.model && (
               <span className="flex items-center gap-1.5" title="Model">
                 <Cpu />
-                {modelLabel(thread.model)}
+                {modelLabel(thread.model, codexModels)}
               </span>
             )}
             {/* On a plan, usage is measured against limits rather than in dollars. */}

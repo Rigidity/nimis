@@ -1,3 +1,4 @@
+import { useCodexModels } from "./codexModels";
 import { Brain, Info, Shield, TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
@@ -21,7 +22,7 @@ export function EffortSelect(props: { value: EffortLevel; onChange: (effort: Eff
 
 /** The models of `providers` (the ones the user has turned on), by provider when there's more than one. */
 export function ModelSelect({ label = "Model", providers, ...props }: { value: string; onChange: (model: string) => void; label?: string; providers: readonly ProviderId[] }) {
-  return <OptionSelect label={label} options={modelOptions(props.value, providers)} {...props} />;
+  return <OptionSelect label={label} options={modelOptions(props.value, providers, useCodexModels())} {...props} />;
 }
 
 export function FormPage({ title, subtitle, children }: { title: string; subtitle: ReactNode; children: ReactNode }) {

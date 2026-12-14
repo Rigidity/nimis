@@ -23,6 +23,7 @@ import type {
   SpeechContext,
   SpeechModel,
 } from "@shared/types";
+import { cachedCodexModels } from "./codex/models";
 import type { Backend } from "./backend";
 import { decodePcm16 } from "@shared/pcm";
 import { openCommand, type OpenCommand } from "./openIn";
@@ -35,6 +36,8 @@ import type { LoopSample, MainPerfStats, PerfProcess } from "@shared/perf";
 
 /** What differs between hosts: the Electron app uses native dialogs, the browser sandbox does not. */
 export interface HostServices {
+  /** The fake sandbox supplies its own catalog. */
+  codexModels?: () => Promise<import("@shared/providers").ModelChoice[]>;
   pickDirectory(): Promise<string | null>;
   openPath(path: string): Promise<void>;
   /** Starts the process that opens a folder in an editor or terminal (see openIn.ts). */
@@ -101,6 +104,7 @@ export type Handlers = { [K in Exclude<keyof NimisApi, "onEvent">]: (...args: Pa
  */
 export function createHandlers(backend: Backend, host: HostServices): Handlers {
   const perf = new LoopSampler();
+  const codexModels = cachedCodexModels(host.codexModels);
   return {
     listProjects: () => backend.listProjects(),
     addProject: async (path?: string) => {
@@ -194,7 +198,14 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     runScheduleNow: (id: string) => backend.runScheduleNow(id),
 
     getSettings: () => backend.getSettings(),
-    providerStatus: () => backend.providerStatus(),
+    providerStatus: async (includeModels) => {
+      const status = backend.providerStatus();
+      const codex = status.find((s) => s.provider === "codex");
+      if (includeModels === true && codex?.installed && backend.getSettings().providers.includes("codex")) {
+        codex.models = await codexModels();
+      }
+      return status;
+    },
     updateSettings: async (patch: Partial<Settings>) => {
       const settings = await backend.updateSettings(patch);
       if (patch.readAloud === false && !backend.getSettings().readAloud) host.readAloud?.reset();

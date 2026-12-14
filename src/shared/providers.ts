@@ -141,24 +141,25 @@ export function allModels(): ModelChoice[] {
  * when no provider lists it (set before the list changed, say): it goes with the provider it belongs
  * to (see providerOfModel), or the first one shown.
  */
-export function modelGroups(current: string | null, providers: readonly ProviderId[] = PROVIDER_IDS): { provider: ProviderId; models: ModelChoice[] }[] {
-  const unlisted = current && !listingProvider(current) ? current : null;
+export function modelGroups(current: string | null, providers: readonly ProviderId[] = PROVIDER_IDS, codexModels?: ModelChoice[]): { provider: ProviderId; models: ModelChoice[] }[] {
+  const choices = (id: ProviderId) => id === "codex" && codexModels?.length ? codexModels : PROVIDERS[id].models;
+  const unlisted = current && !PROVIDER_IDS.some((id) => choices(id).some((m) => m.value === current)) ? current : null;
   const owner = providerOfModel(unlisted);
   const home = providers.includes(owner) ? owner : providers[0];
   return providers.map((provider) => ({
     provider,
-    models: [...PROVIDERS[provider].models, ...(unlisted && provider === home ? [{ value: unlisted, label: unlisted }] : [])],
+    models: [...choices(provider), ...(unlisted && provider === home ? [{ value: unlisted, label: unlisted }] : [])],
   }));
 }
 
 /** modelGroups as one list for a select, each named with its agent when there's more than one ("Codex · GPT-5.5"). */
-export function modelOptions(current: string | null, providers: readonly ProviderId[] = PROVIDER_IDS): ModelChoice[] {
-  return modelGroups(current, providers).flatMap(({ provider, models }) =>
+export function modelOptions(current: string | null, providers: readonly ProviderId[] = PROVIDER_IDS, codexModels?: ModelChoice[]): ModelChoice[] {
+  return modelGroups(current, providers, codexModels).flatMap(({ provider, models }) =>
     models.map(({ value, label }) => ({ value, label: providers.length > 1 ? `${agentName(provider)} · ${label}` : label })),
   );
 }
 
 /** A readable name for a model id, falling back to the id itself. */
-export function modelLabel(id: string): string {
-  return allModels().find((m) => m.value === id)?.label ?? id;
+export function modelLabel(id: string, codexModels?: ModelChoice[]): string {
+  return codexModels?.find((m) => m.value === id)?.label ?? allModels().find((m) => m.value === id)?.label ?? id;
 }

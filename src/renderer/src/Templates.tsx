@@ -1,3 +1,4 @@
+import { useCodexModels } from "./codexModels";
 // Templates and snippets: the new-thread composer's template menu, the thread composer's snippet
 // menu, the dialog that fills in a template's {{placeholders}}, and the Settings card that edits them.
 
@@ -285,6 +286,7 @@ const KEEP = "__keep";
 const ALL_PROJECTS = "__all";
 
 function TemplateEditor({ id, initial, projects, providers, onClose }: { id: string | null; initial: TemplateInput; projects: Project[]; providers: readonly ProviderId[]; onClose: () => void }) {
+  const codexModels = useCodexModels();
   const [draft, setDraft] = useState<TemplateInput>(initial);
   const [saving, setSaving] = useState(false);
   const set = <K extends keyof TemplateInput>(key: K, value: TemplateInput[K]) => setDraft((d) => ({ ...d, [key]: value }));
@@ -362,7 +364,7 @@ function TemplateEditor({ id, initial, projects, providers, onClose }: { id: str
             <div className="grid grid-cols-2 gap-3">
               {preset("Where it runs", draft.workspace, WORKSPACES, (v) => set("workspace", v))}
               {preset("Permission mode", draft.permissionMode, PERMISSION_MODES, (v) => set("permissionMode", v))}
-              {preset("Model", draft.model, modelOptions(draft.model, providers), (v) => set("model", v))}
+              {preset("Model", draft.model, modelOptions(draft.model, providers, codexModels), (v) => set("model", v))}
               {preset("Reasoning effort", draft.effort, EFFORT_LEVELS, (v) => set("effort", v))}
             </div>
           )}
