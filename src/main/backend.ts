@@ -42,6 +42,7 @@ import {
   DEFAULT_SETTLE_MERGED,
   cleanupDueAt,
   BYPASS_ASKS,
+  RELAUNCH_POLICIES,
   VOICE_MODELS,
   DEFAULT_SNOOZE_MINUTES,
   MAX_SNOOZE_MINUTES,
@@ -383,6 +384,7 @@ export const DEFAULT_SETTINGS: Settings = {
   utilityModel: PROVIDERS[DEFAULT_PROVIDER].utilityModel,
   defaultPermissionMode: "default",
   bypassAsks: "ask",
+  relaunchPolicy: "ask",
   defaultEffort: "medium",
   autoTitle: true,
   collapseToolCalls: true,
@@ -557,7 +559,7 @@ export class Backend {
    * user's messages each stands for (more than one for a resume nudge). The thread is busy until this
    * is empty; a session may answer several queued messages with one result.
    */
-  private pending = new Map<string, Pick<Unanswered, "uuid" | "userMessages">[]>();
+  private pending = new Map<string, (Pick<Unanswered, "uuid" | "userMessages"> & { restartRequested?: "available" | "claimed" })[]>();
   /** Threads whose current turn the user stopped; their error result is expected, not a failure. */
   private interrupted = new Set<string>();
   /**
@@ -1408,6 +1410,7 @@ export class Backend {
     const providers = enabledProviders(settings.providers);
     return {
       ...settings,
+      relaunchPolicy: RELAUNCH_POLICIES.find(o => o.value === settings.relaunchPolicy)?.value ?? "ask",
       wakeAlarms: settings.wakeAlarms === true,
       providers,
       // "" meant "Claude Code's default", which is no longer offered. A model of a provider that's off gives way to one that's on.
@@ -1457,6 +1460,9 @@ export class Backend {
     if (patch.branchPrefix !== undefined && !(await isValidBranchPrefix(patch.branchPrefix))) {
       throw new Error(`"${patch.branchPrefix}" can't start a git branch name. Use something like "nimis/" or "yourname/".`);
     }
+    if (patch.relaunchPolicy !== undefined && !RELAUNCH_POLICIES.some(o => o.value === patch.relaunchPolicy)) {
+      throw new Error("Unknown automatic relaunch policy.");
+    }
     if (patch.bypassAsks !== undefined && !BYPASS_ASKS.some((o) => o.value === patch.bypassAsks)) {
       throw new Error(`"${patch.bypassAsks}" isn't one of the choices for calls asked about in bypass mode.`);
     }
@@ -1496,6 +1502,9 @@ export class Backend {
     }
     for (const [key, value] of Object.entries(patch)) {
       if (key in DEFAULT_SETTINGS) this.store.setSetting(key, value);
+    }
+    if (patch.relaunchPolicy && patch.relaunchPolicy !== "assistant") {
+      for (const messages of this.pending.values()) for (const message of messages) delete message.restartRequested;
     }
     if (rotation !== undefined || patch.providers) this.rotation?.controller.abort();
     if (typeof patch.readAloud === "boolean") this.emit({ type: "read-aloud-enabled", enabled: patch.readAloud });
@@ -2329,6 +2338,11 @@ export class Backend {
     await setup.done;
   }
 
+  /** Only direct UI input can authorize a restart. Schedules can also send without a fromThread. */
+  sendUserMessage(threadId: string, text: string, uploads?: AttachmentUpload[]): void {
+    this.deliverMessage(threadId, text, { uploads, unsnooze: true, direct: true });
+  }
+
   /**
    * Sends a message, or queues it while the thread is busy. It's also queued behind messages already
    * waiting (one held for editing, say), unless the queue is paused: then it goes straight away.
@@ -2343,7 +2357,7 @@ export class Backend {
    * See sendMessage. `unsnooze` brings a snoozed thread back. Returns the uuid the message is (or,
    * from the queue, will be) sent as, or null for an empty one.
    */
-  private deliverMessage(threadId: string, text: string, how: { fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean }): string | null {
+  private deliverMessage(threadId: string, text: string, how: { fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; direct?: boolean }): string | null {
     const { fromThread, uploads } = how;
     const thread = this.mustThread(threadId);
     this.checkCanSend(thread);
@@ -2352,6 +2366,9 @@ export class Backend {
     if (isCompactCommand(trimmed) && !capabilities(thread.provider).compact) throw new Error(`${providerLabel(thread.provider)} threads can't be compacted.`);
     this.checkUsageStop(thread.provider, fromThread);
     const attachments = saveAttachments(this.images, threadId, uploads);
+    if (thread.assistant && how.direct) {
+      for (const message of this.pending.get(threadId) ?? []) delete message.restartRequested;
+    }
     // Writing to a settled thread means you're back on it, and to one about to settle, that it isn't
     // done, even if the message waits in the queue.
     this.cancelSettleAfterTurn(threadId);
@@ -2368,7 +2385,13 @@ export class Backend {
       this.drainQueue(threadId);
       return id;
     }
-    return this.sendNow(threadId, trimmed, attachments);
+    // Only immediate delivery can authorize this turn. Never persist permission in a queue or transcript.
+    const explicit = how.direct && thread.assistant && thread.status === "idle" && !attachments.length
+      && /^relaunch nimis$/i.test(trimmed) && this.getSettings().relaunchPolicy === "assistant";
+    const uuid = this.sendNow(threadId, trimmed, attachments);
+    const pending = this.pending.get(threadId);
+    if (explicit && pending?.length === 1 && pending[0].uuid === uuid) pending[0].restartRequested = "available";
+    return uuid;
   }
 
   /** Throws if a message can't be sent to the thread now. */
@@ -3263,6 +3286,7 @@ export class Backend {
 
   /** `fromThread` is the thread whose agent stops it, if one does. */
   async interruptThread(threadId: string, fromThread?: string): Promise<void> {
+    for (const message of this.pending.get(threadId) ?? []) delete message.restartRequested;
     const stoppingGoal = this.goals.stopOwned(threadId);
     if (stoppingGoal) void stoppingGoal.catch(error => console.warn("Could not stop goal workers", error));
     if (this.goals.worker(threadId)) {
@@ -4271,7 +4295,7 @@ export class Backend {
 
   /**
    * Restarts nimis for thread `threadId`'s relaunch tool (see mcp.ts), into `target`: builds it first,
-   * with everything still running, then asks the user, in any permission mode, and quits into it.
+   * then applies the relaunch policy independently of the thread’s permission mode.
    * Returns what to tell the thread when nothing was relaunched; throws if it can't be. When nimis does
    * quit, the thread is resumed in the new one like any other, and told how the relaunch went.
    * `toolUseId` is the call's, so the approval shows on it.
@@ -4279,35 +4303,50 @@ export class Backend {
   async relaunchApp(threadId: string, target: RelaunchTarget, toolUseId: string, signal: AbortSignal): Promise<string> {
     const relauncher = this.options.relauncher;
     if (!relauncher) throw new Error("This Nimis can't relaunch itself (it isn't the desktop app).");
-    this.mustThread(threadId);
+    const thread = this.mustThread(threadId);
+    const blocked = "Not relaunched: automatic relaunches are disabled in Settings.";
+    const policy = this.getSettings().relaunchPolicy;
+    if (policy === "never") return blocked;
+    const pending = this.pending.get(threadId);
+    const request = pending?.length === 1 && pending[0].restartRequested === "available" ? pending[0] : undefined;
+    if (request) request.restartRequested = "claimed";
     if (target.kind === "worktree") target = { kind: "worktree", path: projectPath(target.path) };
     // The turn may be stopped while it builds without the call hearing of it: then nobody is waiting for the answer.
     const inTurn = this.inTurn(threadId);
     const prepared = await relauncher.prepare(target);
     if (signal.aborted || this.quitting || !this.store.getThread(threadId) || (inTurn && !this.inTurn(threadId))) return "Not relaunched: the call was cancelled.";
-    const working = this.listThreads().filter((t) => t.id !== threadId && isBusy(t.status)).length;
-    const resumes = this.getSettings().resumeOnLaunch;
-    const effect =
-      `Every thread's session stops, this one's included. ${working === 0 ? "No other thread is working" : `${working} other ${working === 1 ? "thread is" : "threads are"} working`}` +
-      (resumes
-        ? "; a turn that's cut off carries on once Nimis is back, and approvals still waiting are asked again then."
-        : "; resuming after a restart is off in Settings, so a turn that's cut off stops until it's sent a message.") +
-      " If the new code doesn't start, Nimis starts the code it runs now again." +
-      (prepared.migrates
-        ? ` The new code changes Nimis's database (${prepared.migrates} ${prepared.migrates === 1 ? "change" : "changes"}) as it starts, and those stay if Nimis goes back to the code it runs now.`
-        : "");
-    const decision = await this.requestApproval(
-      threadId,
-      RELAUNCH_TOOL,
-      { relaunchInto: prepared.label, effect, ...(prepared.warning ? { warning: prepared.warning } : {}) },
-      toolUseId,
-      "Relaunching Nimis stops every thread's session." +
-        (prepared.built?.macSeal
-          ? ` This signs commit ${prepared.built.commit.slice(0, 7)} with your local Nimis identity. Only approve code you trust with Nimis’s permissions.`
-          : ""),
-      signal,
-    );
-    if (!decision.allow) return "Not relaunched: the user didn't approve it. Nothing changed.";
+    const settings = this.getSettings();
+    if (settings.relaunchPolicy === "never") return blocked;
+    const automatic = policy === "assistant" && settings.relaunchPolicy === "assistant" && thread.assistant
+      && request?.restartRequested === "claimed" && this.pending.get(threadId) === pending && !this.interrupted.has(threadId)
+      && target.kind === "current" && !prepared.built && !prepared.warning && !prepared.migrates;
+    if (!automatic) {
+      const working = this.listThreads().filter((t) => t.id !== threadId && isBusy(t.status)).length;
+      const resumes = settings.resumeOnLaunch;
+      const effect =
+        `Every thread's session stops, this one's included. ${working === 0 ? "No other thread is working" : `${working} other ${working === 1 ? "thread is" : "threads are"} working`}` +
+        (resumes
+          ? "; a turn that's cut off carries on once Nimis is back, and approvals still waiting are asked again then."
+          : "; resuming after a restart is off in Settings, so a turn that's cut off stops until it's sent a message.") +
+        " If the new code doesn't start, Nimis starts the code it runs now again." +
+        (prepared.migrates
+          ? ` The new code changes Nimis's database (${prepared.migrates} ${prepared.migrates === 1 ? "change" : "changes"}) as it starts, and those stay if Nimis goes back to the code it runs now.`
+          : "");
+      const decision = await this.requestApproval(
+        threadId,
+        RELAUNCH_TOOL,
+        { relaunchInto: prepared.label, effect, ...(prepared.warning ? { warning: prepared.warning } : {}) },
+        toolUseId,
+        "Relaunching Nimis stops every thread's session." +
+          (prepared.built?.macSeal
+            ? ` This signs commit ${prepared.built.commit.slice(0, 7)} with your local Nimis identity. Only approve code you trust with Nimis’s permissions.`
+            : ""),
+        signal,
+      );
+      if (!decision.allow) return "Not relaunched: the user didn't approve it. Nothing changed.";
+      if (this.getSettings().relaunchPolicy === "never") return blocked;
+    }
+    if (signal.aborted) return "Not relaunched: the call was cancelled.";
     if (this.quitting || !this.store.getThread(threadId)) return "Not relaunched: Nimis is already quitting.";
     // Kept before quitting, so the resumed thread hears what happened.
     const id = randomUUID();

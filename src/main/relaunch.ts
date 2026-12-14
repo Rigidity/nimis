@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import type { RelaunchInfo, RelaunchState } from "@shared/types";
 import { APPLIED_MIGRATIONS_KEY, migrationHash } from "./db";
+import { confirmCliRelaunch } from "./confirmCliRelaunch";
 import { findCommand } from "./commands";
 import { checkoutRoot, git, realPath } from "./git";
 
@@ -535,6 +536,19 @@ export async function describeCheckout(root: string, dir: string): Promise<{ sou
   }
 }
 
+// A CLI caller has no assistant identity. Never accept permission from argv, stdin or the environment.
+function checkCliPolicy(file: string): void {
+  if (!existsSync(file)) return;
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").get()) return;
+    const row = db.prepare("SELECT value FROM settings WHERE key = 'relaunchPolicy'").get();
+    if (row && JSON.parse(String(row.value)) === "never") throw new Error("Automatic relaunches are disabled in Settings.");
+  } finally {
+    db.close();
+  }
+}
+
 export interface RelaunchFromCliOptions {
   root: string;
   source: string;
@@ -546,6 +560,7 @@ export interface RelaunchFromCliOptions {
   /** How long to wait for the running nimis to quit before saying the new one starts when it does. */
   quitTimeoutMs?: number;
   /** Overrides for tests. */
+  verify?: typeof verifyBuild;
   build?: (o: BuildOptions) => Promise<BuiltApp>;
   launch?: (root: string, dir: string, pid: number | null) => void;
   processesUsing?: (file: string) => Promise<number[] | null>;
@@ -559,6 +574,7 @@ export interface RelaunchFromCliOptions {
  * existed, say) has to be quit by hand first, or two would share the database.
  */
 export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> {
+  checkCliPolicy(o.database);
   const findOpeners = o.processesUsing ?? processesUsing;
   // Checked before building as well, so a missing lsof doesn't cost a whole build first.
   if (!(await findOpeners(o.database)) && existsSync(o.database)) {
@@ -574,9 +590,23 @@ export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> 
   });
   o.log(`\nBuilt ${o.branch} at ${built.commit.slice(0, 7)} (${built.subject}) in ${built.dir}.`);
 
-  const warning = migrationWarning(built, readDatabaseState(o.database));
+  const database = readDatabaseState(o.database);
+  const warning = migrationWarning(built, database);
+  const migrations = (built.migrations?.length ?? 0) - database.version;
   if (warning && !o.force) throw new Error(`${warning}\nRun again with --force to relaunch anyway.`);
 
+  checkCliPolicy(o.database);
+  const message = [
+    "Every thread’s session will stop.",
+    built.macSeal && "This signs the build with your local Nimis identity. Only approve code you trust with Nimis’s permissions.",
+    migrations > 0 && `Database changes on startup: ${migrations}. These persist even if Nimis rolls back.`,
+    warning,
+    `Commit: ${built.commit}`,
+    `Branch: ${built.branch}`,
+  ].filter(Boolean).join("\n\n");
+  if (!(await confirmCliRelaunch(message))) {
+    throw new Error("Relaunch wasn't confirmed. Use Settings if a graphical prompt isn't available.");
+  }
   // Checked now, after the build, since nimis may have been started or quit meanwhile.
   const recorded = readPidFile(o.root);
   const openers = await findOpeners(o.database);
@@ -606,9 +636,20 @@ export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> 
     );
   }
 
-  if (o.launch) o.launch(o.root, built.dir, running?.pid ?? null);
-  else await launchWhenExited(o.root, built.dir, running?.pid ?? null, { commit: built.commit, macSeal: built.macSeal, fallback: process.platform === "darwin" ? running?.dir : undefined });
-  recordLaunch(o.root, built);
+  // macOS locks and checks the approved seal while staging. Other platforms run the slot
+  // directly, so hold the build lock from final verification until the handoff is recorded.
+  const unlock = process.platform === "darwin" ? undefined : lockRunFolder(o.root);
+  try {
+    await (o.verify ?? verifyBuild)(built);
+    checkCliPolicy(o.database);
+    const latest = migrationWarning(built, readDatabaseState(o.database));
+    if (latest && latest !== warning) throw new Error(latest);
+    if (o.launch) o.launch(o.root, built.dir, running?.pid ?? null);
+    else await launchWhenExited(o.root, built.dir, running?.pid ?? null, { commit: built.commit, macSeal: built.macSeal, fallback: process.platform === "darwin" ? running?.dir : undefined });
+    recordLaunch(o.root, built);
+  } finally {
+    unlock?.();
+  }
   if (!running) {
     o.log("Started Nimis.");
     return;

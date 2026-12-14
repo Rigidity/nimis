@@ -126,7 +126,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     assistantFolder: async () => backend.assistantFolder(),
     testNotification: (topic: string, token: string) => backend.testNotification(topic, token),
     startNewSession: (threadId: string, model?: string) => backend.startNewSession(threadId, model),
-    sendMessage: (threadId: string, text: string, attachments?: AttachmentUpload[]) => backend.sendMessage(threadId, text, undefined, attachments),
+    sendMessage: (threadId: string, text: string, attachments?: AttachmentUpload[]) => backend.sendUserMessage(threadId, text, attachments),
     getQueue: (threadId: string) => backend.getQueue(threadId),
     updateQueuedMessage: (id: string, patch: QueuedMessagePatch) => backend.updateQueuedMessage(id, patch),
     removeQueuedMessage: (id: string) => backend.removeQueuedMessage(id),

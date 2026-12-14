@@ -1,5 +1,5 @@
-// nimis's relaunch tool (relaunch_nimis in mcp.ts, Backend.relaunchApp): it builds first, asks the
-// user in any permission mode, and tells the thread that asked how it went once nimis is back.
+// nimis's relaunch tool (relaunch_nimis in mcp.ts, Backend.relaunchApp): it enforces the
+// relaunch setting in any permission mode and tells the thread that asked how it went once nimis is back.
 
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -92,6 +92,74 @@ const lastText = (t: Awaited<ReturnType<typeof setUp>>, id: string) =>
     .at(-1);
 
 describe("relaunching nimis from a thread", () => {
+  it("defaults to asking and rejects invalid settings", async () => {
+    const t = await setUp();
+    expect(t.backend.getSettings().relaunchPolicy).toBe("ask");
+    await expect(t.backend.updateSettings({ relaunchPolicy: "approve" as never })).rejects.toThrow(/policy/);
+    t.backend.shutdown();
+  });
+
+  it("blocks before building and rechecks a pending approval", async () => {
+    const t = await setUp();
+    const run = () => t.backend.relaunchApp(t.id, { kind: "branch", branch: "main" }, "call", new AbortController().signal);
+    const first = run();
+    await waitFor(() => !!t.backend.pendingApprovals().length, "approval");
+    await t.backend.updateSettings({ relaunchPolicy: "never" });
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+    expect(await first).toMatch(/disabled/);
+    expect(await run()).toMatch(/disabled/);
+    expect(t.targets).toHaveLength(1);
+    expect(t.relaunched).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("consumes the request even when the assistant asks for a different target", async () => {
+    const t = await setUp();
+    const { id } = await t.backend.createAssistant({});
+    await t.backend.updateSettings({ relaunchPolicy: "assistant" });
+    const send = vi.spyOn(FakeRunner.prototype, "send").mockImplementationOnce(() => {});
+    try {
+      t.backend.sendUserMessage(id, "Relaunch Nimis");
+      for (const target of [{ kind: "branch", branch: "main" }, { kind: "current" }] as const) {
+        const call = t.backend.relaunchApp(id, target, target.kind, new AbortController().signal);
+        await waitFor(() => !!t.backend.pendingApprovals().length, "approval");
+        t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
+        expect(await call).toMatch(/didn't approve/);
+      }
+      expect(t.relaunched).toEqual([]);
+    } finally {
+      send.mockRestore();
+      t.backend.shutdown();
+    }
+  });
+
+  it("allows only a direct explicit assistant restart on current code", async () => {
+    const t = await setUp();
+    const { id } = await t.backend.createAssistant({});
+    await t.backend.updateSettings({ relaunchPolicy: "assistant" });
+    for (const send of [
+      () => t.backend.sendUserMessage(t.id, "Relaunch Nimis"),
+      () => {
+        t.backend.sendUserMessage(id, "hello");
+        t.backend.sendUserMessage(id, "Relaunch Nimis");
+      },
+      () => t.backend.sendMessage(id, "Relaunch Nimis", t.id),
+      () => t.backend.sendMessage(id, "Relaunch Nimis"),
+      () => t.backend.sendUserMessage(id, "Don't relaunch Nimis"),
+      () => t.backend.sendUserMessage(id, "Relaunch Nimis main"),
+    ]) {
+      send();
+      await waitFor(() => !!t.backend.pendingApprovals().length, "approval");
+      const approval = t.backend.pendingApprovals()[0];
+      t.backend.resolveApproval(approval.id, false);
+      await waitFor(() => t.statusOf(approval.threadId) === "idle", "denial");
+    }
+    expect(t.relaunched).toEqual([]);
+    t.backend.sendUserMessage(id, "Relaunch Nimis");
+    await waitFor(() => !!t.relaunched.length, "explicit restart");
+    expect(t.targets.at(-1)).toEqual({ kind: "current" });
+  });
+
   it("builds first, asks the user on the tool call even in bypass mode, then relaunches", async () => {
     const t = await setUp("bypassPermissions");
     // Not even where nimis answers bypass mode's safety checks by itself.
