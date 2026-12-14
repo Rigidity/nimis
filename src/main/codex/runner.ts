@@ -88,7 +88,7 @@ function developerInstructions(thread: Thread, servers: ToolServer[]): string {
 
 /** Changed instructions, told to a session that was started with others. */
 export function restatement(instructions: string): string {
-  return `${NIMIS_NOTE} the instructions nimis gives you have changed since this session started. From now on, follow these in place of the earlier ones:\n\n${instructions}`;
+  return `${NIMIS_NOTE} the instructions Nimis gives you have changed since this session started. From now on, follow these in place of the earlier ones:\n\n${instructions}`;
 }
 
 /** An AgentToolResult as a dynamic tool call's response. */
@@ -509,7 +509,7 @@ export class CodexRunner implements AgentRunner {
       case "mcpServer/elicitation/request":
         return Promise.resolve({ action: "decline", content: null, _meta: null });
       default:
-        return Promise.reject(new CodexRpcError(`nimis doesn't handle ${method}.`, -32601));
+        return Promise.reject(new CodexRpcError(`Nimis doesn't handle ${method}.`, -32601));
     }
   }
 

@@ -1,5 +1,5 @@
 import { replyText, type StoredEvent } from "@shared/types";
-import { NIMIS_NOTE } from "./prActivity";
+import { isNimisNote, NIMIS_NOTE } from "@shared/watchNote";
 
 // A separate, ephemeral call. No turn on the assistant, access to its tools,
 // notes update, or synthetic user request for recovery to replay.
@@ -30,7 +30,7 @@ export function rotationInput(events: StoredEvent[], previous: string | undefine
       if (event.welcome) continue;
       hasMessage = true;
       if (event.attachments?.length || sensitive.test(event.text)) return null;
-      messages.push({ role: event.text.startsWith(NIMIS_NOTE) ? "notification" : "message", text: event.text });
+      messages.push({ role: isNimisNote(event.text) ? "notification" : "message", text: event.text });
     } else if (event.kind === "reply" && !event.agent) {
       for (const block of event.blocks) {
         if (block.type !== "tool") continue;

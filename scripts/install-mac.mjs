@@ -19,7 +19,7 @@ function destination() {
   if (smoke) return join(smoke, "nimis.app");
   const system = "/Applications/nimis.app";
   const local = join(homedir(), "Applications/nimis.app");
-  if (present(system) && present(local)) throw Error("Found two nimis installations. Resolve the duplicate first.");
+  if (present(system) && present(local)) throw Error("Found two Nimis installations. Resolve the duplicate first.");
   if (present(local)) return local;
   if (!present(system)) {
     try { accessSync("/Applications", constants.W_OK); }
@@ -110,7 +110,7 @@ if (mode === "apply") {
   try {
     const deadline = Date.now() + 120_000;
     while (+waitPid && alive(+waitPid)) {
-      if (Date.now() > deadline) throw Error("Previous nimis did not exit. Update cancelled.");
+      if (Date.now() > deadline) throw Error("Previous Nimis did not exit. Update cancelled.");
       await sleep(200);
     }
     const stage = import.meta.dirname;

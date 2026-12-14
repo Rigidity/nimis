@@ -76,7 +76,7 @@ export function SchedulesView({
   return (
     <FormPage
       title="Schedules"
-      subtitle="Prompts nimis sends by itself: as a new thread each time, or as a message to a thread you pick. A run missed while nimis was closed happens once when it next starts."
+      subtitle="Prompts Nimis sends by itself: as a new thread each time, or as a message to a thread you pick. A run missed while Nimis was closed happens once when it next starts."
     >
       {editing === null ? (
         <div>

@@ -391,12 +391,12 @@ describe("resumed rows", () => {
   it("says when only background tasks were lost, and keeps them", () => {
     const [item] = buildItems(stored({ kind: "resumed", uuid: "n", covers: [], lostTasks: [task], turnEnded: true }));
     expect(item).toEqual({ kind: "resumed", key: "1", lostTasks: [task], turnEnded: true });
-    expect(resumedLabel(item as { lostTasks?: (typeof task)[]; turnEnded?: boolean })).toBe("nimis restarted, which ended this thread's background tasks, and picked it up again");
+    expect(resumedLabel(item as { lostTasks?: (typeof task)[]; turnEnded?: boolean })).toBe("Nimis restarted, which ended this thread's background tasks, and picked it up again");
   });
 
   it("says when a cut-off turn also lost background tasks", () => {
-    expect(resumedLabel({ lostTasks: [task] })).toBe("nimis restarted during this turn, which also ended its background tasks, and picked it up again");
-    expect(resumedLabel({})).toBe("nimis restarted during this turn and picked it up again");
+    expect(resumedLabel({ lostTasks: [task] })).toBe("Nimis restarted during this turn, which also ended its background tasks, and picked it up again");
+    expect(resumedLabel({})).toBe("Nimis restarted during this turn and picked it up again");
   });
 });
 

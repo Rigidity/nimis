@@ -304,7 +304,7 @@ describe("the assistant", () => {
     it("says it's working on a long turn, and sends the reply to the phone when it ends", async () => {
       const t = await setUp();
       const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
-      expect(await t.backend.askAssistant("slow", { waitMs: 100 })).toBe("Working on it. The answer will be in nimis.");
+      expect(await t.backend.askAssistant("slow", { waitMs: 100 })).toBe("Working on it. The answer will be in Nimis.");
       await waitFor(() => t.idle(assistant.id), "the slow turn");
       expect(t.sent).toEqual([]);
 

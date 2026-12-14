@@ -52,7 +52,7 @@ describe("linkTooltip", () => {
     expect(linkTooltip(link({ title: "Fix the parser", state: "open", role: "reviewing" }))).toEqual([
       "Pull request acme/app#12",
       "Fix the parser",
-      "Open · Reviewing · Linked by nimis",
+      "Open · Reviewing · Linked by Nimis",
     ]);
     expect(linkTooltip(link({ kind: "jira", ref: "CLD-9", url: "https://acme.atlassian.net/browse/CLD-9", source: "user" }))).toEqual([
       "Jira ticket CLD-9",
@@ -84,7 +84,7 @@ describe("prStatus", () => {
     expect(prStatusLines({ head: null, checks: null, failed: [], running: 0, review: null, unresolved: 0 })).toEqual([]);
     expect(prStatusLines({ ...pr, conflicts: true })).toEqual(["Conflicts with the base branch", "Checks failed: test", "Approved · 2 unresolved comments"]);
     expect(linkTooltip(link({ state: "open", pr })).slice(-2)).toEqual(["Checks failed: test", "Approved · 2 unresolved comments"]);
-    expect(linkTooltip(link({ state: "merged", pr })).at(-1)).toBe("Merged · Implementing · Linked by nimis");
+    expect(linkTooltip(link({ state: "merged", pr })).at(-1)).toBe("Merged · Implementing · Linked by Nimis");
   });
 });
 

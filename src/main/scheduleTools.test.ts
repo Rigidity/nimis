@@ -94,7 +94,7 @@ it("checks actual target mode on create, update, resume, manual and timer runs",
   await expect(t.call("set_schedule_paused", { ...revision(paused), paused: false })).rejects.toThrow(/permissions/);
   t.store.updateThread(threadId, { permissionMode: "default" });
   await t.call("run_schedule_now", revision(paused));
-  expect(JSON.stringify(t.backend.getEvents(threadId))).toContain("Sent by another nimis thread, id " + t.owner);
+  expect(JSON.stringify(t.backend.getEvents(threadId))).toContain("Sent by another Nimis thread, id " + t.owner);
 });
 
 it("protects UI and other owners' definitions and redacts native names, prompts and errors", async () => {

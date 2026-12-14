@@ -113,7 +113,7 @@ export class KokoroReadAloud implements ReadAloudEngine {
   speak(text: string, voice: ReadAloudVoice, reading: string): Promise<Buffer> {
     if (this.closed) return Promise.reject(new Error("Read aloud was stopped."));
     const sid = READ_ALOUD_VOICES.find((v) => v.value === voice)?.sid;
-    if (sid === undefined) return Promise.reject(new Error(`"${voice}" isn't one of the voices nimis offers.`));
+    if (sid === undefined) return Promise.reject(new Error(`"${voice}" isn't one of the voices Nimis offers.`));
     if (text.length > MAX_SPEAK_CHARS) return Promise.reject(new Error(`Read aloud speaks at most ${MAX_SPEAK_CHARS} characters at a time.`));
     // What's left of this page's other readings was stopped or replaced: don't make this one wait on it.
     const replaced = (j: Job) => j.reading !== reading && readingPage(j.reading) === readingPage(reading);

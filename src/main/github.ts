@@ -324,11 +324,11 @@ export class GhCli implements GitHub {
           const code: unknown = (err as { code?: unknown }).code;
           if (code === "ENOENT") {
             this.path = this.gh ?? null;
-            return reject(new GitHubUnavailable("gh isn't installed, so nimis can't check the state of linked issues and PRs."));
+            return reject(new GitHubUnavailable("gh isn't installed, so Nimis can't check the state of linked issues and PRs."));
           }
           // gh exits with 4 when it needs `gh auth login`.
           if (code === 4 || /gh auth login/.test(stderr)) {
-            return reject(new GitHubUnavailable("gh isn't logged in (run `gh auth login`), so nimis can't check the state of linked issues and PRs."));
+            return reject(new GitHubUnavailable("gh isn't logged in (run `gh auth login`), so Nimis can't check the state of linked issues and PRs."));
           }
           const reason = stderr.trim().split("\n")[0] || err.message;
           resolve({ stdout, error: new Error(reason) });

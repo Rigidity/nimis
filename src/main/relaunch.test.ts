@@ -174,7 +174,7 @@ describe("building a branch", () => {
     try {
       mkdirSync(root, { recursive: true });
       writeFileSync(join(root, "build.lock"), String(other.pid));
-      await expect(buildBranch(options(root, source))).rejects.toThrow(`nimis is already building in ${root} (process ${other.pid})`);
+      await expect(buildBranch(options(root, source))).rejects.toThrow(`Nimis is already building in ${root} (process ${other.pid})`);
       await expect(buildBranch(options(root, source))).rejects.toThrow(`delete ${join(root, "build.lock")} if no build is running`);
     } finally {
       other.kill();
@@ -327,8 +327,8 @@ describe("the database check", () => {
     const db: DatabaseState = { version: 2, applied: ["h1", "h2"] };
     expect(migrationWarning({ branch: "main", migrations: ["h1", "h2"] }, db)).toBeNull();
     expect(migrationWarning({ branch: "main", migrations: ["h1", "h2", "h3"] }, db)).toBeNull();
-    expect(migrationWarning({ branch: "old", migrations: ["h1"] }, db)).toMatch(/old is older than nimis's database \(it knows 1 of its 2 changes\)/);
-    expect(migrationWarning({ branch: "other", migrations: ["h1", "x2", "h3"] }, db)).toMatch(/other changes nimis's database differently .*change 2 isn't the same/);
+    expect(migrationWarning({ branch: "old", migrations: ["h1"] }, db)).toMatch(/old is older than Nimis's database \(it knows 1 of its 2 changes\)/);
+    expect(migrationWarning({ branch: "other", migrations: ["h1", "x2", "h3"] }, db)).toMatch(/other changes Nimis's database differently .*change 2 isn't the same/);
     // Unknown where nimis kept no record.
     expect(migrationWarning({ branch: "other", migrations: ["x1", "h2"] }, { version: 2, applied: [null, "h2"] })).toBeNull();
     expect(migrationWarning({ branch: "odd", migrations: null }, db)).toMatch(/Couldn't tell whether odd knows every change/);
@@ -588,7 +588,7 @@ describe("relaunching from the command line", () => {
     expect(builtWith?.running).toBe("/running");
     expect(t.launches).toEqual([{ dir: "/slot", pid: app.pid }]);
     expect(app.exitCode !== null || app.signalCode === "SIGTERM").toBe(true);
-    expect(t.log.at(-1)).toBe("nimis quit; the new build is starting.");
+    expect(t.log.at(-1)).toBe("Nimis quit; the new build is starting.");
   });
 
   it("doesn't wait forever for a nimis that won't quit; its launcher starts the build when it does", async () => {
@@ -607,7 +607,7 @@ describe("relaunching from the command line", () => {
 
   it("refuses while a nimis it can't ask to quit has the database open", async () => {
     const t = cli({ processesUsing: async () => [4242] });
-    await expect(t.run()).rejects.toThrow(/Process 4242 has nimis's database open but can't be asked to quit/);
+    await expect(t.run()).rejects.toThrow(/Process 4242 has Nimis's database open but can't be asked to quit/);
     expect(t.launches).toEqual([]);
     expect(launchedSlot(t.root)).toBeNull();
   });
@@ -636,7 +636,7 @@ describe("relaunching from the command line", () => {
       let builds = 0;
       const t = cli({ processesUsing: async () => null, build: async () => (builds++, Promise.reject(new Error("built"))) });
       writePidFile(t.root, { pid: app.pid!, dir: "/running" });
-      await expect(t.run()).rejects.toThrow(/Couldn't check whether nimis is running \(lsof didn't work\), so nothing was built/);
+      await expect(t.run()).rejects.toThrow(/Couldn't check whether Nimis is running \(lsof didn't work\), so nothing was built/);
       expect(builds).toBe(0);
       expect(t.launches).toEqual([]);
       expect(app.exitCode).toBeNull();
@@ -654,7 +654,7 @@ describe("relaunching from the command line", () => {
   it("needs --force to relaunch into code that doesn't match the database", async () => {
     const old = (o: BuildOptions) => Promise.resolve({ dir: "/slot", branch: o.branch, commit: "c0ffee1234", subject: "s", migrations: MIGRATIONS.slice(0, 1).map(migrationHash) });
     const t = cli({ build: old });
-    await expect(t.run()).rejects.toThrow(/older than nimis's database[\s\S]*--force/);
+    await expect(t.run()).rejects.toThrow(/older than Nimis's database[\s\S]*--force/);
     expect(t.launches).toEqual([]);
     const forced = cli({ build: old, force: true });
     await forced.run();
@@ -688,7 +688,7 @@ describe("finding the code in a checkout", () => {
     sh(repo, "checkout", "-q", "--detach");
     await expect(describeWorktree(repo)).rejects.toThrow(/has no branch checked out/);
     const other = makeRepo(join(tempDir(), "other"));
-    await expect(describeWorktree(other)).rejects.toThrow(/isn't a checkout of nimis/);
+    await expect(describeWorktree(other)).rejects.toThrow(/isn't a checkout of Nimis/);
     await expect(describeWorktree(tempDir())).rejects.toThrow(/isn't a git checkout/);
     await expect(describeWorktree(join(tempDir(), "gone"))).rejects.toThrow(/There's no folder/);
   });
@@ -774,7 +774,7 @@ describe("the app's relauncher", () => {
     expect(t.states.at(-1)).toEqual({ status: "relaunching", branch: "main" });
     expect(launchedSlot(t.root)).toEqual({ dir: "/slot", branch: "main", commit: "c0ffee1234" });
     await expect(t.r.relaunch(null)).rejects.toThrow("There's no build ready to relaunch into.");
-    await expect(t.r.build("main")).rejects.toThrow("nimis is relaunching.");
+    await expect(t.r.build("main")).rejects.toThrow("Nimis is relaunching.");
     expect(t.launched).toHaveLength(1);
   });
 
@@ -828,8 +828,8 @@ describe("the app's relauncher", () => {
     const t = relauncher(async (o) => built(o, HASHES.slice(0, 1)));
     await t.r.build("old");
     await ready(t);
-    expect(t.states.at(-1)).toMatchObject({ warning: expect.stringMatching(/older than nimis's database/) });
-    await expect(t.r.relaunch(null)).rejects.toThrow(/older than nimis's database/);
+    expect(t.states.at(-1)).toMatchObject({ warning: expect.stringMatching(/older than Nimis's database/) });
+    await expect(t.r.relaunch(null)).rejects.toThrow(/older than Nimis's database/);
     expect(t.launched).toEqual([]);
     const shown = (t.states.at(-1) as { warning: string }).warning;
     await t.r.relaunch(shown);
@@ -855,7 +855,7 @@ describe("the app's relauncher", () => {
     await ready(t);
     expect(t.states.at(-1)).toMatchObject({ warning: null });
     database.version = 4;
-    await expect(t.r.relaunch(null)).rejects.toThrow(/older than nimis's database/);
+    await expect(t.r.relaunch(null)).rejects.toThrow(/older than Nimis's database/);
     expect(t.states.at(-1)).toMatchObject({ status: "ready", warning: expect.stringMatching(/older than/) });
     expect(t.launched).toEqual([]);
   });
@@ -901,7 +901,7 @@ describe("the app's relauncher", () => {
     await t.r.build("main");
     await ready(t);
     await t.r.build("slow");
-    await expect(t.r.build("main")).rejects.toThrow("nimis is already building slow.");
+    await expect(t.r.build("main")).rejects.toThrow("Nimis is already building slow.");
     await expect(t.r.relaunch(null)).rejects.toThrow("There's no build ready to relaunch into.");
     await expect(t.r.build("  ")).rejects.toThrow("Enter a branch to build.");
     finish({ dir: "/slow", branch: "slow", commit: "5101", subject: "Slow", migrations: HASHES });
@@ -928,12 +928,12 @@ describe("the app's relauncher", () => {
     expect(t.quits()).toBe(1);
     // Nothing new was launched from the slots.
     expect(launchedSlot(t.root)).toBeNull();
-    await expect(t.r.relaunchInto(prepared, "r1")).rejects.toThrow("nimis is already relaunching.");
+    await expect(t.r.relaunchInto(prepared, "r1")).rejects.toThrow("Nimis is already relaunching.");
   });
 
   it("won't restart an app run from a dev server, nor fall back to one", async () => {
-    const t = relauncher(async (o) => built(o), undefined, { cannotRestart: "nimis is running from `npm run dev`." });
-    await expect(t.r.prepare({ kind: "current" })).rejects.toThrow("nimis is running from `npm run dev`.");
+    const t = relauncher(async (o) => built(o), undefined, { cannotRestart: "Nimis is running from `npm run dev`." });
+    await expect(t.r.prepare({ kind: "current" })).rejects.toThrow("Nimis is running from `npm run dev`.");
     const prepared = await t.r.prepare({ kind: "branch", branch: "main" });
     await t.r.relaunchInto(prepared, "r1");
     expect(t.launched).toEqual([{ dir: "/slot", pid: process.pid, fallback: null, relaunchId: "r1" }]);
@@ -1023,7 +1023,7 @@ describe("the app's relauncher", () => {
     });
     const prepared = await t.r.prepare({ kind: "branch", branch: "main" });
     await t.r.build("other");
-    await expect(t.r.relaunchInto(prepared, "r1")).rejects.toThrow("nimis is building other. Try again once that's done.");
+    await expect(t.r.relaunchInto(prepared, "r1")).rejects.toThrow("Nimis is building other. Try again once that's done.");
     expect(t.launched).toEqual([]);
     release();
   });
@@ -1034,7 +1034,7 @@ describe("the app's relauncher", () => {
     const prepared = await t.r.prepare({ kind: "branch", branch: "main" });
     expect(prepared.warning).toBeNull();
     database = { version: 4, applied: [...HASHES, "h4"] };
-    await expect(t.r.relaunchInto(prepared, "r1")).rejects.toThrow(/main is older than nimis's database/);
+    await expect(t.r.relaunchInto(prepared, "r1")).rejects.toThrow(/main is older than Nimis's database/);
     expect(t.launched).toEqual([]);
     const again = await t.r.prepare({ kind: "branch", branch: "main" });
     await t.r.relaunchInto(again, "r2");

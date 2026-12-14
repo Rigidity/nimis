@@ -58,7 +58,7 @@ function signatureDetails(app) {
 
 export function buildSeal(app, pin) {
   const hash = /^CDHash=([a-f0-9]{40})$/m.exec(signatureDetails(app));
-  if (!hash) throw Error("Missing nimis code directory hash");
+  if (!hash) throw Error("Missing Nimis code directory hash");
   return pin + ":" + hash[1];
 }
 

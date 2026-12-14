@@ -85,7 +85,7 @@ export function describeApproval(request: ApprovalRequest): { subtitle: string; 
   const questions = questionsIn(request.toolName, request.input);
   if (questions) {
     const more = questions.length - 1;
-    const lines = [clip(questions[0]!.question), more ? `And ${more} more. Open nimis to answer.` : "Open nimis to answer."];
+    const lines = [clip(questions[0]!.question), more ? `And ${more} more. Open Nimis to answer.` : "Open Nimis to answer."];
     return { subtitle: `${who} has ${more ? "questions" : "a question"}`, body: lines.join("\n"), whole: false };
   }
   const subject = toolSubject(request.input).trim();
@@ -93,7 +93,7 @@ export function describeApproval(request: ApprovalRequest): { subtitle: string; 
   const [first = "", ...more] = subject.split("\n");
   const lines = whole ? [subject] : first ? [clip(more.length ? `${first} …` : first)] : [];
   if (request.reason) lines.push(clip(request.reason));
-  if (!whole) lines.push("Open nimis to see all of it.");
+  if (!whole) lines.push("Open Nimis to see all of it.");
   return { subtitle: clip(`${who} wants to use ${toolLabel(request.toolName)}`), body: lines.join("\n"), whole };
 }
 

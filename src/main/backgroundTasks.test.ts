@@ -509,7 +509,7 @@ describe("resuming threads whose background tasks a restart ended", () => {
     await second.backend.resumeInterrupted();
     expect(second.statusOf(thread.id)).toBe("idle");
     expect(second.runnersCreated()).toBe(0);
-    expect(second.backend.getEvents(thread.id).at(-1)!.event).toMatchObject({ kind: "error", text: "nimis quit while this thread's background tasks were running, which ended them." });
+    expect(second.backend.getEvents(thread.id).at(-1)!.event).toMatchObject({ kind: "error", text: "Nimis quit while this thread's background tasks were running, which ended them." });
     // Nor at a later restart with it back on: the tasks were lost once, and that's been dealt with.
     await second.backend.updateSettings({ resumeOnLaunch: true });
     second.backend.shutdown();
@@ -555,7 +555,7 @@ describe("resuming threads whose background tasks a restart ended", () => {
     await second.backend.interruptThread(thread.id);
     expect(second.statusOf(thread.id)).toBe("idle");
     const last = second.backend.getEvents(thread.id).at(-1)!.event;
-    expect(last).toMatchObject({ kind: "error", text: "nimis quit while this thread's background tasks were running, which ended them. It was stopped before it resumed." });
+    expect(last).toMatchObject({ kind: "error", text: "Nimis quit while this thread's background tasks were running, which ended them. It was stopped before it resumed." });
     await second.backend.resumeInterrupted();
     expect(second.runnersCreated()).toBe(0);
     // Nothing is left for a later restart.
@@ -591,7 +591,7 @@ describe("resuming threads whose background tasks a restart ended", () => {
     expect(second.statusOf(thread.id)).toBe("idle");
     await second.backend.resumeInterrupted();
     expect(second.runnersCreated()).toBe(0);
-    expect(second.backend.getEvents(thread.id).at(-1)!.event).toMatchObject({ kind: "error", text: expect.stringMatching(/nimis stopped Claude Code's threads/) });
+    expect(second.backend.getEvents(thread.id).at(-1)!.event).toMatchObject({ kind: "error", text: expect.stringMatching(/Nimis stopped Claude Code's threads/) });
     expect(second.store.getValue("backgroundTasks")).toEqual({});
     second.backend.shutdown();
   });
@@ -644,7 +644,7 @@ describe("resuming threads whose background tasks a restart ended", () => {
     second.backend.shutdown();
     const third = await makeBackend(first.dir);
     expect(third.statusOf(thread.id)).toBe("idle");
-    expect(third.backend.getEvents(thread.id).at(-1)!.event).toMatchObject({ kind: "error", text: "nimis quit while this thread's background tasks were running, which ended them.", closes: [expect.any(String)] });
+    expect(third.backend.getEvents(thread.id).at(-1)!.event).toMatchObject({ kind: "error", text: "Nimis quit while this thread's background tasks were running, which ended them.", closes: [expect.any(String)] });
     // Nothing is left for a later restart to send.
     await third.backend.updateSettings({ resumeOnLaunch: true });
     third.backend.shutdown();

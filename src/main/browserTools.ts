@@ -9,7 +9,7 @@ import { browserInspectionTools } from "./browserInspectionTools";
 import type { AgentTool, AgentToolResult, ToolServer } from "./runner";
 
 export const BROWSER_INSTRUCTIONS = [
-  "These tools drive a web browser embedded in nimis next to this conversation. The user sees the same page live and can click and type in it too, so tell them what you're doing there.",
+  "These tools drive a web browser embedded in Nimis next to this conversation. The user sees the same page live and can click and type in it too, so tell them what you're doing there.",
   "Start with navigate (for example to the dev server you started), then snapshot to read the page and get element refs, which click and type take. Refs last until the next snapshot or navigation. Take a screenshot when how the page looks matters.",
   `The page lays out at desktop width (${DESKTOP_VIEWPORT_WIDTH} CSS pixels or more), scaled to fit the user's panel, whatever its size; use set_viewport to check a narrower layout, like a phone's.`,
 ].join(" ");

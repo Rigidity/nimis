@@ -26,7 +26,7 @@ function PerfPanel({ context }: { context: () => string }) {
   const [tracing, setTracing] = useState(false);
   const data = perfData();
   const s = summarize(data, Date.now(), WINDOW_MS);
-  const where = () => `${window.innerWidth}×${window.innerHeight} at ${window.devicePixelRatio}x, ${navigator.userAgent.includes("Electron") ? "nimis app" : "browser"}. ${context()}`;
+  const where = () => `${window.innerWidth}×${window.innerHeight} at ${window.devicePixelRatio}x, ${navigator.userAgent.includes("Electron") ? "Nimis app" : "browser"}. ${context()}`;
 
   const copy = async () => {
     try {

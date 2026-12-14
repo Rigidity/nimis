@@ -28,7 +28,7 @@ const DEVICES_KEY = "remoteDevices";
 const VOICE_KEY = "remoteVoice";
 /** Dictation is a few sentences; a voice request is refused past this. */
 const MAX_VOICE_BODY = 16 * 1024;
-const REFUSED_VOICE_TOKEN = "nimis didn't accept this shortcut's token. Make a new one in nimis: Settings, Assistant, Voice shortcut.";
+const REFUSED_VOICE_TOKEN = "Nimis didn't accept this shortcut's token. Make a new one in Nimis: Settings, Assistant, Voice shortcut.";
 /** How long a pairing code works, and how many wrong codes use it up. */
 export const PAIRING_MS = 10 * 60_000;
 export const PAIRING_TRIES = 5;
@@ -473,12 +473,12 @@ export class RemoteAccess {
       // Other VPNs (Cloudflare WARP, NetBird) use the same range on the same kind of interface. Rather than guess, which
       // could open the pairing page to that network's peers, refuse.
       if (addresses.length > 1) {
-        this.error = `More than one address looks like Tailscale's (${addresses.join(", ")}), so nimis won't guess. Choose This Mac only and use tailscale serve instead.`;
+        this.error = `More than one address looks like Tailscale's (${addresses.join(", ")}), so Nimis won't guess. Choose This Mac only and use tailscale serve instead.`;
         return;
       }
       const address = addresses[0];
       if (!address) {
-        this.error = "This Mac has no Tailscale address. nimis will start listening once Tailscale connects.";
+        this.error = "This Mac has no Tailscale address. Nimis will start listening once Tailscale connects.";
         return;
       }
       host = address;
@@ -573,7 +573,7 @@ export class RemoteAccess {
       if (req.method === "GET" && !path.startsWith("/api/")) {
         res.writeHead(303, { location: "/pair", "cache-control": "no-store" });
         res.end();
-      } else sendJson(res, 401, { error: "This device isn't paired with nimis.", unpaired: true });
+      } else sendJson(res, 401, { error: "This device isn't paired with Nimis.", unpaired: true });
       return;
     }
 
@@ -589,7 +589,7 @@ export class RemoteAccess {
       // A JSON body can't come from a plain form, and from another site's script it needs CORS, which isn't offered.
       if (!sameOrigin(req) || !req.headers["content-type"]?.startsWith("application/json")) return sendJson(res, 403, { error: "Refused." });
       const fn = this.calls[call[1]];
-      if (!fn || !remoteCallAllowed(call[1])) return sendJson(res, 403, { error: "That can only be done on the Mac running nimis." });
+      if (!fn || !remoteCallAllowed(call[1])) return sendJson(res, 403, { error: "That can only be done on the Mac running Nimis." });
       // Remote access's state says which device is asking, so its page can warn before cutting itself off.
       if (REMOTE_ACCESS_CALLS.has(call[1])) {
         // Applying a change closes every connection, this request's included, so a device's own change is
@@ -628,7 +628,7 @@ export class RemoteAccess {
     const stored = this.voiceToken();
     const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
     if (!stored || !bearer || !sameText(sha256(bearer), stored.tokenHash)) return say(401, REFUSED_VOICE_TOKEN);
-    if (!this.options.voice) return say(503, "This nimis can't take voice messages.");
+    if (!this.options.voice) return say(503, "This Nimis can't take voice messages.");
     let text: string;
     try {
       const body = await readBody(req, MAX_VOICE_BODY);
@@ -638,7 +638,7 @@ export class RemoteAccess {
       } else text = body;
     } catch (err) {
       res.shouldKeepAlive = false;
-      return say(err instanceof BodyTooLarge ? 413 : 400, err instanceof BodyTooLarge ? "That was too long to send." : "nimis couldn't read what the shortcut sent.");
+      return say(err instanceof BodyTooLarge ? 413 : 400, err instanceof BodyTooLarge ? "That was too long to send." : "Nimis couldn't read what the shortcut sent.");
     }
     // The token may have been turned off or replaced while the body came in.
     const current = this.voiceToken();
@@ -681,7 +681,7 @@ export class RemoteAccess {
     const typed = normalizeCode(form.get("code") ?? "");
     if (!pairing || pairing.expiresAt <= this.now() || !sameText(typed, pairing.code)) {
       if (pairing && --pairing.triesLeft <= 0) this.endPairing();
-      return sendPairPage(res, 401, "That code isn't right, or it's no longer valid. Get a new one in nimis (on the Mac or a paired device): Settings → Remote access → Pair a device.");
+      return sendPairPage(res, 401, "That code isn't right, or it's no longer valid. Get a new one in Nimis (on the Mac or a paired device): Settings → Remote access → Pair a device.");
     }
 
     this.endPairing(false);
@@ -714,7 +714,7 @@ function sendPairPage(res: ServerResponse, status: number, error: string | null)
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pair with nimis</title>
+<title>Pair with Nimis</title>
 <style>
   :root { color-scheme: light dark; font-family: -apple-system, system-ui, sans-serif; }
   body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: Canvas; color: CanvasText; }
@@ -730,8 +730,8 @@ function sendPairPage(res: ServerResponse, status: number, error: string | null)
 </head>
 <body>
 <form method="post" action="/pair">
-  <h1>Pair with nimis</h1>
-  <p>In nimis, on the Mac or a device already paired, open Settings → Remote access and choose Pair a device, then enter the code it shows.</p>
+  <h1>Pair with Nimis</h1>
+  <p>In Nimis, on the Mac or a device already paired, open Settings → Remote access and choose Pair a device, then enter the code it shows.</p>
   ${error ? `<p class="error">${error}</p>` : ""}
   <label>Pairing code <input id="code" name="code" required autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX" maxlength="12" autofocus></label>
   <label>Name this device <input name="name" maxlength="${MAX_DEVICE_NAME}" placeholder="My phone"></label>

@@ -205,7 +205,7 @@ function SetupCard({ lines, failed, active }: { lines: { stream: string; text: s
 }
 
 const SHARE_EXPLAINED =
-  "Estimated from what this turn cost at API prices and how your plan usage has risen with cost in earlier turns. Usage from outside nimis can throw it off.";
+  "Estimated from what this turn cost at API prices and how your plan usage has risen with cost in earlier turns. Usage from outside Nimis can throw it off.";
 
 function formatDuration(ms: number): string {
   const s = ms / 1000;

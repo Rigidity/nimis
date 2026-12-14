@@ -135,7 +135,7 @@ describe("agentInput", () => {
     const { images: files } = images();
     const attachments = saveAttachments(files, "t1", [png()]);
     files.removeThread("t1");
-    expect(agentInput("", attachments, files, "t1")).toEqual({ text: "(Attached an image that nimis no longer has: shot.png.)", images: [] });
+    expect(agentInput("", attachments, files, "t1")).toEqual({ text: "(Attached an image that Nimis no longer has: shot.png.)", images: [] });
   });
 });
 

@@ -39,7 +39,7 @@ interface Recording {
   timeout?: number;
 }
 
-const NO_MICROPHONE_API = "The microphone can't be used on this page: browsers only allow it over HTTPS. Open nimis through its https:// address (tailscale serve) to dictate.";
+const NO_MICROPHONE_API = "The microphone can't be used on this page: browsers only allow it over HTTPS. Open Nimis through its https:// address (tailscale serve) to dictate.";
 const NOTHING_HEARD = "Nothing was heard. Check that the right microphone is selected in your system's sound settings.";
 
 /**
@@ -373,7 +373,7 @@ function microphoneError(err: unknown): string {
   if (err instanceof Error && err.message === NO_MICROPHONE_API) return err.message;
   const name = err instanceof DOMException ? err.name : "";
   if (name === "NotAllowedError" || name === "SecurityError") {
-    return "nimis isn't allowed to use the microphone. Allow it in System Settings → Privacy & Security → Microphone, then try again.";
+    return "Nimis isn't allowed to use the microphone. Allow it in System Settings → Privacy & Security → Microphone, then try again.";
   }
   if (name === "NotFoundError") return "No microphone was found.";
   return `The microphone couldn't be started: ${errorText(err)}`;

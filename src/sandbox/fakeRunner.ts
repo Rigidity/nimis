@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { BROWSER_TOOL_PREFIX, type EffortLevel, type ForkOrigin, isCompactCommand, type PermissionMode, type PrStatus, type Thread } from "@shared/types";
 import { PATCH_TOOL } from "@shared/tools";
 import { claudeEvents } from "../main/claude/events";
-import { NIMIS_NOTE } from "../main/prActivity";
+import { isNimisNote } from "@shared/watchNote";
 import { RESUME_NUDGE, type Transcript } from "../main/resume";
 import type { AgentInput, AgentRunner, RunnerHooks, SafetyCheck } from "../main/runner";
 import type { FakeGitHub, FakeItem } from "./fakeGitHub";
@@ -497,9 +497,9 @@ export class FakeRunner implements AgentRunner {
         abort.signal.addEventListener("abort", () => (clearTimeout(t), reject(new Error("interrupted"))), { once: true });
       });
     // nimis's own notes (a PR's checks failed, say) get a plain echo, whatever trigger words they happen to contain.
-    const lower = text.startsWith(NIMIS_NOTE) ? "" : text.toLowerCase();
+    const lower = isNimisNote(text) ? "" : text.toLowerCase();
     // Except news that a thread it watches waits for approvals: it approves them, as a coordinator would.
-    const approvals = text.startsWith(NIMIS_NOTE) ? [...text.matchAll(/\(([\w-]+)\) is waiting for approval (\S+) to use/g)].map((m) => ({ threadId: m[1]!, approvalId: m[2]! })) : [];
+    const approvals = isNimisNote(text) ? [...text.matchAll(/\(([\w-]+)\) is waiting for approval (\S+) to use/g)].map((m) => ({ threadId: m[1]!, approvalId: m[2]! })) : [];
     let steps = 1;
     const costBefore = this.totalCost;
     const result = (fields: Record<string, unknown>) => {
@@ -654,7 +654,7 @@ export class FakeRunner implements AgentRunner {
               ? { branch: "main" }
               : {};
         const id = `toolu_${randomUUID().slice(0, 8)}`;
-        this.assistant([{ type: "text", text: "I'll relaunch nimis so you can try this on the real app." }, { type: "tool_use", id, name: "mcp__nimis__relaunch_nimis", input }]);
+        this.assistant([{ type: "text", text: "I'll relaunch Nimis so you can try this on the real app." }, { type: "tool_use", id, name: "mcp__nimis__relaunch_nimis", input }]);
         let result = "";
         await callTool(id, "mcp__nimis__relaunch_nimis", input, async () => {
           const ran = await this.hooks.nimis.call("relaunch_nimis", input, { toolUseId: id, signal: abort.signal });

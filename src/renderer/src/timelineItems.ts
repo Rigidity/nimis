@@ -505,7 +505,7 @@ export function toolCallOpen(id: string, view: { toolOverrides: ReadonlyMap<stri
 
 /** What a resumed row says about why nimis picked the thread up again. */
 export function resumedLabel(item: { lostTasks?: LostTask[]; turnEnded?: boolean }): string {
-  if (item.turnEnded) return "nimis restarted, which ended this thread's background tasks, and picked it up again";
-  if (item.lostTasks?.length) return "nimis restarted during this turn, which also ended its background tasks, and picked it up again";
-  return "nimis restarted during this turn and picked it up again";
+  if (item.turnEnded) return "Nimis restarted, which ended this thread's background tasks, and picked it up again";
+  if (item.lostTasks?.length) return "Nimis restarted during this turn, which also ended its background tasks, and picked it up again";
+  return "Nimis restarted during this turn and picked it up again";
 }

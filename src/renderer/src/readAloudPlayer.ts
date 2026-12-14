@@ -465,7 +465,7 @@ export class ReadAloudPlayer {
     const { reading, index, paused } = this.state;
     session.playbackState = !reading ? "none" : paused ? "paused" : "playing";
     if (typeof MediaMetadata === "undefined") return;
-    session.metadata = reading ? new MediaMetadata({ title: reading.pieces[index] ?? reading.title, artist: reading.title, album: "nimis" }) : null;
+    session.metadata = reading ? new MediaMetadata({ title: reading.pieces[index] ?? reading.title, artist: reading.title, album: "Nimis" }) : null;
   }
 
   private set(patch: Partial<PlayerState>): void {

@@ -11,7 +11,7 @@ const { values, positionals } = parseArgs({ allowPositionals: true, options: { f
 
 try {
   const source = await git(process.cwd(), "config", "--get", "remote.origin.url").catch(() => {
-    throw new Error("Run this from a nimis checkout with an origin remote.");
+    throw new Error("Run this from a Nimis checkout with an origin remote.");
   });
   await relaunchFromCli({
     root: defaultRunRoot(),

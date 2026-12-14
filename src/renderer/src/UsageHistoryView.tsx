@@ -145,8 +145,8 @@ function measureNote(measure: UsageMeasure, summary: UsageSummary, limits: boole
     const plan = limits ? " On a claude.ai plan, turns use your plan's limits instead; pick a limit above to see an estimate of that." : "";
     return `What each turn cost at API list prices, as Claude Code reports it.${plan} Naming threads isn't counted.`;
   }
-  const left = summary.unestimated ? ` ${count(summary.unestimated, "turn")} in this range had no estimate (from before nimis had learned enough, or on an API key) and aren't counted.` : "";
-  return `Estimated from each turn's cost and how your plan's usage has risen with cost, as in each turn's summary. Usage from outside nimis isn't counted.${left}`;
+  const left = summary.unestimated ? ` ${count(summary.unestimated, "turn")} in this range had no estimate (from before Nimis had learned enough, or on an API key) and aren't counted.` : "";
+  return `Estimated from each turn's cost and how your plan's usage has risen with cost, as in each turn's summary. Usage from outside Nimis isn't counted.${left}`;
 }
 
 /** One bar per day, scaled to the busiest, with the day's total on hover. */

@@ -71,7 +71,7 @@ async function approveRelaunch(t: Awaited<ReturnType<typeof setUp>>): Promise<st
   return t.ids[0];
 }
 
-const STARTED = `The restart was the relaunch you asked for with relaunch_nimis, which the user approved. nimis is now running ${PREPARED.label}.`;
+const STARTED = `The restart was the relaunch you asked for with relaunch_nimis, which the user approved. Nimis is now running ${PREPARED.label}.`;
 
 /** A project with the fake relauncher, and a thread that has finished its first turn in `mode`. */
 async function setUp(mode: PermissionMode = "bypassPermissions", o: Parameters<typeof fakeRelauncher>[0] = {}, timeScale?: number) {
@@ -111,7 +111,7 @@ describe("relaunching nimis from a thread", () => {
       .flatMap((b) => (b.type === "tool" && b.name === "mcp__nimis__relaunch_nimis" ? [b] : []))[0];
     expect(approval).toMatchObject({ threadId: t.id, toolUseId: call!.id, toolName: "mcp__nimis__relaunch_nimis" });
     expect(approval.input).toMatchObject({ relaunchInto: PREPARED.label });
-    expect(approval.input.effect).toMatch(/1 other thread is working; a turn that's cut off carries on once nimis is back/);
+    expect(approval.input.effect).toMatch(/1 other thread is working; a turn that's cut off carries on once Nimis is back/);
     expect(t.statusOf(t.id)).toBe("awaiting-approval");
     expect(t.relaunched).toEqual([]);
 
@@ -142,7 +142,7 @@ describe("relaunching nimis from a thread", () => {
     // The launcher starts the old code again, which tells the thread.
     const old = await nextStart(t.dir, { id, fellBack: true });
     expect((await resumedWith(old)).get(t.id)).toBe(
-      `${RESUME_NUDGE}\n\nThe restart was the relaunch you asked for with relaunch_nimis, which the user approved. But ${PREPARED.label} didn't start, so nimis started the code it ran before again; the launcher's output is in /run/launch.log. Tell the user, and don't relaunch again before finding out why.`,
+      `${RESUME_NUDGE}\n\nThe restart was the relaunch you asked for with relaunch_nimis, which the user approved. But ${PREPARED.label} didn't start, so Nimis started the code it ran before again; the launcher's output is in /run/launch.log. Tell the user, and don't relaunch again before finding out why.`,
     );
     old.backend.shutdown();
   });
@@ -179,7 +179,7 @@ describe("relaunching nimis from a thread", () => {
     const [approval] = t.backend.pendingApprovals();
     (t.backend as unknown as { quitting: boolean }).quitting = true;
     t.backend.resolveApproval(approval.id, true);
-    expect((await call).content[0].text).toBe("Not relaunched: nimis is already quitting.");
+    expect((await call).content[0].text).toBe("Not relaunched: Nimis is already quitting.");
     expect(t.relaunched).toEqual([]);
   });
 
@@ -200,7 +200,7 @@ describe("relaunching nimis from a thread", () => {
     });
     t.backend.sendMessage(t.id, "relaunch");
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval");
-    expect(t.backend.pendingApprovals()[0].reason).toContain("signs commit c0ffee1 with your local nimis identity");
+    expect(t.backend.pendingApprovals()[0].reason).toContain("signs commit c0ffee1 with your local Nimis identity");
     t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
     await waitFor(() => t.statusOf(t.id) === "idle", "the turn to end");
     expect(lastText(t, t.id)).toBe("The relaunch tool said: Not relaunched: the user didn't approve it. Nothing changed.");
@@ -222,18 +222,18 @@ describe("relaunching nimis from a thread", () => {
   });
 
   it("shows the user a warning about the database with the approval", async () => {
-    const t = await setUp("bypassPermissions", { warning: "main is older than nimis's database" });
+    const t = await setUp("bypassPermissions", { warning: "main is older than Nimis's database" });
     t.backend.sendMessage(t.id, "relaunch main");
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval");
-    expect(t.backend.pendingApprovals()[0].input).toMatchObject({ warning: "main is older than nimis's database" });
-    expect(t.backend.pendingApprovals()[0].input.effect).not.toMatch(/changes nimis's database/);
+    expect(t.backend.pendingApprovals()[0].input).toMatchObject({ warning: "main is older than Nimis's database" });
+    expect(t.backend.pendingApprovals()[0].input.effect).not.toMatch(/changes Nimis's database/);
   });
 
   it("says when the new code changes the database, which going back wouldn't undo", async () => {
     const t = await setUp("bypassPermissions", { migrates: 2 });
     t.backend.sendMessage(t.id, "relaunch main");
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval");
-    expect(t.backend.pendingApprovals()[0].input.effect).toMatch(/The new code changes nimis's database \(2 changes\) as it starts, and those stay if nimis goes back to the code it runs now\./);
+    expect(t.backend.pendingApprovals()[0].input.effect).toMatch(/The new code changes Nimis's database \(2 changes\) as it starts, and those stay if Nimis goes back to the code it runs now\./);
   });
 
   it("forgets the relaunch when it can't go ahead after the user approved", async () => {
@@ -316,7 +316,7 @@ describe("relaunching nimis from a thread", () => {
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
     const tools = nimisMcp(t.backend, thread.id);
-    expect(await tools.call("relaunch_nimis", {})).toEqual({ content: [{ type: "text", text: "This nimis can't relaunch itself (it isn't the desktop app)." }], isError: true });
+    expect(await tools.call("relaunch_nimis", {})).toEqual({ content: [{ type: "text", text: "This Nimis can't relaunch itself (it isn't the desktop app)." }], isError: true });
     expect((await tools.call("relaunch_nimis", { worktree: "/wt", branch: "main" })).content[0].text).toBe("Give a worktree or a branch, not both.");
   });
 
