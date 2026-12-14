@@ -1653,7 +1653,8 @@ export interface NimisApi {
   setBrowserViewport(threadId: string, viewport: BrowserViewport): Promise<void>;
 
   getGoal(): Promise<import("./goals").AssistantGoal | null>;
-  startGoal(input: import("./goals").GoalInput): Promise<void>;
+  getGoalProposal(): Promise<import("./goals").GoalProposal | null>;
+  startGoal(input: import("./goals").GoalInput, changeId?: string): Promise<void>;
   controlGoal(id: string, action: import("./goals").GoalAction, issue?: number): Promise<void>;
   /** Every schedule, soonest next run first; paused and finished ones last. */
   listSchedules(): Promise<Schedule[]>;

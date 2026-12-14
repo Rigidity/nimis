@@ -812,22 +812,30 @@ export class Backend {
     const launchedFor = options.relauncher?.launchedFor;
     this.relaunched = record && launchedFor?.id === record.id ? { record, fellBack: launchedFor.fellBack } : null;
     this.goals = new Goals(store, {
+      news: (owner, summary) => {
+        if (this.quitting || !this.mayHearNews(owner) || this.queuePaused.has(owner) || this.resumes.has(owner)) return;
+        try {
+          this.deliverWatchNews(owner, [`Assistant goal: ${summary}. Inspect get_goal for current details. Report only, no authorization to act or ship.`]);
+        } catch (error) {
+          console.warn("Could not deliver goal news", error);
+        }
+      },
       now: () => this.now(),
       approval: id => this.hasPendingApproval(id) || this.store.getThread(id)?.status === "awaiting-approval",
       busy: id => this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.pending.has(id),
       launch: (goal, job, check) => this.createThread({
         projectId: goal.projectId, workspace: "worktree", permissionMode: "default",
-        title: "Issue #" + job.issue, prompt: assignment(goal, job.issue),
+        title: goal.general ? (goal.general.tasks[job.issue - 1] ?? goal.scope).slice(0, 80) : "Issue #" + job.issue, prompt: assignment(goal, job.issue),
         provider: goal.provider, model: goal.model ?? undefined,
       }, goal.owner, [], () => {
         check();
         const project = store.getProject(goal.projectId);
-        if (!project || this.githubRepos.get(project.path)?.toLowerCase() !== goal.repo.toLowerCase())
+        if (!project || (!goal.general && this.githubRepos.get(project.path)?.toLowerCase() !== goal.repo.toLowerCase()))
           throw new Error("The project’s GitHub repository changed. Check the goal.");
         if (!this.getSettings().providers.includes(goal.provider)) throw new Error("Provider disabled.");
       }, id => {
         this.goals.bind(job, id);
-        this.saveLinks(id, [{ ...githubLink(goal.repo, "github-issue", job.issue), role: "implementing" }], "user");
+        if (!goal.general) this.saveLinks(id, [{ ...githubLink(goal.repo, "github-issue", job.issue), role: "implementing" }], "user");
       }),
       stop: async id => {
         this.pauseQueue(id, QUEUE_PAUSED.stopped);
@@ -1715,7 +1723,7 @@ export class Backend {
     // stuck filesystem mustn't hold up the thread, though; detection waits for it then.
     const lookup = this.lookUpGitHubRepo(project.path);
     const resolved = await Promise.race([lookup, sleep(REPO_LOOKUP_WAIT_MS, undefined, { ref: false })]);
-    if (bindGoal && !resolved) throw new Error("Could not confirm the GitHub repository before assignment.");
+    if (bindGoal && !this.goals.current?.general && !resolved) throw new Error("Could not confirm the GitHub repository before assignment.");
     if (!this.store.getProject(project.id)) throw new Error("Unknown project.");
     // Checked before anything is made, so a target that isn't a link fails the whole call. A "#12"
     // needs the repository, so this waits for its lookup if the race above didn't.
@@ -1778,7 +1786,7 @@ export class Backend {
     }
     // Links the creator gave take the place of what detection would find in the prompt.
     if (explicitLinks) this.saveLinks(id, explicitLinks, "agent");
-    else this.detectLinks(id, (ctx) => linksInUserText(prompt, this.withJiraProjects(ctx)));
+    else if (!bindGoal) this.detectLinks(id, (ctx) => linksInUserText(prompt, this.withJiraProjects(ctx)));
     if (fork) this.appendEvent(id, { kind: "setup", stream: "info", text: fork.note });
 
     if (thread.workspace === "worktree") {

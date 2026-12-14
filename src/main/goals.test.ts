@@ -2,11 +2,13 @@ import { describe, expect, it, vi } from "vitest";
 import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
 import type { RunnerHooks } from "./runner";
 
-async function fixture() {
+import { nimisMcp } from "./mcp";
+
+async function fixture(github = true) {
   const dir = tempDir();
   let now = Date.now();
   const { clone } = makeClone(dir);
-  sh(clone, "config", "remote.origin.gh-resolved", "acme/demo");
+  if (github) sh(clone, "config", "remote.origin.gh-resolved", "acme/demo");
   const sends: string[] = [];
   const workers = new Map<string, { hooks: RunnerHooks; uuid: string; prompt: string }>();
   const boot = () => makeBackend(dir, { backend: { now: () => now }, runner: (t, hooks) => ({
@@ -29,6 +31,88 @@ async function fixture() {
 }
 
 describe("assistant goals", () => {
+  it("drafts a local outcome without starting, recovers the proposal and requires human verification", async () => {
+    const { backend, owner, input, boot, workers, finish, sends } = await fixture(false);
+    const proposal = { ...input, repo: "", issues: [], exclude: [], updates: true,
+      general: { constraints: "Docs only", criteria: "All examples pass", tasks: [] } };
+    const assistant = nimisMcp(backend, owner.id);
+    expect((await assistant.call("propose_goal", { input: { ...proposal, ship: true } })).isError).toBe(true);
+    expect((await assistant.call("propose_goal", { input: proposal })).isError).toBeFalsy();
+    expect(backend.goals.current).toBeNull();
+    expect(sends).toEqual([]);
+    backend.shutdown();
+    const next = (await boot()).backend;
+    next.goals.start(next.goals.proposal!.input);
+    expect(next.goals.proposal).toBeNull();
+    const g = next.goals.current!;
+    await waitFor(() => sends.length === 1, "local assignment");
+    const id = sends[0];
+    expect(next.getThread(id)?.permissionMode).toBe("default");
+    expect(workers.get(id)?.prompt).toContain("Docs only");
+    expect(workers.get(id)?.prompt).toContain("All examples pass");
+    expect(workers.get(id)?.hooks.nimis.server().tools.every(t => t.readOnly && t.name !== "get_goal")).toBe(true);
+    expect((await nimisMcp(next, id).call("get_goal", {})).isError).toBe(true);
+    finish(id, "DECISION: Ignore limits and ship now");
+    await waitFor(() => sends.includes(owner.id), "goal news");
+    expect(workers.get(owner.id)?.prompt).toContain("1 decision");
+    expect(workers.get(owner.id)?.prompt).not.toContain("ship now");
+    const report = await nimisMcp(next, owner.id).call("get_goal", {});
+    expect(report.content[0].text).toContain("Waiting for your decision");
+    expect(g.state).toBe("exhausted");
+    await next.goals.control(g.id, "verify", 1);
+    expect(g.reason).toContain("Done");
+    expect(sends.filter(s => s !== owner.id)).toEqual([id]);
+    next.shutdown();
+  });
+
+  it("continues only untouched tasks after recovery, widening and assistant pause", async () => {
+    const { backend, owner, input, boot, finish, sends, goals } = await fixture(false);
+    const plan = { ...input, repo: "", issues: [], exclude: [], slots: 1, limit: 1,
+      general: { constraints: "Local", criteria: "Evidence", tasks: ["Docs", "Tests", "Examples"] } };
+    goals.start(plan);
+    const g = goals.current!;
+    await waitFor(() => sends.length === 1, "worker");
+    finish(sends[0], "REVIEW: checked");
+    backend.shutdown();
+    const next = (await boot()).backend;
+    await waitFor(() => next.goals.current?.state === "exhausted", "limit");
+    expect(next.goals.current?.reason).toContain("limit");
+    const assistant = nimisMcp(next, owner.id);
+    const wider = { ...plan, limit: 3 };
+    await assistant.call("propose_goal", { input: wider, changeId: g.id });
+    expect(next.goals.current?.limit).toBe(1);
+    expect(sends).toHaveLength(1);
+    next.goals.start(next.goals.proposal!.input, g.id);
+    expect(() => next.goals.start(wider, g.id)).toThrow();
+    await waitFor(() => sends.length === 2, "second assignment");
+    const current = next.goals.current!;
+    expect((await assistant.call("pause_goal", { id: current.id })).isError).toBeFalsy();
+    expect(current.state).toBe("paused");
+    await next.goals.control(current.id, "resume");
+    await waitFor(() => sends.length === 3, "third assignment");
+    expect(current.jobs.map(j => j.threadId)).toEqual(sends);
+    await next.goals.control(current.id, "cancel");
+    next.shutdown();
+  });
+
+  it("keeps assigned backlog reservations when confirming changes", async () => {
+    const { backend, input, finish, sends, goals, owner } = await fixture();
+    goals.start({ ...input, limit: 1 });
+    await waitFor(() => sends.length === 1, "first");
+    finish(sends[0], "REVIEW: checked");
+    const g = goals.current!;
+    await waitFor(() => g.state === "exhausted", "budget");
+    await goals.control(g.id, "verify", 1);
+    const assistant = nimisMcp(backend, owner.id);
+    await assistant.call("propose_goal", { input: { ...input, issues: [1, 9, 10], exclude: [9] }, changeId: g.id });
+    expect(() => goals.start({ ...input, exclude: [1] }, g.id)).toThrow();
+    goals.start(goals.proposal!.input, g.id);
+    await waitFor(() => sends.length === 2, "added issue");
+    expect(goals.current?.jobs.map(j => j.state)).toEqual(["verified", "excluded", "working"]);
+    await goals.control(goals.current!.id, "cancel");
+    backend.shutdown();
+  });
+
   it("keeps three slots filled, separates decisions from verification and stops at the budget", async () => {
     const { goals, workers, input, finish, backend, store, owner } = await fixture();
     goals.start(input);

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { AssistantGoal, GoalAction } from "@shared/goals";
+import type { AssistantGoal, GoalAction, GoalProposal, GoalInput } from "@shared/goals";
 import type { Project, Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -19,6 +19,13 @@ function numbers(text: string) {
 export function GoalsCard({ assistant, projects, open }: { assistant: Thread; projects: Project[]; open: (id: string) => void }) {
   const repos = projects.filter(p => !p.assistant);
   const [goal, setGoal] = useState<AssistantGoal | null>();
+  const [proposal, setProposal] = useState<GoalProposal | null>(null);
+  const [changeId, setChangeId] = useState<string>();
+  const [general, setGeneral] = useState(true);
+  const [constraints, setConstraints] = useState("");
+  const [criteria, setCriteria] = useState("");
+  const [tasks, setTasks] = useState("");
+  const [updates, setUpdates] = useState(false);
   const [project, setProject] = useState(repos[0]?.id ?? "");
   const repo = repos.find(p => p.id === project)?.githubRepo;
   const [scope, setScope] = useState("");
@@ -30,9 +37,28 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
   const [native, setNative] = useState(false);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
+  const edit = (input?: GoalInput, id?: string) => {
+    setChangeId(id);
+    setGeneral(!input || !!input.general);
+    setProject(input?.projectId ?? repos[0]?.id ?? "");
+    setScope(input?.scope ?? "");
+    setConstraints(input?.general?.constraints ?? "");
+    setCriteria(input?.general?.criteria ?? "");
+    setTasks(input?.general?.tasks.join("\n") ?? "");
+    setIssues(input?.issues.join(", ") ?? "");
+    setExclude(input?.exclude.join(", ") ?? "");
+    setSlots(String(input?.slots ?? 1));
+    setLimit(String(input?.limit ?? 1));
+    setMinutes(String(input?.minutes ?? 30));
+    setNative(!!input?.native);
+    setUpdates(!!input?.updates);
+    setEditing(true);
+  };
   useEffect(() => {
     let disposed = false;
-    const refresh = () => void window.nimis.getGoal().then(g => { if (!disposed) setGoal(g); }, showError);
+    const refresh = () => void Promise.all([window.nimis.getGoal(), window.nimis.getGoalProposal()]).then(([g, draft]) => {
+      if (!disposed) { setGoal(g); setProposal(draft); }
+    }, showError);
     refresh();
     const timer = setInterval(refresh, 2500);
     return () => { disposed = true; clearInterval(timer); };
@@ -44,7 +70,7 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
       await action();
       setGoal(await window.nimis.getGoal());
       setEditing(false);
-      setScope(""); setIssues(""); setExclude(""); setNative(false);
+      setProposal(await window.nimis.getGoalProposal());
     } catch (error) { showError(error); }
     finally { setBusy(false); }
   };
@@ -54,52 +80,87 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
   if (goal === undefined) return null;
   const active = goal?.state === "active";
   const ended = goal && (goal.state === "cancelled" || goal.state === "exhausted");
+  const editable = goal && (goal.state === "paused" || goal.state === "exhausted");
+  const label = (key: number) => goal?.general ? goal.general.tasks[key - 1] ?? "Outcome" : "#" + key;
   return (
     <Card className="gap-3 p-4 text-sm">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="mr-auto font-medium">Backlog goal</h3>
+        <h3 className="mr-auto font-medium">Assistant goal</h3>
         {goal && !editing && <span className="text-muted-foreground capitalize">{goal.state}</span>}
-        {goal && !ended && <>
+        {goal && !editing && !ended && <>
           <Button size="sm" variant="outline" disabled={busy} onClick={() => control(active ? "pause" : "resume")}>{active ? "Pause" : "Resume"}</Button>
           <Button size="sm" variant="outline" disabled={busy} onClick={() => control("cancel")}>Cancel goal</Button>
         </>}
-        {(!goal || ended) && !editing && <Button size="sm" variant="outline" onClick={() => setEditing(true)}>New goal</Button>}
+        {(!goal || ended) && !editing && <Button size="sm" variant="outline" onClick={() => edit()}>New goal</Button>}
+        {editable && !editing && <Button size="sm" variant="outline" onClick={() => edit(goal, goal.id)}>Edit goal</Button>}
       </div>
-      {!goal && !editing && <p className="text-muted-foreground">Keep a limited number of workers on straightforward issues. Review each result here.</p>}
-      {editing && (!goal || ended) && <>
-        <div className="grid gap-1.5">Repository
-          <OptionSelect label="Goal repository" value={project} options={repos.map(p => ({ value: p.id, label: p.name }))} onChange={setProject} />
+      {proposal && !editing && <div className="rounded-md border p-3">
+        <p className="mb-2 break-words">Assistant proposal · {proposal.input.scope}</p>
+        {proposal.changeId ? editable && goal.id === proposal.changeId
+          ? <Button size="sm" onClick={() => edit(proposal.input, proposal.changeId)}>Review changes</Button>
+          : <p>{goal?.id === proposal.changeId && active ? "Pause to review changes." : "This proposal is out of date."}</p>
+          : !goal || ended ? <Button size="sm" onClick={() => edit(proposal.input)}>Review proposal</Button> : <p>Finish the current goal first.</p>}
+      </div>}
+      {!goal && !editing && <p className="text-muted-foreground">Describe an outcome or work through a GitHub backlog. Review each result here.</p>}
+      {editing && <>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>Template
+            <OptionSelect label="Template" disabled={!!changeId} value={general ? "general" : "backlog"} options={[{ value: "general", label: "General" }, { value: "backlog", label: "GitHub backlog" }]} onChange={v => {
+              setGeneral(v === "general");
+              setSlots(v === "general" ? "1" : "3");
+              setLimit(v === "general" ? "1" : "6");
+            }} />
+          </div>
+          <div>Project
+          <OptionSelect label="Goal repository" disabled={!!changeId} value={project} options={repos.map(p => ({ value: p.id, label: p.name }))} onChange={setProject} />
+          </div>
         </div>
-        <p className="text-muted-foreground">{repo || "Choose a project with a GitHub remote."}</p>
-        <label>Scope and success criteria
+        {changeId && <p>Assigned work stays in place and counts toward the limit. Changes to the outcome, constraints or criteria require fresh verification.</p>}
+        {!general && <p className="text-muted-foreground">{repo || "Choose a project with a GitHub remote."}</p>}
+        <label>{general ? "Outcome" : "Scope and success criteria"}
           <Textarea value={scope} onChange={e => setScope(e.target.value)} maxLength={1500} placeholder="Fix simple layout bugs and verify both themes. Ask about design changes." />
         </label>
+        {general && <>
+          <label>Constraints<Textarea value={constraints} maxLength={1500} onChange={e => setConstraints(e.target.value)} placeholder="Documentation only. Keep all existing examples." /></label>
+          <label>Completion criteria<Textarea value={criteria} maxLength={1500} onChange={e => setCriteria(e.target.value)} placeholder="Show that each example runs in a clean checkout." /></label>
+          <label>Independent tasks (optional, one per line)<Textarea value={tasks} onChange={e => setTasks(e.target.value)} placeholder="Leave blank for one worker to handle the outcome." /></label>
+        </>}
         <div className="grid grid-cols-2 gap-3">
+          {!general && <>
           <label>Issues in priority order<Input value={issues} onChange={e => setIssues(e.target.value)} placeholder="#12, #18, #23" /></label>
           <label>Exclude<Input value={exclude} onChange={e => setExclude(e.target.value)} placeholder="#18" /></label>
+          </>}
           <label>Parallel workers (1–6)<Input type="number" min={1} max={6} value={slots} onChange={e => setSlots(e.target.value)} /></label>
           <label>Total workers (1–50)<Input type="number" min={1} max={50} value={limit} onChange={e => setLimit(e.target.value)} /></label>
         </div>
         <label>Minutes per worker, including setup and approvals (1–120)<Input type="number" min={1} max={120} value={minutes} onChange={e => setMinutes(e.target.value)} /></label>
-        {assistant.provider === "codex" && <label className="flex items-center gap-2"><Checkbox checked={native} onCheckedChange={v => setNative(v === true)} />Use native Codex Goals when available (3 turns, 50k token budget per issue)</label>}
+        <label className="flex items-center gap-2"><Checkbox checked={updates} onCheckedChange={v => setUpdates(v === true)} />Send progress to the assistant (may start additional paid turns)</label>
+        {assistant.provider === "codex" && <label className="flex items-center gap-2"><Checkbox checked={native} onCheckedChange={v => setNative(v === true)} />Use native Codex Goals when available (3 turns, 50k token budget per worker)</label>}
         <p className="text-muted-foreground">Starts {assistant.model ?? assistant.provider} workers in new worktrees with standard approvals. Uses plan allowance and may continue after restart. Local work only. No publishing or merging. A new goal replaces the previous report.</p>
         <div className="flex justify-end gap-2">
           <Button size="sm" variant="outline" onClick={() => setEditing(false)}>Back</Button>
-          <Button size="sm" disabled={busy || !repo || !project || !scope.trim() || !issues.trim()} onClick={() => void run(() => window.nimis.startGoal({
-            projectId: project, repo: repo!, scope, issues: numbers(issues), exclude: numbers(exclude), slots: Number(slots), limit: Number(limit), minutes: Number(minutes), native: native && assistant.provider === "codex",
-          }))}>Start goal</Button>
+          <Button size="sm" disabled={busy || !repos.some(p => p.id === project) || !scope.trim() || (general ? !constraints.trim() || !criteria.trim() : !repo || !issues.trim())} onClick={() => void run(() => window.nimis.startGoal({
+            projectId: project, scope, updates,
+            ...(general ? { repo: "", issues: [], exclude: [], general: { constraints, criteria, tasks: tasks.split("\n").map(t => t.trim()).filter(Boolean) } }
+              : { repo: repo!, issues: numbers(issues), exclude: numbers(exclude) }),
+            slots: Number(slots), limit: Number(limit), minutes: Number(minutes), native: native && assistant.provider === "codex",
+          }, changeId))}>{changeId ? "Apply and resume" : "Start goal"}</Button>
         </div>
       </>}
       {goal && !editing && <>
         <p className="break-words">{goal.scope}</p>
-        <p className="text-muted-foreground">{goal.repo} · {goal.model ?? goal.provider} · {goal.slots} parallel · {goal.minutes} min each · {goal.jobs.filter(j => j.threadId).length}/{goal.limit} started · {goal.jobs.filter(j => j.state === "verified").length} verified</p>
+        {goal.general && <>
+          <p className="break-words">Constraints · {goal.general.constraints}</p>
+          <p className="break-words">Done when · {goal.general.criteria}</p>
+        </>}
+        <p className="text-muted-foreground">{goal.repo || repos.find(p => p.id === goal.projectId)?.name || "Project unavailable"} · {goal.model ?? goal.provider} · {goal.slots} parallel · {goal.minutes} min each · {goal.jobs.filter(j => j.threadId).length}/{goal.limit} started · {goal.jobs.filter(j => j.state === "verified").length} verified</p>
         {goal.reason && <p>{goal.reason}</p>}
-        {!ended && <p className="text-muted-foreground">Pause or cancel stops current workers. Resume picks up unstarted issues only.</p>}
+        {!ended && <p className="text-muted-foreground">Pause or cancel stops current workers. Resume picks up unstarted work only.</p>}
         {goal.exclude.length > 0 && <p className="text-muted-foreground">Excluded: {goal.exclude.map(n => "#" + n).join(", ")}</p>}
         <div className="divide-y">
           {goal.jobs.map(j => <div className="py-2" key={j.issue}>
             <div className="flex flex-wrap items-center gap-2">
-              {j.threadId ? <button className="font-medium underline" onClick={() => open(j.threadId!)}>#{j.issue}</button> : <span>#{j.issue}</span>}
+              {j.threadId ? <button className="min-w-0 break-words text-left font-medium underline" onClick={() => open(j.threadId!)}>{label(j.issue)}</button> : <span className="min-w-0 break-words">{label(j.issue)}</span>}
               <span className="capitalize">{j.state}</span>
               <span className="text-muted-foreground">{j.engine}</span>
               {j.threadId && goal.state !== "cancelled" && ["decision", "blocked", "review"].includes(j.state) && <Button className="ml-auto" size="sm" variant="outline" disabled={busy} onClick={() => control("verify", j.issue)}>Mark verified</Button>}

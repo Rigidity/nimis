@@ -110,6 +110,7 @@ const api: NimisApi = {
   providerStatus: call("providerStatus"),
   updateSettings: call("updateSettings"),
   getGoal: call("getGoal"),
+  getGoalProposal: call("getGoalProposal"),
   startGoal: call("startGoal"),
   controlGoal: call("controlGoal"),
   listSchedules: call("listSchedules"),
