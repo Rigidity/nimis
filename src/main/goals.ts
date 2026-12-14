@@ -30,7 +30,11 @@ export const definition = z.union([
   }),
 ]);
 
+// Internal recovery data only. Proposals and goal snapshots never supply it.
+type StoredGoal = AssistantGoal & { workerStops?: [string, number][] };
+
 interface Host {
+  stoppedWorkers: Set<string>;
   changed(): void;
   news(owner: string, message: string): void;
   now(): number;
@@ -76,7 +80,16 @@ export class Goals {
   constructor(private store: Store, private host: Host) {
     const draft = this.proposal;
     if (draft && !draft.revision) store.setSetting(GOAL_PROPOSAL_KEY, { ...draft, revision: randomUUID() });
-    this.current = store.getValue<AssistantGoal>(GOAL_KEY);
+    const saved = store.getValue<StoredGoal>(GOAL_KEY);
+    if (saved) {
+      // A later message starts a new turn on the same thread. A stale copy in
+      // the goal record must never suppress recovery of that new work.
+      for (const [id, messages] of saved.workerStops ?? []) {
+        if (store.countUserMessages(id) === messages) host.stoppedWorkers.add(id);
+      }
+      delete saved.workerStops;
+    }
+    this.current = saved;
     const goal = this.current;
     if (!goal) return;
     this.savedState = this.confirmationState(goal);
@@ -149,13 +162,21 @@ export class Goals {
     return JSON.stringify([g.id, g.state, g.reason, g.jobs]);
   }
 
+  // Carry outstanding stops through replacement in the same write as the goal.
+  // This also covers a failed standalone journal and repeated replacements.
+  private forStorage(goal: AssistantGoal): StoredGoal {
+    if (!this.host.stoppedWorkers.size) return goal;
+    const workerStops = Array.from(this.host.stoppedWorkers, (id): [string, number] => [id, this.store.countUserMessages(id)]);
+    return { ...goal, workerStops };
+  }
+
   private save(next = this.current) {
     const g = this.current;
     if (this.closed || !g || !next) return;
     const state = this.confirmationState(next);
     if (next === g && g.revision && state === this.savedState) return;
     const committed = { ...next, revision: randomUUID() };
-    try { this.store.setSetting(GOAL_KEY, committed); }
+    try { this.store.setSetting(GOAL_KEY, this.forStorage(committed)); }
     catch (error) {
       if (next === g) this.retryStop(g);
       throw error;
@@ -232,7 +253,7 @@ export class Goals {
     }
     if (jobs.every(j => j.state === "excluded")) throw new Error("All issues are excluded.");
     const goal: AssistantGoal = { ...data, id: randomUUID(), revision: randomUUID(), owner: owner.id, provider: owner.provider, model: owner.model, state: "active", reason: "", jobs };
-    this.store.commitAssistantGoal(goal, expectedRevision, changeId, review);
+    this.store.commitAssistantGoal(this.forStorage(goal), expectedRevision, changeId, review);
     this.current = goal;
     this.generation++;
     this.muted = false;

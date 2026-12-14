@@ -376,6 +376,76 @@ describe("assistant goals", () => {
     last.shutdown();
   });
 
+  it.each(["cancelled", "legacy", "replacement", "queued replacement", "later work"] as const)(
+    "uses durable cancellation evidence after foreground success (%s)", async mode => {
+      const { backend, goals, input, workers, sends, dir, boot, finish, store } = await fixture(false);
+      const plan = { ...input, repo: "", issues: [], exclude: [], slots: 1,
+        general: { constraints: "Local", criteria: "Evidence", tasks: [] } };
+      goals.start(plan);
+      await waitFor(() => sends.length === 1, "worker");
+      const id = sends[0];
+      const background = (taskId: string) => {
+        workers.get(id)!.hooks.onEvent({
+          type: "record", event: { kind: "task", change: "started", taskId, background: true },
+        });
+        finish(id, "REVIEW: foreground finished");
+      };
+      background("cancelled-task");
+      await new Promise(resolve => setImmediate(resolve));
+      const queued = mode === "queued replacement";
+      if (queued) store.enqueue({ id: "held", threadId: id, text: "Fresh request", attachments: [], createdAt: Date.now() });
+      const g = goals.current!;
+      const db = new DatabaseSync(join(dir, "nimis.db"));
+      try {
+        db.exec(`CREATE TRIGGER reject_stop BEFORE INSERT ON settings
+          WHEN NEW.key IN ('goalWorkerStops.v1', 'backgroundTasks'${queued ? ", 'queuePauses', 'goalQueueHolds.v1'" : ""})
+          BEGIN SELECT RAISE(ABORT, 'stop failed'); END`);
+        await expect(goals.control(g.id, "cancel", g.revision)).rejects.toThrow("stop failed");
+        await waitFor(() => g.jobs[0].state === "blocked", "cancelled worker");
+        expect(store.getValue("assistantGoal.v1")).toMatchObject({
+          state: "cancelled", jobs: [{ threadId: id, state: "blocked" }],
+        });
+        if (mode === "replacement" || queued) {
+          goals.start({ ...plan, scope: "Replacement" }, undefined, g.revision);
+          await waitFor(() => sends.length === 2, "replacement worker");
+          finish(sends[1], "REVIEW: replacement");
+          await waitFor(() => goals.current?.state === "exhausted", "replacement finished");
+        }
+        backend.shutdown();
+        expect(store.lastTurnSucceeded(id)).toBe(true);
+        expect(store.getValue("backgroundTasks")).toHaveProperty(id);
+        expect(store.getValue<string[]>("goalWorkerStops.v1") ?? []).toEqual([]);
+        if (mode === "legacy") store.setSetting("assistantGoal.v1", g);
+        db.exec("DROP TRIGGER reject_stop");
+      } finally { db.close(); }
+      const before = [...sends];
+      const next = (await boot()).backend;
+      await next.resumeInterrupted();
+      expect(sends).toEqual(before);
+      expect(store.getValue("backgroundTasks")).toEqual({});
+      expect(next.goals.snapshot).not.toHaveProperty("workerStops");
+      if (queued) {
+        expect(next.getQueue(id).paused).toBeTruthy();
+        next.resumeQueue(id);
+      } else next.sendUserMessage(id, "Fresh request");
+      await waitFor(() => sends.length === before.length + 1, "explicit follow-up");
+      expect(workers.get(id)?.prompt).toBe("Fresh request");
+      if (mode === "later work") background("fresh-task");
+      else finish(id, "Done");
+      await new Promise(resolve => setImmediate(resolve));
+      next.shutdown();
+      const last = (await boot()).backend;
+      await last.resumeInterrupted();
+      if (mode === "later work") {
+        await waitFor(() => sends.length === before.length + 2, "recover later work");
+        expect(workers.get(id)?.prompt).toContain("fresh-task");
+        finish(id, "Done");
+      }
+      expect(sends).toEqual([...before, id, ...(mode === "later work" ? [id] : [])]);
+      last.shutdown();
+    },
+  );
+
   it("journals every outstanding worker at shutdown while queue writes still fail", async () => {
     const { backend, goals, input, sends, dir, store, boot } = await fixture();
     goals.start({ ...input, slots: 2 });

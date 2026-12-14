@@ -671,7 +671,7 @@ export class Backend {
   private queuePaused = new Map<string, string>();
   private pendingStops = new Set<string>();
   private goalQueueHolds = new Set<string>();
-  private goalWorkerStops: Set<string>;
+  private readonly goalWorkerStops: Set<string>;
   private goalCheckpointTimer?: NodeJS.Timeout;
   /** Schedules and PR checks can add messages before the host confirms this launch. */
   private startupQueues: Set<string>;
@@ -818,6 +818,7 @@ export class Backend {
     this.relaunched = record && launchedFor?.id === record.id ? { record, fellBack: launchedFor.fellBack } : null;
     this.goalWorkerStops = new Set(store.getValue<string[]>(GOAL_WORKER_STOPS) ?? []);
     this.goals = new Goals(store, {
+      stoppedWorkers: this.goalWorkerStops,
       changed: () => emit({ type: "goal-changed" }),
       news: (owner, summary) => {
         if (this.quitting || !this.store.getThread(owner)?.assistant || !this.mayHearNews(owner) || this.queuePaused.has(owner) || this.resumes.has(owner)) return;
@@ -899,8 +900,13 @@ export class Backend {
     for (const t of store.listThreads()) {
       // An interrupted worker may already have reconciled before shutdown
       // while its queue and background-task checkpoints were still failing.
-      const interrupted = t.status === "idle" && this.goals.current?.jobs.some(j => j.threadId === t.id && j.state === "blocked")
-        && !store.lastTurnSucceeded(t.id);
+      const goal = this.goals.current;
+      const blocked = t.status === "idle" && goal?.jobs.some(j => j.threadId === t.id && j.state === "blocked");
+      // Older reports lack the stop's message count. The initial assignment
+      // alone can have a successful reply while cancelled tasks remain on disk.
+      if (blocked && goal?.state === "cancelled" && (lost[t.id] || (this.startupQueues.has(t.id) && !this.queuePaused.has(t.id)))
+        && store.countUserMessages(t.id) <= 1) this.goalWorkerStops.add(t.id);
+      const interrupted = blocked && !store.lastTurnSucceeded(t.id);
       // Never replay a goal assignment or an outstanding approval after a crash.
       if (this.goalWorkerStops.has(t.id) || this.goals.worker(t.id) || interrupted) {
         if (this.goals.worker(t.id) && t.status === "awaiting-approval") this.goals.pauseForRecovery("Approval interrupted by restart. Inspect the worker before resuming.");
@@ -2831,7 +2837,8 @@ export class Backend {
           || this.pendingStops.has(id) || this.hasActiveTasks(id));
       });
       this.store.setSetting(GOAL_WORKER_STOPS, pending);
-      this.goalWorkerStops = new Set(pending);
+      this.goalWorkerStops.clear();
+      for (const id of pending) this.goalWorkerStops.add(id);
     } catch (error) {
       console.warn("Could not checkpoint stopped goal workers", error);
       return new Error("Could not save worker cleanup. " + errorMessage(error));
