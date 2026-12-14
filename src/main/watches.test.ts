@@ -694,7 +694,7 @@ describe("thread watches", () => {
     expect(grown).toContain(`- ${line}\n- "B" (t2) was stopped`);
     expect(isWatchNote(`${note} and more`)).toBe(false);
     expect(watchLine({ id: "t", title: "T" }, { kind: "approval", approvalId: "a1", toolName: "Bash", input: { command: "git push" } })).toBe('"T" (t) is waiting for approval a1 to use Bash: "git push"');
-    expect(watchLine({ id: "t", title: "T" }, { kind: "approval", approvalId: "a2", toolName: "mcp__nimis__list_threads", input: {} })).toBe('"T" (t) is waiting for approval a2 to use nimis · list_threads.');
+    expect(watchLine({ id: "t", title: "T" }, { kind: "approval", approvalId: "a2", toolName: "mcp__nimis__list_threads", input: {} })).toBe('"T" (t) is waiting for approval a2 to use Nimis · list_threads.');
   });
 });
 

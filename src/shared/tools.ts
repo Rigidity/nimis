@@ -22,7 +22,11 @@ export function patchText(name: string, input: unknown): string | undefined {
 export function toolLabel(name: string): string {
   // nimis's own browser tools: "Browser · click".
   if (name.startsWith(BROWSER_TOOL_PREFIX)) return `Browser · ${name.slice(BROWSER_TOOL_PREFIX.length).replaceAll("_", " ")}`;
-  if (name.startsWith("mcp__")) return name.split("__").slice(1).join(" · ");
+  if (name.startsWith("mcp__")) {
+    const parts = name.split("__").slice(1);
+    if (parts[0] === "nimis") parts[0] = "Nimis";
+    return parts.join(" · ");
+  }
   return name;
 }
 
