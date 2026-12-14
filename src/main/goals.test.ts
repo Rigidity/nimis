@@ -32,7 +32,7 @@ async function fixture(github = true) {
   return { ...t, dir, advance: () => { now += 31 * 60000; }, sends, stops, boot, owner, input, workers, finish, goals: t.backend.goals };
 }
 
-function failSettingWrite(dir: string, key: "assistantGoal.v1" | "assistantGoalProposal.v1" | "queuePauses") {
+function failSettingWrite(dir: string, key: "assistantGoal.v1" | "assistantGoalProposal.v1" | "queuePauses" | "backgroundTasks") {
   const db = new DatabaseSync(join(dir, "nimis.db"));
   try {
     db.exec(`CREATE TRIGGER fail_goal_write BEFORE INSERT ON settings
@@ -214,6 +214,102 @@ describe("assistant goals", () => {
     const next = (await boot()).backend;
     await next.resumeInterrupted();
     expect(next.getQueue(id).paused).toBeTruthy();
+    expect(sends).toEqual([id]);
+    next.shutdown();
+  });
+
+  it.each(["background", "queue", "both"] as const)("keeps a stopped worker out of recovery after goal replacement and failed %s writes", async mode => {
+    const { backend, goals, input, workers, sends, stops, dir, boot, finish, store } = await fixture(false);
+    const plan = { ...input, repo: "", issues: [], exclude: [], slots: 1,
+      general: { constraints: "Local", criteria: "Evidence", tasks: [] } };
+    goals.start(plan);
+    await waitFor(() => sends.length === 1, "worker");
+    const id = sends[0];
+    if (mode === "queue") backend.sendMessage(id, "Explicitly resume me later");
+    if (mode !== "queue") {
+      workers.get(id)!.hooks.onEvent({
+        type: "record", event: { kind: "task", change: "started", taskId: "build", background: true },
+      });
+      finish(id, "REVIEW: foreground finished");
+      await new Promise(resolve => setImmediate(resolve));
+      expect(store.lastTurnSucceeded(id)).toBe(true);
+      expect(store.getValue("backgroundTasks")).toHaveProperty(id);
+    }
+    if (mode === "both") store.enqueue({ id: "held", threadId: id, text: "Explicitly resume me later", attachments: [], createdAt: Date.now() });
+    const g = goals.current!;
+    const db = new DatabaseSync(join(dir, "nimis.db"));
+    try {
+      const keys = mode === "background" ? "'backgroundTasks'" : mode === "queue"
+        ? "'queuePauses', 'goalQueueHolds.v1'" : "'queuePauses', 'goalQueueHolds.v1', 'backgroundTasks'";
+      db.exec(`CREATE TRIGGER fail_cleanup BEFORE INSERT ON settings
+        WHEN NEW.key IN (${keys}) BEGIN SELECT RAISE(ABORT, 'cleanup failed'); END`);
+      await expect(goals.control(g.id, "cancel", g.revision)).rejects.toThrow("cleanup failed");
+      await new Promise(resolve => setImmediate(resolve));
+      expect(stops).toEqual([id]);
+      expect(g.state).toBe("cancelled");
+      expect(g.jobs[0].state).toBe("blocked");
+      if (mode !== "background") {
+        goals.start({ ...plan, scope: "New goal" }, undefined, g.revision);
+        await waitFor(() => sends.length === 2, "replacement");
+        finish(sends[1], "REVIEW: new goal");
+        await waitFor(() => goals.current?.state === "exhausted", "replacement finished");
+      }
+      backend.shutdown();
+      // Recover while the checkpoints are still unavailable. Do not let stale
+      // background work or a missing queue pause create another turn.
+      const count = sends.length;
+      const failing = (await boot()).backend;
+      await failing.resumeInterrupted();
+      expect(sends).toHaveLength(count);
+      if (mode !== "background") {
+        expect(() => failing.resumeQueue(id)).toThrow("cleanup failed");
+        expect(failing.getQueue(id).paused).toBeTruthy();
+      }
+      failing.shutdown();
+      db.exec("DROP TRIGGER fail_cleanup");
+    } finally { db.close(); }
+    const before = [...sends];
+    const next = (await boot()).backend;
+    await next.resumeInterrupted();
+    expect(sends).toEqual(before);
+    if (mode !== "background") expect(next.getQueue(id).paused).toBeTruthy();
+    next.shutdown();
+    const last = (await boot()).backend;
+    await last.resumeInterrupted();
+    expect(sends).toEqual(before);
+    if (mode === "background") last.sendUserMessage(id, "New request");
+    else last.resumeQueue(id);
+    await waitFor(() => sends.length === before.length + 1, "explicit follow-up");
+    expect(sends.at(-1)).toBe(id);
+    expect(workers.get(id)?.prompt).toBe(mode === "background" ? "New request" : "Explicitly resume me later");
+    finish(id, "Done");
+    last.shutdown();
+  });
+
+  it.each(["retry", "shutdown"])("clears the stale background checkpoint on %s before forgetting a stop", async path => {
+    const { backend, goals, input, workers, sends, dir, boot, finish, store } = await fixture();
+    goals.start({ ...input, slots: 1 });
+    await waitFor(() => sends.length === 1, "worker");
+    const id = sends[0];
+    workers.get(id)!.hooks.onEvent({
+      type: "record", event: { kind: "task", change: "started", taskId: "build", background: true },
+    });
+    finish(id, "REVIEW: foreground finished");
+    await new Promise(resolve => setImmediate(resolve));
+    const g = goals.current!;
+    const restore = failSettingWrite(dir, "backgroundTasks");
+    try {
+      await expect(goals.control(g.id, "cancel", g.revision)).rejects.toThrow("injected write failure");
+      expect(store.getValue("backgroundTasks")).toHaveProperty(id);
+      expect(store.getValue("goalWorkerStops.v1")).toContain(id);
+    } finally { restore(); }
+    if (path === "retry") await waitFor(() => !store.getValue<string[]>("goalWorkerStops.v1")?.length, "cleanup retry");
+    backend.shutdown();
+    expect(store.getValue("backgroundTasks")).toEqual({});
+    expect(store.getValue("goalWorkerStops.v1")).toEqual([]);
+    const next = (await boot()).backend;
+    await next.resumeInterrupted();
+    expect(next.goals.current?.state).toBe("cancelled");
     expect(sends).toEqual([id]);
     next.shutdown();
   });

@@ -392,7 +392,9 @@ export class Goals {
         continue;
       }
       this.clearDeadline(job.threadId);
-      if (!t || t.status === "error" || !this.store.lastTurnSucceeded(t.id)) {
+      // A successful foreground reply does not complete an assignment whose
+      // background work was still running when the user cancelled it.
+      if (g.state === "cancelled" || !t || t.status === "error" || !this.store.lastTurnSucceeded(t.id)) {
         job.state = "blocked";
         if (t?.status === "error") this.pause("A worker failed. Check it before starting more work.");
         job.detail = t?.error || "Stopped, missing or interrupted. Inspect manually.";
