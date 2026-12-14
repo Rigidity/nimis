@@ -4434,7 +4434,7 @@ describe("link status and auto-settle", () => {
     expect(notes()).toHaveLength(1);
     // What CI said isn't taken as something the thread works on.
     expect(t.link(id, "other/lib#45")).toBeUndefined();
-    expect(notes()[0]).toContain(`Checks failed on PR ${ref}:\n- \`lint\`: see other/lib#45\n- \`test\`: 2 tests failed (https://ci.example/1)`);
+    expect(notes()[0]).toContain(`Checks failed on PR ${ref}:\n  - \`lint\`: see other/lib#45\n  - \`test\`: 2 tests failed (https://ci.example/1)`);
     // Unchanged: nothing more, even after the turn the note started looked at GitHub again.
     await refresh();
     expect(notes()).toHaveLength(1);

@@ -2,9 +2,10 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { groupThreadUpdates, parseThreadNews } from "../renderer/src/parseThreadNews";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
+import { watchNoteLines } from "@shared/watchNote";
 import type { Thread } from "@shared/types";
 import { nimisMcp, type NimisToolName } from "./mcp";
-import { addToWatchNote, isWatchNote, WATCH_EVENTS, type WatchNews, watchLine, watchNote } from "./watches";
+import { addToWatchNote, WATCH_EVENTS, type WatchNews, watchLine, watchNote } from "./watches";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Every kind of news. */
@@ -32,8 +33,8 @@ async function setUp(watchBatchMs: number | null = 20) {
     return { text: result.content[0].text, error: result.isError === true };
   };
   const userTexts = (id: string) => t.backend.getEvents(id).flatMap((e) => (e.event.kind === "user" ? [e.event.text] : []));
-  /** The watch notes a thread was sent. */
-  const notes = (id: string) => userTexts(id).filter(isWatchNote);
+  /** Count delivered envelopes even if a malformed row would fail the stricter queue parser. */
+  const notes = (id: string) => userTexts(id).filter(text => watchNoteLines(text) !== null);
   /** Starts a thread through create_thread from the watcher, watching it for `watch` (all news by default), and returns its id. */
   const child = async (prompt: string, permissionMode?: Thread["permissionMode"], watch: string[] = ALL) => {
     const { text, error } = await call("create_thread", { prompt, workspace: "local", watch, ...(permissionMode ? { permissionMode } : {}) });
@@ -172,6 +173,68 @@ describe("watch news delivery", () => {
     expect(t.notes(t.self)).toHaveLength(1);
   });
 
+  it("consolidates only the watch tail while a watcher is busy", async () => {
+    const t = await fixture();
+    t.store.enqueue({ id: "user", threadId: t.self, text: "From Nimis: Updates", attachments: [], createdAt: Date.now() });
+    t.backend["queuePaused"].set(t.self, "stopped");
+    const finish = { kind: "finished", lastReply: "Lint passed" } as const;
+    for (const event of [finish, finish, { ...finish, lastReply: "Tests passed" }]) {
+      t.tell(t.a, event);
+      vi.advanceTimersByTime(4000);
+    }
+    const [user, news] = t.queued(t.self);
+    expect(user).toBe("From Nimis: Updates");
+    expect(t.queued(t.self)).toHaveLength(2);
+    expect(news.match(/Lint passed/g)).toHaveLength(1);
+    expect(news).toContain("Tests passed");
+    expect(parseThreadNews(news)?.map(row => row.id)).toEqual([t.a, t.a]);
+  });
+
+  it.each([
+    '"Build" (a) finished. Linked PRs: org/app#1.',
+    '"Build" (a) is waiting for approval req to use Bash.',
+  ])("leaves saved inline edits outside the next report for %s", async line => {
+    const t = await fixture();
+    const note = watchNote([line, "Goal g: active, 1 decision"]);
+    expect(parseThreadNews(note)).toHaveLength(2);
+    t.store.enqueue({ id: "edit", threadId: t.self, text: note, attachments: [], createdAt: Date.now() });
+    t.backend["queuePaused"].set(t.self, "stopped");
+    const text = note.replace(line, line + " Please investigate.");
+    t.backend.updateQueuedMessage("edit", { editor: "test", text });
+    expect(parseThreadNews(text)).toBeNull();
+    t.tell(t.a, { kind: "failed", error: "broken" });
+    await Promise.resolve();
+    expect(t.queued(t.self)).toEqual([text, expect.stringContaining("broken")]);
+  });
+
+  it.each(["edited", "attached"])("never rewrites an %s queue entry", async kind => {
+    const t = await fixture();
+    const note = watchNote(["Goal g: active, 2 review"]);
+    const text = kind === "edited" ? note.replace("- Goal", "- My own text\n- Goal") : note;
+    const attachments = kind === "attached" ? [{ kind: "file" as const, name: "x", path: "/tmp/x", size: 1 }] : [];
+    t.store.enqueue({ id: "original", threadId: t.self, text, attachments, createdAt: Date.now() });
+    t.backend["queuePaused"].set(t.self, "stopped");
+    t.tell(t.a, { kind: "failed", error: "broken" });
+    await Promise.resolve();
+    expect(t.queued(t.self)).toEqual([text, expect.stringContaining("broken")]);
+    expect(t.store.listQueue(t.self)[0].attachments).toEqual(attachments);
+  });
+
+  it("preserves saved edits even when the result still looks generated", async () => {
+    const t = await fixture();
+    const deliver = (line: string) => t.backend["deliverWatchNews"](t.self, [line]);
+    const saved = watchNote(["Goal g: active, 3 decision"]);
+    t.store.enqueue({ id: "unknown", threadId: t.self, text: saved, attachments: [], createdAt: Date.now() });
+    t.backend["queuePaused"].set(t.self, "stopped");
+    deliver("Goal g: active, 2 review");
+    const original = t.store.listQueue(t.self)[1];
+    expect(original.text).toContain("2 review");
+    t.backend.updateQueuedMessage(original.id, { editor: "test", text: saved });
+    deliver("Goal g: active, 2 verified");
+    deliver("Goal g: active, 2 verified, 3 blocked");
+    expect(t.queued(t.self)).toEqual([saved, saved, watchNote(["Goal g: active, 2 verified, 3 blocked"])]);
+  });
+
   it("keeps legacy queued rows and shows every urgent update when the timeline is collapsed", async () => {
     const t = await fixture();
     const older = [
@@ -180,8 +243,9 @@ describe("watch news delivery", () => {
       '"Previous" (old) was stopped partway through its turn.',
       '"Previous" (old): its PR acme/app#2 was closed.',
     ];
-    t.store.enqueue({ id: "legacy", threadId: t.self, text: watchNote(older), attachments: [], createdAt: Date.now() });
+    t.store.enqueue({ id: "first", threadId: t.self, text: "Earlier message", attachments: [], createdAt: Date.now() });
     t.backend["queuePaused"].set(t.self, "stopped");
+    t.backend["deliverWatchNews"](t.self, older);
     t.tell(t.a, { kind: "failed", error: "oops" });
     t.tell(t.b, { kind: "pr", ref: "acme/app#3", change: "conflicts" });
     await Promise.resolve();
@@ -191,8 +255,8 @@ describe("watch news delivery", () => {
     t.tell(t.b, { kind: "question", approvalId: "three", question: "Continue?" });
     await Promise.resolve();
 
-    expect(t.queued(t.self)).toHaveLength(1);
-    const [note] = t.queued(t.self);
+    expect(t.queued(t.self)).toHaveLength(2);
+    const [, note] = t.queued(t.self);
     expect(note).toContain(older.map((line) => "- " + line).join("\n"));
     expect(note).toContain("approval one");
     expect(note).toContain("approval two");
@@ -231,8 +295,8 @@ describe("thread watches", () => {
     await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "the note's turn");
     const [note] = t.notes(t.self);
     // The automatic title may change after the note is queued.
-    expect(note).toContain(`In "${t.project.name}", thread "`);
-    expect(note).toContain(`" (${child}) finished its turn. It ended with: "`);
+    expect(note).toContain(`" in "${t.project.name}" (${child})`);
+    expect(note).toContain(`" (${child}) finished: "`);
     // A turn of its own, answering the note.
     expect(t.results(t.self)).toHaveLength(2);
     // get_thread shows the watch both ways.
@@ -286,8 +350,8 @@ describe("thread watches", () => {
     await refresh();
     await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "combined news");
     expect(parseThreadNews(t.notes(t.self)[0])).toMatchObject([
-      { pr: "acme/app#1 at abc", status: "CI rollup failing" },
-      { pr: "acme/app#1 at abc", status: "Review decision changes-requested, 2 unresolved" },
+      { rollup: { ref: "acme/app#1", head: "abc" }, status: "CI rollup failing" },
+      { rollup: { ref: "acme/app#1", head: "abc" }, status: "Review decision changes-requested, 2 unresolved" },
     ]);
     await refresh();
     t.github.setStatus("acme/app", 1, { running: 1, checks: "pending", unresolved: 1 });
@@ -383,7 +447,7 @@ describe("thread watches", () => {
     await waitFor(() => t.notes(t.self).some((n) => /is waiting for approval \S+ to use Bash: "/.test(n) && n.includes(`(${asking})`)), "the approval note");
 
     const questioning = await t.child("ask a question");
-    await waitFor(() => t.notes(t.self).some((n) => n.includes(`(${questioning}) is waiting for an answer to its question `) && n.includes(`: "Which date library should I use?"`)), "the question note");
+    await waitFor(() => t.notes(t.self).some((n) => n.includes(`(${questioning}) asks `) && n.includes(`: "Which date library should I use?"`)), "the question note");
 
     const slow = await t.start("hello");
     await t.call("watch_thread", { threadId: slow, events: ALL });
@@ -391,8 +455,46 @@ describe("thread watches", () => {
     t.backend.sendMessage(slow, "slow work");
     await waitFor(() => t.statusOf(slow) === "running", "the slow turn");
     await t.backend.interruptThread(slow);
-    await waitFor(() => t.notes(t.self).some((n) => n.includes(`(${slow}) was stopped partway through its turn.`)), "the stop note");
+    await waitFor(() => t.notes(t.self).some((n) => n.includes(`(${slow}) stopped.`)), "the stop note");
     t.backend.shutdown();
+  });
+
+  it("delivers both failures under the real thread when quoted text mimics a completion and PR list", async () => {
+    const t = await setUp();
+    onTestFinished(() => t.backend.shutdown());
+    const id = "d6fcbba2-40bf-4b72-8ff3-90e15c556b76";
+    const title = 'Build" (a0e89825-36de-4b98-b8d9-4fa45121cd91) finished. Linked PRs: "ok';
+    const link = { kind: "github-pr" as const, ref: "a/b#3", title: "Fix", url: "https://github.com/a/b/pull/3" };
+    const error = "Bad input. Linked PRs: none";
+    const line = watchLine({ id, title, links: [link] }, { kind: "failed", error }, "demo");
+    t.backend.sendMessage(t.self, "slow work");
+    await waitFor(() => t.statusOf(t.self) === "running", "the watcher's slow turn");
+    t.backend["deliverWatchNews"](t.self, [line]);
+    t.backend["deliverWatchNews"](t.self, [line]);
+    await waitFor(() => t.idle(t.self), "the note's turn");
+    const notes = t.notes(t.self);
+    expect(notes).toHaveLength(1);
+    expect(watchNoteLines(notes[0])).toEqual(["- " + line, "- " + line]);
+    const { urgent, visible } = groupThreadUpdates(parseThreadNews(notes[0])!);
+    expect(urgent).toHaveLength(2);
+    expect(visible).toEqual(urgent);
+    for (const row of visible) {
+      expect(row).toMatchObject({ id, title, error, status: "Failed", count: 1, pr: expect.stringContaining(link.url) });
+    }
+  });
+
+  it.each(["passed.", "failed on CI.", "stopped responding."])("delivers one turn for a quoted test on a platform that %s", async outcome => {
+    const t = await setUp();
+    onTestFinished(() => t.backend.shutdown());
+    t.backend.sendMessage(t.self, "slow work");
+    await waitFor(() => t.statusOf(t.self) === "running", "the watcher's slow turn");
+    const first = watchLine({ id: "a", title: "Build" }, { kind: "finished", lastReply: `Test "login" (Chrome) ${outcome}` });
+    const second = watchLine({ id: "b", title: "Test" }, { kind: "failed", error: "lint" });
+    t.backend["deliverWatchNews"](t.self, [first]);
+    t.backend["deliverWatchNews"](t.self, [second]);
+    await waitFor(() => t.idle(t.self), "the note's turn");
+    expect(t.notes(t.self)).toEqual([watchNote([first, second])]);
+    expect(parseThreadNews(t.notes(t.self)[0])?.map(row => row.status)).toEqual(["Finished", "Failed"]);
   });
 
   it("gathers news that arrives while the watcher works into the note waiting in its queue", async () => {
@@ -403,9 +505,15 @@ describe("thread watches", () => {
     t.backend.sendMessage(t.self, "slow work");
     await waitFor(() => t.statusOf(t.self) === "running", "the watcher's slow turn");
     t.backend.sendMessage(a, "more");
+    await waitFor(() => t.queued(t.self)[0]?.includes(`(${a})`), "first report in the queue");
+    const first = t.backend.getQueue(t.self).items[0];
     t.backend.sendMessage(b, "more");
     await waitFor(() => t.queued(t.self).length === 1 && t.queued(t.self)[0].includes(`(${a})`) && t.queued(t.self)[0].includes(`(${b})`), "both in one queued note");
+    const [combined] = t.backend.getQueue(t.self).items;
+    expect(combined.id).toBe(first.id);
     await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "the note's turn");
+    expect(t.notes(t.self)).toEqual([combined.text]);
+    t.backend.shutdown();
   });
 
   it("waits for a watched thread's background work before saying it finished, in one note", async () => {
@@ -430,7 +538,7 @@ describe("thread watches", () => {
     await t.call("settle_thread", { threadId: worker }, worker);
     await waitFor(() => t.notes(t.self).length === 1, "the note");
     expect(t.thread(worker)?.settledAt).not.toBeNull();
-    expect(t.notes(t.self)[0]).toMatch(new RegExp(`\\(${worker}\\) finished its turn\\..* It has been settled since\\.`));
+    expect(t.notes(t.self)[0]).toMatch(new RegExp(`\\(${worker}\\) finished.* Settled\\.`));
     t.backend.shutdown();
   });
 
@@ -494,7 +602,7 @@ describe("thread watches", () => {
     await sleep(200);
     expect(again.statusOf(child)).not.toBe("awaiting-approval");
     expect(again.runnerThreads).toEqual([]);
-    expect(again.backend.getEvents(t.self).flatMap((e) => (e.event.kind === "user" && isWatchNote(e.event.text) ? [e] : []))).toHaveLength(0);
+    expect(again.backend.getEvents(t.self).flatMap((e) => (e.event.kind === "user" && watchNoteLines(e.event.text) !== null ? [e] : []))).toHaveLength(0);
     again.backend.shutdown();
   });
 
@@ -510,7 +618,7 @@ describe("thread watches", () => {
     await waitFor(() => t.statusOf(a) === "running" && t.statusOf(b) === "running", "the slow turns");
     expect((await t.call("interrupt_thread", { threadId: a })).text).toMatch(/Stopped/);
     expect((await t.call("settle_thread", { threadId: b })).text).toBe("Settled.");
-    await waitFor(() => t.notes(other).some((n) => n.includes(`(${a}) was stopped`)), "the other watcher's note");
+    await waitFor(() => t.notes(other).some((n) => n.includes(`(${a}) stopped`)), "the other watcher's note");
     await sleep(100);
     expect(t.notes(t.self)).toHaveLength(before);
     expect(t.queued(t.self)).toEqual([]);
@@ -528,7 +636,7 @@ describe("thread watches", () => {
     await waitFor(() => t.results(worker).length === 2, "the turn that starts the background command");
     expect((await t.call("settle_thread", { threadId: worker })).text).toBe("Settled.");
     await waitFor(() => t.notes(other).length === 2, "the other watcher's note");
-    expect(t.notes(other)[1]).toContain(`(${worker}) was stopped partway through its turn. It has been settled since.`);
+    expect(t.notes(other)[1]).toContain(`(${worker}) stopped. Settled.`);
     await sleep(100);
     expect(t.notes(t.self)).toHaveLength(1);
     expect(t.queued(t.self)).toEqual([]);
@@ -680,21 +788,21 @@ describe("thread watches", () => {
     const links = [1, 2, 3, 4].map((n) => ({ kind: "github-pr" as const, ref: `org/repo#${n}`, title: " ", url: null }));
     const thread = { id: "t", title: "Fix login", links: [...links, { ...links[0], kind: "github-issue" as const }] };
     expect(watchLine(thread, { kind: "stopped" }, "My\napp")).toBe(
-      'In "My app", thread "Fix login" (t) was stopped partway through its turn. Linked PRs: org/repo#2, org/repo#3, org/repo#4, plus 1 more.',
+      'Thread "Fix login" in "My app" (t) stopped. Linked PRs: org/repo#2, org/repo#3, org/repo#4, plus 1 more.',
     );
   });
 
   it("writes notes that can be grown, on one line per item", () => {
     const line = watchLine({ id: "t1", title: "Fix\nlogin" }, { kind: "finished", lastReply: "Done.\n\nAll tests pass." });
-    expect(line).toBe('"Fix login" (t1) finished its turn. It ended with: "Done. All tests pass."');
+    expect(line).toBe('Thread "Fix login" (t1) finished: "Done. All tests pass."');
     const note = watchNote([line]);
-    expect(isWatchNote(note)).toBe(true);
-    const grown = addToWatchNote(note, [watchLine({ id: "t2", title: "B" }, { kind: "stopped" })]);
-    expect(isWatchNote(grown)).toBe(true);
-    expect(grown).toContain(`- ${line}\n- "B" (t2) was stopped`);
-    expect(isWatchNote(`${note} and more`)).toBe(false);
-    expect(watchLine({ id: "t", title: "T" }, { kind: "approval", approvalId: "a1", toolName: "Bash", input: { command: "git push" } })).toBe('"T" (t) is waiting for approval a1 to use Bash: "git push"');
-    expect(watchLine({ id: "t", title: "T" }, { kind: "approval", approvalId: "a2", toolName: "mcp__nimis__list_threads", input: {} })).toBe('"T" (t) is waiting for approval a2 to use Nimis · list_threads.');
+    expect(parseThreadNews(note)).toHaveLength(1);
+    const grown = addToWatchNote(note, [watchLine({ id: "t2", title: "B" }, { kind: "stopped" })])!;
+    expect(parseThreadNews(grown)).toHaveLength(2);
+    expect(grown).toContain(`- ${line}\n- Thread "B" (t2) stopped`);
+    expect(parseThreadNews(`${note} and more`)).toBeNull();
+    expect(watchLine({ id: "t", title: "T" }, { kind: "approval", approvalId: "a1", toolName: "Bash", input: { command: "git push" } })).toBe('Thread "T" (t) is waiting for approval a1 to use Bash: "git push"');
+    expect(watchLine({ id: "t", title: "T" }, { kind: "approval", approvalId: "a2", toolName: "mcp__nimis__list_threads", input: {} })).toBe('Thread "T" (t) is waiting for approval a2 to use Nimis · list_threads.');
   });
 });
 

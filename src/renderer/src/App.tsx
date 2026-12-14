@@ -2887,7 +2887,7 @@ function SettingsView({
             <SettingRow
               id="notify-pr-activity"
               title="Tell threads about PR problems"
-              description="Failed checks, review comments and conflicts start a turn to fix them."
+              description="Failed checks, review comments and conflicts start a turn without granting permissions."
               details={
                 <>
                   <p>

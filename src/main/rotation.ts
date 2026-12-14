@@ -1,5 +1,6 @@
 import { parseSenderNote } from "@shared/threadRefs";
 import { isCompactCommand, replyText, type StoredEvent } from "@shared/types";
+import { goalSnapshot } from "@shared/watchUpdate";
 import { isNimisNote, NIMIS_NOTE, watchNoteLines } from "@shared/watchNote";
 
 // A separate, ephemeral call. No turn on the assistant, access to its tools,
@@ -38,8 +39,14 @@ function eventMessages({ event }: StoredEvent) {
   if (event.kind === "denied" || (event.kind === "auto-answered" && !event.allowed)) return "denial";
   if (event.kind === "user" && !event.welcome) {
     if (event.attachments?.length) return "attachment";
-    // The fixed watch footer itself says "no". Check every variable line.
-    const text = watchNoteLines(event.text)?.join("\n") ?? event.text;
+    // Only fixed framing is exempt. New goal reports no longer have the old
+    // blanket authorization disclaimer, so explicitly defer on pending work.
+    const lines = watchNoteLines(event.text);
+    for (const line of lines ?? []) {
+      const goal = goalSnapshot(line.slice(2));
+      if (goal && (goal.state === "paused" || /decision|review|blocked|approval/.test(goal.jobs))) return "sensitive direction";
+    }
+    const text = lines?.join("\n") ?? event.text;
     if (sensitive.test(text)) return "sensitive direction";
     messages.push({ role: isNimisNote(event.text) || parseSenderNote(event.text) ? "notification" : "message", text });
   } else if (event.kind === "reply" && !event.agent) {

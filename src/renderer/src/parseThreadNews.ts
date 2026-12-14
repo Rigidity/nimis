@@ -1,39 +1,29 @@
-// Watch notes are stored as ordinary user text. Only fold complete notes from
-// main/watches.ts, leaving edits and unrecognized formats visible as written.
 import { watchNoteLines } from "@shared/watchNote";
+import { parseWatchLine, type WorkerUpdate } from "@shared/watchUpdate";
 
-export interface ThreadUpdate {
-  id: string;
-  title: string;
-  project?: string;
-  status: string;
-  /** Includes details omitted from the row, such as the final reply and settlement. */
-  body: string;
-  request?: string;
-  pr?: string;
-}
+export type ThreadUpdate = (WorkerUpdate & { goal?: false }) | (Omit<WorkerUpdate, "id"> & {
+  goal: true;
+  goalId?: string;
+  id?: never;
+});
 
 function parseLine(line: string): ThreadUpdate | null {
-  const match = /^- (?:In "(.+?)", thread )?"(.+?)" \(([^()\s]+)\)(?= (?:finished|failed|was stopped|is waiting)|: its PR)(.*)$/.exec(line);
-  if (!match) return null;
-  const [, project, title, id, body] = match;
-  const linked = /(?<=[".]) Linked PRs: (.+)\.$/.exec(body);
-  const event = linked ? body.slice(0, linked.index) : body;
-  const thread = { project, title, id, body, pr: linked?.[1] };
-  const approval = /^ is waiting for approval \S+ to use (.+)$/.exec(event);
-  if (approval) return { ...thread, status: "Needs approval", request: approval[1] };
-  const question = /^ is waiting for an answer to its question \S+: "(.+)"$/.exec(event);
-  if (question) return { ...thread, status: "Needs answer", request: question[1] };
-  const status = /^: its PR (\S+ at \S+) — ((?:CI rollup|Review decision) .+)\.$/.exec(event);
-  if (status) return { ...thread, pr: status[1], status: status[2] };
-  const pr = /^: its PR (.+) (was merged|was closed|now conflicts with its base branch)\.$/.exec(event);
-  if (pr) return { ...thread, pr: pr[1], status: pr[2] === "was merged" ? "Merged" : pr[2] === "was closed" ? "Closed" : "Conflicts" };
-
-  const action = event.replace(/ It has been settled since\.$/, "");
-  if (/^ finished its turn\.( It ended with: ".*")?$/.test(action)) return { ...thread, status: "Finished" };
-  if (/^ failed(\.|: ".*")$/.test(action)) return { ...thread, status: "Failed" };
-  if (action === " was stopped partway through its turn.") return { ...thread, status: "Stopped" };
-  return null;
+  const goal = parseWatchLine(line);
+  if (!goal || !("goal" in goal)) return goal;
+  const { state, jobs } = goal;
+  const entries = jobs.split(", ");
+  const summary = entries.includes("waiting for approval") ? ["Waiting for approval"] : [];
+  for (const outcome of ["blocked", "decision", "review", "verified"]) {
+    const ids = entries.filter(job => job.endsWith(" " + outcome)).map(job => "#" + job.split(" ")[0]);
+    if (!ids.length) continue;
+    const label = outcome === "decision" ? "need a decision" : outcome === "review" ? "for review" : outcome;
+    summary.push(ids.length > 4 ? `${ids.length} ${label}` : `${ids.join(", ")} ${outcome === "decision" && ids.length === 1 ? "needs a decision" : label}`);
+  }
+  return {
+    goal: true, goalId: goal.id, body: line, status: "Goal " + state,
+    title: summary.join(" · "),
+    warning: state !== "active" || /approval|blocked|decision/.test(jobs),
+  };
 }
 
 export function parseThreadNews(text: string): ThreadUpdate[] | null {
@@ -56,8 +46,25 @@ export function groupThreadUpdates(updates: ThreadUpdate[]) {
   const rows: UpdateRowData[] = [];
   // A different outcome on the same thread breaks a run, even if the old status returns.
   const latest = new Map<string, UpdateRowData>();
+  // Keep CI and review transitions in order. Promoting just the failing
+  // row would make passing → failing look identical to failing → passing.
+  const subject = (u: ThreadUpdate) => u.rollup && JSON.stringify([u.id, u.rollup.ref, u.rollup.kind]);
+  const priority = new Set(updates.filter(u => u.warning && u.rollup).map(subject));
+  // Each goal line is a complete snapshot. Showing older ones next to it
+  // would make resolved blockers look current. Keep the history in Details.
+  const goals = updates.filter(update => update.goal === true);
+  const legacyGoals = goals.filter(goal => !goal.goalId);
+  const ids = new Set(goals.map(goal => goal.goalId));
+  const prefixes = new Set(goals.map(goal => goal.goalId?.slice(0, 8)));
+  for (const goal of goals) {
+    if (!goal.goalId && goal !== legacyGoals.at(-1)) continue;
+    const label = prefixes.size === ids.size ? goal.goalId?.slice(0, 8) : goal.goalId;
+    const status = ids.size > 1 && label ? `${goal.status} (${label})` : goal.status;
+    (goal.warning ? urgent : rows).push({ ...goal, status, count: goal.goalId ? 1 : legacyGoals.length });
+  }
   for (const update of updates) {
-    if (update.request || update.status === "Failed" || update.status === "Conflicts") {
+    if (update.goal) continue;
+    if (update.warning || update.request || (update.rollup && priority.has(subject(update)))) {
       latest.delete(update.id);
       urgent.push({ ...update, count: 1 });
       continue;

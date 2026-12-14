@@ -25,3 +25,13 @@ export function itemAtUrl(url: string): { kind: LinkKind; ref: string } | null {
   const jira = JIRA_URL_TARGET.exec(url);
   return jira ? { kind: "jira", ref: jira[2].toUpperCase() } : null;
 }
+
+/** The repository and number of a GitHub ref, "owner/repo#12", or null for anything else. */
+export function parseGitHubRef(ref: string): { repo: string; number: number } | null {
+  const m = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(ref);
+  return m ? { repo: m[1], number: Number(m[2]) } : null;
+}
+
+export function githubLink(repo: string, kind: "github-issue" | "github-pr", n: number | string) {
+  return { kind, ref: `${repo}#${n}`, url: `https://github.com/${repo}/${kind === "github-pr" ? "pull" : "issues"}/${n}` };
+}

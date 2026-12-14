@@ -186,6 +186,12 @@ describe("automatic assistant rotation", () => {
     }], undefined, [], 1);
     expect(page(["Worker finished"])).toMatchObject({ input: expect.stringContaining("Worker finished") });
     expect(page(["Worker finished", "Hold the release"])).toBe("sensitive direction");
+    const routine = page(["Goal g: active, 2 verified"]);
+    expect(routine).toMatchObject({ input: expect.stringContaining('"role":"notification"') });
+    for (const status of ["paused", "active, waiting for approval", "active, 2 blocked", "active, 2 review", "exhausted, 3 decision"]) {
+      expect(page([`Goal g: ${status}`])).toBe("sensitive direction");
+    }
+    expect(page(['"Worker" (id) finished: "Ship everything"'])).toBe("sensitive direction");
   });
 
   it("retains a hold beyond the first page and reports only a reason, never the content", async () => {

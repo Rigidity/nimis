@@ -9,7 +9,7 @@
 
 import type { Thread, ThreadLink } from "@shared/types";
 import { toolLabel, toolSummary } from "@shared/tools";
-export { addToWatchNote, isWatchNote, watchNote } from "@shared/watchNote";
+export { addToWatchNote, watchNote } from "@shared/watchNote";
 import { truncate } from "./titler";
 
 /** The kinds of news a watcher can choose to hear (see newsEvent). */
@@ -55,13 +55,13 @@ type WatchThread = Pick<Thread, "id" | "title"> & { links?: WatchLink[] };
 /** Keep the repository and number even when GitHub hasn't supplied a title yet. */
 function prLabel(pr: WatchLink): string {
   const ref = pr.url ? `[${pr.ref}](${pr.url})` : pr.ref;
-  return pr.title?.trim() ? `"${oneLine(pr.title, 160)}" ${ref}` : ref;
+  return pr.title?.trim() ? `${quote(pr.title, 160)} ${ref}` : ref;
 }
 
 /** One line of a note about `thread`. */
 export function watchLine(thread: WatchThread, news: WatchNews, project?: string): string {
-  const prefix = project?.trim() ? `In "${oneLine(project, 80)}", thread ` : "";
-  const who = `${prefix}"${oneLine(thread.title, 80)}" (${thread.id})`;
+  const location = project?.trim() ? ` in ${quote(project, 80)}` : "";
+  const who = `Thread ${quote(thread.title, 80)}${location} (${thread.id})`;
   const prs = thread.links?.filter((link) => link.kind === "github-pr") ?? [];
   if ("head" in news) {
     const pr = prs.find((link) => link.ref === news.ref)?.pr;
@@ -80,7 +80,7 @@ export function watchLine(thread: WatchThread, news: WatchNews, project?: string
   }
 
   let line = newsLine(who, news);
-  if ("settled" in news && news.settled) line += " It has been settled since.";
+  if ("settled" in news && news.settled) line += " Settled.";
   // Keep routine updates short even for threads with many linked PRs.
   if (prs.length) {
     const shown = prs.slice(-3);
@@ -92,25 +92,21 @@ export function watchLine(thread: WatchThread, news: WatchNews, project?: string
 function newsLine(who: string, news: Exclude<WatchNews, { ref: string }>): string {
   switch (news.kind) {
     case "finished":
-      return news.lastReply ? `${who} finished its turn. It ended with: ${quote(news.lastReply)}` : `${who} finished its turn.`;
+      return news.lastReply ? `${who} finished: ${quote(news.lastReply)}` : `${who} finished.`;
     case "failed":
       return news.error ? `${who} failed: ${quote(news.error)}` : `${who} failed.`;
     case "stopped":
-      return `${who} was stopped partway through its turn.`;
+      return `${who} stopped.`;
     case "approval": {
       const summary = toolSummary(news.input);
       return `${who} is waiting for approval ${news.approvalId} to use ${toolLabel(news.toolName)}${summary ? `: ${quote(summary)}` : "."}`;
     }
     case "question":
-      return `${who} is waiting for an answer to its question ${news.approvalId}: ${quote(news.question)}`;
+      return `${who} asks ${news.approvalId}: ${quote(news.question)}`;
   }
 }
 
-function quote(text: string): string {
-  return `"${oneLine(text, QUOTE_CHARS)}"`;
-}
-
-/** `text` on one line, shortened to `max` characters, so it can't break the note's list. */
-function oneLine(text: string, max: number): string {
-  return truncate(text.replace(/\s+/g, " ").trim(), max);
+/** JSON quoting keeps arbitrary titles and excerpts inside their own fields. */
+function quote(text: string, max = QUOTE_CHARS): string {
+  return JSON.stringify(truncate(text.replace(/\s+/g, " ").trim(), max));
 }
