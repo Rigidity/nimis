@@ -6,6 +6,27 @@ const thread = { id: "t1", title: 'Handle "quoted" (nested) titles' };
 const note = (...events: WatchNews[]) => watchNote(events.map((event) => watchLine(thread, event)));
 
 describe("Timeline watch notes", () => {
+  it("labels separate exhausted goals in order even when task numbers match", () => {
+    const updates = parseThreadNews(watchNote([
+      "Goal 12345678-a: exhausted, 1 decision",
+      "Goal abcdef12-b: exhausted, 1 verified",
+    ]))!;
+    expect(groupThreadUpdates(updates).visible.map(row => [row.status, row.title])).toEqual([
+      ["Goal exhausted (12345678)", "#1 needs a decision"],
+      ["Goal exhausted (abcdef12)", "#1 verified"],
+    ]);
+    expect(groupThreadUpdates(updates.slice(0, 1)).visible[0].status).toBe("Goal exhausted");
+  });
+
+  it("distinguishes shared prefixes and keeps each goal's latest snapshot", () => {
+    const note = watchNote(["Goal 12345678-g: active, 1 blocked", "Goal 12345678-h: active, 3 decision"]);
+    const grown = addToWatchNote(note, ["Goal 12345678-g: active, 1 verified"])!;
+    const { urgent, visible } = groupThreadUpdates(parseThreadNews(grown)!);
+    expect(urgent.map(row => row.goal && row.goalId)).toEqual(["12345678-h"]);
+    expect(visible.map(row => row.status)).toEqual(["Goal active (12345678-h)", "Goal active (12345678-g)"]);
+    expect(visible[1].title).toBe("#1 verified");
+  });
+
   it("still recognizes a stored note from before project labels", () => {
     const legacy = `From nimis: news from threads you're watching.
 

@@ -52,14 +52,18 @@ export function groupThreadUpdates(updates: ThreadUpdate[]) {
   const priority = new Set(updates.filter(u => u.warning && u.rollup).map(subject));
   // Each goal line is a complete snapshot. Showing older ones next to it
   // would make resolved blockers look current. Keep the history in Details.
-  const legacyGoals = updates.filter(update => update.goal && !update.goalId);
+  const goals = updates.filter(update => update.goal === true);
+  const legacyGoals = goals.filter(goal => !goal.goalId);
+  const ids = new Set(goals.map(goal => goal.goalId));
+  const prefixes = new Set(goals.map(goal => goal.goalId?.slice(0, 8)));
+  for (const goal of goals) {
+    if (!goal.goalId && goal !== legacyGoals.at(-1)) continue;
+    const label = prefixes.size === ids.size ? goal.goalId?.slice(0, 8) : goal.goalId;
+    const status = ids.size > 1 && label ? `${goal.status} (${label})` : goal.status;
+    (goal.warning ? urgent : rows).push({ ...goal, status, count: goal.goalId ? 1 : legacyGoals.length });
+  }
   for (const update of updates) {
-    if (update.goal) {
-      if (update.goalId || update === legacyGoals.at(-1)) {
-        (update.warning ? urgent : rows).unshift({ ...update, count: update.goalId ? 1 : legacyGoals.length });
-      }
-      continue;
-    }
+    if (update.goal) continue;
     if (update.warning || update.request || (update.rollup && priority.has(subject(update)))) {
       latest.delete(update.id);
       urgent.push({ ...update, count: 1 });

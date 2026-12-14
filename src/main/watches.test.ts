@@ -2,6 +2,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { groupThreadUpdates, parseThreadNews } from "../renderer/src/parseThreadNews";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
+import { watchNoteLines } from "@shared/watchNote";
 import type { Thread } from "@shared/types";
 import { nimisMcp, type NimisToolName } from "./mcp";
 import { addToWatchNote, isWatchNote, WATCH_EVENTS, type WatchNews, watchLine, watchNote } from "./watches";
@@ -32,8 +33,8 @@ async function setUp(watchBatchMs: number | null = 20) {
     return { text: result.content[0].text, error: result.isError === true };
   };
   const userTexts = (id: string) => t.backend.getEvents(id).flatMap((e) => (e.event.kind === "user" ? [e.event.text] : []));
-  /** The watch notes a thread was sent. */
-  const notes = (id: string) => userTexts(id).filter(isWatchNote);
+  /** Count delivered envelopes even if a malformed row would fail the stricter queue parser. */
+  const notes = (id: string) => userTexts(id).filter(text => watchNoteLines(text) !== null);
   /** Starts a thread through create_thread from the watcher, watching it for `watch` (all news by default), and returns its id. */
   const child = async (prompt: string, permissionMode?: Thread["permissionMode"], watch: string[] = ALL) => {
     const { text, error } = await call("create_thread", { prompt, workspace: "local", watch, ...(permissionMode ? { permissionMode } : {}) });
@@ -557,7 +558,7 @@ describe("thread watches", () => {
     await sleep(200);
     expect(again.statusOf(child)).not.toBe("awaiting-approval");
     expect(again.runnerThreads).toEqual([]);
-    expect(again.backend.getEvents(t.self).flatMap((e) => (e.event.kind === "user" && isWatchNote(e.event.text) ? [e] : []))).toHaveLength(0);
+    expect(again.backend.getEvents(t.self).flatMap((e) => (e.event.kind === "user" && watchNoteLines(e.event.text) !== null ? [e] : []))).toHaveLength(0);
     again.backend.shutdown();
   });
 
