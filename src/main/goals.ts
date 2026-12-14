@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { legacyAccess, PUBLISHING, workerCeiling, type GoalAccess } from "@shared/goals";
+import { GOAL_MAX, legacyAccess, PUBLISHING, workerCeiling, type GoalAccess } from "@shared/goals";
 import type { GoalGrant, GoalPolicy, AssistantGoal, GoalAction, GoalInput, GoalJob, GoalProposal, GoalProposalReview } from "@shared/goals";
 import { isBusy, isSettingUp, permissionWithin, PERMISSION_MODES, type PermissionMode, replyText, type Thread } from "@shared/types";
 import { GOAL_KEY, GOAL_PROPOSAL_KEY, type Store } from "./db";
@@ -35,9 +35,9 @@ const text = z.string().trim().min(1).max(1500);
 const common = {
   projectId: z.string().min(1), updates: z.boolean().optional(),
   scope: text,
-  slots: z.number().int().min(1).max(6),
-  limit: z.number().int().min(1).max(50),
-  minutes: z.number().int().min(1).max(120),
+  slots: z.number().int().min(1).max(GOAL_MAX.slots),
+  limit: z.number().int().min(1).max(GOAL_MAX.limit),
+  minutes: z.number().int().min(1).max(GOAL_MAX.minutes),
   native: z.boolean(),
 };
 export const definition = z.union([

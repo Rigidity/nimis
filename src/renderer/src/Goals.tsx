@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { GoalGrant, GoalPolicy, AssistantGoal, GoalAction, GoalProposal, GoalProposalReview, GoalInput } from "@shared/goals";
-import { legacyAccess, PUBLISHING, type Publishing, workerCeiling } from "@shared/goals";
+import { GOAL_MAX, legacyAccess, PUBLISHING, type Publishing, workerCeiling } from "@shared/goals";
 import { permissionModeLabel, permissionWithin, PERMISSION_MODES, type PermissionMode, type Project, type Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -88,8 +88,8 @@ function AgentStarts({ grant, repos, assistant, ceiling, busy, save }: {
       </div>
     </div>
     <div className="grid grid-cols-3 gap-2">
-      {(["slots", "limit", "minutes"] as const).map((key, i) => <label key={key}>{["Parallel", "Total", "Minutes each"][i]}
-        <Input type="number" min={1} max={[6, 50, 120][i]} value={draft[key] || ""} onChange={e => setDraft({ ...draft, [key]: Number(e.target.value) })} />
+      {([["slots", "Parallel"], ["limit", "Total"], ["minutes", "Minutes each"]] as const).map(([key, label]) => <label key={key}>{label}
+        <Input type="number" min={1} max={GOAL_MAX[key]} value={draft[key] || ""} onChange={e => setDraft({ ...draft, [key]: Number(e.target.value) })} />
       </label>)}
     </div>
     <ModeWarning mode={draft.permissionMode} provider={assistant.provider} />
@@ -178,11 +178,12 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
     return () => { request.current++; off(); };
   }, [refresh]);
 
-  const run = async (action: () => Promise<void>) => {
+  const run = async (action: () => Promise<void>, keepForm = false) => {
     setBusy(true);
     try {
       await action();
       await refresh();
+      if (keepForm) return;
       setEditing(false);
       if (editing) heading.current?.scrollIntoView({ block: "start" });
     } catch (error) { showError(error); }
@@ -221,7 +222,7 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
       </div>
       {grant && (!editing || grant.policy || grant.retryRevoke) && <AgentStarts key={grant.revision} grant={grant} repos={repos} busy={busy}
         assistant={assistant} ceiling={workerCeiling(defaultMode, assistant.permissionMode)}
-        save={policy => void run(() => window.nimis.setGoalGrant(policy, grant.revision))} />}
+        save={policy => void run(() => window.nimis.setGoalGrant(policy, grant.revision), true)} />}
       {revoked && !ended && <p role="alert">Agent authorization revoked. Cancel this goal to start a new one.</p>}
       {!editing && <p className="text-muted-foreground">Start one worker from an idle chat with <code>/goal owner/repo default local 30 outcome</code>. Use the project’s thread or the assistant. The number is minutes. Replace local with push, pr or deliver to allow more publishing. Deliver includes merge after independent review and passing checks. Publishing limits are instructions only. Send <code>/pause-goal</code> to stop. New input in the initiating project chat pauses delivery.</p>}
       {proposal && !editing && <div className="rounded-md border p-3">
@@ -263,10 +264,10 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
             <label>Issues in priority order<Input value={issues} onChange={e => setIssues(e.target.value)} placeholder="#12, #18, #23" /></label>
             <label>Exclude<Input value={exclude} onChange={e => setExclude(e.target.value)} placeholder="#18" /></label>
           </>}
-          <label>Parallel workers (1–6)<Input type="number" min={1} max={6} value={slots} onChange={e => setSlots(e.target.value)} /></label>
-          <label>Total workers (1–50)<Input type="number" min={1} max={50} value={limit} onChange={e => setLimit(e.target.value)} /></label>
+          <label>Parallel workers (1–{GOAL_MAX.slots})<Input type="number" min={1} max={GOAL_MAX.slots} value={slots} onChange={e => setSlots(e.target.value)} /></label>
+          <label>Total workers (1–{GOAL_MAX.limit})<Input type="number" min={1} max={GOAL_MAX.limit} value={limit} onChange={e => setLimit(e.target.value)} /></label>
         </div>
-        <label>Minutes per worker, including setup and approvals (1–120)<Input type="number" min={1} max={120} value={minutes} onChange={e => setMinutes(e.target.value)} /></label>
+        <label>Minutes per worker, including setup and approvals (1–{GOAL_MAX.minutes})<Input type="number" min={1} max={GOAL_MAX.minutes} value={minutes} onChange={e => setMinutes(e.target.value)} /></label>
         <label className="flex items-center gap-2"><Checkbox checked={updates} onCheckedChange={v => setUpdates(v === true)} />Send progress to the assistant (may start additional paid turns)</label>
         {assistant.provider === "codex" && <label className="flex items-center gap-2"><Checkbox checked={native} onCheckedChange={v => setNative(v === true)} />Use native Codex Goals when available (3 turns, 50k token budget per worker)</label>}
         <div className="grid gap-3 sm:grid-cols-2">

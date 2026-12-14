@@ -165,7 +165,10 @@ describe("standing authorization for agent starts", () => {
     expect(goals.current?.access).toMatchObject({ permissionMode: "default", publishing: "deliver" });
     expect(backend.getThread(sends[2])?.permissionMode).toBe("default");
     expect(goals.proposal).toEqual(draft);
-    const status = () => workers.get(sends[2])!.hooks.nimis.call("goal_delivery_status", {});
+    const tools = workers.get(sends[2])!.hooks.nimis.server().tools;
+    expect(tools.some(tool => tool.name === "start_goal")).toBe(false);
+    const delivery = tools.find(tool => tool.name === "goal_delivery_status")!;
+    const status = () => delivery.run({});
     expect((await status()).isError).toBeFalsy();
     await goals.setGrant(null, goals.grant.revision);
     expect((await status()).isError).toBe(true);
@@ -202,6 +205,21 @@ describe("standing authorization for agent starts", () => {
     const restore = failSettingWrite(dir, "goalGrant.v1");
     await expect(goals.setGrant(null, goals.grant.revision)).rejects.toThrow("injected write failure");
     restore();
+    expect((await agent.nimis.call("start_goal", { input })).isError).toBe(true);
+    expect(goals.current).toBeNull();
+    backend.shutdown();
+  });
+
+  it("revokes the previous turn even after queue removal and never authorizes a drained message", async () => {
+    const { goals, policy, input, send, owner, backend, finish, sends } = await setup();
+    await goals.setGrant(policy, "");
+    const agent = send("Start a goal");
+    send("Wait");
+    backend.removeQueuedMessage(backend.getQueue(owner.id).items[0].id);
+    expect((await agent.nimis.call("start_goal", { input })).isError).toBe(true);
+    send("Please start this goal");
+    finish(owner.id, "done");
+    await waitFor(() => sends.length === 2, "drained queue");
     expect((await agent.nimis.call("start_goal", { input })).isError).toBe(true);
     expect(goals.current).toBeNull();
     backend.shutdown();

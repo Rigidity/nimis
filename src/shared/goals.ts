@@ -18,6 +18,8 @@ export function workerCeiling(userDefault: PermissionMode, assistant: Permission
   return prior ? leastPermissive(limit, prior.access.permissionMode) : limit;
 }
 
+export const GOAL_MAX = { slots: 6, limit: 50, minutes: 120 } as const;
+
 export interface GoalInput {
   projectId: string;
   /** Empty for a general goal. Older reports without general are backlogs. */

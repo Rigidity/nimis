@@ -2603,7 +2603,8 @@ export class Backend {
     this.cancelSettleAfterTurn(threadId);
     if (thread.settledAt !== null) this.unsettleThread(threadId);
     if (thread.snoozedUntil !== null && how.unsnooze) this.unsnoozeThread(threadId);
-    const waiting = this.store.listQueue(threadId).length > 0 && !this.queuePaused.has(threadId);
+    const hasQueued = this.store.listQueue(threadId).length > 0;
+    const waiting = hasQueued && !this.queuePaused.has(threadId);
     // During the assistant's switch to a new session, messages wait for the new one (see startNewSession).
     if (waiting || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))) {
       const id = randomUUID();
@@ -2620,7 +2621,7 @@ export class Backend {
       && /^relaunch nimis$/i.test(trimmed) && this.getSettings().relaunchPolicy === "assistant";
     const goalTurn = how.direct && !how.goalRequest && !explicit && thread.status === "idle" &&
       !this.resumes.has(threadId) && !this.handoffs.has(threadId) && !this.hasActiveTasks(threadId) &&
-      !this.store.listQueue(threadId).length && !attachments.length && !trimmed.startsWith("/")
+      !hasQueued && !attachments.length && !trimmed.startsWith("/")
       ? this.goals.agentTurn(thread) : undefined;
     const uuid = this.sendNow(threadId, trimmed, attachments);
     const pending = this.pending.get(threadId);
