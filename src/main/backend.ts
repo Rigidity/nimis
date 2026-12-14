@@ -538,6 +538,22 @@ function forkStart(thread: Thread, justMade: boolean): BranchStart | undefined {
   return thread.forkedFrom ? { commit: thread.forkedFrom.commit, justMade } : undefined;
 }
 
+/** A link a thread's creator names for it (see createThread): a target as addLink takes it, and a role. */
+export interface ExplicitLink {
+  target: string;
+  role?: LinkRole;
+}
+
+/** What a target typed by hand links (see parseLinkTarget); throws, saying why, if it's none. */
+function mustLinkTarget(target: string, ctx: LinkContext): FoundLink {
+  const found = parseLinkTarget(target, ctx);
+  if (found) return found;
+  if (!ctx.repo && /^#\d+$/.test(target.trim())) {
+    throw new Error(`This project has no GitHub remote to look up ${target.trim()} in. Use owner/repo${target.trim()} or the URL.`);
+  }
+  throw new Error(`"${target.trim()}" isn't a GitHub issue or PR, or a Jira ticket. Use a URL, owner/repo#12, #12 or a key like ABC-123.`);
+}
+
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -1672,7 +1688,7 @@ export class Backend {
    * for the kinds of news in `watch` (none if it's empty). With `input.fork`, the thread is a fork of
    * another (see prepareFork), in that thread's project.
    */
-  async createThread(input: CreateThreadInput & { suggestedTitle?: string }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, bindGoal?: (id: string) => void): Promise<Thread> {
+  async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[] }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, bindGoal?: (id: string) => void): Promise<Thread> {
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A thread needs a first message.");
     const settings = this.getSettings();
@@ -1692,6 +1708,9 @@ export class Backend {
     const resolved = await Promise.race([lookup, sleep(REPO_LOOKUP_WAIT_MS, undefined, { ref: false })]);
     if (bindGoal && !resolved) throw new Error("Could not confirm the GitHub repository before assignment.");
     if (!this.store.getProject(project.id)) throw new Error("Unknown project.");
+    // Checked before anything is made, so a target that isn't a link fails the whole call. A "#12"
+    // needs the repository, so this waits for its lookup if the race above didn't.
+    const explicitLinks = input.links && (await this.parseExplicitLinks(project.id, input.links));
     // The thread that asked was deleted or settled meanwhile, so nothing wants this one any more.
     // A schedule may outlive its owner's runner. Check durable authority again after the lookup.
     recheckSchedule?.();
@@ -1744,7 +1763,9 @@ export class Backend {
     if (fromThread && watch.length) this.refreshAssistantWatches(fromThread);
     const uuid = randomUUID();
     this.appendEvent(id, { kind: "user", text: prompt, uuid, ...withAttachments(attachments) });
-    this.detectLinks(id, (ctx) => linksInUserText(prompt, ctx));
+    // Links the creator gave take the place of what detection would find in the prompt.
+    if (explicitLinks) this.saveLinks(id, explicitLinks, "agent");
+    else this.detectLinks(id, (ctx) => linksInUserText(prompt, ctx));
     if (fork) this.appendEvent(id, { kind: "setup", stream: "info", text: fork.note });
 
     if (thread.workspace === "worktree") {
@@ -4422,13 +4443,7 @@ export class Backend {
   async addLink(threadId: string, target: string, role?: LinkRole, source: Exclude<LinkSource, "auto"> = "user"): Promise<ThreadLink> {
     const thread = this.mustThread(threadId);
     const ctx = await this.linkContext(thread.projectId);
-    let found = parseLinkTarget(target, ctx);
-    if (!found) {
-      if (!ctx.repo && /^#\d+$/.test(target.trim())) {
-        throw new Error(`This project has no GitHub remote to look up ${target.trim()} in. Use owner/repo${target.trim()} or the URL.`);
-      }
-      throw new Error(`"${target.trim()}" isn't a GitHub issue or PR, or a Jira ticket. Use a URL, owner/repo#12, #12 or a key like ABC-123.`);
-    }
+    let found = mustLinkTarget(target, ctx);
     // A number alone can name a PR. Keep the issue fallback for refresh to correct if offline.
     if (found.kind === "github-issue" && !GITHUB_URL_TARGET.test(target.trim())) {
       const ref = parseGitHubRef(found.ref);
@@ -4445,6 +4460,20 @@ export class Backend {
     const link = this.saveLinks(threadId, [{ ...found, role }], source)[0];
     if (!link) throw new Error("Unknown thread.");
     return link;
+  }
+
+  /** Removes an automatic link to something that doesn't exist, keeping it dismissed so it isn't linked again. */
+  private dropUnknownLink(threadId: string, linkId: string): void {
+    const link = this.store.getLink(linkId);
+    if (!link || link.dismissed || link.source !== "auto" || link.title !== null || link.state !== null) return;
+    this.store.saveLink({ ...link, dismissed: true, updatedAt: Date.now() });
+    this.emitThread(threadId);
+  }
+
+  /** The links create_thread was given, parsed; throws on the first target that isn't one. */
+  private async parseExplicitLinks(projectId: string, links: ExplicitLink[]): Promise<FoundLink[]> {
+    const ctx = await this.linkContext(projectId);
+    return links.map(({ target, role }) => ({ ...mustLinkTarget(target, ctx), role: role ?? "implementing" }));
   }
 
   /** Removes a link from a thread. It's kept, dismissed, so detection doesn't link it again. */
@@ -4597,7 +4626,7 @@ export class Backend {
   /** What links in a project's threads resolve against; a promise until its GitHub repository has been looked up. */
   private linkContext(projectId: string): LinkContext | Promise<LinkContext> {
     const path = this.store.getProject(projectId)?.path;
-    const withRepo = (repo: string | null): LinkContext => ({ repo, jiraSite: this.getSettings().jiraSite });
+    const withRepo = (repo: string | null): LinkContext => ({ repo, jiraSite: this.getSettings().jiraSite, jiraProjects: this.store.jiraProjects(false) });
     if (!path) return withRepo(null);
     if (this.githubRepos.has(path)) return withRepo(this.githubRepos.get(path)!);
     return (this.githubRepoLookups.get(path) ?? this.lookUpGitHubRepo(path)).then(withRepo);
@@ -4772,11 +4801,20 @@ export class Backend {
       const thread = this.store.getThread(threadId);
       if (!thread) continue;
       const found: FoundLink[] = [];
+      /** Links nimis made on its own to something GitHub has no issue or PR for. */
+      const unknown: ThreadLink[] = [];
       for (const link of thread.links) {
         const ref = parseGitHubRef(link.ref);
-        const item = ref && answers.get(ref.repo.toLowerCase())?.items[ref.number];
+        const answer = ref && answers.get(ref.repo.toLowerCase());
+        const item = answer && answer.items[ref.number];
         if (item) found.push({ ...githubLink(ref.repo, item.kind, item.number), title: item.title, state: item.state, pr: item.pr });
+        // GitHub answered for the repository and has no such number: a "#12" meant for another
+        // repository, say. Only one never seen on GitHub, in case it's just gone from view.
+        else if (answer && asks.get(ref.repo.toLowerCase())?.numbers.has(ref.number) && link.source === "auto" && link.title === null && link.state === null) {
+          if (!changed.has(`${threadId} ${link.ref.toLowerCase()}`)) unknown.push(link);
+        }
       }
+      for (const link of unknown) this.dropUnknownLink(threadId, link.id);
       /** PRs opened from the thread's own branch. */
       const ownPrs = new Set<string>();
       for (const pr of (branchRepo && answers.get(branchRepo.toLowerCase())?.heads[thread.branch!]) || []) {

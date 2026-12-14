@@ -71,6 +71,11 @@ export class FakeGitHub implements GitHub {
     return stored;
   }
 
+  /** Removes an issue or PR, so GitHub no longer finds it (deleted, or out of the user's view). */
+  remove(repo: string, number: number): void {
+    this.repos.get(repo.toLowerCase())?.delete(number);
+  }
+
   get(repo: string, number: number): FakeItem | undefined {
     return this.repos.get(repo.toLowerCase())?.get(number);
   }

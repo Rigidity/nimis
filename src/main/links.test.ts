@@ -15,9 +15,10 @@ import {
   pickGitHubRepo,
   shellCommands,
 } from "./links";
+import { withSenderNote } from "@shared/threadRefs";
 
 const ctx: LinkContext = { repo: "acme/app", jiraSite: "" };
-const withJira: LinkContext = { ...ctx, jiraSite: "https://acme.atlassian.net" };
+const withJira: LinkContext = { ...ctx, jiraSite: "https://acme.atlassian.net", jiraProjects: new Set(["CLD", "UTF", "SHA", "ISO", "X86", "HTML", "IPV", "IE"]) };
 
 const refs = (text: string, c = ctx) => linksInUserText(text, c).links.map((l) => `${l.kind} ${l.ref} ${l.role}`);
 const bash = (command: string, result = "", c = ctx) => linksInToolCall({ name: "Bash", input: { command } }, result, c).links;
@@ -100,7 +101,7 @@ describe("linksInUserText", () => {
   });
 
   it("ignores code blocks and URLs in inline code: an example URL, a log, a command", () => {
-    const withJira = { repo: "acme/app", jiraSite: "https://acme.atlassian.net" };
+    const withJira = { repo: "acme/app", jiraSite: "https://acme.atlassian.net", jiraProjects: new Set(["CLD"]) };
     expect(refs("Make chips for URLs like `https://github.com/acme/app/issues/3`, and fix https://github.com/acme/app/issues/9")).toEqual([
       "github-issue acme/app#9 implementing",
     ]);
@@ -118,7 +119,7 @@ describe("linksInUserText", () => {
   });
 
   it("keeps refs written as inline code, and doesn't take stray backticks for code", () => {
-    const withJira = { repo: "acme/app", jiraSite: "https://acme.atlassian.net" };
+    const withJira = { repo: "acme/app", jiraSite: "https://acme.atlassian.net", jiraProjects: new Set(["CLD"]) };
     // Agents write refs this way in the prompts they send other threads.
     expect(refs("Implement `acme/app#61`, see `CLD-12`", withJira)).toEqual(["github-issue acme/app#61 implementing", "jira CLD-12 implementing"]);
     expect(refs("Type a ` then fix https://github.com/acme/app/issues/3")).toEqual(["github-issue acme/app#3 implementing"]);
@@ -147,6 +148,60 @@ describe("linksInUserText", () => {
     expect(linksInUserText("Implement CLD-1234 please", withJira).links).toEqual([
       { kind: "jira", ref: "CLD-1234", url: "https://acme.atlassian.net/browse/CLD-1234", role: "implementing" },
     ]);
+  });
+
+  it("takes a bare Jira key only in a project the user has links in, or one a Jira URL in the message names", () => {
+    const known: LinkContext = { ...withJira, jiraProjects: new Set(["CLD"]) };
+    // "SC-7" is a finding's label in a review, not a ticket.
+    expect(refs("Finding #11 / SC-7. Implement CLD-5, see SEC-747", known)).toEqual(["jira CLD-5 implementing"]);
+    expect(refs("Do https://acme.atlassian.net/browse/OPS-3 and OPS-4", withJira)).toEqual(["jira OPS-3 implementing", "jira OPS-4 implementing"]);
+  });
+
+  it("makes a PR reviewing only when its own sentence asks for a review", () => {
+    expect(refs("Fix https://github.com/acme/app/pull/4. Then review https://github.com/acme/app/pull/5.")).toEqual([
+      "github-pr acme/app#4 implementing",
+      "github-pr acme/app#5 reviewing",
+    ]);
+    expect(refs("Implement other/lib#7 and open a ready-for-review PR. Budget two review rounds.")).toEqual(["github-issue other/lib#7 implementing"]);
+    expect(refs("Review these:\n- PR #3\n- PR #4")).toEqual(["github-issue acme/app#3 reviewing", "github-issue acme/app#4 reviewing"]);
+    expect(refs("Look at PR #3.\n\nWe review everything on Fridays.")).toEqual(["github-issue acme/app#3 implementing"]);
+  });
+
+  it("doesn't take 'review' in a URL for a review", () => {
+    expect(refs("Fix https://github.com/acme/review/pull/4")).toEqual(["github-pr acme/review#4 implementing"]);
+  });
+
+  describe("in a message another thread's agent wrote", () => {
+    const fromAgent = (text: string) => withSenderNote(text, "16ba5570");
+    const known: LinkContext = { ...withJira, jiraProjects: new Set(["CLD", "SEC"]) };
+
+    it("links only the first GitHub or Jira URL, leaving background mentions alone", () => {
+      const prompt = fromAgent(
+        [
+          'Implement Jira ticket CLD-2626 (https://acme.atlassian.net/browse/CLD-2626), "Fill the clear signing test gaps". Open a ready-for-review PR.',
+          "- Regression test adapted from the SEC-367 PoC. Coordinate with CLD-2441. Out of scope: CLD-2291.",
+          "- Open PR xch-dev/chia-wallet-sdk#596 (CLD-2622) also touches clear signing; avoid conflicts with PR #596.",
+          "- Take a fresh critical look and budget review rounds. See https://github.com/xch-dev/chia-wallet-sdk/pull/596.",
+        ].join("\n"),
+      );
+      expect(refs(prompt, known)).toEqual(["jira CLD-2626 implementing"]);
+    });
+
+    it("doesn't resolve a #n against the thread's own repository, or take a label for a ticket", () => {
+      // Quoted from another thread's prompt, about another repository.
+      const quoted = fromAgent('Its prompt said "avoid conflicts with PR #596" and "finding #11 / SC-7". Links: CLD-2625; xch-dev/chia-wallet-sdk#596 as issue.');
+      expect(refs(quoted, known)).toEqual([]);
+    });
+
+    it("takes the first URL by position, a PR with its own sentence's role", () => {
+      expect(refs(fromAgent("Review https://github.com/acme/app/pull/9 for CLD-1 (https://acme.atlassian.net/browse/CLD-1)."), known)).toEqual([
+        "github-pr acme/app#9 reviewing",
+      ]);
+    });
+
+    it("still learns the Jira site", () => {
+      expect(linksInUserText(fromAgent("Do https://acme.atlassian.net/browse/CLD-1"), ctx).jiraSite).toBe("https://acme.atlassian.net");
+    });
   });
 
   it("doesn't take standards, versions or branch names for Jira keys", () => {

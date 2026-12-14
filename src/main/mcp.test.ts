@@ -346,6 +346,18 @@ describe("steering threads", () => {
     expect(await t.fails("create_thread", { watch: [], prompt: "  " })).toMatch(/empty/);
   });
 
+  it("links what create_thread is given, and only the first URL of a prompt without it", async () => {
+    const t = await setUp();
+    const prompt = "Implement https://github.com/acme/app/issues/3. Related: other/lib#9 and https://github.com/other/lib/pull/4.";
+    const given = await t.json("create_thread", { watch: [], prompt, workspace: "local", links: [{ target: "other/lib#9", role: "reviewing" }] });
+    expect(t.thread(given.id)!.links.map((l) => `${l.ref} ${l.role} ${l.source}`)).toEqual(["other/lib#9 reviewing agent"]);
+    const found = await t.json("create_thread", { watch: [], prompt, workspace: "local" });
+    await waitFor(() => t.thread(found.id)!.links.length > 0, "the link");
+    expect(t.thread(found.id)!.links.map((l) => `${l.ref} ${l.role} ${l.source}`)).toEqual(["acme/app#3 implementing auto"]);
+    expect(await t.fails("create_thread", { watch: [], prompt, workspace: "local", links: [{ target: "nonsense" }] })).toMatch(/isn't a GitHub issue or PR/);
+    await waitFor(() => [given, found].every(({ id }) => t.statusOf(id) === "idle"), "both turns");
+  });
+
   it("bounds suggestions but preserves an exact user-specified name", async () => {
     const t = await setUp();
     await t.backend.updateSettings({ autoTitle: false, titleMaxWords: 2 });

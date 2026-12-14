@@ -12,6 +12,7 @@ import { commit, isAlive, makeBackend, makeClone, makeProject, makeRepo, sh, stu
 import { Backend, type BackendOptions, projectPath, threadModel } from "./backend";
 import { GitHubUnavailable } from "./github";
 import { parseGitHubRef } from "./links";
+import { withSenderNote } from "@shared/threadRefs";
 import { NIMIS_NOTE } from "./prActivity";
 import { threadLinkFor } from "../renderer/src/linkView";
 import { MIGRATIONS, Store } from "./db";
@@ -2756,6 +2757,43 @@ describe("links", () => {
     expect(buildItems(t.backend.getEvents(t.thread)).flatMap((i) => (i.kind === "linked" ? [i.link.ref] : []))).toEqual(["other/lib#3", "acme/app#12"]);
   });
 
+  it("links only the first URL of a prompt another thread's agent wrote, not its background mentions", async () => {
+    const t = await makeProject();
+    sh(t.repo, "remote", "add", "origin", "https://github.com/acme/app.git");
+    await t.backend.updateSettings({ jiraSite: "https://acme.atlassian.net" });
+    const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local" });
+    await t.backend.addLink(other.id, "SEC-1");
+    const prompt = withSenderNote(
+      "Implement CLD-2626 (https://acme.atlassian.net/browse/CLD-2626). Related: SEC-747. Avoid conflicts with PR #596 and xch-dev/chia-wallet-sdk#596; budget review rounds.",
+      other.id,
+    );
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+    expect(t.thread(thread.id)!.links.map((l) => `${l.ref} ${l.role} ${l.source}`)).toEqual(["CLD-2626 implementing auto"]);
+    // A later message from an agent works the same way; the user's own still links what it names.
+    t.backend.sendMessage(thread.id, withSenderNote("Also note issue #7 and SEC-747.", other.id), other.id);
+    await waitFor(() => t.backend.getEvents(thread.id).filter((e) => e.event.kind === "user").length === 2, "the message");
+    t.backend.sendMessage(thread.id, "Fix issue #8 and SEC-9");
+    await waitFor(() => t.thread(thread.id)!.links.length === 3, "the user's links");
+    expect(t.thread(thread.id)!.links.map((l) => l.ref)).toEqual(["CLD-2626", "acme/app#8", "SEC-9"]);
+  });
+
+  it("links exactly what the creator of a thread passes, in place of what the prompt names", async () => {
+    const t = await makeProject();
+    sh(t.repo, "remote", "add", "origin", "https://github.com/acme/app.git");
+    const prompt = "Implement https://github.com/acme/app/issues/3. Related: PR #596 and other/lib#9.";
+    const links = [{ target: "#3" }, { target: "other/lib#12", role: "reviewing" as const }];
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local", permissionMode: "bypassPermissions", links });
+    expect(t.thread(thread.id)!.links.map((l) => `${l.ref} ${l.role} ${l.source}`)).toEqual(["acme/app#3 implementing agent", "other/lib#12 reviewing agent"]);
+    const none = await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local", permissionMode: "bypassPermissions", links: [] });
+    expect(t.thread(none.id)!.links).toEqual([]);
+    // A target that isn't a link fails the call before any thread is made.
+    const before = t.store.listThreads().length;
+    await expect(t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local", links: [{ target: "SC 7" }] })).rejects.toThrow(/isn't a GitHub issue or PR/);
+    expect(t.store.listThreads()).toHaveLength(before);
+    await waitFor(() => t.statusOf(thread.id) === "idle" && t.statusOf(none.id) === "idle", "the first turns");
+  });
+
   it("tells the UI each project's GitHub repository once it's known", async () => {
     const t = await makeProject();
     expect(t.backend.listProjects()[0].githubRepo).toBeNull();
@@ -3036,6 +3074,36 @@ describe("link status and auto-settle", () => {
       kind: "github-pr", url: "https://github.com/other/lib/pull/12", role: "implementing", source: "user",
     });
     expect(await t.backend.addLink(id, "other/lib#3")).toMatchObject({ kind: "github-issue", url: "https://github.com/other/lib/issues/3" });
+  });
+
+  it("drops an automatic link GitHub has no issue or PR for, and keeps it gone", async () => {
+    const t = await ghProject();
+    t.github.put("acme/app", { kind: "github-issue", number: 5, title: "Bug", state: "open" });
+    const id = await t.start("Fix issue #5. Avoid conflicts with PR #596.", "local");
+    t.github.failWith = new Error("offline");
+    await t.backend.refreshLinks(id);
+    // GitHub couldn't be asked, so nothing is known to be missing.
+    expect(t.thread(id)!.links.map((l) => l.ref)).toEqual(["acme/app#5", "acme/app#596"]);
+    t.github.failWith = null;
+    await t.backend.refreshLinks(id);
+    expect(t.thread(id)!.links.map((l) => `${l.ref} ${l.title}`)).toEqual(["acme/app#5 Bug"]);
+    await t.send(id, "PR #596 again");
+    expect(t.thread(id)!.links.map((l) => l.ref)).toEqual(["acme/app#5"]);
+    // One the user or an agent links is theirs, found or not.
+    await t.backend.addLink(id, "#596");
+    await t.backend.refreshLinks(id);
+    expect(t.thread(id)!.links.map((l) => `${l.ref} ${l.source}`)).toEqual(["acme/app#5 auto", "acme/app#596 user"]);
+  });
+
+  it("keeps an automatic link GitHub once showed, even if it can't see it now", async () => {
+    const t = await ghProject();
+    t.github.put("acme/app", { kind: "github-issue", number: 5, title: "Bug", state: "open" });
+    const id = await t.start("Fix issue #5", "local");
+    await t.backend.refreshLinks(id);
+    // Gone from view (made private, say) after it was seen.
+    t.github.remove("acme/app", 5);
+    await t.backend.refreshLinks(id);
+    expect(t.thread(id)!.links.map((l) => `${l.ref} ${l.title}`)).toEqual(["acme/app#5 Bug"]);
   });
 
   it("keeps a short ref with leading zeros addressable after resolving it", async () => {
