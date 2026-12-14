@@ -654,3 +654,22 @@ export function runSetupScript(
     });
   });
 }
+
+/** A disposable, unpublished worktree. Only accept an exact default tip and a single
+ * unambiguous origin. Unlike cleanup, missing refs and offline checks must fail closed. */
+export async function unchangedWorker(repo: string, path: string, branch: string, commit: string): Promise<boolean> {
+  if (!await isRegisteredWorktree(repo, path) || realPath(await checkoutRoot(path)) !== realPath(path)) return false;
+  const ref = `refs/heads/${branch}`;
+  const remotes = await git(repo, "remote");
+  if (!remotes) {
+    if (await git(repo, "symbolic-ref", "HEAD") !== "refs/heads/main" || await headCommit(repo) !== commit) return false;
+  } else {
+    if (remotes !== "origin") return false;
+    const url = await git(repo, "remote", "get-url", "--all", "origin");
+    if (!url || url.includes("\n") || url !== await git(repo, "remote", "get-url", "--push", "--all", "origin")) return false;
+    const refs = await git(repo, { signal: AbortSignal.timeout(10000) }, "-c", "credential.interactive=false", "ls-remote", "origin", "HEAD", ref);
+    if (refs !== `${commit}\tHEAD`) return false;
+  }
+  return await git(path, "branch", "--show-current") === branch && await headCommit(path) === commit
+    && !await workAtRisk(path) && !await git(path, "--no-optional-locks", "status", "--porcelain", "--ignore-submodules=none", "--untracked-files=all");
+}

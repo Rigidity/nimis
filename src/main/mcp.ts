@@ -27,6 +27,7 @@ export const NIMIS_SERVER = "nimis";
 
 /** The name the relaunch tool has in a session; the backend lets the session call it without asking, since it asks itself. */
 export const RELAUNCH_TOOL = `mcp__${NIMIS_SERVER}__relaunch_nimis` satisfies `mcp__nimis__${NimisToolName}`;
+export const COMPLETE_WORKER_TOOL = `mcp__${NIMIS_SERVER}__complete_worker` satisfies `mcp__nimis__${NimisToolName}`;
 
 /** A tool's result text, flagged when the call failed. */
 export type NimisToolResult = {
@@ -164,11 +165,14 @@ const TOOLS = {
     run: ({ backend, self }, args) => {
       const thread = mustThread(backend, args.threadId);
       const events = backend.recentMessageEvents(thread.id, args.compact ? 2 : RECENT_MESSAGES);
+      const reply = replyText(events.at(-1)?.event);
       return {
         ...threadDetails(backend, thread, self),
         workspace: thread.workspace,
         queuedMessages: backend.getQueue(thread.id).items.length,
         recentMessages: recentMessages(events, args.compact),
+        completionToken: !args.compact && reply.trim() && reply.length <= WHOLE_CHARS
+          ? backend.reviewWorker(self, thread.id) : undefined,
       };
     },
   }),
@@ -340,6 +344,17 @@ const TOOLS = {
     },
   }),
 
+  complete_worker: def({
+    description: "Assistant only. Confirm a reviewed assignment is fully resolved with no branch, PR, decision, review or follow-up outstanding. Use the completionToken from full get_thread. Nimis checks again after your final report and leaves uncertain work active.",
+    shape: { threadId: threadIdArg, completionToken: z.string(), fullyResolved: z.literal(true) },
+    destructive: true,
+    run: ({ backend, self, call }, args) => {
+      if (call.signal?.aborted || args.fullyResolved !== true) throw new Error("Completion cancelled.");
+      backend.confirmWorker(self, args.threadId, args.completionToken);
+      return "Recorded for automatic checks after your report. The worker is still active.";
+    },
+  }),
+
   settle_thread: def({
     description:
       "Settles a thread the work is done with: its session stops (cutting off a turn in progress) and it moves to its project's settled threads, which Nimis may clean up later. Settling the calling thread takes effect once its current turn ends.",
@@ -483,8 +498,8 @@ export function nimisMcp(backend: Backend, threadId: string, inspectOnly = false
       // A relaunch builds for minutes and then waits for the user; Claude Code would move a call that
       // long to the background, ending the turn before the answer.
       keepInForeground: true,
-      // Only the assistant notifies the user (see Backend.notifyUser); other threads aren't offered it.
-      tools: entries.filter(([name, d]) => (!inspectOnly || d.readOnly) && (name !== "notify_user" || backend.getThread(threadId)?.assistant)).map(([name, d]) => ({
+      // Only the assistant reports to the user and confirms its own assignments.
+      tools: entries.filter(([name, d]) => (!inspectOnly || d.readOnly) && ((name !== "notify_user" && name !== "complete_worker") || backend.getThread(threadId)?.assistant)).map(([name, d]) => ({
         name,
         description: d.description,
         shape: d.shape,

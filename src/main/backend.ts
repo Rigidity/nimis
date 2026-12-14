@@ -84,6 +84,7 @@ import {
   resolveBaseRef,
   runSetupScript,
   slugify,
+  unchangedWorker,
   unpushedCommits,
   wordSlug,
   workAtRisk,
@@ -116,7 +117,7 @@ import type { PreferenceChange } from "@shared/assistantPreferences";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText } from "@shared/speakable";
 import { addToWatchNote, isWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
-import { isScheduleMutation, nimisMcp, RELAUNCH_TOOL } from "./mcp";
+import { COMPLETE_WORKER_TOOL, isScheduleMutation, nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import type { PromptTemplate, TemplateInput } from "@shared/templates";
 import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, type ProviderUsage, type TaskEvent, type TaskType, MIN_VIEWPORT_WIDTH } from "@shared/types";
@@ -1765,6 +1766,10 @@ export class Backend {
     if (fromThread && watch.length) this.refreshAssistantWatches(fromThread);
     const uuid = randomUUID();
     this.appendEvent(id, { kind: "user", text: prompt, uuid, ...withAttachments(attachments) });
+    if (fromThread) this.assignments.delete(fromThread); // A worker that delegated again has dependencies.
+    if (fromThread && !recheckSchedule && !bindGoal && !fork && workspace === "worktree" && this.store.getThread(fromThread)?.assistant) {
+      this.assignments.set(id, 0);
+    }
     // Links the creator gave take the place of what detection would find in the prompt.
     if (explicitLinks) this.saveLinks(id, explicitLinks, "agent");
     else this.detectLinks(id, (ctx) => linksInUserText(prompt, this.withJiraProjects(ctx)));
@@ -2793,7 +2798,9 @@ export class Backend {
         sessionInstructions: { given: this.store.sessionInstructions(threadId), record: (fingerprint) => this.store.setSessionInstructions(threadId, fingerprint) },
         requestApproval: (toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly) =>
           // The relaunch tool asks the user itself, once it knows what it would relaunch into (see relaunchApp).
-          toolName === RELAUNCH_TOOL && !safetyCheck
+          // Only a guarded completion request can run without an ordinary cleanup prompt.
+          (toolName === RELAUNCH_TOOL && !safetyCheck) ||
+          (thread.assistant && toolName === COMPLETE_WORKER_TOOL && !agentId && !safetyCheck && !userOnly && this.store.getThread(threadId)?.permissionMode !== "plan")
             ? Promise.resolve({ allow: true, input })
             : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly || !!this.goals.worker(threadId)),
         browser: this.options.browser && browserTools(threadId, thread.projectId, this.options.browser),
@@ -2924,6 +2931,9 @@ export class Backend {
     }
     const answered = record.kind === "turn-end" && own && record.ok && record.context && !this.compacting.has(threadId) && !this.handoffs.has(threadId)
       && this.pending.get(threadId)?.some(m => record.answers?.includes(m.uuid));
+    const reporting = record.kind === "turn-end" && own && this.workerReviews.size > 0 && this.store.getThread(threadId)?.assistant;
+    const messages = reporting && this.pending.get(threadId);
+    const reportTurn = messages && messages.length === 1 ? messages[0].uuid : undefined;
     if (record.kind === "turn-end") this.onTurnEnd(threadId, record);
     if (record.kind === "task") this.trackTask(threadId, record);
     if (record.kind === "turn-end") this.setCompacting(threadId, false);
@@ -2935,6 +2945,9 @@ export class Backend {
     if ((record.kind === "reply" || record.kind === "tool-results") && own) this.detectInToolCalls(threadId, record);
     if (record.kind === "turn-end") {
       const waiting = this.pending.has(threadId) || this.store.listQueue(threadId).length > 0;
+      if (reporting) {
+        this.finishWorkerReviews(threadId, stored && !waiting && record.ok ? reportTurn : undefined);
+      }
       // The agent settled its own thread during this turn. A failed turn, or a message waiting for the
       // next one (sent to the session or still queued), means it isn't done after all.
       if (this.settleAfterTurn.delete(threadId) && !waiting && record.ok) {
@@ -3595,6 +3608,78 @@ export class Backend {
     this.settleThread(threadId).catch((err) => console.warn(`[nimis] Couldn't settle thread ${threadId}: ${errorMessage(err)}`));
   }
 
+  // Only live, directly delegated, single-turn assignments. A restart, follow-up,
+  // explicit settlement or a second turn permanently drops eligibility.
+  private assignments = new Map<string, number>();
+  private workerReviews = new Map<string, { turn: string; token: string; confirmedAfter?: number }>();
+
+  private quietForSettlement(id: string): boolean {
+    return !this.quitting && !this.deleting.has(id) && !this.freeing.has(id) && !this.resumes.has(id)
+      && !this.inTurn(id) && !this.lastTurnStopped.has(id) && !this.tasks.get(id)?.size && !this.setups.has(id)
+      && !this.hasPendingApproval(id) && !this.watchNews.has(id) && !this.handoffs.has(id)
+      && !this.compacting.has(id) && !this.store.listQueue(id).length && this.store.lastTurnSucceeded(id);
+  }
+
+  private finishedAssignment(owner: string, id: string) {
+    if (!this.assignments.get(id) || !this.quietForSettlement(id)) return;
+    const assistant = this.store.getThread(owner);
+    if (!assistant?.assistant || assistant.permissionMode === "plan") return;
+    const t = this.store.getThread(id);
+    if (!t || t.parentId !== owner || t.status !== "idle" || t.error || t.settledAt !== null || t.snoozedUntil !== null
+      || !autoSettles(t, this.getSettings()) || !t.branch || !t.worktreePath || t.cwd !== t.worktreePath || t.links.length
+      || this.goals.current?.jobs.some(job => job.threadId === id) || this.goals.current?.owner === id || this.store.watching(id).length
+      || this.store.watchersOf(id).some(w => w.threadId !== owner)
+      || this.listSchedules().some(s => s.threadId === id || this.store.scheduleDelegation(s.id)?.owner === id)) return;
+    return t;
+  }
+
+  /** Only a full get_thread during the reporting turn offers a one-turn review token. */
+  reviewWorker(owner: string, id: string): string | undefined {
+    const pending = this.pending.get(owner);
+    if (pending?.length !== 1 || !this.finishedAssignment(owner, id)) return;
+    const token = randomUUID();
+    this.workerReviews.set(id, { turn: pending[0].uuid, token });
+    return token;
+  }
+
+  confirmWorker(owner: string, id: string, token: string): void {
+    const review = this.workerReviews.get(id);
+    const pending = this.pending.get(owner);
+    if (!review || review.token !== token || pending?.length !== 1 || pending[0].uuid !== review.turn
+      || !this.finishedAssignment(owner, id)) {
+      throw new Error("No current review of this completed assignment. Leave the worker active.");
+    }
+    review.confirmedAfter = this.store.listMessageEvents(owner, 1)[0].seq;
+  }
+
+  private finishWorkerReviews(owner: string, turn: string | undefined): void {
+    const reviews = this.workerReviews;
+    this.workerReviews = new Map();
+    if (!turn || !this.quietForSettlement(owner)) return;
+    const report = this.store.listMessageEvents(owner, 1)[0];
+    if (!report || !replyText(report.event).trim()) return;
+    for (const [id, review] of reviews) {
+      if (review.turn !== turn || review.confirmedAfter === undefined || report.seq <= review.confirmedAfter) continue;
+      void this.settleReviewedWorker(owner, id, report.seq).catch(() => console.warn(`[nimis] Could not verify settlement for ${id}`));
+    }
+  }
+
+  private async settleReviewedWorker(owner: string, id: string, report: number): Promise<void> {
+    const t = this.finishedAssignment(owner, id);
+    if (!t?.branch || !t.worktreePath) return;
+    const repo = this.store.getProject(t.projectId)?.path;
+    const commit = this.store.turnCommit(id, this.assignments.get(id)!);
+    if (!repo || !commit || !await unchangedWorker(repo, t.worktreePath, t.branch, commit)) return;
+
+    // No await between the final state check and settleThread marking it settled.
+    if (!this.quietForSettlement(owner) || this.store.getThread(owner)?.status !== "idle"
+      || this.store.listMessageEvents(owner, 1)[0]?.seq !== report) return;
+    const current = this.finishedAssignment(owner, id);
+    if (!current || current.branch !== t.branch || current.cwd !== t.cwd) return;
+    await this.settleThread(id, owner);
+    console.info(`[nimis] Settled worker ${id} after assistant report ${report}`);
+  }
+
   /**
    * Marks a thread as done for now. Its session stops (cutting off a running turn and cancelling any
    * approval), it isn't named again, and automatic cleanup may delete it once it's due. `fromThread`
@@ -3606,6 +3691,8 @@ export class Backend {
     if (thread.assistant) throw new Error("The assistant doesn't settle: it's there for good.");
     if (isSettingUp(thread.status)) throw new Error("This thread is still being set up.");
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
+    this.assignments.delete(threadId);
+    this.workerReviews.delete(threadId);
     this.noteStoppedBy(threadId, fromThread);
     // Work it's doing now is cut short, not finished: that's what its watchers hear.
     if (isBusy(thread.status) || this.hasActiveTasks(threadId)) this.cutShort.add(threadId);
@@ -3913,6 +4000,8 @@ export class Backend {
     this.settleWaiting.delete(threadId);
     this.uncheckedSinceSettled.delete(threadId);
     this.lastTurnStopped.delete(threadId);
+    this.assignments.delete(threadId);
+    this.workerReviews.delete(threadId);
     this.closeBrowserQuietly(threadId);
     this.images?.removeThread(threadId);
     this.changes.forget(threadId);
@@ -5403,6 +5492,15 @@ export class Backend {
   }
 
   private publishEvent(stored: StoredEvent): void {
+    const { threadId, event, seq } = stored;
+    if (this.assignments.has(threadId)) {
+      if (this.assignments.get(threadId) || event.kind === "user" || event.kind === "linked" || event.kind === "interrupted") {
+        this.assignments.delete(threadId);
+      } else if (event.kind === "turn-end") {
+        if (event.ok && !event.agent) this.assignments.set(threadId, seq);
+        else this.assignments.delete(threadId);
+      }
+    }
     this.emit({ type: "thread-event", event: stored });
     for (const follow of this.eventFollowers) follow(stored.threadId, stored.event);
   }
