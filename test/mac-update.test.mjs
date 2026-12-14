@@ -123,3 +123,15 @@ test("handoff requires the approved signed copy even for the same commit and sig
     }
   }
 });
+
+test("a matching seal cannot override failed signer verification during handoff", async t => {
+  const f = fixture(t);
+  const verified = [];
+  const validate = handoffValidator(() => {}, "pinned", "approved", (app, pin, legacy = false) => {
+    verified.push([app, pin, legacy]);
+    if (app === f.next) throw Error("Wrong signer");
+  }, () => "approved");
+  await assert.rejects(f.run({ validate }), /Wrong signer/);
+  assert.deepEqual(verified, [[f.target, "pinned", true], [f.next, "pinned", false], [f.target, "pinned", true]]);
+  assert.deepEqual(f.calls, [[true, f.original]]);
+});
