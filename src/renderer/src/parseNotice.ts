@@ -46,10 +46,14 @@ export function parseNotice(text: string): Notice | null {
   const [, repo, number] = ref;
   const activity: PrActivity = { failed: [], newThreads: 0, changesRequested: false, conflicts: false };
   const rows = [`https://github.com/${repo}/pull/${number}`];
-  for (const section of body.split("\n\n")) {
+  // GitHub check summaries can contain paragraphs. Only split the check list
+  // from its instructions, then parse the remaining sections normally.
+  const end = body.indexOf("\n\nFind out why (");
+  const sections = end < 0 ? body.split("\n\n") : [body.slice(0, end), ...body.slice(end + 2).split("\n\n")];
+  for (const section of sections) {
     if (section.startsWith("Checks failed on ")) {
-      for (const line of section.split("\n").slice(1)) {
-        const check = /^- `([^`]+)`(?:: (.+))?(?: \((.+)\))?$/.exec(line);
+      for (const line of section.split(/\n(?=- `)/).slice(1)) {
+        const check = /^- `([^`]+)`(?:: (.+))?(?: \((.+)\))?$/s.exec(line);
         if (!check) return null;
         activity.failed.push({ name: check[1], summary: check[2] ?? null, url: check[3] ?? null });
       }

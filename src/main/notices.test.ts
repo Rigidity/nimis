@@ -47,7 +47,7 @@ describe("Nimis notices in history", () => {
 
   it("recognizes generated notices and leaves lookalikes alone", () => {
     const activity = prActivityMessage("a/b", 1, {
-      failed: [{ name: "test", summary: "failed", url: null }],
+      failed: [{ name: "test", summary: "Tests failed\n2 errors\n\nSee logs", url: "https://ci.example/1" }],
       newThreads: 2, changesRequested: true, conflicts: true,
     });
     expect(parseNotice(activity)?.rows).toEqual([
