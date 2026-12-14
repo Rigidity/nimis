@@ -91,7 +91,25 @@ Use `nimis-browser` tools in the thread that owns the page. `get_browser_state()
 
 ## Installing on macOS
 
-Run `npm ci` and `npm run install:mac` from a clean checkout. This creates a locally signed `/Applications/nimis.app`, using `~/Applications` if necessary. It refuses to overwrite an existing app. Quit any previous desktop instance normally, then open the installed app in Finder. macOS may ask again for permissions under the new bundle identifier.
+Use a dedicated local signing identity for this Mac. macOS can recognize updates by their [designated requirement](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements). nimis binds that requirement to both `com.rigidity.nimis` and the exact leaf certificate. Ad hoc signatures change with the build. A [self-signed code signing certificate](https://developer.apple.com/library/archive/documentation/Security/Conceptual/CodeSigningGuide/Procedures/Procedures.html) supports local identity continuity, with no guarantee of Gatekeeper acceptance, notarization or any particular privacy grant.
+
+### One-time setup
+
+1. In Keychain Access choose **Certificate Assistant → Create a Certificate**. Use the exact name `nimis Local Code Signing`, **Self Signed Root** and **Code Signing** in your login keychain. Choose an appropriate validity period under **Let me override defaults**. Keep the private key protected. Never use an employer's signing key or allow all applications access.
+2. Run `/usr/bin/security find-identity -v -p codesigning`. Confirm the new identity appears as valid and compare its 40-digit fingerprint with the certificate in Keychain Access. If it isn't valid, check expiry, the private key and local policy. If trust is required and permitted, limit it to Code Signing for this certificate in your account. Don't grant system-wide or general root trust.
+3. Save just that fingerprint as plain text in `~/.nimis/mac-signing.sha1` (create `~/.nimis` if necessary). The fingerprint selects the certificate. No password or key belongs in this file. Finder, the CLI and all checkouts use the same file. Smoke runs use `mac-signing.sha1` inside `NIMIS_SMOKE_DIR`.
+
+**Only build trusted code.** npm and build scripts already run as your user before relaunch approval. Settings and thread builds use a temporary ad hoc signature until you approve relaunch. Approval lets the staged app inherit nimis’s permissions. The CLI and direct packaging commands authorize signing immediately. Approve Keychain prompts only for expected builds. These checks do not isolate hostile code running as your user.
+
+### First install or upgrade
+
+Run `npm ci` in a trusted clean checkout containing the signing changes.
+
+- **New installation** — Run `npm run install:mac`. It creates `/Applications/nimis.app`, using `~/Applications` if necessary, and refuses to overwrite an existing app. Quit any previous desktop instance normally, then open the installed app in Finder.
+- **Existing ad hoc installation** — Once the changes are on your remote, use `npm run relaunch -- main` (or the trusted remote branch containing them) from the updated checkout. The old app’s updater still signs ad hoc. Keep the existing app and profile in place. Expect to approve Desktop and possibly other permissions again on the first transition.
+- **Later updates** — Use a branch containing the signing changes. Missing configuration, an unavailable key or a different installed signer stops replacement. A same-code restart needs no key. Back up the identity securely. Losing, expiring or replacing the certificate requires deliberate migration and may require new grants. Changing the pin alone cannot rotate an installed identity. Avoid older CLI checkouts that lack these checks.
+
+**Live verification** — After migration, exercise a Desktop worktree. Save the output of `codesign -d -r- /Applications/nimis.app` and `codesign -d -vvv /Applications/nimis.app` (adjust the path if needed). Relaunch into a different trusted commit and repeat. Expect a different CDHash, the same identifier and leaf fingerprint in the requirement, successful `codesign --verify --deep --strict /Applications/nimis.app`, and Desktop access without another prompt. Test the real worktree operation because macOS may attribute access to another process. No script edits privacy settings.
 
 Settings, threads and paired devices stay in the existing profile under `~/Library/Application Support/nimis`. Launching from Finder loads the login shell’s PATH. Keep Node, npm, Git and your agent CLIs installed for builds and agent work.
 
@@ -105,7 +123,7 @@ Settings, `relaunch_nimis` and `npm run relaunch` build in private slots, stage 
 | `npm run sandbox` | Run the browser sandbox with real agent sessions. |
 | `npm run typecheck` | Check TypeScript across the app. |
 | `npm test` | Run the Vitest suite. |
-| `node --test test/mac-update.test.mjs` | Exercise macOS replacement and rollback in temporary directories with mocked launches. |
+| `node --test test/mac*.test.mjs` | Exercise macOS signing, replacement and rollback in temporary directories with mocked launches. |
 | `npm run package:mac` | Build and sign `dist/mac/nimis.app` without installing it. |
 | `npm run build` | Build the desktop app into `out/`. |
 | `npm run relaunch -- my-branch` | Build a remote branch in `~/.nimis/app` and restart nimis using your existing database. |

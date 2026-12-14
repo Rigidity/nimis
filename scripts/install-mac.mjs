@@ -1,5 +1,6 @@
 // Run under plain Node, outside the bundle being replaced. "install" only
 // publishes a first install. "prepare" returns before the caller quits.
+import { buildSeal, configuredSigner, signApproved, verifySigner } from "./mac-signing.mjs";
 import { identity, replace } from "./mac-update.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import { accessSync, constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
@@ -8,7 +9,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-const [mode, root, waitPid, id, commit, installed, destinationAtStart, original] = process.argv.slice(2);
+const [mode, root, waitPid, id, commit, installed, seal, destinationAtStart, original] = process.argv.slice(2);
 if (process.platform !== "darwin") throw Error("Requires macOS");
 const smoke = process.env.NIMIS_SMOKE_DIR;
 const run = (cmd, ...args) => execFileSync(cmd, args, { encoding: "utf8" }).trim();
@@ -40,6 +41,8 @@ function validate(app, expected) {
   run("/usr/bin/codesign", "--verify", "--strict", "--deep", app);
 }
 
+// A restart without replacement needs no key or configuration.
+const pin = (mode === "install" || commit) ? configuredSigner() : null;
 const target = destination();
 if (mode === "apply" && destinationAtStart !== target) throw Error("Install location changed");
 const token = "--nimis-launch=" + randomUUID();
@@ -110,7 +113,14 @@ if (mode === "apply") {
       await sleep(200);
     }
     const stage = import.meta.dirname;
-    await replace({ stage, target, original, commit, validate, running: () => pids().length, open, ready, stop });
+    const validateHandoff = (app, expected) => {
+      validate(app, expected);
+      if (expected) {
+        verifySigner(app, pin);
+        if (buildSeal(app, pin) !== seal) throw Error("Signed app changed during handoff");
+      } else if (pin) verifySigner(app, pin, true);
+    };
+    await replace({ stage, target, original, commit, validate: validateHandoff, running: () => pids().length, open, ready, stop });
     rmSync(stage, { recursive: true });
   } finally {
     rmSync(lock, { recursive: true });
@@ -125,14 +135,23 @@ if (mode === "apply") {
     if (before) {
       if (mode === "install") throw Error(`${target} already exists. Use relaunch to update.`);
       validate(target);
+      if (pin) verifySigner(target, pin, true);
     }
     if (installed && (!before || installed !== resources(target))) throw Error("Running bundle is outside the install location");
     const stage = mkdtempSync(join(parent, ".nimis-"));
     const next = join(stage, "nimis.app");
     try {
-      if (!installed || commit) {
+      if (pin) {
         run("/bin/cp", "-cR", resolve("dist/mac/nimis.app"), next);
         validate(next, commit);
+        // Older updaters could silently replace this app with an ad hoc build.
+        if (!present(join(resources(next), "scripts/mac-signing.mjs")))
+          throw Error("This build predates persistent signing. Bring the signing changes into the branch first.");
+        if (mode === "prepare") {
+          signApproved(next, pin, seal);
+          validate(next, commit);
+        }
+        verifySigner(next, pin);
       }
       if (mode === "install") {
         if (present(target)) throw Error("Destination changed during install");
@@ -142,7 +161,9 @@ if (mode === "apply") {
         const helper = join(stage, "apply.mjs");
         copyFileSync(import.meta.filename, helper);
         copyFileSync(join(import.meta.dirname, "mac-update.mjs"), join(stage, "mac-update.mjs"));
-        const child = spawn(process.execPath, [helper, "apply", root, waitPid, id, commit, installed, target, before], {
+        copyFileSync(join(import.meta.dirname, "mac-signing.mjs"), join(stage, "mac-signing.mjs"));
+        const signedSeal = pin ? buildSeal(next, pin) : "";
+        const child = spawn(process.execPath, [helper, "apply", root, waitPid, id, commit, installed, signedSeal, target, before], {
           detached: true, cwd: stage, stdio: ["ignore", "inherit", "inherit", "ipc"],
         });
         await new Promise((ok, fail) => {

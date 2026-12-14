@@ -950,6 +950,23 @@ describe("the app's relauncher", () => {
     expect(launchedSlot(t.root)).toEqual({ dir: "/slot", branch: "feature", commit: "c0ffee1234" });
   });
 
+  it("hands the approved macOS package seal to the installer and stays running on rejection", async () => {
+    const macSeal = "a".repeat(40) + ":" + "b".repeat(40);
+    let received: LaunchOptions | undefined;
+    const t = relauncher(async o => ({ ...built(o), macSeal }), undefined, {
+      launch: (_root, _dir, _pid, options) => {
+        received = options;
+        throw Error("Signing failed");
+      },
+    });
+    const prepared = await t.r.prepare({ kind: "branch", branch: "main" });
+    expect(received).toBeUndefined();
+    await expect(t.r.relaunchInto(prepared, "r1")).rejects.toThrow("Signing failed");
+    expect(received).toMatchObject({ macSeal, commit: "c0ffee1234" });
+    expect(t.quits()).toBe(0);
+    expect(launchedSlot(t.root)).toBeNull();
+  });
+
   it("prepares a checkout's branch by building it from that checkout", async () => {
     let options: BuildOptions | undefined;
     let commitThere = "c0ffee1234";

@@ -3427,6 +3427,7 @@ function RelaunchCard() {
                 <p>
                   <span className="font-medium">{state.branch}</span> is built at <code>{state.commit.slice(0, 7)}</code>: {state.subject}
                 </p>
+                <p>On macOS, relaunch signs this build. Only trust code that should inherit nimis’s permissions.</p>
                 {state.warning && <SettingWarning className="text-xs">{state.warning}</SettingWarning>}
               </div>
               <Button onClick={() => void relaunch()} variant={state.warning ? "outline" : "default"}>

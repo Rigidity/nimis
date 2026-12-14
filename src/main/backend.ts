@@ -4274,6 +4274,7 @@ export class Backend {
       (resumes
         ? "; a turn that's cut off carries on once nimis is back, and approvals still waiting are asked again then."
         : "; resuming after a restart is off in Settings, so a turn that's cut off stops until it's sent a message.") +
+      (prepared.built?.macSeal ? " This signs the build with your local nimis identity. Only approve code you trust with the app’s permissions." : "") +
       " If the new code doesn't start, nimis starts the code it runs now again." +
       (prepared.migrates
         ? ` The new code changes nimis's database (${prepared.migrates} ${prepared.migrates === 1 ? "change" : "changes"}) as it starts, and those stay if nimis goes back to the code it runs now.`
