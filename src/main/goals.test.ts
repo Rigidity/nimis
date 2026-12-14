@@ -11,11 +11,12 @@ async function fixture(github = true) {
   const { clone } = makeClone(dir);
   if (github) sh(clone, "config", "remote.origin.gh-resolved", "acme/demo");
   const sends: string[] = [];
+  const stops: string[] = [];
   const workers = new Map<string, { hooks: RunnerHooks; uuid: string; prompt: string }>();
   const boot = () => makeBackend(dir, { backend: { now: () => now }, runner: (t, hooks) => ({
     send: (input, uuid) => { sends.push(t.id); workers.set(t.id, { hooks, uuid, prompt: input.text }); },
-    interrupt: async () => hooks.onExit(null),
-    stop: async () => hooks.onExit(null),
+    interrupt: async () => { stops.push(t.id); hooks.onExit(null); },
+    stop: async () => { stops.push(t.id); hooks.onExit(null); },
     setModel: async () => {}, setPermissionMode: async () => {}, setEffort: async () => {},
     stopTask: async () => {}, backgroundTask: async () => false,
   }) });
@@ -28,10 +29,10 @@ async function fixture(github = true) {
     hooks.onEvent({ type: "record", event: { kind: "reply", blocks: [{ type: "text", text }] } });
     hooks.onEvent({ type: "record", event: { kind: "turn-end", ok: true, answers: [uuid], durationMs: 42, turns: 1, sessionCostUsd: null } });
   };
-  return { ...t, dir, advance: () => { now += 31 * 60000; }, sends, boot, owner, input, workers, finish, goals: t.backend.goals };
+  return { ...t, dir, advance: () => { now += 31 * 60000; }, sends, stops, boot, owner, input, workers, finish, goals: t.backend.goals };
 }
 
-function failSettingWrite(dir: string, key: "assistantGoal.v1" | "assistantGoalProposal.v1") {
+function failSettingWrite(dir: string, key: "assistantGoal.v1" | "assistantGoalProposal.v1" | "queuePauses") {
   const db = new DatabaseSync(join(dir, "nimis.db"));
   try {
     db.exec(`CREATE TRIGGER fail_goal_write BEFORE INSERT ON settings
@@ -136,6 +137,147 @@ describe("assistant goals", () => {
       db.close();
       backend.shutdown();
     }
+  });
+
+  it.each(["cancel", "pause", "deadline", "interrupt"] as const)("stops a worker and holds its queue on %s when queuePauses fails", async action => {
+    const { backend, goals, input, sends, stops, dir, boot, advance } = await fixture(false);
+    goals.start({ ...input, repo: "", issues: [], exclude: [], slots: 1,
+      general: { constraints: "Local", criteria: "Evidence", tasks: ["First", "Second"] } });
+    await waitFor(() => sends.length === 1, "first worker");
+    const id = sends[0];
+    backend.sendMessage(id, "Queued follow-up");
+    expect(backend.getQueue(id).items).toHaveLength(1);
+    const g = goals.current!;
+    const restore = failSettingWrite(dir, "queuePauses");
+    try {
+      if (action === "deadline") {
+        advance();
+        goals.wake();
+      } else {
+        const control = action === "interrupt" ? backend.interruptThread(id) : goals.control(g.id, action, g.revision);
+        await expect(control).rejects.toThrow("injected write failure");
+      }
+      await new Promise(resolve => setImmediate(resolve));
+      expect(stops).toEqual([id]);
+      expect(backend.getThread(id)?.status).toBe("idle");
+      expect(backend.getQueue(id).paused).toBeTruthy();
+      expect(g.jobs[0].state).toBe("blocked");
+      expect(sends).toEqual([id]);
+      backend.shutdown();
+    } finally { restore(); }
+    const next = (await boot()).backend;
+    await next.resumeInterrupted();
+    expect(next.getQueue(id).paused).toBeTruthy();
+    expect(next.getQueue(id).items).toHaveLength(1);
+    expect(next.goals.current?.state).toBe(action === "cancel" ? "cancelled" : "paused");
+    expect(sends).toEqual([id]);
+    next.shutdown();
+  });
+
+  it("waits for every runner to stop even when saving queuePauses fails with empty queues", async () => {
+    const { backend, goals, input, sends, stops, dir, workers } = await fixture();
+    goals.start({ ...input, slots: 2 });
+    await waitFor(() => sends.length === 2, "two workers");
+    const g = goals.current!;
+    void workers.get(sends[0])!.hooks.requestApproval("Bash", {}, "test", undefined, new AbortController().signal);
+    expect(backend.pendingApprovals()).toHaveLength(1);
+    const restore = failSettingWrite(dir, "queuePauses");
+    try {
+      await expect(goals.control(g.id, "cancel", g.revision)).rejects.toThrow("injected write failure");
+      expect(stops.sort()).toEqual([...sends].sort());
+      expect(backend.pendingApprovals()).toHaveLength(0);
+      expect(sends.every(id => backend.getThread(id)?.status === "idle")).toBe(true);
+    } finally { restore(); backend.shutdown(); }
+  });
+
+  it("cancels setup despite a queue write failure", async () => {
+    const { backend, goals, input, sends, dir, store } = await fixture();
+    backend.updateProject(input.projectId, { setupScript: "echo setup-started; sleep 30" });
+    goals.start({ ...input, slots: 1 });
+    const g = goals.current!;
+    await waitFor(() => !!g.jobs[0].threadId && backend.getEvents(g.jobs[0].threadId!).some(
+      e => e.event.kind === "setup" && e.event.text.includes("setup-started")), "setup script");
+    const id = g.jobs[0].threadId!;
+    store.enqueue({ id: "queued", threadId: id, text: "Do not launch", attachments: [], createdAt: Date.now() });
+    const restore = failSettingWrite(dir, "queuePauses");
+    try {
+      await expect(goals.control(g.id, "cancel", g.revision)).rejects.toThrow("injected write failure");
+      expect(backend.getThread(id)?.status).toBe("error");
+      expect(backend.getQueue(id).paused).toBeTruthy();
+      expect(sends).toEqual([]);
+    } finally { restore(); backend.shutdown(); }
+  });
+
+  it.each(["timer", "shutdown", "restart"] as const)("recovers a failed cancellation via %s without another worker event", async path => {
+    const { backend, goals, input, sends, dir, store, boot } = await fixture();
+    goals.start({ ...input, slots: 1 });
+    await waitFor(() => sends.length === 1, "first worker");
+    const g = goals.current!;
+    const restore = failSettingWrite(dir, "assistantGoal.v1");
+    try {
+      await expect(goals.control(g.id, "cancel", g.revision)).rejects.toThrow("injected write failure");
+      await new Promise(resolve => setImmediate(resolve));
+      expect(g.jobs[0].state).toBe("blocked");
+      expect(goals.snapshot?.reason).toContain("Retrying");
+      expect(store.getValue<{ state: string }>("assistantGoal.v1")?.state).toBe("active");
+      if (path === "restart") backend.shutdown();
+    } finally { restore(); }
+    const cancelled = () => store.getValue<{ state: string }>("assistantGoal.v1")?.state === "cancelled";
+    if (path === "timer") await waitFor(cancelled, "retry without a wake");
+    if (path !== "restart") {
+      backend.shutdown();
+      expect(cancelled()).toBe(true);
+    }
+    const next = (await boot()).backend;
+    await next.resumeInterrupted();
+    expect(next.goals.current?.state).toBe("cancelled");
+    expect(sends).toHaveLength(1);
+    next.shutdown();
+  });
+
+  it("requires consent after an interrupted worker even when both stop records failed", async () => {
+    const { backend, goals, input, sends, dir, boot } = await fixture();
+    goals.start({ ...input, slots: 1 });
+    await waitFor(() => sends.length === 1, "first worker");
+    const g = goals.current!;
+    const db = new DatabaseSync(join(dir, "nimis.db"));
+    try {
+      db.exec(`CREATE TRIGGER fail_both BEFORE INSERT ON settings
+        WHEN NEW.key IN ('assistantGoal.v1', 'assistantGoalStop.v1')
+        BEGIN SELECT RAISE(ABORT, 'both failed'); END`);
+      await expect(goals.control(g.id, "cancel", g.revision)).rejects.toThrow("both failed");
+      await new Promise(resolve => setImmediate(resolve));
+      backend.shutdown();
+      db.exec("DROP TRIGGER fail_both");
+    } finally { db.close(); }
+    const next = (await boot()).backend;
+    await next.resumeInterrupted();
+    const report = next.goals.current!;
+    expect(report.state).toBe("paused");
+    expect(sends).toHaveLength(1);
+    await next.goals.control(report.id, "resume", report.revision);
+    await waitFor(() => sends.length === 2, "next assignment after consent");
+    next.shutdown();
+  });
+
+  it("preserves cancellation over a pending pause when report writes still fail at restart", async () => {
+    const { backend, goals, input, sends, dir, boot } = await fixture();
+    goals.start({ ...input, slots: 1 });
+    await waitFor(() => sends.length === 1, "first worker");
+    const g = goals.current!;
+    const restore = failSettingWrite(dir, "assistantGoal.v1");
+    try {
+      await expect(goals.control(g.id, "pause", g.revision)).rejects.toThrow("injected write failure");
+      await expect(goals.control(g.id, "resume", g.revision)).rejects.toThrow("saved");
+      await expect(goals.control(g.id, "cancel", g.revision)).rejects.toThrow("injected write failure");
+      backend.shutdown();
+      const next = (await boot()).backend;
+      await next.resumeInterrupted();
+      expect(next.goals.snapshot?.state).toBe("cancelled");
+      expect(next.goals.snapshot?.reason).toContain("Retrying");
+      expect(sends).toHaveLength(1);
+      next.shutdown();
+    } finally { restore(); }
   });
 
   it("still stops workers if writing the pause fails", async () => {

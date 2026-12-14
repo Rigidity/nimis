@@ -156,6 +156,7 @@ function calibrationKey(provider: ProviderId): string {
 const AUTO_RESUMED_KEY = "autoResumed";
 /** Queue pauses survive both a clean quit and a backend crash. */
 const QUEUE_PAUSES_KEY = "queuePauses";
+const GOAL_QUEUE_HOLDS = "goalQueueHolds.v1";
 interface QueuePauses {
   reasons: Record<string, string>;
   /** Stop was requested but the worker hadn't acknowledged it yet. */
@@ -668,6 +669,7 @@ export class Backend {
    */
   private queuePaused = new Map<string, string>();
   private pendingStops = new Set<string>();
+  private goalQueueHolds = new Set<string>();
   /** Schedules and PR checks can add messages before the host confirms this launch. */
   private startupQueues: Set<string>;
   private recovery?: Promise<void>;
@@ -840,13 +842,20 @@ export class Backend {
         if (!goal.general) this.saveLinks(id, [{ ...githubLink(goal.repo, "github-issue", job.issue), role: "implementing" }], "user");
       }),
       stop: async id => {
-        this.pauseQueue(id, QUEUE_PAUSED.stopped);
-        if (this.setups.has(id)) {
-          await this.cancelSetup(id);
-          if (this.store.getThread(id)?.status === "creating") this.setupAborted(id);
-        }
-        if (this.runners.has(id)) {
-          await this.stopRunner(id);
+        // Revoke dispatch before aborting setup or ending the session. Neither
+        // operation may depend on a successful queue checkpoint.
+        try {
+          const failure = this.pauseQueue(id, QUEUE_PAUSED.stopped);
+          if (failure) throw failure;
+        } finally {
+          try {
+            if (this.setups.has(id)) {
+              await this.cancelSetup(id);
+              if (this.store.getThread(id)?.status === "creating") this.setupAborted(id);
+            }
+          } finally {
+            if (this.runners.has(id)) await this.stopRunner(id);
+          }
         }
       },
     });
@@ -855,11 +864,13 @@ export class Backend {
     // Older versions kept pauses only in memory. Recover the ones still visible in the
     // thread or its last turn, leaving ordinary queued messages ready to send.
     const pauses = store.getValue<QueuePauses>(QUEUE_PAUSES_KEY);
+    this.goalQueueHolds = new Set(store.getValue<string[]>(GOAL_QUEUE_HOLDS) ?? []);
     this.startupQueues = new Set(store.threadsWithQueue());
     for (const id of this.startupQueues) {
       const thread = store.getThread(id);
       if (!thread) continue;
       let reason = pauses?.reasons[id];
+      if (!reason && this.goalQueueHolds.has(id)) reason = QUEUE_PAUSED.stopped;
       if (!reason && thread.settledAt !== null) reason = QUEUE_PAUSED.settled;
       if (!reason && (thread.status === "error" || thread.error)) reason = QUEUE_PAUSED.failed;
       if (!reason && !pauses) {
@@ -2760,25 +2771,45 @@ export class Backend {
   }
 
   /** Stops a thread's queue sending by itself, if anything is queued, saying why. */
-  private pauseQueue(threadId: string, reason: string): void {
+  private pauseQueue(threadId: string, reason: string): Error | undefined {
     // The first reason stands: a Stop, say, is why a session ending after it left the queue paused.
     // Resuming or emptying the queue does not undo Stop on the current turn.
     const stopping = reason === QUEUE_PAUSED.stopped && this.inTurn(threadId) && !this.onlyAwaitingOwnTurn(threadId);
     if (stopping) this.pendingStops.add(threadId);
     if (!this.store.listQueue(threadId).length) {
-      if (stopping) this.saveQueuePauses();
-      return;
+      return stopping ? this.saveQueuePauses(threadId) : undefined;
     }
     if (!this.queuePaused.has(threadId)) this.queuePaused.set(threadId, reason);
-    this.saveQueuePauses();
+    const failure = this.saveQueuePauses(threadId);
     this.emitQueue(threadId);
+    return failure;
   }
 
-  private saveQueuePauses(): void {
-    this.store.setSetting(QUEUE_PAUSES_KEY, {
-      reasons: Object.fromEntries(this.queuePaused),
-      stopping: [...this.pendingStops],
-    } satisfies QueuePauses);
+  private saveQueuePauses(threadId?: string): Error | undefined {
+    try {
+      this.store.setSetting(QUEUE_PAUSES_KEY, {
+        reasons: Object.fromEntries(this.queuePaused),
+        stopping: [...this.pendingStops],
+      } satisfies QueuePauses);
+    } catch (error) {
+      // This also runs inside endSession and onExit. Throwing there can
+      // detach a still-running goal worker before runner.stop() is called.
+      if (!threadId || !this.goals.worker(threadId)) throw error;
+      console.warn("Could not save goal worker queue pause", error);
+      if (this.queuePaused.has(threadId)) {
+        this.goalQueueHolds.add(threadId);
+        try { this.store.setSetting(GOAL_QUEUE_HOLDS, [...this.goalQueueHolds]); }
+        catch (fallback) { console.warn("Could not persist goal queue hold", fallback); }
+      }
+      return new Error("Could not save the worker queue pause. " + errorMessage(error));
+    }
+    if (this.goalQueueHolds.size) {
+      // The normal checkpoint now contains all remaining holds.
+      try {
+        this.store.setSetting(GOAL_QUEUE_HOLDS, null);
+        this.goalQueueHolds.clear();
+      } catch (error) { console.warn("Could not clear goal queue holds", error); }
+    }
   }
 
   private clearQueuePause(threadId: string): void {
@@ -3027,7 +3058,7 @@ export class Backend {
     const status = this.hasPendingApproval(threadId) ? "awaiting-approval" : stillBusy ? "running" : error ? "error" : "idle";
     if (!stillBusy) this.endAutoResume(threadId);
     this.update(threadId, { status, error, ...(end.sessionCostUsd !== null ? { costUsd: end.sessionCostUsd } : {}) });
-    if (!stillBusy && !this.quitting && this.pendingStops.delete(threadId)) this.saveQueuePauses();
+    if (!stillBusy && !this.quitting && this.pendingStops.delete(threadId)) this.saveQueuePauses(threadId);
   }
 
   /**
@@ -3379,7 +3410,7 @@ export class Backend {
     if (!runner || !status || !isBusy(status)) return;
     // Stop means stop: nothing queued goes by itself afterwards, including a message being sent now.
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
-    this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
+    const queueFailure = this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
     // Stopped by hand, the thread isn't done; it shouldn't settle when the turn ends.
     this.cancelSettleAfterTurn(threadId);
     // The report turn hasn't begun: the thread stops working now rather than once it would have ended.
@@ -3389,6 +3420,7 @@ export class Backend {
       this.stoppedWaits.set(threadId, Date.now() + this.ownTurnWaitMs);
       this.giveUpOwnTurn(threadId);
       await runner.interrupt();
+      if (queueFailure) throw queueFailure;
       return;
     }
     // A turn of the user's, or one the session started by itself, ends with a result the mark labels.
@@ -3396,6 +3428,7 @@ export class Backend {
     // no result to come.
     if (this.inTurn(threadId)) this.interrupted.add(threadId);
     await runner.interrupt();
+    if (queueFailure) throw queueFailure;
   }
 
   async setPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
@@ -4533,6 +4566,10 @@ export class Backend {
   shutdown(): void {
     this.phoneDigest.close();
     this.goals.close();
+    if (this.goalQueueHolds.size) {
+      try { this.saveQueuePauses(); }
+      catch (error) { console.warn("Could not checkpoint goal queue holds at shutdown", error); }
+    }
     // Background work ends with the sessions, so a thread whose turn is over but that was waiting on it,
     // or on the turn reporting it, needs the user when nimis next starts, as it would have once that
     // work was done. One waiting for a report turn is idle, not cut off mid-turn: that turn never began.
@@ -5436,7 +5473,7 @@ export class Backend {
     // A session that ended (crashed, say) mid-turn needs a look, not settling.
     this.cancelSettleAfterTurn(threadId);
     this.interrupted.delete(threadId);
-    if (!this.quitting && this.pendingStops.delete(threadId)) this.saveQueuePauses();
+    if (!this.quitting && this.pendingStops.delete(threadId)) this.saveQueuePauses(threadId);
     this.reportingSessions.delete(threadId);
     this.stampsUuids.delete(threadId);
     this.ownTurns.delete(threadId);

@@ -4,6 +4,9 @@ import type { AssistantGoal, GoalAction, GoalInput, GoalJob, GoalProposal, GoalP
 import { isBusy, isSettingUp, replyText, type Thread } from "@shared/types";
 import { GOAL_KEY, GOAL_PROPOSAL_KEY, type Store } from "./db";
 
+const STOP_KEY = "assistantGoalStop.v1";
+type GoalStop = Pick<AssistantGoal, "id" | "revision" | "reason"> & { state: "paused" | "cancelled" };
+
 const numbers = z.array(z.number().int().positive().max(2147483647)).max(100);
 const text = z.string().trim().min(1).max(1500);
 const common = {
@@ -65,6 +68,9 @@ export class Goals {
   private dirty = false;
   private stopping = false;
   private timer?: NodeJS.Timeout;
+  private stopRetry?: NodeJS.Timeout;
+  private retryDelay = 1000;
+  private pendingStop?: GoalStop["state"];
   private deadlines = new Map<string, NodeJS.Timeout>();
 
   constructor(private store: Store, private host: Host) {
@@ -74,16 +80,60 @@ export class Goals {
     const goal = this.current;
     if (!goal) return;
     this.savedState = this.confirmationState(goal);
+    // A failed report write may have left the previous active revision on disk.
+    // Apply only a matching revocation, before any worker recovery or scheduling.
+    const stop = store.getValue<GoalStop>(STOP_KEY);
+    if (stop?.id === goal.id && stop.revision === goal.revision &&
+        (stop.state === "paused" || stop.state === "cancelled") && goal.state !== "cancelled") {
+      goal.state = stop.state;
+      goal.reason = stop.reason;
+    }
     for (const job of goal.jobs) {
+      // If even the stop record could not be saved, an interrupted assignment
+      // is not evidence that the user still wants to spend the next slot.
+      if (goal.state === "active" && (job.state === "claimed" ||
+          (job.state === "working" && (!job.threadId || !store.lastTurnSucceeded(job.threadId))))) {
+        goal.state = "paused";
+        goal.reason = "Assignment interrupted. Inspect the worker before resuming.";
+      }
       if (job.state === "claimed") {
         job.state = "blocked";
         job.detail = "Interrupted during assignment. Check the project before retrying.";
       }
     }
     // Reconciling interrupted workers must not wake a stopped owner after restart.
-    this.muted = goal.state === "paused";
+    this.muted = goal.state === "paused" || goal.state === "cancelled";
     this.reported = this.summary(goal);
-    this.save();
+    try { this.save(); }
+    catch (error) {
+      if (!this.pendingStop) throw error;
+      console.warn("Could not checkpoint recovered goal stop", error);
+    }
+  }
+
+  get snapshot() {
+    const g = this.current;
+    return this.pendingStop && g ? { ...g, reason: g.reason + " Could not save the stop. Retrying automatically. Keep Nimis open until it saves." } : g;
+  }
+
+  private retryStop(g: AssistantGoal) {
+    if (g.state !== "paused" && g.state !== "cancelled") return;
+    if (this.stopRetry && this.pendingStop === g.state) return;
+    // A separate, revision-bound record protects restart if only the report
+    // write fails. A successful report write always replaces the revision.
+    const stop: GoalStop = { id: g.id, revision: g.revision, state: g.state, reason: g.reason };
+    try { this.store.setSetting(STOP_KEY, stop); }
+    catch (error) { console.warn("Could not record goal stop for restart", error); }
+    const changed = this.pendingStop !== stop.state;
+    this.pendingStop = stop.state;
+    if (changed) this.host.changed();
+    if (this.stopRetry) return;
+    this.stopRetry = setTimeout(() => {
+      this.stopRetry = undefined;
+      try { this.save(); }
+      catch (error) { console.warn("Could not retry goal stop", error); }
+    }, this.retryDelay).unref();
+    this.retryDelay = Math.min(this.retryDelay * 2, 30000);
   }
 
   // Only fixed state names reach the conversation. Never forward worker text as instructions.
@@ -105,7 +155,15 @@ export class Goals {
     const state = this.confirmationState(next);
     if (next === g && g.revision && state === this.savedState) return;
     const committed = { ...next, revision: randomUUID() };
-    this.store.setSetting(GOAL_KEY, committed);
+    try { this.store.setSetting(GOAL_KEY, committed); }
+    catch (error) {
+      if (next === g) this.retryStop(g);
+      throw error;
+    }
+    clearTimeout(this.stopRetry);
+    this.stopRetry = undefined;
+    this.pendingStop = undefined;
+    this.retryDelay = 1000;
     // In-flight setup callbacks hold the original goal and job references.
     Object.assign(g, committed);
     this.savedState = state;
@@ -136,6 +194,7 @@ export class Goals {
   start(input: GoalInput, changeId?: string, expectedRevision: string | null = null, review: GoalProposalReview | null = null) {
     if (expectedRevision !== (this.current?.revision ?? null)) throw new Error("Goal changed. Review the latest report first.");
     if (this.closed || this.stopping) throw new Error("Wait for workers to stop.");
+    if (this.pendingStop) throw new Error("Wait for the goal stop to be saved.");
     if (this.current?.state === "cancelled" && this.current.jobs.some(j => j.state === "working"))
       throw new Error("Wait for cancelled workers to stop.");
     const prior = changeId ? this.current : null;
@@ -237,6 +296,7 @@ export class Goals {
     if (this.closed) throw new Error("Shutting down.");
     if (this.stopping) throw new Error("Wait for workers to stop.");
     if (!g || g.id !== id || g.revision !== revision || g.state === "cancelled") throw new Error("Goal changed. Refresh and try again.");
+    if (this.pendingStop && (action === "resume" || action === "verify")) throw new Error("Wait for the goal stop to be saved.");
     if (action === "verify") {
       const job = g.jobs.find(j => j.issue === issue);
       if (!job || !job.threadId || !["review", "decision", "blocked"].includes(job.state)) throw new Error("Check the worker first.");
@@ -260,7 +320,9 @@ export class Goals {
         try {
           this.save();
         } finally {
-          await Promise.all(ids.map(worker => this.host.stop(worker)));
+          const stops = await Promise.allSettled(ids.map(worker => this.host.stop(worker)));
+          const failure = stops.find(stop => stop.status === "rejected");
+          if (failure) throw failure.reason;
         }
       } finally {
         this.stopping = false;
@@ -426,6 +488,13 @@ export class Goals {
   close() {
     // Runner teardown clears approvals and can change awaiting-approval back to running.
     if (this.current && this.pending(this.current)) this.pauseForRecovery("Approval interrupted by shutdown. Inspect the worker before resuming.");
+    if (this.pendingStop) {
+      clearTimeout(this.stopRetry);
+      this.stopRetry = undefined;
+      try { this.save(); }
+      catch (error) { console.warn("Could not save goal stop at shutdown", error); }
+      clearTimeout(this.stopRetry);
+    }
     this.closed = true;
     for (const id of this.deadlines.keys()) this.clearDeadline(id);
     clearTimeout(this.timer);

@@ -309,7 +309,7 @@ const TOOLS = {
     readOnly: true,
     run: ({ backend, self }) => {
       if (!backend.getThread(self)?.assistant) throw new Error("Assistant only.");
-      return { goal: backend.goals.current, proposal: backend.goals.proposal };
+      return { goal: backend.goals.snapshot, proposal: backend.goals.proposal };
     },
   }),
   propose_goal: def({
