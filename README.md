@@ -149,7 +149,7 @@ Nimis leaves existing Markdown notes in place. The assistant is instructed to ig
 
 In **Settings → Assistant**, choose a context threshold (75% by default) or Off. Only the assistant rotates. After a successful answer, nimis compares the latest request’s input tokens with the provider’s reported context window. Missing readings, compaction, queued work, background tasks, pending approvals and uncertain directions can defer rotation. A conservative check can keep a conversation with shipping or hold language on its current session until you use **New session**.
 
-When idle, the assistant’s model can make a separate read-only summary call. It counts toward usage. A new message during the call cancels the switch. The next session receives a short local summary and the watch list with its first message. The timeline stays intact. **New session** still updates notes and starts a separate conversation.
+When idle, the assistant’s model can make up to four read-only summary calls per attempt. These count toward usage. Each call covers at most 2,000 events and 80,000 input characters. Nimis saves one intermediate summary locally so a later eligible answer can resume after a restart or provider compaction. A single event that cannot fit, a sensitive direction anywhere in the history or an unsafe summary keeps the current session. The main process logs the event number and deferral reason without message text. A new message during the call cancels the switch. The next session receives a short local summary and the watch list with its first message. The timeline stays intact. **New session** still updates notes and starts a separate conversation.
 
 ## Measure assistant usage locally
 

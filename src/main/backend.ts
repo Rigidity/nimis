@@ -112,7 +112,7 @@ import { isNimisNote } from "@shared/watchNote";
 import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
 import { PhoneDigest, checkHours } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
-import { ROTATION_PROMPT, continueConversation, readSummary, rotationInput } from "./rotation";
+import { CHECKPOINT_PROMPT, ROTATION_PROMPT, continueConversation, readSummary, rotationPage } from "./rotation";
 import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
 import type { PreferenceChange } from "@shared/assistantPreferences";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
@@ -2078,36 +2078,57 @@ export class Backend {
 
   /** A live, successful answer is the only trigger. Never scan old usage on launch. */
   private async maybeRotate(id: string, seq: number, tokens: number, capacity: number): Promise<void> {
-    if (!this.titler.complete || this.quitting || this.rotation || this.now() < this.nextRotation) return;
     const t = this.store.getThread(id);
-    if (!t?.assistant || !t.sessionId || !t.model) return;
+    if (!t?.assistant || !t.sessionId || !t.model || this.quitting) return;
     const { sessionId, provider, model } = t;
     const percent = this.getSettings().assistantRotationPercent;
     if (!percent || !Number.isSafeInteger(tokens) || !Number.isSafeInteger(capacity)
-      || tokens <= 0 || tokens > capacity || tokens * 100 < percent * capacity
-      || !this.rotationReady(id, sessionId, model, percent)) return;
+      || tokens <= 0 || tokens > capacity || tokens * 100 < percent * capacity) return;
+    const defer = (reason: string) => console.info(`[nimis] Assistant rotation deferred at event ${seq}: ${reason}`);
+    if (!this.titler.complete) return defer("summary unavailable");
+    if (this.rotation || this.now() < this.nextRotation) return defer("busy or cooling down");
+    if (!this.rotationReady(id, sessionId, model, percent)) return defer("session or watched work not ready");
     const previous = this.store.continuity(id);
-    const events = this.store.rotationEvents(id, previous?.seq ?? 0);
-    if (events.length > 2000 || events.at(-1)?.seq !== seq) return;
-    const prior = events.slice(0, -1).findLastIndex(e => e.event.kind === "turn-end");
-    const latest = events.slice(prior + 1);
-    if (previous?.pending || (previous && (prior < 0 || this.now() < previous.retryAt)) || latest.some(e => e.event.kind === "compacted")) return;
-    if (!latest.some(e => e.event.kind === "user" && !isCompactCommand(e.event.text))) return;
-    const input = rotationInput(events, previous?.summary, this.assistantWatches(id));
-    if (!input) return;
+    let prior = false;
+    let message = false;
+    for (const row of this.store.rotationTurn(id, seq, previous?.seq ?? 0)) {
+      if (row.kind === "new-session") break;
+      if (row.kind === "turn-end") { prior = true; break; }
+      if (row.kind === "compacted") return defer("provider compaction");
+      if (typeof row.text === "string" && !isCompactCommand(row.text)) message = true;
+    }
+    if (previous && (previous.pending || !prior || this.now() < previous.retryAt)) return defer("previous handoff");
+    if (!message) return defer("no message");
 
-    // Incoming work wins during summarization. Rate-limit retries even on
-    // malformed answers, provider errors and semantic deferrals.
     const abort = new AbortController();
     this.rotation = { id, controller: abort };
-    this.nextRotation = this.now() + 5 * 60_000;
+    let stage = "reading history";
     try {
-      const reply = await this.titler.complete(ROTATION_PROMPT, input, abort.signal, { provider, model });
-      this.countTitleCost(id, provider, reply.costUsd);
-      if (abort.signal.aborted || !this.rotationReady(id, sessionId, model, percent)) return;
-      const summary = readSummary(reply.text);
-      if (!summary) return;
-
+      let cursor = this.store.rotationCheckpoint(id) ?? previous;
+      let summary: string | null = null;
+      // Limit usage per attempt. The next eligible answer resumes any saved
+      // prefix, including after a provider compaction or app restart.
+      for (let call = 0; call < 4; call++) {
+        const events = this.store.rotationEvents(id, cursor?.seq ?? 0, seq);
+        const page = rotationPage(events, cursor?.summary, this.assistantWatches(id), seq);
+        if (typeof page === "string") return defer(page);
+        const final = page.through === seq;
+        this.nextRotation = this.now() + 5 * 60_000;
+        stage = "summary call";
+        const reply = await this.titler.complete(final ? ROTATION_PROMPT : CHECKPOINT_PROMPT, page.input, abort.signal, { provider, model });
+        this.countTitleCost(id, provider, reply.costUsd);
+        if (abort.signal.aborted || !this.rotationReady(id, sessionId, model, percent)) return defer("session changed");
+        stage = "invalid summary";
+        summary = readSummary(reply.text);
+        if (!summary) return defer("unsafe or deferred summary");
+        if (final) break;
+        stage = "saving checkpoint";
+        this.store.saveRotationCheckpoint(id, page.through, summary);
+        cursor = { seq: page.through, summary };
+        summary = null;
+      }
+      if (!summary) return defer("checkpoint saved, call budget reached");
+      stage = "session switch";
       // Reuse the manual switch's queue barrier only while stopping. Keep
       // the old session resumable until stop succeeds. No welcome turn.
       this.handoffs.set(id, { provider, model, noteUuid: null });
@@ -2115,12 +2136,13 @@ export class Backend {
         await this.stopForHandoff(id);
         if (!abort.signal.aborted && this.rotationReady(id, sessionId, model, percent, "stopped")
           && this.store.rotateAssistant(id, sessionId, seq, summary, this.nextRotation)) this.emitThread(id);
+        else defer("stale handoff");
       } finally {
         this.handoffs.delete(id);
         if (!this.quitting) this.drainQueue(id);
       }
-    } catch (err) {
-      if (!abort.signal.aborted) throw err;
+    } catch {
+      defer(abort.signal.aborted ? "cancelled" : stage);
     } finally {
       this.rotation = undefined;
     }

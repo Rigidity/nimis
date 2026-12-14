@@ -42,6 +42,79 @@ async function setup(dir = tempDir()) {
 }
 
 describe("automatic assistant rotation", () => {
+  it("folds over 2000 events without losing earlier work across compaction and relaunch", async () => {
+    const t = await setup();
+    t.store.appendEvent(t.id, { kind: "user", text: "Check the index" });
+    for (let i = 0; i < 1999; i++) t.store.appendEvent(t.id, { kind: "reply", blocks: [] });
+    t.send("/compact");
+    await t.done(1);
+    expect(t.complete).not.toHaveBeenCalled();
+    t.backend.shutdown();
+
+    const u = await setup(t.dir);
+    u.send("Inspect the cache");
+    await waitFor(() => !!u.store.continuity(u.id), "rotation");
+    expect(u.complete).toHaveBeenCalledTimes(2);
+    expect(u.complete.mock.calls[0][1]).toContain("Check the index");
+    const last = JSON.parse(u.complete.mock.calls[1][1]);
+    expect(JSON.parse(last.previous)).toMatchObject({ work: "Check the index", constraints: "Reply briefly" });
+    expect(last.messages).toContainEqual({ role: "message", text: "Inspect the cache" });
+    expect(u.store.rotationCheckpoint(u.id)).toBeNull();
+    u.backend.shutdown();
+  });
+
+  it("bounds escaped input and calls, resuming only the unfinished suffix after restart", async () => {
+    const t = await setup();
+    const messages = Array.from({ length: 6 }, (_, i) => String(i) + '"'.repeat(22000));
+    for (const text of messages) t.store.appendEvent(t.id, { kind: "user", text });
+    t.send("Inspect the cache");
+    await t.done(1);
+    expect(t.complete).toHaveBeenCalledTimes(4);
+    expect(t.store.rotationCheckpoint(t.id)?.seq).toBe(4);
+    expect(t.store.continuity(t.id)).toBeNull();
+    expect(t.stop).not.toHaveBeenCalled();
+    t.backend.shutdown();
+
+    const u = await setup(t.dir);
+    u.send("Inspect the index");
+    await waitFor(() => !!u.store.continuity(u.id), "rotation");
+    expect(u.sent).toEqual(["Inspect the index"]);
+    const prompts = [...t.complete.mock.calls, ...u.complete.mock.calls].map(call => call[1]);
+    expect(prompts).toHaveLength(6);
+    for (const [i, prompt] of prompts.entries()) {
+      expect(prompt.length).toBeLessThanOrEqual(80000);
+      const page = JSON.parse(prompt);
+      expect(page.messages[0].text).toBe(messages[i]);
+      if (i) expect(JSON.parse(page.previous).work).toBe("Check the index");
+    }
+    u.send("Status");
+    await u.done(3);
+    expect(u.sent.at(-1)).toMatch(/Require fresh explicit authorization.*Check the index.*Status$/s);
+    u.backend.shutdown();
+  });
+
+  it("retains a hold beyond the first page and reports only a reason, never the content", async () => {
+    const t = await setup();
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      t.store.appendEvent(t.id, { kind: "user", text: "a".repeat(45000) });
+      t.store.appendEvent(t.id, { kind: "user", text: "b".repeat(45000) });
+      t.send("hold private-example");
+      await t.done(1);
+      expect(t.store.rotationCheckpoint(t.id)?.seq).toBe(1);
+      expect(t.store.continuity(t.id)).toBeNull();
+      expect(t.stop).not.toHaveBeenCalled();
+      expect(log).toHaveBeenCalledWith(expect.stringContaining("sensitive direction"));
+      expect(JSON.stringify(log.mock.calls)).not.toContain("private-example");
+      await t.backend.startNewSession(t.id);
+      await t.done(3);
+      expect(t.store.rotationCheckpoint(t.id)).toBeNull();
+    } finally {
+      log.mockRestore();
+      t.backend.shutdown();
+    }
+  });
+
   it("keeps preferences out of worker input and carries them into a fresh assistant session", async () => {
     const t = await setup();
     t.backend.changeAssistantPreference(0, { action: "add", text: "Use prose." });
