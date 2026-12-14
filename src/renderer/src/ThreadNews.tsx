@@ -21,7 +21,8 @@ function UpdateRow({ update }: { update: UpdateRowData }) {
   const thread = threads.find((t) => t.id === update.id);
   const project = projects.find((p) => p.id === thread?.projectId)?.name ?? update.project;
   const name = [project, thread?.title || update.title].filter(Boolean).join(" / ");
-  const [ref, head] = update.pr?.split(/ at (?=[a-f0-9]+$)/) ?? [];
+  const ref = update.rollup?.ref ?? update.pr;
+  const head = update.rollup?.head;
   const url = ref?.replace(/^([\w.-]+\/[\w.-]+)#(\d+)$/, "https://github.com/$1/pull/$2");
   const link = thread?.links.find((l) => l.ref === ref);
   const pr = link?.url ?? url?.replace(/\[[^\]]+\]\((https:\/\/github\.com\/[^)]+)\)/g, "$1");

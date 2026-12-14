@@ -47,6 +47,11 @@ get_thread shows more of a thread, including what it's waiting for, which answer
     ]);
   });
 
+  it("preserves the PR reference separately from the head", () => {
+    const status = '"Build" (t1): its PR a/b#1 at ABCDEF — CI rollup passing.';
+    expect(parseThreadNews(watchNote([status]))?.[0].rollup).toEqual({ ref: "a/b#1", head: "ABCDEF", kind: "ci" });
+  });
+
   it("counts routine repeats within one batch before splitting the preview and overflow", () => {
     const finish = '"Build" (t1) finished its turn.';
     const stop = '"Docs" (t3) was stopped partway through its turn.';

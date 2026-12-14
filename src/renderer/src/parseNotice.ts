@@ -51,7 +51,13 @@ export function parseNotice(text: string): Notice | null {
   const sections = body.slice(0, body.lastIndexOf("\n\n")).split(/\n\n(?=Find out why \(|New review comments on PR |PR )/);
   for (const section of sections) {
     if (section.startsWith("Checks failed on ")) {
-      for (const line of section.split(/\n(?=- `)/).slice(1)) {
+      const indented = section.startsWith(`Checks failed on PR ${repo}#${number}:\n  - `);
+      const checks = section.split(indented ? /\n(?=  - `)/ : /\n(?=- `)/).slice(1);
+      // Legacy summaries can contain list markers. Leave ambiguous lists
+      // as plain text rather than attributing extra failures to GitHub.
+      if (!indented && checks.length > 1) return null;
+      for (const item of checks) {
+        const line = indented ? item.slice(2).replaceAll("\n    ", "\n") : item;
         const check = /^- `([^`]+)`(?:: (.+))?(?: \((.+)\))?$/s.exec(line);
         if (!check) return null;
         activity.failed.push({ name: check[1], summary: check[2] ?? null, url: check[3] ?? null });

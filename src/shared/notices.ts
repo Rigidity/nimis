@@ -40,7 +40,10 @@ export function prActivityMessage(repo: string, number: number, activity: PrActi
   const parts: string[] = [];
   if (activity.failed.length) {
     const checks = activity.failed.map((c) => `- \`${c.name}\`${c.summary ? `: ${c.summary}` : ""}${c.url ? ` (${c.url})` : ""}`);
-    const failed = `Checks failed on ${pr}:\n${checks.join("\n")}`;
+    // Check output is untrusted. Indent every continuation so it cannot
+    // introduce another check, review or conflict in the timeline.
+    const items = legacy ? checks : checks.map(line => "  " + line.replaceAll("\n", "\n    "));
+    const failed = `Checks failed on ${pr}:\n${items.join("\n")}`;
     parts.push(!legacy ? failed : failed + "\n\n" +
         `Find out why (\`gh pr checks ${number} -R ${repo}\` lists them; for GitHub Actions, \`gh run view <run id> -R ${repo} --log-failed\` shows the failed steps' logs), fix it and push.`,
     );

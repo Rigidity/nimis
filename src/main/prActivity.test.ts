@@ -72,7 +72,7 @@ describe("withKnownConflicts", () => {
 describe("prActivityMessage", () => {
   it("names the failed checks with what they said, and links to their logs without instructions", () => {
     const text = prActivityMessage("acme/app", 12, { failed: [check("test", "2 tests failed", "https://ci/1"), check("lint")], newThreads: 0, changesRequested: false, conflicts: false });
-    expect(text.startsWith(`${NIMIS_NOTE} Checks failed on PR acme/app#12:\n- \`test\`: 2 tests failed (https://ci/1)\n- \`lint\`\n`)).toBe(true);
+    expect(text.startsWith(`${NIMIS_NOTE} Checks failed on PR acme/app#12:\n  - \`test\`: 2 tests failed (https://ci/1)\n  - \`lint\`\n`)).toBe(true);
     expect(text).toContain("https://github.com/acme/app/pull/12");
     expect(text).not.toContain("gh pr");
     expect(text).not.toContain("review");

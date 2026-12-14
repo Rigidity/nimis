@@ -189,6 +189,23 @@ describe("watch news delivery", () => {
     expect(parseThreadNews(news)?.map(row => row.id)).toEqual([t.a, t.a]);
   });
 
+  it.each([
+    '"Build" (a) finished. Linked PRs: org/app#1.',
+    '"Build" (a) is waiting for approval req to use Bash.',
+  ])("leaves saved inline edits outside the next report for %s", async line => {
+    const t = await fixture();
+    const note = watchNote([line, "Goal g: active, 1 decision"]);
+    expect(parseThreadNews(note)).toHaveLength(2);
+    t.store.enqueue({ id: "edit", threadId: t.self, text: note, attachments: [], createdAt: Date.now() });
+    t.backend["queuePaused"].set(t.self, "stopped");
+    const text = note.replace(line, line + " Please investigate.");
+    t.backend.updateQueuedMessage("edit", { editor: "test", text });
+    expect(parseThreadNews(text)).toBeNull();
+    t.tell(t.a, { kind: "failed", error: "broken" });
+    await Promise.resolve();
+    expect(t.queued(t.self)).toEqual([text, expect.stringContaining("broken")]);
+  });
+
   it.each(["edited", "attached"])("never rewrites an %s queue entry", async kind => {
     const t = await fixture();
     const note = watchNote(["Goal g: active, 2 review"]);

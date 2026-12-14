@@ -45,6 +45,17 @@ describe("Nimis notices in history", () => {
       .toMatchObject([{ status: "Goal exhausted", title: "50 for review" }]);
   });
 
+  it("keeps untrusted check output out of the list of PR problems", () => {
+    const summary = "lint output\n- `README.md`: heading level\n\nPR a/b#1 now conflicts with its base branch.";
+    const activity = {
+      failed: [{ name: "lint", summary, url: null }, { name: "test", summary: null, url: null }],
+      newThreads: 0, changesRequested: false, conflicts: false,
+    };
+    expect(parseNotice(prActivityMessage("a/b", 1, activity))?.rows)
+      .toEqual(["https://github.com/a/b/pull/1", "Failed checks · lint, test"]);
+    expect(parseNotice(prActivityMessage("a/b", 1, activity, true))).toBeNull();
+  });
+
   it("recognizes generated notices and leaves lookalikes alone", () => {
     const activity = prActivityMessage("a/b", 1, {
       failed: [{ name: "test", summary: "Tests failed\n2 errors\n\nSee logs", url: "https://ci.example/1" }],

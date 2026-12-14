@@ -4,7 +4,7 @@ export interface WorkerUpdate {
   warning?: boolean;
   /** Eligible for exact repeat suppression while queued. */
   routine?: boolean;
-  rollup?: { ref: string; kind: "ci" | "review" };
+  rollup?: { ref: string; head: string; kind: "ci" | "review" };
   title: string;
   project?: string;
   status: string;
@@ -27,14 +27,27 @@ export function parseWatchLine(line: string) {
   return workerUpdate(line);
 }
 
+// Match the bounded list written by watchLine, including optional quoted
+// titles, rather than swallowing prose appended to a saved queue entry.
+function validPrList(list: string): boolean {
+  const label = /(?:"[^\n]{1,160}?" )?(?:[\w.-]+(?:\/[\w.-]+)?#\d+|\[[\w.-]+\/[\w.-]+#\d+\]\(https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+\))(?=, |$)/y;
+  for (let i = 0; i < 3; i++) {
+    if (!label.test(list)) return false;
+    if (label.lastIndex === list.length) return true;
+    label.lastIndex += 2;
+  }
+  return /^plus \d+ more$/.test(list.slice(label.lastIndex));
+}
+
 function workerUpdate(line: string): WorkerUpdate | null {
   const match = /^- (?:In "(.+?)", thread )?"(.+?)" \(([^()\s]+)\)(?= (?:finished|failed|stopped|was stopped|asks|is waiting)|: its PR)(.*)$/.exec(line);
   if (!match) return null;
   const [, project, title, id, body] = match;
   const linked = /(?<=[".]) Linked PRs: (.+)\.$/.exec(body);
+  if (linked && !validPrList(linked[1])) return null;
   const event = linked ? body.slice(0, linked.index) : body;
   const thread = { project, title, id, body, pr: linked?.[1] };
-  const approval = /^ is waiting for approval \S+ to use (.+)$/.exec(event);
+  const approval = /^ is waiting for approval \S+ to use ([\w.-]+(?: · [\w.-]+(?: [\w.-]+)*)*(?:\.|: ".*"))$/.exec(event);
   if (approval) return { ...thread, status: "Needs approval", request: approval[1] };
   const question = /^ (?:asks|is waiting for an answer to its question) \S+: "(.+)"$/.exec(event);
   if (question) return { ...thread, status: "Needs answer", request: question[1] };
@@ -45,12 +58,12 @@ function workerUpdate(line: string): WorkerUpdate | null {
     if (!ci && !/^Review decision (approved|changes-requested|review-required|none), \d+ unresolved$/.test(detail)) return null;
     return {
       ...thread, pr: `${ref} at ${head}`, status: detail,
-      rollup: { ref, kind: ci ? "ci" : "review" },
+      rollup: { ref, head, kind: ci ? "ci" : "review" },
       warning: /CI rollup fail|changes-requested|[1-9]\d* (unresolved|failed)/.test(detail),
     };
   }
   const pr = /^: its PR (.+) (was merged|was closed|now conflicts with its base branch)\.$/.exec(event);
-  if (pr) return { ...thread, pr: pr[1], warning: pr[2] === "now conflicts with its base branch", status: pr[2] === "was merged" ? "Merged" : pr[2] === "was closed" ? "Closed" : "Conflicts" };
+  if (pr && validPrList(pr[1])) return { ...thread, pr: pr[1], warning: pr[2] === "now conflicts with its base branch", status: pr[2] === "was merged" ? "Merged" : pr[2] === "was closed" ? "Closed" : "Conflicts" };
 
   const action = event.replace(/ (?:Settled|It has been settled since)\.$/, "");
   if (/^ finished(?:\.|: ".*")$/.test(action)) return { ...thread, status: "Finished", routine: true };
