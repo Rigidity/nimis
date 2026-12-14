@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Schedule, Settings } from "@shared/types";
-import { draftFrom, draftInput, draftNextRun, fromLocalInput, NEW_THREAD, newDraft, toLocalInput } from "./scheduleDraft";
+import { briefingDraft, BRIEFINGS, draftFrom, draftInput, draftNextRun, fromLocalInput, NEW_THREAD, newDraft, toLocalInput } from "./scheduleDraft";
 
 const settings = { defaultModel: "claude-opus-5-5", defaultPermissionMode: "default", defaultEffort: "medium" } as Settings;
 const now = new Date(2026, 11, 10, 8, 30).getTime();
@@ -32,6 +32,19 @@ describe("schedule drafts", () => {
     expect(draftInput(d)).toBeNull(); // no prompt yet
     expect(draftInput({ ...d, prompt: "go" })).toMatchObject({ threadId: null, when: { kind: "cron", cron: "0 9 * * 1-5" } });
     expect(draftNextRun(d, now)).toEqual({ at: new Date(2026, 11, 10, 9).getTime() });
+  });
+
+  it.each([
+    [0, "Morning briefing", "0 9 * * 1-5"],
+    [1, "Evening briefing", "0 18 * * 1-5"],
+  ] as const)("previews preset %i as an editable %s", (index, name, cron) => {
+    const draft = briefingDraft("p", settings, BRIEFINGS[index]);
+    expect(draft.prompt).toContain(name.toLowerCase());
+    expect(draftInput(draft)).toMatchObject({ projectId: "p", name, threadId: null, when: { kind: "cron", cron } });
+    expect(draftInput({ ...draft, repeat: "custom" })?.when).toEqual({ kind: "cron", cron });
+    draft.prompt = "Edited";
+    draft.time = "15:30";
+    expect(draftInput(draft)).toMatchObject({ prompt: "Edited", when: { kind: "cron", cron: "30 15 * * 1-5" } });
   });
 
   it("reads datetime-local values in local time, both ways", () => {

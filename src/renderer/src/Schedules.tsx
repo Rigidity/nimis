@@ -23,7 +23,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { showError } from "./errors";
 import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
 import { OptionSelect } from "./OptionSelect";
-import { draftFrom, draftInput, draftNextRun, NEW_THREAD, newDraft, REPEATS, type ScheduleDraft } from "./scheduleDraft";
+import { briefingDraft, BRIEFINGS, draftFrom, draftInput, draftNextRun, NEW_THREAD, newDraft, REPEATS, type ScheduleDraft } from "./scheduleDraft";
 import { clockTime, timeAgoPhrase, timeUntil, useMinuteTick } from "./time";
 
 /** Every schedule, kept current from the backend's schedules-changed events. */
@@ -71,9 +71,7 @@ export function SchedulesView({
   const schedules = useSchedules();
   // Keeps "in 45m" and "5m ago" current, here and in the editor.
   useMinuteTick();
-  /** The schedule being edited: "new", or its id. */
-  const [editing, setEditing] = useState<string | null>(null);
-  const editingSchedule = schedules?.find((s) => s.id === editing);
+  const [editing, setEditing] = useState<{ id: string | null; initial: ScheduleDraft } | null>(null);
 
   return (
     <FormPage
@@ -82,16 +80,29 @@ export function SchedulesView({
     >
       {editing === null ? (
         <div>
-          <Button size="sm" disabled={!defaultProjectId} onClick={() => setEditing("new")}>
-            <Plus /> New schedule
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" disabled={!defaultProjectId} onClick={() => defaultProjectId && setEditing({ id: null, initial: newDraft(defaultProjectId, settings) })}>
+              <Plus /> New schedule
+            </Button>
+            {BRIEFINGS.map((briefing) => (
+              <Button
+                key={briefing.name}
+                variant="outline"
+                size="sm"
+                disabled={!defaultProjectId}
+                onClick={() => defaultProjectId && setEditing({ id: null, initial: briefingDraft(defaultProjectId, settings, briefing) })}
+              >
+                {briefing.name}…
+              </Button>
+            ))}
+          </div>
           {!defaultProjectId && <p className="mt-2 text-xs text-muted-foreground">Add a project first.</p>}
         </div>
       ) : (
         <ScheduleEditor
-          key={editing}
-          initial={editingSchedule ? draftFrom(editingSchedule) : newDraft(defaultProjectId ?? projects[0]?.id ?? "", settings)}
-          scheduleId={editingSchedule?.id ?? null}
+          key={editing.id}
+          initial={editing.initial}
+          scheduleId={editing.id}
           projects={projects}
           threads={threads}
           providers={settings.providers}
@@ -108,8 +119,8 @@ export function SchedulesView({
 
       {schedules?.map(
         (s) =>
-          s.id !== editing && (
-            <ScheduleCard key={s.id} schedule={s} projects={projects} threads={threads} onEdit={() => setEditing(s.id)} openThread={openThread} />
+          s.id !== editing?.id && (
+            <ScheduleCard key={s.id} schedule={s} projects={projects} threads={threads} onEdit={() => setEditing({ id: s.id, initial: draftFrom(s) })} openThread={openThread} />
           ),
       )}
     </FormPage>
