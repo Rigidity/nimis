@@ -9,7 +9,7 @@ import { replyText } from "@shared/types";
 import { ASSISTANT_BRIEFING, ASSISTANT_INSTRUCTIONS, FIRST_BRIEFING } from "./assistant";
 import { nimisMcp } from "./mcp";
 
-async function setUp() {
+async function setUp(watchBatchMs?: number) {
   const dir = tempDir();
   const { clone } = makeClone(dir);
   /** What reached ntfy: each request's address and JSON body. */
@@ -18,7 +18,7 @@ async function setUp() {
     sent.push({ url: String(url), body: JSON.parse(String(init?.body)) });
     return new Response("{}", { status: 200 });
   };
-  const t = await makeBackend(dir, { backend: { fetch } });
+  const t = await makeBackend(dir, { backend: { fetch, watchBatchMs } });
   const project = await t.backend.addProject(clone);
   const call = async (from: string, name: Parameters<ReturnType<typeof nimisMcp>["call"]>[0], input: Record<string, unknown> = {}) => {
     const result = await nimisMcp(t.backend, from).call(name, input);
@@ -65,6 +65,42 @@ describe("the assistant", () => {
     expect(t.runnerThreads.at(-1)?.cwd).toBe(folder);
     await new Promise((r) => setTimeout(r, 100));
     expect(t.thread(assistant.id)?.title).toBe("Assistant");
+    t.backend.shutdown();
+  });
+
+  it("keeps incidental mentions and tool lookups off the assistant while delegated workers still link and report back", async () => {
+    const t = await setUp(10);
+    const { id } = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+    // FakeRunner's link and triage turns run gh pr view and gh issue view, among other calls.
+    t.backend.sendMessage(id, "link https://github.com/octo/demo/issues/41");
+    await waitFor(() => t.results(id).length === 1 && t.idle(id), "PR lookup");
+    t.backend.sendMessage(id, "triage");
+    await waitFor(() => t.results(id).length === 2 && t.idle(id), "issue lookup");
+    expect(t.backend.getSettings().jiraSite).toBe("https://acme.atlassian.net");
+
+    const worker = await t.backend.createThread(
+      { projectId: t.project.id, prompt: "triage", workspace: "local", permissionMode: "bypassPermissions" },
+      id,
+      ["finished"],
+    );
+    await waitFor(() => t.results(id).length === 3 && t.idle(id), "worker news");
+    expect(t.thread(worker.id)!.links).toContainEqual(expect.objectContaining({ ref: "octo/demo#15", source: "auto" }));
+    expect(t.thread(id)!.links).toEqual([]);
+    expect(t.backend.getEvents(id).some(({ event }) => event.kind === "linked")).toBe(false);
+    t.backend.shutdown();
+  });
+
+  it("still accepts user and agent links on the assistant and refreshes a PR under review", async () => {
+    const t = await setUp();
+    const { id } = await t.backend.createAssistant({});
+    const pr = await t.backend.addLink(id, "https://github.com/octo/demo/pull/42", "reviewing");
+    expect((await t.call(id, "link", { target: "https://github.com/octo/demo/issues/44" })).error).toBe(false);
+    t.github.put("octo/demo", { kind: "github-pr", number: 42, title: "Fix", state: "open" });
+    await t.backend.setAutoReview(id, pr.id, true);
+    expect(t.thread(id)!.links).toMatchObject([
+      { ref: "octo/demo#42", source: "user", role: "reviewing", state: "open", reviewHead: "" },
+      { ref: "octo/demo#44", source: "agent" },
+    ]);
     t.backend.shutdown();
   });
 
