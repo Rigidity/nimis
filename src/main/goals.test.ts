@@ -96,7 +96,9 @@ describe("assistant goals", () => {
   });
 
   it("allows an idle project agent only within its own scope and mode", async () => {
-    const { backend, goals, input, finish, sends } = await fixture();
+    const { backend, goals, input, finish, sends, owner } = await fixture();
+    await backend.updateSettings({ defaultPermissionMode: "auto" });
+    await backend.setPermissionMode(owner.id, "auto");
     const t = await backend.createThread({ projectId: input.projectId, prompt: "Hi", workspace: "local", permissionMode: "default" });
     await waitFor(() => sends.includes(t.id), "agent");
     finish(t.id, "ready");
@@ -106,12 +108,15 @@ describe("assistant goals", () => {
     await backend.addProject(other);
     await waitFor(() => backend.listProjects().some(p => p.githubRepo === "elsewhere/demo"), "second project");
     expect(() => backend.sendUserMessage(t.id, command.replace("acme", "elsewhere"))).toThrow("scope");
-    backend.sendUserMessage(t.id, command.replace("default", "auto"));
-    expect((await agent.call("start_goal", {})).isError).toBe(true);
+    const request = command.replace("default", "auto").replace("deliver", "local");
+    backend.sendUserMessage(t.id, request);
+    expect((await agent.call("start_goal", {})).content[0].text).toContain("this thread’s permissions");
+    expect(goals.current).toBeNull();
     finish(t.id, "blocked");
-    backend.sendUserMessage(t.id, command.replace("deliver", "local"));
+    await backend.setPermissionMode(t.id, "auto");
+    backend.sendUserMessage(t.id, request);
     expect((await agent.call("start_goal", { publishing: "deliver" })).isError).toBeFalsy();
-    expect(goals.current?.access.publishing).toBe("local");
+    expect(goals.current?.access).toMatchObject({ permissionMode: "auto", publishing: "local" });
     backend.shutdown();
   });
 
@@ -167,6 +172,36 @@ describe("assistant goals", () => {
     expect((await status()).isError).toBe(true);
     await backend.sendUserMessage(t.id, pause);
     expect(goals.current?.state).toBe("paused");
+    backend.shutdown();
+  });
+
+  it("preserves a project approval hold across an unclean restart", async () => {
+    const { backend, goals, store, input, boot, sends, finish } = await fixture();
+    const t = await backend.createThread({ projectId: input.projectId, prompt: "Hi", workspace: "local", permissionMode: "default" });
+    await waitFor(() => sends.includes(t.id), "agent");
+    finish(t.id, "ready");
+    goals.start(input, undefined, null, null, undefined, t.id);
+    // Persist the state a crash would leave without invoking graceful approval recovery.
+    store.updateThread(t.id, { status: "awaiting-approval" });
+    const saved = structuredClone(goals.current);
+    goals.close();
+    store.setSetting("assistantGoal.v1", saved);
+    backend.shutdown();
+    const { backend: next } = await boot();
+    expect(next.goals.current?.state).toBe("paused");
+    expect(next.goals.current?.reason).toContain("Approval interrupted");
+    expect(sends).toEqual([t.id]);
+    next.shutdown();
+  });
+
+  it("does not send a direct command into a completed inspection-only session", async () => {
+    const { backend, goals, input, sends, finish } = await fixture();
+    goals.start({ ...input, limit: 1 });
+    await waitFor(() => sends.length === 1, "worker");
+    finish(sends[0], "REVIEW: done");
+    await waitFor(() => goals.current?.state === "exhausted", "result");
+    expect(() => backend.sendUserMessage(sends[0], command)).toThrow("regular project chat");
+    expect(sends).toHaveLength(1);
     backend.shutdown();
   });
 

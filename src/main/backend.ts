@@ -60,7 +60,7 @@ import {
 import { forkPoints } from "@shared/forks";
 import { publicLink, type StoredQueuedMessage, type Store, type ThreadWatch } from "./db";
 import type { WakeRequest, WakeResult } from "./wake";
-import { Goals, assignment, directGoal, matchesGoalOrigin, workerInstructions } from "./goals";
+import { Goals, assignment, directGoal, goalControllers, matchesGoalOrigin, workerInstructions } from "./goals";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
 import {
@@ -571,6 +571,7 @@ function errorMessage(err: unknown): string {
 
 export class Backend {
   private runners = new Map<string, AgentRunner>();
+  private inspectionOnly = new WeakSet<AgentRunner>();
   private approvals = new Map<string, PendingApproval>();
   private setups = new Map<string, Setup>();
   /** Text of the content block each thread is currently streaming, and how much of it the UI was sent. */
@@ -2480,7 +2481,7 @@ export class Backend {
   sendUserMessage(threadId: string, text: string, uploads?: AttachmentUpload[]): void | Promise<void> {
     for (const message of this.pending.get(threadId) ?? []) delete message.goalRequest;
     const goal = this.goals.current;
-    const controller = goal && (goal.owner === threadId || goal.requestedBy === threadId);
+    const controller = goal && goalControllers(goal).includes(threadId);
     if (text.trim() === "/pause-goal") {
       if (!controller || uploads?.length) throw new Error("Send /pause-goal alone to the assistant or initiating chat.");
       return this.goals.control(goal.id, "pause", goal.revision);
@@ -2499,6 +2500,8 @@ export class Backend {
       return;
     }
     const thread = this.mustThread(threadId);
+    const runner = this.runners.get(threadId);
+    if (runner && this.inspectionOnly.has(runner)) throw new Error("Use the assistant or a regular project chat. This worker can only inspect goals.");
     if (uploads?.length || thread.status !== "idle" || this.pending.has(threadId) || this.resumes.has(threadId) ||
         this.store.listQueue(threadId).length || this.hasActiveTasks(threadId) || this.goals.worker(threadId))
       throw new Error("Send /goal alone to an idle assistant or project thread.");
@@ -2541,9 +2544,9 @@ export class Backend {
         // drained synchronously before the scheduler sees the first result.
         this.pending.get(id)?.length !== 1 || this.pending.get(id)?.[0].assignment !== goal.id ||
         this.store.listQueue(id).length || this.hasPendingApproval(id) ||
-        [goal.owner, goal.requestedBy].some(controller => controller && (
+        goalControllers(goal).some(controller =>
           this.store.listQueue(controller).length || this.hasPendingApproval(controller) ||
-          this.pending.get(controller)?.some(turn => turn.startedGoal !== goal.id))))
+          this.pending.get(controller)?.some(turn => turn.startedGoal !== goal.id)))
       throw new Error("Delivery unavailable. Stop and report.");
     this.goals.checkWorker(id);
     return { active: true, repository: goal.access.target, branch: thread.branch };
@@ -3097,6 +3100,7 @@ export class Backend {
           }
         },
       }));
+      if (goal) this.inspectionOnly.add(created);
       this.runners.set(threadId, created);
     }
     // Keep the handoff pending through startup errors, /compact and a
@@ -3655,7 +3659,7 @@ export class Backend {
       return;
     }
     const goal = this.goals.current;
-    if (goal && (goal.owner === threadId || goal.requestedBy === threadId) && !permissionWithin(goal.access.permissionMode, mode))
+    if (goal && goalControllers(goal).includes(threadId) && !permissionWithin(goal.access.permissionMode, mode))
       await this.goals.stopOwned(threadId);
     // The stored mode decides whether bypassAsks answers the session's safety checks, so it moves into
     // bypass only once the session has, and out of it before the session does.
@@ -5731,7 +5735,8 @@ export class Backend {
     const thread = this.store.updateThread(id, patch);
     if (!thread) return;
     this.emit({ type: "thread-updated", thread });
-    if (patch.status && (this.goals?.worker(id) || this.goals?.current?.owner === id || this.goals?.current?.requestedBy === id)) this.goals.wake();
+    const goal = this.goals?.current;
+    if (patch.status && goal && (this.goals.worker(id) || goalControllers(goal).includes(id))) this.goals.wake();
     if (before && (isBusy(before) || isSettingUp(before)) && !isBusy(thread.status) && !isSettingUp(thread.status)) this.checkAttention(id);
   }
 
