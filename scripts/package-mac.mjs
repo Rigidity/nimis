@@ -44,7 +44,9 @@ const [folder] = await packager({
 });
 const app = join(out, appName);
 renameSync(join(folder, "nimis.app"), app);
-// Packager sets both names after extendInfo. macOS uses CFBundleName for the app menu.
+// After extendInfo, Packager derives CFBundleDisplayName from the executable
+// and CFBundleName (the app menu) from the name shared with the helpers.
+// Capitalize just the main bundle labels to preserve all executable paths.
 for (const key of ["CFBundleName", "CFBundleDisplayName"]) {
   run("/usr/bin/plutil", "-replace", key, "-string", "Nimis", join(app, "Contents/Info.plist"));
 }
