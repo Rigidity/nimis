@@ -83,6 +83,7 @@ export interface ToolServer {
 }
 
 export interface RunnerHooks {
+  goalInstructions?: string;
   /** Only the first assignment in an isolated Codex worker can opt in. */
   nativeGoal?: (engine: string) => void;
   onEvent(event: AgentEvent): void;

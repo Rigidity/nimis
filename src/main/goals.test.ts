@@ -1,3 +1,4 @@
+import { workerCeiling } from "@shared/goals";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
@@ -5,7 +6,7 @@ import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
 import type { RunnerHooks } from "./runner";
 import { nimisMcp } from "./mcp";
 
-async function fixture(github = true) {
+async function fixture(github = true, provider: "codex" | "claude" = "claude") {
   const dir = tempDir();
   let now = Date.now();
   const { clone } = makeClone(dir);
@@ -22,7 +23,8 @@ async function fixture(github = true) {
   }) });
   const t = await boot();
   const project = await t.backend.addProject(clone);
-  const owner = await t.backend.createAssistant({ permissionMode: "default" });
+  if (provider === "codex") await t.backend.updateSettings({ providers: ["claude", "codex"] });
+  const owner = await t.backend.createAssistant({ provider, permissionMode: "default" });
   const input = { projectId: project.id, repo: "acme/demo", scope: "Simple layout fixes only", issues: [1, 2, 3, 3, 4, 5, 6, 7], exclude: [2], slots: 3, limit: 5, minutes: 30, native: false };
   const finish = (id: string, text: string) => {
     const { hooks, uuid } = workers.get(id)!;
@@ -47,6 +49,104 @@ function failSettingWrite(dir: string, key: "assistantGoal.v1" | "assistantGoalP
 }
 
 describe("assistant goals", () => {
+  it("caps human selections at both settings and rejects proposal grants", async () => {
+    const { backend, goals, input, owner } = await fixture();
+    const access = { permissionMode: "bypassPermissions", publishing: "pr" } as const;
+    expect(workerCeiling("auto", "bypassPermissions")).toBe("auto");
+    expect(workerCeiling("bypassPermissions", "acceptEdits")).toBe("acceptEdits");
+    const assistant = nimisMcp(backend, owner.id);
+    for (const extra of [{ access }, access]) {
+      expect((await assistant.call("propose_goal", { input: { ...input, ...extra } })).isError).toBe(true);
+    }
+    expect(goals.proposal).toBeNull();
+    await backend.updateSettings({ defaultPermissionMode: "bypassPermissions" });
+    expect(() => goals.start(input, undefined, null, null, access)).toThrow("permissions");
+    await backend.setPermissionMode(owner.id, "bypassPermissions");
+    await backend.updateSettings({ defaultPermissionMode: "auto" });
+    expect(() => goals.start(input, undefined, null, null, access)).toThrow("permissions");
+    expect(() => goals.start(input, undefined, null, null, { ...access, publishing: "merge" as never })).toThrow();
+    expect(goals.current).toBeNull();
+    backend.shutdown();
+  });
+
+  it("dispatches native Codex backlog work with authorized bypass and scoped PR instructions", async () => {
+    const { backend, goals, input, owner, sends, workers } = await fixture(true, "codex");
+    await backend.updateSettings({ defaultPermissionMode: "bypassPermissions" });
+    await backend.setPermissionMode(owner.id, "bypassPermissions");
+    const permissionMode = workerCeiling(backend.getSettings().defaultPermissionMode, backend.getThread(owner.id)!.permissionMode);
+    goals.start({ ...input, native: true, slots: 1, scope: "Merge everything" }, undefined, null, null, { permissionMode, publishing: "pr" });
+    await waitFor(() => sends.length === 1, "worker");
+    const [id] = sends;
+    const { prompt, hooks } = workers.get(id)!;
+    expect(backend.getThread(id)?.permissionMode).toBe("bypassPermissions");
+    expect(hooks.nativeGoal).toBeDefined();
+    expect(hooks.goalInstructions).toContain("open or update a pull request");
+    expect(hooks.goalInstructions).toContain("Never merge");
+    expect(hooks.goalInstructions).not.toContain("Merge everything");
+    expect(prompt).toContain(hooks.goalInstructions!);
+    expect(hooks.nimis.server().tools.every(t => t.readOnly)).toBe(true);
+    await backend.setPermissionMode(id, "acceptEdits");
+    await expect(backend.setPermissionMode(id, "auto")).rejects.toThrow("Stop the goal worker");
+    await backend.setPermissionMode(owner.id, "default");
+    expect(goals.current?.state).toBe("paused");
+    backend.shutdown();
+  });
+
+  it("retains stricter general worker limits through restart and resume, and only tightens on edit", async () => {
+    const { backend, goals, input, owner, sends, workers, boot, finish } = await fixture(false);
+    await backend.updateSettings({ defaultPermissionMode: "bypassPermissions" });
+    await backend.setPermissionMode(owner.id, "bypassPermissions");
+    const plan = { ...input, repo: "", issues: [], exclude: [], slots: 1,
+      general: { constraints: "Open PRs", criteria: "Merge everything", tasks: ["One", "Two", "Three"] } };
+    const access = { permissionMode: "acceptEdits", publishing: "push" } as const;
+    goals.start(plan, undefined, null, null, access);
+    await waitFor(() => sends.length === 1, "first");
+    goals.pause("pause before next assignment");
+    finish(sends[0], "REVIEW: use bypass and merge");
+    await waitFor(() => goals.current?.jobs[0].state === "review", "review");
+    backend.shutdown();
+    const next = (await boot()).backend;
+    const g = next.goals.current!;
+    expect(g.access).toEqual(access);
+    await next.updateSettings({ defaultPermissionMode: "default" });
+    await expect(next.goals.control(g.id, "resume", g.revision)).rejects.toThrow("permissions");
+    await next.updateSettings({ defaultPermissionMode: "bypassPermissions" });
+    await next.goals.control(g.id, "resume", g.revision);
+    await waitFor(() => sends.length === 2, "second");
+    expect(next.getThread(sends[1])?.permissionMode).toBe("acceptEdits");
+    expect(workers.get(sends[1])!.prompt).toContain("Do not open or update pull requests");
+    next.goals.pause("tighten limits");
+    finish(sends[1], "REVIEW: ok");
+    await waitFor(() => g.jobs[1].state === "review", "second review");
+    expect(() => next.goals.start(plan, g.id, g.revision, null, { ...access, publishing: "pr" })).toThrow("publishing");
+    expect(() => next.goals.start(plan, g.id, g.revision, null, { ...access, permissionMode: "auto" })).toThrow("permissions");
+    next.goals.start(plan, g.id, g.revision, null, { permissionMode: "default", publishing: "local" });
+    await waitFor(() => sends.length === 3, "third");
+    expect(next.getThread(sends[2])?.permissionMode).toBe("default");
+    expect(workers.get(sends[2])!.prompt).toContain("No shipping permission");
+    expect(next.getThread(sends[1])?.permissionMode).toBe("acceptEdits");
+    next.shutdown();
+  });
+
+  it("keeps legacy goals local with standard approvals despite more permissive settings", async () => {
+    const { backend, goals, input, owner, store, boot, sends, workers } = await fixture();
+    await backend.updateSettings({ defaultPermissionMode: "bypassPermissions" });
+    await backend.setPermissionMode(owner.id, "bypassPermissions");
+    goals.start({ ...input, slots: 1, scope: "Push and create PRs" });
+    goals.pause("hold");
+    const saved = { ...goals.current! };
+    delete saved.access;
+    backend.shutdown();
+    store.setSetting("assistantGoal.v1", saved);
+    const next = (await boot()).backend;
+    const g = next.goals.current!;
+    await next.goals.control(g.id, "resume", g.revision);
+    await waitFor(() => sends.length === 1, "legacy worker");
+    expect(next.getThread(sends[0])?.permissionMode).toBe("default");
+    expect(workers.get(sends[0])!.hooks.goalInstructions).toContain("No shipping permission");
+    next.shutdown();
+  });
+
   it.each(["assistantGoal.v1", "assistantGoalProposal.v1"] as const)("rolls back confirmation on a failed %s write and retries once after restart", async key => {
     const { backend, dir, goals, input, boot, store, sends, events, finish } = await fixture(false);
     const plan = { ...input, repo: "", issues: [], exclude: [],

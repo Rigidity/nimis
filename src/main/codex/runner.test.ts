@@ -54,6 +54,7 @@ function setup(
     thread?: Partial<Thread>;
     approve?: (name: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<ApprovalDecision>;
     gitDirs?: (cwd: string) => Promise<string[]>;
+    goalInstructions?: string;
     nativeGoal?: RunnerHooks["nativeGoal"];
     instructions?: RunnerHooks["sessionInstructions"];
   } = {},
@@ -73,6 +74,7 @@ function setup(
     },
     nimis,
     sessionInstructions: options.instructions,
+    goalInstructions: options.goalInstructions,
     nativeGoal: options.nativeGoal,
   };
   // No git to ask by default, so a test's ticks don't race a git process.
@@ -126,6 +128,15 @@ describe("CodexRunner", () => {
     expect(snapshots).toEqual([{ source: "report", at: expect.any(Number), windowId: "five_hour", utilization: 0.3, resetsAt: null }]);
     expect(t.backend.getUsageHistory(0)).toEqual([]);
     t.backend.shutdown();
+  });
+
+  it("passes approved goal instructions and bypass policy to Codex", async () => {
+    const { server, runner } = setup({ thread: { permissionMode: "bypassPermissions" }, goalInstructions: "Never merge." });
+    await tick();
+    expect(server.last("thread/start")).toMatchObject({
+      developerInstructions: expect.stringContaining("Never merge."), approvalPolicy: "never", sandbox: "danger-full-access",
+    });
+    await runner.stop();
   });
 
   it("tells the assistant how it works, after how to use nimis's tools", async () => {

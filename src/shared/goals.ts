@@ -1,5 +1,22 @@
 import type { ProviderId } from "./providers";
 
+import { leastPermissive, type PermissionMode } from "./types";
+
+// Only the human start form supplies access. Never part of a proposal.
+export const PUBLISHING = ["local", "push", "pr"] as const;
+export type Publishing = typeof PUBLISHING[number];
+export interface GoalAccess {
+  permissionMode: PermissionMode;
+  publishing: Publishing;
+}
+
+export const legacyAccess: GoalAccess = { permissionMode: "default", publishing: "local" };
+
+export function workerCeiling(userDefault: PermissionMode, assistant: PermissionMode, prior?: AssistantGoal) {
+  const limit = leastPermissive(userDefault, assistant);
+  return prior ? leastPermissive(limit, (prior.access ?? legacyAccess).permissionMode) : limit;
+}
+
 export interface GoalInput {
   projectId: string;
   /** Empty for a general goal. Older reports without general are backlogs. */
@@ -26,6 +43,8 @@ export interface GoalJob {
 }
 
 export interface AssistantGoal extends GoalInput {
+  /** Absent in reports predating human access selection. */
+  access?: GoalAccess;
   id: string;
   revision: string;
   owner: string;

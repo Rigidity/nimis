@@ -68,6 +68,15 @@ const thread: Thread = {
 };
 
 describe("ClaudeRunner", () => {
+  it("appends the human goal limits even in bypass mode", async () => {
+    const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
+    const runner = new ClaudeRunner({ ...thread, permissionMode: "bypassPermissions" }, {
+      goalInstructions: "Never merge.", onEvent: () => {}, requestApproval: async () => ({ allow: false, message: "" }), onExit: () => {}, nimis,
+    });
+    expect(session.options).toMatchObject({ permissionMode: "bypassPermissions", systemPrompt: { append: "Never merge." } });
+    await runner.stop();
+  });
+
   it("starts the session at the thread's model and effort, and changes a live session's effort", async () => {
     const server = { name: "nimis", instructions: "nimis's tools", tools: [] };
     const nimis: NimisMcp = { server: vi.fn(() => server), call: async () => ({ content: [] }) };

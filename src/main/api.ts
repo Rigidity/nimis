@@ -214,7 +214,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     getCodexHistory: (since: number) => backend.getCodexHistory(since),
     getGoal: () => backend.goals.snapshot,
     getGoalProposal: () => backend.goals.proposal,
-    startGoal: (input, changeId, expectedRevision, review) => backend.goals.start(input, changeId, expectedRevision, review),
+    startGoal: (input, changeId, expectedRevision, review, access) => backend.goals.start(input, changeId, expectedRevision, review, access),
     controlGoal: (id, action, revision, issue) => backend.goals.control(id, action, revision, issue),
     listSchedules: () => backend.listSchedules(),
     createSchedule: (input: ScheduleInput) => backend.createSchedule(input),

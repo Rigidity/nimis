@@ -82,8 +82,8 @@ export function dynamicTools(servers: ToolServer[]): Json[] {
 }
 
 /** What the session is told on top of Codex's own instructions: how to use nimis's tools, then nimis's own (see sessionPrompt). */
-function developerInstructions(thread: Thread, servers: ToolServer[]): string {
-  return [...servers.map((s) => s.instructions), sessionPrompt(thread) ?? []].flat().join("\n\n");
+function developerInstructions(thread: Thread, servers: ToolServer[], goalInstructions?: string): string {
+  return [...servers.map((s) => s.instructions), goalInstructions ?? sessionPrompt(thread) ?? []].flat().join("\n\n");
 }
 
 /** Changed instructions, told to a session that was started with others. */
@@ -213,7 +213,7 @@ export class CodexRunner implements AgentRunner {
     await conn.initialize();
     this.writableRoots = [this.thread.cwd, ...(await this.findGitDirs(this.thread.cwd))];
     const policy = codexPolicy(this.mode, this.writableRoots);
-    const instructions = developerInstructions(this.thread, this.servers);
+    const instructions = developerInstructions(this.thread, this.servers, this.hooks.goalInstructions);
     const fingerprint = createHash("sha256").update(instructions).digest("hex").slice(0, 16);
     const known = this.hooks.sessionInstructions;
     const common = {
