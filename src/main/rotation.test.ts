@@ -4,6 +4,9 @@ import { FakeRunner } from "../sandbox/fakeRunner";
 import { liveClaudeEvents } from "./claude/events";
 import { CodexEvents } from "./codex/events";
 import { nimisMcp } from "./mcp";
+import { watchNote } from "@shared/watchNote";
+import { withSenderNote } from "@shared/threadRefs";
+import { CHECKPOINT_PROMPT, ROTATION_PROMPT, rotationPage } from "./rotation";
 import type { Titler } from "./titler";
 
 function deferred<T>() {
@@ -42,6 +45,175 @@ async function setup(dir = tempDir()) {
 }
 
 describe("automatic assistant rotation", () => {
+  it("folds over 2000 events without losing earlier work across compaction and relaunch", async () => {
+    const t = await setup();
+    t.store.appendEvent(t.id, { kind: "user", text: "Check the index" });
+    for (let i = 0; i < 1998; i++) t.store.appendEvent(t.id, { kind: "reply", blocks: [] });
+    t.store.appendEvent(t.id, { kind: "reply", blocks: [{ type: "text", text: "Which index?" }] });
+    t.store.appendEvent(t.id, { kind: "user", text: "The catalog" });
+    t.send("autocompact");
+    await t.done(1);
+    expect(t.backend.getEvents(t.id).some(({ event }) => event.kind === "compacted" && event.auto)).toBe(true);
+    expect(t.complete).not.toHaveBeenCalled();
+    t.backend.shutdown();
+
+    const u = await setup(t.dir);
+    const final = deferred<typeof safe>();
+    const answer = { ...JSON.parse(safe.text), work: "Check the catalog index" };
+    const question = { ...JSON.parse(safe.text), unresolved: "Which index?" };
+    u.complete.mockResolvedValueOnce({ ...safe, text: JSON.stringify(question) }).mockReturnValueOnce(final.promise);
+    u.send("Inspect the cache");
+    await u.done(2);
+    expect(u.store.rotationCheckpoint(u.id)).toMatchObject({ seq: 2000, openQuestion: true });
+    final.resolve({ ...safe, text: JSON.stringify(answer) });
+    await waitFor(() => !!u.store.continuity(u.id), "rotation");
+    expect(u.complete).toHaveBeenCalledTimes(2);
+    expect(u.complete.mock.calls.map(call => call[0])).toEqual([CHECKPOINT_PROMPT, ROTATION_PROMPT]);
+    expect(u.complete.mock.calls[0][1]).toContain("Check the index");
+    const last = JSON.parse(u.complete.mock.calls[1][1]);
+    expect(JSON.parse(last.previous)).toMatchObject({ work: "Check the index", constraints: "Reply briefly", unresolved: "Which index?" });
+    expect(last.messages[0]).toEqual({ role: "message", text: "The catalog" });
+    expect(JSON.parse(u.store.continuity(u.id)!.summary).work).toBe("Check the catalog index");
+    expect(last.messages).toContainEqual({ role: "message", text: "Inspect the cache" });
+    expect(u.store.rotationCheckpoint(u.id)).toBeNull();
+    u.backend.shutdown();
+  });
+
+  it("bounds escaped input and calls, resuming only the unfinished suffix after restart", async () => {
+    const t = await setup();
+    const result = (i: number) => ({
+      text: JSON.stringify({ ...JSON.parse(safe.text), work: `Page ${i}`, unresolved: `Item ${i}` }), costUsd: null,
+    });
+    for (let i = 1; i <= 4; i++) t.complete.mockResolvedValueOnce(result(i));
+    const messages = Array.from({ length: 6 }, (_, i) => String(i) + '"'.repeat(22000));
+    for (const text of messages) t.store.appendEvent(t.id, { kind: "user", text });
+    t.send("Inspect the cache");
+    await t.done(1);
+    expect(t.complete).toHaveBeenCalledTimes(4);
+    expect(t.store.rotationCheckpoint(t.id)?.seq).toBe(4);
+    expect(t.store.continuity(t.id)).toBeNull();
+    expect(t.stop).not.toHaveBeenCalled();
+    t.backend.shutdown();
+
+    const u = await setup(t.dir);
+    u.complete.mockResolvedValueOnce(result(5)).mockResolvedValueOnce(result(6));
+    u.send("Inspect the index");
+    await waitFor(() => !!u.store.continuity(u.id), "rotation");
+    expect(u.sent).toEqual(["Inspect the index"]);
+    const prompts = [...t.complete.mock.calls, ...u.complete.mock.calls].map(call => call[1]);
+    expect(prompts).toHaveLength(6);
+    for (const [i, prompt] of prompts.entries()) {
+      expect(prompt.length).toBeLessThanOrEqual(80000);
+      const page = JSON.parse(prompt);
+      expect(page.messages[0].text).toBe(messages[i]);
+      if (i) expect(JSON.parse(page.previous)).toMatchObject({ work: `Page ${i}`, unresolved: `Item ${i}` });
+    }
+    u.send("Status");
+    await u.done(3);
+    expect(u.sent.at(-1)).toMatch(/Require fresh explicit authorization.*Page 6.*Item 6.*Status$/s);
+    u.backend.shutdown();
+  });
+
+  it("keeps the question veto across empty pages and rejects indivisible oversized messages", () => {
+    const base = { threadId: "assistant", seq: 42, at: 1 };
+    const empty = { ...base, event: { kind: "reply" as const, blocks: [] } };
+    expect(rotationPage([empty], safe.text, [], 42, true)).toBe("open question");
+    expect(rotationPage([{ ...base, event: { kind: "user", text: "x".repeat(80000) } }], undefined, [], 42))
+      .toBe("oversized event or watch list");
+  });
+
+  it("keeps a question pending through automated messages and acknowledgements", () => {
+    const base = { threadId: "assistant", at: 1 };
+    const events = [watchNote(["Worker finished"]), withSenderNote("The catalog", "worker"), "/compact"]
+      .map((text, i) => ({ ...base, seq: i + 1, event: { kind: "user" as const, text } }));
+    const ack = { ...base, seq: 4, event: { kind: "reply" as const, blocks: [{ type: "text" as const, text: "Thanks" }] } };
+    expect(rotationPage([events[0]], safe.text, [], 1, true)).toBe("open question");
+    expect(rotationPage([...events, ack], safe.text, [], 4, true)).toBe("open question");
+  });
+
+  it("keeps a saved question pending through watch news after restart until the user replies", async () => {
+    const t = await setup();
+    const question = t.store.appendEvent(t.id, { kind: "reply", blocks: [{ type: "text", text: "Which index?" }] });
+    const summary = JSON.stringify({ work: "Index", constraints: "None", unresolved: "Which index?" });
+    t.store.saveRotationCheckpoint(t.id, { seq: question.seq, summary, openQuestion: true });
+    t.backend.shutdown();
+
+    const u = await setup(t.dir);
+    u.send(watchNote(["Worker finished"]));
+    await u.done(1);
+    expect(u.complete).not.toHaveBeenCalled();
+    expect(u.stop).not.toHaveBeenCalled();
+    expect(u.store.continuity(u.id)).toBeNull();
+    u.send("The catalog");
+    await waitFor(() => !!u.store.continuity(u.id), "rotation after answer");
+    expect(JSON.parse(u.complete.mock.calls[0][1]).previous).toBe(summary);
+    u.backend.shutdown();
+  });
+
+  it("ignores checkpoints left behind by a reset on an older build", async () => {
+    const t = await setup();
+    const old = t.store.appendEvent(t.id, { kind: "user", text: "Earlier task" });
+    t.store.saveRotationCheckpoint(t.id, { seq: old.seq, summary: "Earlier task", openQuestion: false });
+    // Older builds wrote a divider but knew nothing about rotation_checkpoint.
+    t.store.appendEvent(t.id, { kind: "new-session", provider: "claude", model: null });
+    t.send("New task");
+    await t.done(1);
+    expect(t.complete.mock.calls[0][1]).not.toContain("Earlier task");
+    t.backend.shutdown();
+  });
+
+  it("keeps only validated progress when a later page is interrupted", async () => {
+    const t = await setup();
+    const pending = deferred<typeof safe>();
+    t.complete.mockResolvedValueOnce(safe).mockReturnValueOnce(pending.promise);
+    for (const letter of ["a", "b"]) t.store.appendEvent(t.id, { kind: "user", text: letter.repeat(45000) });
+    t.send("Inspect the cache");
+    await t.done(1);
+    const signal = t.complete.mock.calls[1][2];
+    t.send("Hold the release");
+    pending.resolve(safe);
+    await t.done(2);
+    expect(signal.aborted).toBe(true);
+    expect(t.store.rotationCheckpoint(t.id)?.seq).toBe(1);
+    expect(t.store.continuity(t.id)).toBeNull();
+    expect(t.stop).not.toHaveBeenCalled();
+    t.backend.shutdown();
+  });
+
+  it("checks watch news without treating its fixed footer as a restriction", () => {
+    const page = (lines: string[]) => rotationPage([{
+      threadId: "assistant", seq: 1, at: 1, event: { kind: "user", text: watchNote(lines) },
+    }], undefined, [], 1);
+    expect(page(["Worker finished"])).toMatchObject({ input: expect.stringContaining("Worker finished") });
+    expect(page(["Worker finished", "Hold the release"])).toBe("sensitive direction");
+  });
+
+  it("retains a hold beyond the first page and reports only a reason, never the content", async () => {
+    const t = await setup();
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      t.store.appendEvent(t.id, { kind: "user", text: "a".repeat(45000) });
+      t.store.appendEvent(t.id, { kind: "user", text: "b".repeat(45000) });
+      t.send("hold private-example");
+      await t.done(1);
+      expect(t.store.rotationCheckpoint(t.id)?.seq).toBe(1);
+      expect(t.store.continuity(t.id)).toBeNull();
+      expect(t.stop).not.toHaveBeenCalled();
+      expect(log).toHaveBeenCalledWith(expect.stringContaining("sensitive direction"));
+      expect(JSON.stringify(log.mock.calls)).not.toContain("private-example");
+      await t.backend.startNewSession(t.id);
+      await t.done(3);
+      expect(t.store.rotationCheckpoint(t.id)).toBeNull();
+      t.send("Fresh index");
+      await waitFor(() => !!t.store.continuity(t.id), "rotation after reset");
+      expect(t.complete.mock.calls.at(-1)?.[1]).toContain("Fresh index");
+      expect(t.complete.mock.calls.at(-1)?.[1]).not.toContain("private-example");
+    } finally {
+      log.mockRestore();
+      t.backend.shutdown();
+    }
+  });
+
   it("keeps preferences out of worker input and carries them into a fresh assistant session", async () => {
     const t = await setup();
     t.backend.changeAssistantPreference(0, { action: "add", text: "Use prose." });
