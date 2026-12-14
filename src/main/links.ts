@@ -205,10 +205,10 @@ function sentenceAround(text: string, at: number): [number, number] {
  * Links in a message: GitHub issue and PR URLs, Jira URLs, "owner/repo#12", "#12" in the project's
  * repository when a word like "issue", "PR" or "fixes" comes right before it, and bare Jira keys in a
  * project the user already has links to (ctx.jiraProjects) or that a Jira URL in the message names,
- * once a Jira site is known, leaving out code (see withoutCode). PRs are "reviewing" if the sentence
- * they're in says "review", otherwise "implementing"; so are "#12" references, whose kind isn't known
- * yet (GitHub numbers issues and PRs together), since only a PR is reviewed. Issues and tickets are
- * "implementing". A mention never upgrades a link that's already there.
+ * once a Jira site is known, leaving out code (see withoutCode). PRs are "reviewing" if the message
+ * asks for a review of them (see below), otherwise "implementing"; so are "#12" references, whose
+ * kind isn't known yet (GitHub numbers issues and PRs together), since only a PR is reviewed. Issues
+ * and tickets are "implementing". A mention never upgrades a link that's already there.
  *
  * A message another thread's agent wrote (it ends with withSenderNote's note) names related work as
  * background as often as the work itself, and its "#12" may be in another repository. Only its first
