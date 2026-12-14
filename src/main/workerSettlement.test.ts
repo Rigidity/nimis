@@ -123,3 +123,67 @@ it("excludes unrelated workers, opt-outs and open PRs", async () => {
   await t.backend.addLink(t.threadId, "https://github.com/octo/demo/pull/42");
   expect(await t.inspect()).toBeUndefined();
 });
+
+it("keeps ignored files and tracked changes hidden by index flags out of automatic cleanup", async () => {
+  const t = await setup();
+  const { cwd, branch } = t.current();
+  const safe = () => unchangedWorker(t.clone, cwd, branch!, sh(cwd, "rev-parse", "HEAD"));
+  const file = sh(cwd, "ls-files").split("\n")[0];
+  sh(cwd, "update-index", "--assume-unchanged", file);
+  writeFileSync(join(cwd, file), "unpublished");
+  expect(await safe()).toBe(false);
+  sh(cwd, "update-index", "--no-assume-unchanged", file);
+  sh(cwd, "restore", file);
+  commit(cwd, ".gitignore", ".env\n");
+  sh(cwd, "push", "origin", "HEAD:main");
+  expect(await safe()).toBe(true);
+  writeFileSync(join(cwd, ".env"), "unpublished");
+  expect(await safe()).toBe(false);
+});
+
+it("drops eligibility if a late approval opens and resolves during the Git check", async () => {
+  const t = await setup();
+  const { hooks } = t.runners[1] as unknown as { hooks: RunnerHooks };
+  const probe = vi.spyOn(git, "unchangedWorker").mockImplementationOnce(async () => {
+    const decision = hooks.requestApproval("Bash", {}, "late", undefined, new AbortController().signal);
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+    await decision;
+    return true;
+  });
+  onTestFinished(() => probe.mockRestore());
+  t.backend.sendMessage(t.id, "slow report");
+  expect((await t.confirm(await t.inspect())).isError).toBeUndefined();
+  await waitFor(() => probe.mock.calls.length > 0, "late approval");
+  expect(t.current().settledAt).toBeNull();
+});
+
+it("does not count progress followed by another tool as a final report", async () => {
+  const t = await setup();
+  const { hooks } = t.runners[0] as unknown as { hooks: RunnerHooks };
+  const probe = vi.spyOn(git, "unchangedWorker").mockResolvedValue(false);
+  onTestFinished(() => probe.mockRestore());
+  t.backend.sendMessage(t.id, "slow report");
+  expect((await t.confirm(await t.inspect())).isError).toBeUndefined();
+  hooks.onEvent({ type: "record", event: { kind: "reply", blocks: [{ type: "text", text: "Checking" }] } });
+  hooks.onEvent({ type: "record", event: { kind: "reply", blocks: [{ type: "tool", id: "check", name: "Read", input: {} }] } });
+  const uuid = t.backend.getEvents(t.id).flatMap(({ event }) => event.kind === "user" ? [event.uuid!] : []).at(-1)!;
+  hooks.onEvent({ type: "record", event: { ...t.results(t.id)[0], answers: [uuid] } });
+  expect(probe).not.toHaveBeenCalled();
+});
+
+it("rejects a goal still awaiting review and active background work", async () => {
+  const t = await setup();
+  t.backend.sendMessage(t.id, "slow report");
+  t.backend.goals.current = {
+    id: "goal", owner: t.id, provider: "claude", model: null, projectId: t.current().projectId,
+    repo: "acme/demo", scope: "test", issues: [1], exclude: [], slots: 1, limit: 1, minutes: 10, native: false,
+    state: "paused", reason: "", jobs: [{ issue: 1, threadId: t.threadId, state: "review" }],
+  };
+  expect(await t.inspect()).toBeUndefined();
+  t.backend.goals.current = null;
+  const token = await t.inspect();
+  expect(token).toBeTruthy();
+  const { hooks } = t.runners[1] as unknown as { hooks: RunnerHooks };
+  hooks.onEvent({ type: "record", event: { kind: "task", change: "started", taskId: "build", background: true } });
+  expect((await t.confirm(token)).isError).toBe(true);
+});

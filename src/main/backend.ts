@@ -2946,7 +2946,7 @@ export class Backend {
     if (record.kind === "turn-end") {
       const waiting = this.pending.has(threadId) || this.store.listQueue(threadId).length > 0;
       if (reporting) {
-        this.finishWorkerReviews(threadId, stored && !waiting && record.ok ? reportTurn : undefined);
+        this.finishWorkerReviews(threadId, !waiting && record.ok ? reportTurn : undefined, stored?.seq);
       }
       // The agent settled its own thread during this turn. A failed turn, or a message waiting for the
       // next one (sent to the session or still queued), means it isn't done after all.
@@ -3617,7 +3617,8 @@ export class Backend {
     return !this.quitting && !this.deleting.has(id) && !this.freeing.has(id) && !this.resumes.has(id)
       && !this.inTurn(id) && !this.lastTurnStopped.has(id) && !this.tasks.get(id)?.size && !this.setups.has(id)
       && !this.hasPendingApproval(id) && !this.watchNews.has(id) && !this.handoffs.has(id)
-      && !this.compacting.has(id) && !this.store.listQueue(id).length && this.store.lastTurnSucceeded(id);
+      && !this.compacting.has(id) && !this.partials.has(id) && !this.pendingStops.has(id)
+      && !this.store.listQueue(id).length && this.store.lastTurnSucceeded(id);
   }
 
   private finishedAssignment(owner: string, id: string) {
@@ -3633,10 +3634,18 @@ export class Backend {
     return t;
   }
 
+  // listMessageEvents skips tools and their results. Text before more work
+  // (or accompanying a tool call) is progress, not a final answer.
+  private finalReply(id: string, end: number | undefined) {
+    const last = this.store.listMessageEvents(id, 1)[0];
+    if (last?.event.kind !== "reply" || !end || last.seq >= end || last.event.blocks.some(b => b.type === "tool")) return;
+    return replyText(last.event).trim() && this.store.onlyUsageBetween(id, last.seq, end) ? last.seq : undefined;
+  }
+
   /** Only a full get_thread during the reporting turn offers a one-turn review token. */
   reviewWorker(owner: string, id: string): string | undefined {
     const pending = this.pending.get(owner);
-    if (pending?.length !== 1 || !this.finishedAssignment(owner, id)) return;
+    if (pending?.length !== 1 || !this.finishedAssignment(owner, id) || !this.finalReply(id, this.assignments.get(id))) return;
     const token = randomUUID();
     this.workerReviews.set(id, { turn: pending[0].uuid, token });
     return token;
@@ -3652,15 +3661,15 @@ export class Backend {
     review.confirmedAfter = this.store.listMessageEvents(owner, 1)[0].seq;
   }
 
-  private finishWorkerReviews(owner: string, turn: string | undefined): void {
+  private finishWorkerReviews(owner: string, turn: string | undefined, end: number | undefined): void {
     const reviews = this.workerReviews;
     this.workerReviews = new Map();
     if (!turn || !this.quietForSettlement(owner)) return;
-    const report = this.store.listMessageEvents(owner, 1)[0];
-    if (!report || !replyText(report.event).trim()) return;
+    const report = this.finalReply(owner, end);
+    if (!report) return;
     for (const [id, review] of reviews) {
-      if (review.turn !== turn || review.confirmedAfter === undefined || report.seq <= review.confirmedAfter) continue;
-      void this.settleReviewedWorker(owner, id, report.seq).catch(() => console.warn(`[nimis] Could not verify settlement for ${id}`));
+      if (review.turn !== turn || review.confirmedAfter === undefined || report <= review.confirmedAfter) continue;
+      void this.settleReviewedWorker(owner, id, report).catch(() => console.warn(`[nimis] Could not verify settlement for ${id}`));
     }
   }
 
@@ -4204,6 +4213,9 @@ export class Backend {
     safetyCheck: SafetyCheck | null = null,
     userOnly = false,
   ): Promise<ApprovalDecision> {
+    // A late approval can open and close while Git is running. Even an
+    // allowed call means the worker still has work after its answer.
+    if (this.assignments.get(threadId)) this.assignments.delete(threadId);
     const answer = safetyCheck ? this.bypassAnswer(threadId) : null;
     if (answer) {
       // Removing the home folder, the filesystem root or another top-level path is never approved unseen.
@@ -5494,7 +5506,8 @@ export class Backend {
   private publishEvent(stored: StoredEvent): void {
     const { threadId, event, seq } = stored;
     if (this.assignments.has(threadId)) {
-      if (this.assignments.get(threadId) || event.kind === "user" || event.kind === "linked" || event.kind === "interrupted") {
+      if (this.assignments.get(threadId) || event.kind === "user" || event.kind === "linked" || event.kind === "interrupted"
+        || event.kind === "denied" || event.kind === "error" || (event.kind === "auto-answered" && !event.allowed)) {
         this.assignments.delete(threadId);
       } else if (event.kind === "turn-end") {
         if (event.ok && !event.agent) this.assignments.set(threadId, seq);

@@ -1074,6 +1074,13 @@ export class Store {
       .map((r) => storedEvent(threadId, r as Row));
   }
 
+  /** Usage accounting may follow the last reply before its turn-end. Any other
+   * intervening activity makes it unsafe to treat that reply as final. */
+  onlyUsageBetween(threadId: string, reply: number, end: number): boolean {
+    return !this.db.prepare(`SELECT 1 FROM events WHERE thread_id = ? AND seq > ? AND seq < ?
+      AND json_extract(json, '$.kind') IS NOT 'usage' LIMIT 1`).get(threadId, reply, end);
+  }
+
   /** Idle includes workers stopped before completion. Check the recorded outcome too, since
    * the backend's in-memory stop markers don't survive a restart. */
   lastTurnSucceeded(threadId: string): boolean {

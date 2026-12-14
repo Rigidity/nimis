@@ -670,6 +670,11 @@ export async function unchangedWorker(repo: string, path: string, branch: string
     const refs = await git(repo, { signal: AbortSignal.timeout(10000) }, "-c", "credential.interactive=false", "ls-remote", "origin", "HEAD", ref);
     if (refs !== `${commit}\tHEAD`) return false;
   }
-  return await git(path, "branch", "--show-current") === branch && await headCommit(path) === commit
-    && !await workAtRisk(path) && !await git(path, "--no-optional-locks", "status", "--porcelain", "--ignore-submodules=none", "--untracked-files=all");
+  if (await workAtRisk(path)) return false;
+  // Ordinary status can hide assume-unchanged and skip-worktree entries.
+  // Require normal cached entries and no ignored files, even build products.
+  if ((await git(path, "ls-files", "-v")).split("\n").some(line => !line.startsWith("H "))) return false;
+  const status = await git(path, "--no-optional-locks", "status", "--porcelain=v2", "--branch",
+    "--ignore-submodules=none", "--untracked-files=normal", "--ignored");
+  return status === `# branch.oid ${commit}\n# branch.head ${branch}`;
 }
