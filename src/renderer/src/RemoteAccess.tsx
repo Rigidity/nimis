@@ -77,7 +77,7 @@ export function RemoteAccessCard() {
       patch.enabled === false || (patch.bind !== undefined && patch.bind !== state.bind) || (patch.port !== undefined && patch.port !== state.port),
       patch.enabled === false
         ? { title: "Turn off remote access?", description: "This device loses its connection at once. Only the Mac can turn remote access on again.", confirm: "Turn off" }
-        : { title: "Move remote access?", description: "This device connects through the current address, so it loses its connection. Open nimis again at the new address.", confirm: "Move it" },
+        : { title: "Move remote access?", description: "This device connects through the current address, so it loses its connection. Open Nimis again at the new address.", confirm: "Move it" },
       () => window.nimis.updateRemoteAccess(patch),
     );
   const revoke = (id: string | null) =>
@@ -112,7 +112,7 @@ export function RemoteAccessCard() {
             </>
           ) : (
             <>
-              This Mac's Tailscale address, so devices on your tailnet can connect. Tailscale encrypts the connection, but nimis serves it as plain HTTP; for
+              This Mac's Tailscale address, so devices on your tailnet can connect. Tailscale encrypts the connection, but Nimis serves it as plain HTTP; for
               HTTPS, choose This Mac only and use <code>tailscale serve</code>.
             </>
           )

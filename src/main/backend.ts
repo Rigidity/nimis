@@ -105,7 +105,8 @@ import {
   pickGitHubRepo,
   type ToolCall,
 } from "./links";
-import { ciChanged, reviewChanged, withPreviousCI, NIMIS_NOTE, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
+import { isNimisNote } from "@shared/watchNote";
+import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
 import { ROTATION_PROMPT, continueConversation, readSummary, rotationInput } from "./rotation";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
@@ -249,15 +250,15 @@ const PARTIAL_INTERVAL_MS = 50;
  */
 const OWN_TURN_WAIT_MS = 30_000;
 
-const QUIT_MID_TURN = "nimis quit during this turn.";
-const QUIT_WITH_TASKS = "nimis quit while this thread's background tasks were running, which ended them.";
-const QUIT_MID_COMPACT = "nimis quit while the conversation was being compacted. Compact it again if it didn't finish.";
+const QUIT_MID_TURN = "Nimis quit during this turn.";
+const QUIT_WITH_TASKS = "Nimis quit while this thread's background tasks were running, which ended them.";
+const QUIT_MID_COMPACT = "Nimis quit while the conversation was being compacted. Compact it again if it didn't finish.";
 /**
  * How many times in a row a thread is resumed after a restart only for background tasks the restart
  * ended, with nothing else happening in between (see lostTaskResumesInARow), before it's left for the user.
  */
 const MAX_LOST_TASK_RESUMES = 3;
-const QUIT_MID_SETUP = "nimis quit while this thread was being set up.";
+const QUIT_MID_SETUP = "Nimis quit while this thread was being set up.";
 
 /** Why a thread's queue stopped sending by itself (see ThreadQueue.paused). */
 const QUEUE_PAUSED = {
@@ -270,7 +271,7 @@ const QUEUE_PAUSED = {
   settled: "The thread was settled.",
 };
 /** Why a thread's queue stopped at the weekly usage limit set in Settings. */
-const usagePaused = (provider: ProviderId) => `nimis stopped ${providerLabel(provider)}'s threads at the weekly usage limit set in Settings.`;
+const usagePaused = (provider: ProviderId) => `Nimis stopped ${providerLabel(provider)}'s threads at the weekly usage limit set in Settings.`;
 /** How often unsettled threads' GitHub links are checked (they're checked after each turn too). */
 const GITHUB_POLL_MS = 60_000;
 /**
@@ -863,7 +864,7 @@ export class Backend {
         else if (pauses?.stopping.includes(t.id)) this.cutOff(t.id, QUEUE_PAUSED.stopped);
         else if (resumeOnLaunch && !resumedBefore.has(t.id)) {
           this.resumes.set(t.id, { held: [], ...(tasks.length ? { lost: { tasks, turnEnded: false } } : {}) });
-        } else if (resumeOnLaunch) this.cutOff(t.id, `${QUIT_MID_TURN} It had already been resumed once after nimis quit, so it wasn't resumed again. Send a message to carry on.`);
+        } else if (resumeOnLaunch) this.cutOff(t.id, `${QUIT_MID_TURN} It had already been resumed once after Nimis quit, so it wasn't resumed again. Send a message to carry on.`);
         else this.cutOff(t.id, QUIT_MID_TURN);
       } else if (tasks.length && (t.status === "idle" || waitedOnTasks)) {
         // Its turn was over, but it was waiting on background work the quit ended: it's resumed to
@@ -881,7 +882,7 @@ export class Backend {
           const why = !resumeOnLaunch
             ? ""
             : resumedBefore.has(t.id)
-              ? " It had already been resumed once after nimis quit, so it wasn't resumed again. Send a message to carry on."
+              ? " It had already been resumed once after Nimis quit, so it wasn't resumed again. Send a message to carry on."
               : ` It had been resumed for that ${inARow} times in a row with nothing else happening in between, so it wasn't resumed again. Send a message to carry on.`;
           this.cutOff(t.id, QUIT_WITH_TASKS + why);
         }
@@ -889,7 +890,7 @@ export class Backend {
       // A setup that was cut off waits for resumeInterrupted() to set the thread up again.
       if (isSettingUp(t.status)) {
         if (resumeOnLaunch && !resumedBefore.has(t.id)) this.setupResumes.add(t.id);
-        else if (resumeOnLaunch) this.setupCutOff(t.id, `${QUIT_MID_SETUP} Its setup had already been restarted once after nimis quit, so it wasn't restarted again. Delete the thread and start a new one.`);
+        else if (resumeOnLaunch) this.setupCutOff(t.id, `${QUIT_MID_SETUP} Its setup had already been restarted once after Nimis quit, so it wasn't restarted again. Delete the thread and start a new one.`);
         else this.setupCutOff(t.id, QUIT_MID_SETUP);
       }
     }
@@ -1084,14 +1085,14 @@ export class Backend {
       }
       // A session that started has at least the first message in its transcript. One whose turn had
       // ended answered every message it received, so the transcript only matters for a cut-off turn.
-      if (!lost?.turnEnded && !transcript.received.size && transcript.compactedAt === null) reason = "nimis couldn't read its session's transcript to see where it stopped";
+      if (!lost?.turnEnded && !transcript.received.size && transcript.compactedAt === null) reason = "Nimis couldn't read its session's transcript to see where it stopped";
     }
     await this.deleting.get(threadId)?.catch(() => {});
     if (!this.resumes.has(threadId) || this.quitting || !this.store.getThread(threadId)) return;
     // Read after the transcript, so messages sent meanwhile are included.
     const events = this.store.listEvents(threadId);
     const unanswered = reason ? null : unansweredMessages(events);
-    if (!reason && !unanswered) reason = "it was started by an older version of nimis";
+    if (!reason && !unanswered) reason = "it was started by an older version of Nimis";
     const plan = unanswered && planResume(unanswered, transcript, lastResultAt(events));
     // A turn Claude Code started by itself answers none of the user's messages, so it shows only in
     // its output; a busy thread with neither (one whose session crashed, say) has nothing to pick up.
@@ -1167,7 +1168,7 @@ export class Backend {
     const first = this.store.listEvents(threadId).find((e) => e.event.kind === "user")?.event;
     const prompt = first?.kind === "user" && first.uuid ? { text: first.text, uuid: first.uuid, attachments: first.attachments } : null;
     if (!project || !prompt) {
-      const reason = !project ? "its project is gone" : "it was started by an older version of nimis";
+      const reason = !project ? "its project is gone" : "it was started by an older version of Nimis";
       this.setupCutOff(threadId, `${QUIT_MID_SETUP} It wasn't set up again because ${reason}. Delete the thread and start a new one.`);
       return;
     }
@@ -1187,7 +1188,7 @@ export class Backend {
           }
           start = { kind: "rerun", worktreePath, branch };
         } else {
-          this.appendEvent(threadId, { kind: "setup", stream: "info", text: "nimis restarted while the worktree was being created, so setup is starting again." });
+          this.appendEvent(threadId, { kind: "setup", stream: "info", text: "Nimis restarted while the worktree was being created, so setup is starting again." });
           await this.removeLeftoverWorktree(thread, project, settings);
           start = { kind: "new", naming: this.autoRetitle(threadId), since };
         }
@@ -1455,11 +1456,11 @@ export class Backend {
       throw new Error(`"${patch.bypassAsks}" isn't one of the choices for calls asked about in bypass mode.`);
     }
     if (patch.voiceModel !== undefined && !VOICE_MODELS.some((o) => o.value === patch.voiceModel)) {
-      throw new Error(`"${patch.voiceModel}" isn't one of the speech models nimis offers.`);
+      throw new Error(`"${patch.voiceModel}" isn't one of the speech models Nimis offers.`);
     }
     if (patch.providers !== undefined) {
       const given: unknown = patch.providers;
-      if (!Array.isArray(given) || given.length === 0 || !given.every(isProviderId)) throw new Error("Turn on at least one of the providers nimis can run threads with.");
+      if (!Array.isArray(given) || given.length === 0 || !given.every(isProviderId)) throw new Error("Turn on at least one of the providers Nimis can run threads with.");
       patch = { ...patch, providers: enabledProviders(given) };
     }
     for (const key of ["defaultModel", "utilityModel"] as const) {
@@ -1470,7 +1471,7 @@ export class Backend {
     const merged = { ...this.getSettings(), ...patch };
     for (const key of ["editor", "terminal"] as const) {
       const choice = patch[key];
-      if (choice !== undefined && choice !== CUSTOM_APP && !openPresets(key).some((p) => p.id === choice)) throw new Error(`"${choice}" isn't one of the ${key}s nimis offers.`);
+      if (choice !== undefined && choice !== CUSTOM_APP && !openPresets(key).some((p) => p.id === choice)) throw new Error(`"${choice}" isn't one of the ${key}s Nimis offers.`);
       if (merged[key] === CUSTOM_APP && !merged[`${key}Command`].trim()) throw new Error(`Enter the ${key} command to use, or choose one of the ${key}s offered.`);
     }
     if (patch.ntfyTopic !== undefined) {
@@ -1747,7 +1748,7 @@ export class Backend {
 
   async wakeUser(threadId: string, requestId: string, message: string, workers: string[], spokenReason?: WakeRequest["spokenReason"]) {
     const thread = this.getThread(threadId);
-    if (!thread || this.quitting) throw new Error("This thread or nimis is closing.");
+    if (!thread || this.quitting) throw new Error("This thread or Nimis is closing.");
     const { wakeAlarms, ntfyTopic, ntfyToken } = this.getSettings();
     if (!wakeAlarms) throw new Error("Wake-up alarms are off. The user can enable them in Settings → Notifications.");
     if (!this.options.wake) throw new Error("Wake-up alarms require the Mac desktop app.");
@@ -1788,7 +1789,7 @@ export class Backend {
   async testNotification(topic: string, token: string): Promise<void> {
     const url = normalizeNtfyTopic(topic);
     if (!url) throw new Error(url === "" ? "Enter an ntfy topic first." : `That isn't an ntfy topic. Use its address, like "https://ntfy.sh/your-topic", or just the topic's name; a user name and password go in the access token.`);
-    await sendNtfy(url, token, { title: "nimis", message: "Notifications from your assistant will show up like this." }, this.options.fetch);
+    await sendNtfy(url, token, { title: "Nimis", message: "Notifications from your assistant will show up like this." }, this.options.fetch);
   }
 
   /**
@@ -1799,7 +1800,7 @@ export class Backend {
    */
   async askAssistant(text: string, how: { waitMs?: number; signal?: AbortSignal } = {}): Promise<string> {
     const assistant = this.store.listThreads().find((t) => t.assistant);
-    if (!assistant) throw new Error("The assistant isn't set up yet. Set it up in nimis first.");
+    if (!assistant) throw new Error("The assistant isn't set up yet. Set it up in Nimis first.");
     const said = typeof text === "string" ? text.trim() : "";
     if (!said) throw new Error("Nothing was said.");
     // The message's turn: once the message is sent (now, or from the queue), the last thing said in it.
@@ -1862,7 +1863,7 @@ export class Backend {
         console.warn(`[nimis] Couldn't send the assistant's reply to the phone: ${errorMessage(err)}`),
       );
     });
-    return push ? "Working on it. I'll send the answer to your phone." : "Working on it. The answer will be in nimis.";
+    return push ? "Working on it. I'll send the answer to your phone." : "Working on it. The answer will be in Nimis.";
   }
 
   /**
@@ -2167,7 +2168,7 @@ export class Backend {
       const { worktreePath, branch } = created;
       if (start.kind === "rerun") {
         const again = project.setupScript.trim() ? "so the setup script is running again from the start" : "and the project no longer has a setup script";
-        this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `nimis restarted during setup, ${again}.` });
+        this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Nimis restarted during setup, ${again}.` });
       }
 
       if (project.setupScript.trim()) {
@@ -2389,7 +2390,7 @@ export class Backend {
 
   private sendRecorded(threadId: string, text: string, attachments: MessageAttachment[], uuid: string, steer: boolean): void {
     // nimis's own notes quote CI output, which can name anything.
-    if (!text.startsWith(NIMIS_NOTE)) this.detectLinks(threadId, (ctx) => linksInUserText(text, ctx));
+    if (!isNimisNote(text)) this.detectLinks(threadId, (ctx) => linksInUserText(text, ctx));
     // Waiting to be resumed after a restart: the resume sends it along with the rest.
     const held = this.resumes.get(threadId)?.held;
     if (held) held.push({ text, uuid, ...withAttachments(attachments) });
@@ -3895,7 +3896,7 @@ export class Backend {
       const [atRisk, unpushed] = missing
         ? [null, null]
         : await Promise.all([
-            workAtRisk(entry.path).catch((err) => `nimis couldn't check it for uncommitted work (${errorMessage(err)})`),
+            workAtRisk(entry.path).catch((err) => `Nimis couldn't check it for uncommitted work (${errorMessage(err)})`),
             unpushedCommits(entry.path).catch(() => null),
           ]);
       return {
@@ -3947,7 +3948,7 @@ export class Backend {
   private async diskWorktree(path: string) {
     const key = diskPathKey(path);
     const found = (await this.diskWorktreeEntries()).find((e) => diskPathKey(e.entry.path) === key);
-    if (!found) throw new Error("That isn't one of the worktrees nimis looks after (or it's already gone).");
+    if (!found) throw new Error("That isn't one of the worktrees Nimis looks after (or it's already gone).");
     return found;
   }
 
@@ -4049,8 +4050,8 @@ export class Backend {
         allow: false,
         message:
           answer === "approve"
-            ? "Denied by nimis: it never approves removing the filesystem root, the home folder or another top-level path while the user is away. Don't retry it; tell the user what you needed it for."
-            : "Denied by nimis: its settings reject the calls Claude Code's safety checks ask about in bypass permissions mode. Don't retry it; tell the user what you needed it for.",
+            ? "Denied by Nimis: it never approves removing the filesystem root, the home folder or another top-level path while the user is away. Don't retry it; tell the user what you needed it for."
+            : "Denied by Nimis: its settings reject the calls Claude Code's safety checks ask about in bypass permissions mode. Don't retry it; tell the user what you needed it for.",
       });
     }
     const request: ApprovalRequest = { id: randomUUID(), threadId, toolUseId, toolName, input, reason, ...(agentId ? { agentId } : {}) };
@@ -4122,7 +4123,7 @@ export class Backend {
     if (safetyCheck === "wide-removal") return "it removes the filesystem root, the home folder or another top-level path";
     if (safetyCheck) return "it's one of Claude Code's safety checks, which the user decides";
     if (isScheduleMutation(request.toolName)) return "changing a schedule can commit future usage or remove planned work";
-    if (request.toolName === RELAUNCH_TOOL) return "relaunching nimis stops every thread and runs other code";
+    if (request.toolName === RELAUNCH_TOOL) return "relaunching Nimis stops every thread and runs other code";
     return null;
   }
 
@@ -4245,7 +4246,7 @@ export class Backend {
   }
 
   private mustBrowser(): BrowserHost {
-    if (!this.options.browser) throw new Error("This version of nimis has no browser.");
+    if (!this.options.browser) throw new Error("This version of Nimis has no browser.");
     return this.options.browser;
   }
 
@@ -4260,7 +4261,7 @@ export class Backend {
    */
   async relaunchApp(threadId: string, target: RelaunchTarget, toolUseId: string, signal: AbortSignal): Promise<string> {
     const relauncher = this.options.relauncher;
-    if (!relauncher) throw new Error("This nimis can't relaunch itself (it isn't the desktop app).");
+    if (!relauncher) throw new Error("This Nimis can't relaunch itself (it isn't the desktop app).");
     this.mustThread(threadId);
     if (target.kind === "worktree") target = { kind: "worktree", path: projectPath(target.path) };
     // The turn may be stopped while it builds without the call hearing of it: then nobody is waiting for the answer.
@@ -4272,25 +4273,25 @@ export class Backend {
     const effect =
       `Every thread's session stops, this one's included. ${working === 0 ? "No other thread is working" : `${working} other ${working === 1 ? "thread is" : "threads are"} working`}` +
       (resumes
-        ? "; a turn that's cut off carries on once nimis is back, and approvals still waiting are asked again then."
+        ? "; a turn that's cut off carries on once Nimis is back, and approvals still waiting are asked again then."
         : "; resuming after a restart is off in Settings, so a turn that's cut off stops until it's sent a message.") +
-      " If the new code doesn't start, nimis starts the code it runs now again." +
+      " If the new code doesn't start, Nimis starts the code it runs now again." +
       (prepared.migrates
-        ? ` The new code changes nimis's database (${prepared.migrates} ${prepared.migrates === 1 ? "change" : "changes"}) as it starts, and those stay if nimis goes back to the code it runs now.`
+        ? ` The new code changes Nimis's database (${prepared.migrates} ${prepared.migrates === 1 ? "change" : "changes"}) as it starts, and those stay if Nimis goes back to the code it runs now.`
         : "");
     const decision = await this.requestApproval(
       threadId,
       RELAUNCH_TOOL,
       { relaunchInto: prepared.label, effect, ...(prepared.warning ? { warning: prepared.warning } : {}) },
       toolUseId,
-      "Relaunching nimis stops every thread's session." +
+      "Relaunching Nimis stops every thread's session." +
         (prepared.built?.macSeal
-          ? ` This signs commit ${prepared.built.commit.slice(0, 7)} with your local nimis identity. Only approve code you trust with nimis’s permissions.`
+          ? ` This signs commit ${prepared.built.commit.slice(0, 7)} with your local Nimis identity. Only approve code you trust with Nimis’s permissions.`
           : ""),
       signal,
     );
     if (!decision.allow) return "Not relaunched: the user didn't approve it. Nothing changed.";
-    if (this.quitting || !this.store.getThread(threadId)) return "Not relaunched: nimis is already quitting.";
+    if (this.quitting || !this.store.getThread(threadId)) return "Not relaunched: Nimis is already quitting.";
     // Kept before quitting, so the resumed thread hears what happened.
     const id = randomUUID();
     this.store.setSetting(RELAUNCH_KEY, { id, threadId, label: prepared.label, log: prepared.log } satisfies RelaunchRecord);
@@ -4301,7 +4302,7 @@ export class Backend {
       throw err;
     }
     // In the app this turn is cut off as nimis quits; only a host that pretends gets here to say so.
-    return `nimis is relaunching into ${prepared.label}.`;
+    return `Nimis is relaunching into ${prepared.label}.`;
   }
 
   shutdown(): void {
@@ -5311,7 +5312,7 @@ export function projectPath(input: string): string {
  * model if it's the provider's, or the provider's own default.
  */
 export function threadModel(input: Pick<CreateThreadInput, "provider" | "model">, settings: Pick<Settings, "defaultModel">, parent?: Pick<Thread, "provider" | "model">): { provider: ProviderId; model: string } {
-  if (input.provider !== undefined && !isProviderId(input.provider)) throw new Error(`"${input.provider}" isn't a provider nimis can run threads with.`);
+  if (input.provider !== undefined && !isProviderId(input.provider)) throw new Error(`"${input.provider}" isn't a provider Nimis can run threads with.`);
   const provider = parent?.provider ?? input.provider ?? (input.model ? providerOfModel(input.model) : providerOfModel(settings.defaultModel));
   const fallback = parent?.model && modelFits(parent.model, provider) ? parent.model : modelFits(settings.defaultModel, provider) ? settings.defaultModel : PROVIDERS[provider].defaultModel;
   const model = input.model || fallback;

@@ -75,7 +75,7 @@ export class ElectronBrowserHost implements BrowserHost {
     const existing = this.state(threadId);
     if (existing) return existing;
     const win = this.window();
-    if (!win) throw new Error("The nimis window isn't open.");
+    if (!win) throw new Error("The Nimis window isn't open.");
     this.secure(partition);
     const view = new WebContentsView({
       webPreferences: {
@@ -344,7 +344,7 @@ export class ElectronBrowserHost implements BrowserHost {
       if (method !== "Page.javascriptDialogOpening") return;
       const page = this.pages.get(threadId);
       const accept = acceptsDialog(params.type);
-      if (page) pushConsole(page.console, `[dialog] ${params.type}: ${params.message ?? ""} (${accept ? "accepted" : "dismissed"} by nimis)`);
+      if (page) pushConsole(page.console, `[dialog] ${params.type}: ${params.message ?? ""} (${accept ? "accepted" : "dismissed"} by Nimis)`);
       void wc.debugger.sendCommand("Page.handleJavaScriptDialog", { accept }).catch(() => {});
     });
   }

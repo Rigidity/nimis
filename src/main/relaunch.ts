@@ -184,15 +184,15 @@ export function readDatabaseState(file: string): DatabaseState {
 /** What's wrong with launching a build against a database, or null if nothing is. */
 export function migrationWarning(build: Pick<BuiltApp, "migrations" | "branch">, db: DatabaseState): string | null {
   const { migrations, branch } = build;
-  if (migrations === null) return `Couldn't tell whether ${branch} knows every change made to nimis's database, so it may not work with your threads.`;
+  if (migrations === null) return `Couldn't tell whether ${branch} knows every change made to Nimis's database, so it may not work with your threads.`;
   if (migrations.length < db.version) {
-    return `${branch} is older than nimis's database (it knows ${migrations.length} of its ${db.version} changes), so it may not work with your threads, and switching back may not undo anything it writes.`;
+    return `${branch} is older than Nimis's database (it knows ${migrations.length} of its ${db.version} changes), so it may not work with your threads, and switching back may not undo anything it writes.`;
   }
   // A change with the same number but different contents: one on a branch that was revised, or a
   // different branch's. The database ran the other one, and won't run this one.
   const differs = migrations.slice(0, db.version).findIndex((hash, i) => db.applied[i] != null && db.applied[i] !== hash);
   if (differs !== -1) {
-    return `${branch} changes nimis's database differently from the code that last ran it (change ${differs + 1} isn't the same), so it may not work with your threads.`;
+    return `${branch} changes Nimis's database differently from the code that last ran it (change ${differs + 1} isn't the same), so it may not work with your threads.`;
   }
   return null;
 }
@@ -258,7 +258,7 @@ export function lockRunFolder(root: string): () => void {
       // An empty lock is one another process has just created and not yet written to.
       if (!text || isAlive(holder)) {
         throw new Error(
-          `nimis is already building in ${root}${holder ? ` (process ${holder})` : ""}. Wait for that build to finish, or delete ${lock} if no build is running.`,
+          `Nimis is already building in ${root}${holder ? ` (process ${holder})` : ""}. Wait for that build to finish, or delete ${lock} if no build is running.`,
         );
       }
       rmSync(lock, { force: true });
@@ -388,7 +388,7 @@ export function launchWhenExited(root: string, dir: string, pid: number | null, 
   const installed = [dir, o.fallback].find(path => path?.endsWith(".app/Contents/Resources/app"));
   if (process.platform === "darwin" && (o.commit || installed)) {
     const node = findCommand("node");
-    if (!node) throw new Error("Cannot update nimis without Node on PATH.");
+    if (!node) throw new Error("Cannot update Nimis without Node on PATH.");
     mkdirSync(root, { recursive: true });
     const unlock = o.commit ? lockRunFolder(root) : () => {};
     return stageMac(node, root, dir, pid, installed, o).finally(unlock);
@@ -562,7 +562,7 @@ export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> 
   const findOpeners = o.processesUsing ?? processesUsing;
   // Checked before building as well, so a missing lsof doesn't cost a whole build first.
   if (!(await findOpeners(o.database)) && existsSync(o.database)) {
-    throw new Error("Couldn't check whether nimis is running (lsof didn't work), so nothing was built. Install lsof, or quit nimis and start a build by hand.");
+    throw new Error("Couldn't check whether Nimis is running (lsof didn't work), so nothing was built. Install lsof, or quit Nimis and start a build by hand.");
   }
   const built = await (o.build ?? buildBranch)({
     root: o.root,
@@ -582,7 +582,7 @@ export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> 
   const openers = await findOpeners(o.database);
   // Without lsof, nothing can be told about who has the database open, so nothing is signalled or started.
   if (!openers && existsSync(o.database)) {
-    throw new Error(`Couldn't check whether nimis is running (lsof didn't work), so nothing was started. Quit nimis, then start ${built.dir} by hand.`);
+    throw new Error(`Couldn't check whether Nimis is running (lsof didn't work), so nothing was started. Quit Nimis, then start ${built.dir} by hand.`);
   }
   // The recorded nimis is the one only if it has the database open: a pid file left by a crash may
   // name some other process by now.
@@ -602,7 +602,7 @@ export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> 
   const others = (openers ?? []).filter((pid) => !owners.has(pid));
   if (others.length) {
     throw new Error(
-      `Process ${others.join(", ")} has nimis's database open but can't be asked to quit (it may be a nimis from before relaunching existed). Quit it, then run this again.`,
+      `Process ${others.join(", ")} has Nimis's database open but can't be asked to quit (it may be a Nimis from before relaunching existed). Quit it, then run this again.`,
     );
   }
 
@@ -610,7 +610,7 @@ export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> 
   else await launchWhenExited(o.root, built.dir, running?.pid ?? null, { commit: built.commit, macSeal: built.macSeal, fallback: process.platform === "darwin" ? running?.dir : undefined });
   recordLaunch(o.root, built);
   if (!running) {
-    o.log("Started nimis.");
+    o.log("Started Nimis.");
     return;
   }
   // Staging a signed bundle can take minutes. Never signal a recycled PID.
@@ -623,17 +623,17 @@ export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> 
       return;
     }
   }
-  o.log(`Asking nimis (pid ${running.pid}) to quit; the new build starts once it has…`);
+  o.log(`Asking Nimis (pid ${running.pid}) to quit; the new build starts once it has…`);
   process.kill(running.pid, "SIGTERM");
   const deadline = Date.now() + (o.quitTimeoutMs ?? 30_000);
   while (isAlive(running.pid)) {
     if (Date.now() > deadline) {
-      o.log(`nimis (pid ${running.pid}) hasn't quit yet. The new build will start as soon as it does.`);
+      o.log(`Nimis (pid ${running.pid}) hasn't quit yet. The new build will start as soon as it does.`);
       return;
     }
     await new Promise((r) => setTimeout(r, 200));
   }
-  o.log("nimis quit; the new build is starting.");
+  o.log("Nimis quit; the new build is starting.");
 }
 
 export interface RelauncherOptions {
@@ -711,7 +711,7 @@ export async function describeWorktree(path: string): Promise<LocalCheckout> {
   } catch {
     name = null;
   }
-  if (name !== "nimis") throw new Error(`${dir} isn't a checkout of nimis.`);
+  if (name !== "nimis") throw new Error(`${dir} isn't a checkout of Nimis.`);
   const branch = await git(dir, "symbolic-ref", "--quiet", "--short", "HEAD").catch(() => {
     throw new Error(`${dir} has no branch checked out. Check one out (or create one) first.`);
   });
@@ -755,8 +755,8 @@ export class Relauncher {
   private async startBuild(branch: string, from?: string): Promise<{ done: Promise<BuiltApp> }> {
     branch = branch.trim();
     if (!branch) throw new Error("Enter a branch to build.");
-    if (this.state.status === "building") throw new Error(`nimis is already building ${this.state.branch}.`);
-    if (this.state.status === "relaunching") throw new Error("nimis is relaunching.");
+    if (this.state.status === "building") throw new Error(`Nimis is already building ${this.state.branch}.`);
+    if (this.state.status === "relaunching") throw new Error("Nimis is relaunching.");
     // Building from here on, before anything is awaited, so a second request can't start another.
     const before = this.state;
     const readyBefore = this.ready;
@@ -766,7 +766,7 @@ export class Relauncher {
     if (!running) {
       this.ready = readyBefore;
       this.set(before);
-      throw new Error("This nimis isn't running from a git checkout, so it can't build another branch.");
+      throw new Error("This Nimis isn't running from a git checkout, so it can't build another branch.");
     }
     const done = (this.o.build ?? buildBranch)({
       root: this.o.root,
@@ -805,7 +805,7 @@ export class Relauncher {
     const log = launchLog(this.o.root);
     if (target.kind === "current") {
       if (this.o.cannotRestart) throw new Error(this.o.cannotRestart);
-      if (this.state.status === "relaunching") throw new Error("nimis is relaunching.");
+      if (this.state.status === "relaunching") throw new Error("Nimis is relaunching.");
       const running = await describeCheckout(this.o.root, this.o.running);
       const label = running ? `the code it runs now (${running.branch ?? "a detached checkout"} at ${running.commit.slice(0, 7)})` : "the code it runs now";
       return { label, built: null, warning: null, migrates: 0, log };
@@ -834,9 +834,9 @@ export class Relauncher {
    * that starts (see launchedFor), so it can tell the thread that asked how the relaunch went.
    */
   async relaunchInto(prepared: PreparedRelaunch, id: string): Promise<void> {
-    if (this.state.status === "relaunching") throw new Error("nimis is already relaunching.");
+    if (this.state.status === "relaunching") throw new Error("Nimis is already relaunching.");
     // Another build may be going into the very slot this one is in.
-    if (this.state.status === "building") throw new Error(`nimis is building ${this.state.branch}. Try again once that's done.`);
+    if (this.state.status === "building") throw new Error(`Nimis is building ${this.state.branch}. Try again once that's done.`);
     if (prepared.built) await this.launchBuild(prepared.built, prepared.warning, id);
     else await this.launchAndQuit(this.o.running, null, prepared.label, id);
   }
@@ -855,7 +855,7 @@ export class Relauncher {
   private async launchAndQuit(dir: string, built: BuiltApp | null, branch: string, id: string | null): Promise<void> {
     // The launcher waits for this process to exit: until then it holds the single-instance lock. If
     // the new app doesn't start, it starts this one's code again, unless that can't be started as it is.
-    if (this.state.status === "relaunching") throw new Error("nimis is already relaunching.");
+    if (this.state.status === "relaunching") throw new Error("Nimis is already relaunching.");
     const before = this.state;
     this.set({ status: "relaunching", branch });
     try {

@@ -669,7 +669,7 @@ describe("restarts", () => {
       await first.backend.updateSettings({ resumeOnLaunch: false });
       const second = await makeBackend(first.dir); // same database
       expect(second.statusOf(thread.id)).toBe("error");
-      expect(second.backend.getEvents(thread.id).at(-1)?.event).toEqual({ kind: "error", during: "setup", text: "nimis quit while this thread was being set up." });
+      expect(second.backend.getEvents(thread.id).at(-1)?.event).toEqual({ kind: "error", during: "setup", text: "Nimis quit while this thread was being set up." });
       await second.backend.resumeInterrupted();
       expect(second.runnersCreated()).toBe(0);
       expect(second.statusOf(thread.id)).toBe("error");
@@ -940,7 +940,7 @@ describe("resuming after a restart", () => {
     await t.backend.resumeInterrupted();
     expect(t.runnersCreated()).toBe(0);
     expect(t.thread("t")!.settledAt).toBe(settledAt);
-    expect(t.backend.getEvents("t").at(-1)?.event).toMatchObject({ kind: "error", text: "nimis quit during this turn.", closes: ["u-t"] });
+    expect(t.backend.getEvents("t").at(-1)?.event).toMatchObject({ kind: "error", text: "Nimis quit during this turn.", closes: ["u-t"] });
   });
 
   it("doesn't resume a thread settled while it waited, nor send what was held for it", async () => {
@@ -1300,7 +1300,7 @@ describe("setting up again after a restart", () => {
     await waitFor(() => second.statusOf(thread.id) === "idle", "the first turn");
 
     expect(runCount(runs)).toBe(2);
-    expect(setupLines(second, thread.id)).toContain("nimis restarted during setup, so the setup script is running again from the start.");
+    expect(setupLines(second, thread.id)).toContain("Nimis restarted during setup, so the setup script is running again from the start.");
     // Same worktree and branch; the message went with its original uuid, once.
     expect(second.thread(thread.id)).toMatchObject({ worktreePath, branch });
     expect(second.runnerThreads.map((r) => r.cwd)).toEqual([worktreePath]);
@@ -1413,7 +1413,7 @@ describe("setting up again after a restart", () => {
     const second = await makeBackend(t.dir);
     await second.backend.resumeInterrupted();
     expect(second.statusOf(ID)).toBe("error");
-    expect(second.backend.getEvents(ID).at(-1)?.event).toMatchObject({ kind: "error", during: "setup", text: expect.stringMatching(/wasn't set up again because it was started by an older version of nimis/) });
+    expect(second.backend.getEvents(ID).at(-1)?.event).toMatchObject({ kind: "error", during: "setup", text: expect.stringMatching(/wasn't set up again because it was started by an older version of Nimis/) });
     expect(second.runnersCreated()).toBe(0);
     expect(second.store.getValue("autoResumed")).toEqual([]);
   });
@@ -4548,7 +4548,7 @@ describe("threadModel", () => {
   });
 
   it("refuses a provider nimis doesn't have", () => {
-    expect(() => threadModel({ provider: "nope" as never }, settings)).toThrow(/isn't a provider nimis can run threads with/);
+    expect(() => threadModel({ provider: "nope" as never }, settings)).toThrow(/isn't a provider Nimis can run threads with/);
   });
 });
 

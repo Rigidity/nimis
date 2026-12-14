@@ -1064,7 +1064,7 @@ export function describeUsageStop(stop: UsageStop, resetsIn?: string): string {
     stop.liftsAt === null
       ? `Its threads can start again when you raise or turn off that setting (${name} didn't say when the limit resets).`
       : `Its threads can start again when ${limit} resets${resetsIn ? ` in ${resetsIn}` : ""}, or when you raise or turn off that setting.`;
-  return `nimis stopped ${name}'s threads: ${limit} is at ${formatPercent(stop.window.utilization)}, and Settings say to stop at ${stop.percent}%. ${again}`;
+  return `Nimis stopped ${name}'s threads: ${limit} is at ${formatPercent(stop.window.utilization)}, and Settings say to stop at ${stop.percent}%. ${again}`;
 }
 
 /**

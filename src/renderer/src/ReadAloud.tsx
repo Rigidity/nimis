@@ -216,7 +216,7 @@ export function ReadAloudBar({ threadId, onOpenThread }: { threadId: string; onO
 }
 
 /** The voice sample Settings plays: a reading of no thread's. */
-const SAMPLE = { threadId: "", seq: -1, title: "Voice sample", text: "Hi, I'm the voice nimis reads replies with. I finished the change, and all the tests pass." };
+const SAMPLE = { threadId: "", seq: -1, title: "Voice sample", text: "Hi, I'm the voice Nimis reads replies with. I finished the change, and all the tests pass." };
 
 /** Settings' rows for this device's Read aloud choices: the voice, and auto-read. They apply at once. */
 export function ReadAloudDeviceSettings() {
@@ -224,7 +224,7 @@ export function ReadAloudDeviceSettings() {
   const sampling = useIsReading(SAMPLE.threadId, SAMPLE.seq);
   return (
     <>
-      <SettingRow id="read-aloud-voice" title="Voice" description="On this device. Each device you use nimis on picks its own.">
+      <SettingRow id="read-aloud-voice" title="Voice" description="On this device. Each device you use Nimis on picks its own.">
         <div className="flex items-center gap-2">
           <div className="min-w-0 flex-1">
             <OptionSelect<ReadAloudVoice>
@@ -250,7 +250,7 @@ export function ReadAloudDeviceSettings() {
         id="read-aloud-auto"
         title="Read new replies aloud"
         description="On this device: each reply that ends a turn in the open thread is read as it arrives."
-        details="A phone keeps playing with its screen locked, but a page in the background can't hear about new replies, so keep nimis open on the thread to have them read."
+        details="A phone keeps playing with its screen locked, but a page in the background can't hear about new replies, so keep Nimis open on the thread to have them read."
         compact
       >
         <Checkbox

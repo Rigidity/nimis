@@ -100,16 +100,21 @@ test("staging seals the package without looking up or using a persistent key", {
   for (const file of ["package-mac.mjs", "mac-signing.mjs"])
     copyFileSync(new URL("../scripts/" + file, import.meta.url), join(cwd, file));
   writeFileSync(join(packager, "index.js"), `
-    import { mkdirSync } from "node:fs";
+    import { mkdirSync, writeFileSync } from "node:fs";
     export function packager() {
       mkdirSync("packed/nimis.app/Contents/Resources/app", { recursive: true });
+      writeFileSync("packed/nimis.app/Contents/Info.plist", '<plist version="1.0"><dict>' +
+        '<key>CFBundleDisplayName</key><string>nimis</string><key>CFBundleExecutable</key><string>nimis</string>' +
+        '<key>CFBundleIdentifier</key><string>com.rigidity.nimis</string></dict></plist>');
       return ["packed"];
     }
   `);
   writeFileSync(join(cwd, "commands.mjs"), `
     import child from "node:child_process";
     import { syncBuiltinESMExports } from "node:module";
+    const exec = child.execFileSync;
     child.execFileSync = (cmd, args) => {
+      if (cmd === "/usr/bin/plutil") return exec(cmd, args, { encoding: "utf8" });
       if (["git", "sips", "iconutil"].includes(cmd)) return "fixture";
       if (cmd === "/usr/bin/codesign" && (args[0] === "--verify" || args.slice(0,4).join(" ") === "--force --deep --sign -")) return "";
       throw Error("Unexpected command " + cmd);
@@ -124,5 +129,10 @@ test("staging seals the package without looking up or using a persistent key", {
     { cwd, encoding: "utf8", stdio: "pipe", env: { NIMIS_SMOKE_DIR: cwd } });
   assert.throws(() => run(), /Expected --stage/);
   assert.match(run("--stage", "main"), new RegExp("^nimis-seal=" + pin + ":" + other + "\\n"));
+  const info = key => execFileSync("/usr/bin/plutil", ["-extract", key, "raw", "dist/mac/nimis.app/Contents/Info.plist"],
+    { cwd, encoding: "utf8" }).trim();
+  assert.equal(info("CFBundleDisplayName"), "Nimis");
+  assert.equal(info("CFBundleExecutable"), "nimis");
+  assert.equal(info("CFBundleIdentifier"), "com.rigidity.nimis");
   assert.throws(() => run("--sign"), /Unexpected command .*security/);
 });

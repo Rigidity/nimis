@@ -80,7 +80,7 @@ const crashes: number[] = [];
 const notifications = new Map<string, Notification>();
 
 function startBackend(): void {
-  const child = utilityProcess.fork(join(import.meta.dirname, "backend.js"), [], { serviceName: "nimis backend", stdio: "inherit" });
+  const child = utilityProcess.fork(join(import.meta.dirname, "backend.js"), [], { serviceName: "Nimis backend", stdio: "inherit" });
   backendProcess = child;
   let receive: (message: unknown) => void = () => {};
   child.on("message", (message) => receive(message));
@@ -155,7 +155,7 @@ function startBackend(): void {
   backendReady.catch((err: unknown) => console.error(`[nimis] The backend didn't start: ${err instanceof Error ? err.message : String(err)}`));
 
   child.on("exit", (code) => {
-    rpc.close("The nimis backend stopped.");
+    rpc.close("The Nimis backend stopped.");
     if (backendProcess === child) backendProcess = null;
     if (quitting) {
       backendStopped = true;
@@ -166,7 +166,7 @@ function startBackend(): void {
     crashes.push(now);
     while (crashes.length && now - crashes[0]! > 60_000) crashes.shift();
     if (crashes.length > 3) {
-      dialog.showErrorBox("nimis stopped", "nimis's backend keeps stopping, so nimis is quitting. Its output is in the terminal or the run folder's launch.log.");
+      dialog.showErrorBox("Nimis stopped", "Nimis's backend keeps stopping, so Nimis is quitting. Its output is in the terminal or the run folder's launch.log.");
       backendStopped = true;
       app.quit();
       return;
@@ -327,7 +327,7 @@ function processMetrics(): PerfProcess[] {
   const pages = new Map<number, string>();
   for (const wc of webContents.getAllWebContents()) {
     if (wc.isDestroyed()) continue;
-    const label = wc === mainWindow?.webContents ? "nimis window" : pageLabel(wc.getURL());
+    const label = wc === mainWindow?.webContents ? "Nimis window" : pageLabel(wc.getURL());
     const pid = wc.getOSProcessId();
     pages.set(pid, pages.has(pid) ? `${pages.get(pid)}, ${label}` : label);
   }

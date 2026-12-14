@@ -107,7 +107,7 @@ export function agentInput(text: string, attachments: MessageAttachment[] | unde
   }
   const notes = [
     files.length ? `Attached ${files.length === 1 ? "file" : "files"} (read ${files.length === 1 ? "it" : "them"} from here):\n${files.map((f) => `- ${f}`).join("\n")}` : "",
-    missing.length ? `(Attached ${missing.length === 1 ? "an image" : "images"} that nimis no longer has: ${missing.join(", ")}.)` : "",
+    missing.length ? `(Attached ${missing.length === 1 ? "an image" : "images"} that Nimis no longer has: ${missing.join(", ")}.)` : "",
   ].filter(Boolean);
   return { text: [text, ...notes].filter((part) => part.trim()).join("\n\n"), images: sent };
 }

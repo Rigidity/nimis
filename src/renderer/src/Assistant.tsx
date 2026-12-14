@@ -218,9 +218,9 @@ export function VoiceShortcutCard() {
         }
         details={
           <>
-            <p>It reaches nimis through remote access, so turn that on (Settings → Remote access) and reach it from your phone through Tailscale.</p>
+            <p>It reaches Nimis through remote access, so turn that on (Settings → Remote access) and reach it from your phone through Tailscale.</p>
             <p>The Shortcut waits up to 50 seconds for the reply. When the assistant takes longer, Siri says so, and the reply comes as a phone notification once it's done (when phone notifications are set up).</p>
-            <p>The token only sends messages to the assistant; it can't do anything else in nimis.</p>
+            <p>The token only sends messages to the assistant; it can't do anything else in Nimis.</p>
           </>
         }
       >
@@ -235,10 +235,10 @@ export function VoiceShortcutCard() {
           </Button>
         </div>
       </SettingRow>
-      {!state.enabled && state.voice && <p className="border-t px-4.5 py-3 text-xs text-warning">Remote access is off, so the shortcut can't reach nimis. Turn it on in Settings → Remote access.</p>}
+      {!state.enabled && state.voice && <p className="border-t px-4.5 py-3 text-xs text-warning">Remote access is off, so the shortcut can't reach Nimis. Turn it on in Settings → Remote access.</p>}
       {token && (
         <div className="flex flex-col gap-3 border-t px-4.5 py-3.5 text-sm">
-          <p className="text-muted-foreground">Copy the token now: nimis won't show it again. A new token replaces this one.</p>
+          <p className="text-muted-foreground">Copy the token now: Nimis won't show it again. A new token replaces this one.</p>
           <div className="flex items-center gap-2">
             <Input readOnly className="font-mono text-xs" value={token} onFocus={(e) => e.target.select()} aria-label="Voice token" />
             <Button size="sm" variant="outline" onClick={() => void copy(token)}>
@@ -247,7 +247,7 @@ export function VoiceShortcutCard() {
           </div>
           <div>
             <p className="mb-1.5 flex items-center gap-1.5 font-medium">
-              <Mic className="size-4" /> In the Shortcuts app, make a shortcut named what you'll say to Siri (“Ask nimis”), with:
+              <Mic className="size-4" /> In the Shortcuts app, make a shortcut named what you'll say to Siri (“Ask Nimis”), with:
             </p>
             <ol className="ml-5 list-decimal space-y-1 text-muted-foreground">
               <li>
@@ -260,7 +260,7 @@ export function VoiceShortcutCard() {
                 <span className="text-foreground">Speak Text</span>, with the Contents of URL.
               </li>
             </ol>
-            <p className="mt-1.5 text-xs text-muted-foreground">Use the address your phone reaches nimis at: your Mac's tailscale serve address, or the Tailnet address remote access shows.</p>
+            <p className="mt-1.5 text-xs text-muted-foreground">Use the address your phone reaches Nimis at: your Mac's tailscale serve address, or the Tailnet address remote access shows.</p>
           </div>
         </div>
       )}

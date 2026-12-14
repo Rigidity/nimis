@@ -694,7 +694,7 @@ describe("thread watches", () => {
     expect(grown).toContain(`- ${line}\n- "B" (t2) was stopped`);
     expect(isWatchNote(`${note} and more`)).toBe(false);
     expect(watchLine({ id: "t", title: "T" }, { kind: "approval", approvalId: "a1", toolName: "Bash", input: { command: "git push" } })).toBe('"T" (t) is waiting for approval a1 to use Bash: "git push"');
-    expect(watchLine({ id: "t", title: "T" }, { kind: "approval", approvalId: "a2", toolName: "mcp__nimis__list_threads", input: {} })).toBe('"T" (t) is waiting for approval a2 to use nimis · list_threads.');
+    expect(watchLine({ id: "t", title: "T" }, { kind: "approval", approvalId: "a2", toolName: "mcp__nimis__list_threads", input: {} })).toBe('"T" (t) is waiting for approval a2 to use Nimis · list_threads.');
   });
 });
 
@@ -819,7 +819,7 @@ describe("answering a watched thread's approvals and questions", () => {
     await waitFor(() => t.notes(other).join("").split("is waiting for approval").length === 4, "news of all three");
     const ids = t.backend.pendingApprovals().map((a) => a.id);
     for (const id of ids) expect(t.notes(other).join("")).toContain(`approval ${id} to use`);
-    for (const [id, why] of [ids[0], ids[1], ids[2]].map((id, i) => [id, [/rules or settings/, /relaunching nimis/, /safety checks/][i]] as const)) {
+    for (const [id, why] of [ids[0], ids[1], ids[2]].map((id, i) => [id, [/rules or settings/, /relaunching Nimis/, /safety checks/][i]] as const)) {
       expect(await t.call("answer_approval", { threadId: worker, approvalId: id, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(why) });
     }
     // Named for the wrong thread: refused, whatever it would do.

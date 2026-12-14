@@ -1,7 +1,7 @@
 import type { ProviderId } from "@shared/providers";
 import type { StoredEvent, Thread } from "@shared/types";
 import { wordSlug } from "./git";
-import { NIMIS_NOTE } from "./prActivity";
+import { isNimisNote } from "@shared/watchNote";
 
 /**
  * Thread titles. nimis names a thread from its first message, then again once the first turn shows
@@ -200,7 +200,7 @@ export function buildTitleContext(
     if (event.kind === "user") {
       endTurn();
       // nimis's own notes (PR activity, news of watched threads) say nothing of what the thread is about.
-      if (ctx.firstMessage && event.text.startsWith(NIMIS_NOTE)) continue;
+      if (ctx.firstMessage && isNimisNote(event.text)) continue;
       if (!ctx.firstMessage) ctx.firstMessage = truncate(event.text, LIMITS.firstMessage);
       else entries.push({ role: "user", text: truncate(event.text, LIMITS.userMessage) });
       continue;

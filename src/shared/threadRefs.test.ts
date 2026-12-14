@@ -5,6 +5,7 @@ describe("sender notes", () => {
   it("reads back the note on a message another thread sent", () => {
     const text = withSenderNote("Run the tests\n\nthen report", "abc-123");
     expect(parseSenderNote(text)).toEqual({ text: "Run the tests\n\nthen report", senderId: "abc-123" });
+    expect(parseSenderNote("Run it\n\n(Sent by another nimis thread, id old.)")).toEqual({ text: "Run it", senderId: "old" });
     expect(parseSenderNote("Just the user's own words")).toBeNull();
     // Only at the end, where nimis puts it.
     expect(parseSenderNote(`${text}\n\nmore`)).toBeNull();

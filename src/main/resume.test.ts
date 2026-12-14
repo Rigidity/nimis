@@ -205,7 +205,7 @@ describe("lostTaskResumesInARow", () => {
 describe("the note after a relaunch a thread asked for", () => {
   it("says what nimis runs now, or that it went back to the code before", () => {
     const record = { id: "r1", threadId: "t", label: "mine at c0ffee1 (Fix)", log: "/run/launch.log" };
-    expect(relaunchedNote(record, false)).toBe("The restart was the relaunch you asked for with relaunch_nimis, which the user approved. nimis is now running mine at c0ffee1 (Fix).");
-    expect(relaunchedNote(record, true)).toMatch(/But mine at c0ffee1 \(Fix\) didn't start, so nimis started the code it ran before again; the launcher's output is in \/run\/launch.log\./);
+    expect(relaunchedNote(record, false)).toBe("The restart was the relaunch you asked for with relaunch_nimis, which the user approved. Nimis is now running mine at c0ffee1 (Fix).");
+    expect(relaunchedNote(record, true)).toMatch(/But mine at c0ffee1 \(Fix\) didn't start, so Nimis started the code it ran before again; the launcher's output is in \/run\/launch.log\./);
   });
 });

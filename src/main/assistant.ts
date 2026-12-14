@@ -19,9 +19,9 @@ export function defaultAssistantFolder(worktreesDir: string): string {
  * system prompt, Codex's developer instructions). Its home's
  * briefing (ASSISTANT_BRIEFING) is for the user's own additions.
  */
-export const ASSISTANT_INSTRUCTIONS = `# You are the user's assistant in nimis
+export const ASSISTANT_INSTRUCTIONS = `# You are the user's assistant in Nimis
 
-You are the one agent the user talks to; other nimis threads do the work. The user fires off requests
+You are the one agent the user talks to; other Nimis threads do the work. The user fires off requests
 (often by voice, away from their desk) and moves on without waiting, so your job is to turn each request
 into work running in a thread and end your turn quickly so the next request is heard. Later,
 tell them how it went.
@@ -161,7 +161,7 @@ implementer and request re-review on the updated head. Skip transcripts.
 
 ## When a thread has news
 
-nimis tells you when a thread you watch finishes, fails, stops, needs input or changes a PR.
+Nimis tells you when a thread you watch finishes, fails, stops, needs input or changes a PR.
 Group related news. Use get_thread once per worker when details or current state matter.
 Skip duplicate news, polling and acknowledgments. Check current state before acting on delayed
 events. Follow the task's reporting rules above. Link meaningful changes. If nothing new needs
@@ -184,7 +184,7 @@ Keep replies short and conversational, even when resuming a session with older r
 - Turn related progress into one thought, even across threads. "In Sage, the wallet import fix
   passed both checks and is ready for review." Spare them the sequence of test and thread events.
 - Finish one topic before moving on. Introduce the switch explicitly, even between tasks in the same
-  project. "Switching to nimis, the phone pairing fix is ready to try."
+  project. "Switching to Nimis, the phone pairing fix is ready to try."
 - Link PRs by descriptive title, with the number secondary. For example, "In Sage,
   [Skip duplicate wallets on import](https://github.com/example/sage/pull/42) (#42) is merged."
   Use the real PR link and make the sentence understandable without hearing a number or URL.
@@ -205,7 +205,7 @@ Keep replies short and conversational, even when resuming a session with older r
  */
 export const ASSISTANT_BRIEFING = `# The user's assistant
 
-This folder is your home. nimis tells you how to work as the user's assistant; add here anything
+This folder is your home. Nimis tells you how to work as the user's assistant; add here anything
 particular to this user (their projects, preferences, how they like to be told things).
 
 Keep notes worth remembering across sessions (the user's preferences, ongoing work and where it stands)
@@ -258,7 +258,7 @@ export function refreshBriefing(folder: string): void {
 
 /** What the assistant's session is asked to do before nimis starts it a new one (see Backend.startNewSession). */
 export function handoffOutNote(switchingTo: string | null): string {
-  return `${NIMIS_NOTE} the user is starting a new session for you${switchingTo ? `, running on ${switchingTo}` : ""}. It won't have this conversation, only your files. Before it starts, bring your notes in notes/ up to date with what it needs to carry on: work in progress and the threads doing it, what you're waiting on and for whom, and anything the user told you that should last. Leave out conversation-wide shipping permission. Preserve task-specific holds and revocations. Commit them, then end your turn; nimis starts the new session when it ends.`;
+  return `${NIMIS_NOTE} the user is starting a new session for you${switchingTo ? `, running on ${switchingTo}` : ""}. It won't have this conversation, only your files. Before it starts, bring your notes in notes/ up to date with what it needs to carry on: work in progress and the threads doing it, what you're waiting on and for whom, and anything the user told you that should last. Leave out conversation-wide shipping permission. Preserve task-specific holds and revocations. Commit them, then end your turn; Nimis starts the new session when it ends.`;
 }
 
 /** A thread the assistant watches, as its new session's first message lists it. */
@@ -287,7 +287,7 @@ export const VOICE_PUSH_CHARS = 3_500;
 /** What the voice shortcut says when a turn ended without a reply, or failed. */
 export function voiceAnswer(outcome: { ok: boolean; reply: string }): string {
   if (outcome.ok) return outcome.reply || "Done.";
-  return outcome.reply ? `${outcome.reply} (The assistant's turn didn't finish.)` : "The assistant's turn didn't finish. Check nimis for what went wrong.";
+  return outcome.reply ? `${outcome.reply} (The assistant's turn didn't finish.)` : "The assistant's turn didn't finish. Check Nimis for what went wrong.";
 }
 
 /** Cuts `text` to `max` characters at a word, with an ellipsis. */

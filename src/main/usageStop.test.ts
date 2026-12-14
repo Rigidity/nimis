@@ -5,7 +5,7 @@ import { FakeTitler } from "../sandbox/fakeTitler";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { nimisMcp } from "./mcp";
 
-const STOPPED = /nimis stopped Claude Code's threads: Claude Code's weekly limit is at \d+%, and Settings say to stop at \d+%/;
+const STOPPED = /Nimis stopped Claude Code's threads: Claude Code's weekly limit is at \d+%, and Settings say to stop at \d+%/;
 
 const usage = (windows: [string, number, number | null][], at = Date.now()): PlanUsage => ({
   windows: windows.map(([id, utilization, resetsAt]) => ({ id, utilization, resetsAt, status: "allowed" })),
@@ -182,7 +182,7 @@ describe("stopping all work at a weekly usage threshold", () => {
     const renaming = t.backend.regenerateOpenTitles();
     await waitFor(() => titler.requests.length === 3, "the first few names");
     await t.backend.updateSettings({ usageStopPercent: 10 });
-    await expect(renaming).rejects.toThrow(/^Renamed 0 threads before nimis stopped Claude Code's threads/);
+    await expect(renaming).rejects.toThrow(/^Renamed 0 threads before Nimis stopped Claude Code's threads/);
     // The two still waiting are skipped.
     expect(titler.requests).toHaveLength(3);
   });

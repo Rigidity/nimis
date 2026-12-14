@@ -92,7 +92,7 @@ function readAloudEngine(backend: Backend, host: HostServices): ReadAloudEngine 
   return host.readAloud;
 }
 
-const noRelaunch = () => Promise.reject(new Error("Relaunching is only possible in the nimis app."));
+const noRelaunch = () => Promise.reject(new Error("Relaunching is only possible in the Nimis app."));
 const noRemote = () => {
   throw new Error("Remote access isn't available here.");
 };
@@ -269,7 +269,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       return { at: Date.now(), main: fromMain?.main ?? own, backend: fromMain ? own : null, ...machineLoad(), processes: fromMain?.processes ?? null };
     },
     recordPerfTrace: async (seconds: number) => {
-      if (!host.recordTrace) throw new Error("Recording a trace is only possible in the nimis app.");
+      if (!host.recordTrace) throw new Error("Recording a trace is only possible in the Nimis app.");
       if (!Number.isFinite(seconds) || seconds < 1 || seconds > 60) throw new Error("A trace lasts 1 to 60 seconds.");
       // The trace doesn't name the backend's JavaScript functions, so profile this process alongside it.
       const stopProfile = await startCpuProfile();

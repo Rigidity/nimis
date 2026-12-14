@@ -29,7 +29,7 @@ export async function replace({ stage, target, original, commit, validate, runni
   const unchanged = () => identity(target) === original;
   if (!unchanged()) throw Error("Install location changed during handoff");
   if (original) validate(target);
-  if (running()) throw Error("nimis is already running");
+  if (running()) throw Error("Nimis is already running");
 
   let saved = false;
   let published = "";
@@ -48,7 +48,7 @@ export async function replace({ stage, target, original, commit, validate, runni
     }
     if (!identity(target) || identity(target) !== (published || original)) throw Error("Install changed before launch");
     open(false);
-    if (!await ready()) throw Error("nimis did not report ready");
+    if (!await ready()) throw Error("Nimis did not report ready");
   } catch (error) {
     if (saved) {
       // Only move the app we published. Never signal another launch or

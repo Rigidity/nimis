@@ -258,7 +258,7 @@ describe("describeApproval", () => {
   it("isn't the whole call when it can't show all of it, so it says to open nimis", () => {
     expect(describeApproval(request({ input: { command: "git status\nrm -rf ../shared" } }))).toEqual({
       subtitle: "Claude wants to use Bash",
-      body: "git status …\nOpen nimis to see all of it.",
+      body: "git status …\nOpen Nimis to see all of it.",
       whole: false,
     });
     expect(describeApproval(request({ input: { command: "x".repeat(81) } })).whole).toBe(false);
@@ -276,7 +276,7 @@ describe("describeApproval", () => {
     expect(describeApproval(request({ toolName: "Agent", input: { description: "Clean up", prompt: "Delete the build folder" } })).whole).toBe(false);
     expect(describeApproval(request({ toolName: "AskUserQuestion", input: { questions: [] } }))).toEqual({
       subtitle: "Claude wants to use AskUserQuestion",
-      body: "Open nimis to see all of it.",
+      body: "Open Nimis to see all of it.",
       whole: false,
     });
     expect(describeApproval(request({ toolName: "mcp__github__merge_pull_request", input: { owner: "o", repo: "r", pullNumber: 1 } })).whole).toBe(false);
@@ -286,12 +286,12 @@ describe("describeApproval", () => {
     const ask = (question: string) => ({ question, header: "H", multiSelect: false, options: [{ label: "A", description: "" }, { label: "B", description: "" }] });
     expect(describeApproval(request({ toolName: "AskUserQuestion", input: { questions: [ask("Which library?")] } }))).toEqual({
       subtitle: "Claude has a question",
-      body: "Which library?\nOpen nimis to answer.",
+      body: "Which library?\nOpen Nimis to answer.",
       whole: false,
     });
     expect(describeApproval(request({ agentId: "x", toolName: "AskUserQuestion", input: { questions: [ask("Which library?"), ask("Which port?"), ask("Tests?")] } }))).toEqual({
       subtitle: "A sub-agent has questions",
-      body: "Which library?\nAnd 2 more. Open nimis to answer.",
+      body: "Which library?\nAnd 2 more. Open Nimis to answer.",
       whole: false,
     });
   });

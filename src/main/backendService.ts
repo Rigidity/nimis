@@ -164,7 +164,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
     appPid: config.mainPid,
     launchedFor: config.launchedFor,
     // Its UI comes from electron-vite's dev server, which goes when it quits.
-    cannotRestart: config.rendererUrl ? "nimis is running from `npm run dev`, so it can't start itself again as it is. Restart `npm run dev` instead, or relaunch into a branch." : undefined,
+    cannotRestart: config.rendererUrl ? "Nimis is running from `npm run dev`, so it can't start itself again as it is. Restart `npm run dev` instead, or relaunch into a branch." : undefined,
   });
   backend = makeBackend(store, emit, { wake: main.wake, browser: main.browser, imagesDir: join(config.userData, "images"), relauncher });
   const running = backend;

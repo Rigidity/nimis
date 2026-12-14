@@ -16,7 +16,7 @@ export const KIND_NOUN: Record<LinkKind, string> = { "github-pr": "PR", "github-
 
 const KIND_NAME: Record<LinkKind, string> = { "github-pr": "Pull request", "github-issue": "GitHub issue", jira: "Jira ticket" };
 
-const SOURCE_LABEL: Record<LinkSource, string> = { auto: "Linked by nimis", agent: "Linked by an agent", user: "Linked by you" };
+const SOURCE_LABEL: Record<LinkSource, string> = { auto: "Linked by Nimis", agent: "Linked by an agent", user: "Linked by you" };
 
 /**
  * The GitHub state the icon and colour show, or null when it's unknown or the link is a Jira ticket
@@ -59,7 +59,7 @@ export function prStatusLines(pr: PrStatus): string[] {
 }
 
 /** Why a Jira link can't be opened: no Jira site is known yet. */
-export const NO_JIRA_SITE = "nimis doesn't know your Jira site yet, so this ticket can't be opened. Set it in Settings.";
+export const NO_JIRA_SITE = "Nimis doesn't know your Jira site yet, so this ticket can't be opened. Set it in Settings.";
 
 /** A link's tooltip, one line each: what it is, its title, its state, what the thread does with it and who linked it. */
 export function linkTooltip(link: ThreadLink): string[] {

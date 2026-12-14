@@ -218,7 +218,7 @@ function TitleInput({ thread, onDone, className }: { thread: Thread; onDone: () 
     <Input
       className={className}
       aria-label="Thread name"
-      placeholder="Empty to let nimis name it"
+      placeholder="Empty to let Nimis name it"
       autoFocus
       onFocus={(e) => e.currentTarget.select()}
       value={value}
@@ -1053,7 +1053,7 @@ export function App() {
         )}
         <div className={cn("drag flex items-center gap-2 pr-2.5 pb-1.5 pl-4", narrow ? "pt-3" : "pt-11")}>
           <Logo className="-my-1.5 -mr-1 -ml-1.5" />
-          <span className="text-sm font-semibold tracking-tight">nimis</span>
+          <span className="text-sm font-semibold tracking-tight">Nimis</span>
           <span className="flex-1" />
           <IconButton label={`Search and commands (${shortcutLabel("palette")})`} onClick={() => setPaletteOpen(true)}>
             <Search />
@@ -1287,7 +1287,7 @@ export function App() {
         {view.kind === "empty" && (
           <div className="m-auto flex flex-col items-center gap-1.5 p-6 text-center">
             <Logo className="-mt-3 mb-0.5 size-16" />
-            <h1 className="text-lg font-semibold tracking-tight">{projects.length ? "Pick up a thread" : "Welcome to nimis"}</h1>
+            <h1 className="text-lg font-semibold tracking-tight">{projects.length ? "Pick up a thread" : "Welcome to Nimis"}</h1>
             <p className="mb-3 max-w-85 text-muted-foreground">
               {projects.length
                 ? "Choose a thread in the sidebar, or start a new one in a project."
@@ -1999,7 +1999,7 @@ const ThreadView = memo(function ThreadView({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete this thread?</AlertDialogTitle>
-            <AlertDialogDescription>"{thread.title}" and its history will be removed from nimis.</AlertDialogDescription>
+            <AlertDialogDescription>"{thread.title}" and its history will be removed from Nimis.</AlertDialogDescription>
           </AlertDialogHeader>
           {thread.worktreePath && (
             <div className="flex items-start gap-2.5">
@@ -2497,7 +2497,7 @@ function ProjectSettings({ project }: { project: Project }) {
         <div className="flex items-center gap-6 px-4.5 py-4">
           <div className="min-w-0 flex-1">
             <div className="font-medium">Remove project</div>
-            <p className="mt-0.5 text-xs text-muted-foreground">Removes the project and its threads from nimis. Files and worktrees on disk are left alone.</p>
+            <p className="mt-0.5 text-xs text-muted-foreground">Removes the project and its threads from Nimis. Files and worktrees on disk are left alone.</p>
           </div>
           <Button variant="outline" className="text-destructive" onClick={() => setRemoving(true)}>
             Remove
@@ -2509,7 +2509,7 @@ function ProjectSettings({ project }: { project: Project }) {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Remove {project.name}?</AlertDialogTitle>
-            <AlertDialogDescription>Its threads are removed from nimis too. Nothing on disk is deleted.</AlertDialogDescription>
+            <AlertDialogDescription>Its threads are removed from Nimis too. Nothing on disk is deleted.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
@@ -2535,8 +2535,8 @@ const SETTINGS_SECTIONS = [
   { id: "voice", label: "Voice input", icon: Mic, description: "Talk into the composer. Transcribed on this computer; recordings never leave it." },
   { id: "read-aloud", label: "Read aloud", icon: Volume2, description: "Hear replies, on this computer or your phone. Spoken on this computer; replies never leave it." },
   { id: "templates", label: "Templates", icon: FileText, description: "Prompts to start threads from, and snippets to insert into replies. Saved as you change them." },
-  { id: "disk", label: "Disk", icon: HardDrive, description: "The worktrees nimis made, and the space they take." },
-  { id: "remote-access", label: "Remote access", icon: Smartphone, description: "Use nimis from your phone or another computer. Changes apply at once." },
+  { id: "disk", label: "Disk", icon: HardDrive, description: "The worktrees Nimis made, and the space they take." },
+  { id: "remote-access", label: "Remote access", icon: Smartphone, description: "Use Nimis from your phone or another computer. Changes apply at once." },
 ] as const;
 
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]["id"];
@@ -2693,7 +2693,7 @@ function SettingsView({
               <SettingRow
                 id="resume-on-launch"
                 title="Resume interrupted threads"
-                description="Threads that were working when nimis quit carry on when it starts."
+                description="Threads that were working when Nimis quit carry on when it starts."
                 details={
                   <>
                     <p>Also threads waiting on background tasks the quit ended. They carry on without waiting for a message.</p>
@@ -2856,7 +2856,7 @@ function SettingsView({
               id="auto-settle-merged"
               title="Settle threads when their PRs are done"
               description="Once every PR a thread is implementing is merged or closed and the thread is idle."
-              details="PRs a thread is only reviewing don't count. nimis checks linked issues and PRs with your gh login every minute (every 20 seconds while a PR's checks run) and after each turn. Linking a PR that's already merged doesn't settle a thread. A thread's right-click menu can turn this on or off for that thread alone."
+              details="PRs a thread is only reviewing don't count. Nimis checks linked issues and PRs with your gh login every minute (every 20 seconds while a PR's checks run) and after each turn. Linking a PR that's already merged doesn't settle a thread. A thread's right-click menu can turn this on or off for that thread alone."
               compact
             >
               <Checkbox id="auto-settle-merged" checked={draft.autoSettleMerged} onCheckedChange={(v) => set("autoSettleMerged", v === true)} />
@@ -2869,7 +2869,7 @@ function SettingsView({
                 <>
                   <p>
                     For PRs a thread is implementing (opened from its branch, or marked as implementing): when checks fail, a reviewer requests changes, new review
-                    comments arrive or the base branch moves on and conflicts, nimis sends the thread a message about it. Each message starts a turn.
+                    comments arrive or the base branch moves on and conflicts, Nimis sends the thread a message about it. Each message starts a turn.
                   </p>
                   <p>Checks, reviews and conflicts show on linked PRs either way, and when this is off a new conflict calls you over to the thread.</p>
                 </>
@@ -2883,7 +2883,7 @@ function SettingsView({
               id="jira-site"
               title="Jira site"
               description="Where tickets open, and what recognizes keys like ABC-123."
-              details="Filled in from the first Atlassian link nimis sees."
+              details="Filled in from the first Atlassian link Nimis sees."
             >
               <Input
                 id="jira-site"
@@ -2909,7 +2909,7 @@ function SettingsView({
                 id="alert-notify"
                 title="Show a notification"
                 description="While you're in another app. Approvals can be answered from it."
-                details="An approval's has Allow and Deny (Deny and Open when it can't show the whole call); a question's and the others have Open. Click one to open its thread; it goes once you open the thread in nimis."
+                details="An approval's has Allow and Deny (Deny and Open when it can't show the whole call); a question's and the others have Open. Click one to open its thread; it goes once you open the thread in Nimis."
                 compact
               >
                 <Checkbox id="alert-notify" checked={draft.alertNotify} onCheckedChange={(v) => set("alertNotify", v === true)} />
@@ -2998,7 +2998,7 @@ function SettingsView({
               >
                 <Input
                   id="voice-vocabulary"
-                  placeholder="nimis, Tailwind, shadcn, SQLite"
+                  placeholder="Nimis, Tailwind, shadcn, SQLite"
                   value={draft.voiceVocabulary}
                   onChange={(e) => set("voiceVocabulary", e.target.value)}
                 />
@@ -3022,7 +3022,7 @@ function SettingsView({
                 <>
                   <p>
                     Kokoro, a small open speech model, speaks replies on this computer, and the device you're on plays them, so a phone keeps playing with its screen
-                    locked. The first time you read a reply or turn on automatic reading, nimis downloads the model (350 MB) from GitHub. It keeps the model
+                    locked. The first time you read a reply or turn on automatic reading, Nimis downloads the model (350 MB) from GitHub. It keeps the model
                     ready while a connected device has automatic reading on. Otherwise the model unloads after 10 minutes of inactivity.
                   </p>
                   <p>Code blocks and tables are named rather than read out, links read as their text, and file paths as the file's name.</p>
@@ -3396,7 +3396,7 @@ function RelaunchCard() {
             Builds a branch and relaunches into it. Running {running.branch ?? "a detached commit"} at <code>{running.commit.slice(0, 7)}</code>.
           </>
         }
-        details="Builds nimis from the latest commit of a branch on its remote, in a separate copy, then relaunches into it. Nothing changes if the build fails, and threads that were working carry on after the relaunch."
+        details="Builds Nimis from the latest commit of a branch on its remote, in a separate copy, then relaunches into it. Nothing changes if the build fails, and threads that were working carry on after the relaunch."
       >
         <form
           className="flex gap-2"
@@ -3417,7 +3417,7 @@ function RelaunchCard() {
           {state.status === "relaunching" && <Shimmer className="text-sm">{`Relaunching into ${state.branch}…`}</Shimmer>}
           {state.status === "failed" && (
             <div className="min-w-0 flex-1">
-              <p className="font-medium text-destructive">Couldn't build {state.branch}. nimis is still running the code it was.</p>
+              <p className="font-medium text-destructive">Couldn't build {state.branch}. Nimis is still running the code it was.</p>
               <pre className="mt-1.5 max-h-48 overflow-auto rounded-md bg-muted p-2.5 font-mono text-xs whitespace-pre-wrap text-muted-foreground">{state.error}</pre>
             </div>
           )}
@@ -3427,7 +3427,7 @@ function RelaunchCard() {
                 <p>
                   <span className="font-medium">{state.branch}</span> is built at <code>{state.commit.slice(0, 7)}</code>: {state.subject}
                 </p>
-                {state.macSeal && <p>Relaunch signs this build. Only approve code you trust with nimis’s permissions.</p>}
+                {state.macSeal && <p>Relaunch signs this build. Only approve code you trust with Nimis’s permissions.</p>}
                 {state.warning && <SettingWarning className="text-xs">{state.warning}</SettingWarning>}
               </div>
               <Button onClick={() => void relaunch()} variant={state.warning ? "outline" : "default"}>

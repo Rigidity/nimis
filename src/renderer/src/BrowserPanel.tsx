@@ -346,7 +346,7 @@ export function BrowserPanel({
           state.display === "native" &&
           !showNative && (
             <PanelNotice className={NOTICE} icon={<Globe />} title={state.title || url}>
-              {elsewhere ? "This page shows on the Mac running nimis." : dragging ? "Resizing…" : "Hidden while a dialog, menu or notification is over it."}
+              {elsewhere ? "This page shows on the Mac running Nimis." : dragging ? "Resizing…" : "Hidden while a dialog, menu or notification is over it."}
             </PanelNotice>
           )
         )}

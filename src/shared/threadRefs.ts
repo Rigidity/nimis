@@ -2,11 +2,11 @@
 // (written by the backend's MCP tools, read back by the renderer to link the sender), and which
 // thread one of nimis's own tool calls was about.
 
-const SENDER_NOTE = /\n\n\(Sent by another nimis thread, id ([^\s)]+)\.\)$/;
+const SENDER_NOTE = /\n\n\(Sent by another [Nn]imis thread, id ([^\s)]+)\.\)$/;
 
 /** The message as another thread's agent sent it: its text, then a note naming the sender's id. */
 export function withSenderNote(text: string, senderId: string): string {
-  return `${text}\n\n(Sent by another nimis thread, id ${senderId}.)`;
+  return `${text}\n\n(Sent by another Nimis thread, id ${senderId}.)`;
 }
 
 /** A message's text without the note withSenderNote added, and the sender's id; null if it has no such note. */

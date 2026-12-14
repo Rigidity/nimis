@@ -67,7 +67,7 @@ export function findCodex(env: NodeJS.ProcessEnv = process.env): string | null {
 /** The app server as a child process of nimis, working in `cwd`. */
 export function processTransport(cwd: string): CodexTransport {
   const binary = findCodex();
-  if (!binary) throw new Error("Codex isn't installed: nimis looks for the Codex app, or the codex command.");
+  if (!binary) throw new Error("Codex isn't installed: Nimis looks for the Codex app, or the codex command.");
   const child: ChildProcessByStdio<Writable, Readable, Readable> = spawn(binary, ["app-server"], { cwd, stdio: ["pipe", "pipe", "pipe"] });
   let stderr = "";
   child.stderr.on("data", (chunk: Buffer) => {
@@ -115,7 +115,7 @@ export class CodexConnection {
   private nextId = 1;
   private pending = new Map<number, Pending>();
   private requestHandler: RequestHandler = async (method) => {
-    throw new CodexRpcError(`nimis doesn't handle ${method}`, -32601);
+    throw new CodexRpcError(`Nimis doesn't handle ${method}`, -32601);
   };
   private notificationHandler: NotificationHandler = () => {};
   private closedWith: Error | null | undefined;
@@ -135,7 +135,7 @@ export class CodexConnection {
   /** Starts the session: what nimis is, and that it uses the experimental API (for nimis's own tools). */
   async initialize(): Promise<void> {
     await this.request("initialize", {
-      clientInfo: { name: "nimis", title: "nimis", version: "1.0.0" },
+      clientInfo: { name: "nimis", title: "Nimis", version: "1.0.0" },
       capabilities: { experimentalApi: true },
     });
     this.notify("initialized");

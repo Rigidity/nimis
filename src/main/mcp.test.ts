@@ -171,7 +171,7 @@ describe("nimis MCP server", () => {
     warn.mockRestore();
     expect(tools.find((tool) => tool.name === "get_thread")).toMatchObject({ inputSchema: { required: ["threadId"] }, annotations: { readOnlyHint: true } });
     expect(tools.find((tool) => tool.name === "interrupt_thread")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
-    expect(client.getInstructions()).toMatch(/nimis is the app running this session/);
+    expect(client.getInstructions()).toMatch(/Nimis is the app running this session/);
 
     const result = (await client.callTool({ name: "current_thread", arguments: {} })) as { content: { text: string }[] };
     expect(JSON.parse(result.content[0].text)).toMatchObject({ id: t.self, you: true });
@@ -336,7 +336,7 @@ describe("steering threads", () => {
     expect(thread).toMatchObject({ workspace: "worktree", permissionMode: "default", effort: "low", titleSource: "auto" });
     expect(thread.worktreePath).toBeTruthy();
     // It says who sent it, so the new thread (and the user) can tell it isn't the user's.
-    expect(t.userTexts(created.id)).toEqual([`Fix the flaky test\n\n(Sent by another nimis thread, id ${t.self}.)`]);
+    expect(t.userTexts(created.id)).toEqual([`Fix the flaky test\n\n(Sent by another Nimis thread, id ${t.self}.)`]);
 
     expect(await t.fails("create_thread", { watch: [], prompt: "x", project: "nope" })).toMatch(/No project/);
     // Without a model or effort, the user's defaults.
@@ -421,13 +421,13 @@ describe("steering threads", () => {
     expect(await t.fails("send_message", { threadId: second, text: "\n" })).toMatch(/empty/);
     expect(await t.call("send_message", { threadId: second, text: "run the tests" })).toBe("Sent.");
     await waitFor(() => t.statusOf(second) === "idle" && t.results(second).length === 2, "the second turn");
-    expect(t.userTexts(second).at(-1)).toBe(`run the tests\n\n(Sent by another nimis thread, id ${t.self}.)`);
+    expect(t.userTexts(second).at(-1)).toBe(`run the tests\n\n(Sent by another Nimis thread, id ${t.self}.)`);
 
     t.backend.sendMessage(second, "slow");
     expect(await t.call("send_message", { threadId: second, text: "then this" })).toMatch(/Queued/);
     expect((await t.json("get_thread", { threadId: second })).queuedMessages).toBe(1);
     // It waits in the thread's queue like the user's own would, until the turn ends.
-    expect(t.queued(second)).toEqual([`then this\n\n(Sent by another nimis thread, id ${t.self}.)`]);
+    expect(t.queued(second)).toEqual([`then this\n\n(Sent by another Nimis thread, id ${t.self}.)`]);
 
     await waitFor(() => t.statusOf(second) === "idle", "the queued turn");
     await t.backend.settleThread(second);

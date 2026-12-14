@@ -9,7 +9,7 @@ import { withAttachments } from "./attachments";
  * session's last step may have been cut off partway, so the agent is told to check before redoing it.
  */
 export const RESUME_NUDGE =
-  "nimis, the app running this session, was restarted while you were working, so your last step may have been cut off: " +
+  "Nimis, the app running this session, was restarted while you were working, so your last step may have been cut off: " +
   "a tool call may not have finished, or may have finished without you seeing its result. " +
   "Check the current state before repeating anything, then carry on where you left off.";
 
@@ -30,8 +30,8 @@ export interface RelaunchRecord {
  */
 export function relaunchedNote(r: RelaunchRecord, fellBack: boolean): string {
   const intro = "The restart was the relaunch you asked for with relaunch_nimis, which the user approved.";
-  if (!fellBack) return `${intro} nimis is now running ${r.label}.`;
-  return `${intro} But ${r.label} didn't start, so nimis started the code it ran before again; the launcher's output is in ${r.log}. Tell the user, and don't relaunch again before finding out why.`;
+  if (!fellBack) return `${intro} Nimis is now running ${r.label}.`;
+  return `${intro} But ${r.label} didn't start, so Nimis started the code it ran before again; the launcher's output is in ${r.log}. Tell the user, and don't relaunch again before finding out why.`;
 }
 
 /** What kind of background task a task type is, as the resume note names it. */
@@ -50,7 +50,7 @@ function taskKind(type: TaskType | undefined): string {
 export function lostTasksNote(tasks: LostTask[], turnEnded: boolean): string {
   const list = tasks.map((t) => `- ${t.description} (${taskKind(t.type)}, task ${t.id})${t.command ? `: \`${t.command}\`` : ""}`).join("\n");
   return turnEnded
-    ? "nimis, the app running this session, was restarted after your last turn ended. That ended the background work this session was running, " +
+    ? "Nimis, the app running this session, was restarted after your last turn ended. That ended the background work this session was running, " +
         `so it won't finish or report back:\n${list}\n` +
         "Check what each was doing or waiting on, and start again any that are still needed. If none are, say so briefly."
     : `${RESUME_NUDGE}\n\nThe restart also ended the background work this session was running, so it won't finish or report back:\n${list}\n` +

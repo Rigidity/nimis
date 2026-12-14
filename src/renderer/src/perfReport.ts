@@ -160,7 +160,7 @@ export function processTallies(samples: PerfProcess[][]): ProcessTally[] {
 
 /** A plain-text report of the summary, to paste into a thread. */
 export function reportText(s: PerfSummary, data: Pick<PerfData, "timesListeners" | "framesSupported">, context: string): string {
-  const lines: string[] = [`nimis performance report: last ${s.seconds} s. ${context}`, ""];
+  const lines: string[] = [`Nimis performance report: last ${s.seconds} s. ${context}`, ""];
   const ms = (n: number) => `${Math.round(n)} ms`;
 
   lines.push("## Long frames (50 ms+) in the window's page");

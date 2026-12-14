@@ -165,7 +165,7 @@ describe("CodexRunner", () => {
       await tick();
       const input = server.last("turn/start")!.input as { text: string }[];
       expect(input).toHaveLength(2);
-      expect(input[0]!.text).toMatch(/^From nimis: the instructions nimis gives you have changed/);
+      expect(input[0]!.text).toMatch(/^From Nimis: the instructions Nimis gives you have changed/);
       expect(input[0]!.text).toContain(ASSISTANT_INSTRUCTIONS);
       expect(input[1]!.text).toBe("hi");
       expect(stale.recorded).toEqual([current]);

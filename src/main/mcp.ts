@@ -109,7 +109,7 @@ const TOOLS = {
   }),
 
   list_projects: def({
-    description: "Lists nimis's projects (git repositories): id, name, path, and how many active (unsettled) threads each has.",
+    description: "Lists Nimis's projects (git repositories): id, name, path, and how many active (unsettled) threads each has.",
     shape: {},
     readOnly: true,
     run: ({ backend }) => {
@@ -126,7 +126,7 @@ const TOOLS = {
 
   add_project: def({
     description:
-      "Adds a git repository on this Mac as a nimis project, so threads can run in it, and returns it. Takes its folder's full path (~ for the home folder). A repository that's already a project is returned as it is. For when the user asks to add one; the phone they may be using has no folder picker.",
+      "Adds a git repository on this Mac as a Nimis project, so threads can run in it, and returns it. Takes its folder's full path (~ for the home folder). A repository that's already a project is returned as it is. For when the user asks to add one; the phone they may be using has no folder picker.",
     shape: { path: z.string().describe("The repository's folder: an absolute path, or one starting with ~/.") },
     run: async ({ backend }, args) => {
       const project = await backend.addProject(args.path);
@@ -136,7 +136,7 @@ const TOOLS = {
 
   list_threads: def({
     description:
-      "Lists nimis threads, newest activity first: id, title, project, status (idle, running, awaiting-approval, error, creating, setting-up), branch, links, and the id of the thread that started it through create_thread (startedBy), if one did. Settled threads (ones the user is done with) are left out unless includeSettled is true.",
+      "Lists Nimis threads, newest activity first: id, title, project, status (idle, running, awaiting-approval, error, creating, setting-up), branch, links, and the id of the thread that started it through create_thread (startedBy), if one did. Settled threads (ones the user is done with) are left out unless includeSettled is true.",
     shape: {
       project: z.string().optional().describe("Only this project's threads (its id or name)."),
       includeSettled: z.boolean().optional().describe("Include settled threads too."),
@@ -177,14 +177,14 @@ const TOOLS = {
 
   create_thread: def({
     description:
-      "Starts a new thread: a separate coding agent session that works on `prompt` on its own, by default in a new git worktree and branch. Its permission mode can't allow more than this thread's own; without one it gets the user's default, lowered to this thread's if that's higher. Returns its id. With `watch`, nimis messages you when it has the news you chose, so there's no need to poll it with get_thread. It spends the user's usage like any session, so start one only when the work calls for it.",
+      "Starts a new thread: a separate coding agent session that works on `prompt` on its own, by default in a new git worktree and branch. Its permission mode can't allow more than this thread's own; without one it gets the user's default, lowered to this thread's if that's higher. Returns its id. With `watch`, Nimis messages you when it has the news you chose, so there's no need to poll it with get_thread. It spends the user's usage like any session, so start one only when the work calls for it.",
     shape: {
       prompt: z.string().describe("The first message: what the new thread should do. Make it self-contained; the new thread can't see this one."),
       watch: watchEvents.describe(
-        `Required: what you want to hear about it. nimis messages you (after your current turn, news at once together) when it has news of these kinds: ${watchKinds}. [] watches nothing (use get_thread to check on it). Change it later with watch_thread or unwatch_thread.`,
+        `Required: what you want to hear about it. Nimis messages you (after your current turn, news at once together) when it has news of these kinds: ${watchKinds}. [] watches nothing (use get_thread to check on it). Change it later with watch_thread or unwatch_thread.`,
       ),
       project: z.string().optional().describe("The project (id or name) to start it in. Defaults to this thread's project."),
-      title: z.string().optional().describe("Optional short suggestion. nimis may shorten or refresh it. Omit to let nimis name the thread."),
+      title: z.string().optional().describe("Optional short suggestion. Nimis may shorten or refresh it. Omit to let Nimis name the thread."),
       exactTitle: z.boolean().optional().describe("Only set true when the user explicitly specified the exact title. This disables automatic naming for this thread."),
       workspace: z
         .enum(["worktree", "local"])
@@ -241,7 +241,7 @@ const TOOLS = {
 
   watch_thread: def({
     description:
-      "Watches another thread, or changes what you watch it for: nimis sends you a message when it has news of the kinds you choose. News from several threads at once comes as one message, and waits until your current turn ends. A thread can't watch one that already hears about it.",
+      "Watches another thread, or changes what you watch it for: Nimis sends you a message when it has news of the kinds you choose. News from several threads at once comes as one message, and waits until your current turn ends. A thread can't watch one that already hears about it.",
     shape: { threadId: threadIdArg, events: watchEvents.min(1).describe(`The kinds of news to hear, in place of any you watched it for before: ${watchKinds}.`) },
     run: ({ backend, self }, args) => {
       const target = mustThread(backend, args.threadId);
@@ -262,7 +262,7 @@ const TOOLS = {
 
   answer_approval: def({
     description:
-      'Allows or denies a tool call another thread is waiting to have approved, as the user would, or dismisses its questions (allow: false). Only for a thread you watch for "needs-input"; get_thread lists what it\'s waiting for, by id. Allow only what the user would want, given what they asked for: you answer for them, and they see that you did. Some you can only deny, leaving them to the user: ones the user\'s ask rules or hooks asked about, ones that leave or widen a sandbox, Claude Code\'s safety checks (such as removing a top-level path or writing its settings), and relaunching nimis.',
+      'Allows or denies a tool call another thread is waiting to have approved, as the user would, or dismisses its questions (allow: false). Only for a thread you watch for "needs-input"; get_thread lists what it\'s waiting for, by id. Allow only what the user would want, given what they asked for: you answer for them, and they see that you did. Some you can only deny, leaving them to the user: ones the user\'s ask rules or hooks asked about, ones that leave or widen a sandbox, Claude Code\'s safety checks (such as removing a top-level path or writing its settings), and relaunching Nimis.',
     shape: {
       threadId: z.string().describe("The id of the thread whose approval it is."),
       approvalId: z.string().describe("The approval's id, from the news about it or get_thread's waitingFor."),
@@ -296,7 +296,7 @@ const TOOLS = {
       "Sends a phone notification when the user may be away. Surface blockers and decisions promptly, or report completion of work they requested. Skip routine progress and duplicate acknowledgments. Only the assistant has this.",
     shape: {
       message: z.string().min(1).max(1000).describe(
-        "They may hear this without the title. Lead with the project and task, then give the outcome or ask for the decision in one or two sentences. Keep related news together. Link PRs by descriptive title with the number last. For example, “In nimis, phone pairing needs a new code. Can you open Settings?”",
+        "They may hear this without the title. Lead with the project and task, then give the outcome or ask for the decision in one or two sentences. Keep related news together. Link PRs by descriptive title with the number last. For example, “In Nimis, phone pairing needs a new code. Can you open Settings?”",
       ),
       title: z.string().max(80).optional().describe("The project and task in a few words."),
       priority: z.enum(NOTIFY_PRIORITIES).optional().describe('"high" for something that needs them soon, "low" for news that can wait. Default "default".'),
@@ -335,7 +335,7 @@ const TOOLS = {
 
   settle_thread: def({
     description:
-      "Settles a thread the work is done with: its session stops (cutting off a turn in progress) and it moves to its project's settled threads, which nimis may clean up later. Settling the calling thread takes effect once its current turn ends.",
+      "Settles a thread the work is done with: its session stops (cutting off a turn in progress) and it moves to its project's settled threads, which Nimis may clean up later. Settling the calling thread takes effect once its current turn ends.",
     shape: { threadId: optionalThreadIdArg },
     destructive: true,
     run: async ({ backend, self }, args) => {
@@ -362,18 +362,18 @@ const TOOLS = {
   }),
 
   rename_thread: def({
-    description: "Renames a thread. nimis then stops naming it automatically. An empty title hands naming back to nimis.",
+    description: "Renames a thread. Nimis then stops naming it automatically. An empty title hands naming back to Nimis.",
     shape: { threadId: optionalThreadIdArg, title: z.string().describe("The new title.") },
     run: async ({ backend, self }, args) => {
       const target = mustThread(backend, args.threadId ?? self);
       await backend.renameThread(target.id, args.title);
-      return args.title.trim() ? "Renamed." : "nimis will name it again.";
+      return args.title.trim() ? "Renamed." : "Nimis will name it again.";
     },
   }),
 
   link: def({
     description:
-      'Links a GitHub issue or PR, or a Jira ticket, to a thread, saying whether the thread is implementing it or reviewing it. Takes a URL, "owner/repo#12", "#12" (in the project\'s GitHub repository) or a Jira key. nimis links much of this on its own; use this for what it missed or got wrong. Linking one that was removed brings it back.',
+      'Links a GitHub issue or PR, or a Jira ticket, to a thread, saying whether the thread is implementing it or reviewing it. Takes a URL, "owner/repo#12", "#12" (in the project\'s GitHub repository) or a Jira key. Nimis links much of this on its own; use this for what it missed or got wrong. Linking one that was removed brings it back.',
     shape: {
       target: z.string().describe("A GitHub issue or PR URL, owner/repo#12, #12, a Jira URL or a Jira key like ABC-123."),
       role: role.optional().describe("What the thread does with it. A new link defaults to implementing; an existing one keeps its role."),
@@ -386,7 +386,7 @@ const TOOLS = {
   }),
 
   unlink: def({
-    description: "Removes a link from a thread. nimis won't link it again on its own.",
+    description: "Removes a link from a thread. Nimis won't link it again on its own.",
     shape: { link: linkArg, threadId: optionalThreadIdArg },
     run: async ({ backend, self }, args) => {
       const threadId = args.threadId ?? self;
@@ -397,7 +397,7 @@ const TOOLS = {
   }),
 
   set_link_role: def({
-    description: "Changes whether a thread is implementing or reviewing one of its links. nimis's own detection then leaves that link alone.",
+    description: "Changes whether a thread is implementing or reviewing one of its links. Nimis's own detection then leaves that link alone.",
     shape: { link: linkArg, role, threadId: optionalThreadIdArg },
     run: async ({ backend, self }, args) => {
       const threadId = args.threadId ?? self;
@@ -409,7 +409,7 @@ const TOOLS = {
 
   get_usage: def({
     description:
-      "Shows each provider's plan usage limits (how much of each is used and when it resets) as last reported, the weekly usage at which the user has nimis stop a provider's threads (if they set one), and what the calling thread has cost so far. With an API key there are no plan limits, only cost.",
+      "Shows each provider's plan usage limits (how much of each is used and when it resets) as last reported, the weekly usage at which the user has Nimis stop a provider's threads (if they set one), and what the calling thread has cost so far. With an API key there are no plan limits, only cost.",
     shape: {},
     readOnly: true,
     run: ({ backend, self }) => {
@@ -441,13 +441,13 @@ const TOOLS = {
 
   relaunch_nimis: def({
     description:
-      "Restarts nimis, the app running every thread, to try a change to nimis itself on the real app (or the user's phone). Only when the user wants that. " +
-      "`worktree`: run the branch checked out in that nimis checkout, as committed (commit first). `branch`: run a branch as it is on nimis's remote. Neither: restart on the current code. " +
-      "Other code is built first (minutes); a failed build changes nothing and returns the error. Then the user is asked to approve; if they do, every session stops and this turn carries on in the new nimis, told what it runs. " +
+      "Restarts Nimis, the app running every thread, to try a change to Nimis itself on the real app (or the user's phone). Only when the user wants that. " +
+      "`worktree`: run the branch checked out in that Nimis checkout, as committed (commit first). `branch`: run a branch as it is on Nimis's remote. Neither: restart on the current code. " +
+      "Other code is built first (minutes); a failed build changes nothing and returns the error. Then the user is asked to approve; if they do, every session stops and this turn carries on in the new Nimis, told what it runs. " +
       'branch "main" goes back to the usual build.',
     shape: {
-      worktree: z.string().optional().describe("A nimis checkout on this Mac (a full path, or one starting with ~/) whose checked-out branch to build and run."),
-      branch: z.string().optional().describe('A branch of nimis on its remote to build and run, like "main".'),
+      worktree: z.string().optional().describe("A Nimis checkout on this Mac (a full path, or one starting with ~/) whose checked-out branch to build and run."),
+      branch: z.string().optional().describe('A branch of Nimis on its remote to build and run, like "main".'),
     },
     destructive: true,
     run: ({ backend, self, call }, args) => {
@@ -463,7 +463,7 @@ const TOOLS = {
 export type NimisToolName = keyof typeof TOOLS;
 
 const INSTRUCTIONS =
-  "nimis is the app running this session: it runs coding agent threads (Claude Code and others) for the user, each usually in its own git worktree. These tools let you see and steer the user's other threads (list, read, start, message, watch, answer their approvals and questions, stop, settle, rename), add projects, relaunch nimis (to try a change to nimis itself), and link the GitHub issues and PRs and Jira tickets a thread is implementing or reviewing. Threads are named by id; current_thread gives yours.";
+  "Nimis is the app running this session: it runs coding agent threads (Claude Code and others) for the user, each usually in its own git worktree. These tools let you see and steer the user's other threads (list, read, start, message, watch, answer their approvals and questions, stop, settle, rename), add projects, relaunch Nimis (to try a change to Nimis itself), and link the GitHub issues and PRs and Jira tickets a thread is implementing or reviewing. Threads are named by id; current_thread gives yours.";
 
 /** nimis's tools for the thread `threadId`'s session. */
 export function nimisMcp(backend: Backend, threadId: string, inspectOnly = false): NimisMcp {
@@ -488,7 +488,7 @@ export function nimisMcp(backend: Backend, threadId: string, inspectOnly = false
     }),
     call: async (name, input, call = {}) => {
       const d: ToolDef<z.ZodRawShape> = TOOLS[name];
-      if (inspectOnly && !d.readOnly) return errorResult("Goal workers may only inspect nimis.");
+      if (inspectOnly && !d.readOnly) return errorResult("Goal workers may only inspect Nimis.");
       const parsed = z.object(d.shape).safeParse(input);
       if (!parsed.success) return errorResult(z.prettifyError(parsed.error));
       return runTool(d, caller(call), parsed.data);
