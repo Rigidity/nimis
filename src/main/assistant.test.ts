@@ -36,7 +36,6 @@ describe("assistant shipping instructions", () => {
     expect(shipping).toContain("same worker take a fresh critical look at the full diff");
     expect(shipping).toContain("Fix findings, retest and review the full updated diff again until clear");
     expect(shipping).toContain("Never count this self-review as independent");
-    expect(shipping).toContain("before waiting for checks or approvals");
     expect(shipping).toContain("Reassess the full change on every head");
     expect(shipping).toContain("Only small, clearly low-risk changes need self-review alone");
     expect(shipping).toContain("Require independent review for substantial changes, elevated risk or uncertain risk");
@@ -66,13 +65,41 @@ describe("assistant shipping instructions", () => {
     expect(shipping).toContain("hold the merge and report the blocker");
   });
 
-  it("keeps shipping opt-in, revocable and gated on the current reviewed SHA", () => {
+  it("frees the implementer to fix findings while approval is pending", () => {
+    expect(shipping).toMatch(/tested head SHA.*end its turn immediately after each pass/);
+    expect(shipping).toContain("Never have it wait for CI, feedback or approvals");
+    expect(shipping).toContain("Start required independent review without waiting for checks or approvals");
+    expect(shipping).toContain("interrupt that wait first and check for queued fixes before sending more");
+    expect(shipping).not.toMatch(/have the (?:original )?worker wait for/i);
+  });
+
+  it("tracks linked PR changes without treating watch events or silence as clearance", () => {
+    expect(shipping).toContain("preserve existing watches and add pr, pr-ci and pr-review where supported");
+    expect(shipping).toContain("Verify the intended PR is linked to the implementer");
+    expect(shipping).toContain("Check live PR state with gh at handoff and on each update");
+    expect(shipping).toContain("Silence or a green rollup never proves required checks or approvals");
+    expect(shipping).toContain("use a separate watched read-only thread for bounded, spaced live status checks");
+    expect(shipping).toContain("Recheck live on return and continue as needed while pending");
+    expect(shipping).toContain("If reliable tracking or verification is unavailable, hold the merge");
+  });
+
+  it("keeps shipping opt-in and binds both authorization and the final worker check to the reviewed target", () => {
     expect(instructions).toContain("Requests to implement, open a PR or review alone don't authorize merging");
     expect(instructions).toContain('On "stop shipping", withdraw permission for all affected unmerged work');
     expect(shipping).toContain("Neither kind of review replaces required human review");
-    expect(shipping).toContain("every required review is clear for the live PR base and exact head SHA, with passing checks and current approvals");
+    expect(shipping).toContain("Verify all required reviews are clear, checks passing and approvals current");
+    expect(shipping).toContain("idle with no queued messages");
+    expect(shipping).toContain("merge only that repository, PR number, base branch, base SHA and head SHA");
+    expect(shipping).toContain("worker to recheck all five against the live PR and verify checks, approvals and protections immediately before merging");
     expect(shipping).toContain("Require a head match at merge time with protections intact");
-    expect(shipping).toMatch(/changed head voids the go-ahead.*Repeat full review, tests, checks and approval verification.*require fresh authorization/);
+  });
+
+  it("invalidates permission on a retarget, base advance or head change", () => {
+    expect(shipping).toContain("stop and report any mismatch or unverifiable state");
+    expect(shipping).toContain("Retargeting or a change to either SHA voids authorization even if the head is unchanged");
+    expect(shipping).toContain("Repeat full review against the current base, affected tests and checks, and approval verification");
+    expect(shipping).toContain("For a changed head repeat all tests and checks. In every case require fresh authorization");
+    expect(instructions).toContain("same repository, PR, base branch, base SHA, head SHA, scope and unchanged inputs");
   });
 });
 
