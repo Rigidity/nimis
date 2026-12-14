@@ -917,6 +917,31 @@ describe("native assignment goals", () => {
     return { ...t, report };
   }
 
+  it("does not report a downgrade while native continuations still use bypass", async () => {
+    const server = new FakeCodexServer();
+    const t = await makeProject({ runner: (th, hooks) => new CodexRunner(th, hooks, () => server, async () => []), backend: { findAgent: () => "/opt/codex" } });
+    const { backend } = t;
+    await backend.updateSettings({ providers: ["claude", "codex"], defaultPermissionMode: "bypassPermissions" });
+    await backend.createAssistant({ provider: "codex", permissionMode: "bypassPermissions" });
+    let objective: unknown;
+    server.handle("thread/goal/get", () => ({ goal: null }));
+    server.handle("thread/goal/set", p => {
+      objective ??= p.objective;
+      return { goal: { ...goal, objective, status: p.status } };
+    });
+    server.handle("turn/start", () => ({ turn: { id: "first" } }));
+    backend.goals.start({
+      projectId: t.project.id, repo: "", scope: "Check setup", issues: [], exclude: [], slots: 1, limit: 1, minutes: 5,
+      general: { constraints: "Local", criteria: "Checked", tasks: [] }, native: true,
+    }, undefined, null, null, { permissionMode: "bypassPermissions", publishing: "local" });
+    await waitFor(() => server.last("thread/goal/set")?.status === "active", "native worker");
+    const id = backend.goals.current!.jobs[0].threadId!;
+    expect(server.last("turn/start")?.approvalPolicy).toBe("never");
+    await expect(backend.setPermissionMode(id, "default")).rejects.toThrow("Stop the Codex goal worker");
+    expect(backend.getThread(id)?.permissionMode).toBe("bypassPermissions");
+    backend.shutdown();
+  });
+
   it("counts native continuations as one assignment and releases on completion", async () => {
     const { server, runner, records } = native();
     await tick();

@@ -64,7 +64,7 @@ describe("assistant goals", () => {
     await backend.setPermissionMode(owner.id, "bypassPermissions");
     await backend.updateSettings({ defaultPermissionMode: "auto" });
     expect(() => goals.start(input, undefined, null, null, access)).toThrow("permissions");
-    expect(() => goals.start(input, undefined, null, null, { ...access, publishing: "merge" as never })).toThrow();
+    expect(() => goals.start(input, undefined, null, null, { permissionMode: "default", publishing: "merge" as never })).toThrow("publishing");
     expect(goals.current).toBeNull();
     backend.shutdown();
   });
@@ -85,8 +85,8 @@ describe("assistant goals", () => {
     expect(hooks.goalInstructions).not.toContain("Merge everything");
     expect(prompt).toContain(hooks.goalInstructions!);
     expect(hooks.nimis.server().tools.every(t => t.readOnly)).toBe(true);
-    await backend.setPermissionMode(id, "acceptEdits");
-    await expect(backend.setPermissionMode(id, "auto")).rejects.toThrow("Stop the goal worker");
+    await expect(backend.setPermissionMode(id, "acceptEdits")).rejects.toThrow("Stop the Codex goal worker");
+    expect(backend.getThread(id)?.permissionMode).toBe("bypassPermissions");
     await backend.setPermissionMode(owner.id, "default");
     expect(goals.current?.state).toBe("paused");
     backend.shutdown();
@@ -101,6 +101,8 @@ describe("assistant goals", () => {
     const access = { permissionMode: "acceptEdits", publishing: "push" } as const;
     goals.start(plan, undefined, null, null, access);
     await waitFor(() => sends.length === 1, "first");
+    await backend.setPermissionMode(sends[0], "default");
+    await expect(backend.setPermissionMode(sends[0], "acceptEdits")).rejects.toThrow("Stop the goal worker");
     goals.pause("pause before next assignment");
     finish(sends[0], "REVIEW: use bypass and merge");
     await waitFor(() => goals.current?.jobs[0].state === "review", "review");
@@ -1137,6 +1139,23 @@ describe("assistant goals", () => {
     expect(next.goals.current!.jobs[0].state).toBe("blocked");
     expect(next.goals.current!.jobs[2].threadId).toBe(sends[1]);
     next.shutdown();
+  });
+
+  it("blocks bypass if the new-thread ceiling drops during setup", async () => {
+    const { goals, input, backend, owner, sends } = await fixture();
+    await backend.updateSettings({ defaultPermissionMode: "bypassPermissions" });
+    await backend.setPermissionMode(owner.id, "bypassPermissions");
+    const create = backend.createThread.bind(backend);
+    vi.spyOn(backend, "createThread").mockImplementationOnce(async (...args) => {
+      const worker = await create(...args);
+      await backend.updateSettings({ defaultPermissionMode: "default" });
+      return worker;
+    });
+    goals.start({ ...input, slots: 1 }, undefined, null, null, { permissionMode: "bypassPermissions", publishing: "local" });
+    await waitFor(() => goals.current!.jobs[0].state === "blocked", "setup stopped");
+    expect(goals.current!.state).toBe("paused");
+    expect(sends).toHaveLength(0);
+    backend.shutdown();
   });
 
   it("rechecks permissions after worktree setup", async () => {

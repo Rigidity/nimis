@@ -162,7 +162,8 @@ export type TranscriptReader = (thread: Pick<Thread, "provider" | "sessionId" | 
  * What nimis tells a session on top of its agent's own instructions: how the assistant works (see
  * ASSISTANT_INSTRUCTIONS), and where a fork works now (see forkPrompt).
  */
-export function sessionPrompt(thread: Pick<Thread, "cwd" | "branch" | "forkedFrom" | "assistant">): string | undefined {
+export function sessionPrompt(thread: Pick<Thread, "cwd" | "branch" | "forkedFrom" | "assistant">, goalInstructions?: string): string | undefined {
+  if (goalInstructions) return goalInstructions;
   const parts = [...(thread.assistant ? [ASSISTANT_INSTRUCTIONS] : []), ...(thread.forkedFrom ? [forkPrompt(thread, thread.forkedFrom)] : [])];
   return parts.length ? parts.join("\n\n") : undefined;
 }

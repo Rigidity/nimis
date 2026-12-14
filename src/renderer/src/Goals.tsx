@@ -17,6 +17,10 @@ function numbers(text: string) {
   });
 }
 
+function workerModeLabel(mode: PermissionMode, provider: Thread["provider"]) {
+  return provider === "codex" && mode === "auto" ? "Auto (workspace write)" : permissionModeLabel(mode);
+}
+
 const publishingLabels = {
   local: "Local only",
   push: "Push worker branch only",
@@ -182,7 +186,8 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
         <div className="grid gap-3 sm:grid-cols-2">
           <div>Worker permissions
             <OptionSelect label="Worker permissions" value={permissionMode} onChange={setPermissionMode}
-              options={PERMISSION_MODES.filter(m => m.value === permissionMode || (m.value !== "plan" && permissionWithin(m.value, ceiling)))} />
+              options={PERMISSION_MODES.filter(m => m.value === permissionMode || (m.value !== "plan" && permissionWithin(m.value, ceiling)))
+                .map(({ value }) => ({ value, label: workerModeLabel(value, assistant.provider) }))} />
           </div>
           <div>Publishing
             <OptionSelect label="Publishing" value={publishing} onChange={setPublishing}
@@ -192,6 +197,7 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
         </div>
         <p className="text-muted-foreground">Worker permissions are capped by the assistant and the new-thread default. Start a new goal to increase either limit.</p>
         {invalidMode && <p role="alert" className="text-warning">Check worker permissions. Plan mode prevents starting a goal.</p>}
+        {assistant.provider === "codex" && permissionMode === "auto" && <p>Codex can run commands in its workspace with network access without asking.</p>}
         {permissionMode === "bypassPermissions" && <p className="text-warning">Bypass lets workers run commands without approval, including outside the worktree.</p>}
         <p>{publishing === "local" ? "No pushes or pull requests." : "Only the worker’s branch on this project’s origin. No force pushes or default branch pushes."} Never merge. These instructions do not restrict shell access.</p>
         <p className="text-muted-foreground">Starts {assistant.model ?? assistant.provider} workers in new worktrees. Uses plan allowance and may continue after restart. A new goal replaces the previous report.</p>
@@ -211,7 +217,7 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
       </>}
       {goal && !editing && <>
         <p className="break-words">{goal.scope}</p>
-        <p>Worker limits · {permissionModeLabel(access.permissionMode)} · {publishingLabels[access.publishing]} · Never merge</p>
+        <p>Worker limits · {workerModeLabel(access.permissionMode, goal.provider)} · {publishingLabels[access.publishing]} · Never merge</p>
         {goal.general && <>
           <p className="break-words">Constraints · {goal.general.constraints}</p>
           <p className="break-words">Done when · {goal.general.criteria}</p>

@@ -1,5 +1,4 @@
 import type { ProviderId } from "./providers";
-
 import { leastPermissive, type PermissionMode } from "./types";
 
 // Only the human start form supplies access. Never part of a proposal.

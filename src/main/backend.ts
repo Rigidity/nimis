@@ -2960,13 +2960,14 @@ export class Backend {
       const thread = currentThread;
       // A home set up before nimis told the assistant how to work has the old briefing, which said less.
       if (thread.assistant) refreshBriefing(thread.cwd);
+      const goal = this.goals.worker(threadId) ? this.goals.current : null;
       const created: AgentRunner = (runner = this.createRunner(thread, {
         onEvent: (event) => {
           if (!thread.assistant || this.runners.get(threadId) === created) this.onAgentEvent(threadId, event);
         },
-        nimis: nimisMcp(this, threadId, !!this.goals.worker(threadId)),
-        goalInstructions: this.goals.worker(threadId) ? workerInstructions(this.goals.current!) : undefined,
-        nativeGoal: thread.provider === "codex" && this.goals.worker(threadId) && this.goals.current?.native && !thread.sessionId
+        nimis: nimisMcp(this, threadId, !!goal),
+        goalInstructions: goal ? workerInstructions(goal) : undefined,
+        nativeGoal: thread.provider === "codex" && goal?.native && !thread.sessionId
           ? engine => this.goals.engine(threadId, engine) : undefined,
         sessionInstructions: { given: this.store.sessionInstructions(threadId), record: (fingerprint) => this.store.setSessionInstructions(threadId, fingerprint) },
         requestApproval: (toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly) =>
@@ -3552,7 +3553,14 @@ export class Backend {
   }
 
   async setPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
-    if (this.goals.worker(threadId) && !permissionWithin(mode, this.mustThread(threadId).permissionMode)) throw new Error("Stop the goal worker before increasing its permissions.");
+    if (this.goals.worker(threadId)) {
+      const worker = this.mustThread(threadId);
+      if (!permissionWithin(mode, worker.permissionMode)) throw new Error("Stop the goal worker before increasing its permissions.");
+      // Codex takes policy at turn/start. Autonomous continuations can keep the
+      // old policy without ever giving us another turn/start to change it.
+      if (worker.provider === "codex" && this.runners.has(threadId) && mode !== worker.permissionMode)
+        throw new Error("Stop the Codex goal worker before changing its permissions.");
+    }
     const goal = this.goals.current;
     if (goal?.owner === threadId && !permissionWithin(goal.access?.permissionMode ?? "default", mode))
       await this.goals.stopOwned(threadId);
