@@ -356,6 +356,7 @@ export class CodexEvents {
               this.record({
                 kind: "reply",
                 blocks: [{ type: "text", text }],
+                ...(typeof item.phase === "string" && { phase: item.phase }),
                 ...(str(item.id) && { id: item.id as string }),
                 ...this.context(),
               }),
