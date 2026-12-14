@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
+import { localUrls } from "./localUrls";
 import { AttachmentList } from "./Attachments";
 import { AutoSettledRow, LinkedRow, RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
 import { ThreadNews } from "./ThreadNews";
@@ -105,6 +106,8 @@ function PendingApproval({ request, who }: { request: ApprovalRequest; who?: str
   return questions ? <QuestionForm request={request} questions={questions} who={who} /> : <Approval request={request} who={who} />;
 }
 
+const OUTPUT_LIMIT = 20_000;
+
 function ToolCall({ item, approval, live, ctx }: { item: ToolItem; approval?: ApprovalRequest; live: boolean; ctx: Ctx }) {
   const { threadId, agent: who, setToolOpen } = ctx;
   const state = toolCallState(item, !!approval, live);
@@ -113,7 +116,9 @@ function ToolCall({ item, approval, live, ctx }: { item: ToolItem; approval?: Ap
   const patch = patchText(item.name, item.input);
   const label = toolLabel(item.name);
   const images = item.result?.images ?? [];
-  const output = item.result && !item.result.isError ? item.result.text.slice(0, 20000) || (images.length ? undefined : "(no output)") : undefined;
+  const output = item.result && !item.result.isError ? item.result.text.slice(0, OUTPUT_LIMIT) || (images.length ? undefined : "(no output)") : undefined;
+  const truncated = (item.result?.text.length ?? 0) > OUTPUT_LIMIT;
+  const urls = useMemo(() => item.name === "Bash" && output ? localUrls(output, truncated) : [], [item.name, output, truncated]);
   // The thread one of nimis's own tools read, messaged, started or changed, unless it's this one.
   const named = toolThreadId(item.name, item.input, item.result?.text, item.result?.isError);
   const otherThread = named !== threadId ? named : null;
@@ -130,6 +135,15 @@ function ToolCall({ item, approval, live, ctx }: { item: ToolItem; approval?: Ap
         // An auto-rejected call is denied; its badge says so, and by what.
         status={(item.auto === "rejected" && <AutoAnsweredBadge auto="rejected" />) || (questions && questionStatus(state))}
       />
+      {urls.length > 0 && (
+        <div className="flex flex-wrap gap-1 px-3 pb-2">
+          {urls.map((url) => (
+            <Button key={url} variant="secondary" size="xs" className="max-w-full" title={`Open ${url} in this thread’s browser`} onClick={() => ctx.onOpenLocal(url)}>
+              <Globe /> Open <span className="truncate font-mono">{url}</span>
+            </Button>
+          ))}
+        </div>
+      )}
       {otherThread && <ToolThreadLine threadId={otherThread} label={item.name === "mcp__nimis__create_thread" ? "Started" : "Thread"} />}
       {item.answeredBy && <ToolThreadLine threadId={item.answeredBy} label={answeredLabel(!!questions, item.denied)} />}
       <ToolContent>
@@ -339,6 +353,7 @@ export const Timeline = memo(function Timeline({
   forks,
   onFork,
   onOpenThread,
+  onOpenLocal,
   openAgent,
   onOpenAgent,
   agentPanel,
@@ -372,6 +387,7 @@ export const Timeline = memo(function Timeline({
   forks: ForkRef[];
   /** Starts a fork after the reply at `seq`. */
   onFork: (seq: number) => void;
+  onOpenLocal: (url: string) => void;
   onOpenThread: (threadId: string) => void;
   /** The tool use id of the sub-agent whose chat is open in its panel. */
   openAgent: string | null;
@@ -434,8 +450,9 @@ export const Timeline = memo(function Timeline({
       forksAt: forksByReply(forks),
       onFork,
       onOpenThread,
+      onOpenLocal,
     };
-  }, [collapseToolCalls, toolOverrides, threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, onOpenThread, onOpenAgent, openAgent]);
+  }, [collapseToolCalls, toolOverrides, threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
 
   // The first row mounted. Opening a long thread used to build every message and tool call in it at
   // once, freezing the window for a second or more; only the latest rows go in at first, and the
@@ -588,6 +605,7 @@ type Ctx = {
   /** The forks started after each reply, by its seq. */
   forksAt: Map<number, ForkRef[]>;
   onFork: (seq: number) => void;
+  onOpenLocal: (url: string) => void;
   onOpenThread: (threadId: string) => void;
 };
 

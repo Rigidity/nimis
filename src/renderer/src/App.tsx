@@ -1672,6 +1672,12 @@ const ThreadView = memo(function ThreadView({
   };
   const showChanges = (open: boolean) => apply(showPanel(panelState, "changes", open));
   const showBrowser = (open: boolean) => apply(showPanel(panelState, "browser", open));
+  const openLocalNow = useRef((_url: string) => {});
+  openLocalNow.current = (url) => {
+    showBrowser(true);
+    void window.nimis.navigateBrowser(thread.id, { kind: "url", url }).catch(showError);
+  };
+  const onOpenLocal = useCallback((url: string) => openLocalNow.current(url), []);
   /** Opens a sub-agent's chat in its panel. Kept stable through a ref, so the memoized Timeline doesn't re-render. */
   const openSubagentNow = useRef((_toolUseId: string) => {});
   openSubagentNow.current = (toolUseId: string) => {
@@ -1920,6 +1926,7 @@ const ThreadView = memo(function ThreadView({
             forkSeqs={forkSeqs}
             forks={family?.forks ?? NO_FORKS}
             onFork={forkAt}
+            onOpenLocal={onOpenLocal}
             onOpenThread={onOpenThread}
             openAgent={openAgent}
             onOpenAgent={onOpenAgent}
