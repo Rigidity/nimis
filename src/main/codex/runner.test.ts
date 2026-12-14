@@ -54,6 +54,7 @@ function setup(
     thread?: Partial<Thread>;
     approve?: (name: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<ApprovalDecision>;
     gitDirs?: (cwd: string) => Promise<string[]>;
+    nativeGoal?: RunnerHooks["nativeGoal"];
     instructions?: RunnerHooks["sessionInstructions"];
   } = {},
 ) {
@@ -72,6 +73,7 @@ function setup(
     },
     nimis,
     sessionInstructions: options.instructions,
+    nativeGoal: options.nativeGoal,
   };
   // No git to ask by default, so a test's ticks don't race a git process.
   const runner = new CodexRunner({ ...thread, ...options.thread }, hooks, () => server, options.gitDirs ?? (async () => []));
@@ -841,5 +843,60 @@ describe("a Codex thread in the backend", () => {
     expect(t.results(created.id)).toHaveLength(1);
     expect(t.backend.getEvents(created.id).filter((e) => e.event.kind === "interrupted")).toHaveLength(1);
     t.backend.shutdown();
+  });
+});
+
+describe("native assignment goals", () => {
+  const threadId = "codex-thread";
+  const goal = { threadId, objective: "bounded", tokenBudget: 50000 };
+  function native() {
+    const report = vi.fn();
+    const t = setup({ nativeGoal: report });
+    t.server.handle("thread/goal/get", () => ({ goal: null }));
+    t.server.handle("thread/goal/set", p => ({ goal: { ...goal, status: p.status } }));
+    t.server.handle("thread/goal/clear", () => ({ cleared: true }));
+    t.server.handle("turn/start", () => ({ turn: { id: "first" } }));
+    t.runner.send({ text: goal.objective, images: [] }, "msg");
+    return { ...t, report };
+  }
+
+  it("counts native continuations as one assignment and releases on completion", async () => {
+    const { server, runner, records } = native();
+    await tick();
+    expect(server.last("thread/goal/set")).toMatchObject({ status: "active", origin: "automatic" });
+    server.notify("turn/started", { threadId, turn: { id: "first" } });
+    server.notify("item/started", { threadId, item: { type: "userMessage", clientId: "msg" } });
+    server.notify("turn/completed", { threadId, turn: { id: "first", status: "completed" } });
+    expect(records().some(e => e.kind === "turn-end")).toBe(false);
+    server.notify("turn/started", { threadId, turn: { id: "second" } });
+    server.notify("thread/goal/updated", { threadId, goal: { ...goal, status: "complete" } });
+    server.notify("turn/completed", { threadId, turn: { id: "second", status: "completed" } });
+    await tick();
+    expect(records().filter(e => e.kind === "turn-end")).toMatchObject([{ ok: true, answers: ["msg"], turns: 2 }]);
+    expect(server.count("turn/start")).toBe(1);
+    expect(server.count("thread/goal/clear")).toBe(1);
+    await runner.stop();
+  });
+
+  it("falls back once when the capability is missing", async () => {
+    const { runner, server } = setup({ nativeGoal: vi.fn() });
+    runner.send({ text: "one", images: [] }, "msg");
+    await tick();
+    expect(server.count("turn/start")).toBe(1);
+    expect(server.count("thread/goal/set")).toBe(0);
+    await runner.stop();
+  });
+
+  it("does not start an ordinary turn after an ambiguous mutation or stop", async () => {
+    const a = native();
+    a.server.handle("thread/goal/set", () => { throw new Error("refused"); });
+    await tick();
+    expect(a.exits[0]).toBeInstanceOf(Error);
+    expect(a.server.count("turn/start")).toBe(0);
+    const b = native();
+    await tick();
+    await b.runner.interrupt();
+    expect(b.server.closed).toBe(true);
+    expect(b.server.last("thread/goal/set")?.status).toBe("paused");
   });
 });

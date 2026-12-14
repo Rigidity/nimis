@@ -12,6 +12,7 @@ import { NIMIS_NOTE } from "../prActivity";
 import type { Transcript } from "../resume";
 import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResult, type ApprovalDecision, type RunnerHooks, type ToolServer, sessionPrompt } from "../runner";
 import { CodexEvents, codexInput, isObj, type Json, mcpName, rateLimitWindows, shellCommand, toolBlock } from "./events";
+import { NativeGoal } from "./goal";
 import { CodexConnection, CodexRpcError, processTransport, type TransportFactory } from "./rpc";
 
 /**
@@ -118,6 +119,31 @@ export class CodexRunner implements AgentRunner {
   /** The running turn's id, or "" between asking for a turn and Codex saying it started. */
   private turnId: string | null = null;
   private queue: Queued[] = [];
+  private goal?: NativeGoal;
+  private nativeAttempted = false;
+
+  private failGoal = (error: Error) => {
+    if (this.stopped || this.exited) return;
+    this.goal?.stop();
+    this.exit(error);
+    void this.conn?.close();
+  };
+
+  private async startGoal(item: Queued, start: () => Promise<Json>) {
+    const goal = this.goal = new NativeGoal(this.conn!, this.threadId!, this.hooks.nativeGoal!, end => {
+      if (this.stopped || this.exited) return;
+      this.goal = undefined;
+      this.emit({ type: "record", event: end });
+      this.turnId = null;
+      this.next();
+    }, this.failGoal);
+    if (!await goal.prepare(item.input.text)) this.goal = undefined;
+    if (this.exited || this.stopped) return {};
+    const reply = await start();
+    if (isObj(reply.turn) && typeof reply.turn.id === "string") goal.started(reply.turn.id);
+    if (this.goal && !this.stopped && !this.exited) await goal.activate();
+    return reply;
+  }
   private stopped = false;
   private exited = false;
   private exitedPromise: Promise<void>;
@@ -239,7 +265,7 @@ export class CodexRunner implements AgentRunner {
       this.refused.push({ input, uuid, interrupts: this.interrupts });
       return;
     }
-    if (priority === "next" && this.turnId && this.threadId && conn && !isCompactCommand(input.text)) {
+    if (!this.goal && priority === "next" && this.turnId && this.threadId && conn && !isCompactCommand(input.text)) {
       // Folded into the running turn after its current step. The turn's end waits for Codex's answer,
       // so the message is either the turn's (accepted) or sent again after it (turned down). An answer
       // that comes after a Stop already closed the message is ignored.
@@ -274,9 +300,7 @@ export class CodexRunner implements AgentRunner {
     const policy = codexPolicy(this.mode, this.writableRoots);
     const compact = isCompactCommand(item.input.text) && !item.input.images.length;
     if (compact) this.events.compactRequested = item.uuid;
-    const request = compact
-      ? conn.request("thread/compact/start", { threadId })
-      : conn.request<Json>("turn/start", {
+    const start = () => conn.request<Json>("turn/start", {
           threadId,
           clientUserMessageId: item.uuid,
           input: [...this.takeRestatement(), ...codexInput(item.input)],
@@ -286,6 +310,9 @@ export class CodexRunner implements AgentRunner {
           sandboxPolicy: policy.sandboxPolicy,
           cwd: this.thread.cwd,
         });
+    const native = !compact && !this.nativeAttempted && !this.thread.sessionId && this.hooks.nativeGoal;
+    this.nativeAttempted = true;
+    const request = compact ? conn.request("thread/compact/start", { threadId }) : native ? this.startGoal(item, start) : start();
     request.then(
       (result) => {
         const turn = isObj(result) && isObj(result.turn) ? result.turn : null;
@@ -293,6 +320,7 @@ export class CodexRunner implements AgentRunner {
       },
       (err) => {
         if (this.stopped) return;
+        if (native) return this.failGoal(err);
         // The turn never started: it ends here, failed, answering the message so it isn't sent again.
         this.events.compactRequested = null;
         this.turnId = null;
@@ -319,6 +347,7 @@ export class CodexRunner implements AgentRunner {
 
   async interrupt(): Promise<void> {
     this.interrupts++;
+    if (this.goal) return this.stop();
     if (this.held) {
       // The turn is over, waiting on steers Codex hasn't answered: it ends now, closing them.
       for (const uuid of this.steering.keys()) this.events.steered(uuid);
@@ -363,6 +392,7 @@ export class CodexRunner implements AgentRunner {
   async stop(): Promise<void> {
     if (this.stopped) return this.exitedPromise;
     this.stopped = true;
+    this.goal?.stop();
     this.cancelApprovals();
     if (this.conn) await this.conn.close();
     this.exit(null);
@@ -372,6 +402,7 @@ export class CodexRunner implements AgentRunner {
   private exit(error: Error | null): void {
     if (this.exited) return;
     this.exited = true;
+    this.goal?.stop();
     this.cancelApprovals();
     this.hooks.onExit(error);
     this.resolveExited();
@@ -386,6 +417,12 @@ export class CodexRunner implements AgentRunner {
   }
 
   private onNotification(method: string, params: unknown): void {
+    if (this.stopped || this.exited) return;
+    if (this.goal && isObj(params) && params.threadId === this.threadId) {
+      if (method === "thread/goal/updated") this.goal.update(params.goal);
+      if (method === "thread/goal/cleared") this.goal.update(null);
+      if (method === "turn/started" && isObj(params.turn) && typeof params.turn.id === "string") this.goal.started(params.turn.id);
+    }
     if (method === "turn/started" && isObj(params) && isObj(params.turn) && typeof params.turn.id === "string" && params.threadId === this.threadId) {
       this.turnStarted(params.turn.id);
     }
@@ -420,7 +457,16 @@ export class CodexRunner implements AgentRunner {
     if (this.stopped) return;
     const refused = this.refused.splice(0);
     for (const r of refused) if (r.interrupts !== this.interrupts) this.events.steered(r.uuid);
-    this.emitAll(this.events.notification("turn/completed", params));
+    const events = this.events.notification("turn/completed", params);
+    if (this.goal) {
+      this.cancelApprovals();
+      for (const event of events) {
+        if (event.type === "record" && event.event.kind === "turn-end") this.goal.completed(event.event);
+        else this.emit(event);
+      }
+      return;
+    }
+    this.emitAll(events);
     this.turnId = null;
     this.interruptPending = false;
     // Questions and approvals the turn left open are moot now.

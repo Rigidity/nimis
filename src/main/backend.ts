@@ -58,6 +58,7 @@ import {
 import { forkPoints } from "@shared/forks";
 import { publicLink, type StoredQueuedMessage, type Store, type ThreadWatch } from "./db";
 import type { WakeRequest, WakeResult } from "./wake";
+import { Goals, assignment } from "./goals";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
 import {
@@ -754,6 +755,7 @@ export class Backend {
   private images: ImageFiles | null;
   private changes: ChangeTracker;
   private scheduler: Scheduler;
+  readonly goals: Goals;
 
   constructor(
     private store: Store,
@@ -782,7 +784,29 @@ export class Backend {
     const record = store.getValue<RelaunchRecord>(RELAUNCH_KEY);
     const launchedFor = options.relauncher?.launchedFor;
     this.relaunched = record && launchedFor?.id === record.id ? { record, fellBack: launchedFor.fellBack } : null;
+    this.goals = new Goals(store, {
+      busy: id => this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.pending.has(id),
+      launch: (goal, job, check) => this.createThread({
+        projectId: goal.projectId, workspace: "worktree", permissionMode: "default",
+        title: "Issue #" + job.issue, prompt: assignment(goal, job.issue),
+        provider: goal.provider, model: goal.model ?? undefined,
+      }, goal.owner, [], check, id => {
+        job.threadId = id;
+        job.state = "working";
+        this.goals.engine(id, "Standard");
+      }),
+      stop: async id => {
+        this.pauseQueue(id, QUEUE_PAUSED.stopped);
+        if (this.setups.has(id)) {
+          await this.cancelSetup(id);
+          if (this.store.getThread(id)?.status === "creating") this.setupAborted(id);
+        } else if (this.runners.has(id)) {
+          await this.stopRunner(id);
+        }
+      },
+    });
     const resumeOnLaunch = this.getSettings().resumeOnLaunch;
+    if (!resumeOnLaunch) this.goals.pause("Resume on launch is off.");
     // Older versions kept pauses only in memory. Recover the ones still visible in the
     // thread or its last turn, leaving ordinary queued messages ready to send.
     const pauses = store.getValue<QueuePauses>(QUEUE_PAUSES_KEY);
@@ -811,6 +835,13 @@ export class Backend {
     // Sessions don't survive an app restart. A turn that was cut off waits for resumeInterrupted();
     // when it can't be resumed, it's idle and resumes on the next message.
     for (const t of store.listThreads()) {
+      // Never replay a goal assignment or an outstanding approval after a crash.
+      if (this.goals.worker(t.id)) {
+        if (isSettingUp(t.status)) this.setupCutOff(t.id, QUIT_MID_SETUP);
+        else if (isBusy(t.status)) this.cutOff(t.id, QUIT_MID_TURN);
+        this.pauseQueue(t.id, QUEUE_PAUSED.stopped);
+        continue;
+      }
       const tasks = lost[t.id]?.tasks ?? [];
       // Shown as working while it waited to be resumed for lost tasks when nimis quit or crashed: no turn was cut off.
       const waitedOnTasks = lost[t.id]?.turnEnded === true && t.status === "running";
@@ -879,6 +910,7 @@ export class Backend {
       options.scheduleTimer !== false,
     );
     void this.scheduler.runDue();
+    this.goals.wake();
     // Catch up on cleanups that came due while nimis was closed, then keep checking.
     const interval = options.sweepIntervalMs ?? SWEEP_INTERVAL_MS;
     if (interval > 0) this.scheduleSweep(0, interval);
@@ -1297,6 +1329,7 @@ export class Backend {
    */
   private stopProviderWork(stop: UsageStop): void {
     const why = describeUsageStop(stop);
+    if (this.goals.current?.provider === stop.provider) this.goals.pause(why);
     const titles = this.utilityModel().provider === stop.provider;
     for (const thread of this.store.listThreads()) {
       const id = thread.id;
@@ -1612,7 +1645,7 @@ export class Backend {
    * for the kinds of news in `watch` (none if it's empty). With `input.fork`, the thread is a fork of
    * another (see prepareFork), in that thread's project.
    */
-  async createThread(input: CreateThreadInput & { suggestedTitle?: string }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void): Promise<Thread> {
+  async createThread(input: CreateThreadInput & { suggestedTitle?: string }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, bindGoal?: (id: string) => void): Promise<Thread> {
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A thread needs a first message.");
     const settings = this.getSettings();
@@ -1675,6 +1708,7 @@ export class Backend {
       updatedAt: now,
       parentId: fromThread ?? null,
     });
+    bindGoal?.(id);
     // Watched from the start, so no news is missed.
     if (fromThread && watch.length) this.store.setWatch(fromThread, id, watch, now);
     this.emit({ type: "thread-updated", thread });
@@ -2136,6 +2170,7 @@ export class Backend {
         this.appendEvent(thread.id, { kind: "setup", stream: "info", text: "Setup script finished." });
       }
       signal.throwIfAborted();
+      if (this.goals.worker(thread.id) && this.goals.current?.state !== "active") throw new Error("Goal paused before setup finished.");
       this.startTurn(thread.id, prompt.text, prompt.uuid, 1, false, prompt.attachments);
     } catch (err) {
       if (signal.aborted) {
@@ -2677,7 +2712,9 @@ export class Backend {
         onEvent: (event) => {
           if (!thread.assistant || this.runners.get(threadId) === created) this.onAgentEvent(threadId, event);
         },
-        nimis: nimisMcp(this, threadId),
+        nimis: nimisMcp(this, threadId, !!this.goals.worker(threadId)),
+        nativeGoal: thread.provider === "codex" && this.goals.worker(threadId) && this.goals.current?.native && !thread.sessionId
+          ? engine => this.goals.engine(threadId, engine) : undefined,
         sessionInstructions: { given: this.store.sessionInstructions(threadId), record: (fingerprint) => this.store.setSessionInstructions(threadId, fingerprint) },
         requestApproval: (toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly) =>
           // The relaunch tool asks the user itself, once it knows what it would relaunch into (see relaunchApp).
@@ -2785,7 +2822,10 @@ export class Backend {
     // A finished message replaces whatever was streaming.
     if ((record.kind === "reply" && own) || record.kind === "turn-end") this.clearPartial(threadId);
     if (record.kind === "session") {
-      this.update(threadId, { sessionId: record.sessionId, ...(record.model ? { model: record.model } : {}) });
+      // A crashed native goal may continue on thread/resume before any user message.
+      // Never attach another runner to that provider session.
+      const isolated = this.goals.worker(threadId) && this.goals.current?.native && this.store.getThread(threadId)?.provider === "codex";
+      this.update(threadId, { sessionId: isolated ? null : record.sessionId, ...(record.model ? { model: record.model } : {}) });
     }
     const continuity = this.continuityMessage.get(threadId);
     if (continuity && own && record.kind === "turn-end" && (record.answers?.includes(continuity) ?? true)) {
@@ -3190,6 +3230,7 @@ export class Backend {
 
   /** `fromThread` is the thread whose agent stops it, if one does. */
   async interruptThread(threadId: string, fromThread?: string): Promise<void> {
+    if (this.goals.worker(threadId) || this.goals.current?.owner === threadId) this.goals.pause("Stopped explicitly. Check workers before resuming.");
     this.noteStoppedBy(threadId, fromThread);
     if (this.resumes.has(threadId)) {
       // Stopped before its session was resumed: there's nothing to interrupt, only the cut-off turn to close.
@@ -4237,6 +4278,7 @@ export class Backend {
   }
 
   shutdown(): void {
+    this.goals.close();
     // Background work ends with the sessions, so a thread whose turn is over but that was waiting on it,
     // or on the turn reporting it, needs the user when nimis next starts, as it would have once that
     // work was done. One waiting for a report turn is idle, not cut off mid-turn: that turn never began.
@@ -5140,6 +5182,7 @@ export class Backend {
     const thread = this.store.updateThread(id, patch);
     if (!thread) return;
     this.emit({ type: "thread-updated", thread });
+    if (patch.status && this.goals?.worker(id)) this.goals.wake();
     if (before && (isBusy(before) || isSettingUp(before)) && !isBusy(thread.status) && !isSettingUp(thread.status)) this.checkAttention(id);
   }
 

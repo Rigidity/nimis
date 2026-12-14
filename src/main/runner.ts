@@ -81,6 +81,8 @@ export interface ToolServer {
 }
 
 export interface RunnerHooks {
+  /** Only the first assignment in an isolated Codex worker can opt in. */
+  nativeGoal?: (engine: string) => void;
   onEvent(event: AgentEvent): void;
   /** Asks the user to approve a tool call; resolves with their decision. */
   requestApproval(
