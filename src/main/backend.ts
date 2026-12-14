@@ -60,7 +60,7 @@ import {
 import { forkPoints } from "@shared/forks";
 import { publicLink, type StoredQueuedMessage, type Store, type ThreadWatch } from "./db";
 import type { WakeRequest, WakeResult } from "./wake";
-import { Goals, assignment, directGoal, workerInstructions } from "./goals";
+import { Goals, assignment, directGoal, matchesGoalOrigin, workerInstructions } from "./goals";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
 import {
@@ -107,7 +107,6 @@ import {
   parseGitHubRef,
   parseLinkTarget,
   pickGitHubRepo,
-  parseGitHubRemote,
   type ToolCall,
 } from "./links";
 import { isNimisNote } from "@shared/watchNote";
@@ -591,6 +590,7 @@ export class Backend {
     restartRequested?: "available" | "claimed";
     goalRequest?: GoalRequest;
     startedGoal?: string;
+    assignment?: string;
   })[]>();
   /** Threads whose current turn the user stopped; their error result is expected, not a failure. */
   private interrupted = new Set<string>();
@@ -1772,7 +1772,7 @@ export class Backend {
     const access = bindGoal && this.goals.current?.access;
     if (access && access.target && access.publishing !== "local") {
       const target = access.target.toLowerCase();
-      if ((await originUrls(project.path)).some(url => parseGitHubRemote(url)?.toLowerCase() !== target))
+      if ((await originUrls(project.path)).some(url => !matchesGoalOrigin(url, target)))
         throw new Error("All origin fetch and push URLs must match the authorized GitHub repository.");
     }
     if (!this.store.getProject(project.id)) throw new Error("Unknown project.");
@@ -2334,7 +2334,8 @@ export class Backend {
       signal.throwIfAborted();
       this.goals.checkWorker(thread.id);
       if (this.goals.worker(thread.id) && !this.getSettings().providers.includes(thread.provider)) throw new Error("Provider disabled.");
-      this.startTurn(thread.id, prompt.text, prompt.uuid, 1, false, prompt.attachments);
+      const assignment = this.goals.worker(thread.id) ? this.goals.current?.id : undefined;
+      this.startTurn(thread.id, prompt.text, prompt.uuid, 1, false, prompt.attachments, assignment);
     } catch (err) {
       if (signal.aborted) {
         this.setupAborted(thread.id);
@@ -2476,14 +2477,22 @@ export class Backend {
   }
 
   /** Only direct UI input can authorize a restart. Schedules can also send without a fromThread. */
-  sendUserMessage(threadId: string, text: string, uploads?: AttachmentUpload[]): void {
+  sendUserMessage(threadId: string, text: string, uploads?: AttachmentUpload[]): void | Promise<void> {
     for (const message of this.pending.get(threadId) ?? []) delete message.goalRequest;
     const goal = this.goals.current;
-    if (goal && (goal.owner === threadId || goal.requestedBy === threadId) &&
-        (/^(?:\/pause-goal|stop shipping|hold shipping)$/i.test(text.trim()) ||
+    const controller = goal && (goal.owner === threadId || goal.requestedBy === threadId);
+    if (text.trim() === "/pause-goal") {
+      if (!controller || uploads?.length) throw new Error("Send /pause-goal alone to the assistant or initiating chat.");
+      return this.goals.control(goal.id, "pause", goal.revision);
+    }
+    if (controller && (goal.state === "active" || goal.state === "paused") &&
+        (/^(?:stop shipping|hold shipping)$/i.test(text.trim()) ||
          (goal.requestedBy === threadId && goal.access.publishing === "deliver"))) {
-      void this.goals.stopOwned(threadId)?.catch(error => console.warn("Could not stop goal workers", error));
-      if (text.trim() === "/pause-goal") return;
+      const stopped = this.goals.control(goal.id, "pause", goal.revision);
+      return stopped.then(() => {
+        if (/^\/goal(?:\s|$)/.test(text.trim())) throw new Error("Cancel the paused goal before starting a new one.");
+        this.deliverMessage(threadId, text, { uploads, unsnooze: true, direct: true });
+      });
     }
     if (!/^\/goal(?:\s|$)/.test(text.trim())) {
       this.deliverMessage(threadId, text, { uploads, unsnooze: true, direct: true });
@@ -2530,8 +2539,8 @@ export class Backend {
         !this.getSettings().providers.includes(thread.provider) || !goal.access.target ||
         // Only the original assignment, never background work or a follow-up
         // drained synchronously before the scheduler sees the first result.
-        this.pending.get(id)?.length !== 1 ||
-        this.store.countUserMessages(id) !== 1 || this.store.listQueue(id).length || this.hasPendingApproval(id) ||
+        this.pending.get(id)?.length !== 1 || this.pending.get(id)?.[0].assignment !== goal.id ||
+        this.store.listQueue(id).length || this.hasPendingApproval(id) ||
         [goal.owner, goal.requestedBy].some(controller => controller && (
           this.store.listQueue(controller).length || this.hasPendingApproval(controller) ||
           this.pending.get(controller)?.some(turn => turn.startedGoal !== goal.id))))
@@ -3027,7 +3036,7 @@ export class Backend {
    * Sends a message to the thread's session, starting the session if it isn't running.
    * `userMessages` is how many of the user's messages it stands for (see `pending`).
    */
-  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[]): void {
+  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], assignment?: string): void {
     const currentThread = this.mustThread(threadId);
     const stop = this.stopped(currentThread.provider);
     if (stop) {
@@ -3099,7 +3108,7 @@ export class Backend {
         this.continuityMessage.set(threadId, uuid);
       }
     }
-    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages }]);
+    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages, assignment }]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
     // Apply only at dispatch, after authorization checks and outside persisted user messages.
@@ -5722,7 +5731,7 @@ export class Backend {
     const thread = this.store.updateThread(id, patch);
     if (!thread) return;
     this.emit({ type: "thread-updated", thread });
-    if (patch.status && (this.goals?.worker(id) || this.goals?.current?.owner === id)) this.goals.wake();
+    if (patch.status && (this.goals?.worker(id) || this.goals?.current?.owner === id || this.goals?.current?.requestedBy === id)) this.goals.wake();
     if (before && (isBusy(before) || isSettingUp(before)) && !isBusy(thread.status) && !isSettingUp(thread.status)) this.checkAttention(id);
   }
 

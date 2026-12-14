@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
 import type { RunnerHooks } from "./runner";
 import * as git from "./git";
+import { matchesGoalOrigin } from "./goals";
 import { nimisMcp } from "./mcp";
 
 async function fixture(github = true, provider: "codex" | "claude" = "claude") {
@@ -114,6 +115,18 @@ describe("assistant goals", () => {
     backend.shutdown();
   });
 
+  it("checks every effective push URL against canonical GitHub destinations", async () => {
+    const { clone } = makeClone(tempDir());
+    const good = "https://github.com/acme/demo.git";
+    const extra = "https://example.org?@github.com/acme/demo.git";
+    sh(clone, "remote", "set-url", "origin", good);
+    for (const url of [good, extra]) sh(clone, "remote", "set-url", "--add", "--push", "origin", url);
+    const urls = await git.originUrls(clone);
+    expect(urls).toEqual([good, good, extra]);
+    expect(urls.map(url => matchesGoalOrigin(url, "Acme/Demo"))).toEqual([true, true, false]);
+    expect(matchesGoalOrigin("git@github.com/acme/demo.git", "acme/demo")).toBe(false);
+  });
+
   it("rejects mismatched origin URLs before setup even with a matching gh default", async () => {
     const { backend, goals, input, sends } = await fixture();
     goals.start(input, undefined, null, null, { permissionMode: "default", publishing: "deliver", target: input.repo });
@@ -123,14 +136,19 @@ describe("assistant goals", () => {
     backend.shutdown();
   });
 
-  it("denies delivery on a queued follow-up and honors project initiator revocation", async () => {
+  it.each(["/pause-goal", "please wait"])("holds project delivery and honors initiator revocation via %s", async pause => {
     const { backend, goals, input, sends, workers, finish } = await fixture();
     const t = await backend.createThread({ projectId: input.projectId, prompt: "Hi", workspace: "local", permissionMode: "default" });
     await waitFor(() => sends.includes(t.id), "agent");
     finish(t.id, "ready");
     backend.sendUserMessage(t.id, command);
-    const urls = vi.spyOn(git, "originUrls").mockResolvedValueOnce(["https://github.com/acme/demo"]);
+    const urls = vi.spyOn(git, "originUrls").mockResolvedValue(["https://github.com/acme/demo"]);
     expect((await nimisMcp(backend, t.id).call("start_goal", {})).isError).toBeFalsy();
+    const approval = workers.get(t.id)!.hooks.requestApproval("Bash", {}, "hold", undefined, new AbortController().signal);
+    await waitFor(() => goals.current?.reason.includes("Waiting for approval") === true, "initiator approval hold");
+    expect(sends).toHaveLength(2);
+    backend.resolveApproval(backend.pendingApprovals()[0].id, false);
+    await approval;
     await waitFor(() => sends.length === 3, "worker");
     urls.mockRestore();
     const id = sends[2];
@@ -147,8 +165,18 @@ describe("assistant goals", () => {
     finish(id, "REVIEW: first");
     await waitFor(() => sends.length === 5, "worker follow-up");
     expect((await status()).isError).toBe(true);
-    backend.sendUserMessage(t.id, "/pause-goal");
+    await backend.sendUserMessage(t.id, pause);
     expect(goals.current?.state).toBe("paused");
+    backend.shutdown();
+  });
+
+  it("surfaces stop failures from a chat pause", async () => {
+    const { backend, goals, input, owner, dir } = await fixture();
+    goals.start(input);
+    const restore = failSettingWrite(dir, "assistantGoal.v1");
+    await expect(backend.sendUserMessage(owner.id, "/pause-goal")).rejects.toThrow("injected write failure");
+    expect(goals.current?.state).toBe("paused");
+    restore();
     backend.shutdown();
   });
 
@@ -157,6 +185,7 @@ describe("assistant goals", () => {
     await waitFor(() => backend.listProjects().some(p => p.githubRepo === "acme/demo"), "repository lookup");
     backend.sendUserMessage(owner.id, command);
     backend.sendUserMessage(owner.id, "hold");
+    backend.removeQueuedMessage(backend.getQueue(owner.id).items[0].id);
     expect((await nimisMcp(backend, owner.id).call("start_goal", {})).isError).toBe(true);
     expect(goals.current).toBeNull();
     backend.shutdown();

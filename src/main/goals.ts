@@ -14,6 +14,13 @@ const accessSchema = z.strictObject({
   target: z.string().regex(/^[\w.-]+\/[\w.-]+$/).optional(),
 });
 
+// Authorization accepts only canonical GitHub transports. A gh default or
+// display-friendly remote parser is not sufficient proof of the destination.
+export function matchesGoalOrigin(url: string, target: string) {
+  const match = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([\w-]+\/[\w.-]+?)(?:\.git)?\/?$/i.exec(url);
+  return match?.[1].toLowerCase() === target.toLowerCase();
+}
+
 // Parse only at the trusted UI boundary. Never parse a transcript or a tool argument.
 export function directGoal(text: string) {
   const match = /^\/goal (\S+) (\S+) (\S+) (\d+) ([\s\S]+)$/.exec(text);
@@ -453,7 +460,7 @@ export class Goals {
   }
 
   private pending(g: AssistantGoal) {
-    return this.host.approval(g.owner) || g.jobs.some(j => j.state === "working" && j.threadId && this.host.approval(j.threadId));
+    return this.host.approval(g.owner) || (!!g.requestedBy && this.host.approval(g.requestedBy)) || g.jobs.some(j => j.state === "working" && j.threadId && this.host.approval(j.threadId));
   }
 
   private reconcile(g: AssistantGoal) {
