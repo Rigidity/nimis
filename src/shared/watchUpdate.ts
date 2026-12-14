@@ -43,6 +43,9 @@ function workerUpdate(line: string): WorkerUpdate | null {
   const match = /^- (?:In "(.+?)", thread )?"(.+?)" \(([^()\s]+)\)(?= (?:finished|failed|stopped|was stopped|asks|is waiting)|: its PR)(.*)$/.exec(line);
   if (!match) return null;
   const [, project, title, id, body] = match;
+  // Titles and excerpts are quoted without escaping. A second possible
+  // thread boundary makes both the recipient link and the event kind unsafe.
+  if (/" \([^()\s]+\)(?: |:)/.test(body)) return null;
   const linked = /(?<=[".]) Linked PRs: (.+)\.$/.exec(body);
   if (linked && !validPrList(linked[1])) return null;
   const event = linked ? body.slice(0, linked.index) : body;

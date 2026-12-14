@@ -467,9 +467,15 @@ describe("thread watches", () => {
     t.backend.sendMessage(t.self, "slow work");
     await waitFor(() => t.statusOf(t.self) === "running", "the watcher's slow turn");
     t.backend.sendMessage(a, "more");
+    await waitFor(() => t.queued(t.self)[0]?.includes(`(${a})`), "first report in the queue");
+    const first = t.backend.getQueue(t.self).items[0];
     t.backend.sendMessage(b, "more");
     await waitFor(() => t.queued(t.self).length === 1 && t.queued(t.self)[0].includes(`(${a})`) && t.queued(t.self)[0].includes(`(${b})`), "both in one queued note");
+    const [combined] = t.backend.getQueue(t.self).items;
+    expect(combined.id).toBe(first.id);
     await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "the note's turn");
+    expect(t.notes(t.self)).toEqual([combined.text]);
+    t.backend.shutdown();
   });
 
   it("waits for a watched thread's background work before saying it finished, in one note", async () => {

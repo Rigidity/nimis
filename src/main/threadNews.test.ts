@@ -27,6 +27,17 @@ describe("Timeline watch notes", () => {
     expect(visible[1].title).toBe("#1 verified");
   });
 
+  it("keeps ambiguous thread boundaries in full without suppressing requests or failures", () => {
+    const worker = { id: "real", title: 'Build" (other) finished: "ok' };
+    const failed = watchLine(worker, { kind: "failed", error: "lint" });
+    const question = watchLine(worker, { kind: "question", approvalId: "q", question: "Continue?" });
+    const text = watchNote([failed, failed, question]);
+    expect(text.split(failed)).toHaveLength(3);
+    expect(text).toContain(question);
+    expect(parseThreadNews(text)).toBeNull();
+    expect(addToWatchNote(text, [failed])).toBeNull();
+  });
+
   it("still recognizes a stored note from before project labels", () => {
     const legacy = `From nimis: news from threads you're watching.
 
