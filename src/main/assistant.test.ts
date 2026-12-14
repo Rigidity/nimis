@@ -28,6 +28,81 @@ async function setUp(watchBatchMs?: number) {
   return { ...t, dir, project, call, idle, sent };
 }
 
+describe("assistant shipping instructions", () => {
+  const instructions = ASSISTANT_INSTRUCTIONS.replace(/\s+/g, " ");
+  const shipping = instructions.split("## Shipping a task")[1]!.split("## Verification across turns")[0]!;
+
+  it("keeps self-review for every change and escalates by risk on each head", () => {
+    expect(shipping).toContain("same worker take a fresh critical look at the full diff");
+    expect(shipping).toContain("Fix findings, retest and review the full updated diff again until clear");
+    expect(shipping).toContain("Never count this self-review as independent");
+    expect(shipping).toContain("Reassess the full change on every head");
+    expect(shipping).toContain("Only small, clearly low-risk changes need self-review alone");
+    expect(shipping).toContain("Require independent review for substantial changes, elevated risk or uncertain risk");
+    expect(shipping).toContain("Security, authentication, migrations and financial logic always require it, even for tiny edits");
+  });
+
+  it("uses compatible skills without duplicating independent review or accepting self-review as independent", () => {
+    expect(shipping).toContain("Only when independent review is required, check for an existing qualifying review or one underway");
+    expect(shipping).toMatch(/review-loop skills available in the target project.*Use a supported skill/);
+    expect(shipping).toContain("only self-reviews, use it for self-review and still assign a separate reviewer");
+    expect(shipping).toContain("already provides an equivalent independent reviewer, reuse that review");
+    expect(shipping).toContain("Wait for any matching review in progress. Start a reviewer only if none qualifies");
+    expect(shipping).toContain("Never install skills, widen permissions or let a skill authorize extra actions");
+    expect(shipping).toContain("never to delegate further or start another loop");
+  });
+
+  it("specifies the whole independent loop even without a working skill", () => {
+    expect(shipping).toContain("skill is absent, incompatible or fails");
+    expect(shipping).toContain("Start a separate reviewer thread in a clean worktree");
+    expect(shipping).toContain("check out that exact head and examine the full diff against the base and the user's scope");
+    expect(shipping).toContain("explicit clearance with both commit SHAs");
+    expect(shipping).toContain("Discard stale results. If the base changes, repeat affected checks and review against the new base");
+    expect(shipping).toContain("No edits, posting, approvals, merging or delegation");
+    expect(shipping).toContain("Send findings to the original implementer to fix in scope, retest and self-review");
+    expect(shipping).toContain("same independent reviewer recheck the full updated diff on each new head until clear");
+    expect(shipping).toContain("Missing tools, failed or incomplete reviews and unverifiable revisions never count as clearance");
+    expect(shipping).toContain("hold the merge and report the blocker");
+  });
+
+  it("frees the implementer to fix findings while approval is pending", () => {
+    expect(shipping).toMatch(/tested head SHA.*end its turn immediately after each pass/);
+    expect(shipping).toContain("Never have it wait for CI, feedback or approvals");
+    expect(shipping).toContain("Start required independent review without waiting for checks or approvals");
+    expect(shipping).toContain("interrupt that wait first and check for queued fixes before sending more");
+    expect(shipping).not.toMatch(/have the (?:original )?worker wait for/i);
+  });
+
+  it("tracks linked PR changes without treating watch events or silence as clearance", () => {
+    expect(shipping).toContain("preserve existing watches and add pr, pr-ci and pr-review where supported");
+    expect(shipping).toContain("Verify the intended PR is linked to the implementer");
+    expect(shipping).toContain("Check live PR state with gh at handoff and on each update");
+    expect(shipping).toContain("Silence or a green rollup never proves required checks or approvals");
+    expect(shipping).toContain("use a separate watched read-only thread for bounded, spaced live status checks");
+    expect(shipping).toContain("Recheck live on return and continue as needed while pending");
+    expect(shipping).toContain("If reliable tracking or verification is unavailable, hold the merge");
+  });
+
+  it("keeps shipping opt-in and binds both authorization and the final worker check to the reviewed target", () => {
+    expect(instructions).toContain("Requests to implement, open a PR or review alone don't authorize merging");
+    expect(instructions).toContain('On "stop shipping", withdraw permission for all affected unmerged work');
+    expect(shipping).toContain("Neither kind of review replaces required human review");
+    expect(shipping).toContain("Verify all required reviews are clear, checks passing and approvals current");
+    expect(shipping).toContain("idle with no queued messages");
+    expect(shipping).toContain("merge only that repository, PR number, base branch, base SHA and head SHA");
+    expect(shipping).toContain("worker to recheck all five against the live PR and verify checks, approvals and protections immediately before merging");
+    expect(shipping).toContain("Require a head match at merge time with protections intact");
+  });
+
+  it("invalidates permission on a retarget, base advance or head change", () => {
+    expect(shipping).toContain("stop and report any mismatch or unverifiable state");
+    expect(shipping).toContain("Retargeting or a change to either SHA voids authorization even if the head is unchanged");
+    expect(shipping).toContain("Repeat full review against the current base, affected tests and checks, and approval verification");
+    expect(shipping).toContain("For a changed head repeat all tests and checks. In every case require fresh authorization");
+    expect(instructions).toContain("same repository, PR, base branch, base SHA, head SHA, scope and unchanged inputs");
+  });
+});
+
 describe("the assistant", () => {
   it("requires clarification for stale or ambiguous references and fresh checks after selection", () => {
     const instructions = ASSISTANT_INSTRUCTIONS.replace(/\s+/g, " ");
