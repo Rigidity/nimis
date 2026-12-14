@@ -50,6 +50,7 @@ describe("parseAnswer", () => {
   it("reads states and kinds, leaves out numbers GitHub doesn't know, and keeps only the repository's or the user's branch PRs", () => {
     expect(parseAnswer(q, CLI_OUTPUT)).toEqual({
       items: { 1: { kind: "github-pr", number: 1, title: "interactive pr list", state: "merged", pr: null } },
+      missing: [99999999],
       heads: {
         trunk: [
           { kind: "github-pr", number: 14000, title: "Mine, from my fork", state: "draft", pr: NO_STATUS },
@@ -57,6 +58,17 @@ describe("parseAnswer", () => {
         ],
       },
     });
+  });
+
+  it("counts a number as missing only when GitHub says it isn't found", () => {
+    const timedOut = JSON.stringify({
+      data: { viewer: { login: "me" }, repository: { n5: null, n6: null } },
+      errors: [
+        { type: "TIMEOUT", path: ["repository", "n5"], message: "Timeout on validation of query" },
+        { type: "NOT_FOUND", path: ["repository", "n6"], message: "Could not resolve to an issue or pull request with the number of 6." },
+      ],
+    });
+    expect(parseAnswer({ repo: "a/b", numbers: [5, 6], heads: [] }, timedOut)).toEqual({ items: {}, heads: {}, missing: [6] });
   });
 
   it("reads an open PR's checks and reviews", () => {

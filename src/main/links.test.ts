@@ -162,9 +162,29 @@ describe("linksInUserText", () => {
       "github-pr acme/app#4 implementing",
       "github-pr acme/app#5 reviewing",
     ]);
-    expect(refs("Implement other/lib#7 and open a ready-for-review PR. Budget two review rounds.")).toEqual(["github-issue other/lib#7 implementing"]);
+    expect(refs("Implement other/lib#7 and open a ready-for-review PR.")).toEqual(["github-issue other/lib#7 implementing"]);
     expect(refs("Review these:\n- PR #3\n- PR #4")).toEqual(["github-issue acme/app#3 reviewing", "github-issue acme/app#4 reviewing"]);
-    expect(refs("Look at PR #3.\n\nWe review everything on Fridays.")).toEqual(["github-issue acme/app#3 implementing"]);
+    expect(refs("Fix PR #3, avoiding conflicts with PR #4. Then review PR #5.")).toEqual([
+      "github-issue acme/app#3 implementing",
+      "github-issue acme/app#4 implementing",
+      "github-issue acme/app#5 reviewing",
+    ]);
+  });
+
+  it("makes a lone PR reviewing when the message asks for a review anywhere", () => {
+    for (const text of [
+      "Can you review?\nhttps://github.com/acme/app/pull/5",
+      "https://github.com/acme/app/pull/5\n\nPlease review this.",
+      "Here's the PR: https://github.com/acme/app/pull/5. Please review it.",
+      "## Review\n\n- PR #5",
+    ]) {
+      expect(refs(text).map((r) => r.split(" ").at(-1)), text).toEqual(["reviewing"]);
+    }
+    // With several, asking in none of their sentences is about them all.
+    expect(refs("Please review these:\n\nhttps://github.com/acme/app/pull/5\n\nhttps://github.com/acme/app/pull/6")).toEqual([
+      "github-pr acme/app#5 reviewing",
+      "github-pr acme/app#6 reviewing",
+    ]);
   });
 
   it("doesn't take 'review' in a URL for a review", () => {
@@ -194,9 +214,14 @@ describe("linksInUserText", () => {
     });
 
     it("takes the first URL by position, a PR with its own sentence's role", () => {
-      expect(refs(fromAgent("Review https://github.com/acme/app/pull/9 for CLD-1 (https://acme.atlassian.net/browse/CLD-1)."), known)).toEqual([
+      // GitHub URLs are matched before Jira ones, so this one comes second in the list but first in the text.
+      expect(refs(fromAgent("Implement https://acme.atlassian.net/browse/CLD-1. Its PR https://github.com/acme/app/pull/9 needs review."), known)).toEqual([
+        "jira CLD-1 implementing",
+      ]);
+      expect(refs(fromAgent("Review https://github.com/acme/app/pull/9. It's for https://acme.atlassian.net/browse/CLD-1."), known)).toEqual([
         "github-pr acme/app#9 reviewing",
       ]);
+      expect(refs(fromAgent("Fix https://github.com/acme/app/pull/9. Budget two review rounds."), known)).toEqual(["github-pr acme/app#9 implementing"]);
     });
 
     it("still learns the Jira site", () => {

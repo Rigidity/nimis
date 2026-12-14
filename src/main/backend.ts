@@ -1765,7 +1765,7 @@ export class Backend {
     this.appendEvent(id, { kind: "user", text: prompt, uuid, ...withAttachments(attachments) });
     // Links the creator gave take the place of what detection would find in the prompt.
     if (explicitLinks) this.saveLinks(id, explicitLinks, "agent");
-    else this.detectLinks(id, (ctx) => linksInUserText(prompt, ctx));
+    else this.detectLinks(id, (ctx) => linksInUserText(prompt, this.withJiraProjects(ctx)));
     if (fork) this.appendEvent(id, { kind: "setup", stream: "info", text: fork.note });
 
     if (thread.workspace === "worktree") {
@@ -2439,7 +2439,7 @@ export class Backend {
 
   private sendRecorded(threadId: string, text: string, attachments: MessageAttachment[], uuid: string, steer: boolean): void {
     // nimis's own notes quote CI output, which can name anything.
-    if (!isNimisNote(text)) this.detectLinks(threadId, (ctx) => linksInUserText(text, ctx));
+    if (!isNimisNote(text)) this.detectLinks(threadId, (ctx) => linksInUserText(text, this.withJiraProjects(ctx)));
     // Waiting to be resumed after a restart: the resume sends it along with the rest.
     const held = this.resumes.get(threadId)?.held;
     if (held) held.push({ text, uuid, ...withAttachments(attachments) });
@@ -4462,18 +4462,15 @@ export class Backend {
     return link;
   }
 
-  /** Removes an automatic link to something that doesn't exist, keeping it dismissed so it isn't linked again. */
-  private dropUnknownLink(threadId: string, linkId: string): void {
-    const link = this.store.getLink(linkId);
-    if (!link || link.dismissed || link.source !== "auto" || link.title !== null || link.state !== null) return;
-    this.store.saveLink({ ...link, dismissed: true, updatedAt: Date.now() });
-    this.emitThread(threadId);
-  }
-
   /** The links create_thread was given, parsed; throws on the first target that isn't one. */
   private async parseExplicitLinks(projectId: string, links: ExplicitLink[]): Promise<FoundLink[]> {
     const ctx = await this.linkContext(projectId);
-    return links.map(({ target, role }) => ({ ...mustLinkTarget(target, ctx), role: role ?? "implementing" }));
+    return links.map(({ target, role }) => {
+      const found = mustLinkTarget(target, ctx);
+      // As addLink does. A "#12" that's a PR stays an issue until the next look at GitHub.
+      if (found.kind === "jira" && found.url) this.learnJiraSite(normalizeJiraSite(found.url));
+      return { ...found, role };
+    });
   }
 
   /** Removes a link from a thread. It's kept, dismissed, so detection doesn't link it again. */
@@ -4623,10 +4620,15 @@ export class Backend {
     }
   }
 
+  /** The context with the Jira projects bare keys in a message may be in (see linksInUserText). */
+  private withJiraProjects(ctx: LinkContext): LinkContext {
+    return { ...ctx, jiraProjects: this.store.jiraProjects(false) };
+  }
+
   /** What links in a project's threads resolve against; a promise until its GitHub repository has been looked up. */
   private linkContext(projectId: string): LinkContext | Promise<LinkContext> {
     const path = this.store.getProject(projectId)?.path;
-    const withRepo = (repo: string | null): LinkContext => ({ repo, jiraSite: this.getSettings().jiraSite, jiraProjects: this.store.jiraProjects(false) });
+    const withRepo = (repo: string | null): LinkContext => ({ repo, jiraSite: this.getSettings().jiraSite });
     if (!path) return withRepo(null);
     if (this.githubRepos.has(path)) return withRepo(this.githubRepos.get(path)!);
     return (this.githubRepoLookups.get(path) ?? this.lookUpGitHubRepo(path)).then(withRepo);
@@ -4801,20 +4803,21 @@ export class Backend {
       const thread = this.store.getThread(threadId);
       if (!thread) continue;
       const found: FoundLink[] = [];
-      /** Links nimis made on its own to something GitHub has no issue or PR for. */
+      /** Links nimis made on its own to something GitHub has no issue or PR for; dismissed, so they aren't made again. */
       const unknown: ThreadLink[] = [];
       for (const link of thread.links) {
         const ref = parseGitHubRef(link.ref);
         const answer = ref && answers.get(ref.repo.toLowerCase());
         const item = answer && answer.items[ref.number];
         if (item) found.push({ ...githubLink(ref.repo, item.kind, item.number), title: item.title, state: item.state, pr: item.pr });
-        // GitHub answered for the repository and has no such number: a "#12" meant for another
-        // repository, say. Only one never seen on GitHub, in case it's just gone from view.
-        else if (answer && asks.get(ref.repo.toLowerCase())?.numbers.has(ref.number) && link.source === "auto" && link.title === null && link.state === null) {
+        // GitHub says the repository has no such number: a "#12" meant for another repository, say.
+        // Only one never seen on GitHub, in case it's just gone from view.
+        else if (ref && answer?.missing?.includes(ref.number) && link.source === "auto" && link.title === null && link.state === null) {
           if (!changed.has(`${threadId} ${link.ref.toLowerCase()}`)) unknown.push(link);
         }
       }
-      for (const link of unknown) this.dropUnknownLink(threadId, link.id);
+      for (const link of unknown) this.store.saveLink({ ...this.store.getLink(link.id)!, dismissed: true, updatedAt: Date.now() });
+      if (unknown.length) this.emitThread(threadId);
       /** PRs opened from the thread's own branch. */
       const ownPrs = new Set<string>();
       for (const pr of (branchRepo && answers.get(branchRepo.toLowerCase())?.heads[thread.branch!]) || []) {

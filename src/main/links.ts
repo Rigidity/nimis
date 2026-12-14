@@ -225,27 +225,41 @@ export function linksInUserText(text: string, ctx: LinkContext): Detection {
   // References inside URLs (a "#L12" anchor, say) aren't references, and neither is "review" in one.
   const rest = blank(prose, URLS);
   const reviewing = blank(rest, READY_FOR_REVIEW);
+  const reviewAnywhere = REVIEW_WORD.test(reviewing);
   // Sentences end where the message says (a URL can end one), but "review" counts only outside URLs.
-  const prRole = (at: number): LinkRole => (REVIEW_WORD.test(reviewing.slice(...sentenceAround(prose, at))) ? "reviewing" : "implementing");
+  const reviewNear = (at: number) => REVIEW_WORD.test(reviewing.slice(...sentenceAround(prose, at)));
+  /** Where each reference that may be a PR is, with the link it makes (role set below). */
+  const prs: { at: number; link: FoundLink }[] = [];
   const urls: { at: number; link: FoundLink }[] = [];
   for (const m of prose.matchAll(GITHUB_URLS)) {
-    const link = githubUrlLink(m);
-    urls.push({ at: m.index, link: { ...link, role: link.kind === "github-pr" ? prRole(m.index) : "implementing" } });
+    const link = { ...githubUrlLink(m), role: "implementing" as LinkRole };
+    urls.push({ at: m.index, link });
+    if (link.kind === "github-pr") prs.push({ at: m.index, link });
   }
   for (const m of prose.matchAll(JIRA_URLS)) urls.push({ at: m.index, link: { ...jiraUrlLink(m), role: "implementing" } });
+  const first = urls.reduce<(typeof urls)[number] | null>((a, b) => (a && a.at < b.at ? a : b), null);
   if (sent) {
-    const first = urls.reduce<(typeof urls)[number] | null>((a, b) => (a && a.at < b.at ? a : b), null);
+    // An agent's prompt is long and structured, so only the sentence with the link says what it's for.
+    if (first?.link.kind === "github-pr" && reviewNear(first.at)) first.link.role = "reviewing";
     return { links: first ? [first.link] : [], jiraSite };
   }
   const links = urls.map((u) => u.link);
+  const push = (at: number, link: FoundLink) => {
+    links.push(link);
+    prs.push({ at, link });
+  };
   for (const m of rest.matchAll(OWNER_REPO_REF)) {
-    if (!FILE_EXTENSION.test(m[1])) links.push({ ...githubLink(m[1], "github-issue", m[2]), role: prRole(m.index) });
+    if (!FILE_EXTENSION.test(m[1])) push(m.index, { ...githubLink(m[1], "github-issue", m[2]), role: "implementing" });
   }
   if (ctx.repo) {
     for (const m of rest.matchAll(SHORT_REFS)) {
-      for (const n of m[1].matchAll(SHORT_REF_NUMBER)) links.push({ ...githubLink(ctx.repo, "github-issue", n[1]), role: prRole(m.index) });
+      for (const n of m[1].matchAll(SHORT_REF_NUMBER)) push(m.index, { ...githubLink(ctx.repo, "github-issue", n[1]), role: "implementing" });
     }
   }
+  // "Can you review?\n<a PR>": with one PR, the message is about it. With several, a review asked for
+  // in one's sentence is about that one; asked for in none of theirs, it's about them all.
+  const near = prs.length > 1 ? prs.filter((p) => reviewNear(p.at)) : [];
+  for (const p of near.length ? near : reviewAnywhere ? prs : []) p.link.role = "reviewing";
   if (site) {
     // A key-shaped label ("finding SC-7") isn't a ticket. Only projects the user works in count.
     const projects = new Set(ctx.jiraProjects);
@@ -289,7 +303,7 @@ export function parseLinkTarget(target: string, ctx: LinkContext): FoundLink | n
 export function linksInBranch(branch: string, projects: Set<string>, ctx: LinkContext): Detection {
   for (const m of branch.matchAll(/(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9_]+-\d+)(?![0-9])/g)) {
     const key = m[1].toUpperCase();
-    const project = key.split("-")[0];
+    const project = jiraProject(key);
     if (NOT_JIRA.has(project)) continue;
     if (projects.has(project) || m[1] === key) return { links: [{ ...jiraLink(key, ctx.jiraSite), role: "implementing" }], jiraSite: null };
   }

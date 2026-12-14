@@ -32,6 +32,11 @@ export interface GitHubAnswer {
   rateLimit?: { remaining: number; resetAt: number };
   /** By number; a number GitHub doesn't know is left out. */
   items: Record<number, GitHubItem>;
+  /**
+   * The numbers GitHub said it has no issue or PR for (a NOT_FOUND error). One left out of `items`
+   * for another reason (a timeout on its checks, say) isn't here.
+   */
+  missing?: number[];
   /** The PRs opened from each branch in `heads`, newest first: only ones from the repository itself or the gh user's fork. */
   heads: Record<string, GitHubItem[]>;
 }
@@ -110,6 +115,7 @@ export class GitHubAsker {
       while (n.length || h.length) {
         const part = await this.github.query({ repo, numbers: n.splice(0, MAX_NUMBERS), heads: h.splice(0, MAX_HEADS) }, cwd, this.abort.signal);
         Object.assign(answer.items, part.items);
+        if (part.missing) answer.missing = [...(answer.missing ?? []), ...part.missing];
         Object.assign(answer.heads, part.heads);
         if (part.rateLimit) this.noteQuota(part.rateLimit);
       }
@@ -254,7 +260,7 @@ function prStatusFrom(node: Node): PrStatus {
  * repository itself couldn't be read.
  */
 export function parseAnswer(q: GitHubQuery, output: string): GitHubAnswer {
-  let body: { data?: { rateLimit?: { remaining?: unknown; resetAt?: unknown } | null; viewer?: { login?: unknown }; repository?: Record<string, Node | null> | null }; errors?: { message?: unknown }[] };
+  let body: { data?: { rateLimit?: { remaining?: unknown; resetAt?: unknown } | null; viewer?: { login?: unknown }; repository?: Record<string, Node | null> | null }; errors?: { message?: unknown; type?: unknown; path?: unknown }[] };
   try {
     body = JSON.parse(output);
   } catch {
@@ -272,6 +278,12 @@ export function parseAnswer(q: GitHubQuery, output: string): GitHubAnswer {
     const item = itemFrom(repository[`n${n}`]);
     if (item) answer.items[n] = item;
   }
+  // Only GitHub's own word that a number doesn't exist, not any number missing from the answer.
+  const notFound = new Set(
+    (body.errors ?? []).flatMap((e) => (e.type === "NOT_FOUND" && Array.isArray(e.path) && e.path[0] === "repository" && typeof e.path[1] === "string" ? [e.path[1]] : [])),
+  );
+  const missing = q.numbers.filter((n) => !answer.items[n] && notFound.has(`n${n}`));
+  if (missing.length) answer.missing = missing;
   q.heads.forEach((head, i) => {
     const nodes = nodesOf(repository[`h${i}`]);
     answer.heads[head] = nodes.flatMap((node) => {

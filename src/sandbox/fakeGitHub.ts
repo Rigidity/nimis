@@ -33,6 +33,11 @@ export class FakeGitHub implements GitHub {
   failWith: Error | null = null;
   /** What it says is left of the rate limit, if anything. */
   rateLimit: { remaining: number; resetAt: number } | null = null;
+  /**
+   * Set to say a number it doesn't have isn't found, as GitHub does. Off by default, so a number can
+   * be linked before the test or the fake agent adds it.
+   */
+  reportsMissing = false;
   /** Set to hold answers back until it resolves, answering as things were when asked, like a slow network. */
   hold: Promise<void> | null = null;
 
@@ -54,6 +59,7 @@ export class FakeGitHub implements GitHub {
     for (const n of q.numbers) {
       const item = items.get(n);
       if (item) answer.items[n] = plain(item);
+      else if (this.reportsMissing) (answer.missing ??= []).push(n);
     }
     for (const head of q.heads) {
       answer.heads[head] = [...items.values()].filter((i) => i.head === head).reverse().map(plain);
