@@ -812,6 +812,7 @@ export class Backend {
     const launchedFor = options.relauncher?.launchedFor;
     this.relaunched = record && launchedFor?.id === record.id ? { record, fellBack: launchedFor.fellBack } : null;
     this.goals = new Goals(store, {
+      changed: () => emit({ type: "goal-changed" }),
       news: (owner, summary) => {
         if (this.quitting || !this.store.getThread(owner)?.assistant || !this.mayHearNews(owner) || this.queuePaused.has(owner) || this.resumes.has(owner)) return;
         try {

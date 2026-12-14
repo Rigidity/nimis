@@ -27,6 +27,7 @@ export interface GoalJob {
 
 export interface AssistantGoal extends GoalInput {
   id: string;
+  revision: string;
   owner: string;
   provider: ProviderId;
   model: string | null;

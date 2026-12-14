@@ -30,6 +30,94 @@ async function fixture(github = true) {
 }
 
 describe("assistant goals", () => {
+  it("rejects a second client's old form and controls after resume and pause, including across restart", async () => {
+    const { backend, goals, input, sends, boot } = await fixture(false);
+    const plan = { ...input, repo: "", issues: [], exclude: [], slots: 1,
+      general: { constraints: "Local", criteria: "Evidence", tasks: ["First", "Second", "Third"] } };
+    goals.start(plan);
+    const g = goals.current!;
+    await waitFor(() => sends.length === 1, "first worker");
+    await goals.control(g.id, "pause", g.revision);
+    await waitFor(() => g.jobs[0].state === "blocked", "stopped");
+    const form = structuredClone(g);
+    await goals.control(g.id, "resume", g.revision);
+    const resumed = g.revision;
+    await waitFor(() => sends.length === 2, "second worker");
+    const assigned = g.revision;
+    await goals.control(g.id, "pause", g.revision);
+    await waitFor(() => g.jobs[1].state === "blocked", "second stopped");
+    expect(() => goals.start(plan, form.id, form.revision)).toThrow("Goal changed");
+    expect(assigned).not.toBe(resumed);
+    expect(g.revision).not.toBe(form.revision);
+    await expect(goals.control(form.id, "resume", form.revision)).rejects.toThrow("Goal changed");
+    await expect(goals.control(form.id, "verify", form.revision, 2)).rejects.toThrow("Goal changed");
+    const latest = g.revision;
+    backend.shutdown();
+    const next = (await boot()).backend;
+    expect(next.goals.current?.revision).toBe(latest);
+    expect(() => next.goals.start(plan, form.id, form.revision)).toThrow("Goal changed");
+    expect(sends).toHaveLength(2);
+    next.goals.start(plan, g.id, latest);
+    await waitFor(() => sends.length === 3, "confirmed third worker");
+    next.shutdown();
+  });
+
+  it("upgrades an older report once and invalidates a confirmation only when work changes", async () => {
+    const { backend, goals, input, sends, finish, store, boot } = await fixture(false);
+    const general = { constraints: "Local", criteria: "Evidence", tasks: [] };
+    const plan = { ...input, scope: "Check examples\nand show results", repo: "", issues: [], exclude: [], general };
+    goals.start(plan);
+    await waitFor(() => sends.length === 1, "worker");
+    finish(sends[0], "REVIEW: checked");
+    await waitFor(() => goals.current?.state === "exhausted", "result");
+    store.setSetting("assistantGoal.v1", { ...goals.current, revision: undefined });
+    backend.shutdown();
+    const { backend: next, store: reopened } = await boot();
+    const g = next.goals.current!;
+    const revision = g.revision;
+    expect(revision).toBeTruthy();
+    expect(reopened.getValue<{ revision: string }>("assistantGoal.v1")?.revision).toBe(revision);
+    await next.goals.control(g.id, "verify", revision, 1);
+    expect(g.revision).not.toBe(revision);
+    const extension = { ...plan, general: { ...general, tasks: [plan.scope, "Next"] } };
+    expect(() => next.goals.start(extension, g.id, revision)).toThrow("Goal changed");
+    next.goals.start(extension, g.id, g.revision);
+    await waitFor(() => sends.length === 2, "new worker");
+    expect(next.goals.current?.jobs[0].state).toBe("verified");
+    next.shutdown();
+  });
+
+  it("extends an implicit assignment without replay and separates new work from re-verification", async () => {
+    const { backend, goals, input, sends, finish, workers } = await fixture(false);
+    const general = { constraints: "Local", criteria: "Evidence", tasks: [] };
+    const plan = { ...input, repo: "", issues: [], exclude: [], general, limit: 2 };
+    goals.start(plan);
+    const first = goals.current!;
+    await waitFor(() => sends.length === 1, "implicit assignment");
+    finish(sends[0], "REVIEW: evidence");
+    await waitFor(() => first.state === "exhausted", "review");
+    await goals.control(first.id, "verify", first.revision, 1);
+    expect(() => goals.start({ ...plan, scope: "Different work" }, first.id, first.revision)).toThrow();
+    expect(goals.current).toBe(first);
+    const extended = { ...plan, general: { ...general, tasks: [plan.scope, "Check examples"] } };
+    goals.start(extended, first.id, first.revision);
+    const second = goals.current!;
+    await waitFor(() => sends.length === 2, "additional assignment");
+    expect(second.jobs[0]).toMatchObject({ threadId: sends[0], state: "verified" });
+    expect(workers.get(sends[1])?.prompt).toContain("Your only assignment: Check examples");
+    finish(sends[1], "REVIEW: examples");
+    await waitFor(() => second.state === "exhausted", "review addition");
+    expect(second.reason).toContain("verification");
+    await goals.control(second.id, "verify", second.revision, 2);
+    expect(second.reason).toContain("Done");
+    goals.start({ ...extended, general: { ...extended.general, criteria: "More evidence" } }, second.id, second.revision);
+    await waitFor(() => goals.current?.state === "exhausted", "renewed review");
+    expect(goals.current?.jobs.map(j => j.state)).toEqual(["review", "review"]);
+    expect(goals.current?.reason).toContain("verification");
+    expect(sends).toHaveLength(2);
+    backend.shutdown();
+  });
+
   it("drafts a local outcome without starting, recovers the proposal and requires human verification", async () => {
     const { backend, owner, input, boot, workers, finish, sends } = await fixture(false);
     const proposal = { ...input, repo: "", issues: [], exclude: [], updates: true,
@@ -58,7 +146,7 @@ describe("assistant goals", () => {
     const report = await nimisMcp(next, owner.id).call("get_goal", {});
     expect(report.content[0].text).toContain("Waiting for your decision");
     expect(g.state).toBe("exhausted");
-    await next.goals.control(g.id, "verify", 1);
+    await next.goals.control(g.id, "verify", g.revision, 1);
     expect(g.reason).toContain("Done");
     expect(sends.filter(s => s !== owner.id)).toEqual([id]);
     next.shutdown();
@@ -81,16 +169,16 @@ describe("assistant goals", () => {
     await assistant.call("propose_goal", { input: wider, changeId: g.id });
     expect(next.goals.current?.limit).toBe(1);
     expect(sends).toHaveLength(1);
-    next.goals.start(next.goals.proposal!.input, g.id);
-    expect(() => next.goals.start(wider, g.id)).toThrow();
+    next.goals.start(next.goals.proposal!.input, g.id, next.goals.current!.revision);
+    expect(() => next.goals.start(wider, g.id, g.revision)).toThrow();
     await waitFor(() => sends.length === 2, "second assignment");
     const current = next.goals.current!;
-    expect((await assistant.call("pause_goal", { id: current.id })).isError).toBeFalsy();
+    expect((await assistant.call("pause_goal", { id: current.id, revision: current.revision })).isError).toBeFalsy();
     expect(current.state).toBe("paused");
-    await next.goals.control(current.id, "resume");
+    await next.goals.control(current.id, "resume", current.revision);
     await waitFor(() => sends.length === 3, "third assignment");
     expect(current.jobs.map(j => j.threadId)).toEqual(sends);
-    await next.goals.control(current.id, "cancel");
+    await next.goals.control(current.id, "cancel", current.revision);
     next.shutdown();
   });
 
@@ -103,9 +191,9 @@ describe("assistant goals", () => {
     await backend.interruptThread(owner.id);
     await waitFor(() => goals.current?.jobs[0].state === "blocked", "stopped");
     expect(sends).not.toContain(owner.id);
-    await goals.control(goals.current!.id, "cancel");
+    await goals.control(goals.current!.id, "cancel", goals.current!.revision);
     expect(() => goals.start(plan, undefined, null)).toThrow("Goal changed");
-    goals.start(plan);
+    goals.start(plan, undefined, goals.current!.revision);
     await waitFor(() => sends.length === 2, "next worker");
     await backend.updateSettings({ resumeOnLaunch: false });
     backend.shutdown();
@@ -122,14 +210,14 @@ describe("assistant goals", () => {
     finish(sends[0], "REVIEW: checked");
     const g = goals.current!;
     await waitFor(() => g.state === "exhausted", "budget");
-    await goals.control(g.id, "verify", 1);
+    await goals.control(g.id, "verify", g.revision, 1);
     const assistant = nimisMcp(backend, owner.id);
     await assistant.call("propose_goal", { input: { ...input, issues: [1, 9, 10], exclude: [9] }, changeId: g.id });
-    expect(() => goals.start({ ...input, exclude: [1] }, g.id)).toThrow();
-    goals.start(goals.proposal!.input, g.id);
+    expect(() => goals.start({ ...input, exclude: [1] }, g.id, g.revision)).toThrow();
+    goals.start(goals.proposal!.input, g.id, g.revision);
     await waitFor(() => sends.length === 2, "added issue");
     expect(goals.current?.jobs.map(j => j.state)).toEqual(["verified", "excluded", "working"]);
-    await goals.control(goals.current!.id, "cancel");
+    await goals.control(goals.current!.id, "cancel", goals.current!.revision);
     backend.shutdown();
   });
 
@@ -151,7 +239,7 @@ describe("assistant goals", () => {
     finish(g.jobs[2].threadId!, "REVIEW: Tests passed.");
     await waitFor(() => workers.size === 5, "last slot");
     expect(g.jobs[2].state).toBe("review");
-    await goals.control(g.id, "verify", 3);
+    await goals.control(g.id, "verify", g.revision, 3);
     for (const job of g.jobs.filter(j => j.state === "working")) finish(job.threadId!, "REVIEW: ok");
     await waitFor(() => g.state === "exhausted", "budget");
     expect(g.jobs[2].state).toBe("verified");
@@ -170,14 +258,14 @@ describe("assistant goals", () => {
     const second = (await boot()).backend;
     await waitFor(() => workers.size === 2, "recovery");
     expect(second.goals.current!.jobs[0].state).toBe("review");
-    await second.goals.control(g.id, "pause");
+    await second.goals.control(g.id, "pause", second.goals.current!.revision);
     second.shutdown();
     const third = (await boot()).backend;
     expect(third.goals.current!.state).toBe("paused");
-    await third.goals.control(g.id, "resume");
+    await third.goals.control(g.id, "resume", third.goals.current!.revision);
     await waitFor(() => workers.size === 3, "resume untouched issues");
-    await third.goals.control(g.id, "cancel");
-    await expect(third.goals.control(g.id, "resume")).rejects.toThrow();
+    await third.goals.control(g.id, "cancel", third.goals.current!.revision);
+    await expect(third.goals.control(g.id, "resume", third.goals.current!.revision)).rejects.toThrow();
     third.shutdown();
     const fourth = (await boot()).backend;
     expect(fourth.goals.current!.state).toBe("cancelled");
@@ -218,7 +306,7 @@ describe("assistant goals", () => {
     backend.resolveApproval(backend.pendingApprovals()[0].id, true);
     await approval;
     await waitFor(() => sends.length === 3, "replacement");
-    await goals.control(goals.current!.id, "cancel");
+    await goals.control(goals.current!.id, "cancel", goals.current!.revision);
     backend.shutdown();
   });
 
@@ -252,8 +340,8 @@ describe("assistant goals", () => {
     await next.resumeInterrupted();
     expect(next.goals.current!.state).toBe("paused");
     expect(sends).toHaveLength(1);
-    await next.goals.control(next.goals.current!.id, "cancel");
-    next.goals.start({ ...input, slots: 1 });
+    await next.goals.control(next.goals.current!.id, "cancel", next.goals.current!.revision);
+    next.goals.start({ ...input, slots: 1 }, undefined, next.goals.current!.revision);
     await waitFor(() => sends.length === 2, "next issue");
     expect(next.goals.current!.jobs[0].state).toBe("blocked");
     expect(next.goals.current!.jobs[2].threadId).toBe(sends[1]);

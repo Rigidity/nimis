@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AssistantGoal, GoalAction, GoalProposal, GoalInput } from "@shared/goals";
 import type { Project, Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
@@ -21,11 +21,12 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
   const [goal, setGoal] = useState<AssistantGoal | null>();
   const [proposal, setProposal] = useState<GoalProposal | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const [expectedId, setExpectedId] = useState<string | null>(null);
+  const [expectedRevision, setExpectedRevision] = useState<string | null>(null);
   const [changeId, setChangeId] = useState<string>();
   const [general, setGeneral] = useState(true);
   const [constraints, setConstraints] = useState("");
   const [criteria, setCriteria] = useState("");
+  const [firstTask, setFirstTask] = useState<string>();
   const [tasks, setTasks] = useState("");
   const [updates, setUpdates] = useState(false);
   const [project, setProject] = useState(repos[0]?.id ?? "");
@@ -40,14 +41,21 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
   const edit = (input?: GoalInput, id?: string) => {
-    setExpectedId(goal?.id ?? null);
+    setExpectedRevision(goal?.revision ?? null);
     setChangeId(id);
     setGeneral(!input || !!input.general);
     setProject(input?.projectId ?? repos[0]?.id ?? "");
     setScope(input?.scope ?? "");
     setConstraints(input?.general?.constraints ?? "");
     setCriteria(input?.general?.criteria ?? "");
-    setTasks(input?.general?.tasks.join("\n") ?? "");
+    const list = input?.general?.tasks ?? [];
+    // The outcome was the first assignment when the original list was empty.
+    // Keep it separate so even a multiline outcome remains a single task.
+    const implicit = id && goal?.general && !goal.general.tasks.length && goal.jobs[0].state !== "waiting";
+    const multiline = /[\r\n]/.test(list[0] ?? "") ? list[0] : undefined;
+    const first = implicit && !list.length ? goal.scope : multiline;
+    setFirstTask(first);
+    setTasks((first ? list.slice(1) : list).join("\n"));
     setIssues(input?.issues.join(", ") ?? "");
     setExclude(input?.exclude.join(", ") ?? "");
     setSlots(String(input?.slots ?? 1));
@@ -57,31 +65,40 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
     setUpdates(!!input?.updates);
     setEditing(true);
   };
-  useEffect(() => {
-    let disposed = false;
-    const refresh = () => void Promise.all([window.nimis.getGoal(), window.nimis.getGoalProposal()]).then(([g, draft]) => {
-      if (!disposed) { setGoal(g); setProposal(draft); }
-    }, showError);
-    refresh();
-    const timer = setInterval(refresh, 2500);
-    return () => { disposed = true; clearInterval(timer); };
+  const request = useRef(0);
+  const refresh = useCallback(async () => {
+    const seq = ++request.current;
+    const [report, draft] = await Promise.all([window.nimis.getGoal(), window.nimis.getGoalProposal()]);
+    if (seq === request.current) {
+      setGoal(report);
+      setProposal(draft);
+    }
   }, []);
+  useEffect(() => {
+    const off = window.nimis.onEvent(event => {
+      if (event.type === "goal-changed" || event.type === "resync") void refresh().catch(showError);
+    });
+    void refresh().catch(showError);
+    return () => { request.current++; off(); };
+  }, [refresh]);
 
   const run = async (action: () => Promise<void>) => {
     setBusy(true);
     try {
       await action();
-      setGoal(await window.nimis.getGoal());
+      await refresh();
       setEditing(false);
       if (editing) heading.current?.scrollIntoView({ block: "start" });
-      setProposal(await window.nimis.getGoalProposal());
     } catch (error) { showError(error); }
     finally { setBusy(false); }
   };
   const control = (action: GoalAction, issue?: number) => {
-    if (goal) void run(() => window.nimis.controlGoal(goal.id, action, issue));
+    if (goal) void run(() => window.nimis.controlGoal(goal.id, action, goal.revision, issue));
   };
   if (goal === undefined) return null;
+  const stale = expectedRevision !== (goal?.revision ?? null);
+  const taskList = tasks.split("\n").map(t => t.trim()).filter(Boolean);
+  if (firstTask) taskList.unshift(firstTask);
   const active = goal?.state === "active";
   const ended = goal && (goal.state === "cancelled" || goal.state === "exhausted");
   const done = goal?.state === "exhausted" && goal.jobs.every(j => j.state === "verified" || j.state === "excluded");
@@ -128,7 +145,10 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
         {general && <>
           <label>Constraints<Textarea value={constraints} maxLength={1500} onChange={e => setConstraints(e.target.value)} placeholder="Documentation only. Keep all existing examples." /></label>
           <label>Completion criteria<Textarea value={criteria} maxLength={1500} onChange={e => setCriteria(e.target.value)} placeholder="Show that each example runs in a clean checkout." /></label>
-          <label>Independent tasks (optional, one per line)<Textarea value={tasks} onChange={e => setTasks(e.target.value)} placeholder="Leave blank for one worker to handle the outcome." /></label>
+          {firstTask && <p className="whitespace-pre-wrap break-words">First task · {firstTask}</p>}
+          <label>{firstTask ? "Additional tasks" : "Independent tasks"} (optional, one per line)
+            <Textarea value={tasks} onChange={e => setTasks(e.target.value)} placeholder={firstTask ? "Add new work here and check the total worker limit." : "Leave blank for one worker to handle the outcome."} />
+          </label>
         </>}
         <div className="grid grid-cols-2 gap-3">
           {!general && <>
@@ -142,14 +162,15 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
         <label className="flex items-center gap-2"><Checkbox checked={updates} onCheckedChange={v => setUpdates(v === true)} />Send progress to the assistant (may start additional paid turns)</label>
         {assistant.provider === "codex" && <label className="flex items-center gap-2"><Checkbox checked={native} onCheckedChange={v => setNative(v === true)} />Use native Codex Goals when available (3 turns, 50k token budget per worker)</label>}
         <p className="text-muted-foreground">Starts {assistant.model ?? assistant.provider} workers in new worktrees with standard approvals. Uses plan allowance and may continue after restart. Local work only. No publishing or merging. A new goal replaces the previous report.</p>
+        {stale && <p role="alert" className="text-warning">The goal changed. Go back and review the latest report before continuing.</p>}
         <div className="flex justify-end gap-2">
           <Button size="sm" variant="outline" onClick={() => setEditing(false)}>Back</Button>
-          <Button size="sm" disabled={busy || !repos.some(p => p.id === project) || !scope.trim() || (general ? !constraints.trim() || !criteria.trim() : !repo || !issues.trim())} onClick={() => void run(() => window.nimis.startGoal({
+          <Button size="sm" disabled={busy || stale || !repos.some(p => p.id === project) || !scope.trim() || (general ? !constraints.trim() || !criteria.trim() : !repo || !issues.trim())} onClick={() => void run(() => window.nimis.startGoal({
             projectId: project, scope, updates,
-            ...(general ? { repo: "", issues: [], exclude: [], general: { constraints, criteria, tasks: tasks.split("\n").map(t => t.trim()).filter(Boolean) } }
+            ...(general ? { repo: "", issues: [], exclude: [], general: { constraints, criteria, tasks: taskList } }
               : { repo: repo!, issues: numbers(issues), exclude: numbers(exclude) }),
             slots: Number(slots), limit: Number(limit), minutes: Number(minutes), native: native && assistant.provider === "codex",
-          }, changeId, expectedId))}>{changeId ? "Apply and resume" : "Start goal"}</Button>
+          }, changeId, expectedRevision))}>{changeId ? "Apply and resume" : "Start goal"}</Button>
         </div>
       </>}
       {goal && !editing && <>

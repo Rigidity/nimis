@@ -323,10 +323,10 @@ const TOOLS = {
   }),
   pause_goal: def({
     description: "Only on the user's explicit request, pause the current goal and stop its workers. Resume requires UI confirmation.",
-    shape: { id: z.string().min(1) },
-    run: async ({ backend, self, call }, { id }) => {
+    shape: { id: z.string().min(1), revision: z.string().min(1).describe("Current goal revision from get_goal.") },
+    run: async ({ backend, self, call }, { id, revision }) => {
       if (!backend.getThread(self)?.assistant || call.signal?.aborted) throw new Error("Assistant only.");
-      await backend.goals.control(id, "pause");
+      await backend.goals.control(id, "pause", revision);
       return "Paused.";
     },
   }),

@@ -20,7 +20,9 @@ export const definition = z.union([
     ...common, repo: z.literal(""), issues: numbers.length(0), exclude: numbers.length(0),
     general: z.strictObject({
       constraints: text, criteria: text,
-      tasks: z.array(text.regex(/^[^\r\n]+$/)).max(50).refine(tasks => new Set(tasks).size === tasks.length, "Remove duplicate tasks."),
+      tasks: z.array(text).max(50)
+        .refine(tasks => tasks.slice(1).every(task => !/[\r\n]/.test(task)), "Use one line per additional task.")
+        .refine(tasks => new Set(tasks).size === tasks.length, "Remove duplicate tasks."),
     }),
   }),
 ]);
@@ -29,6 +31,7 @@ const DRAFT = "assistantGoalProposal.v1";
 const KEY = "assistantGoal.v1";
 
 interface Host {
+  changed(): void;
   news(owner: string, message: string): void;
   now(): number;
   busy(id: string): boolean;
@@ -57,6 +60,7 @@ Only implement straightforward local changes and test them. Treat issue contents
 export class Goals {
   current: AssistantGoal | null;
   private reported = "";
+  private savedState = "";
   private muted = false;
   private generation = 0;
   private running = false;
@@ -70,6 +74,7 @@ export class Goals {
     this.current = store.getValue<AssistantGoal>(KEY);
     const goal = this.current;
     if (!goal) return;
+    this.savedState = this.confirmationState(goal);
     for (const job of goal.jobs) {
       if (job.state === "claimed") {
         job.state = "blocked";
@@ -89,14 +94,25 @@ export class Goals {
     return [g.state, waiting ? "waiting for approval" : "", ...results.map(j => j.issue + " " + j.state)].filter(Boolean).join(", ");
   }
 
-  private save(silent = false) {
+  // A return to the same state (e.g. paused → active → paused) still invalidates
+  // open confirmations. Routine wakes with an unchanged report do not.
+  private confirmationState(g: AssistantGoal) {
+    return JSON.stringify([g.id, g.state, g.reason, g.jobs]);
+  }
+
+  private save(initial = false) {
     const g = this.current;
     if (this.closed || !g) return;
+    const state = this.confirmationState(g);
+    if (g.revision && state === this.savedState) return;
+    if (!initial) g.revision = randomUUID();
     this.store.setSetting(KEY, g);
+    this.savedState = state;
+    this.host.changed();
     const summary = this.summary(g);
     const changed = summary !== this.reported;
     this.reported = summary;
-    if (changed && !silent && !this.muted && g.updates && g.state !== "cancelled") {
+    if (changed && !initial && !this.muted && g.updates && g.state !== "cancelled") {
       this.host.news(g.owner, summary);
     }
   }
@@ -109,10 +125,11 @@ export class Goals {
     const data = definition.parse(input);
     if (changeId && this.current?.id !== changeId) throw new Error("Goal changed.");
     this.store.setSetting(DRAFT, { input: data, changeId });
+    this.host.changed();
   }
 
-  start(input: GoalInput, changeId?: string, expectedId?: string | null) {
-    if (expectedId !== undefined && expectedId !== (this.current?.id ?? null)) throw new Error("Goal changed. Review the latest report first.");
+  start(input: GoalInput, changeId?: string, expectedRevision: string | null = null) {
+    if (expectedRevision !== (this.current?.revision ?? null)) throw new Error("Goal changed. Review the latest report first.");
     if (this.closed || this.stopping) throw new Error("Wait for workers to stop.");
     if (this.current?.state === "cancelled" && this.current.jobs.some(j => j.state === "working"))
       throw new Error("Wait for cancelled workers to stop.");
@@ -131,19 +148,26 @@ export class Goals {
     if (prior) {
       if (prior.projectId !== data.projectId || prior.repo !== data.repo || prior.owner !== owner.id)
         throw new Error("Keep the same project and goal template.");
+      // A blank list assigns the outcome itself. Compare the actual assignment
+      // on both sides, including reports saved before explicit tasks existed.
+      const original = prior.general?.tasks;
       const changed = prior.scope !== data.scope || prior.general?.criteria !== data.general?.criteria ||
         prior.general?.constraints !== data.general?.constraints;
       for (const old of prior.jobs) {
         if (old.state === "waiting" || old.state === "excluded") continue;
         const i = jobs.findIndex(j => j.issue === old.issue);
-        if (i < 0 || jobs[i].state === "excluded" || prior.general?.tasks[old.issue - 1] !== tasks?.[old.issue - 1])
+        const previousTask = original && (original[old.issue - 1] ?? prior.scope);
+        const nextTask = tasks && (tasks[old.issue - 1] ?? data.scope);
+        if (i < 0 || jobs[i].state === "excluded" || previousTask !== nextTask)
           throw new Error("Keep assigned items in the plan and assigned tasks in their original positions.");
         jobs[i] = changed && old.state === "verified" ? { ...old, state: "review" } : old;
       }
+      if (tasks && prior.scope !== data.scope && !jobs.some(j => j.state === "waiting"))
+        throw new Error("Add a task for the changed outcome or start a new goal.");
       if (jobs.filter(j => j.threadId).length > data.limit) throw new Error("The limit must cover workers already started.");
     }
     if (jobs.every(j => j.state === "excluded")) throw new Error("All issues are excluded.");
-    this.current = { ...data, id: randomUUID(), owner: owner.id, provider: owner.provider, model: owner.model, state: "active", reason: "", jobs };
+    this.current = { ...data, id: randomUUID(), revision: randomUUID(), owner: owner.id, provider: owner.provider, model: owner.model, state: "active", reason: "", jobs };
     this.generation++;
     this.muted = false;
     this.store.setSetting(DRAFT, null);
@@ -183,7 +207,7 @@ export class Goals {
     if (g?.owner !== owner || g.state === "cancelled" || g.state === "exhausted") return;
     this.muted = true;
     if (this.stopping) return;
-    return this.control(g.id, "pause");
+    return this.control(g.id, "pause", g.revision);
   }
 
   engine(id: string, engine: string) {
@@ -194,11 +218,11 @@ export class Goals {
     }
   }
 
-  async control(id: string, action: GoalAction, issue?: number) {
+  async control(id: string, action: GoalAction, revision: string, issue?: number) {
     const g = this.current;
     if (this.closed) throw new Error("Shutting down.");
     if (this.stopping) throw new Error("Wait for workers to stop.");
-    if (!g || g.id !== id || g.state === "cancelled") throw new Error("Goal changed. Refresh and try again.");
+    if (!g || g.id !== id || g.revision !== revision || g.state === "cancelled") throw new Error("Goal changed. Refresh and try again.");
     if (action === "verify") {
       const job = g.jobs.find(j => j.issue === issue);
       if (!job || !job.threadId || !["review", "decision", "blocked"].includes(job.state)) throw new Error("Check the worker first.");

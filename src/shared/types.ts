@@ -1329,6 +1329,7 @@ export type BackendEvent =
   | { type: "relaunch-updated"; state: RelaunchState }
   | { type: "queue-updated"; queue: ThreadQueue }
   /** A schedule was added, changed, run or removed: every schedule, as listSchedules gives them. */
+  | { type: "goal-changed" }
   | { type: "schedules-changed"; schedules: Schedule[] }
   /** A thread's browser page changed, opened (it had none) or closed (null). Not persisted. */
   | { type: "browser-updated"; threadId: string; state: BrowserState | null }
@@ -1654,8 +1655,8 @@ export interface NimisApi {
 
   getGoal(): Promise<import("./goals").AssistantGoal | null>;
   getGoalProposal(): Promise<import("./goals").GoalProposal | null>;
-  startGoal(input: import("./goals").GoalInput, changeId?: string, expectedId?: string | null): Promise<void>;
-  controlGoal(id: string, action: import("./goals").GoalAction, issue?: number): Promise<void>;
+  startGoal(input: import("./goals").GoalInput, changeId: string | undefined, expectedRevision: string | null): Promise<void>;
+  controlGoal(id: string, action: import("./goals").GoalAction, revision: string, issue?: number): Promise<void>;
   /** Every schedule, soonest next run first; paused and finished ones last. */
   listSchedules(): Promise<Schedule[]>;
   createSchedule(input: ScheduleInput): Promise<Schedule>;
