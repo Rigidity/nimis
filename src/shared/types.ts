@@ -1,7 +1,7 @@
 // Types shared by the main process, the preload bridge and the renderer.
 
 import type { OpenTarget } from "./openIn";
-import { type ProviderId, providerLabel } from "./providers";
+import { type ModelChoice, type ProviderId, providerLabel } from "./providers";
 import type { ScheduleWhen } from "./schedule";
 import type { PromptTemplate, TemplateInput } from "./templates";
 import type { MainPerfStats } from "./perf";
@@ -750,6 +750,8 @@ export const TITLE_LENGTHS: { value: string; label: string }[] = Array.from({ le
 
 /** Whether a provider's agent is installed where nimis runs, and where. */
 export interface ProviderStatus {
+  /** Available choices when requested and discovery succeeded. */
+  models?: ModelChoice[];
   provider: ProviderId;
   installed: boolean;
   /** What nimis runs, when it isn't bundled with nimis. */
@@ -1638,7 +1640,7 @@ export interface NimisApi {
 
   getSettings(): Promise<Settings>;
   /** Whether each provider's agent is installed on the machine running nimis. */
-  providerStatus(): Promise<ProviderStatus[]>;
+  providerStatus(includeModels?: boolean): Promise<ProviderStatus[]>;
   updateSettings(patch: Partial<Settings>): Promise<Settings>;
 
   /** Every template and snippet, global and per project. */

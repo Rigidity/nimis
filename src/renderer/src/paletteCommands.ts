@@ -133,6 +133,7 @@ export interface PaletteGroup {
 }
 
 export interface PaletteInput {
+  codexModels?: import("@shared/providers").ModelChoice[];
   page: Page | null;
   search: string;
   projects: Project[];
@@ -174,7 +175,7 @@ export function paletteGroups(input: PaletteInput): PaletteGroup[] {
     return [{ ...page, items: findCommands(page.items, input.search) }].filter((g) => g.items.length > 0);
   }
   if (input.page && t) {
-    const page = pageGroup(input.page, t, input.settings);
+    const page = pageGroup(input.page, t, input.settings, input.codexModels);
     return [{ ...page, items: findCommands(page.items, input.search) }].filter((g) => g.items.length > 0);
   }
   return rootGroups(input).filter((g) => g.items.length > 0);
@@ -216,7 +217,7 @@ function rootGroups(input: PaletteInput): PaletteGroup[] {
 }
 
 /** What can be done to the thread on screen. Rename and the browser need its view. */
-function threadItems(t: Thread, { view, titling, compacting, settings }: PaletteInput): PaletteItem[] {
+function threadItems(t: Thread, { view, titling, compacting, settings, codexModels }: PaletteInput): PaletteItem[] {
   const items: PaletteItem[] = [];
   if (view) items.push({ id: "rename", label: "Rename thread", icon: Pencil, focuses: true, run: view.rename });
   if (!t.assistant) items.push({ id: "regenerate", label: "Regenerate name", icon: Sparkles, disabled: titling.has(t.id), run: () => void regenerateTitle(t.id) });
@@ -251,7 +252,7 @@ function threadItems(t: Thread, { view, titling, compacting, settings }: Palette
   items.push(
     { id: "mode", label: "Change permission mode…", icon: Shield, hint: permissionModeLabel(t.permissionMode), page: "mode" },
     { id: "effort", label: "Change reasoning effort…", icon: Brain, hint: effortLabel(t.effort), page: "effort" },
-    { id: "model", label: "Change model…", icon: Cpu, hint: t.model ? modelLabel(t.model) : undefined, page: "model" },
+    { id: "model", label: "Change model…", icon: Cpu, hint: t.model ? modelLabel(t.model, codexModels) : undefined, page: "model" },
   );
   if (view) {
     items.push({
@@ -362,7 +363,7 @@ function templateProjectsGroup(templateId: string, input: PaletteInput): Palette
 }
 
 /** The choices on one of the palette's pages, for the thread on screen. */
-function pageGroup(page: ThreadPage, t: Thread, settings: Settings | null): PaletteGroup {
+function pageGroup(page: ThreadPage, t: Thread, settings: Settings | null, codexModels: PaletteInput["codexModels"]): PaletteGroup {
   const choices = (): PaletteItem[] => {
     switch (page) {
       case "snooze":
@@ -373,7 +374,7 @@ function pageGroup(page: ThreadPage, t: Thread, settings: Settings | null): Pale
         return EFFORT_LEVELS.map((e) => ({ id: `effort:${e.value}`, label: e.label, checked: e.value === t.effort, run: () => void setEffort(t.id, e.value) }));
       case "model":
         // A thread keeps its provider, so only that provider's models.
-        return modelOptions(t.model, [t.provider]).map((m) => ({ id: `model:${m.value}`, label: m.label, checked: m.value === t.model, run: () => void setModel(t.id, m.value) }));
+        return modelOptions(t.model, [t.provider], codexModels).map((m) => ({ id: `model:${m.value}`, label: m.label, checked: m.value === t.model, run: () => void setModel(t.id, m.value) }));
     }
   };
   return { heading: PAGE_TITLES[page], items: choices() };

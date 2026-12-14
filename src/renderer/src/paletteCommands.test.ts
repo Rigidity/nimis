@@ -169,6 +169,15 @@ describe("pages", () => {
     expect(ids(input({ currentThread: t, page: "mode", search: "bypass" }), "Permission mode")).toEqual(["mode:bypassPermissions"]);
   });
 
+  it("shows discovered Codex models and keeps the saved model checked", () => {
+    const currentThread = thread("a", { provider: "codex", model: "gpt-6.3-astra" });
+    const codexModels = [{ value: "gpt-7-nova", label: "Nova" }];
+    expect(group(input({ currentThread, page: "model", codexModels }), "Model")).toMatchObject([
+      { id: "model:gpt-7-nova", label: "Nova", checked: false },
+      { id: "model:gpt-6.3-astra", checked: true },
+    ]);
+  });
+
   it("keep a model that isn't in the list choosable, and use Settings' snooze lengths", () => {
     const models = group(input({ currentThread: thread("a", { model: "claude-old-1" }), page: "model" }), "Model");
     expect(models.at(-1)).toMatchObject({ id: "model:claude-old-1", checked: true });

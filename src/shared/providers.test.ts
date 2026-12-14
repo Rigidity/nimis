@@ -64,3 +64,13 @@ describe("providers", () => {
     expect(PROVIDERS.claude.models.map((m) => m.value)).toContain(PROVIDERS.claude.utilityModel);
   });
 });
+
+it("uses discovered Codex choices without losing saved models or changing the static fallback", () => {
+  const models = [{ value: "gpt-7-nova", label: "Nova" }];
+  const saved = PROVIDERS.codex.defaultModel;
+  expect(modelOptions(saved, ["codex"], models)).toEqual([...models, { value: saved, label: saved }]);
+  expect(modelOptions("gpt-7-nova", ["codex"], models)).toEqual(models);
+  expect(modelOptions("gpt-7-nova", ["codex"], [])).toEqual([...PROVIDERS.codex.models, { value: "gpt-7-nova", label: "gpt-7-nova" }]);
+  expect(modelOptions(null, ["claude"], models)).toEqual(PROVIDERS.claude.models);
+  expect(modelLabel("gpt-7-nova", models)).toBe("Nova");
+});
