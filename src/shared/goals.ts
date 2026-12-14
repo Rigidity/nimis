@@ -2,7 +2,10 @@ import type { ProviderId } from "./providers";
 
 export interface GoalInput {
   projectId: string;
+  /** Empty for a general goal. Older reports without general are backlogs. */
   repo: string;
+  general?: { constraints: string; criteria: string; tasks: string[] };
+  updates?: boolean;
   scope: string;
   issues: number[];
   exclude: number[];
@@ -13,6 +16,7 @@ export interface GoalInput {
 }
 
 export interface GoalJob {
+  /** Issue number for backlogs, stable one-based task position otherwise. */
   issue: number;
   state: "waiting" | "excluded" | "claimed" | "working" | "decision" | "review" | "verified" | "blocked";
   threadId?: string;
@@ -23,6 +27,7 @@ export interface GoalJob {
 
 export interface AssistantGoal extends GoalInput {
   id: string;
+  revision: string;
   owner: string;
   provider: ProviderId;
   model: string | null;
@@ -30,5 +35,10 @@ export interface AssistantGoal extends GoalInput {
   reason: string;
   jobs: GoalJob[];
 }
+
+export interface GoalProposal { revision: string; input: GoalInput; changeId?: string }
+
+/** The draft visible when the form opened. Manual edits leave it pending. */
+export interface GoalProposalReview { revision: string; confirm: boolean }
 
 export type GoalAction = "pause" | "resume" | "cancel" | "verify";

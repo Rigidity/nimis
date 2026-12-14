@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import type { AssistantGoal, GoalProposal, GoalProposalReview } from "@shared/goals";
 import { DEFAULT_PROVIDER, isProviderId, type ProviderId } from "@shared/providers";
 import { claudeRecord, taskType } from "./claude/events";
 import type {
@@ -652,6 +653,9 @@ function toSchedule(r: Row): Schedule {
 function storedEvent(threadId: string, row: Row): StoredEvent {
   return { threadId, seq: row.seq as number, at: row.at as number, event: JSON.parse(row.json as string) };
 }
+
+export const GOAL_KEY = "assistantGoal.v1";
+export const GOAL_PROPOSAL_KEY = "assistantGoalProposal.v1";
 
 export class Store {
   private db: DatabaseSync;
@@ -1404,6 +1408,26 @@ export class Store {
   getValue<T>(key: string): T | null {
     const row = this.db.prepare("SELECT value FROM settings WHERE key = ?").get(key) as Row | undefined;
     return row ? (JSON.parse(row.value as string) as T) : null;
+  }
+
+  /** Check both reviewed revisions under the same write lock as the two writes. */
+  commitAssistantGoal(goal: AssistantGoal, expectedRevision: string | null, changeId: string | undefined, review: GoalProposalReview | null): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const draft = this.getValue<GoalProposal>(GOAL_PROPOSAL_KEY);
+      if ((draft?.revision ?? null) !== (review?.revision ?? null) ||
+          (review?.confirm && (!draft || draft.changeId !== (changeId ?? undefined)))) {
+        throw new Error("Proposal changed. Review the latest proposal first.");
+      }
+      if ((this.getValue<AssistantGoal>(GOAL_KEY)?.revision ?? null) !== expectedRevision)
+        throw new Error("Goal changed. Review the latest report first.");
+      this.setSetting(GOAL_KEY, goal);
+      if (review?.confirm) this.setSetting(GOAL_PROPOSAL_KEY, null);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   setSetting(key: string, value: unknown): void {

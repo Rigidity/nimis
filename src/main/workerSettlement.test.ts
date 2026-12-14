@@ -177,15 +177,21 @@ it("does not count progress followed by another tool as a final report", async (
   expect(probe).not.toHaveBeenCalled();
 });
 
-it("rejects a goal still awaiting review and active background work", async () => {
+it.each(["backlog", "general"])("rejects a %s goal awaiting review and active background work", async template => {
   const t = await setup();
   t.backend.sendMessage(t.id, "slow report");
+  const earlier = await t.inspect();
+  expect(earlier).toBeTruthy();
   t.backend.goals.current = {
-    id: "goal", owner: t.id, provider: "claude", model: null, projectId: t.current().projectId,
-    repo: "acme/demo", scope: "test", issues: [1], exclude: [], slots: 1, limit: 1, minutes: 10, native: false,
+    id: "goal", revision: "review", owner: t.id, provider: "claude", model: null, projectId: t.current().projectId,
+    ...(template === "general"
+      ? { repo: "", issues: [], general: { constraints: "Local", criteria: "Evidence", tasks: [] } }
+      : { repo: "acme/demo", issues: [1] }),
+    scope: "test", exclude: [], slots: 1, limit: 1, minutes: 10, native: false,
     state: "paused", reason: "", jobs: [{ issue: 1, threadId: t.threadId, state: "review" }],
   };
   expect(await t.inspect()).toBeUndefined();
+  expect((await t.confirm(earlier)).isError).toBe(true);
   t.backend.goals.current = null;
   const token = await t.inspect();
   expect(token).toBeTruthy();

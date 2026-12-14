@@ -156,6 +156,8 @@ function calibrationKey(provider: ProviderId): string {
 const AUTO_RESUMED_KEY = "autoResumed";
 /** Queue pauses survive both a clean quit and a backend crash. */
 const QUEUE_PAUSES_KEY = "queuePauses";
+const GOAL_QUEUE_HOLDS = "goalQueueHolds.v1";
+const GOAL_WORKER_STOPS = "goalWorkerStops.v1";
 interface QueuePauses {
   reasons: Record<string, string>;
   /** Stop was requested but the worker hadn't acknowledged it yet. */
@@ -668,6 +670,9 @@ export class Backend {
    */
   private queuePaused = new Map<string, string>();
   private pendingStops = new Set<string>();
+  private goalQueueHolds = new Set<string>();
+  private readonly goalWorkerStops: Set<string>;
+  private goalCheckpointTimer?: NodeJS.Timeout;
   /** Schedules and PR checks can add messages before the host confirms this launch. */
   private startupQueues: Set<string>;
   private recovery?: Promise<void>;
@@ -811,45 +816,68 @@ export class Backend {
     const record = store.getValue<RelaunchRecord>(RELAUNCH_KEY);
     const launchedFor = options.relauncher?.launchedFor;
     this.relaunched = record && launchedFor?.id === record.id ? { record, fellBack: launchedFor.fellBack } : null;
+    this.goalWorkerStops = new Set(store.getValue<string[]>(GOAL_WORKER_STOPS) ?? []);
     this.goals = new Goals(store, {
+      stoppedWorkers: this.goalWorkerStops,
+      changed: () => emit({ type: "goal-changed" }),
+      news: (owner, summary) => {
+        if (this.quitting || !this.store.getThread(owner)?.assistant || !this.mayHearNews(owner) || this.queuePaused.has(owner) || this.resumes.has(owner)) return;
+        try {
+          this.deliverWatchNews(owner, [`Assistant goal: ${summary}. Inspect get_goal for current details. Report only, no authorization to act or ship.`]);
+        } catch (error) {
+          console.warn("Could not deliver goal news", error);
+        }
+      },
       now: () => this.now(),
       approval: id => this.hasPendingApproval(id) || this.store.getThread(id)?.status === "awaiting-approval",
       busy: id => this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.pending.has(id),
       launch: (goal, job, check) => this.createThread({
         projectId: goal.projectId, workspace: "worktree", permissionMode: "default",
-        title: "Issue #" + job.issue, prompt: assignment(goal, job.issue),
+        title: goal.general ? (goal.general.tasks[job.issue - 1] ?? goal.scope).slice(0, 80) : "Issue #" + job.issue,
+        prompt: assignment(goal, job.issue),
         provider: goal.provider, model: goal.model ?? undefined,
       }, goal.owner, [], () => {
         check();
         const project = store.getProject(goal.projectId);
-        if (!project || this.githubRepos.get(project.path)?.toLowerCase() !== goal.repo.toLowerCase())
+        if (!project || (!goal.general && this.githubRepos.get(project.path)?.toLowerCase() !== goal.repo.toLowerCase()))
           throw new Error("The project’s GitHub repository changed. Check the goal.");
         if (!this.getSettings().providers.includes(goal.provider)) throw new Error("Provider disabled.");
       }, id => {
         this.goals.bind(job, id);
-        this.saveLinks(id, [{ ...githubLink(goal.repo, "github-issue", job.issue), role: "implementing" }], "user");
+        if (!goal.general) this.saveLinks(id, [{ ...githubLink(goal.repo, "github-issue", job.issue), role: "implementing" }], "user");
       }),
       stop: async id => {
-        this.pauseQueue(id, QUEUE_PAUSED.stopped);
-        if (this.setups.has(id)) {
-          await this.cancelSetup(id);
-          if (this.store.getThread(id)?.status === "creating") this.setupAborted(id);
-        }
-        if (this.runners.has(id)) {
-          await this.stopRunner(id);
+        // Revoke dispatch before aborting setup or ending the session. Neither
+        // operation may depend on a successful queue checkpoint.
+        try {
+          const failure = this.pauseQueue(id, QUEUE_PAUSED.stopped);
+          if (failure) throw failure;
+        } finally {
+          try {
+            if (this.setups.has(id)) {
+              await this.cancelSetup(id);
+              if (this.store.getThread(id)?.status === "creating") this.setupAborted(id);
+            }
+          } finally {
+            if (this.runners.has(id)) await this.stopRunner(id);
+            const failure = this.checkpointGoalStops();
+            if (failure) throw failure;
+          }
         }
       },
     });
     const resumeOnLaunch = this.getSettings().resumeOnLaunch;
-    if (!resumeOnLaunch) this.goals.pause("Resume on launch is off.");
+    if (!resumeOnLaunch) this.goals.pauseForRecovery("Resume on launch is off.");
     // Older versions kept pauses only in memory. Recover the ones still visible in the
     // thread or its last turn, leaving ordinary queued messages ready to send.
     const pauses = store.getValue<QueuePauses>(QUEUE_PAUSES_KEY);
+    this.goalQueueHolds = new Set(store.getValue<string[]>(GOAL_QUEUE_HOLDS) ?? []);
     this.startupQueues = new Set(store.threadsWithQueue());
     for (const id of this.startupQueues) {
       const thread = store.getThread(id);
       if (!thread) continue;
       let reason = pauses?.reasons[id];
+      if (!reason && (this.goalQueueHolds.has(id) || this.goalWorkerStops.has(id))) reason = QUEUE_PAUSED.stopped;
       if (!reason && thread.settledAt !== null) reason = QUEUE_PAUSED.settled;
       if (!reason && (thread.status === "error" || thread.error)) reason = QUEUE_PAUSED.failed;
       if (!reason && !pauses) {
@@ -870,9 +898,18 @@ export class Backend {
     // Sessions don't survive an app restart. A turn that was cut off waits for resumeInterrupted();
     // when it can't be resumed, it's idle and resumes on the next message.
     for (const t of store.listThreads()) {
+      // An interrupted worker may already have reconciled before shutdown
+      // while its queue and background-task checkpoints were still failing.
+      const goal = this.goals.current;
+      const blocked = t.status === "idle" && goal?.jobs.some(j => j.threadId === t.id && j.state === "blocked");
+      // Older reports lack the stop's message count. The initial assignment
+      // alone can have a successful reply while cancelled tasks remain on disk.
+      if (blocked && goal?.state === "cancelled" && (lost[t.id] || (this.startupQueues.has(t.id) && !this.queuePaused.has(t.id)))
+        && store.countUserMessages(t.id) <= 1) this.goalWorkerStops.add(t.id);
+      const interrupted = blocked && !store.lastTurnSucceeded(t.id);
       // Never replay a goal assignment or an outstanding approval after a crash.
-      if (this.goals.worker(t.id)) {
-        if (t.status === "awaiting-approval") this.goals.pause("Approval interrupted by restart. Inspect the worker before resuming.");
+      if (this.goalWorkerStops.has(t.id) || this.goals.worker(t.id) || interrupted) {
+        if (this.goals.worker(t.id) && t.status === "awaiting-approval") this.goals.pauseForRecovery("Approval interrupted by restart. Inspect the worker before resuming.");
         if (isSettingUp(t.status)) this.setupCutOff(t.id, QUIT_MID_SETUP);
         else if (isBusy(t.status)) this.cutOff(t.id, QUIT_MID_TURN);
         this.pauseQueue(t.id, QUEUE_PAUSED.stopped);
@@ -920,9 +957,12 @@ export class Backend {
         else this.setupCutOff(t.id, QUIT_MID_SETUP);
       }
     }
-    this.saveQueuePauses();
-    // Only those waiting to be resumed are kept: the rest won't be, and a later quit shouldn't find them.
-    this.recordBackgroundTasks();
+    // Suppressed recoveries stay protected until both snapshots are durable.
+    if (this.goalWorkerStops.size) this.checkpointGoalStops();
+    else {
+      this.saveQueuePauses();
+      this.recordBackgroundTasks();
+    }
     // Past the threshold already: nothing that was cut off is resumed.
     this.updateUsageStop();
     // Bring back threads whose snooze ended while nimis was closed, and wait for the rest.
@@ -1024,8 +1064,8 @@ export class Backend {
     }
     const json = JSON.stringify(record);
     if (json === this.recordedTasks) return;
-    this.recordedTasks = json;
     this.store.setSetting(BACKGROUND_TASKS_KEY, record);
+    this.recordedTasks = json;
   }
 
   private setupRecoveryFailed(threadId: string, err: unknown): void {
@@ -1715,7 +1755,7 @@ export class Backend {
     // stuck filesystem mustn't hold up the thread, though; detection waits for it then.
     const lookup = this.lookUpGitHubRepo(project.path);
     const resolved = await Promise.race([lookup, sleep(REPO_LOOKUP_WAIT_MS, undefined, { ref: false })]);
-    if (bindGoal && !resolved) throw new Error("Could not confirm the GitHub repository before assignment.");
+    if (bindGoal && !this.goals.current?.general && !resolved) throw new Error("Could not confirm the GitHub repository before assignment.");
     if (!this.store.getProject(project.id)) throw new Error("Unknown project.");
     // Checked before anything is made, so a target that isn't a link fails the whole call. A "#12"
     // needs the repository, so this waits for its lookup if the race above didn't.
@@ -1768,7 +1808,12 @@ export class Backend {
     // Watched from the start, so no news is missed.
     if (fromThread && watch.length) this.store.setWatch(fromThread, id, watch, now);
     this.emit({ type: "thread-updated", thread });
-    bindGoal?.(id);
+    try {
+      bindGoal?.(id);
+    } catch (error) {
+      this.setupCutOff(id, "Goal assignment failed before setup: " + errorMessage(error));
+      throw error;
+    }
     if (fromThread && watch.length) this.refreshAssistantWatches(fromThread);
     const uuid = randomUUID();
     this.appendEvent(id, { kind: "user", text: prompt, uuid, ...withAttachments(attachments) });
@@ -1778,7 +1823,7 @@ export class Backend {
     }
     // Links the creator gave take the place of what detection would find in the prompt.
     if (explicitLinks) this.saveLinks(id, explicitLinks, "agent");
-    else this.detectLinks(id, (ctx) => linksInUserText(prompt, this.withJiraProjects(ctx)));
+    else if (!bindGoal) this.detectLinks(id, (ctx) => linksInUserText(prompt, this.withJiraProjects(ctx)));
     if (fork) this.appendEvent(id, { kind: "setup", stream: "info", text: fork.note });
 
     if (thread.workspace === "worktree") {
@@ -2444,6 +2489,11 @@ export class Backend {
 
   /** Throws if a message can't be sent to the thread now. */
   private checkCanSend(thread: Thread): void {
+    if (this.goalWorkerStops.has(thread.id)) {
+      const failure = this.checkpointGoalStops();
+      if (failure) throw failure;
+      if (this.goalWorkerStops.has(thread.id)) throw new Error("Wait for the goal worker to stop.");
+    }
     if (isSettingUp(thread.status)) throw new Error("This thread is still being set up.");
     if (this.freeing.has(thread.id)) throw new Error("This thread's worktree is being removed.");
     if (this.deleting.has(thread.id)) throw new Error("This thread is being deleted.");
@@ -2744,30 +2794,114 @@ export class Backend {
     }
   }
 
+  // Journal the worker identity before teardown. Neither a successful foreground
+  // reply nor replacing the current goal releases its queue or background tasks.
+  private holdGoalWorker(id: string): Error | undefined {
+    if (this.goalWorkerStops.has(id)) return;
+    this.goalWorkerStops.add(id);
+    this.scheduleGoalCheckpoint();
+    return this.persistGoalStops();
+  }
+
+  private persistGoalStops(): Error | undefined {
+    try { this.store.setSetting(GOAL_WORKER_STOPS, [...this.goalWorkerStops]); }
+    catch (error) { return new Error("Could not record goal worker stop. " + errorMessage(error)); }
+  }
+
+  private scheduleGoalCheckpoint(): void {
+    if (this.goalCheckpointTimer || this.quitting) return;
+    this.goalCheckpointTimer = setTimeout(() => {
+      this.goalCheckpointTimer = undefined;
+      this.checkpointGoalStops();
+    }, 5000).unref();
+  }
+
+  private checkpointGoalStops(): Error | undefined {
+    if (!this.goalWorkerStops.size || this.quitting) return;
+    // The first journal write may have failed. Retry the full set before either
+    // checkpoint can throw, even at shutdown.
+    const failure = this.persistGoalStops();
+    if (failure) console.warn(failure);
+    try {
+      // Either snapshot may be the only writable evidence against replay.
+      // Keep all stops until both primary checkpoints have succeeded.
+      const errors: string[] = [];
+      try { this.saveQueuePauses(); }
+      catch (error) { errors.push(errorMessage(error)); }
+      try { this.recordBackgroundTasks(); }
+      catch (error) { errors.push(errorMessage(error)); }
+      if (errors.length) throw new Error(errors.join(" / "));
+      const pending = [...this.goalWorkerStops].filter(id => {
+        const thread = this.store.getThread(id);
+        return thread && (isBusy(thread.status) || isSettingUp(thread.status) || this.setups.has(id)
+          || this.pendingStops.has(id) || this.hasActiveTasks(id));
+      });
+      this.store.setSetting(GOAL_WORKER_STOPS, pending);
+      this.goalWorkerStops.clear();
+      for (const id of pending) this.goalWorkerStops.add(id);
+    } catch (error) {
+      console.warn("Could not checkpoint stopped goal workers", error);
+      return new Error("Could not save worker cleanup. " + errorMessage(error));
+    } finally {
+      if (this.goalWorkerStops.size) this.scheduleGoalCheckpoint();
+    }
+  }
+
   /** Stops a thread's queue sending by itself, if anything is queued, saying why. */
-  private pauseQueue(threadId: string, reason: string): void {
+  private pauseQueue(threadId: string, reason: string): Error | undefined {
     // The first reason stands: a Stop, say, is why a session ending after it left the queue paused.
     // Resuming or emptying the queue does not undo Stop on the current turn.
+    const holdFailure = reason === QUEUE_PAUSED.stopped && this.goals.worker(threadId)
+      ? this.holdGoalWorker(threadId) : undefined;
     const stopping = reason === QUEUE_PAUSED.stopped && this.inTurn(threadId) && !this.onlyAwaitingOwnTurn(threadId);
     if (stopping) this.pendingStops.add(threadId);
     if (!this.store.listQueue(threadId).length) {
-      if (stopping) this.saveQueuePauses();
-      return;
+      return (stopping ? this.saveQueuePauses(threadId) : undefined) ?? holdFailure;
     }
     if (!this.queuePaused.has(threadId)) this.queuePaused.set(threadId, reason);
-    this.saveQueuePauses();
+    const failure = this.saveQueuePauses(threadId);
     this.emitQueue(threadId);
+    return failure ?? holdFailure;
   }
 
-  private saveQueuePauses(): void {
-    this.store.setSetting(QUEUE_PAUSES_KEY, {
-      reasons: Object.fromEntries(this.queuePaused),
-      stopping: [...this.pendingStops],
-    } satisfies QueuePauses);
+  private saveQueuePauses(threadId?: string): Error | undefined {
+    try {
+      this.store.setSetting(QUEUE_PAUSES_KEY, {
+        reasons: Object.fromEntries(this.queuePaused),
+        stopping: [...this.pendingStops],
+      } satisfies QueuePauses);
+    } catch (error) {
+      // This also runs inside endSession and onExit. Throwing there can
+      // detach a still-running goal worker before runner.stop() is called.
+      const worker = threadId && (this.goals.worker(threadId) || this.goalWorkerStops.has(threadId));
+      if (worker && this.queuePaused.has(threadId)) this.goalQueueHolds.add(threadId);
+      // Retry previously failed holds even for a batch checkpoint with no caller ID.
+      if (this.goalQueueHolds.size) {
+        try { this.store.setSetting(GOAL_QUEUE_HOLDS, [...this.goalQueueHolds]); }
+        catch (fallback) { console.warn("Could not persist goal queue hold", fallback); }
+      }
+      if (!worker) throw error;
+      console.warn("Could not save goal worker queue pause", error);
+      return new Error("Could not save the worker queue pause. " + errorMessage(error));
+    }
+    if (this.goalQueueHolds.size) {
+      // The normal checkpoint now contains all remaining holds.
+      try {
+        this.store.setSetting(GOAL_QUEUE_HOLDS, null);
+        this.goalQueueHolds.clear();
+      } catch (error) { console.warn("Could not clear goal queue holds", error); }
+    }
   }
 
   private clearQueuePause(threadId: string): void {
-    if (this.queuePaused.delete(threadId)) this.saveQueuePauses();
+    const reason = this.queuePaused.get(threadId);
+    if (!reason) return;
+    this.queuePaused.delete(threadId);
+    try { this.saveQueuePauses(); }
+    catch (error) {
+      this.queuePaused.set(threadId, reason);
+      throw error;
+    }
   }
 
   /** Forgets the thread's queue state as the thread goes. */
@@ -3012,7 +3146,7 @@ export class Backend {
     const status = this.hasPendingApproval(threadId) ? "awaiting-approval" : stillBusy ? "running" : error ? "error" : "idle";
     if (!stillBusy) this.endAutoResume(threadId);
     this.update(threadId, { status, error, ...(end.sessionCostUsd !== null ? { costUsd: end.sessionCostUsd } : {}) });
-    if (!stillBusy && !this.quitting && this.pendingStops.delete(threadId)) this.saveQueuePauses();
+    if (!stillBusy && !this.quitting && this.pendingStops.delete(threadId)) this.saveQueuePauses(threadId);
   }
 
   /**
@@ -3208,7 +3342,12 @@ export class Backend {
     const before = this.tasks.get(threadId);
     if (tasks?.size) this.tasks.set(threadId, tasks);
     else this.tasks.delete(threadId);
-    this.recordBackgroundTasks();
+    try { this.recordBackgroundTasks(); }
+    catch (error) {
+      if (!this.goalWorkerStops.has(threadId)) throw error;
+      // Finish teardown. The stop journal prevents replay until the retry succeeds.
+      console.warn("Could not save stopped background tasks", error);
+    }
     if (!this.store.getThread(threadId)) return;
     // A task moved to the background changes the counts but not the ids.
     const now = liveTasks(tasks);
@@ -3364,7 +3503,7 @@ export class Backend {
     if (!runner || !status || !isBusy(status)) return;
     // Stop means stop: nothing queued goes by itself afterwards, including a message being sent now.
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
-    this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
+    const queueFailure = this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
     // Stopped by hand, the thread isn't done; it shouldn't settle when the turn ends.
     this.cancelSettleAfterTurn(threadId);
     // The report turn hasn't begun: the thread stops working now rather than once it would have ended.
@@ -3374,6 +3513,7 @@ export class Backend {
       this.stoppedWaits.set(threadId, Date.now() + this.ownTurnWaitMs);
       this.giveUpOwnTurn(threadId);
       await runner.interrupt();
+      if (queueFailure) throw queueFailure;
       return;
     }
     // A turn of the user's, or one the session started by itself, ends with a result the mark labels.
@@ -3381,6 +3521,7 @@ export class Backend {
     // no result to come.
     if (this.inTurn(threadId)) this.interrupted.add(threadId);
     await runner.interrupt();
+    if (queueFailure) throw queueFailure;
   }
 
   async setPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
@@ -4518,6 +4659,12 @@ export class Backend {
   shutdown(): void {
     this.phoneDigest.close();
     this.goals.close();
+    this.checkpointGoalStops();
+    clearTimeout(this.goalCheckpointTimer);
+    if (this.goalQueueHolds.size) {
+      try { this.saveQueuePauses(); }
+      catch (error) { console.warn("Could not checkpoint goal queue holds at shutdown", error); }
+    }
     // Background work ends with the sessions, so a thread whose turn is over but that was waiting on it,
     // or on the turn reporting it, needs the user when nimis next starts, as it would have once that
     // work was done. One waiting for a report turn is idle, not cut off mid-turn: that turn never began.
@@ -5388,13 +5535,17 @@ export class Backend {
   }
 
   /** Stops a thread's session; resolves once it has exited. */
-  private stopRunner(threadId: string): Promise<void> {
+  private async stopRunner(threadId: string): Promise<void> {
     const runner = this.runners.get(threadId);
-    const status = this.store.getThread(threadId)?.status;
-    const provider = this.store.getThread(threadId)?.provider;
-    if (runner && provider && status && isBusy(status) && this.reportingSessions.has(threadId) && !this.onlyAwaitingOwnTurn(threadId)) this.turnCutOff(provider);
-    this.endSession(threadId);
-    return runner?.stop() ?? Promise.resolve();
+    try {
+      const thread = this.store.getThread(threadId);
+      if (runner && thread && isBusy(thread.status) && this.reportingSessions.has(threadId) && !this.onlyAwaitingOwnTurn(threadId)) this.turnCutOff(thread.provider);
+      this.endSession(threadId);
+    } finally {
+      // Persisting cleanup (including background tasks) can fail even after
+      // endSession has detached the runner. Always stop the captured session.
+      await runner?.stop();
+    }
   }
 
   /** Forgets everything about a thread's session: its runner, queued messages, stream and approvals. */
@@ -5421,7 +5572,7 @@ export class Backend {
     // A session that ended (crashed, say) mid-turn needs a look, not settling.
     this.cancelSettleAfterTurn(threadId);
     this.interrupted.delete(threadId);
-    if (!this.quitting && this.pendingStops.delete(threadId)) this.saveQueuePauses();
+    if (!this.quitting && this.pendingStops.delete(threadId)) this.saveQueuePauses(threadId);
     this.reportingSessions.delete(threadId);
     this.stampsUuids.delete(threadId);
     this.ownTurns.delete(threadId);

@@ -140,6 +140,8 @@ export function useBackendState() {
           break; // Handled by useSpeechState (VoiceInput.tsx).
         case "open-thread":
           break; // Handled by App.
+        case "goal-changed":
+          break; // Handled by GoalsCard.
         case "schedules-changed":
           break; // Handled by useSchedules (Schedules.tsx).
         case "remote-access-updated":
