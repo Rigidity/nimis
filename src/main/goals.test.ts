@@ -190,6 +190,34 @@ describe("assistant goals", () => {
     } finally { restore(); backend.shutdown(); }
   });
 
+  it.each(["queue only", "with background work"])("holds interrupted follow-ups when both queue checkpoints fail (%s)", async mode => {
+    const { backend, goals, input, workers, sends, stops, dir, boot } = await fixture();
+    goals.start({ ...input, slots: 1 });
+    await waitFor(() => sends.length === 1, "worker");
+    const id = sends[0];
+    backend.sendMessage(id, "Queued follow-up");
+    if (mode === "with background work") workers.get(id)!.hooks.onEvent({
+      type: "record", event: { kind: "task", change: "started", taskId: "build", background: true },
+    });
+    const g = goals.current!;
+    const db = new DatabaseSync(join(dir, "nimis.db"));
+    try {
+      db.exec(`CREATE TRIGGER reject_holds BEFORE INSERT ON settings
+        WHEN NEW.key IN ('queuePauses', 'goalQueueHolds.v1', 'backgroundTasks')
+        BEGIN SELECT RAISE(ABORT, 'checkpoint failed'); END`);
+      await expect(goals.control(g.id, "cancel", g.revision)).rejects.toThrow("checkpoint failed");
+      await new Promise(resolve => setImmediate(resolve));
+      expect(stops).toEqual([id]);
+      backend.shutdown();
+      db.exec("DROP TRIGGER reject_holds");
+    } finally { db.close(); }
+    const next = (await boot()).backend;
+    await next.resumeInterrupted();
+    expect(next.getQueue(id).paused).toBeTruthy();
+    expect(sends).toEqual([id]);
+    next.shutdown();
+  });
+
   it("cancels setup despite a queue write failure", async () => {
     const { backend, goals, input, sends, dir, store } = await fixture();
     backend.updateProject(input.projectId, { setupScript: "echo setup-started; sleep 30" });

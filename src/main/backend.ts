@@ -891,8 +891,12 @@ export class Backend {
     // Sessions don't survive an app restart. A turn that was cut off waits for resumeInterrupted();
     // when it can't be resumed, it's idle and resumes on the next message.
     for (const t of store.listThreads()) {
+      // An interrupted worker may already have reconciled before shutdown
+      // while its queue and background-task checkpoints were still failing.
+      const interrupted = t.status === "idle" && this.goals.current?.jobs.some(j => j.threadId === t.id && j.state === "blocked")
+        && !store.lastTurnSucceeded(t.id);
       // Never replay a goal assignment or an outstanding approval after a crash.
-      if (this.goals.worker(t.id)) {
+      if (this.goals.worker(t.id) || interrupted) {
         if (t.status === "awaiting-approval") this.goals.pauseForRecovery("Approval interrupted by restart. Inspect the worker before resuming.");
         if (isSettingUp(t.status)) this.setupCutOff(t.id, QUIT_MID_SETUP);
         else if (isBusy(t.status)) this.cutOff(t.id, QUIT_MID_TURN);
@@ -5440,13 +5444,17 @@ export class Backend {
   }
 
   /** Stops a thread's session; resolves once it has exited. */
-  private stopRunner(threadId: string): Promise<void> {
+  private async stopRunner(threadId: string): Promise<void> {
     const runner = this.runners.get(threadId);
-    const status = this.store.getThread(threadId)?.status;
-    const provider = this.store.getThread(threadId)?.provider;
-    if (runner && provider && status && isBusy(status) && this.reportingSessions.has(threadId) && !this.onlyAwaitingOwnTurn(threadId)) this.turnCutOff(provider);
-    this.endSession(threadId);
-    return runner?.stop() ?? Promise.resolve();
+    try {
+      const thread = this.store.getThread(threadId);
+      if (runner && thread && isBusy(thread.status) && this.reportingSessions.has(threadId) && !this.onlyAwaitingOwnTurn(threadId)) this.turnCutOff(thread.provider);
+      this.endSession(threadId);
+    } finally {
+      // Persisting cleanup (including background tasks) can fail even after
+      // endSession has detached the runner. Always stop the captured session.
+      await runner?.stop();
+    }
   }
 
   /** Forgets everything about a thread's session: its runner, queued messages, stream and approvals. */
