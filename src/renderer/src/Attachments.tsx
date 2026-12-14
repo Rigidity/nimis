@@ -107,7 +107,7 @@ export function AttachedFile({ name, size, title, onOpen, onRemove }: { name: st
           {body}
         </button>
       ) : (
-        <div className={chip} title={name}>
+        <div className={chip} title={title ?? name}>
           {body}
         </div>
       )}

@@ -89,6 +89,7 @@ import { QueuePanel } from "./QueuePanel";
 import { drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
 import { ancestorIds, descendants, nestThreads, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
+import { AttachedFile } from "./Attachments";
 import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, composerUploads, useHasAttachments, useSendGuard } from "./ComposerAttachments";
 import { changedSettings, hasUnsavedSettings } from "./settingsDraft";
 import { addSnoozeLength } from "./snoozeLengths";
@@ -1520,12 +1521,14 @@ const Composer = memo(function Composer({
         <ComposerDropZone zone={dropZone} disabled={!canSend || guard.sending} />
         <ComposerAttachments />
         {quotes.length > 0 && (
-          <div className="flex max-h-28 w-full flex-wrap gap-1 overflow-y-auto px-3 pt-2">
+          <div className="flex max-h-28 w-full flex-wrap gap-2 overflow-y-auto px-3 pt-3 pb-1">
             {quotes.map((quote, index) => (
-              <Button key={index} type="button" variant="secondary" size="sm" className="max-w-full"
-                title={quote.lines.join("\n")} aria-label={`Remove ${quoteLabel(quote)}`} onClick={() => removeQuotes([quote])}>
-                <FileText /><span className="truncate font-mono text-xs">{quoteLabel(quote)}</span><X />
-              </Button>
+              <AttachedFile
+                key={index}
+                name={quoteLabel(quote)}
+                title={quoteBlock(quote)}
+                onRemove={guard.sending ? undefined : () => removeQuotes([quote])}
+              />
             ))}
           </div>
         )}
@@ -1705,13 +1708,16 @@ const ThreadView = memo(function ThreadView({
   const stranded = thread.workspace === "worktree" && !thread.worktreePath && !settingUp;
   const canSend = !settingUp && !stranded && !removing;
 
+  const [quotes, setQuotes] = useState<DiffQuote[]>([]);
+  const removeQuotes = useCallback((sent: DiffQuote[]) => {
+    if (!sent.length) return;
+    const removed = new Set(sent);
+    setQuotes((current) => current.filter((quote) => !removed.has(quote)));
+  }, []);
+
   // Opening the thread, or its worktree finishing setup, puts the cursor in the composer, unless
   // something else is taking keys (a title being renamed, a queued message being edited, a dialog).
   // Not on a touch screen, where it would bring up the keyboard over the thread you came to read.
-  const [quotes, setQuotes] = useState<DiffQuote[]>([]);
-  const removeQuotes = useCallback((sent: DiffQuote[]) => {
-    setQuotes((current) => current.filter((quote) => !sent.includes(quote)));
-  }, []);
   const composer = useRef<HTMLTextAreaElement>(null);
   const chat = useRef<HTMLDivElement>(null);
   useEffect(() => {
