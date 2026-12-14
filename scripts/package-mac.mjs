@@ -1,6 +1,7 @@
 // Runs under the login shell's Node in the checkout being built. The script and
 // packager come from the running version, even when building an older branch.
 import { bundleId, buildSeal, configuredSigner, signBundle, verifySigner } from "./mac-signing.mjs";
+import { appName } from "./mac-app.mjs";
 import { packager } from "@electron/packager";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -41,7 +42,7 @@ const [folder] = await packager({
   },
   ignore: /^\/(?!assets(?:\/|$)|out(?:\/|$)|node_modules(?:\/|$)|package\.json$|scripts(?:\/|$))/,
 });
-const app = join(out, "Nimis.app");
+const app = join(out, appName);
 renameSync(join(folder, "nimis.app"), app);
 // Packager derives the display name from the executable after applying extendInfo.
 // Set the display label before signing, keeping the executable name intact.

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -97,7 +97,7 @@ test("staging seals the package without looking up or using a persistent key", {
   mkdirSync(join(cwd, "node_modules/electron"));
   writeFileSync(join(cwd, "node_modules/electron/package.json"), '{"version":"1"}');
   writeFileSync(join(cwd, "mac-signing.sha1"), pin);
-  for (const file of ["package-mac.mjs", "mac-signing.mjs"])
+  for (const file of ["package-mac.mjs", "mac-app.mjs", "mac-signing.mjs"])
     copyFileSync(new URL("../scripts/" + file, import.meta.url), join(cwd, file));
   writeFileSync(join(packager, "index.js"), `
     import { mkdirSync, writeFileSync } from "node:fs";
@@ -138,23 +138,25 @@ test("staging seals the package without looking up or using a persistent key", {
   assert.throws(() => run("--sign"), /Unexpected command .*security/);
 });
 
-test("first install publishes Nimis.app and refuses either existing spelling", { skip: process.platform !== "darwin" }, t => {
-  const cwd = temporary(t);
+function installer(t) {
+  const cwd = realpathSync(temporary(t));
   const contents = join(cwd, "dist/mac/Nimis.app/Contents");
   const resources = join(contents, "Resources/app");
-  for (const file of ["install-mac.mjs", "mac-update.mjs", "mac-signing.mjs"])
+  for (const file of ["install-mac.mjs", "mac-app.mjs", "mac-update.mjs", "mac-signing.mjs"])
     copyFileSync(new URL("../scripts/" + file, import.meta.url), join(cwd, file));
   writeFileSync(join(cwd, "mac-signing.sha1"), pin);
   mkdirSync(join(contents, "MacOS"), { recursive: true });
   writeFileSync(join(contents, "MacOS/nimis"), "", { mode: 0o755 });
   for (const file of ["out/main/index.js", "out/main/backend.js", "out/preload/index.cjs", "out/renderer/index.html",
-    "assets/icon-512.png", "scripts/mac-signing.mjs", "build.json"]) {
+    "assets/icon-512.png", "scripts/mac-signing.mjs", "scripts/mac-app.mjs", "build.json"]) {
     mkdirSync(join(resources, file, ".."), { recursive: true });
-    writeFileSync(join(resources, file), "{}");
+    writeFileSync(join(resources, file), '{"commit":"abc"}');
   }
   writeFileSync(join(cwd, "commands.mjs"), `
     import child from "node:child_process";
-    import { cpSync } from "node:fs";
+    import { cpSync, writeFileSync } from "node:fs";
+    const root = process.env.NIMIS_SMOKE_DIR;
+    let launched, token;
     import { syncBuiltinESMExports } from "node:module";
     child.execFileSync = (cmd, args) => {
       if (cmd === "/bin/cp") {
@@ -164,13 +166,41 @@ test("first install publishes Nimis.app and refuses either existing spelling", {
       if (cmd === "/usr/bin/plutil") return "com.rigidity.nimis";
       if (cmd === "/usr/bin/codesign" && args[0] === "--verify") return "";
       if (cmd === "/usr/bin/codesign" && args[0] === "-d") return 'designated => ${dr}';
+      if (cmd === "/usr/bin/security") return '${identity}';
+      if (cmd === "/usr/bin/codesign" && args[0] === "--force") return "";
+      if (cmd === "/usr/bin/pgrep") return launched ? String(process.pid) : "";
+      if (cmd === "/bin/ps") return launched + "/Contents/MacOS/nimis" + (args.at(-1) === "comm=" ? "" : " " + token);
+      if (cmd === "/usr/bin/open") {
+        launched = args.at(-3);
+        token = args.at(-1);
+        writeFileSync(root + "/nimis.pid", JSON.stringify({ pid: process.pid, dir: launched + "/Contents/Resources/app" }));
+        return "";
+      }
       throw Error("Unexpected command " + cmd);
     };
-    child.spawn = child.spawnSync = () => { throw Error("Unexpected subprocess"); };
+    child.spawnSync = (cmd, args) => {
+      if (cmd !== "/usr/bin/codesign" || args[0] !== "-d") throw Error("Unexpected command " + cmd);
+      return { status: 0, stderr: "CDHash=${other}" };
+    };
+    const spawn = child.spawn;
+    child.spawn = (cmd, args, options) => {
+      if (cmd !== process.execPath || args[1] !== "apply") throw Error("Unexpected subprocess");
+      return spawn(cmd, ["--import", import.meta.url, ...args], options);
+    };
+    process.kill = (pid, signal) => {
+      if (pid !== process.pid || signal !== 0) throw Error("Unexpected signal");
+      return true;
+    };
     syncBuiltinESMExports();
   `);
-  const install = () => execFileSync(process.execPath, ["--import", "./commands.mjs", "install-mac.mjs", "install"],
-    { cwd, encoding: "utf8", stdio: "pipe", env: { NIMIS_SMOKE_DIR: cwd } });
+  const run = (...args) => execFileSync(process.execPath, ["--import", "./commands.mjs", "install-mac.mjs", ...args],
+    { cwd, encoding: "utf8", stdio: "pipe", env: { NIMIS_SMOKE_DIR: cwd }, timeout: 10_000 });
+  return { cwd, run };
+}
+
+test("first install publishes Nimis.app and refuses either existing spelling", { skip: process.platform !== "darwin" }, t => {
+  const { cwd, run } = installer(t);
+  const install = () => run("install");
   install();
   assert.ok(readdirSync(cwd).includes("Nimis.app"));
   assert.throws(install, /already exists/);
@@ -178,4 +208,15 @@ test("first install publishes Nimis.app and refuses either existing spelling", {
   mkdirSync(join(cwd, "nimis.app"));
   assert.throws(install, /already exists/);
   assert.ok(readdirSync(cwd).includes("nimis.app"));
+});
+
+test("one prepare/apply handoff migrates the signed lowercase install and verifies readiness", { skip: process.platform !== "darwin" }, t => {
+  const { cwd, run } = installer(t);
+  run("install");
+  const legacy = join(cwd, "nimis.app");
+  renameSync(join(cwd, "Nimis.app"), legacy);
+  run("prepare", cwd, "0", "test", "abc", join(legacy, "Contents/Resources/app"), pin + ":" + other);
+  const record = JSON.parse(readFileSync(join(cwd, "nimis.pid")));
+  assert.equal(record.dir, join(cwd, "Nimis.app/Contents/Resources/app"));
+  assert.deepEqual(readdirSync(cwd).filter(name => name.endsWith(".app") || name.startsWith(".nimis-")), ["Nimis.app"]);
 });

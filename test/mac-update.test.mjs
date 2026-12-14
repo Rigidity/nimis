@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { findInstallation, handoffValidator, identity, matchesPath, publish, replace } from "../scripts/mac-update.mjs";
+import { findInstallation, identity, matchesPath } from "../scripts/mac-app.mjs";
+import { handoffValidator, publish, replace } from "../scripts/mac-update.mjs";
 
 // No macOS commands or application processes. Only the renames are real.
 function fixture(t, name = "Nimis.app") {
@@ -12,7 +13,9 @@ function fixture(t, name = "Nimis.app") {
   const stage = join(dir, "stage");
   const target = join(dir, name);
   const next = join(stage, "Nimis.app");
-  mkdirSync(next, { recursive: true });
+  const scripts = join(next, "Contents/Resources/app/scripts");
+  mkdirSync(scripts, { recursive: true });
+  writeFileSync(join(scripts, "mac-app.mjs"), "");
   mkdirSync(target);
   const calls = [];
   const original = identity(target);
@@ -236,4 +239,23 @@ test("a rebuild with no previous install publishes and opens Nimis.app", async t
   await f.run({ original: "" });
   assert.deepEqual(f.calls, [[false, f.candidate]]);
   assert.equal(findInstallation([f.dir]), join(f.dir, "Nimis.app"));
+});
+
+test("a missing candidate cannot trigger a second launch while its process may still be alive", async t => {
+  const f = fixture(t, "nimis.app");
+  await assert.rejects(f.run({ ready: async app => {
+    renameSync(app, join(f.stage, "elsewhere"));
+    return false;
+  } }), /Cannot restore backup/);
+  assert.deepEqual(f.calls, [[false, f.candidate]]);
+  assert.equal(identity(join(f.stage, "previous.app")), f.original);
+});
+
+test("older signed builds still launch from the lowercase path their updater requires", async t => {
+  const f = fixture(t);
+  rmSync(join(f.next, "Contents/Resources/app/scripts/mac-app.mjs"));
+  const legacy = join(f.dir, "nimis.app");
+  await f.run({ open: (_, app) => assert.equal(app, legacy) });
+  assert.equal(findInstallation([f.dir]), legacy);
+  assert.equal(identity(legacy), f.candidate);
 });

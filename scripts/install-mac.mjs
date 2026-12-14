@@ -1,7 +1,8 @@
 // Run under plain Node, outside the bundle being replaced. "install" only
 // publishes a first install. "prepare" returns before the caller quits.
 import { bundleId, buildSeal, configuredSigner, signApproved, verifySigner } from "./mac-signing.mjs";
-import { appName, findInstallation, identity, matchesPath, publish, replace, handoffValidator } from "./mac-update.mjs";
+import { appName, findInstallation, identity, matchesPath } from "./mac-app.mjs";
+import { publish, replace, handoffValidator } from "./mac-update.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import { accessSync, constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -153,8 +154,8 @@ if (mode === "apply") {
       } else {
         const helper = join(stage, "apply.mjs");
         copyFileSync(import.meta.filename, helper);
-        copyFileSync(join(import.meta.dirname, "mac-update.mjs"), join(stage, "mac-update.mjs"));
-        copyFileSync(join(import.meta.dirname, "mac-signing.mjs"), join(stage, "mac-signing.mjs"));
+        for (const file of ["mac-app.mjs", "mac-update.mjs", "mac-signing.mjs"])
+          copyFileSync(join(import.meta.dirname, file), join(stage, file));
         const signedSeal = pin ? buildSeal(next, pin) : "";
         const child = spawn(process.execPath, [helper, "apply", root, waitPid, id, commit, installed, signedSeal, target, before], {
           detached: true, cwd: stage, stdio: ["ignore", "inherit", "inherit", "ipc"],

@@ -1,47 +1,9 @@
 // The filesystem transaction is separate from LaunchServices so it can be
 // exercised with temporary directories and no process or GUI access.
 import { buildSeal, verifySigner } from "./mac-signing.mjs";
-import { lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync } from "node:fs";
+import { appName, findInstallation, identity, replacementName } from "./mac-app.mjs";
+import { mkdirSync, renameSync, rmdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-
-export function identity(path) {
-  const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-  if (!stat) return "";
-  if (!stat.isDirectory()) throw Error("Expected an app directory at " + path);
-  return stat.dev + "/" + stat.ino;
-}
-
-export const appName = "Nimis.app";
-const names = [appName, "nimis.app"];
-
-// On case-insensitive volumes both lookups succeed. Keep the directory
-// entry's spelling for restart, process checks and rollback.
-export function findInstallation(roots, identify = identity) {
-  let found;
-  for (const root of roots) {
-    const paths = names.map(name => join(root, name));
-    const ids = paths.map(path => identify(path));
-    if (!ids.some(Boolean)) continue;
-    if (found || (ids[0] && ids[1] && ids[0] !== ids[1]))
-      throw Error("Found two Nimis installations. Resolve the duplicate first.");
-    const entries = readdirSync(root);
-    found = paths.find((_, i) => ids[i] && entries.includes(names[i]));
-    if (!found) throw Error("Unexpected Nimis filename in " + root);
-  }
-  return found;
-}
-
-// Accept only the other spelling of this same installation, never another
-// bundle, symlink or unrelated path supplied by a pid record.
-export function matchesPath(path, app, suffix) {
-  return names.some(name => {
-    const alias = join(dirname(app), name);
-    if (path !== join(alias, suffix)) return false;
-    if (alias === app) return true;
-    const expected = identity(app);
-    return !!expected && identity(alias) === expected;
-  });
-}
 
 // rename alone can overwrite an existing empty directory. Reserve the
 // destination exclusively first, including when restoring a backup.
@@ -71,7 +33,7 @@ export function handoffValidator(validate, pin, seal, verify = verifySigner, rea
 export async function replace({ stage, target, roots, original, commit, validate, running, open, ready, stop }) {
   const backup = join(stage, "previous.app");
   const next = join(stage, appName);
-  const launch = commit ? join(dirname(target), appName) : target;
+  let launch = target;
   const unchanged = () => findInstallation(roots) === (original ? target : undefined) && identity(target) === original;
   if (!unchanged()) throw Error("Install location changed during handoff");
   if (original) validate(target);
@@ -83,6 +45,7 @@ export async function replace({ stage, target, roots, original, commit, validate
     if (commit) {
       const candidate = identity(next);
       validate(next, commit);
+      launch = join(dirname(target), replacementName(next));
       if (!candidate || running(target) || !unchanged() || identity(next) !== candidate) throw Error("Install changed during validation");
       if (original) {
         publish(target, backup);
@@ -102,7 +65,8 @@ export async function replace({ stage, target, roots, original, commit, validate
     if (saved) {
       // Only move the app we published. Never signal another launch or
       // overwrite a new occupant, even if it has the same bundle identifier.
-      if (published && identity(launch) === published) {
+      if (published) {
+        if (identity(launch) !== published) throw Error("Cannot restore backup at " + backup);
         await stop(launch);
         if (running(launch) || identity(launch) !== published) throw Error("Cannot safely roll back. Backup: " + backup);
         publish(launch, join(stage, "failed.app"));
