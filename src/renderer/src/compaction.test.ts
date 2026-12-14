@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isCompactCommand, type StoredEvent, type ThreadEvent } from "@shared/types";
-import { CACHE_TTL_MS, contextSize, LARGE_CONTEXT_TOKENS, staleContext } from "./compaction";
+import { CACHE_TTL_MS, contextSize, LARGE_CONTEXT_TOKENS, showIdleCompactNotice, staleContext } from "./compaction";
 import { fromSdk } from "../../test/sdkEvents";
 
 function stored(...events: [number, ThreadEvent][]): StoredEvent[] {
@@ -15,6 +15,19 @@ const reply = (input: number, cacheRead: number, cacheWrite: number, parent: str
     message: { content: [{ type: "text", text: "ok" }], usage: { input_tokens: input, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: cacheWrite, output_tokens: 50 } },
   });
 const boundary = (pre: number, post?: number) => sdk({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: pre, ...(post === undefined ? {} : { post_tokens: post }) } });
+
+describe("showIdleCompactNotice", () => {
+  it("only suggests compacting the assistant when rotation is explicitly off", () => {
+    expect(showIdleCompactNotice(true, undefined)).toBe(false);
+    expect(showIdleCompactNotice(true, 75)).toBe(false);
+    expect(showIdleCompactNotice(true, null)).toBe(true);
+  });
+
+  it("keeps worker suggestions independent of assistant rotation", () => {
+    expect(showIdleCompactNotice(false, 75)).toBe(true);
+    expect(showIdleCompactNotice(false, null)).toBe(true);
+  });
+});
 
 describe("contextSize", () => {
   it("is unknown before the session has made a request", () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PromptTemplate } from "@shared/templates";
-import type { Project, Thread } from "@shared/types";
+import type { Project, Settings, Thread } from "@shared/types";
 import { type PaletteInput, pageTitle, paletteGroups, shortcutCommand, type ThreadCommands } from "./paletteCommands";
 
 function thread(id: string, patch: Partial<Thread> = {}): Thread {
@@ -107,6 +107,12 @@ describe("the thread on screen's commands", () => {
 
   it("leave out naming and settling for the assistant", () => {
     expect(ids(input({ currentThread: thread("as", { assistant: true }) }), "This thread")).toEqual(["snooze", "new-session", "mode", "effort", "model", "open-editor", "open-terminal", "open-finder"]);
+  });
+
+  it.each([75, null])("keeps manual assistant compaction with rotation set to %s", (assistantRotationPercent) => {
+    const currentThread = thread("a", { sessionId: "s", assistant: true });
+    const settings = { assistantRotationPercent } as Settings;
+    expect(ids(input({ currentThread, settings }), "This thread")).toContain("compact");
   });
 
   it("follow the thread's state", () => {
