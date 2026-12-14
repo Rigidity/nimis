@@ -51,7 +51,7 @@ export const INVALID_TOKEN = "The ntfy access token has spaces or characters a t
  * Publishes `n` to the topic at `topicUrl` (see normalizeNtfyTopic), as JSON so titles and messages
  * can be any text. `token` is an access token for a topic that needs one.
  */
-export async function sendNtfy(topicUrl: string, token: string, n: Notification, fetchImpl: typeof fetch = fetch): Promise<void> {
+export async function sendNtfy(topicUrl: string, token: string, n: Notification, fetchImpl: typeof fetch = fetch, redirect: RequestInit["redirect"] = "follow"): Promise<void> {
   const url = new URL(topicUrl);
   const parts = url.pathname.split("/").filter(Boolean);
   const topic = parts.pop()!;
@@ -64,6 +64,7 @@ export async function sendNtfy(topicUrl: string, token: string, n: Notification,
   try {
     res = await fetchImpl(root, {
       method: "POST",
+      redirect,
       headers: { "content-type": "application/json", ...(token.trim() ? { authorization: `Bearer ${token.trim()}` } : {}) },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(NTFY_TIMEOUT_MS),

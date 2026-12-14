@@ -9,7 +9,7 @@ import { replyText } from "@shared/types";
 import { ASSISTANT_BRIEFING, ASSISTANT_INSTRUCTIONS, FIRST_BRIEFING, refreshBriefing } from "./assistant";
 import { nimisMcp } from "./mcp";
 
-async function setUp(watchBatchMs?: number) {
+async function setUp(watchBatchMs?: number, now?: () => number) {
   const dir = tempDir();
   const { clone } = makeClone(dir);
   /** What reached ntfy: each request's address and JSON body. */
@@ -18,7 +18,7 @@ async function setUp(watchBatchMs?: number) {
     sent.push({ url: String(url), body: JSON.parse(String(init?.body)) });
     return new Response("{}", { status: 200 });
   };
-  const t = await makeBackend(dir, { backend: { fetch, watchBatchMs } });
+  const t = await makeBackend(dir, { backend: { fetch, watchBatchMs, now } });
   const project = await t.backend.addProject(clone);
   const call = async (from: string, name: Parameters<ReturnType<typeof nimisMcp>["call"]>[0], input: Record<string, unknown> = {}) => {
     const result = await nimisMcp(t.backend, from).call(name, input);
@@ -355,6 +355,24 @@ in notes/, and commit them.
     t.backend.shutdown();
   });
 
+  it("only defers explicit routine phone updates and reports queued delivery honestly", async () => {
+    const t = await setUp(undefined, () => new Date(2026, 0, 1, 23).getTime());
+    const assistant = await t.backend.createAssistant({});
+    const notify = (args: Record<string, unknown>) => t.call(assistant.id, "notify_user", args);
+    const hours = t.backend.getSettings().phoneQuietHours;
+    expect(hours.enabled).toBe(false);
+    await t.backend.updateSettings({ ntfyTopic: "test" });
+    expect(await notify({ routine: true, message: "Off" })).toMatchObject({ text: "Sent." });
+    await t.backend.updateSettings({ phoneQuietHours: { ...hours, enabled: true } });
+    expect(await notify({ routine: true, message: "Done" })).toMatchObject({ text: expect.stringContaining("Queued") });
+    await notify({ message: "Approve?", priority: "low" });
+    await notify({ routine: true, priority: "high", message: "Urgent" });
+    expect(t.sent.map(n => n.body.message)).toEqual(["Off", "Approve?", "Urgent"]);
+    await t.backend.updateSettings({ phoneQuietHours: hours });
+    expect(t.sent[3].body.message).toBe("Done");
+    t.backend.shutdown();
+  });
+
   describe("the voice shortcut", () => {
     const lastReply = (t: Awaited<ReturnType<typeof setUp>>, id: string) => {
       const replies = t.backend.getEvents(id).flatMap((e) => (e.event.kind === "reply" && !e.event.agent && replyText(e.event).trim() ? [replyText(e.event, "\n\n")] : []));
@@ -420,13 +438,13 @@ in notes/, and commit them.
     }, 30_000);
 
     it("says it's working on a long turn, and sends the reply to the phone when it ends", async () => {
-      const t = await setUp();
+      const t = await setUp(undefined, () => new Date(2026, 0, 1, 23).getTime());
       const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
       expect(await t.backend.askAssistant("slow", { waitMs: 100 })).toBe("Working on it. The answer will be in Nimis.");
       await waitFor(() => t.idle(assistant.id), "the slow turn");
       expect(t.sent).toEqual([]);
 
-      await t.backend.updateSettings({ ntfyTopic: "nimis-test" });
+      await t.backend.updateSettings({ ntfyTopic: "nimis-test", phoneQuietHours: { enabled: true, start: "22:00", end: "08:00" } });
       expect(await t.backend.askAssistant("slow again", { waitMs: 100 })).toBe("Working on it. I'll send the answer to your phone.");
       await waitFor(() => t.sent.length === 1, "the reply on the phone");
       expect(t.sent[0]!.body).toMatchObject({ topic: "nimis-test", title: "Assistant", message: lastReply(t, assistant.id) });

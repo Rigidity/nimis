@@ -863,6 +863,8 @@ export interface Settings {
   ntfyTopic: string;
   /** An access token for an ntfy topic that needs one; empty for none. */
   ntfyToken: string;
+  /** Daily local times on the Mac, in HH:mm. */
+  phoneQuietHours: { enabled: boolean; start: string; end: string };
 }
 
 export interface CreateThreadInput {

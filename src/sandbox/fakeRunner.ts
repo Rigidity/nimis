@@ -614,11 +614,16 @@ export class FakeRunner implements AgentRunner {
         this.assistant([{ type: "text", text: "Approved." }]);
       } else if (/\bnotify\b/.test(lower)) {
         steps++;
-        const call = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { title: "Parser done", message: "The parser fix is merged; nothing needs you.", priority: "default" } };
+        const call = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { routine: true, title: "Parser done", message: "The parser fix is merged; nothing needs you.", priority: "default" } };
         this.assistant([{ type: "tool_use", id: call.id, name: "mcp__nimis__notify_user", input: call.input }]);
-        await callTool(call.id, "mcp__nimis__notify_user", call.input, () => this.hooks.nimis.call("notify_user", call.input));
+        let reply = "Notification denied.";
+        await callTool(call.id, "mcp__nimis__notify_user", call.input, async () => {
+          const result = await this.hooks.nimis.call("notify_user", call.input);
+          reply = result.content[0].text;
+          return result;
+        });
         await wait(300);
-        this.assistant([{ type: "text", text: "I've let you know on your phone." }]);
+        this.assistant([{ type: "text", text: reply }]);
       } else if (lower.includes("spawn")) {
         steps++;
         const calls = [

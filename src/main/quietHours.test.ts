@@ -1,0 +1,216 @@
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { tempDir } from "../test/helpers";
+import { Store } from "./db";
+import { checkHours, PhoneDigest, quietNow } from "./quietHours";
+
+const overnight = { enabled: true, start: "22:00", end: "08:00" };
+const at = (hour: number, minute = 0) => new Date(2026, 0, 1, hour, minute).getTime();
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+it("uses local half-open intervals, including across midnight", () => {
+  const day = { enabled: true, start: "08:00", end: "22:00" };
+  for (const [time, quiet] of [[at(21, 59), false], [at(22), true], [at(0), true], [at(7, 59), true], [at(8), false]] as const) {
+    expect(quietNow(overnight, time)).toBe(quiet);
+    expect(quietNow(day, time)).toBe(!quiet);
+    expect(quietNow({ ...overnight, enabled: false }, time)).toBe(false);
+  }
+  for (const start of ["", "8:00", "24:00", "23:60", "08:00"]) expect(() => checkHours({ ...overnight, start })).toThrow();
+});
+
+function setup() {
+  const db = join(tempDir(), "test.db");
+  const settings = { phoneQuietHours: { ...overnight }, ntfyTopic: "https://example.invalid/test", ntfyToken: "" };
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
+  vi.useFakeTimers({ now: at(7, 59) });
+  const start = () => new PhoneDigest(new Store(db), () => settings, () => Date.now(), fetch);
+  return { settings, start, fetch };
+}
+
+it("persists the recap and retry delay across restarts, then clears acknowledged updates", async () => {
+  const { start, fetch } = setup();
+  fetch.mockResolvedValueOnce(new Response("", { status: 503 }));
+  const first = start();
+  first.defer({ message: "One" });
+  first.close();
+  const second = start();
+  second.defer({ message: "One" });
+  second.defer({ title: "Test", message: "Two" });
+  await vi.advanceTimersByTimeAsync(59_999);
+  expect(fetch).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  second.close();
+  const third = start();
+  await vi.advanceTimersByTimeAsync(59_999);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toMatchObject({ message: "One\nTest — Two" });
+  third.close();
+  start().close();
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it("discards old recipients, bounds Unicode recaps and never overlaps sends", async () => {
+  const { settings, start, fetch } = setup();
+  let finish!: (response: Response) => void;
+  fetch.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  const queue = start();
+  queue.defer({ message: "private" });
+  settings.ntfyTopic = "https://example.invalid/other";
+  queue.refresh();
+  for (let i = 0; i < 10; i++) queue.defer({ message: i + "🙂".repeat(490) });
+  settings.phoneQuietHours.enabled = false;
+  queue.refresh();
+  queue.refresh();
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const body = JSON.parse(String(fetch.mock.calls[0][1]?.body));
+  expect(body.topic).toBe("other");
+  expect(body.message).not.toContain("private");
+  expect(body.message).toContain("9 more");
+  expect(Buffer.byteLength(body.message)).toBeLessThan(4096);
+  settings.phoneQuietHours.enabled = true;
+  queue.defer({ message: "Later" });
+  finish(new Response());
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(String(fetch.mock.calls[1][1]?.body)).message).toBe("Later");
+  queue.close();
+});
+
+it("catches up on startup after missing the end and records an acknowledgement during shutdown", async () => {
+  const { start, fetch } = setup();
+  const queue = start();
+  queue.defer({ message: "Ready" });
+  queue.close();
+  await vi.advanceTimersByTimeAsync(3_600_000);
+  expect(fetch).not.toHaveBeenCalled();
+  start().close();
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  start().close();
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("does not publish a rejected enqueue later or forward a recap through redirects", async () => {
+  const store = new Store(":memory:");
+  const settings = { phoneQuietHours: { ...overnight }, ntfyTopic: "https://example.invalid/test", ntfyToken: "privateToken" };
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
+  const queue = new PhoneDigest(store, () => settings, () => at(23), fetch);
+  vi.spyOn(store, "setSetting").mockImplementationOnce(() => { throw new Error("disk full"); });
+  expect(() => queue.defer({ message: "Rejected" })).toThrow("disk full");
+  queue.defer({ message: "Accepted" });
+  settings.phoneQuietHours.enabled = false;
+  queue.refresh();
+  const request = fetch.mock.calls[0][1]!;
+  expect(JSON.parse(String(request.body)).message).toBe("Accepted");
+  expect(request.redirect).toBe("error");
+  queue.close();
+});
+
+it("respects new quiet hours during backoff and drops failed deliveries when the topic is cleared", async () => {
+  const { start, fetch, settings } = setup();
+  fetch.mockRejectedValueOnce(new Error("offline"));
+  const queue = start();
+  queue.defer({ message: "Private" });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  settings.phoneQuietHours.end = "09:00";
+  queue.refresh();
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  settings.ntfyTopic = "";
+  queue.refresh();
+  queue.close();
+  settings.ntfyTopic = "https://example.invalid/test";
+  settings.phoneQuietHours.enabled = false;
+  start().close();
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("retries a failed local acknowledgement without sending a second recap", async () => {
+  const store = new Store(":memory:");
+  const settings = { phoneQuietHours: { ...overnight }, ntfyTopic: "https://example.invalid/test", ntfyToken: "" };
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
+  vi.useFakeTimers({ now: at(7, 59) });
+  const queue = new PhoneDigest(store, () => settings, () => Date.now(), fetch);
+  queue.defer({ message: "Ready" });
+  const write = store.setSetting.bind(store);
+  vi.spyOn(store, "setSetting").mockImplementationOnce(write)
+    .mockImplementationOnce(() => { throw new Error("disk full"); })
+    .mockImplementationOnce(() => { throw new Error("disk full"); });
+  await vi.advanceTimersByTimeAsync(180_000);
+  queue.close();
+  new PhoneDigest(store, () => settings, () => Date.now(), fetch).close();
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("retains a due recap and schedules a single retry when the timer cannot read settings", async () => {
+  const { settings, fetch } = setup();
+  const read = vi.fn(() => settings);
+  const queue = new PhoneDigest(new Store(":memory:"), read, Date.now, fetch);
+  queue.defer({ message: "Waiting" });
+  await vi.advanceTimersByTimeAsync(30_000);
+  read.mockImplementationOnce(() => { throw new Error("SQLITE_BUSY"); });
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(fetch).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body)).message).toBe("Waiting");
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  queue.close();
+});
+
+it("persists the one-hour retry ceiling after a backward clock jump without extending it on restart", async () => {
+  const { start, fetch } = setup();
+  fetch.mockRejectedValueOnce(new Error("offline"));
+  const first = start();
+  first.defer({ message: "Ready" });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  first.close();
+  vi.setSystemTime(Date.now() - 10 * 86_400_000);
+  const second = start();
+  await vi.advanceTimersByTimeAsync(30 * 60_000);
+  second.close();
+  const third = start();
+  await vi.advanceTimersByTimeAsync(30 * 60_000 - 1);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(3_600_000);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  third.close();
+});
+
+it("keeps the new recipient's updates separate if the topic change refresh failed", async () => {
+  const { settings, fetch } = setup();
+  const read = vi.fn(() => settings);
+  const queue = new PhoneDigest(new Store(":memory:"), read, Date.now, fetch);
+  queue.defer({ message: "Old topic only" });
+  settings.ntfyTopic = "https://example.invalid/new";
+  read.mockImplementationOnce(() => { throw new Error("SQLITE_BUSY"); });
+  queue.refresh();
+  queue.defer({ message: "New topic only" });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({ topic: "new", message: "New topic only" });
+  queue.close();
+});
+
+it("honors a saved topic removal even if reads fail until the topic is restored", async () => {
+  const { settings, fetch } = setup();
+  const read = vi.fn(() => settings);
+  const queue = new PhoneDigest(new Store(":memory:"), read, Date.now, fetch);
+  queue.defer({ message: "Discard me" });
+  read.mockImplementation(() => { throw new Error("SQLITE_BUSY"); });
+  queue.refresh("");
+  read.mockImplementation(() => settings);
+  queue.refresh(settings.ntfyTopic);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(fetch).not.toHaveBeenCalled();
+  queue.close();
+});
