@@ -9,7 +9,7 @@ import { replyText } from "@shared/types";
 import { ASSISTANT_BRIEFING, ASSISTANT_INSTRUCTIONS, FIRST_BRIEFING, refreshBriefing } from "./assistant";
 import { nimisMcp } from "./mcp";
 
-async function setUp(watchBatchMs?: number) {
+async function setUp(watchBatchMs?: number, now?: () => number) {
   const dir = tempDir();
   const { clone } = makeClone(dir);
   /** What reached ntfy: each request's address and JSON body. */
@@ -18,7 +18,7 @@ async function setUp(watchBatchMs?: number) {
     sent.push({ url: String(url), body: JSON.parse(String(init?.body)) });
     return new Response("{}", { status: 200 });
   };
-  const t = await makeBackend(dir, { backend: { fetch, watchBatchMs } });
+  const t = await makeBackend(dir, { backend: { fetch, watchBatchMs, now } });
   const project = await t.backend.addProject(clone);
   const call = async (from: string, name: Parameters<ReturnType<typeof nimisMcp>["call"]>[0], input: Record<string, unknown> = {}) => {
     const result = await nimisMcp(t.backend, from).call(name, input);
@@ -352,6 +352,24 @@ in notes/, and commit them.
     await t.backend.testNotification("https://ntfy.example.com/other", "");
     expect(t.sent[1]).toMatchObject({ url: "https://ntfy.example.com/", body: { topic: "other" } });
     await expect(t.backend.testNotification("", "")).rejects.toThrow(/Enter an ntfy topic/);
+    t.backend.shutdown();
+  });
+
+  it("only defers explicit routine phone updates and reports queued delivery honestly", async () => {
+    const t = await setUp(undefined, () => new Date(2026, 0, 1, 23).getTime());
+    const assistant = await t.backend.createAssistant({});
+    const notify = (args: Record<string, unknown>) => t.call(assistant.id, "notify_user", args);
+    const hours = t.backend.getSettings().phoneQuietHours;
+    expect(hours.enabled).toBe(false);
+    await t.backend.updateSettings({ ntfyTopic: "test" });
+    expect(await notify({ routine: true, message: "Off" })).toMatchObject({ text: "Sent." });
+    await t.backend.updateSettings({ phoneQuietHours: { ...hours, enabled: true } });
+    expect(await notify({ routine: true, message: "Done" })).toMatchObject({ text: expect.stringContaining("Queued") });
+    await notify({ message: "Approve?", priority: "low" });
+    await notify({ routine: true, priority: "high", message: "Urgent" });
+    expect(t.sent.map(n => n.body.message)).toEqual(["Off", "Approve?", "Urgent"]);
+    await t.backend.updateSettings({ phoneQuietHours: hours });
+    expect(t.sent[3].body.message).toBe("Done");
     t.backend.shutdown();
   });
 

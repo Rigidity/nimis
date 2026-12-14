@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { providerLabel } from "@shared/providers";
 import { type PermissionMode, type RemoteAccessState, type Settings, type Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
@@ -115,7 +116,15 @@ export function AssistantCard({ settings, assistant, home, onOpenThread }: { set
  * Settings → Notifications: the ntfy topic the assistant's notifications go to (see notify_user),
  * with a test that sends one to the phone before the settings are saved.
  */
-export function PhoneNotificationsCard({ topic, token, onTopic, onToken }: { topic: string; token: string; onTopic: (v: string) => void; onToken: (v: string) => void }) {
+export function PhoneNotificationsCard({ topic, token, hours, invalidHours, onTopic, onToken, onHours }: {
+  topic: string;
+  token: string;
+  hours: Settings["phoneQuietHours"];
+  invalidHours: boolean;
+  onTopic: (v: string) => void;
+  onToken: (v: string) => void;
+  onHours: (v: Settings["phoneQuietHours"]) => void;
+}) {
   const [sending, setSending] = useState(false);
   const test = async () => {
     setSending(true);
@@ -147,6 +156,25 @@ export function PhoneNotificationsCard({ topic, token, onTopic, onToken }: { top
       <SettingRow id="ntfy-token" title="Access token" description="Only for a topic that needs one.">
         <Input id="ntfy-token" type="password" className="font-mono text-xs" value={token} onChange={(e) => onToken(e.target.value)} />
       </SettingRow>
+      <SettingRow
+        id="quiet-hours"
+        title="Phone quiet hours"
+        description="Save routine assistant updates for one recap. Decisions, replies and alarms still come through."
+        details="Uses your Mac’s local time. Nimis sends the recap when quiet hours end or you turn them off. Changing or clearing the topic discards pending updates."
+      >
+        <Checkbox id="quiet-hours" checked={hours.enabled} onCheckedChange={v => onHours({ ...hours, enabled: v === true })} />
+      </SettingRow>
+      {hours.enabled && (
+        <div className="grid grid-cols-2 gap-3 border-t px-4.5 py-3">
+          {(["start", "end"] as const).map(key => (
+            <label key={key} className="min-w-0 space-y-1 text-sm">
+              {key === "start" ? "Start" : "End"} (Mac time)
+              <Input type="time" aria-invalid={invalidHours} value={hours[key]} onChange={e => onHours({ ...hours, [key]: e.target.value })} />
+            </label>
+          ))}
+          {invalidHours && <p role="alert" className="col-span-2 text-sm text-destructive">Choose two different times for phone quiet hours.</p>}
+        </div>
+      )}
       <div className="flex justify-end border-t px-4.5 py-3">
         <Button size="sm" variant="outline" onClick={() => void test()} disabled={sending || !topic.trim()}>
           <BellRing /> Send a test

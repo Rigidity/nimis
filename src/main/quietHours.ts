@@ -1,0 +1,118 @@
+import type { Settings } from "@shared/types";
+import type { Store } from "./db";
+import { sendNtfy, type Notification } from "./ntfy";
+
+type Hours = Settings["phoneQuietHours"];
+type Phone = Pick<Settings, "phoneQuietHours" | "ntfyTopic" | "ntfyToken">;
+
+export function checkHours(hours: Hours): Hours {
+  const valid = (time: string) => typeof time === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
+  if (!hours || typeof hours.enabled !== "boolean" || !valid(hours.start) || !valid(hours.end) || hours.start === hours.end) {
+    throw new Error("Choose two different times for phone quiet hours.");
+  }
+  return { enabled: hours.enabled, start: hours.start, end: hours.end };
+}
+
+export function quietNow({ enabled, start, end }: Hours, now: number): boolean {
+  const date = new Date(now);
+  const time = [date.getHours(), date.getMinutes()].map(n => String(n).padStart(2, "0")).join(":");
+  return enabled && (start < end ? time >= start && time < end : time >= start || time < end);
+}
+
+const KEY = "deferredPhoneUpdates";
+interface Batch {
+  topic: string;
+  lines: string[];
+  extra: number;
+  attempts: number;
+  retryAt: number;
+}
+
+// Leave room for the count and stay below ntfy's 4 KiB message limit even for Unicode.
+function digest({ lines, extra }: Batch): Notification {
+  const shown: string[] = [];
+  for (const line of lines) {
+    if (Buffer.byteLength([...shown, line].join("\n")) > 3900) break;
+    shown.push(line);
+  }
+  const more = lines.length + extra - shown.length;
+  if (more) shown.push(`… and ${more} more. Open Nimis to catch up.`);
+  return { title: "Nimis · Quiet hours recap", message: shown.join("\n") };
+}
+
+/** Only runs while updates are pending. Recheck local wall time after sleep and clock changes. */
+export class PhoneDigest {
+  private batch: Batch | null;
+  private timer?: NodeJS.Timeout;
+  private sending = false;
+  private closed = false;
+
+  constructor(
+    private store: Store,
+    private settings: () => Phone,
+    private now: () => number,
+    private fetch?: typeof globalThis.fetch,
+  ) {
+    this.batch = store.getValue<Batch>(KEY);
+    this.refresh();
+  }
+
+  defer(n: Notification): boolean {
+    const { phoneQuietHours, ntfyTopic } = this.settings();
+    if (n.priority === "high" || !quietNow(phoneQuietHours, this.now())) return false;
+    const line = n.title ? `${n.title} — ${n.message}` : n.message;
+    const batch = (this.batch ??= { topic: ntfyTopic, lines: [], extra: 0, attempts: 0, retryAt: 0 });
+    if (!batch.lines.includes(line)) {
+      if (batch.lines.length < 100) batch.lines.push(line);
+      else batch.extra++;
+      this.store.setSetting(KEY, batch);
+    }
+    this.refresh();
+    return true;
+  }
+
+  close(): void {
+    this.closed = true;
+    clearTimeout(this.timer);
+  }
+
+  refresh(): void {
+    clearTimeout(this.timer);
+    const batch = this.batch;
+    if (this.closed || !batch) return;
+    const { ntfyTopic, ntfyToken, phoneQuietHours } = this.settings();
+    // Never forward a previous topic's backlog to a new recipient.
+    if (batch.topic !== ntfyTopic) {
+      this.store.setSetting(KEY, null);
+      this.batch = null;
+      return;
+    }
+    if (this.sending) return;
+    const now = this.now();
+    if (quietNow(phoneQuietHours, now) || now < batch.retryAt) {
+      this.timer = setTimeout(() => this.refresh(), 30_000).unref();
+      return;
+    }
+    this.sending = true;
+    // Persist backoff before publishing so a restart can't immediately repeat an in-flight POST.
+    batch.retryAt = now + Math.min(60, 2 ** batch.attempts) * 60_000;
+    batch.attempts++;
+    this.store.setSetting(KEY, batch);
+    const count = batch.lines.length;
+    const extra = batch.extra;
+    void sendNtfy(ntfyTopic, ntfyToken, digest(batch), this.fetch).then(() => {
+      if (this.batch !== batch) return;
+      // A settings or clock change may have started another quiet period during the request.
+      batch.lines.splice(0, count);
+      batch.extra -= extra;
+      batch.attempts = batch.retryAt = 0;
+      if (!batch.lines.length && !batch.extra) this.batch = null;
+      this.store.setSetting(KEY, this.batch);
+    }, () => {
+      console.warn("[nimis] Phone recap failed. Will retry outside quiet hours.");
+    }).finally(() => {
+      this.sending = false;
+      this.refresh();
+    });
+  }
+}

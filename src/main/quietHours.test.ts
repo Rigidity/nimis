@@ -1,0 +1,96 @@
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { tempDir } from "../test/helpers";
+import { Store } from "./db";
+import { checkHours, PhoneDigest, quietNow } from "./quietHours";
+
+const overnight = { enabled: true, start: "22:00", end: "08:00" };
+const at = (hour: number, minute = 0) => new Date(2026, 0, 1, hour, minute).getTime();
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+it("uses local half-open intervals, including across midnight", () => {
+  const day = { enabled: true, start: "08:00", end: "22:00" };
+  for (const [time, quiet] of [[at(21, 59), false], [at(22), true], [at(0), true], [at(7, 59), true], [at(8), false]] as const) {
+    expect(quietNow(overnight, time)).toBe(quiet);
+    expect(quietNow(day, time)).toBe(!quiet);
+    expect(quietNow({ ...overnight, enabled: false }, time)).toBe(false);
+  }
+  for (const start of ["", "8:00", "24:00", "23:60", "08:00"]) expect(() => checkHours({ ...overnight, start })).toThrow();
+});
+
+function setup() {
+  const db = join(tempDir(), "test.db");
+  const settings = { phoneQuietHours: { ...overnight }, ntfyTopic: "https://example.invalid/test", ntfyToken: "" };
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
+  vi.useFakeTimers({ now: at(7, 59) });
+  const start = () => new PhoneDigest(new Store(db), () => settings, () => Date.now(), fetch);
+  return { settings, start, fetch };
+}
+
+it("persists the recap and retry delay across restarts, then clears acknowledged updates", async () => {
+  const { start, fetch } = setup();
+  fetch.mockResolvedValueOnce(new Response("", { status: 503 }));
+  const first = start();
+  first.defer({ message: "One" });
+  first.close();
+  const second = start();
+  second.defer({ message: "One" });
+  second.defer({ title: "Test", message: "Two" });
+  await vi.advanceTimersByTimeAsync(59_999);
+  expect(fetch).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  second.close();
+  const third = start();
+  await vi.advanceTimersByTimeAsync(59_999);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toMatchObject({ message: "One\nTest — Two" });
+  third.close();
+  start().close();
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it("discards old recipients, bounds Unicode recaps and never overlaps sends", async () => {
+  const { settings, start, fetch } = setup();
+  let finish!: (response: Response) => void;
+  fetch.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  const queue = start();
+  queue.defer({ message: "private" });
+  settings.ntfyTopic = "https://example.invalid/other";
+  queue.refresh();
+  for (let i = 0; i < 10; i++) queue.defer({ message: i + "🙂".repeat(490) });
+  settings.phoneQuietHours.enabled = false;
+  queue.refresh();
+  queue.refresh();
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const body = JSON.parse(String(fetch.mock.calls[0][1]?.body));
+  expect(body.topic).toBe("other");
+  expect(body.message).not.toContain("private");
+  expect(body.message).toContain("9 more");
+  expect(Buffer.byteLength(body.message)).toBeLessThan(4096);
+  settings.phoneQuietHours.enabled = true;
+  queue.defer({ message: "Later" });
+  finish(new Response());
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(String(fetch.mock.calls[1][1]?.body)).message).toBe("Later");
+  queue.close();
+});
+
+it("catches up on startup after missing the end and records an acknowledgement during shutdown", async () => {
+  const { start, fetch } = setup();
+  const queue = start();
+  queue.defer({ message: "Ready" });
+  queue.close();
+  await vi.advanceTimersByTimeAsync(3_600_000);
+  expect(fetch).not.toHaveBeenCalled();
+  start().close();
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  start().close();
+  expect(fetch).toHaveBeenCalledTimes(1);
+});

@@ -310,12 +310,11 @@ const TOOLS = {
         "They may hear this without the title. Lead with the project and task, then give the outcome or ask for the decision in one or two sentences. Keep related news together. Link PRs by descriptive title with the number last. For example, “In Nimis, phone pairing needs a new code. Can you open Settings?”",
       ),
       title: z.string().max(80).optional().describe("The project and task in a few words."),
+      routine: z.boolean().optional().describe("Set true for routine news such as completion without a decision. These wait for a recap during quiet hours. Leave false for blockers, input requests, direct replies and time-sensitive alerts. High priority always goes through."),
       priority: z.enum(NOTIFY_PRIORITIES).optional().describe('"high" for something that needs them soon, "low" for news that can wait. Default "default".'),
     },
-    run: async ({ backend, self }, { message, title, priority }) => {
-      await backend.notifyUser(self, { message, title, priority });
-      return "Sent.";
-    },
+    run: ({ backend, self }, { message, title, priority, routine }) =>
+      backend.notifyUser(self, { message, title, priority }, routine),
   }),
   answer_question: def({
     description:

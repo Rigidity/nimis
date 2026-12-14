@@ -2647,8 +2647,15 @@ function SettingsView({
 
   /** Changes not saved yet, wherever on the page they were made. */
   const dirty = hasUnsavedSettings(draft, base, snoozeText);
+  const hours = draft.phoneQuietHours;
+  const invalidHours = hours.enabled && (!hours.start || !hours.end || hours.start === hours.end);
 
   const save = async () => {
+    if (invalidHours) {
+      onSection("notifications");
+      requestAnimationFrame(() => scroller.current?.querySelector<HTMLInputElement>('input[type="time"]')?.focus());
+      return;
+    }
     let toSave = draft;
     // A length typed and not added is meant to be saved too; one that won't do stops the save.
     if (snoozeText.trim()) {
@@ -2942,7 +2949,15 @@ function SettingsView({
               </SettingRow>
               <AlarmTest />
             </Card>
-            <PhoneNotificationsCard topic={draft.ntfyTopic} token={draft.ntfyToken} onTopic={(v) => set("ntfyTopic", v)} onToken={(v) => set("ntfyToken", v)} />
+            <PhoneNotificationsCard
+              topic={draft.ntfyTopic}
+              token={draft.ntfyToken}
+              hours={hours}
+              invalidHours={invalidHours}
+              onTopic={(v) => set("ntfyTopic", v)}
+              onToken={(v) => set("ntfyToken", v)}
+              onHours={(v) => set("phoneQuietHours", !v.enabled && invalidHours ? { ...base.phoneQuietHours, enabled: false } : v)}
+            />
           </>
         );
       case "usage":

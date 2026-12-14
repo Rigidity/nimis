@@ -110,6 +110,7 @@ import {
 } from "./links";
 import { isNimisNote } from "@shared/watchNote";
 import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
+import { PhoneDigest, checkHours } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
 import { ROTATION_PROMPT, continueConversation, readSummary, rotationInput } from "./rotation";
 import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
@@ -398,6 +399,7 @@ export const DEFAULT_SETTINGS: Settings = {
   jiraSite: "",
   ntfyTopic: "",
   ntfyToken: "",
+  phoneQuietHours: { enabled: false, start: "22:00", end: "08:00" },
   autoLink: true,
   autoSettleMerged: DEFAULT_SETTLE_MERGED,
   notifyPrActivity: false,
@@ -779,6 +781,7 @@ export class Backend {
   private changes: ChangeTracker;
   private scheduler: Scheduler;
   readonly goals: Goals;
+  private readonly phoneDigest: PhoneDigest;
 
   constructor(
     private store: Store,
@@ -788,6 +791,7 @@ export class Backend {
     github: GitHub = new GhCli(),
     private options: BackendOptions = {},
   ) {
+    this.phoneDigest = new PhoneDigest(store, () => this.getSettings(), () => this.now(), options.fetch);
     this.githubAsker = new GitHubAsker(github, () => this.now());
     this.images = options.imagesDir ? new ImageFiles(options.imagesDir) : null;
     this.changes = new ChangeTracker(store, emit, options.changesDelayMs);
@@ -1504,6 +1508,7 @@ export class Backend {
       if (choice !== undefined && choice !== CUSTOM_APP && !openPresets(key).some((p) => p.id === choice)) throw new Error(`"${choice}" isn't one of the ${key}s Nimis offers.`);
       if (merged[key] === CUSTOM_APP && !merged[`${key}Command`].trim()) throw new Error(`Enter the ${key} command to use, or choose one of the ${key}s offered.`);
     }
+    if (patch.phoneQuietHours !== undefined) patch = { ...patch, phoneQuietHours: checkHours(patch.phoneQuietHours) };
     if (patch.ntfyTopic !== undefined) {
       const topic = normalizeNtfyTopic(patch.ntfyTopic);
       if (topic === null) throw new Error(`That isn't an ntfy topic. Use its address, like "https://ntfy.sh/your-topic", or just the topic's name; a user name and password go in the access token.`);
@@ -1522,6 +1527,7 @@ export class Backend {
     for (const [key, value] of Object.entries(patch)) {
       if (key in DEFAULT_SETTINGS) this.store.setSetting(key, value);
     }
+    if (patch.phoneQuietHours || patch.ntfyTopic !== undefined || patch.ntfyToken !== undefined) this.phoneDigest.refresh();
     if (patch.relaunchPolicy && patch.relaunchPolicy !== "assistant") {
       for (const messages of this.pending.values()) for (const message of messages) delete message.restartRequested;
     }
@@ -1820,11 +1826,13 @@ export class Backend {
    * Sends the user a notification on their phone, through the ntfy topic in Settings, for the
    * assistant (the one thread that may: see notify_user).
    */
-  async notifyUser(fromThread: string, n: Notification): Promise<void> {
+  async notifyUser(fromThread: string, n: Notification, routine = false): Promise<string> {
     if (!this.mustThread(fromThread).assistant) throw new Error("Only the assistant notifies the user. Your watchers hear about your turn when it ends.");
     const { ntfyTopic, ntfyToken } = this.getSettings();
     if (!ntfyTopic) throw new Error("The user hasn't set up phone notifications (an ntfy topic in Settings → Notifications), so this can't reach them. Say it in your reply instead.");
+    if (routine && this.phoneDigest.defer(n)) return "Queued for the quiet hours recap. Do not resend.";
     await sendNtfy(ntfyTopic, ntfyToken, n, this.options.fetch);
+    return "Sent.";
   }
 
   /** Sends a test notification to `topic`, for the user checking Settings before saving them. */
@@ -4508,6 +4516,7 @@ export class Backend {
   }
 
   shutdown(): void {
+    this.phoneDigest.close();
     this.goals.close();
     // Background work ends with the sessions, so a thread whose turn is over but that was waiting on it,
     // or on the turn reporting it, needs the user when nimis next starts, as it would have once that
