@@ -209,6 +209,9 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
 
     getUsage: () => backend.getUsage(),
     getUsageHistory: (since: number) => backend.getUsageHistory(since),
+    getGoal: () => backend.goals.current,
+    startGoal: (input) => backend.goals.start(input),
+    controlGoal: (id, action, issue) => backend.goals.control(id, action, issue),
     listSchedules: () => backend.listSchedules(),
     createSchedule: (input: ScheduleInput) => backend.createSchedule(input),
     updateSchedule: (id: string, input: ScheduleInput) => backend.updateSchedule(id, input),

@@ -466,7 +466,7 @@ const INSTRUCTIONS =
   "nimis is the app running this session: it runs coding agent threads (Claude Code and others) for the user, each usually in its own git worktree. These tools let you see and steer the user's other threads (list, read, start, message, watch, answer their approvals and questions, stop, settle, rename), add projects, relaunch nimis (to try a change to nimis itself), and link the GitHub issues and PRs and Jira tickets a thread is implementing or reviewing. Threads are named by id; current_thread gives yours.";
 
 /** nimis's tools for the thread `threadId`'s session. */
-export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
+export function nimisMcp(backend: Backend, threadId: string, inspectOnly = false): NimisMcp {
   const caller = (call: AgentToolCall): Caller => ({ backend, self: threadId, call });
   const entries = Object.entries(TOOLS) as [NimisToolName, ToolDef<z.ZodRawShape>][];
   return {
@@ -477,7 +477,7 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
       // long to the background, ending the turn before the answer.
       keepInForeground: true,
       // Only the assistant notifies the user (see Backend.notifyUser); other threads aren't offered it.
-      tools: entries.filter(([name]) => name !== "notify_user" || backend.getThread(threadId)?.assistant).map(([name, d]) => ({
+      tools: entries.filter(([name, d]) => (!inspectOnly || d.readOnly) && (name !== "notify_user" || backend.getThread(threadId)?.assistant)).map(([name, d]) => ({
         name,
         description: d.description,
         shape: d.shape,
@@ -488,6 +488,7 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
     }),
     call: async (name, input, call = {}) => {
       const d: ToolDef<z.ZodRawShape> = TOOLS[name];
+      if (inspectOnly && !d.readOnly) return errorResult("Goal workers may only inspect nimis.");
       const parsed = z.object(d.shape).safeParse(input);
       if (!parsed.success) return errorResult(z.prettifyError(parsed.error));
       return runTool(d, caller(call), parsed.data);
