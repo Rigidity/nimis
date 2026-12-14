@@ -1086,9 +1086,9 @@ export class Store {
       .iterate(id, since, end);
   }
 
-  lastAssistantReset(threadId: string): number {
+  lastAssistantReset(threadId: string, since: number): number {
     const row = this.db.prepare(`SELECT MAX(seq) AS seq FROM events WHERE thread_id = ?
-      AND json_extract(json,'$.kind') = 'new-session'`).get(threadId);
+      AND seq >= ? AND json_extract(json,'$.kind') = 'new-session'`).get(threadId, since);
     return Number(row?.seq ?? 0);
   }
 

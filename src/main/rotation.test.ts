@@ -131,6 +131,25 @@ describe("automatic assistant rotation", () => {
     expect(rotationPage([...events, ack], safe.text, [], 4, true)).toBe("open question");
   });
 
+  it("keeps a saved question pending through watch news after restart until the user replies", async () => {
+    const t = await setup();
+    const question = t.store.appendEvent(t.id, { kind: "reply", blocks: [{ type: "text", text: "Which index?" }] });
+    const summary = JSON.stringify({ work: "Index", constraints: "None", unresolved: "Which index?" });
+    t.store.saveRotationCheckpoint(t.id, { seq: question.seq, summary, openQuestion: true });
+    t.backend.shutdown();
+
+    const u = await setup(t.dir);
+    u.send(watchNote(["Worker finished"]));
+    await u.done(1);
+    expect(u.complete).not.toHaveBeenCalled();
+    expect(u.stop).not.toHaveBeenCalled();
+    expect(u.store.continuity(u.id)).toBeNull();
+    u.send("The catalog");
+    await waitFor(() => !!u.store.continuity(u.id), "rotation after answer");
+    expect(JSON.parse(u.complete.mock.calls[0][1]).previous).toBe(summary);
+    u.backend.shutdown();
+  });
+
   it("ignores checkpoints left behind by a reset on an older build", async () => {
     const t = await setup();
     const old = t.store.appendEvent(t.id, { kind: "user", text: "Earlier task" });

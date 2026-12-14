@@ -2105,8 +2105,8 @@ export class Backend {
     let stage = "reading history";
     try {
       // An older build can reset or rotate without clearing our checkpoint.
-      const boundary = previous?.seq ?? this.store.lastAssistantReset(id);
       let cursor = this.store.rotationCheckpoint(id);
+      const boundary = previous?.seq ?? this.store.lastAssistantReset(id, cursor?.seq ?? 0);
       if (cursor && cursor.seq <= boundary) cursor = null;
       let summary: string | null = null;
       // Limit usage per attempt. The next eligible answer resumes any saved
