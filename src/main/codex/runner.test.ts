@@ -779,6 +779,39 @@ describe("readCodexTranscript", () => {
 });
 
 describe("a Codex thread in the backend", () => {
+  it("steers only explicit user denial reasons into the requesting turn without holding up declines", async () => {
+    const server = new FakeCodexServer();
+    server.handle("turn/start", () => ({ turn: { id: "turn-a" } }));
+    server.handle("turn/steer", () => new Promise(() => {}));
+    const t = await makeProject({ runner: (th, hooks) => new CodexRunner(th, hooks, () => server, async () => []), backend: { findAgent: () => "/opt/codex" } });
+    await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local", provider: "codex" });
+    await waitFor(() => server.count("turn/start") === 1, "the first turn");
+    const threadId = "codex-thread";
+    server.notify("turn/started", { threadId, turn: { id: "turn-a" } });
+    const deny = async (kind: string, reason?: string, turnId = "turn-a") => {
+      const { answer } = server.request(`item/${kind}/requestApproval`, { threadId, turnId, itemId: kind, permissions: { network: { enabled: true } } });
+      const [request] = t.backend.pendingApprovals();
+      t.backend.resolveApproval(request.id, false, reason);
+      return (await answer).result;
+    };
+    expect(await deny("commandExecution", "  use rg instead  ")).toEqual({ decision: "decline" });
+    expect(server.last("turn/steer")).toEqual({
+      threadId, expectedTurnId: "turn-a", input: codexInput({ text: "Denied Bash: use rg instead", images: [] }),
+    });
+    server.handle("turn/steer", () => { throw new Error("turn closed"); });
+    expect(await deny("fileChange", "leave the file alone")).toEqual({ decision: "decline" });
+    expect(await deny("permissions", "stay offline")).toEqual({ permissions: {}, scope: "turn" });
+    expect(server.count("turn/steer")).toBe(3);
+    await deny("commandExecution");
+    await deny("fileChange", "  ");
+    await deny("permissions", "stale", "turn-b");
+    expect(server.count("turn/steer")).toBe(3);
+    server.notify("turn/completed", { threadId, turn: { id: "turn-a", status: "completed" } });
+    await tick();
+    expect(server.count("turn/start")).toBe(1);
+  });
+
   it("ends idle, stopped once, when Stop is pressed while a steer waits on Codex", async () => {
     const server = new FakeCodexServer();
     let accept!: () => void;

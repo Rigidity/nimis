@@ -4086,7 +4086,13 @@ export class Backend {
     }
     if (typeof by === "string") this.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed: allow, byThread: by });
     else if (!allow && by) this.appendEvent(threadId, { kind: "denied", toolUseId });
-    pending.resolve(allow ? { allow: true, input: updatedInput ?? input } : { allow: false, message: message || "The user denied this tool call." });
+    // Only text entered by the user can be sent as a user message to Codex.
+    const userReason = by === true && !allow ? message?.trim() : undefined;
+    pending.resolve(allow ? { allow: true, input: updatedInput ?? input } : {
+      allow: false,
+      message: message || "The user denied this tool call.",
+      ...(userReason && { userReason }),
+    });
     this.emit({ type: "approval-resolved", id, threadId });
     // A background sub-agent can ask after the turn that started it has ended; then nothing is running.
     if (!this.hasPendingApproval(threadId) && this.store.getThread(threadId)?.status === "awaiting-approval") {

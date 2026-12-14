@@ -472,6 +472,16 @@ export class CodexRunner implements AgentRunner {
     const userOnly = name === "RequestPermissions" || this.mode === "auto" || this.mode === "plan";
     return this.hooks
       .requestApproval(name, input, toolUseId, typeof p.reason === "string" ? p.reason : undefined, controller.signal, undefined, null, userOnly)
+      .then((decision) => {
+        // Native approval replies have no reason field. Send it while the tool is still
+        // waiting, without delaying the decline or retrying in a later turn via send().
+        if (!decision.allow && decision.userReason && name !== QUESTION_TOOL && !controller.signal.aborted &&
+            this.turnId && p.turnId === this.turnId && p.threadId === this.threadId && !this.held) {
+          const input = codexInput({ text: `Denied ${name}: ${decision.userReason}`, images: [] });
+          void this.conn?.request("turn/steer", { threadId: this.threadId, expectedTurnId: this.turnId, input }).catch(() => {});
+        }
+        return decision;
+      })
       .finally(() => this.approvals.delete(requestId));
   }
 

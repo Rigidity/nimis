@@ -34,7 +34,7 @@ export type AgentEvent =
   | { type: "compacting"; active: boolean };
 
 /** A tool call's approval: allowed (with its input, which answering a question adds to) or denied, with why. */
-export type ApprovalDecision = { allow: true; input: Record<string, unknown> } | { allow: false; message: string };
+export type ApprovalDecision = { allow: true; input: Record<string, unknown> } | { allow: false; message: string; userReason?: string };
 
 /**
  * One of the agent's safety checks, which the bypassAsks setting may answer: "wide-removal" is a
