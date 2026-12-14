@@ -184,9 +184,11 @@ function contentResult(toolId: string, content: unknown[], isError: boolean): To
   };
 }
 
+const tokenCount = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+
 /** Codex's rate limits as nimis's usage windows: its 5-hour and weekly windows take Claude's ids. */
-export function rateLimitWindows(rateLimits: unknown): UsageWindow[] {
-  if (!isObj(rateLimits)) return [];
+export function rateLimitReport(rateLimits: unknown): Extract<AgentEvent, { type: "plan-usage" }> | null {
+  if (!isObj(rateLimits)) return null;
   const reached = rateLimits.rateLimitReachedType != null;
   const windows: UsageWindow[] = [];
   for (const window of [rateLimits.primary, rateLimits.secondary]) {
@@ -201,7 +203,9 @@ export function rateLimitWindows(rateLimits: unknown): UsageWindow[] {
       status: reached && utilization >= 1 ? "rejected" : "allowed",
     });
   }
-  return windows;
+  // Only the main limit replaces all windows. Other limits are folded into the meter.
+  const complete = rateLimits.limitId == null || rateLimits.limitId === "codex";
+  return windows.length ? { type: "plan-usage", windows, complete } : null;
 }
 
 /**
@@ -284,24 +288,26 @@ export class CodexEvents {
         return this.itemCompleted(params.item);
       case "thread/tokenUsage/updated": {
         this.requests++;
-        const usage = isObj(params.tokenUsage) && isObj(params.tokenUsage.last) ? params.tokenUsage.last : null;
-        const capacity = isObj(params.tokenUsage) ? params.tokenUsage.modelContextWindow : undefined;
-        if (this.threadId && params.threadId === this.threadId && this.turnId && params.turnId === this.turnId) {
+        const report = isObj(params.tokenUsage) ? params.tokenUsage : null;
+        const usage = isObj(report?.last) ? report.last : null;
+        const capacity = report?.modelContextWindow;
+        const current = this.threadId && params.threadId === this.threadId && this.turnId && params.turnId === this.turnId;
+        if (current) {
           this.requestContext = usage && typeof usage.inputTokens === "number" && typeof capacity === "number"
             ? { tokens: usage.inputTokens, capacity } : undefined;
         }
         // A compaction reports a request with no input; the context is still the size it was.
         if (usage && typeof usage.inputTokens === "number" && usage.inputTokens > 0) this.contextTokens = usage.inputTokens;
-        return [];
+        // Only last belongs to this request. Total may include earlier turns or a resumed session.
+        if (!current || !this.turnId || !usage || !isObj(report?.total)) return [];
+        const { inputTokens: input, outputTokens: output } = usage;
+        const cumulative = report.total.totalTokens;
+        if (!tokenCount(input) || !tokenCount(output) || !tokenCount(cumulative) || cumulative < input + output || input + output === 0) return [];
+        return [{ type: "codex-tokens", turnId: this.turnId, cumulative, input, output }];
       }
       case "account/rateLimits/updated": {
-        const windows = rateLimitWindows(params.rateLimits);
-        // Codex sends every window of its main ("codex") limit each time, so a window it leaves out
-        // is gone, as the 5-hour one is after a move from Plus to Pro. Another limit's report is
-        // only folded in.
-        const limitId = isObj(params.rateLimits) ? params.rateLimits.limitId : undefined;
-        const complete = limitId == null || limitId === "codex";
-        return windows.length ? [{ type: "plan-usage", windows, complete }] : [];
+        const report = rateLimitReport(params.rateLimits);
+        return report ? [report] : [];
       }
       case "thread/compacted":
         return this.compacted();

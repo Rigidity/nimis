@@ -1,4 +1,4 @@
-import { formatShare, type TurnUsage, usageWindowLabel } from "@shared/types";
+import { type CodexHistory, formatShare, type TurnUsage, usageWindowLabel } from "@shared/types";
 
 /**
  * What the usage history adds up: what turns cost at API list prices, or on a plan, their
@@ -139,4 +139,37 @@ export function summarizeUsage(turns: readonly TurnUsage[], measure: UsageMeasur
     threads: [...threads.values()].sort(byValue((t) => t.title)).slice(0, TOP_THREADS),
     unestimated,
   };
+}
+
+/** Group by local calendar day, including days across a daylight-saving change. */
+export function codexDays(history: CodexHistory, days: number, now: number) {
+  const rows = Array.from({ length: days }, (_, index) => ({
+    start: dayStart(now, index),
+    input: 0,
+    output: 0,
+    snapshots: new Map<string, CodexHistory["snapshots"]>(),
+  }));
+  const byDay = new Map(rows.map((row) => [row.start, row]));
+  const windows = new Map<string, { key: string; id: string; summary: boolean }>();
+  for (const { at, input, output } of history.tokens) {
+    const day = byDay.get(dayStart(at));
+    if (!day) continue;
+    day.input += input;
+    day.output += output;
+  }
+  // The store returns observations oldest first. Keep both sides of a reset, never sum them.
+  for (const snapshot of history.snapshots) {
+    const day = byDay.get(dayStart(snapshot.at));
+    if (!day) continue;
+    // Older summaries merged separate limits of the same duration. Never mix those
+    // values with direct readings of the main subscription.
+    const summary = snapshot.source === "summary";
+    const key = summary ? `summary:${snapshot.windowId}` : snapshot.windowId;
+    windows.set(key, { key, id: snapshot.windowId, summary });
+    const samples = day.snapshots.get(key) ?? [];
+    samples.push(snapshot);
+    day.snapshots.set(key, samples);
+  }
+  const options = [...windows.values()].sort((a, b) => Number(a.summary) - Number(b.summary) || a.id.localeCompare(b.id));
+  return { rows, windows: options };
 }

@@ -911,6 +911,13 @@ export interface Schedule {
 /** What the user sets on a schedule. An empty name is filled in from the prompt. */
 export type ScheduleInput = Pick<Schedule, "projectId" | "name" | "prompt" | "when" | "threadId" | "workspace" | "model" | "permissionMode" | "effort">;
 
+export interface CodexHistory {
+  /** Observed requests grouped by minute. Cached input and reasoning are already included. */
+  tokens: { at: number; input: number; output: number }[];
+  /** Account-wide observations, never additive or attributed to a thread. */
+  snapshots: { source: "summary" | "report"; at: number; windowId: string; utilization: number; resetsAt: number | null }[];
+}
+
 /** Plan usage by provider, for the providers that have reported it. */
 export type ProviderUsage = Partial<Record<ProviderId, PlanUsage>>;
 
@@ -1306,6 +1313,7 @@ export type BackendEvent =
   | { type: "projects-changed" }
   /** A template or snippet was added, changed or deleted, or went with its project. */
   | { type: "templates-changed" }
+  | { type: "codex-tokens-updated" }
   | { type: "usage-updated"; provider: ProviderId; usage: PlanUsage }
   /** Building nimis from a branch made progress (desktop app only; not persisted). */
   | { type: "relaunch-updated"; state: RelaunchState }
@@ -1616,6 +1624,7 @@ export interface NimisApi {
   getUsage(): Promise<ProviderUsage>;
   /** Usage history: the turns that finished at or after `since` (ms since the epoch), oldest first. */
   getUsageHistory(since: number): Promise<TurnUsage[]>;
+  getCodexHistory(since: number): Promise<CodexHistory>;
 
   /** The thread's browser page, or null if it has none open. */
   getBrowser(threadId: string): Promise<BrowserState | null>;

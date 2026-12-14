@@ -159,7 +159,7 @@ type View =
   /** `section` is the part of the page to show. Without one, it's General, or on a phone the list of sections. */
   | { kind: "settings"; section?: SettingsSection }
   | { kind: "schedules" }
-  | { kind: "usage-history" };
+  | { kind: "usage-history"; provider: ProviderId };
 
 /** Where the open thread is kept for the tab (sessionStorage), to open it again after a reload. */
 const OPEN_THREAD_KEY = "nimis:open-thread";
@@ -1027,7 +1027,7 @@ export function App() {
   const topStrip = (
     <>
       <ActivitySummary threads={threads} projects={allProjects} tasks={tasks} isSeen={isSeen} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
-      <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={() => setView({ kind: "usage-history" })} />
+      <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={(provider) => setView({ kind: "usage-history", provider })} />
     </>
   );
 
@@ -1364,12 +1364,12 @@ export function App() {
             section={view.section}
             onSection={(section) => setView({ kind: "settings", section })}
             onOpenThread={(threadId) => setView({ kind: "thread", threadId })}
-            onOpenUsageHistory={() => setView({ kind: "usage-history" })}
+            onOpenUsageHistory={() => setView({ kind: "usage-history", provider: settings?.providers[0] ?? "claude" })}
           />
         )}
         {view.kind === "usage-history" && (
-          <FormPage title="Usage history" subtitle="Where usage went: per day, by project and by thread.">
-            <UsageHistoryView onOpenThread={(threadId) => setView({ kind: "thread", threadId })} />
+          <FormPage title="Usage history" subtitle={view.provider === "codex" ? "Codex requests and ChatGPT subscription limits." : "Where Claude usage went by day, project and thread."}>
+            <UsageHistoryView provider={view.provider} onProviderChange={(provider) => setView({ kind: "usage-history", provider })} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} />
           </FormPage>
         )}
       </main>
@@ -1408,7 +1408,7 @@ export function App() {
         templates={templates}
         openSettings={() => setView({ kind: "settings" })}
         openAssistantSettings={() => setView({ kind: "settings", section: "assistant" })}
-        openUsageHistory={() => setView({ kind: "usage-history" })}
+        openUsageHistory={() => setView({ kind: "usage-history", provider: settings?.providers[0] ?? "claude" })}
       />
       </Profiler>
       </CodexModels.Provider>
@@ -2957,7 +2957,7 @@ function SettingsView({
                 disabled={!onPlan}
               />
             </SettingRow>
-            <SettingRow title="Usage history" description="Per day, by project and by thread, as recorded when turns finished.">
+            <SettingRow title="Usage history" description="Claude costs and plan estimates, Codex tokens and subscription limits.">
               <Button variant="outline" size="sm" onClick={onOpenUsageHistory}>
                 Open
               </Button>

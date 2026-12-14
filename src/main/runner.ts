@@ -23,6 +23,8 @@ export type AgentEvent =
   | { type: "turn-start" }
   /** A text block of the thread's own reply began streaming, or something else (a tool call, thinking) did. */
   | { type: "stream-start"; text: boolean }
+  /** One request, with its cumulative counter for replay detection. */
+  | { type: "codex-tokens"; turnId: string; cumulative: number; input: number; output: number }
   /** More of the text block streaming in. */
   | { type: "stream-text"; text: string }
   /**

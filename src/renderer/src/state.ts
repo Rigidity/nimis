@@ -99,6 +99,8 @@ export function useBackendState() {
         case "approval-resolved":
           setApprovals((as) => as.filter((a) => a.id !== e.id));
           break;
+        case "codex-tokens-updated":
+          break; // Only the history view needs request counts.
         case "usage-updated":
           setUsage((u) => ({ ...u, [e.provider]: e.usage }));
           break;

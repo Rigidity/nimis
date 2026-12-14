@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import type { TurnUsage } from "@shared/types";
+import { isProviderId, PROVIDER_IDS, type ProviderId, providerLabel } from "@shared/providers";
+import { CodexHistoryView } from "./CodexHistoryView";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -28,51 +30,94 @@ const dayName = (start: number, today: number, style: "short" | "long" = "long")
     ? "Today"
     : new Date(start).toLocaleDateString(undefined, style === "short" ? { month: "short", day: "numeric" } : { weekday: "short", month: "short", day: "numeric" });
 
-/**
- * The turns of the longest range, refetched as threads change (a turn finishes, a rename) or are
- * deleted. Days roll over without a refetch: the view works them out again each minute.
- */
-function useTurnHistory(): TurnUsage[] | null {
-  const [turns, setTurns] = useState<TurnUsage[] | null>(null);
-  const [refresh, setRefresh] = useState(0);
+/** Keep the previous results during a refresh only if they cover the requested range. */
+function useHistory<T>(provider: ProviderId, load: (since: number) => Promise<T>, since: number): T | null {
+  const [data, setData] = useState<{ since: number; value: T } | null>(null);
   useEffect(() => {
+    let live = true;
+    let loading = false;
+    let pending = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    // A burst of results (several threads finishing) refetches once.
-    const later = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => setRefresh((n) => n + 1), 500);
-    };
+    // A slow paired device should still receive results during continuous activity.
+    // Collapse a burst of changes into one follow-up read after the current one settles.
+    function later() {
+      pending = true;
+      if (!loading) timer ??= setTimeout(refresh, 500);
+    }
+    async function refresh() {
+      timer = undefined;
+      pending = false;
+      loading = true;
+      try {
+        const value = await load(since);
+        if (live) setData({ since, value });
+      } catch (err) {
+        if (live) showError(err);
+      } finally {
+        loading = false;
+        if (live && pending) later();
+      }
+    }
     const off = window.nimis.onEvent((e) => {
       // A finished turn's row is written before its result updates the thread.
       // A paired device that reconnects may have missed some.
-      if (e.type === "thread-deleted" || e.type === "thread-updated" || e.type === "resync") later();
+      if (e.type === "resync" || (e.type === "thread-updated" && e.thread.provider === provider)) later();
+      if (provider === "claude" && e.type === "thread-deleted") later();
+      if (provider === "codex" && (e.type === "codex-tokens-updated" || (e.type === "usage-updated" && e.provider === provider))) later();
     });
+    timer = setTimeout(refresh, 0);
     return () => {
+      live = false;
       off();
       clearTimeout(timer);
     };
-  }, []);
-  useEffect(() => {
-    let live = true;
-    window.nimis.getUsageHistory(dayStart(Date.now(), Math.max(...HISTORY_RANGES) - 1)).then(
-      (t) => live && setTurns(t),
-      (err) => live && showError(err),
-    );
-    return () => {
-      live = false;
-    };
-  }, [refresh]);
-  return turns;
+  }, [provider, load, since]);
+  return data && data.since <= since ? data.value : null;
 }
 
-/**
- * Where usage went: per day over the past week, month or three months, and by project and thread,
- * by cost or (on a plan) by the estimated share of a limit.
- */
-export function UsageHistoryView({ onOpenThread }: { onOpenThread: (threadId: string) => void }) {
+interface HistoryProps {
+  provider: ProviderId;
+  onProviderChange: (provider: ProviderId) => void;
+  onOpenThread: (threadId: string) => void;
+}
+
+export function UsageHistoryView({ provider, onProviderChange, onOpenThread }: HistoryProps) {
   useMinuteTick();
-  const turns = useTurnHistory();
   const [days, setDays] = useState<number>(HISTORY_RANGES[0]);
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <ToggleGroup type="single" variant="outline" size="sm" value={provider} aria-label="Provider"
+          onValueChange={(v) => isProviderId(v) && onProviderChange(v)}>
+          {PROVIDER_IDS.map((id) => (
+            <ToggleGroupItem key={id} value={id} className="h-7 px-2.5 text-xs">{providerLabel(id)}</ToggleGroupItem>
+          ))}
+        </ToggleGroup>
+        <ToggleGroup type="single" variant="outline" size="sm" value={String(days)} onValueChange={(v) => v && setDays(Number(v))} aria-label="Range">
+          {HISTORY_RANGES.map((n) => (
+            <ToggleGroupItem key={n} value={String(n)} className="h-7 px-2.5 text-xs">
+              {n} days
+            </ToggleGroupItem>
+          ))}
+        </ToggleGroup>
+      </div>
+      {provider === "codex" ? <CodexHistory days={days} /> : <ClaudeHistory days={days} onOpenThread={onOpenThread} />}
+    </>
+  );
+}
+
+function CodexHistory({ days }: { days: number }) {
+  const [chosen, setChosen] = useState<string>();
+  const history = useHistory("codex", window.nimis.getCodexHistory, dayStart(Date.now(), days - 1));
+  return history && <CodexHistoryView history={history} days={days} chosen={chosen} onChoose={setChosen} />;
+}
+
+async function loadClaude(since: number): Promise<TurnUsage[]> {
+  return (await window.nimis.getUsageHistory(since)).filter((turn) => turn.provider === "claude");
+}
+
+function ClaudeHistory({ days, onOpenThread }: Pick<HistoryProps, "onOpenThread"> & { days: number }) {
+  const turns = useHistory("claude", loadClaude, dayStart(Date.now(), Math.max(...HISTORY_RANGES) - 1));
   const [chosen, setChosen] = useState<string | null>(null);
   if (!turns) return null;
   const measures = usageMeasures(turns);
@@ -83,13 +128,6 @@ export function UsageHistoryView({ onOpenThread }: { onOpenThread: (threadId: st
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
-        <ToggleGroup type="single" variant="outline" size="sm" value={String(days)} onValueChange={(v) => v && setDays(Number(v))} aria-label="Range">
-          {HISTORY_RANGES.map((n) => (
-            <ToggleGroupItem key={n} value={String(n)} className="h-7 px-2.5 text-xs">
-              {n} days
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
         <Select value={measureKey(measure)} onValueChange={setChosen}>
           <SelectTrigger size="sm" className="ml-auto" aria-label="Measure">
             <SelectValue />

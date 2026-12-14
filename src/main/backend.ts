@@ -9,6 +9,7 @@ import {
   type ApprovalRequest,
   type AttachmentUpload,
   type BackendEvent,
+  type CodexHistory,
   type CreateAssistantInput,
   type CreateThreadInput,
   type EffortLevel,
@@ -1282,6 +1283,10 @@ export class Backend {
 
   getUsage(): ProviderUsage {
     return { ...this.usage };
+  }
+
+  getCodexHistory(since: number): CodexHistory {
+    return this.store.getCodexHistory(since);
   }
 
   /** The usage history since `since`, oldest first (see TurnUsage). */
@@ -2803,6 +2808,11 @@ export class Backend {
         if (!this.partialTimers.has(threadId)) this.sendPartial(threadId);
         return;
       }
+      case "codex-tokens":
+        if (this.store.getThread(threadId)?.provider === "codex" && this.store.insertCodexRequest(threadId, event, Date.now())) {
+          this.emit({ type: "codex-tokens-updated" });
+        }
+        return;
       case "plan-usage":
         this.onPlanUsage(threadId, event);
         return;
@@ -2828,6 +2838,13 @@ export class Backend {
     this.usage[provider] = usage;
     this.reportingSessions.add(threadId);
     this.store.setSetting(usageKey(provider), usage);
+    // Only the main limit. Merged windows can be stale or belong to a different limit.
+    if (provider === "codex" && report.complete) {
+      for (const { id, utilization, resetsAt } of report.windows) {
+        if (id === "unknown" || (resetsAt !== null && resetsAt <= usage.at)) continue;
+        this.store.insertCodexSnapshot({ at: usage.at, windowId: id, utilization, resetsAt });
+      }
+    }
     this.emit({ type: "usage-updated", provider, usage });
     this.updateUsageStop(provider);
   }
