@@ -39,6 +39,7 @@ export interface PlayerState {
 export interface PlayerAudio {
   src: string;
   playbackRate: number;
+  muted: boolean;
   readonly error?: MediaError | null;
   readonly ended: boolean;
   readonly paused: boolean;
@@ -98,6 +99,8 @@ export class ReadAloudPlayer {
   private playing: string | null = null;
   private unlocked = false;
   private count = 0;
+  private recordings = 0;
+  private resumeAfterRecording = false;
   /** Back can restart the same index and URL. Only the latest load or play may update state. */
   private generation = 0;
   private gap: ReturnType<typeof setTimeout> | undefined;
@@ -190,14 +193,20 @@ export class ReadAloudPlayer {
     return this.state.reading?.threadId === threadId && this.state.reading.seq === seq;
   }
 
-  private recordings = 0;
-  private resumeAfterRecording = false;
-
   /** End the interrupted reply, holding the queue (including new arrivals) until capture ends. */
   interruptForRecording(): () => void {
-    if (++this.recordings === 1 && this.state.reading && !this.state.paused) this.next();
+    if (++this.recordings === 1) {
+      // External playback can start before the element delivers its play event.
+      if (this.audio) this.audio.muted = true;
+      if (this.state.reading && !this.state.paused) this.next();
+    }
     return () => {
-      if (--this.recordings === 0 && this.resumeAfterRecording) {
+      if (--this.recordings) return;
+      if (this.audio) {
+        this.audio.pause();
+        this.audio.muted = false;
+      }
+      if (this.resumeAfterRecording) {
         this.resumeAfterRecording = false;
         this.togglePause();
       }
@@ -412,6 +421,7 @@ export class ReadAloudPlayer {
   private element(): PlayerAudio {
     if (this.audio) return this.audio;
     const audio = this.deps.createAudio();
+    audio.muted = this.recordings > 0;
     // Each only for a piece's own playing, not the silence unlock() plays.
     const ours = () => this.playing !== null && audio.src === this.playing;
     audio.addEventListener("ended", () => ours() && audio.ended && this.ended());
@@ -425,9 +435,9 @@ export class ReadAloudPlayer {
     // pause before a skip: by the time its event arrives, the next piece is playing.
     audio.addEventListener("pause", () => ours() && audio.paused && !audio.ended && !this.state.paused && this.set({ paused: true }));
     audio.addEventListener("play", () => {
-      if (!ours() || audio.paused) return;
+      if (audio.paused) return;
       if (this.recordings) audio.pause();
-      else if (this.state.paused) this.set({ paused: false });
+      else if (ours() && this.state.paused) this.set({ paused: false });
     });
     const session = this.deps.mediaSession;
     if (session) {

@@ -5,6 +5,7 @@ import { browserReadingMusic, type PlayerAudio, type PlayerDeps, ReadAloudPlayer
 class FakeAudio implements PlayerAudio {
   src = "";
   playbackRate = 1;
+  muted = false;
   ended = false;
   paused = true;
   blocked = false;
@@ -97,6 +98,22 @@ describe("ReadAloudPlayer", () => {
     player.skip(1);
     await tick();
     expect(audio.played.at(-1)).toBe("url:Third.");
+  });
+
+  it("silences external play even before the play event and until the last recording ends", async () => {
+    const { player, audio } = makePlayer();
+    const release = player.interruptForRecording();
+    player.read(reply(1, "First."), { queue: true });
+    await tick();
+    const finish = player.interruptForRecording();
+    release();
+    await audio.play();
+    expect(audio.muted).toBe(true);
+    await tick();
+    expect(audio.paused).toBe(true);
+    finish();
+    expect(audio.muted).toBe(false);
+    expect(audio.paused).toBe(false);
   });
 
   it("holds auto-read from idle and respects Stop during capture", async () => {
