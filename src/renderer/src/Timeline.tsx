@@ -19,7 +19,8 @@ import { cn } from "@/lib/utils";
 import { localUrls } from "./localUrls";
 import { AttachmentList } from "./Attachments";
 import { AutoSettledRow, LinkedRow, RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
-import { ThreadNews } from "./ThreadNews";
+import { parseNotice } from "./parseNotice";
+import { NoticeCard, ThreadNews } from "./ThreadNews";
 import { parseThreadNews } from "./parseThreadNews";
 import { SenderLine, ToolThreadLine } from "./ThreadRefs";
 import { useLiveTasks, useThreadPartial } from "./state";
@@ -698,6 +699,12 @@ const ItemList = memo(function ItemList({
       case "user": {
         const updates = !item.attachments && parseThreadNews(item.text);
         if (updates) return <ThreadNews key={item.key} seq={item.key} updates={updates} text={item.text} />;
+        const notice = !item.attachments && parseNotice(item.text);
+        if (notice) return (
+          <NoticeCard key={item.key} seq={item.key} text={item.text} heading={notice.heading} warning={notice.warning}>
+            <ul>{notice.rows.map((row, i) => <li key={i} className="py-0.5"><TextWithLinks text={row} /></li>)}</ul>
+          </NoticeCard>
+        );
         // A message another thread's agent sent ends with a note naming it, shown as a link instead.
         const sent = parseSenderNote(item.text);
         const text = sent?.text ?? item.text;

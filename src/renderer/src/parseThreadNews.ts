@@ -2,18 +2,36 @@
 // main/watches.ts, leaving edits and unrecognized formats visible as written.
 import { watchNoteLines } from "@shared/watchNote";
 
-export interface ThreadUpdate {
-  id: string;
+export type ThreadUpdate = ({ goal: true; id?: never } | { goal?: false; id: string }) & {
+  warning?: boolean;
   title: string;
   project?: string;
   status: string;
   /** Includes details omitted from the row, such as the final reply and settlement. */
   body: string;
   request?: string;
+  error?: string;
   pr?: string;
-}
+};
 
 function parseLine(line: string): ThreadUpdate | null {
+  const goal = /^- Assistant goal: (active|paused|exhausted)((?:, waiting for approval)?(?:, \d+ (?:decision|review|blocked|verified))*)\. Inspect get_goal for current details\. Report only, no authorization to act or ship\.$/.exec(line);
+  if (goal) {
+    const [, state, jobs] = goal;
+    const entries = jobs.split(", ");
+    const summary = entries.includes("waiting for approval") ? ["Waiting for approval"] : [];
+    for (const outcome of ["blocked", "decision", "review", "verified"]) {
+      const ids = entries.filter(job => job.endsWith(" " + outcome)).map(job => "#" + job.split(" ")[0]);
+      if (!ids.length) continue;
+      const label = outcome === "decision" ? "need a decision" : outcome === "review" ? "for review" : outcome;
+      summary.push(ids.length > 4 ? `${ids.length} ${label}` : `${ids.join(", ")} ${outcome === "decision" && ids.length === 1 ? "needs a decision" : label}`);
+    }
+    return {
+      goal: true, body: line, status: "Goal " + state,
+      title: summary.join(" · "),
+      warning: state !== "active" || /approval|blocked|decision/.test(jobs),
+    };
+  }
   const match = /^- (?:In "(.+?)", thread )?"(.+?)" \(([^()\s]+)\)(?= (?:finished|failed|was stopped|is waiting)|: its PR)(.*)$/.exec(line);
   if (!match) return null;
   const [, project, title, id, body] = match;
@@ -25,13 +43,17 @@ function parseLine(line: string): ThreadUpdate | null {
   const question = /^ is waiting for an answer to its question \S+: "(.+)"$/.exec(event);
   if (question) return { ...thread, status: "Needs answer", request: question[1] };
   const status = /^: its PR (\S+ at \S+) — ((?:CI rollup|Review decision) .+)\.$/.exec(event);
-  if (status) return { ...thread, pr: status[1], status: status[2] };
+  if (status) return {
+    ...thread, pr: status[1], status: status[2],
+    warning: /CI rollup failing|changes-requested|[1-9]\d* unresolved/.test(status[2]),
+  };
   const pr = /^: its PR (.+) (was merged|was closed|now conflicts with its base branch)\.$/.exec(event);
   if (pr) return { ...thread, pr: pr[1], status: pr[2] === "was merged" ? "Merged" : pr[2] === "was closed" ? "Closed" : "Conflicts" };
 
   const action = event.replace(/ It has been settled since\.$/, "");
   if (/^ finished its turn\.( It ended with: ".*")?$/.test(action)) return { ...thread, status: "Finished" };
-  if (/^ failed(\.|: ".*")$/.test(action)) return { ...thread, status: "Failed" };
+  const failure = /^ failed(?:\.|: "(.*)")$/.exec(action);
+  if (failure) return { ...thread, status: "Failed", error: failure[1] };
   if (action === " was stopped partway through its turn.") return { ...thread, status: "Stopped" };
   return null;
 }
@@ -56,8 +78,17 @@ export function groupThreadUpdates(updates: ThreadUpdate[]) {
   const rows: UpdateRowData[] = [];
   // A different outcome on the same thread breaks a run, even if the old status returns.
   const latest = new Map<string, UpdateRowData>();
+  // Each goal line is a complete snapshot. Showing older ones next to it
+  // would make resolved blockers look current. Keep the history in Details.
+  const goals = updates.filter(update => update.goal);
   for (const update of updates) {
-    if (update.request || update.status === "Failed" || update.status === "Conflicts") {
+    if (update.goal) {
+      if (update === goals.at(-1)) {
+        (update.warning ? urgent : rows).unshift({ ...update, count: goals.length });
+      }
+      continue;
+    }
+    if (update.warning || update.request || update.status === "Failed" || update.status === "Conflicts") {
       latest.delete(update.id);
       urgent.push({ ...update, count: 1 });
       continue;

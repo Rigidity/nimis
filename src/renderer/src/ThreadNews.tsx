@@ -1,5 +1,5 @@
 import { Bell, ChevronRight } from "lucide-react";
-import { useContext } from "react";
+import { useContext, type ReactNode } from "react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
 import { TextWithLinks } from "./Links";
@@ -8,19 +8,30 @@ import { groupThreadUpdates, type ThreadUpdate, type UpdateRowData } from "./par
 
 function UpdateRow({ update }: { update: UpdateRowData }) {
   const { threads, projects, open } = useContext(ThreadNavContext);
+  if (update.goal) {
+    return (
+      <li className="py-1 [overflow-wrap:anywhere]">
+        <span className={cn("font-medium", update.warning && "text-amber-800 dark:text-warning")}>
+          {update.count > 1 && "Latest · "}{update.status}
+        </span>
+        {update.title && ` · ${update.title}`}
+      </li>
+    );
+  }
   const thread = threads.find((t) => t.id === update.id);
   const project = projects.find((p) => p.id === thread?.projectId)?.name ?? update.project;
   const name = [project, thread?.title || update.title].filter(Boolean).join(" / ");
-  const ref = update.pr;
+  const [ref, head] = update.pr?.split(/ at (?=[a-f0-9]+$)/) ?? [];
+  const url = ref?.replace(/^([\w.-]+\/[\w.-]+)#(\d+)$/, "https://github.com/$1/pull/$2");
   const link = thread?.links.find((l) => l.ref === ref);
-  const pr = link?.url ?? ref?.replace(/\[[^\]]+\]\((https:\/\/github\.com\/[^)]+)\)/g, "$1");
-  const problem = update.status === "Failed" || update.status === "Conflicts";
+  const pr = link?.url ?? url?.replace(/\[[^\]]+\]\((https:\/\/github\.com\/[^)]+)\)/g, "$1");
+  const problem = update.warning || update.status === "Failed" || update.status === "Conflicts";
 
   return (
     <li className="min-w-0 [overflow-wrap:anywhere]">
-      <div className="flex items-baseline gap-2">
-        <span className={cn("shrink-0 font-medium", update.request ? "text-amber-800 dark:text-warning" : problem ? "text-red-700 dark:text-destructive" : "text-foreground/75")}>
-          {update.status}{update.count > 1 && ` ×${update.count}`}
+      <div className="flex flex-wrap items-baseline gap-x-2">
+        <span className={cn("font-medium", update.request ? "text-amber-800 dark:text-warning" : problem ? "text-red-700 dark:text-destructive" : "text-foreground/75")}>
+          {update.status.replace("CI rollup ", "CI ").replace("Review decision ", "Review · ")}{update.count > 1 && ` ×${update.count}`}
         </span>
         {thread ? (
           <button
@@ -35,10 +46,11 @@ function UpdateRow({ update }: { update: UpdateRowData }) {
           <span className="py-1">{name} (deleted)</span>
         )}
       </div>
+      {update.error && <div className="line-clamp-2 pb-0.5">{update.error}</div>}
       {update.request && <div className="pb-1 text-sm">{update.request}</div>}
       {pr && (
         <div className="text-foreground/75">
-          <TextWithLinks text={`PR · ${link?.title ? link.title + " · " : ""}${pr}`} />
+          <TextWithLinks text={`PR · ${link?.title ? link.title + " · " : ""}${pr}${head ? " · " + head.slice(0, 7) : ""}`} />
         </div>
       )}
     </li>
@@ -47,19 +59,38 @@ function UpdateRow({ update }: { update: UpdateRowData }) {
 
 export function ThreadNews({ seq, updates, text }: { seq: string; updates: ThreadUpdate[]; text: string }) {
   const { urgent, visible, rest } = groupThreadUpdates(updates);
+  const subject = updates.every(u => u.goal) ? "goal " : updates.some(u => u.goal) ? "" : "thread ";
+  return (
+    <NoticeCard seq={seq} text={text} warning={!!urgent.length}
+      heading={`${updates.length} ${subject}${updates.length === 1 ? "update" : "updates"}`}
+      more={rest.length} overflow={rest.length > 0 && <ul>{rest.map((update, i) => <UpdateRow key={i} update={update} />)}</ul>}>
+      <ul>{visible.map((update, i) => <UpdateRow key={i} update={update} />)}</ul>
+    </NoticeCard>
+  );
+}
+
+export function NoticeCard({ seq, text, heading, warning, more, overflow, children }: {
+  seq: string;
+  text: string;
+  heading: string;
+  warning?: boolean;
+  more?: number;
+  overflow?: ReactNode;
+  children: ReactNode;
+}) {
   return (
     <div data-seq={seq} className="w-full min-w-0">
-      <Collapsible className={cn("rounded-lg border border-l-3 bg-muted/30 px-3 pb-2 text-xs", urgent.length ? "border-l-warning" : "border-l-info")}>
+      <Collapsible className={cn("rounded-lg border border-l-3 bg-muted/30 px-3 pb-2 text-xs [overflow-wrap:anywhere]", warning ? "border-l-warning" : "border-l-info")}>
         <CollapsibleTrigger className="group flex min-h-9 w-full items-center gap-2 rounded-sm font-medium text-foreground/75 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
           <Bell className="size-3.5" />
-          {updates.length} thread {updates.length === 1 ? "update" : "updates"}
-          <span className="ml-auto group-data-[state=open]:hidden">{rest.length ? `+${rest.length} more` : "Details"}</span>
+          {heading}
+          <span className="ml-auto group-data-[state=open]:hidden">{more ? `+${more} more` : "Details"}</span>
           <span className="ml-auto group-data-[state=closed]:hidden">Hide details</span>
           <ChevronRight className="size-4 group-data-[state=open]:rotate-90" />
         </CollapsibleTrigger>
-        <ul>{visible.map((update, i) => <UpdateRow key={i} update={update} />)}</ul>
+        {children}
         <CollapsibleContent>
-          {rest.length > 0 && <ul>{rest.map((update, i) => <UpdateRow key={i} update={update} />)}</ul>}
+          {overflow}
           <div className="mt-2 border-t pt-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</div>
         </CollapsibleContent>
       </Collapsible>
