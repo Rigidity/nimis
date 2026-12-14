@@ -156,6 +156,7 @@ describe("nimis MCP server", () => {
       "unwatch_thread",
       "answer_approval",
       "wake_user",
+      "start_goal",
       "answer_question",
       "interrupt_thread",
       "settle_thread",

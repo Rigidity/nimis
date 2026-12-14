@@ -541,7 +541,7 @@ export function nimisMcp(backend: Backend, threadId: string, inspectOnly = false
       // long to the background, ending the turn before the answer.
       keepInForeground: true,
       // Assistant-only tools also check the caller at invocation.
-      tools: entries.filter(([name, d]) => (!inspectOnly || d.readOnly) && (!["notify_user", "complete_worker", "get_goal", "propose_goal", "pause_goal"].includes(name) || backend.getThread(threadId)?.assistant)).map(([name, d]) => ({
+      tools: entries.filter(([name, d]) => (!inspectOnly || d.readOnly) && (name !== "goal_delivery_status" || inspectOnly) && (!["notify_user", "complete_worker", "get_goal", "propose_goal", "pause_goal"].includes(name) || backend.getThread(threadId)?.assistant)).map(([name, d]) => ({
         name,
         description: d.description,
         shape: d.shape,

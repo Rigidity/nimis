@@ -48,6 +48,8 @@ export interface AssistantGoal extends GoalInput {
   id: string;
   revision: string;
   owner: string;
+  /** Project thread that consumed the direct command, if distinct from the assistant. */
+  requestedBy?: string;
   provider: ProviderId;
   model: string | null;
   state: "active" | "paused" | "cancelled" | "exhausted";

@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
 import type { RunnerHooks } from "./runner";
+import * as git from "./git";
 import { nimisMcp } from "./mcp";
 
 async function fixture(github = true, provider: "codex" | "claude" = "claude") {
@@ -60,6 +61,7 @@ describe("assistant goals", () => {
     await waitFor(() => backend.listProjects().some(p => p.githubRepo === "acme/demo"), "repository lookup");
     backend.sendUserMessage(owner.id, command);
     expect((await agent.call("start_goal", {}, { signal: AbortSignal.abort() })).isError).toBe(true);
+    const urls = vi.spyOn(git, "originUrls").mockResolvedValueOnce(["git@github.com:acme/demo.git"]);
     const results = await Promise.all([agent.call("start_goal", {}), agent.call("start_goal", {})]);
     expect(results.filter(r => !r.isError)).toHaveLength(1);
     const g = goals.current!;
@@ -72,7 +74,21 @@ describe("assistant goals", () => {
       expect(prompt).toContain(rule);
     }
     expect((await hooks.nimis.call("start_goal", {})).isError).toBe(true);
-    expect((await hooks.nimis.call("goal_delivery_status", {})).isError).toBeFalsy();
+    urls.mockRestore();
+    const status = () => hooks.nimis.call("goal_delivery_status", {});
+    expect(JSON.parse((await status()).content[0].text)).toEqual({
+      active: true, repository: "acme/demo", branch: backend.getThread(sends[2])!.branch,
+    });
+    for (const id of [owner.id, sends[2]]) {
+      const pending = workers.get(id)!.hooks.requestApproval("Bash", {}, "hold", undefined, new AbortController().signal);
+      expect((await status()).isError).toBe(true);
+      backend.resolveApproval(backend.pendingApprovals()[0].id, false);
+      await pending;
+      backend.sendMessage(id, "queued");
+      expect((await status()).isError).toBe(true);
+      backend.removeQueuedMessage(backend.getQueue(id).items[0].id);
+      expect((await status()).isError).toBeFalsy();
+    }
     await goals.control(g.id, "pause", g.revision);
     expect((await hooks.nimis.call("goal_delivery_status", {})).isError).toBe(true);
     backend.shutdown();
@@ -84,6 +100,10 @@ describe("assistant goals", () => {
     await waitFor(() => sends.includes(t.id), "agent");
     finish(t.id, "ready");
     const agent = nimisMcp(backend, t.id);
+    const other = makeClone(tempDir()).clone;
+    sh(other, "config", "remote.origin.gh-resolved", "elsewhere/demo");
+    await backend.addProject(other);
+    await waitFor(() => backend.listProjects().some(p => p.githubRepo === "elsewhere/demo"), "second project");
     expect(() => backend.sendUserMessage(t.id, command.replace("acme", "elsewhere"))).toThrow("scope");
     backend.sendUserMessage(t.id, command.replace("default", "auto"));
     expect((await agent.call("start_goal", {})).isError).toBe(true);
@@ -91,6 +111,44 @@ describe("assistant goals", () => {
     backend.sendUserMessage(t.id, command.replace("deliver", "local"));
     expect((await agent.call("start_goal", { publishing: "deliver" })).isError).toBeFalsy();
     expect(goals.current?.access.publishing).toBe("local");
+    backend.shutdown();
+  });
+
+  it("rejects mismatched origin URLs before setup even with a matching gh default", async () => {
+    const { backend, goals, input, sends } = await fixture();
+    goals.start(input, undefined, null, null, { permissionMode: "default", publishing: "deliver", target: input.repo });
+    await waitFor(() => goals.current?.state === "paused", "origin mismatch");
+    expect(goals.current?.reason).toContain("origin fetch and push");
+    expect(sends).toHaveLength(0);
+    backend.shutdown();
+  });
+
+  it("denies delivery on a queued follow-up and honors project initiator revocation", async () => {
+    const { backend, goals, input, sends, workers, finish } = await fixture();
+    const t = await backend.createThread({ projectId: input.projectId, prompt: "Hi", workspace: "local", permissionMode: "default" });
+    await waitFor(() => sends.includes(t.id), "agent");
+    finish(t.id, "ready");
+    backend.sendUserMessage(t.id, command);
+    const urls = vi.spyOn(git, "originUrls").mockResolvedValueOnce(["https://github.com/acme/demo"]);
+    expect((await nimisMcp(backend, t.id).call("start_goal", {})).isError).toBeFalsy();
+    await waitFor(() => sends.length === 3, "worker");
+    urls.mockRestore();
+    const id = sends[2];
+    const status = () => workers.get(id)!.hooks.nimis.call("goal_delivery_status", {});
+    expect((await status()).isError).toBeFalsy();
+    backend.sendMessage(t.id, "hold");
+    expect((await status()).isError).toBe(true);
+    finish(t.id, "started");
+    await waitFor(() => sends.length === 4, "controller follow-up");
+    expect((await status()).isError).toBe(true);
+    finish(t.id, "handled");
+    expect((await status()).isError).toBeFalsy();
+    backend.sendMessage(id, "more");
+    finish(id, "REVIEW: first");
+    await waitFor(() => sends.length === 5, "worker follow-up");
+    expect((await status()).isError).toBe(true);
+    backend.sendUserMessage(t.id, "/pause-goal");
+    expect(goals.current?.state).toBe("paused");
     backend.shutdown();
   });
 
@@ -165,6 +223,7 @@ describe("assistant goals", () => {
     const { prompt, hooks } = workers.get(id)!;
     expect(backend.getThread(id)?.permissionMode).toBe("bypassPermissions");
     expect(hooks.nativeGoal).toBeDefined();
+    expect((await hooks.nimis.call("goal_delivery_status", {})).isError).toBe(true);
     expect(hooks.goalInstructions).toContain("only this assignment’s worktree branch to this project’s origin");
     expect(hooks.goalInstructions).toContain("Never force push, delete branches or push to the default branch");
     expect(hooks.goalInstructions).toContain("open or update a pull request");

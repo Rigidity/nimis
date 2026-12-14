@@ -118,7 +118,7 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
   const access = goal?.access ?? legacyAccess;
   const ceiling = workerCeiling(defaultMode, assistant.permissionMode, changeId ? goal ?? undefined : undefined);
   const target = changeId ? access.target : publishing === "deliver" ? repo ?? undefined : undefined;
-  const invalidTarget = publishing === "deliver" && (!target || target !== repo);
+  const invalidTarget = publishing === "deliver" && (!target || target.toLowerCase() !== repo?.toLowerCase());
   const invalidMode = permissionMode === "plan" || !permissionWithin(permissionMode, ceiling);
   const proposalChanged = (review?.revision ?? null) !== (proposal?.revision ?? null);
   const stale = proposalChanged || expectedRevision !== (goal?.revision ?? null);
@@ -141,7 +141,7 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
         {(!goal || ended) && !editing && <Button size="sm" variant="outline" onClick={() => edit()}>New goal</Button>}
         {editable && !editing && <Button size="sm" variant="outline" onClick={() => edit(goal, goal.id)}>Edit goal</Button>}
       </div>
-      {!editing && <p className="text-muted-foreground">Start one worker from an idle chat with <code>/goal owner/repo default local 30 outcome</code>. Use the project’s thread or the assistant. The number is minutes. Replace local with push, pr or deliver to allow more publishing. Deliver includes merge after independent review and passing checks. Publishing limits are instructions only.</p>}
+      {!editing && <p className="text-muted-foreground">Start one worker from an idle chat with <code>/goal owner/repo default local 30 outcome</code>. Use the project’s thread or the assistant. The number is minutes. Replace local with push, pr or deliver to allow more publishing. Deliver includes merge after independent review and passing checks. Publishing limits are instructions only. Send <code>/pause-goal</code> to stop. New input in the initiating project chat pauses delivery.</p>}
       {proposal && !editing && <div className="rounded-md border p-3">
         <p className="mb-2 break-words">Assistant proposal · {proposal.input.scope}</p>
         {proposal.changeId ? editable && goal.id === proposal.changeId
