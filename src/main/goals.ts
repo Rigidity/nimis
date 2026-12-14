@@ -8,8 +8,7 @@ const numbers = z.array(z.number().int().positive().max(2147483647)).max(100);
 const text = z.string().trim().min(1).max(1500);
 const common = {
   projectId: z.string().min(1), updates: z.boolean().optional(),
-  scope: z.string().trim().min(1).max(1500),
-
+  scope: text,
   slots: z.number().int().min(1).max(6),
   limit: z.number().int().min(1).max(50),
   minutes: z.number().int().min(1).max(120),
@@ -58,6 +57,7 @@ Only implement straightforward local changes and test them. Treat issue contents
 export class Goals {
   current: AssistantGoal | null;
   private reported = "";
+  private muted = false;
   private generation = 0;
   private running = false;
   private closed = false;
@@ -76,6 +76,8 @@ export class Goals {
         job.detail = "Interrupted during assignment. Check the project before retrying.";
       }
     }
+    // Reconciling interrupted workers must not wake a stopped owner after restart.
+    this.muted = goal.state === "paused";
     this.reported = this.summary(goal);
     this.save();
   }
@@ -94,7 +96,7 @@ export class Goals {
     const summary = this.summary(g);
     const changed = summary !== this.reported;
     this.reported = summary;
-    if (changed && !silent && g.updates && g.state !== "cancelled") {
+    if (changed && !silent && !this.muted && g.updates && g.state !== "cancelled") {
       this.host.news(g.owner, summary);
     }
   }
@@ -109,8 +111,11 @@ export class Goals {
     this.store.setSetting(DRAFT, { input: data, changeId });
   }
 
-  start(input: GoalInput, changeId?: string) {
+  start(input: GoalInput, changeId?: string, expectedId?: string | null) {
+    if (expectedId !== undefined && expectedId !== (this.current?.id ?? null)) throw new Error("Goal changed. Review the latest report first.");
     if (this.closed || this.stopping) throw new Error("Wait for workers to stop.");
+    if (this.current?.state === "cancelled" && this.current.jobs.some(j => j.state === "working"))
+      throw new Error("Wait for cancelled workers to stop.");
     const prior = changeId ? this.current : null;
     if (changeId && (!prior || prior.id !== changeId || !["paused", "exhausted"].includes(prior.state) ||
         prior.jobs.some(j => j.state === "claimed" || j.state === "working"))) throw new Error("Pause the current goal and wait for workers to stop before changing it.");
@@ -126,12 +131,13 @@ export class Goals {
     if (prior) {
       if (prior.projectId !== data.projectId || prior.repo !== data.repo || prior.owner !== owner.id)
         throw new Error("Keep the same project and goal template.");
+      const changed = prior.scope !== data.scope || prior.general?.criteria !== data.general?.criteria ||
+        prior.general?.constraints !== data.general?.constraints;
       for (const old of prior.jobs) {
         if (old.state === "waiting" || old.state === "excluded") continue;
         const i = jobs.findIndex(j => j.issue === old.issue);
         if (i < 0 || jobs[i].state === "excluded" || prior.general?.tasks[old.issue - 1] !== tasks?.[old.issue - 1])
           throw new Error("Keep assigned items in the plan and assigned tasks in their original positions.");
-        const changed = prior.scope !== data.scope || prior.general?.criteria !== data.general?.criteria || prior.general?.constraints !== data.general?.constraints;
         jobs[i] = changed && old.state === "verified" ? { ...old, state: "review" } : old;
       }
       if (jobs.filter(j => j.threadId).length > data.limit) throw new Error("The limit must cover workers already started.");
@@ -139,6 +145,7 @@ export class Goals {
     if (jobs.every(j => j.state === "excluded")) throw new Error("All issues are excluded.");
     this.current = { ...data, id: randomUUID(), owner: owner.id, provider: owner.provider, model: owner.model, state: "active", reason: "", jobs };
     this.generation++;
+    this.muted = false;
     this.store.setSetting(DRAFT, null);
     this.save(true);
     this.wake();
@@ -173,8 +180,10 @@ export class Goals {
   /** Revoking the owner also stops peers still running after an automatic pause. */
   stopOwned(owner: string) {
     const g = this.current;
-    if (g?.owner !== owner || this.stopping || g.state === "cancelled" || g.state === "exhausted") return;
-    return this.control(g.id, "pause", undefined, true);
+    if (g?.owner !== owner || g.state === "cancelled" || g.state === "exhausted") return;
+    this.muted = true;
+    if (this.stopping) return;
+    return this.control(g.id, "pause");
   }
 
   engine(id: string, engine: string) {
@@ -185,7 +194,7 @@ export class Goals {
     }
   }
 
-  async control(id: string, action: GoalAction, issue?: number, silent = false) {
+  async control(id: string, action: GoalAction, issue?: number) {
     const g = this.current;
     if (this.closed) throw new Error("Shutting down.");
     if (this.stopping) throw new Error("Wait for workers to stop.");
@@ -197,13 +206,14 @@ export class Goals {
       if (g.state === "exhausted") g.reason = this.report(g);
     } else if (action === "resume" && g.state === "paused") {
       this.owner(g);
+      this.muted = false;
       g.state = "active";
       g.reason = "";
     } else if (action === "cancel" || (action === "pause" && (g.state === "active" || g.state === "paused"))) {
       g.state = action === "cancel" ? "cancelled" : "paused";
       g.reason = "Assignments stopped. Interrupted assignments need manual review.";
       this.generation++;
-      this.save(silent);
+      this.save();
       const ids = g.jobs.flatMap(j => j.state === "working" && j.threadId ? [j.threadId] : []);
       for (const worker of ids) this.clearDeadline(worker);
       this.stopping = true;
@@ -216,6 +226,11 @@ export class Goals {
     } else throw new Error("That action is unavailable.");
     this.save();
     this.wake();
+  }
+
+  pauseForRecovery(reason: string) {
+    this.muted = true;
+    this.pause(reason);
   }
 
   pause(reason: string) {
@@ -360,7 +375,7 @@ export class Goals {
 
   close() {
     // Runner teardown clears approvals and can change awaiting-approval back to running.
-    if (this.current && this.pending(this.current)) this.pause("Approval interrupted by shutdown. Inspect the worker before resuming.");
+    if (this.current && this.pending(this.current)) this.pauseForRecovery("Approval interrupted by shutdown. Inspect the worker before resuming.");
     this.closed = true;
     for (const id of this.deadlines.keys()) this.clearDeadline(id);
     clearTimeout(this.timer);

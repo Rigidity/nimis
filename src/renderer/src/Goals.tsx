@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AssistantGoal, GoalAction, GoalProposal, GoalInput } from "@shared/goals";
 import type { Project, Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
@@ -20,6 +20,8 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
   const repos = projects.filter(p => !p.assistant);
   const [goal, setGoal] = useState<AssistantGoal | null>();
   const [proposal, setProposal] = useState<GoalProposal | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [expectedId, setExpectedId] = useState<string | null>(null);
   const [changeId, setChangeId] = useState<string>();
   const [general, setGeneral] = useState(true);
   const [constraints, setConstraints] = useState("");
@@ -38,6 +40,7 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
   const edit = (input?: GoalInput, id?: string) => {
+    setExpectedId(goal?.id ?? null);
     setChangeId(id);
     setGeneral(!input || !!input.general);
     setProject(input?.projectId ?? repos[0]?.id ?? "");
@@ -70,6 +73,7 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
       await action();
       setGoal(await window.nimis.getGoal());
       setEditing(false);
+      if (editing) heading.current?.scrollIntoView({ block: "start" });
       setProposal(await window.nimis.getGoalProposal());
     } catch (error) { showError(error); }
     finally { setBusy(false); }
@@ -80,13 +84,14 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
   if (goal === undefined) return null;
   const active = goal?.state === "active";
   const ended = goal && (goal.state === "cancelled" || goal.state === "exhausted");
+  const done = goal?.state === "exhausted" && goal.jobs.every(j => j.state === "verified" || j.state === "excluded");
   const editable = goal && (goal.state === "paused" || goal.state === "exhausted");
   const label = (key: number) => goal?.general ? goal.general.tasks[key - 1] ?? "Outcome" : "#" + key;
   return (
     <Card className="gap-3 p-4 text-sm">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="mr-auto font-medium">Assistant goal</h3>
-        {goal && !editing && <span className="text-muted-foreground capitalize">{goal.state}</span>}
+        <h3 ref={heading} className="mr-auto scroll-mt-20 font-medium">Assistant goal</h3>
+        {goal && !editing && <span className="text-muted-foreground capitalize">{done ? "Done" : goal.state}</span>}
         {goal && !editing && !ended && <>
           <Button size="sm" variant="outline" disabled={busy} onClick={() => control(active ? "pause" : "resume")}>{active ? "Pause" : "Resume"}</Button>
           <Button size="sm" variant="outline" disabled={busy} onClick={() => control("cancel")}>Cancel goal</Button>
@@ -112,13 +117,13 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
             }} />
           </div>
           <div>Project
-          <OptionSelect label="Goal repository" disabled={!!changeId} value={project} options={repos.map(p => ({ value: p.id, label: p.name }))} onChange={setProject} />
+            <OptionSelect label="Goal repository" disabled={!!changeId} value={project} options={repos.map(p => ({ value: p.id, label: p.name }))} onChange={setProject} />
           </div>
         </div>
         {changeId && <p>Assigned work stays in place and counts toward the limit. Changes to the outcome, constraints or criteria require fresh verification.</p>}
         {!general && <p className="text-muted-foreground">{repo || "Choose a project with a GitHub remote."}</p>}
         <label>{general ? "Outcome" : "Scope and success criteria"}
-          <Textarea value={scope} onChange={e => setScope(e.target.value)} maxLength={1500} placeholder="Fix simple layout bugs and verify both themes. Ask about design changes." />
+          <Textarea value={scope} onChange={e => setScope(e.target.value)} maxLength={1500} placeholder={general ? "Make the onboarding guide usable from a clean checkout." : "Fix simple layout bugs and verify both themes."} />
         </label>
         {general && <>
           <label>Constraints<Textarea value={constraints} maxLength={1500} onChange={e => setConstraints(e.target.value)} placeholder="Documentation only. Keep all existing examples." /></label>
@@ -127,8 +132,8 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
         </>}
         <div className="grid grid-cols-2 gap-3">
           {!general && <>
-          <label>Issues in priority order<Input value={issues} onChange={e => setIssues(e.target.value)} placeholder="#12, #18, #23" /></label>
-          <label>Exclude<Input value={exclude} onChange={e => setExclude(e.target.value)} placeholder="#18" /></label>
+            <label>Issues in priority order<Input value={issues} onChange={e => setIssues(e.target.value)} placeholder="#12, #18, #23" /></label>
+            <label>Exclude<Input value={exclude} onChange={e => setExclude(e.target.value)} placeholder="#18" /></label>
           </>}
           <label>Parallel workers (1–6)<Input type="number" min={1} max={6} value={slots} onChange={e => setSlots(e.target.value)} /></label>
           <label>Total workers (1–50)<Input type="number" min={1} max={50} value={limit} onChange={e => setLimit(e.target.value)} /></label>
@@ -144,7 +149,7 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
             ...(general ? { repo: "", issues: [], exclude: [], general: { constraints, criteria, tasks: tasks.split("\n").map(t => t.trim()).filter(Boolean) } }
               : { repo: repo!, issues: numbers(issues), exclude: numbers(exclude) }),
             slots: Number(slots), limit: Number(limit), minutes: Number(minutes), native: native && assistant.provider === "codex",
-          }, changeId))}>{changeId ? "Apply and resume" : "Start goal"}</Button>
+          }, changeId, expectedId))}>{changeId ? "Apply and resume" : "Start goal"}</Button>
         </div>
       </>}
       {goal && !editing && <>
@@ -153,8 +158,8 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
           <p className="break-words">Constraints · {goal.general.constraints}</p>
           <p className="break-words">Done when · {goal.general.criteria}</p>
         </>}
-        <p className="text-muted-foreground">{goal.repo || repos.find(p => p.id === goal.projectId)?.name || "Project unavailable"} · {goal.model ?? goal.provider} · {goal.slots} parallel · {goal.minutes} min each · {goal.jobs.filter(j => j.threadId).length}/{goal.limit} started · {goal.jobs.filter(j => j.state === "verified").length} verified</p>
-        {goal.reason && <p>{goal.reason}</p>}
+        <p className="text-muted-foreground">{goal.repo || repos.find(p => p.id === goal.projectId)?.name || "Project unavailable"} · {goal.model ?? goal.provider} · {goal.slots} parallel · {goal.minutes} min each · {goal.jobs.filter(j => j.threadId).length}/{goal.limit} started · {goal.jobs.filter(j => j.state === "verified").length} verified{goal.updates && " · Assistant updates on"}</p>
+        {goal.reason && <p className="break-words">{goal.reason}</p>}
         {!ended && <p className="text-muted-foreground">Pause or cancel stops current workers. Resume picks up unstarted work only.</p>}
         {goal.exclude.length > 0 && <p className="text-muted-foreground">Excluded: {goal.exclude.map(n => "#" + n).join(", ")}</p>}
         <div className="divide-y">
@@ -165,7 +170,7 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
               <span className="text-muted-foreground">{j.engine}</span>
               {j.threadId && goal.state !== "cancelled" && ["decision", "blocked", "review"].includes(j.state) && <Button className="ml-auto" size="sm" variant="outline" disabled={busy} onClick={() => control("verify", j.issue)}>Mark verified</Button>}
             </div>
-            {j.detail && <p className="mt-1 line-clamp-3 break-words text-xs text-muted-foreground">{j.detail}</p>}
+            {j.detail && j.state !== "verified" && <p className="mt-1 line-clamp-3 break-words text-xs text-muted-foreground">{j.detail}</p>}
           </div>)}
         </div>
       </>}

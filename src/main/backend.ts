@@ -813,7 +813,7 @@ export class Backend {
     this.relaunched = record && launchedFor?.id === record.id ? { record, fellBack: launchedFor.fellBack } : null;
     this.goals = new Goals(store, {
       news: (owner, summary) => {
-        if (this.quitting || !this.mayHearNews(owner) || this.queuePaused.has(owner) || this.resumes.has(owner)) return;
+        if (this.quitting || !this.store.getThread(owner)?.assistant || !this.mayHearNews(owner) || this.queuePaused.has(owner) || this.resumes.has(owner)) return;
         try {
           this.deliverWatchNews(owner, [`Assistant goal: ${summary}. Inspect get_goal for current details. Report only, no authorization to act or ship.`]);
         } catch (error) {
@@ -825,7 +825,8 @@ export class Backend {
       busy: id => this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.pending.has(id),
       launch: (goal, job, check) => this.createThread({
         projectId: goal.projectId, workspace: "worktree", permissionMode: "default",
-        title: goal.general ? (goal.general.tasks[job.issue - 1] ?? goal.scope).slice(0, 80) : "Issue #" + job.issue, prompt: assignment(goal, job.issue),
+        title: goal.general ? (goal.general.tasks[job.issue - 1] ?? goal.scope).slice(0, 80) : "Issue #" + job.issue,
+        prompt: assignment(goal, job.issue),
         provider: goal.provider, model: goal.model ?? undefined,
       }, goal.owner, [], () => {
         check();
@@ -849,7 +850,7 @@ export class Backend {
       },
     });
     const resumeOnLaunch = this.getSettings().resumeOnLaunch;
-    if (!resumeOnLaunch) this.goals.pause("Resume on launch is off.");
+    if (!resumeOnLaunch) this.goals.pauseForRecovery("Resume on launch is off.");
     // Older versions kept pauses only in memory. Recover the ones still visible in the
     // thread or its last turn, leaving ordinary queued messages ready to send.
     const pauses = store.getValue<QueuePauses>(QUEUE_PAUSES_KEY);
@@ -880,7 +881,7 @@ export class Backend {
     for (const t of store.listThreads()) {
       // Never replay a goal assignment or an outstanding approval after a crash.
       if (this.goals.worker(t.id)) {
-        if (t.status === "awaiting-approval") this.goals.pause("Approval interrupted by restart. Inspect the worker before resuming.");
+        if (t.status === "awaiting-approval") this.goals.pauseForRecovery("Approval interrupted by restart. Inspect the worker before resuming.");
         if (isSettingUp(t.status)) this.setupCutOff(t.id, QUIT_MID_SETUP);
         else if (isBusy(t.status)) this.cutOff(t.id, QUIT_MID_TURN);
         this.pauseQueue(t.id, QUEUE_PAUSED.stopped);

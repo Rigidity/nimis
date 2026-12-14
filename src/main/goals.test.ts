@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
 import type { RunnerHooks } from "./runner";
-
 import { nimisMcp } from "./mcp";
 
 async function fixture(github = true) {
@@ -92,6 +91,27 @@ describe("assistant goals", () => {
     await waitFor(() => sends.length === 3, "third assignment");
     expect(current.jobs.map(j => j.threadId)).toEqual(sends);
     await next.goals.control(current.id, "cancel");
+    next.shutdown();
+  });
+
+  it("does not restart the assistant with goal news after a stop or disabled recovery", async () => {
+    const { backend, goals, owner, input, sends, boot } = await fixture(false);
+    const plan = { ...input, repo: "", issues: [], exclude: [], updates: true,
+      general: { constraints: "Local", criteria: "Evidence", tasks: [] } };
+    goals.start(plan);
+    await waitFor(() => sends.length === 1, "worker");
+    await backend.interruptThread(owner.id);
+    await waitFor(() => goals.current?.jobs[0].state === "blocked", "stopped");
+    expect(sends).not.toContain(owner.id);
+    await goals.control(goals.current!.id, "cancel");
+    expect(() => goals.start(plan, undefined, null)).toThrow("Goal changed");
+    goals.start(plan);
+    await waitFor(() => sends.length === 2, "next worker");
+    await backend.updateSettings({ resumeOnLaunch: false });
+    backend.shutdown();
+    const next = (await boot()).backend;
+    await waitFor(() => next.goals.current?.jobs[0].state === "blocked", "no replay");
+    expect(sends).not.toContain(owner.id);
     next.shutdown();
   });
 

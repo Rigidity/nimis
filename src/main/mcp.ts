@@ -526,7 +526,7 @@ export function nimisMcp(backend: Backend, threadId: string, inspectOnly = false
       // A relaunch builds for minutes and then waits for the user; Claude Code would move a call that
       // long to the background, ending the turn before the answer.
       keepInForeground: true,
-      // Only the assistant notifies the user (see Backend.notifyUser); other threads aren't offered it.
+      // Assistant-only tools also check the caller at invocation.
       tools: entries.filter(([name, d]) => (!inspectOnly || d.readOnly) && (!["notify_user", "complete_worker", "get_goal", "propose_goal", "pause_goal"].includes(name) || backend.getThread(threadId)?.assistant)).map(([name, d]) => ({
         name,
         description: d.description,

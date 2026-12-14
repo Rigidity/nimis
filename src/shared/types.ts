@@ -1654,7 +1654,7 @@ export interface NimisApi {
 
   getGoal(): Promise<import("./goals").AssistantGoal | null>;
   getGoalProposal(): Promise<import("./goals").GoalProposal | null>;
-  startGoal(input: import("./goals").GoalInput, changeId?: string): Promise<void>;
+  startGoal(input: import("./goals").GoalInput, changeId?: string, expectedId?: string | null): Promise<void>;
   controlGoal(id: string, action: import("./goals").GoalAction, issue?: number): Promise<void>;
   /** Every schedule, soonest next run first; paused and finished ones last. */
   listSchedules(): Promise<Schedule[]>;
