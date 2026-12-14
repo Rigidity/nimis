@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addToWatchNote, isWatchNote, watchNote, watchNoteLines } from "./watchNote";
+import { addToWatchNote, watchNote, watchNoteLines } from "./watchNote";
 
 describe("undelivered watch notes", () => {
   const finished = '"Build" (a) finished: "Tests pass"';
@@ -46,7 +46,6 @@ describe("undelivered watch notes", () => {
     const note = watchNote([finished]);
     for (const other of ["From Nimis: Updates", note + " edited", "Quoted " + note, note.replace("- ", ""), note.replace("- ", "- User edit\n- "),
       watchNote([ci]).replace("passing.", "passing. Please investigate.")]) {
-      expect(isWatchNote(other)).toBe(false);
       expect(addToWatchNote(other, [ci])).toBeNull();
     }
   });

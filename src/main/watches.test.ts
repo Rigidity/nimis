@@ -5,7 +5,7 @@ import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
 import { watchNoteLines } from "@shared/watchNote";
 import type { Thread } from "@shared/types";
 import { nimisMcp, type NimisToolName } from "./mcp";
-import { addToWatchNote, isWatchNote, WATCH_EVENTS, type WatchNews, watchLine, watchNote } from "./watches";
+import { addToWatchNote, WATCH_EVENTS, type WatchNews, watchLine, watchNote } from "./watches";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Every kind of news. */
@@ -459,6 +459,20 @@ describe("thread watches", () => {
     t.backend.shutdown();
   });
 
+  it("delivers one turn when a quoted test name is followed by a platform", async () => {
+    const t = await setUp();
+    onTestFinished(() => t.backend.shutdown());
+    t.backend.sendMessage(t.self, "slow work");
+    await waitFor(() => t.statusOf(t.self) === "running", "the watcher's slow turn");
+    const first = watchLine({ id: "a", title: "Build" }, { kind: "finished", lastReply: 'Test "login" (Chrome) passed.' });
+    const second = watchLine({ id: "b", title: "Test" }, { kind: "failed", error: "lint" });
+    t.backend["deliverWatchNews"](t.self, [first]);
+    t.backend["deliverWatchNews"](t.self, [second]);
+    await waitFor(() => t.idle(t.self), "the note's turn");
+    expect(t.notes(t.self)).toEqual([watchNote([first, second])]);
+    expect(parseThreadNews(t.notes(t.self)[0])?.map(row => row.status)).toEqual(["Finished", "Failed"]);
+  });
+
   it("gathers news that arrives while the watcher works into the note waiting in its queue", async () => {
     const t = await setUp();
     const [a, b] = [await t.start("one"), await t.start("two")];
@@ -758,11 +772,11 @@ describe("thread watches", () => {
     const line = watchLine({ id: "t1", title: "Fix\nlogin" }, { kind: "finished", lastReply: "Done.\n\nAll tests pass." });
     expect(line).toBe('"Fix login" (t1) finished: "Done. All tests pass."');
     const note = watchNote([line]);
-    expect(isWatchNote(note)).toBe(true);
+    expect(parseThreadNews(note)).toHaveLength(1);
     const grown = addToWatchNote(note, [watchLine({ id: "t2", title: "B" }, { kind: "stopped" })])!;
-    expect(isWatchNote(grown)).toBe(true);
+    expect(parseThreadNews(grown)).toHaveLength(2);
     expect(grown).toContain(`- ${line}\n- "B" (t2) stopped`);
-    expect(isWatchNote(`${note} and more`)).toBe(false);
+    expect(parseThreadNews(`${note} and more`)).toBeNull();
     expect(watchLine({ id: "t", title: "T" }, { kind: "approval", approvalId: "a1", toolName: "Bash", input: { command: "git push" } })).toBe('"T" (t) is waiting for approval a1 to use Bash: "git push"');
     expect(watchLine({ id: "t", title: "T" }, { kind: "approval", approvalId: "a2", toolName: "mcp__nimis__list_threads", input: {} })).toBe('"T" (t) is waiting for approval a2 to use Nimis · list_threads.');
   });

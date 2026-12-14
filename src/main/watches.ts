@@ -9,7 +9,7 @@
 
 import type { Thread, ThreadLink } from "@shared/types";
 import { toolLabel, toolSummary } from "@shared/tools";
-export { addToWatchNote, isWatchNote, watchNote } from "@shared/watchNote";
+export { addToWatchNote, watchNote } from "@shared/watchNote";
 import { truncate } from "./titler";
 
 /** The kinds of news a watcher can choose to hear (see newsEvent). */

@@ -40,12 +40,15 @@ function validPrList(list: string): boolean {
 }
 
 function workerUpdate(line: string): WorkerUpdate | null {
-  const match = /^- (?:In "(.+?)", thread )?"(.+?)" \(([^()\s]+)\)(?= (?:finished|failed|stopped|was stopped|asks|is waiting)|: its PR)(.*)$/.exec(line);
-  if (!match) return null;
-  const [, project, title, id, body] = match;
-  // Titles and excerpts are quoted without escaping. A second possible
-  // thread boundary makes both the recipient link and the event kind unsafe.
-  if (/" \([^()\s]+\)(?: |:)/.test(body)) return null;
+  // Titles and excerpts are quoted without escaping. Only an ID followed
+  // by an event can be the boundary. Keep ambiguous reports in full.
+  const [boundary, second] = line.matchAll(/" \(([^()\s]+)\)(?= (?:finished|failed|stopped|was stopped|asks|is waiting)|: its PR)/g);
+  if (!boundary || second) return null;
+  const who = /^- (?:In "(.+?)", thread )?"(.+)$/.exec(line.slice(0, boundary.index));
+  if (!who) return null;
+  const [, project, title] = who;
+  const id = boundary[1];
+  const body = line.slice(boundary.index + boundary[0].length);
   const linked = /(?<=[".]) Linked PRs: (.+)\.$/.exec(body);
   if (linked && !validPrList(linked[1])) return null;
   const event = linked ? body.slice(0, linked.index) : body;

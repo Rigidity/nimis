@@ -59,10 +59,6 @@ export function watchNote(lines: string[]): string {
   return buildNote(lines)!;
 }
 
-export function isWatchNote(text: string): boolean {
-  return watchNoteLines(text)?.every(line => parseWatchLine(line) !== null) ?? false;
-}
-
 export function addToWatchNote(note: string, lines: string[]): string | null {
   const old = watchNoteLines(note);
   if (!old) return null;
