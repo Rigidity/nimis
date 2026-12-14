@@ -185,6 +185,12 @@ const TOOLS = {
       ),
       project: z.string().optional().describe("The project (id or name) to start it in. Defaults to this thread's project."),
       title: z.string().optional().describe("Optional short suggestion. Nimis may shorten or refresh it. Omit to let Nimis name the thread."),
+      links: z
+        .array(z.object({ target: z.string().describe("A GitHub issue or PR URL, owner/repo#12, #12 (in the project's GitHub repository), a Jira URL or a Jira key like ABC-123."), role: role.optional().describe("Default implementing.") }))
+        .optional()
+        .describe(
+          "The issues, PRs and Jira tickets the new thread works on (implementing) or reviews: usually just the main one. Pass them so the thread shows the right ones: given this, Nimis links exactly these; left out, it links only the first GitHub or Jira URL in the prompt. Leave out related or background work the prompt only mentions.",
+        ),
       exactTitle: z.boolean().optional().describe("Only set true when the user explicitly specified the exact title. This disables automatic naming for this thread."),
       workspace: z
         .enum(["worktree", "local"])
@@ -217,6 +223,7 @@ const TOOLS = {
           model: args.model,
           effort: args.effort,
           permissionMode,
+          links: args.links,
         },
         self,
         args.watch,

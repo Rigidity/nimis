@@ -1000,9 +1000,14 @@ export class Store {
     return [...new Set(rows.map((r) => r.thread_id as string))];
   }
 
-  /** The Jira projects ("CLD") of every Jira link in nimis, including removed ones. */
-  jiraProjects(): Set<string> {
-    const rows = this.db.prepare("SELECT DISTINCT upper(substr(ref, 1, instr(ref, '-') - 1)) AS project FROM thread_links WHERE kind = 'jira'").all();
+  /**
+   * The Jira projects ("CLD") of every Jira link in nimis. `removed` counts removed links too, which
+   * suits branch names; a removed link may have been a label taken for a key ("SC-7").
+   */
+  jiraProjects(removed = true): Set<string> {
+    const rows = this.db
+      .prepare(`SELECT DISTINCT upper(substr(ref, 1, instr(ref, '-') - 1)) AS project FROM thread_links WHERE kind = 'jira'${removed ? "" : " AND dismissed = 0"}`)
+      .all();
     return new Set(rows.map((r) => (r as Row).project as string));
   }
 
