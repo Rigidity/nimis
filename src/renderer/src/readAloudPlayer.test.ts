@@ -78,6 +78,57 @@ describe("ReadAloudPlayer", () => {
     vi.restoreAllMocks();
   });
 
+  it("interrupts the current reply and holds existing and arriving replies through recording", async () => {
+    const { player, audio } = makePlayer();
+    player.read(reply(1, "First."), { queue: true });
+    player.read(reply(2, "Second."), { queue: true });
+    await tick();
+    expect(audio.paused).toBe(false);
+    const release = player.interruptForRecording();
+    expect(audio.paused).toBe(true);
+    player.read(reply(3, "Third."), { queue: true });
+    player.togglePause();
+    await tick();
+    expect(audio.played).toEqual(["url:First."]);
+    expect(player.getState().queued.map((r) => r.seq)).toEqual([3]);
+    release();
+    await tick();
+    expect(audio.played).toEqual(["url:First.", "url:Second."]);
+    player.skip(1);
+    await tick();
+    expect(audio.played.at(-1)).toBe("url:Third.");
+  });
+
+  it("holds auto-read from idle and respects Stop during capture", async () => {
+    const { player, audio } = makePlayer();
+    const release = player.interruptForRecording();
+    player.read(reply(1, "First."), { queue: true });
+    await tick();
+    player.stop();
+    release();
+    await tick();
+    expect(audio.played).toEqual([]);
+    expect(player.getState().reading).toBeNull();
+  });
+
+  it("doesn't resume a user pause or replay an interrupted load", async () => {
+    const { player, audio } = makePlayer();
+    player.read(reply(1, "First."), { queue: true });
+    player.togglePause();
+    const release = player.interruptForRecording();
+    release();
+    await tick();
+    expect(player.getState()).toMatchObject({ paused: true, reading: { seq: 1 } });
+    player.read(reply(2, "Second."), { queue: true });
+    player.skip(1);
+    player.togglePause();
+    const finish = player.interruptForRecording();
+    finish();
+    await tick();
+    expect(audio.played).toEqual([]);
+    expect(player.getState().reading).toBeNull();
+  });
+
   it("requests a temporary browser interruption through the queue and restores the previous type", () => {
     const session = { type: "playback" };
     const { player } = makePlayer({ setReadingMusic: browserReadingMusic(session) });

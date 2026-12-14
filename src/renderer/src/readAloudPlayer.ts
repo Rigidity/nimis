@@ -190,9 +190,24 @@ export class ReadAloudPlayer {
     return this.state.reading?.threadId === threadId && this.state.reading.seq === seq;
   }
 
+  private recordings = 0;
+  private resumeAfterRecording = false;
+
+  /** End the interrupted reply, holding the queue (including new arrivals) until capture ends. */
+  interruptForRecording(): () => void {
+    if (++this.recordings === 1 && this.state.reading && !this.state.paused) this.next();
+    return () => {
+      if (--this.recordings === 0 && this.resumeAfterRecording) {
+        this.resumeAfterRecording = false;
+        this.togglePause();
+      }
+    };
+  }
+
   togglePause(): void {
     if (!this.state.reading) return;
     if (this.state.paused) {
+      if (this.recordings) return;
       this.set({ paused: false });
       if (this.state.loading) return;
       if (this.playing) void this.playAudio();
@@ -215,6 +230,7 @@ export class ReadAloudPlayer {
 
   /** Stops reading, and drops what was waiting. */
   stop(): void {
+    this.resumeAfterRecording = false;
     this.clear();
     this.restoreMusic();
     this.set({ reading: null, index: 0, loading: false, paused: false, queued: [] });
@@ -237,6 +253,10 @@ export class ReadAloudPlayer {
   private start(reading: Reading, queued: Reading[], paused = false): void {
     const wav = this.prefetch?.reading.id === reading.id ? this.prefetch.wav : undefined;
     this.clear();
+    if (this.recordings && !paused) {
+      this.resumeAfterRecording = true;
+      paused = true;
+    }
     this.set({ reading, index: 0, loading: true, paused, queued });
     void this.playPiece(0, wav);
   }
@@ -404,7 +424,11 @@ export class ReadAloudPlayer {
     // Paused or played from outside (the lock screen, headphones, a call taking the audio). Not the
     // pause before a skip: by the time its event arrives, the next piece is playing.
     audio.addEventListener("pause", () => ours() && audio.paused && !audio.ended && !this.state.paused && this.set({ paused: true }));
-    audio.addEventListener("play", () => ours() && this.state.paused && this.set({ paused: false }));
+    audio.addEventListener("play", () => {
+      if (!ours() || audio.paused) return;
+      if (this.recordings) audio.pause();
+      else if (this.state.paused) this.set({ paused: false });
+    });
     const session = this.deps.mediaSession;
     if (session) {
       const handle = (action: MediaSessionAction, handler: () => void) => {
