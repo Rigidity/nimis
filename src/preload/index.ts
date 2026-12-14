@@ -103,6 +103,7 @@ const api: NimisApi = {
   setBrowserViewport: call("setBrowserViewport"),
   getUsage: call("getUsage"),
   getUsageHistory: call("getUsageHistory"),
+  getCodexHistory: call("getCodexHistory"),
   getSettings: call("getSettings"),
   providerStatus: call("providerStatus"),
   updateSettings: call("updateSettings"),

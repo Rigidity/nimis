@@ -244,8 +244,9 @@ export class CodexRunner implements AgentRunner {
     // The plan's limits as they stand, before the first turn reports them.
     void conn.request<Json>("account/rateLimits/read").then(
       (r) => {
-        const windows = isObj(r) ? rateLimitWindows(r.rateLimits) : [];
-        if (windows.length) this.emit({ type: "plan-usage", windows, complete: true });
+        const limits = isObj(r) && isObj(r.rateLimits) ? r.rateLimits : null;
+        const windows = rateLimitWindows(limits);
+        if (windows.length) this.emit({ type: "plan-usage", windows, complete: limits?.limitId == null || limits.limitId === "codex" });
       },
       () => {},
     );

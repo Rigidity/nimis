@@ -21,6 +21,15 @@ const records = (events: AgentEvent[]) => events.flatMap((e) => (e.type === "rec
 describe("CodexEvents on a recorded turn", () => {
   const events = play(new CodexEvents(THREAD), recorded);
 
+  it("reports the last request each time, without adding cumulative, cached or reasoning tokens", () => {
+    const requests = events.filter((e) => e.type === "codex-tokens");
+    expect(requests).toMatchObject([
+      { input: 11238, output: 153, cumulative: 11391 },
+      { input: 11416, output: 22, cumulative: 22829 },
+      { input: 11471, output: 23, cumulative: 34323 },
+    ]);
+  });
+
   it("stores what the turn did, in order", () => {
     expect(records(events)).toEqual([
       { kind: "reply", blocks: [{ type: "text", text: "I’ll read `a.txt`, then check the available threads, and summarize both in one sentence." }], id: expect.any(String) },

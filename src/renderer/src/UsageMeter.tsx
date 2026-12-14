@@ -71,10 +71,10 @@ const PACE_TEXT: Record<Pace["state"], string> = { reserve: "text-success", defi
  * Each provider's plan usage at a glance, in the top right corner (see ProviderMeter). A provider
  * none of whose sessions has reported usage (as an API key session never does) has none.
  */
-export function UsageMeter({ usage, stopPercent, onOpenHistory }: { usage: ProviderUsage; stopPercent: number | null; onOpenHistory: () => void }) {
+export function UsageMeter({ usage, stopPercent, onOpenHistory }: { usage: ProviderUsage; stopPercent: number | null; onOpenHistory: (provider: ProviderId) => void }) {
   const reporting = PROVIDER_IDS.filter((p) => usage[p]);
   return reporting.map((provider) => (
-    <ProviderMeter key={provider} provider={provider} usage={usage[provider]!} named={reporting.length > 1} stopPercent={stopPercent} onOpenHistory={onOpenHistory} />
+    <ProviderMeter key={provider} provider={provider} usage={usage[provider]!} named={reporting.length > 1} stopPercent={stopPercent} onOpenHistory={() => onOpenHistory(provider)} />
   ));
 }
 

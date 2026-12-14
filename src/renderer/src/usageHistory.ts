@@ -1,4 +1,4 @@
-import { formatShare, type TurnUsage, usageWindowLabel } from "@shared/types";
+import { type CodexHistory, formatShare, type TurnUsage, usageWindowLabel } from "@shared/types";
 
 /**
  * What the usage history adds up: what turns cost at API list prices, or on a plan, their
@@ -139,4 +139,32 @@ export function summarizeUsage(turns: readonly TurnUsage[], measure: UsageMeasur
     threads: [...threads.values()].sort(byValue((t) => t.title)).slice(0, TOP_THREADS),
     unestimated,
   };
+}
+
+/** Group by local calendar day, including days across a daylight-saving change. */
+export function codexDays(history: CodexHistory, days: number, now: number) {
+  const rows = Array.from({ length: days }, (_, index) => ({
+    start: dayStart(now, index),
+    input: 0,
+    output: 0,
+    snapshots: new Map<string, CodexHistory["snapshots"]>(),
+  }));
+  const byDay = new Map(rows.map((row) => [row.start, row]));
+  const windows = new Set<string>();
+  for (const { at, input, output } of history.tokens) {
+    const day = byDay.get(dayStart(at));
+    if (!day) continue;
+    day.input += input;
+    day.output += output;
+  }
+  // The store returns observations oldest first. Keep both sides of a reset, never sum them.
+  for (const snapshot of history.snapshots) {
+    const day = byDay.get(dayStart(snapshot.at));
+    if (!day) continue;
+    windows.add(snapshot.windowId);
+    const samples = day.snapshots.get(snapshot.windowId) ?? [];
+    samples.push(snapshot);
+    day.snapshots.set(snapshot.windowId, samples);
+  }
+  return { rows, windows: [...windows].sort() };
 }

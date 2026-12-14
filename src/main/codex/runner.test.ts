@@ -82,6 +82,39 @@ function setup(
 }
 
 describe("CodexRunner", () => {
+  it("records only distinct requests of the active turn and main plan reports, independently of cost", async () => {
+    const server = new FakeCodexServer();
+    const t = await makeProject({ runner: (th, hooks) => new CodexRunner(th, hooks, () => server, async () => []), backend: { findAgent: () => "/opt/codex" } });
+    await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local", provider: "codex" });
+    await waitFor(() => server.count("turn/start") === 1, "first turn");
+    const threadId = "codex-thread";
+    const turnId = "turn-a";
+    server.notify("turn/started", { threadId, turn: { id: turnId } });
+    const request = (totalTokens: number, patch = {}) => server.notify("thread/tokenUsage/updated", {
+      threadId, turnId, tokenUsage: { last: { inputTokens: 100, outputTokens: 20 }, total: { totalTokens } }, ...patch,
+    });
+    request(5000, { threadId: "child" });
+    request(5100, { turnId: "older" });
+    request(5200, { tokenUsage: { last: { inputTokens: 7 } } });
+    request(5300, { tokenUsage: { last: { inputTokens: -1, outputTokens: 9 }, total: { totalTokens: 5300 } } });
+    const primary = { usedPercent: 30, windowDurationMins: 300 };
+    server.notify("account/rateLimits/updated", { rateLimits: { limitId: "other", primary } });
+    expect(t.backend.getCodexHistory(0)).toEqual({ tokens: [], snapshots: [] }); // The initial fake reading already expired.
+    request(9000);
+    request(9120);
+    request(9000);
+    server.notify("account/rateLimits/updated", { rateLimits: { limitId: "codex", primary } });
+    server.notify("turn/completed", { threadId, turn: { id: turnId, status: "completed" } });
+    await tick();
+    request(9240);
+    const { tokens, snapshots } = t.backend.getCodexHistory(0);
+    expect(tokens.reduce((sum, r) => sum + r.input + r.output, 0)).toBe(240);
+    expect(snapshots).toEqual([{ at: expect.any(Number), windowId: "five_hour", utilization: 0.3, resetsAt: null }]);
+    expect(t.backend.getUsageHistory(0)).toEqual([]);
+    t.backend.shutdown();
+  });
+
   it("tells the assistant how it works, after how to use nimis's tools", async () => {
     const { server } = setup({ thread: { assistant: true } });
     await tick();

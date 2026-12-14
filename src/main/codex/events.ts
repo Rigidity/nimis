@@ -184,6 +184,8 @@ function contentResult(toolId: string, content: unknown[], isError: boolean): To
   };
 }
 
+const tokenCount = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+
 /** Codex's rate limits as nimis's usage windows: its 5-hour and weekly windows take Claude's ids. */
 export function rateLimitWindows(rateLimits: unknown): UsageWindow[] {
   if (!isObj(rateLimits)) return [];
@@ -284,15 +286,22 @@ export class CodexEvents {
         return this.itemCompleted(params.item);
       case "thread/tokenUsage/updated": {
         this.requests++;
-        const usage = isObj(params.tokenUsage) && isObj(params.tokenUsage.last) ? params.tokenUsage.last : null;
-        const capacity = isObj(params.tokenUsage) ? params.tokenUsage.modelContextWindow : undefined;
-        if (this.threadId && params.threadId === this.threadId && this.turnId && params.turnId === this.turnId) {
+        const report = isObj(params.tokenUsage) ? params.tokenUsage : null;
+        const usage = isObj(report?.last) ? report.last : null;
+        const capacity = report?.modelContextWindow;
+        const current = this.threadId && params.threadId === this.threadId && this.turnId && params.turnId === this.turnId;
+        if (current) {
           this.requestContext = usage && typeof usage.inputTokens === "number" && typeof capacity === "number"
             ? { tokens: usage.inputTokens, capacity } : undefined;
         }
         // A compaction reports a request with no input; the context is still the size it was.
         if (usage && typeof usage.inputTokens === "number" && usage.inputTokens > 0) this.contextTokens = usage.inputTokens;
-        return [];
+        // Only last belongs to this request. Total may include earlier turns or a resumed session.
+        if (!current || !this.turnId || !usage || !isObj(report?.total)) return [];
+        const { inputTokens: input, outputTokens: output } = usage;
+        const cumulative = report.total.totalTokens;
+        if (!tokenCount(input) || !tokenCount(output) || !tokenCount(cumulative) || cumulative < input + output || input + output === 0) return [];
+        return [{ type: "codex-tokens", turnId: this.turnId, cumulative, input, output }];
       }
       case "account/rateLimits/updated": {
         const windows = rateLimitWindows(params.rateLimits);

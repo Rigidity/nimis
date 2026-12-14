@@ -167,13 +167,52 @@ describe("Store", () => {
       const file = join(dir, "nimis.db");
       return { file, store: new Store(file, migrations) };
     }
-    function addThread(store: Store, id: string, title: string) {
+    function addThread(store: Store, id: string, title: string, provider: "claude" | "codex" = "claude") {
       if (!store.getProject("p1")) store.insertProject({ id: "p1", name: "Project", path: "/tmp/p1", setupScript: "", createdAt: 1 });
       store.insertThread({
         id, projectId: "p1", title, titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp", worktreePath: null,
-        branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 1, updatedAt: 1,
+        branch: null, sessionId: null, provider, model: null, permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 1, updatedAt: 1,
       });
     }
+    it("migrates retained Codex plan reports at their original time, excluding expired windows, Claude and context sizes", () => {
+      const { file, store } = makeStore(MIGRATIONS.slice(0, MIGRATIONS.findIndex((m) => m.includes("CREATE TABLE codex_requests"))));
+      addThread(store, "c", "Codex", "codex");
+      addThread(store, "a", "Claude");
+      const report = (at: number): ThreadEvent => ({ kind: "usage", usage: { at, windows: [
+        { id: "seven_day", utilization: 0.45, resetsAt: null, status: "allowed" },
+        { id: "five_hour", utilization: 0, resetsAt: 500000, status: "allowed" },
+      ] } });
+      store.appendEvent("c", report(125000));
+      store.appendEvent("c", report(121000));
+      store.appendEvent("c", report(125000));
+      store.appendEvent("a", report(190000));
+      store.appendEvent("c", { kind: "turn-end", ok: true, context: { tokens: 420, capacity: 4000 }, sessionCostUsd: null, durationMs: 1, turns: 1 });
+      expect(new Store(file).getCodexHistory(0)).toEqual({
+        tokens: [], snapshots: [{ at: 125000, windowId: "seven_day", utilization: 0.45, resetsAt: null }],
+      });
+    });
+
+    it("persists request identities and independent window readings across reopens", () => {
+      const { file, store } = makeStore();
+      const request = { turnId: "turn", cumulative: 3000, input: 25, output: 5 };
+      store.insertCodexRequest("t", request, 120001);
+      store.insertCodexRequest("t", { ...request, cumulative: 3030 }, 120002);
+      const snapshot = { at: 120010, windowId: "five_hour", utilization: 0.82, resetsAt: 180000 };
+      store.insertCodexSnapshot({ ...snapshot, at: 120000, utilization: 0.7 });
+      store.insertCodexSnapshot(snapshot);
+      const weekly = { ...snapshot, at: 120012, windowId: "seven_day", resetsAt: null };
+      store.insertCodexSnapshot(weekly);
+      const next = { ...snapshot, at: 180001, utilization: 0, resetsAt: 190000 };
+      store.insertCodexSnapshot(next);
+      const reopened = new Store(file);
+      reopened.insertCodexRequest("t", request, 250000);
+      expect(reopened.getCodexHistory(0)).toEqual({
+        tokens: [{ at: 120002, input: 50, output: 10 }], snapshots: [snapshot, weekly, next],
+      });
+      expect(reopened.getCodexHistory(180001)).toEqual({ tokens: [], snapshots: [next] });
+      expect(reopened.listTurnUsage(0)).toEqual([]);
+    });
+
     // As nimis stored a result before its events were provider-neutral.
     const result = (message: Record<string, unknown>): ThreadEvent =>
       ({ kind: "sdk", message: { type: "result", subtype: "success", is_error: false, ...message } }) as unknown as ThreadEvent;

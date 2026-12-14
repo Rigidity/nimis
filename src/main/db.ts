@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { DEFAULT_PROVIDER, isProviderId, type ProviderId } from "@shared/providers";
 import { claudeRecord, taskType } from "./claude/events";
 import type {
+  CodexHistory,
   EffortLevel,
   ForkOrigin,
   LinkKind,
@@ -308,6 +309,39 @@ export const MIGRATIONS = [
      edited INTEGER NOT NULL DEFAULT 0,
      UNIQUE(owner, request_id)
    );`,
+  // Old turn summaries retained snapshots, but no request totals. Skip assistant threads
+  // (their provider can change) and windows already reset at turn end (synthetic zeroes).
+  // Several turns can reference one report. Use its timestamp, never the turn timestamp.
+  `CREATE TABLE codex_requests (
+     thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, cumulative INTEGER NOT NULL,
+     at INTEGER NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL,
+     PRIMARY KEY (thread_id, turn_id, cumulative)
+   );
+   CREATE INDEX codex_requests_at ON codex_requests (at);
+   CREATE TABLE codex_snapshots (
+     minute INTEGER NOT NULL, window_id TEXT NOT NULL, at INTEGER NOT NULL,
+     utilization REAL NOT NULL, resets_at INTEGER,
+     PRIMARY KEY (minute, window_id)
+   );
+   INSERT OR REPLACE INTO codex_snapshots (minute, window_id, at, utilization, resets_at)
+   WITH reports AS MATERIALIZED (
+     SELECT e.at AS ended, json_extract(e.json, '$.usage') AS usage
+     FROM threads t JOIN events e ON e.thread_id = t.id
+     WHERE t.provider = 'codex' AND t.assistant = 0
+       AND e.json LIKE '{"kind":"usage",%' AND json_valid(e.json)
+       AND json_type(e.json, '$.usage') = 'object'
+   ), samples AS (
+     SELECT r.ended, json_extract(r.usage, '$.at') AS reported, w.value AS sample
+     FROM reports r, json_each(r.usage, '$.windows') w WHERE w.type = 'object'
+   )
+   SELECT reported / 60000, sample ->> '$.id', reported, sample ->> '$.utilization', sample ->> '$.resetsAt'
+   FROM samples
+   WHERE typeof(reported) = 'integer' AND reported BETWEEN 1 AND ended
+     AND sample ->> '$.id' IN ('five_hour', 'seven_day')
+     AND sample ->> '$.utilization' BETWEEN 0 AND 1
+     AND (json_type(sample, '$.resetsAt') = 'null'
+       OR (json_type(sample, '$.resetsAt') = 'integer' AND sample ->> '$.resetsAt' > ended))
+   ORDER BY reported;`,
 ];
 
 /**
@@ -1285,6 +1319,27 @@ export class Store {
   }
 
   // Usage history
+
+  insertCodexRequest(threadId: string, request: { turnId: string; cumulative: number; input: number; output: number }, at: number): void {
+    this.db.prepare(`INSERT INTO codex_requests VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(thread_id, turn_id, cumulative) DO NOTHING`)
+      .run(threadId, request.turnId, request.cumulative, at, request.input, request.output);
+  }
+
+  /** Keep the last observation per minute and window, even when several threads report it. */
+  insertCodexSnapshot(snapshot: CodexHistory["snapshots"][number]): void {
+    const { at, windowId, utilization, resetsAt } = snapshot;
+    this.db.prepare("INSERT OR REPLACE INTO codex_snapshots VALUES (?, ?, ?, ?, ?)")
+      .run(Math.floor(at / 60000), windowId, at, utilization, resetsAt);
+  }
+
+  getCodexHistory(since: number): CodexHistory {
+    const tokens = this.db.prepare(`SELECT max(at) AS at, sum(input) AS input, sum(output) AS output
+      FROM codex_requests WHERE at >= ? GROUP BY at / 60000 ORDER BY at`).all(since) as CodexHistory["tokens"];
+    const snapshots = this.db.prepare(`SELECT at, window_id AS windowId, utilization, resets_at AS resetsAt
+      FROM codex_snapshots WHERE minute >= ? AND at >= ? ORDER BY at`).all(Math.floor(since / 60000), since) as CodexHistory["snapshots"];
+    return { tokens, snapshots };
+  }
 
   /** Records a finished turn's usage (see the turn_usage migration). */
   insertTurnUsage(usage: Omit<TurnUsage, "projectName" | "threadExists">): void {
