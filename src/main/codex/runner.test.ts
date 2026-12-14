@@ -130,6 +130,17 @@ describe("CodexRunner", () => {
     t.backend.shutdown();
   });
 
+  it("keeps Codex bypass on resume and on the next goal turn", async () => {
+    const { server, runner } = setup({ thread: { sessionId: "earlier", permissionMode: "bypassPermissions" }, goalInstructions: "Never merge." });
+    runner.send({ text: "test", images: [] }, "m1");
+    await tick();
+    expect(server.last("thread/resume")).toMatchObject({
+      developerInstructions: expect.stringContaining("Never merge."), approvalPolicy: "never", sandbox: "danger-full-access",
+    });
+    expect(server.last("turn/start")).toMatchObject({ approvalPolicy: "never", sandboxPolicy: { type: "dangerFullAccess" } });
+    await runner.stop();
+  });
+
   it("passes approved goal instructions and bypass policy to Codex", async () => {
     const { server, runner } = setup({ thread: { permissionMode: "bypassPermissions" }, goalInstructions: "Never merge." });
     await tick();

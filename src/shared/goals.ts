@@ -1,12 +1,14 @@
 import type { ProviderId } from "./providers";
 import { leastPermissive, type PermissionMode } from "./types";
 
-// Only the human start form supplies access. Never part of a proposal.
-export const PUBLISHING = ["local", "push", "pr"] as const;
+// Only the human start form or a direct user command supplies access. Never part of a proposal.
+export const PUBLISHING = ["local", "push", "pr", "deliver"] as const;
 export type Publishing = typeof PUBLISHING[number];
 export interface GoalAccess {
   permissionMode: PermissionMode;
   publishing: Publishing;
+  /** Pinned by direct commands and hands-free delivery. */
+  target?: string;
 }
 
 export const legacyAccess: GoalAccess = { permissionMode: "default", publishing: "local" };

@@ -49,6 +49,91 @@ function failSettingWrite(dir: string, key: "assistantGoal.v1" | "assistantGoalP
 }
 
 describe("assistant goals", () => {
+  const command = "/goal acme/demo default deliver 15 Fix the parser";
+
+  it("consumes only a direct turn, pins access and stops delivery on pause", async () => {
+    const { backend, goals, owner, sends, workers, finish } = await fixture();
+    const agent = nimisMcp(backend, owner.id);
+    backend.sendMessage(owner.id, command);
+    expect((await agent.call("start_goal", {})).isError).toBe(true);
+    finish(owner.id, "ok");
+    await waitFor(() => backend.listProjects().some(p => p.githubRepo === "acme/demo"), "repository lookup");
+    backend.sendUserMessage(owner.id, command);
+    expect((await agent.call("start_goal", {}, { signal: AbortSignal.abort() })).isError).toBe(true);
+    const results = await Promise.all([agent.call("start_goal", {}), agent.call("start_goal", {})]);
+    expect(results.filter(r => !r.isError)).toHaveLength(1);
+    const g = goals.current!;
+    expect(g).toMatchObject({ scope: "Fix the parser", slots: 1, limit: 1, minutes: 15,
+      access: { permissionMode: "default", publishing: "deliver", target: "acme/demo" } });
+    await waitFor(() => sends.length === 3, "worker");
+    const { hooks, prompt } = workers.get(sends[2])!;
+    for (const rule of ["independent review", "Never self-approve", "live base SHA", "tested head SHA", "required approvals", "protections intact", "server-enforced head SHA", "goal_delivery_status"]) {
+      expect(hooks.goalInstructions).toContain(rule);
+      expect(prompt).toContain(rule);
+    }
+    expect((await hooks.nimis.call("start_goal", {})).isError).toBe(true);
+    expect((await hooks.nimis.call("goal_delivery_status", {})).isError).toBeFalsy();
+    await goals.control(g.id, "pause", g.revision);
+    expect((await hooks.nimis.call("goal_delivery_status", {})).isError).toBe(true);
+    backend.shutdown();
+  });
+
+  it("allows an idle project agent only within its own scope and mode", async () => {
+    const { backend, goals, input, finish, sends } = await fixture();
+    const t = await backend.createThread({ projectId: input.projectId, prompt: "Hi", workspace: "local", permissionMode: "default" });
+    await waitFor(() => sends.includes(t.id), "agent");
+    finish(t.id, "ready");
+    const agent = nimisMcp(backend, t.id);
+    expect(() => backend.sendUserMessage(t.id, command.replace("acme", "elsewhere"))).toThrow("scope");
+    backend.sendUserMessage(t.id, command.replace("default", "auto"));
+    expect((await agent.call("start_goal", {})).isError).toBe(true);
+    finish(t.id, "blocked");
+    backend.sendUserMessage(t.id, command.replace("deliver", "local"));
+    expect((await agent.call("start_goal", { publishing: "deliver" })).isError).toBeFalsy();
+    expect(goals.current?.access.publishing).toBe("local");
+    backend.shutdown();
+  });
+
+  it("revokes an unused command on a newer user message", async () => {
+    const { backend, owner, goals } = await fixture();
+    await waitFor(() => backend.listProjects().some(p => p.githubRepo === "acme/demo"), "repository lookup");
+    backend.sendUserMessage(owner.id, command);
+    backend.sendUserMessage(owner.id, "hold");
+    expect((await nimisMcp(backend, owner.id).call("start_goal", {})).isError).toBe(true);
+    expect(goals.current).toBeNull();
+    backend.shutdown();
+  });
+
+  it("consults live Claude bypass safety settings before and after resume", async () => {
+    const { backend, owner, goals, input, sends, workers, finish, boot } = await fixture();
+    await backend.updateSettings({ defaultPermissionMode: "bypassPermissions", bypassAsks: "approve" });
+    await backend.setPermissionMode(owner.id, "bypassPermissions");
+    goals.start({ ...input, slots: 1 }, undefined, null, null, { permissionMode: "bypassPermissions", publishing: "local" });
+    await waitFor(() => sends.length === 1, "worker");
+    const ask = (check: "check" | "wide-removal" | null) => workers.get(sends.at(-1)!)!.hooks.requestApproval(
+      "Bash", {}, "call", undefined, new AbortController().signal, undefined, check);
+    expect((await ask("check")).allow).toBe(true);
+    expect((await ask("wide-removal")).allow).toBe(false);
+    const manual = ask(null);
+    backend.resolveApproval(backend.pendingApprovals()[0].id, false);
+    expect((await manual).allow).toBe(false);
+    finish(sends[0], "REVIEW: done");
+    goals.pause("hold");
+    backend.shutdown();
+    const { backend: next } = await boot();
+    const g = next.goals.current!;
+    await next.goals.control(g.id, "resume", g.revision);
+    await waitFor(() => sends.length === 2, "resumed worker");
+    expect((await ask("check")).allow).toBe(true);
+    await next.updateSettings({ bypassAsks: "reject" });
+    expect((await ask("check")).allow).toBe(false);
+    await next.updateSettings({ bypassAsks: "ask" });
+    const pending = ask("check");
+    next.resolveApproval(next.pendingApprovals()[0].id, true);
+    expect((await pending).allow).toBe(true);
+    next.shutdown();
+  });
+
   it("caps human selections at both settings and rejects proposal grants", async () => {
     const { backend, goals, input, owner } = await fixture();
     const access = { permissionMode: "bypassPermissions", publishing: "pr" } as const;

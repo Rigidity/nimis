@@ -60,7 +60,7 @@ import {
 import { forkPoints } from "@shared/forks";
 import { publicLink, type StoredQueuedMessage, type Store, type ThreadWatch } from "./db";
 import type { WakeRequest, WakeResult } from "./wake";
-import { Goals, assignment, workerInstructions } from "./goals";
+import { Goals, assignment, directGoal, workerInstructions } from "./goals";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
 import {
@@ -584,7 +584,8 @@ export class Backend {
    * user's messages each stands for (more than one for a resume nudge). The thread is busy until this
    * is empty; a session may answer several queued messages with one result.
    */
-  private pending = new Map<string, (Pick<Unanswered, "uuid" | "userMessages"> & { restartRequested?: "available" | "claimed" })[]>();
+  private pending = new Map<string, (Pick<Unanswered, "uuid" | "userMessages"> & { restartRequested?: "available" | "claimed";
+    goalRequest?: ReturnType<typeof directGoal> & { projectId: string; revision: string | null } })[]>();
   /** Threads whose current turn the user stopped; their error result is expected, not a failure. */
   private interrupted = new Set<string>();
   /**
@@ -844,7 +845,8 @@ export class Backend {
       }, goal.owner, [], () => {
         check();
         const project = store.getProject(goal.projectId);
-        if (!project || (!goal.general && this.githubRepos.get(project.path)?.toLowerCase() !== goal.repo.toLowerCase()))
+        const target = goal.access.target ?? goal.repo;
+        if (!project || (target && this.githubRepos.get(project.path)?.toLowerCase() !== target.toLowerCase()))
           throw new Error("The project’s GitHub repository changed. Check the goal.");
         if (!this.getSettings().providers.includes(goal.provider)) throw new Error("Provider disabled.");
       }, id => {
@@ -1760,7 +1762,7 @@ export class Backend {
     // stuck filesystem mustn't hold up the thread, though; detection waits for it then.
     const lookup = this.lookUpGitHubRepo(project.path);
     const resolved = await Promise.race([lookup, sleep(REPO_LOOKUP_WAIT_MS, undefined, { ref: false })]);
-    if (bindGoal && !this.goals.current?.general && !resolved) throw new Error("Could not confirm the GitHub repository before assignment.");
+    if (bindGoal && (!this.goals.current?.general || this.goals.current.access.target) && !resolved) throw new Error("Could not confirm the GitHub repository before assignment.");
     if (!this.store.getProject(project.id)) throw new Error("Unknown project.");
     // Checked before anything is made, so a target that isn't a link fails the whole call. A "#12"
     // needs the repository, so this waits for its lookup if the race above didn't.
@@ -2463,7 +2465,54 @@ export class Backend {
 
   /** Only direct UI input can authorize a restart. Schedules can also send without a fromThread. */
   sendUserMessage(threadId: string, text: string, uploads?: AttachmentUpload[]): void {
-    this.deliverMessage(threadId, text, { uploads, unsnooze: true, direct: true });
+    for (const message of this.pending.get(threadId) ?? []) delete message.goalRequest;
+    if (!/^\/goal(?:\s|$)/.test(text.trim())) {
+      this.deliverMessage(threadId, text, { uploads, unsnooze: true, direct: true });
+      return;
+    }
+    const thread = this.mustThread(threadId);
+    if (uploads?.length || thread.status !== "idle" || this.pending.has(threadId) || this.resumes.has(threadId) ||
+        this.store.listQueue(threadId).length || this.hasActiveTasks(threadId) || this.goals.worker(threadId))
+      throw new Error("Send /goal alone to an idle assistant or project thread.");
+    const command = directGoal(text.trim());
+    const projects = this.listProjects().filter(p => !p.assistant && p.githubRepo?.toLowerCase() === command.target.toLowerCase()
+      && (thread.assistant || thread.projectId === p.id));
+    if (projects.length !== 1) throw new Error("Choose one matching GitHub project in scope.");
+    const request = { ...command, projectId: projects[0].id, revision: this.goals.current?.revision ?? null };
+    const uuid = this.deliverMessage(threadId, "Call start_goal once for this direct request. If unavailable, report the blocker and stop. Do not implement or delegate it yourself.\n" + text.trim(), { unsnooze: true, direct: true });
+    const pending = this.pending.get(threadId);
+    if (pending?.length === 1 && pending[0].uuid === uuid) pending[0].goalRequest = request;
+  }
+
+  startRequestedGoal(id: string) {
+    const pending = this.pending.get(id);
+    const message = pending?.length === 1 ? pending[0] : undefined;
+    const request = message?.goalRequest;
+    const caller = this.mustThread(id);
+    if (!message || !request || this.quitting || this.interrupted.has(id) || this.deleting.has(id) ||
+        caller.status !== "running" || this.goals.worker(id) || this.store.listQueue(id).length ||
+        (!caller.assistant && caller.projectId !== request.projectId) ||
+        !permissionWithin(request.access.permissionMode, caller.permissionMode))
+      throw new Error("No matching direct /goal request within this thread’s permissions.");
+    delete message.goalRequest;
+    this.goals.start({
+      projectId: request.projectId, repo: "", scope: request.outcome, issues: [], exclude: [],
+      general: { constraints: "Only the requested work in this repository.", criteria: "Verify the outcome and report tests and evidence.", tasks: [] },
+      slots: 1, limit: 1, minutes: request.minutes, native: false,
+    }, undefined, request.revision, null, request.access);
+    return { id: this.goals.current!.id };
+  }
+
+  goalDeliveryStatus(id: string) {
+    const goal = this.goals.current;
+    const thread = this.mustThread(id);
+    if (!goal || goal.access.publishing !== "deliver" || !this.goals.worker(id) || !thread.branch ||
+        this.quitting || this.interrupted.has(id) || this.goalWorkerStops.has(id) ||
+        this.store.listQueue(id).length || this.store.listQueue(goal.owner).length ||
+        this.hasPendingApproval(goal.owner) || this.hasPendingApproval(id))
+      throw new Error("Delivery unavailable. Stop and report.");
+    this.goals.checkWorker(id);
+    return { active: true, repository: goal.access.target, branch: thread.branch };
   }
 
   /**
@@ -3517,7 +3566,10 @@ export class Backend {
 
   /** `fromThread` is the thread whose agent stops it, if one does. */
   async interruptThread(threadId: string, fromThread?: string): Promise<void> {
-    for (const message of this.pending.get(threadId) ?? []) delete message.restartRequested;
+    for (const message of this.pending.get(threadId) ?? []) {
+      delete message.restartRequested;
+      delete message.goalRequest;
+    }
     const stoppingGoal = this.goals.stopOwned(threadId);
     if (stoppingGoal) void stoppingGoal.catch(error => console.warn("Could not stop goal workers", error));
     if (this.goals.worker(threadId)) {

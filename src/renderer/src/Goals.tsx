@@ -25,6 +25,7 @@ const publishingLabels = {
   local: "Local only",
   push: "Push worker branch only",
   pr: "Push and open or update a PR",
+  deliver: "Hands-free PR through merge",
 };
 
 export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultMode: PermissionMode; assistant: Thread; projects: Project[]; open: (id: string) => void }) {
@@ -116,6 +117,8 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
   if (goal === undefined) return null;
   const access = goal?.access ?? legacyAccess;
   const ceiling = workerCeiling(defaultMode, assistant.permissionMode, changeId ? goal ?? undefined : undefined);
+  const target = changeId ? access.target : publishing === "deliver" ? repo ?? undefined : undefined;
+  const invalidTarget = publishing === "deliver" && (!target || target !== repo);
   const invalidMode = permissionMode === "plan" || !permissionWithin(permissionMode, ceiling);
   const proposalChanged = (review?.revision ?? null) !== (proposal?.revision ?? null);
   const stale = proposalChanged || expectedRevision !== (goal?.revision ?? null);
@@ -138,6 +141,7 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
         {(!goal || ended) && !editing && <Button size="sm" variant="outline" onClick={() => edit()}>New goal</Button>}
         {editable && !editing && <Button size="sm" variant="outline" onClick={() => edit(goal, goal.id)}>Edit goal</Button>}
       </div>
+      {!editing && <p className="text-muted-foreground">Start one worker from an idle chat with <code>/goal owner/repo default local 30 outcome</code>. Use the project’s thread or the assistant. The number is minutes. Replace local with push, pr or deliver to allow more publishing. Deliver includes merge after independent review and passing checks. Publishing limits are instructions only.</p>}
       {proposal && !editing && <div className="rounded-md border p-3">
         <p className="mb-2 break-words">Assistant proposal · {proposal.input.scope}</p>
         {proposal.changeId ? editable && goal.id === proposal.changeId
@@ -198,8 +202,9 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
         <p className="text-muted-foreground">Worker permissions are capped by the assistant and the new-thread default. Start a new goal to increase either limit.</p>
         {invalidMode && <p role="alert" className="text-warning">Check worker permissions. Plan mode prevents starting a goal.</p>}
         {assistant.provider === "codex" && permissionMode === "auto" && <p>Codex can run commands in its workspace with network access without asking.</p>}
-        {permissionMode === "bypassPermissions" && <p className="text-warning">Bypass lets workers run commands without approval, including outside the worktree.</p>}
-        <p>{publishing === "local" ? "No pushes or pull requests." : "Only the worker’s branch on this project’s origin. No force pushes or default branch pushes."} Never merge. These instructions do not restrict shell access.</p>
+        {permissionMode === "bypassPermissions" && <p className="text-warning">Bypass lets workers run commands without approval, including outside the worktree. {assistant.provider === "claude" ? "Claude safety checks use the current Safety checks in bypass mode setting." : "Codex bypass runs without Claude safety prompts."}</p>}
+        {publishing === "deliver" ? <p className="text-warning">{invalidTarget ? "Choose a matching GitHub repository." : `Allows workers to merge their own PRs into ${target}’s default branch after tests, independent review, current checks and required approvals. Holds and protections still apply.`} These instructions do not restrict shell access.</p> :
+        <p>{publishing === "local" ? "No pushes or pull requests." : "Only the worker’s branch on this project’s origin. No force pushes or default branch pushes."} Never merge. These instructions do not restrict shell access.</p>}
         <p className="text-muted-foreground">Starts {assistant.model ?? assistant.provider} workers in new worktrees. Uses plan allowance and may continue after restart. A new goal replaces the previous report.</p>
         {stale && <p role="alert" className="text-warning">
           {proposalChanged ? "The proposal changed. Go back and review the latest proposal before continuing."
@@ -207,17 +212,17 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
         </p>}
         <div className="flex justify-end gap-2">
           <Button size="sm" variant="outline" onClick={() => setEditing(false)}>Back</Button>
-          <Button size="sm" disabled={busy || stale || invalidMode || !repos.some(p => p.id === project) || !scope.trim() || (general ? !constraints.trim() || !criteria.trim() : !repo || !issues.trim())} onClick={() => void run(() => window.nimis.startGoal({
+          <Button size="sm" disabled={busy || stale || invalidTarget || invalidMode || !repos.some(p => p.id === project) || !scope.trim() || (general ? !constraints.trim() || !criteria.trim() : !repo || !issues.trim())} onClick={() => void run(() => window.nimis.startGoal({
             projectId: project, scope, updates,
             ...(general ? { repo: "", issues: [], exclude: [], general: { constraints, criteria, tasks: taskList } }
               : { repo: repo!, issues: numbers(issues), exclude: numbers(exclude) }),
             slots: Number(slots), limit: Number(limit), minutes: Number(minutes), native: native && assistant.provider === "codex",
-          }, changeId, expectedRevision, review, { permissionMode, publishing }))}>{changeId ? "Apply and resume" : "Start goal"}</Button>
+          }, changeId, expectedRevision, review, { permissionMode, publishing, target }))}>{changeId ? "Apply and resume" : "Start goal"}</Button>
         </div>
       </>}
       {goal && !editing && <>
         <p className="break-words">{goal.scope}</p>
-        <p>Worker limits · {workerModeLabel(access.permissionMode, goal.provider)} · {publishingLabels[access.publishing]} · Never merge</p>
+        <p>Worker limits · {workerModeLabel(access.permissionMode, goal.provider)} · {publishingLabels[access.publishing]} · {access.publishing === "deliver" ? access.target : "Never merge"}</p>
         {goal.general && <>
           <p className="break-words">Constraints · {goal.general.constraints}</p>
           <p className="break-words">Done when · {goal.general.criteria}</p>

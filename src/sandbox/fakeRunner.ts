@@ -612,6 +612,10 @@ export class FakeRunner implements AgentRunner {
         }
         await wait(300);
         this.assistant([{ type: "text", text: "Approved." }]);
+      } else if (lower.startsWith("call start_goal once")) {
+        const id = `toolu_${randomUUID().slice(0, 8)}`;
+        this.assistant([{ type: "tool_use", id, name: "mcp__nimis__start_goal", input: {} }]);
+        await callTool(id, "mcp__nimis__start_goal", {}, () => this.hooks.nimis.call("start_goal", {}));
       } else if (lower.trim() === "draft goal") {
         const projects = await this.hooks.nimis.call("list_projects", {});
         const project = JSON.parse(projects.content[0].text)[0];
