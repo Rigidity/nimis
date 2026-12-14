@@ -4,6 +4,8 @@ import { FakeRunner } from "../sandbox/fakeRunner";
 import { liveClaudeEvents } from "./claude/events";
 import { CodexEvents } from "./codex/events";
 import { nimisMcp } from "./mcp";
+import { watchNote } from "@shared/watchNote";
+import { rotationPage } from "./rotation";
 import type { Titler } from "./titler";
 
 function deferred<T>() {
@@ -45,9 +47,12 @@ describe("automatic assistant rotation", () => {
   it("folds over 2000 events without losing earlier work across compaction and relaunch", async () => {
     const t = await setup();
     t.store.appendEvent(t.id, { kind: "user", text: "Check the index" });
-    for (let i = 0; i < 1999; i++) t.store.appendEvent(t.id, { kind: "reply", blocks: [] });
-    t.send("/compact");
+    for (let i = 0; i < 1998; i++) t.store.appendEvent(t.id, { kind: "reply", blocks: [] });
+    t.store.appendEvent(t.id, { kind: "reply", blocks: [{ type: "text", text: "Which index?" }] });
+    t.store.appendEvent(t.id, { kind: "user", text: "The catalog" });
+    t.send("autocompact");
     await t.done(1);
+    expect(t.backend.getEvents(t.id).some(({ event }) => event.kind === "compacted" && event.auto)).toBe(true);
     expect(t.complete).not.toHaveBeenCalled();
     t.backend.shutdown();
 
@@ -65,6 +70,10 @@ describe("automatic assistant rotation", () => {
 
   it("bounds escaped input and calls, resuming only the unfinished suffix after restart", async () => {
     const t = await setup();
+    const result = (i: number) => ({
+      text: JSON.stringify({ ...JSON.parse(safe.text), work: `Page ${i}`, unresolved: `Item ${i}` }), costUsd: null,
+    });
+    for (let i = 1; i <= 4; i++) t.complete.mockResolvedValueOnce(result(i));
     const messages = Array.from({ length: 6 }, (_, i) => String(i) + '"'.repeat(22000));
     for (const text of messages) t.store.appendEvent(t.id, { kind: "user", text });
     t.send("Inspect the cache");
@@ -76,6 +85,7 @@ describe("automatic assistant rotation", () => {
     t.backend.shutdown();
 
     const u = await setup(t.dir);
+    u.complete.mockResolvedValueOnce(result(5)).mockResolvedValueOnce(result(6));
     u.send("Inspect the index");
     await waitFor(() => !!u.store.continuity(u.id), "rotation");
     expect(u.sent).toEqual(["Inspect the index"]);
@@ -85,12 +95,46 @@ describe("automatic assistant rotation", () => {
       expect(prompt.length).toBeLessThanOrEqual(80000);
       const page = JSON.parse(prompt);
       expect(page.messages[0].text).toBe(messages[i]);
-      if (i) expect(JSON.parse(page.previous).work).toBe("Check the index");
+      if (i) expect(JSON.parse(page.previous)).toMatchObject({ work: `Page ${i}`, unresolved: `Item ${i}` });
     }
     u.send("Status");
     await u.done(3);
-    expect(u.sent.at(-1)).toMatch(/Require fresh explicit authorization.*Check the index.*Status$/s);
+    expect(u.sent.at(-1)).toMatch(/Require fresh explicit authorization.*Page 6.*Item 6.*Status$/s);
     u.backend.shutdown();
+  });
+
+  it("keeps the question veto across empty pages and rejects indivisible oversized messages", () => {
+    const base = { threadId: "assistant", seq: 42, at: 1 };
+    const empty = { ...base, event: { kind: "reply" as const, blocks: [] } };
+    expect(rotationPage([empty], safe.text, [], 42, true)).toBe("open question");
+    expect(rotationPage([{ ...base, event: { kind: "user", text: "x".repeat(80000) } }], undefined, [], 42))
+      .toBe("oversized event or watch list");
+  });
+
+  it("keeps only validated progress when a later page is interrupted", async () => {
+    const t = await setup();
+    const pending = deferred<typeof safe>();
+    t.complete.mockResolvedValueOnce(safe).mockReturnValueOnce(pending.promise);
+    for (const letter of ["a", "b"]) t.store.appendEvent(t.id, { kind: "user", text: letter.repeat(45000) });
+    t.send("Inspect the cache");
+    await t.done(1);
+    const signal = t.complete.mock.calls[1][2];
+    t.send("Hold the release");
+    pending.resolve(safe);
+    await t.done(2);
+    expect(signal.aborted).toBe(true);
+    expect(t.store.rotationCheckpoint(t.id)?.seq).toBe(1);
+    expect(t.store.continuity(t.id)).toBeNull();
+    expect(t.stop).not.toHaveBeenCalled();
+    t.backend.shutdown();
+  });
+
+  it("checks watch news without treating its fixed footer as a restriction", () => {
+    const page = (lines: string[]) => rotationPage([{
+      threadId: "assistant", seq: 1, at: 1, event: { kind: "user", text: watchNote(lines) },
+    }], undefined, [], 1);
+    expect(page(["Worker finished"])).toMatchObject({ input: expect.stringContaining("Worker finished") });
+    expect(page(["Worker finished", "Hold the release"])).toBe("sensitive direction");
   });
 
   it("retains a hold beyond the first page and reports only a reason, never the content", async () => {

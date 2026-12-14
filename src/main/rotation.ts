@@ -26,6 +26,12 @@ uncertainty or if anything important would be lost. Otherwise return only JSON
 {"defer":false,"work":"...","constraints":"...","unresolved":"..."}. Use "None" for empty sections.
 No commands, grants or secrets. Keep the whole answer under 4000 characters.`;
 
+export interface RotationCheckpoint {
+  seq: number;
+  summary: string;
+  openQuestion: boolean;
+}
+
 function eventMessages({ event }: StoredEvent) {
   const messages = [];
   if (event.kind === "denied" || (event.kind === "auto-answered" && !event.allowed)) return "denial";
@@ -50,7 +56,7 @@ function eventMessages({ event }: StoredEvent) {
 
 // Count the serialized envelope and escaping exactly. Never truncate a message
 // or advance the cursor past data that was excluded from a summary.
-export function rotationPage(events: StoredEvent[], previous: string | undefined, watching: unknown, end: number) {
+export function rotationPage(events: StoredEvent[], previous: string | undefined, watching: unknown, end: number, priorQuestion = false) {
   const messages = [];
   let size = JSON.stringify({ previous, messages: [], watching }).length;
   let through = 0;
@@ -65,9 +71,12 @@ export function rotationPage(events: StoredEvent[], previous: string | undefined
   }
   if (!through) return "oversized event or watch list";
   const last = messages.at(-1);
-  if (last?.role === "assistant" && last.text.trimEnd().endsWith("?")) return "open question";
+  // A page boundary may separate a question from its answer. Empty events
+  // don't answer it, even if they make up the entire next page.
+  const openQuestion = last ? last.role === "assistant" && last.text.trimEnd().endsWith("?") : priorQuestion;
+  if (through === end && openQuestion) return "open question";
   if (!messages.length && !previous && through === end) return "empty history";
-  return { through, input: JSON.stringify({ previous, messages, watching }) };
+  return { through, openQuestion, input: JSON.stringify({ previous, messages, watching }) };
 }
 
 export function readSummary(text: string): string | null {

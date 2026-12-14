@@ -2104,13 +2104,13 @@ export class Backend {
     this.rotation = { id, controller: abort };
     let stage = "reading history";
     try {
-      let cursor = this.store.rotationCheckpoint(id) ?? previous;
+      let cursor = this.store.rotationCheckpoint(id);
       let summary: string | null = null;
       // Limit usage per attempt. The next eligible answer resumes any saved
       // prefix, including after a provider compaction or app restart.
       for (let call = 0; call < 4; call++) {
-        const events = this.store.rotationEvents(id, cursor?.seq ?? 0, seq);
-        const page = rotationPage(events, cursor?.summary, this.assistantWatches(id), seq);
+        const events = this.store.rotationEvents(id, cursor?.seq ?? previous?.seq ?? this.store.lastAssistantReset(id), seq);
+        const page = rotationPage(events, cursor?.summary ?? previous?.summary, this.assistantWatches(id), seq, cursor?.openQuestion);
         if (typeof page === "string") return defer(page);
         const final = page.through === seq;
         this.nextRotation = this.now() + 5 * 60_000;
@@ -2123,8 +2123,8 @@ export class Backend {
         if (!summary) return defer("unsafe or deferred summary");
         if (final) break;
         stage = "saving checkpoint";
-        this.store.saveRotationCheckpoint(id, page.through, summary);
-        cursor = { seq: page.through, summary };
+        cursor = { seq: page.through, summary, openQuestion: page.openQuestion };
+        this.store.saveRotationCheckpoint(id, cursor);
         summary = null;
       }
       if (!summary) return defer("checkpoint saved, call budget reached");

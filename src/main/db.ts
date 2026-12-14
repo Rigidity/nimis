@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import type { AssistantGoal, GoalProposal, GoalProposalReview } from "@shared/goals";
 import { DEFAULT_PROVIDER, isProviderId, type ProviderId } from "@shared/providers";
+import type { RotationCheckpoint } from "./rotation";
 import { claudeRecord, taskType } from "./claude/events";
 import type {
   CodexHistory,
@@ -1066,14 +1067,14 @@ export class Store {
 
   /** Only a completed switch delivers continuity. A checkpoint is private
    * progress through an immutable prefix, never input to a live session. */
-  rotationCheckpoint(id: string): { seq: number; summary: string } | null {
+  rotationCheckpoint(id: string): RotationCheckpoint | null {
     const json = this.db.prepare("SELECT rotation_checkpoint FROM threads WHERE id = ?").get(id)?.rotation_checkpoint;
     return typeof json === "string" ? JSON.parse(json) : null;
   }
 
-  saveRotationCheckpoint(id: string, seq: number, summary: string): void {
+  saveRotationCheckpoint(id: string, checkpoint: RotationCheckpoint): void {
     this.db.prepare("UPDATE threads SET rotation_checkpoint = ? WHERE id = ? AND assistant = 1")
-      .run(JSON.stringify({ seq, summary }), id);
+      .run(JSON.stringify(checkpoint), id);
   }
 
   /** Check the live turn independently of how far back the summary starts. */
@@ -1085,12 +1086,17 @@ export class Store {
       .iterate(id, since, end);
   }
 
+  lastAssistantReset(threadId: string): number {
+    const row = this.db.prepare(`SELECT MAX(seq) AS seq FROM events WHERE thread_id = ?
+      AND json_extract(json,'$.kind') = 'new-session'`).get(threadId);
+    return Number(row?.seq ?? 0);
+  }
+
   /** Only this conversation's messages, never tool output or older sessions. */
   rotationEvents(threadId: string, since: number, end: number): StoredEvent[] {
-    return this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > MAX(?,
-      COALESCE((SELECT MAX(seq) FROM events WHERE thread_id = ? AND seq > ? AND json_extract(json,'$.kind') = 'new-session'), 0))
+    return this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ?
       AND seq <= ? AND json_extract(json,'$.agent') IS NULL AND json_extract(json,'$.kind') IN ('user','reply','turn-end','compacted','denied','auto-answered')
-      ORDER BY seq LIMIT 2000`).all(threadId, since, threadId, since, end).map(row => storedEvent(threadId, row as Row));
+      ORDER BY seq LIMIT 2000`).all(threadId, since, end).map(row => storedEvent(threadId, row as Row));
   }
 
   listEvents(threadId: string): StoredEvent[] {
