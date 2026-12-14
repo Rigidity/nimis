@@ -281,6 +281,7 @@ describe("assistant goals", () => {
         expect(failing.getQueue(id).paused).toBeTruthy();
       }
       failing.shutdown();
+      expect(recorded()).toEqual([id]);
       db.exec("DROP TRIGGER fail_cleanup");
     } finally { db.close(); }
     const before = [...sends];
@@ -299,6 +300,79 @@ describe("assistant goals", () => {
     expect(sends.at(-1)).toBe(id);
     expect(workers.get(id)?.prompt).toBe(mode === "background" ? "New request" : "Explicitly resume me later");
     finish(id, "Done");
+    last.shutdown();
+  });
+
+  it.each([
+    ["background", "retry"], ["background", "shutdown"],
+    ["queue", "retry"], ["queue", "shutdown"], ["fallback", "shutdown"],
+    ["background", "then queue"], ["queue", "then background"],
+  ] as const)("saves the available %s checkpoint without a journal on %s", async (first, path) => {
+    const { backend, goals, input, workers, sends, dir, boot, finish, store } = await fixture(false);
+    const both = path.startsWith("then");
+    const queued = both || first !== "background";
+    const background = both || first === "background";
+    const plan = { ...input, repo: "", issues: [], exclude: [], slots: 1,
+      general: { constraints: "Local", criteria: "Evidence", tasks: [] } };
+    goals.start(plan);
+    await waitFor(() => sends.length === 1, "worker");
+    const id = sends[0];
+    if (background) {
+      workers.get(id)!.hooks.onEvent({
+        type: "record", event: { kind: "task", change: "started", taskId: "build", background: true },
+      });
+      finish(id, "REVIEW: foreground finished");
+      await new Promise(resolve => setImmediate(resolve));
+      expect(store.lastTurnSucceeded(id)).toBe(true);
+      expect(store.getValue("backgroundTasks")).toHaveProperty(id);
+    }
+    if (queued) store.enqueue({ id: "held", threadId: id, text: "Follow-up", attachments: [], createdAt: Date.now() });
+    const db = new DatabaseSync(join(dir, "nimis.db"));
+    const saved = {
+      background: () => !Object.hasOwn(store.getValue<object>("backgroundTasks") ?? {}, id),
+      queue: () => !!store.getValue<{ reasons: Record<string, string> }>("queuePauses")?.reasons[id],
+      fallback: () => !!store.getValue<string[]>("goalQueueHolds.v1")?.includes(id),
+    };
+    try {
+      for (const [name, key] of Object.entries({
+        journal: "goalWorkerStops.v1", queue: "queuePauses", fallback: "goalQueueHolds.v1", background: "backgroundTasks",
+      })) db.exec(`CREATE TRIGGER reject_${name} BEFORE INSERT ON settings
+        WHEN NEW.key = '${key}' BEGIN SELECT RAISE(ABORT, 'checkpoint failed'); END`);
+      const g = goals.current!;
+      await expect(goals.control(g.id, "cancel", g.revision)).rejects.toThrow("checkpoint failed");
+      await waitFor(() => g.jobs[0].state === "blocked", "worker stopped");
+      expect(saved[first]()).toBe(false);
+      db.exec(`DROP TRIGGER reject_${first}`);
+      if (path !== "shutdown") await waitFor(saved[first], "independent checkpoint retry");
+      if (both) {
+        // Only the other snapshot is writable at shutdown.
+        const second = first === "background" ? "queue" : "background";
+        expect(saved[second]()).toBe(false);
+        db.exec(`DROP TRIGGER reject_${second};
+          CREATE TRIGGER reject_${first} BEFORE INSERT ON settings
+          WHEN NEW.key = '${first === "queue" ? "queuePauses" : "backgroundTasks"}'
+          BEGIN SELECT RAISE(ABORT, 'checkpoint failed'); END`);
+      }
+      backend.shutdown();
+      expect(store.getValue<string[]>("goalWorkerStops.v1") ?? []).toEqual([]);
+      if (background) expect(saved.background()).toBe(true);
+      if (queued) expect(saved.queue() || saved.fallback()).toBe(true);
+      for (const name of ["queue", "fallback", "background", "journal"]) db.exec(`DROP TRIGGER IF EXISTS reject_${name}`);
+    } finally { db.close(); }
+    const next = (await boot()).backend;
+    await next.resumeInterrupted();
+    expect(sends).toEqual([id]);
+    if (queued) {
+      expect(next.getQueue(id).paused).toBeTruthy();
+      next.resumeQueue(id);
+    } else next.sendUserMessage(id, "Follow-up");
+    await waitFor(() => sends.length === 2, "one explicit follow-up");
+    expect(workers.get(id)?.prompt).toBe("Follow-up");
+    finish(id, "Done");
+    next.shutdown();
+    const last = (await boot()).backend;
+    await last.resumeInterrupted();
+    expect(sends).toEqual([id, id]);
     last.shutdown();
   });
 

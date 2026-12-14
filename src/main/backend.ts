@@ -2813,13 +2813,18 @@ export class Backend {
   private checkpointGoalStops(): Error | undefined {
     if (!this.goalWorkerStops.size || this.quitting) return;
     // The first journal write may have failed. Retry the full set before either
-    // checkpoint can throw, even at shutdown. If only the journal is unavailable,
-    // still try to make the queue and background snapshots safe independently.
+    // checkpoint can throw, even at shutdown.
     const failure = this.persistGoalStops();
     if (failure) console.warn(failure);
     try {
-      this.saveQueuePauses();
-      this.recordBackgroundTasks();
+      // Either snapshot may be the only writable evidence against replay.
+      // Keep all stops until both primary checkpoints have succeeded.
+      const errors: string[] = [];
+      try { this.saveQueuePauses(); }
+      catch (error) { errors.push(errorMessage(error)); }
+      try { this.recordBackgroundTasks(); }
+      catch (error) { errors.push(errorMessage(error)); }
+      if (errors.length) throw new Error(errors.join(" / "));
       const pending = [...this.goalWorkerStops].filter(id => {
         const thread = this.store.getThread(id);
         return thread && (isBusy(thread.status) || isSettingUp(thread.status) || this.setups.has(id)
@@ -2861,13 +2866,15 @@ export class Backend {
     } catch (error) {
       // This also runs inside endSession and onExit. Throwing there can
       // detach a still-running goal worker before runner.stop() is called.
-      if (!threadId || (!this.goals.worker(threadId) && !this.goalWorkerStops.has(threadId))) throw error;
-      console.warn("Could not save goal worker queue pause", error);
-      if (this.queuePaused.has(threadId)) {
-        this.goalQueueHolds.add(threadId);
+      const worker = threadId && (this.goals.worker(threadId) || this.goalWorkerStops.has(threadId));
+      if (worker && this.queuePaused.has(threadId)) this.goalQueueHolds.add(threadId);
+      // Retry previously failed holds even for a batch checkpoint with no caller ID.
+      if (this.goalQueueHolds.size) {
         try { this.store.setSetting(GOAL_QUEUE_HOLDS, [...this.goalQueueHolds]); }
         catch (fallback) { console.warn("Could not persist goal queue hold", fallback); }
       }
+      if (!worker) throw error;
+      console.warn("Could not save goal worker queue pause", error);
       return new Error("Could not save the worker queue pause. " + errorMessage(error));
     }
     if (this.goalQueueHolds.size) {
