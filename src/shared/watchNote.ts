@@ -39,11 +39,11 @@ function buildNote(lines: string[], existing = 0): string | null {
       continue;
     }
 
-    const status = /^: its PR (\S+) at \S+ — (CI rollup|Review decision) /.exec(update.body);
-    const key = status ? `pr:${update.id}:${status[1]}:${status[2]}` : "thread:" + update.id;
+    const { rollup } = update;
+    const key = rollup ? `pr:${update.id}:${rollup.ref}:${rollup.kind}` : "thread:" + update.id;
     // Equal failure or unresolved counts can represent different findings.
     // Truncated quotes can hide different replies, too.
-    if (update.warning || line.includes("…") || (!status && !/^ (finished[.:]|stopped\.)/.test(update.body))) {
+    if (update.warning || line.includes("…") || (!rollup && !update.routine)) {
       latest.delete(key);
       continue;
     }

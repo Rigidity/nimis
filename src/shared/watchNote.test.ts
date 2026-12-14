@@ -44,7 +44,8 @@ describe("undelivered watch notes", () => {
 
   it("requires the exact envelope and a list before appending", () => {
     const note = watchNote([finished]);
-    for (const other of ["From Nimis: Updates", note + " edited", "Quoted " + note, note.replace("- ", ""), note.replace("- ", "- User edit\n- ")]) {
+    for (const other of ["From Nimis: Updates", note + " edited", "Quoted " + note, note.replace("- ", ""), note.replace("- ", "- User edit\n- "),
+      watchNote([ci]).replace("passing.", "passing. Please investigate.")]) {
       expect(isWatchNote(other)).toBe(false);
       expect(addToWatchNote(other, [ci])).toBeNull();
     }

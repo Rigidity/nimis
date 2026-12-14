@@ -64,15 +64,17 @@ get_thread shows more of a thread, including what it's waiting for, which answer
 
   it("keeps distinct PRs, heads and outcomes separate", () => {
     const lines = [
-      "a/b#1 at abc — CI rollup success",
-      "a/b#1 at abc — CI rollup failure (1 failed)",
-      "a/b#1 at abc — CI rollup success",
-      "a/b#1 at def — CI rollup success",
-      "a/b#2 at abc — CI rollup success",
+      "a/b#1 at abc — CI rollup passing",
+      "a/b#1 at abc — CI rollup failing (1 failed)",
+      "a/b#1 at abc — CI rollup passing",
+      "a/b#1 at def — CI rollup passing",
+      "a/b#2 at abc — CI rollup passing",
     ];
     const updates = parseThreadNews(watchNote(lines.map((line) => `"Build" (t1): its PR ${line}.`)))!;
     const { visible, rest } = groupThreadUpdates(updates);
-    expect([...visible, ...rest]).toEqual(updates.map((update) => ({ ...update, count: 1 })));
+    expect(updates).toHaveLength(lines.length);
+    expect(visible[0].status).toBe("CI rollup failing (1 failed)");
+    expect([...visible, ...rest]).toEqual([1, 0, 2, 3, 4].map(i => ({ ...updates[i], count: 1 })));
   });
 
   it("starts a new run after an urgent event on the same thread", () => {

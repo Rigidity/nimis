@@ -2,6 +2,9 @@
 export interface WorkerUpdate {
   id: string;
   warning?: boolean;
+  /** Eligible for exact repeat suppression while queued. */
+  routine?: boolean;
+  rollup?: { ref: string; kind: "ci" | "review" };
   title: string;
   project?: string;
   status: string;
@@ -35,18 +38,26 @@ function workerUpdate(line: string): WorkerUpdate | null {
   if (approval) return { ...thread, status: "Needs approval", request: approval[1] };
   const question = /^ (?:asks|is waiting for an answer to its question) \S+: "(.+)"$/.exec(event);
   if (question) return { ...thread, status: "Needs answer", request: question[1] };
-  const status = /^: its PR (\S+ at \S+) — ((?:CI rollup|Review decision) .+)\.$/.exec(event);
-  if (status) return {
-    ...thread, pr: status[1], status: status[2],
-    warning: /CI rollup failing|changes-requested|[1-9]\d* unresolved/.test(status[2]),
-  };
+  const status = /^: its PR (\S+) at (\S+) — (.+)\.$/.exec(body);
+  if (status) {
+    const [, ref, head, detail] = status;
+    const ci = /^CI rollup (passing|failing|success|failure)(?: \(\d+ failed\))?$/.test(detail);
+    if (!ci && !/^Review decision (approved|changes-requested|review-required|none), \d+ unresolved$/.test(detail)) return null;
+    return {
+      ...thread, pr: `${ref} at ${head}`, status: detail,
+      rollup: { ref, kind: ci ? "ci" : "review" },
+      warning: /CI rollup fail|changes-requested|[1-9]\d* (unresolved|failed)/.test(detail),
+    };
+  }
   const pr = /^: its PR (.+) (was merged|was closed|now conflicts with its base branch)\.$/.exec(event);
   if (pr) return { ...thread, pr: pr[1], warning: pr[2] === "now conflicts with its base branch", status: pr[2] === "was merged" ? "Merged" : pr[2] === "was closed" ? "Closed" : "Conflicts" };
 
   const action = event.replace(/ (?:Settled|It has been settled since)\.$/, "");
-  if (/^ finished(?:\.|: ".*")$/.test(action) || /^ finished its turn\.( It ended with: ".*")?$/.test(action)) return { ...thread, status: "Finished" };
+  if (/^ finished(?:\.|: ".*")$/.test(action)) return { ...thread, status: "Finished", routine: true };
+  if (/^ finished its turn\.( It ended with: ".*")?$/.test(action)) return { ...thread, status: "Finished" };
   const failure = /^ failed(?:\.|: "(.*)")$/.exec(action);
   if (failure) return { ...thread, status: "Failed", warning: true, error: failure[1] };
-  if (action === " stopped." || action === " was stopped partway through its turn.") return { ...thread, status: "Stopped" };
+  if (action === " stopped.") return { ...thread, status: "Stopped", routine: true };
+  if (action === " was stopped partway through its turn.") return { ...thread, status: "Stopped" };
   return null;
 }
