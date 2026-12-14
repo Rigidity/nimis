@@ -1527,7 +1527,7 @@ export class Backend {
     for (const [key, value] of Object.entries(patch)) {
       if (key in DEFAULT_SETTINGS) this.store.setSetting(key, value);
     }
-    if (patch.phoneQuietHours || patch.ntfyTopic !== undefined || patch.ntfyToken !== undefined) this.phoneDigest.refresh();
+    if (patch.phoneQuietHours || patch.ntfyTopic !== undefined || patch.ntfyToken !== undefined) this.phoneDigest.refresh(patch.ntfyTopic);
     if (patch.relaunchPolicy && patch.relaunchPolicy !== "assistant") {
       for (const messages of this.pending.values()) for (const message of messages) delete message.restartRequested;
     }

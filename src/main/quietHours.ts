@@ -20,6 +20,7 @@ export function quietNow({ enabled, start, end }: Hours, now: number): boolean {
 }
 
 const KEY = "deferredPhoneUpdates";
+const MAX_RETRY_MS = 60 * 60_000;
 interface Batch {
   topic: string;
   lines: string[];
@@ -62,7 +63,8 @@ export class PhoneDigest {
     const { phoneQuietHours, ntfyTopic } = this.settings();
     if (n.priority === "high" || !quietNow(phoneQuietHours, this.now())) return false;
     const line = n.title ? `${n.title} — ${n.message}` : n.message;
-    const batch: Batch = this.batch ?? { topic: ntfyTopic, lines: [], extra: 0, attempts: 0, retryAt: 0 };
+    // A previous settings refresh may have failed during a topic change.
+    const batch: Batch = this.batch?.topic === ntfyTopic ? this.batch : { topic: ntfyTopic, lines: [], extra: 0, attempts: 0, retryAt: 0 };
     if (!batch.lines.includes(line)) {
       // An enqueue that failed must never appear in a later delivery. Keep the identity
       // of an in-flight batch so its acknowledgement still clears only its own prefix.
@@ -80,6 +82,11 @@ export class PhoneDigest {
     clearTimeout(this.timer);
   }
 
+  private schedule(): void {
+    clearTimeout(this.timer);
+    if (!this.closed) this.timer = setTimeout(() => this.refresh(), 30_000).unref();
+  }
+
   // A failed background write must neither crash the backend nor trigger a second
   // publish. Retry the local write first, including after an acknowledgement.
   private persist(): boolean {
@@ -90,12 +97,12 @@ export class PhoneDigest {
     } catch {
       this.dirty = true;
       console.warn("[nimis] Could not save phone recap state.");
-      if (!this.closed) this.timer = setTimeout(() => this.refresh(), 30_000).unref();
+      this.schedule();
       return false;
     }
   }
 
-  refresh(): void {
+  refresh(savedTopic?: string): void {
     clearTimeout(this.timer);
     if (this.closed) return;
     const batch = this.batch;
@@ -103,7 +110,23 @@ export class PhoneDigest {
       if (this.dirty) this.persist();
       return;
     }
-    const { ntfyTopic, ntfyToken, phoneQuietHours } = this.settings();
+    // A saved topic change invalidates pending text even if the next settings
+    // read fails and the original topic is restored before the next tick.
+    if (savedTopic !== undefined && batch.topic !== savedTopic) {
+      this.batch = null;
+      this.persist();
+      return;
+    }
+    let phone: Phone;
+    try {
+      phone = this.settings();
+    } catch {
+      // Never guess the destination or use stale quiet hours on a transient read failure.
+      console.warn("[nimis] Could not read phone recap settings. Will retry.");
+      this.schedule();
+      return;
+    }
+    const { ntfyTopic, ntfyToken, phoneQuietHours } = phone;
     // Never forward a previous topic's backlog to a new recipient.
     if (batch.topic !== ntfyTopic) {
       this.batch = null;
@@ -112,12 +135,18 @@ export class PhoneDigest {
     }
     if (this.sending || (this.dirty && !this.persist())) return;
     const now = this.now();
+    // A clock correction can put a saved deadline days ahead. Save the corrected
+    // deadline once so subsequent restarts cannot move it forward again.
+    if (batch.retryAt > now + MAX_RETRY_MS) {
+      batch.retryAt = now + MAX_RETRY_MS;
+      if (!this.persist()) return;
+    }
     if (quietNow(phoneQuietHours, now) || now < batch.retryAt) {
-      this.timer = setTimeout(() => this.refresh(), 30_000).unref();
+      this.schedule();
       return;
     }
     // Persist backoff before publishing so a restart can't immediately repeat an in-flight POST.
-    batch.retryAt = now + Math.min(60, 2 ** batch.attempts) * 60_000;
+    batch.retryAt = now + Math.min(MAX_RETRY_MS, 2 ** batch.attempts * 60_000);
     batch.attempts++;
     if (!this.persist()) return;
     this.sending = true;
