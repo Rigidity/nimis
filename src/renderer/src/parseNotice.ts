@@ -1,29 +1,37 @@
+import { handoffInNote, handoffOutNote, prActivityMessage, reviewPushMessage, type LedgerEntry, type PrActivity } from "@shared/notices";
 import { isNimisNote, NIMIS_NOTE } from "@shared/watchNote";
 
-// Conversation events don't carry provenance. Require the generated envelope and
-// recognizable content throughout, never just the prefix.
 export interface Notice {
   heading: string;
   rows: string[];
   warning?: boolean;
 }
 
+// History has no provenance flag. Rebuild the complete message from the variable
+// fields so even edits in the middle of the instructions stay in a user bubble.
 export function parseNotice(text: string): Notice | null {
-  if (!isNimisNote(text) || text[NIMIS_NOTE.length] !== " ") return null;
-  const body = text.slice(NIMIS_NOTE.length + 1);
-  if (/^the user is starting a new session for you(?:, running on [^.\n]+)?\. It won't have this conversation, only your files\. .* Commit them, then end your turn; Nimis starts the new session when it ends\.$/.test(body)) {
-    return { heading: "Preparing new session", rows: [] };
+  if (!isNimisNote(text)) return null;
+  const note = NIMIS_NOTE + text.slice(NIMIS_NOTE.length);
+  const body = note.slice(NIMIS_NOTE.length + 1);
+  if (body.startsWith("the user is starting")) {
+    const provider = /, running on (Claude|Codex)\./.exec(body)?.[1] ?? null;
+    if (note !== handoffOutNote(provider)) return null;
+    return { heading: "Preparing new session", rows: provider ? [provider] : [] };
   }
-  if (body.startsWith("this is a new session for you; the last one's conversation isn't carried over. Read your notes in notes/") &&
-      body.endsWith("\n\nOnce you're up to speed, wait for the user: a line saying you're ready is enough.")) {
+  if (body.startsWith("this is a new session")) {
+    const watching: LedgerEntry[] = [];
+    for (const line of body.split("\n\n")[0].split("\n").slice(1)) {
+      const match = /^- "(.+)" \(([^()\s]+)\) in (.+): ([a-z-]+)$/.exec(line);
+      if (!match) return null;
+      const [, title, id, project, status] = match;
+      watching.push({ title, id, project, status });
+    }
+    if (note !== handoffInNote(watching)) return null;
     return { heading: "New session", rows: ["Normal mode"] };
   }
-
-  const [first, ...parts] = body.split("\n\n");
-  if (parts.length === 1 && parts[0].startsWith("For this turn only, review the listed heads using read operations.") &&
-      parts[0].endsWith("If nothing material changed, say so briefly.")) {
-    const [header, ...pushes] = first.split("\n");
-    if (header !== "Read-only re-review of new pushes (previous -> current head):" || !pushes.length) return null;
+  if (body.startsWith("Read-only re-review")) {
+    const pushes = body.split("\n\n")[0].split("\n").slice(1);
+    if (!pushes.length || note !== reviewPushMessage(pushes)) return null;
     const rows: string[] = [];
     for (const push of pushes) {
       const match = /^- ([\w.-]+\/[\w.-]+)#(\d+): ([\da-f]+) -> ([\da-f]+)$/.exec(push);
@@ -33,29 +41,29 @@ export function parseNotice(text: string): Notice | null {
     return { heading: "Read-only re-review", rows };
   }
 
-  if (parts.pop() !== "If you can't sort this out yourself, say why and stop, so the user can step in.") return null;
-  const rows: string[] = [];
-  let url = "";
-  const sections = [first, ...parts];
-  while (sections.length) {
-    const section = sections.shift()!;
-    const ref = /^(?:Checks failed on |New review comments on )?PR ([\w.-]+\/[\w.-]+)#(\d+)/.exec(section);
-    if (!ref) return null;
-    const current = `https://github.com/${ref[1]}/pull/${ref[2]}`;
-    if (url && url !== current) return null;
-    url = current;
-    const detail = section.slice(ref[0].length);
-    if (section.startsWith("Checks failed on ") && detail.startsWith(":\n- `")) {
-      const checks = detail.slice(2).split("\n");
-      const instructions = sections.shift();
-      if (!instructions?.startsWith("Find out why (") || !instructions.endsWith("fix it and push.") ||
-          checks.some(line => !/^- `.+`/.test(line))) return null;
-      rows.push("Failed checks · " + checks.map(line => line.split("`")[1]).join(", "));
-    } else if (section.startsWith("New review comments on ") && detail.includes(". Read them (") && detail.endsWith("address them and push.")) {
-      rows.push(detail.slice(2, detail.indexOf(". Read them (")));
-    } else if (detail.startsWith(" now conflicts with its base branch (") && detail.endsWith("checks again and push.")) {
+  const ref = /^(?:Checks failed on |New review comments on )?PR ([\w.-]+\/[\w.-]+)#(\d+)/.exec(body);
+  if (!ref) return null;
+  const [, repo, number] = ref;
+  const activity: PrActivity = { failed: [], newThreads: 0, changesRequested: false, conflicts: false };
+  const rows = [`https://github.com/${repo}/pull/${number}`];
+  for (const section of body.split("\n\n")) {
+    if (section.startsWith("Checks failed on ")) {
+      for (const line of section.split("\n").slice(1)) {
+        const check = /^- `([^`]+)`(?:: (.+))?(?: \((.+)\))?$/.exec(line);
+        if (!check) return null;
+        activity.failed.push({ name: check[1], summary: check[2] ?? null, url: check[3] ?? null });
+      }
+      rows.push("Failed checks · " + activity.failed.map(c => c.name).join(", "));
+    } else if (section.startsWith("New review comments on ")) {
+      const detail = section.slice(section.indexOf(": ") + 2, section.indexOf(". Read them ("));
+      activity.changesRequested = detail.includes("a reviewer requested changes");
+      activity.newThreads = Number(/(\d+) new unresolved/.exec(detail)?.[1] ?? 0);
+      rows.push(detail);
+    } else if (section.startsWith("PR ")) {
+      activity.conflicts = true;
       rows.push("Merge conflict");
-    } else return null;
+    }
   }
-  return { heading: "PR activity", rows: [url, ...rows], warning: true };
+  if (note !== prActivityMessage(repo, Number(number), activity)) return null;
+  return { heading: "PR activity", rows, warning: true };
 }

@@ -48,12 +48,12 @@ function parseLine(line: string): ThreadUpdate | null {
     warning: /CI rollup failing|changes-requested|[1-9]\d* unresolved/.test(status[2]),
   };
   const pr = /^: its PR (.+) (was merged|was closed|now conflicts with its base branch)\.$/.exec(event);
-  if (pr) return { ...thread, pr: pr[1], status: pr[2] === "was merged" ? "Merged" : pr[2] === "was closed" ? "Closed" : "Conflicts" };
+  if (pr) return { ...thread, pr: pr[1], warning: pr[2] === "now conflicts with its base branch", status: pr[2] === "was merged" ? "Merged" : pr[2] === "was closed" ? "Closed" : "Conflicts" };
 
   const action = event.replace(/ It has been settled since\.$/, "");
   if (/^ finished its turn\.( It ended with: ".*")?$/.test(action)) return { ...thread, status: "Finished" };
   const failure = /^ failed(?:\.|: "(.*)")$/.exec(action);
-  if (failure) return { ...thread, status: "Failed", error: failure[1] };
+  if (failure) return { ...thread, status: "Failed", warning: true, error: failure[1] };
   if (action === " was stopped partway through its turn.") return { ...thread, status: "Stopped" };
   return null;
 }
@@ -88,7 +88,7 @@ export function groupThreadUpdates(updates: ThreadUpdate[]) {
       }
       continue;
     }
-    if (update.warning || update.request || update.status === "Failed" || update.status === "Conflicts") {
+    if (update.warning || update.request) {
       latest.delete(update.id);
       urgent.push({ ...update, count: 1 });
       continue;

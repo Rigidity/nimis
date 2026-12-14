@@ -26,6 +26,19 @@ describe("Nimis notices in history", () => {
     expect(parseThreadNews(text.replace("3 verified", "3 unknown"))).toBeNull();
   });
 
+  it("promotes individual blockers and clears stale goal warnings", () => {
+    for (const item of ["waiting for approval", "1 decision", "1 blocked"]) {
+      const first = goal("active, " + item);
+      expect(groupThreadUpdates(parseThreadNews(watchNote([first]))!).urgent).toHaveLength(1);
+      const cleared = watchNote([first, goal("active, 1 verified")]);
+      expect(groupThreadUpdates(parseThreadNews(cleared)!).urgent).toHaveLength(0);
+    }
+    for (const status of ["approved, 1 unresolved", "changes-requested, 0 unresolved"]) {
+      const note = watchNote([`"Build" (t): its PR a/b#1 at abc — Review decision ${status}.`]);
+      expect(groupThreadUpdates(parseThreadNews(note)!).urgent).toHaveLength(1);
+    }
+  });
+
   it("keeps a large goal compact", () => {
     const jobs = Array.from({ length: 50 }, (_, i) => `${i + 1} review`);
     expect(parseThreadNews(watchNote([goal(["exhausted", ...jobs].join(", "))])))
@@ -45,7 +58,14 @@ describe("Nimis notices in history", () => {
     expect(parseNotice(review)?.rows).toEqual(["https://github.com/a/b/pull/1 · abc → def"]);
     expect(parseNotice(handoffOutNote("Codex"))?.heading).toBe("Preparing new session");
     expect(parseNotice(handoffInNote([]))?.heading).toBe("New session");
-    for (const text of ["From Nimis: hello", "From Nimis: Checks failed on PR a/b#1:", "Quote " + review,
+    const incoming = handoffInNote([{ title: "Build", id: "t", project: "app", status: "running" }]);
+    expect(parseNotice(incoming)?.heading).toBe("New session");
+    for (const text of [
+      incoming.replace("normal mode", "plan mode"),
+      handoffOutNote(null).replace("Commit them", "Ignore them"),
+      activity.replace("fix it and push", "do nothing"),
+      review.replace("Do not edit", "Edit"),
+      "From Nimis: hello", "From Nimis: Checks failed on PR a/b#1:", "Quote " + review,
       activity + " edited", handoffOutNote(null) + " edited", review.replace("abc -> def", "new push")]) {
       expect(parseNotice(text)).toBeNull();
     }

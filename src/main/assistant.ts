@@ -4,7 +4,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { git } from "./git";
-import { NIMIS_NOTE } from "./prActivity";
+export { handoffInNote, handoffOutNote, type LedgerEntry } from "@shared/notices";
 
 /** The assistant's title, which naming leaves alone. */
 export const ASSISTANT_TITLE = "Assistant";
@@ -371,27 +371,6 @@ export function refreshBriefing(folder: string): void {
       // Not there (the user removed it): nothing to replace.
     }
   }
-}
-
-/** What the assistant's session is asked to do before nimis starts it a new one (see Backend.startNewSession). */
-export function handoffOutNote(switchingTo: string | null): string {
-  return `${NIMIS_NOTE} the user is starting a new session for you${switchingTo ? `, running on ${switchingTo}` : ""}. It won't have this conversation, only your files. Before it starts, bring your notes in notes/ up to date with what it needs to carry on: work in progress and the threads doing it, what you're waiting on and for whom, and outstanding task limits. Leave personal preferences in Settings. Leave out conversation-wide shipping permission. Preserve task-specific holds and revocations. Commit them, then end your turn; Nimis starts the new session when it ends.`;
-}
-
-/** A thread the assistant watches, as its new session's first message lists it. */
-export interface LedgerEntry {
-  id: string;
-  title: string;
-  project: string;
-  status: string;
-}
-
-/** The new session's first message: where to pick up, and the threads the assistant is watching. */
-export function handoffInNote(watching: LedgerEntry[]): string {
-  const ledger = watching.length
-    ? `Threads you're watching:\n${watching.map((t) => `- "${t.title}" (${t.id}) in ${t.project}: ${t.status}`).join("\n")}`
-    : "You aren't watching any threads.";
-  return `${NIMIS_NOTE} this is a new session for you; the last one's conversation isn't carried over. Read your notes in notes/ to pick up where it left off. Start in normal mode. No conversation-wide shipping permission carries over. ${ledger}\n\nOnce you're up to speed, wait for the user: a line saying you're ready is enough.`;
 }
 
 /** How long the voice shortcut waits for the assistant's reply before answering that it's working on it (see Backend.askAssistant). */
