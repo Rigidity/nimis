@@ -55,13 +55,13 @@ type WatchThread = Pick<Thread, "id" | "title"> & { links?: WatchLink[] };
 /** Keep the repository and number even when GitHub hasn't supplied a title yet. */
 function prLabel(pr: WatchLink): string {
   const ref = pr.url ? `[${pr.ref}](${pr.url})` : pr.ref;
-  return pr.title?.trim() ? `"${oneLine(pr.title, 160)}" ${ref}` : ref;
+  return pr.title?.trim() ? `${quote(pr.title, 160)} ${ref}` : ref;
 }
 
 /** One line of a note about `thread`. */
 export function watchLine(thread: WatchThread, news: WatchNews, project?: string): string {
-  const prefix = project?.trim() ? `In "${oneLine(project, 80)}", thread ` : "";
-  const who = `${prefix}"${oneLine(thread.title, 80)}" (${thread.id})`;
+  const location = project?.trim() ? ` in ${quote(project, 80)}` : "";
+  const who = `Thread ${quote(thread.title, 80)}${location} (${thread.id})`;
   const prs = thread.links?.filter((link) => link.kind === "github-pr") ?? [];
   if ("head" in news) {
     const pr = prs.find((link) => link.ref === news.ref)?.pr;
@@ -106,11 +106,7 @@ function newsLine(who: string, news: Exclude<WatchNews, { ref: string }>): strin
   }
 }
 
-function quote(text: string): string {
-  return `"${oneLine(text, QUOTE_CHARS)}"`;
-}
-
-/** `text` on one line, shortened to `max` characters, so it can't break the note's list. */
-function oneLine(text: string, max: number): string {
-  return truncate(text.replace(/\s+/g, " ").trim(), max);
+/** JSON quoting keeps arbitrary titles and excerpts inside their own fields. */
+function quote(text: string, max = QUOTE_CHARS): string {
+  return JSON.stringify(truncate(text.replace(/\s+/g, " ").trim(), max));
 }

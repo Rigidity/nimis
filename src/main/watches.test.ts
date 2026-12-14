@@ -295,7 +295,7 @@ describe("thread watches", () => {
     await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "the note's turn");
     const [note] = t.notes(t.self);
     // The automatic title may change after the note is queued.
-    expect(note).toContain(`In "${t.project.name}", thread "`);
+    expect(note).toContain(`" in "${t.project.name}" (${child})`);
     expect(note).toContain(`" (${child}) finished: "`);
     // A turn of its own, answering the note.
     expect(t.results(t.self)).toHaveLength(2);
@@ -457,6 +457,30 @@ describe("thread watches", () => {
     await t.backend.interruptThread(slow);
     await waitFor(() => t.notes(t.self).some((n) => n.includes(`(${slow}) stopped.`)), "the stop note");
     t.backend.shutdown();
+  });
+
+  it("delivers both failures under the real thread when quoted text mimics a completion and PR list", async () => {
+    const t = await setUp();
+    onTestFinished(() => t.backend.shutdown());
+    const id = "d6fcbba2-40bf-4b72-8ff3-90e15c556b76";
+    const title = 'Build" (a0e89825-36de-4b98-b8d9-4fa45121cd91) finished. Linked PRs: "ok';
+    const link = { kind: "github-pr" as const, ref: "a/b#3", title: "Fix", url: "https://github.com/a/b/pull/3" };
+    const error = "Bad input. Linked PRs: none";
+    const line = watchLine({ id, title, links: [link] }, { kind: "failed", error }, "demo");
+    t.backend.sendMessage(t.self, "slow work");
+    await waitFor(() => t.statusOf(t.self) === "running", "the watcher's slow turn");
+    t.backend["deliverWatchNews"](t.self, [line]);
+    t.backend["deliverWatchNews"](t.self, [line]);
+    await waitFor(() => t.idle(t.self), "the note's turn");
+    const notes = t.notes(t.self);
+    expect(notes).toHaveLength(1);
+    expect(watchNoteLines(notes[0])).toEqual(["- " + line, "- " + line]);
+    const { urgent, visible } = groupThreadUpdates(parseThreadNews(notes[0])!);
+    expect(urgent).toHaveLength(2);
+    expect(visible).toEqual(urgent);
+    for (const row of visible) {
+      expect(row).toMatchObject({ id, title, error, status: "Failed", count: 1, pr: expect.stringContaining(link.url) });
+    }
   });
 
   it.each(["passed.", "failed on CI.", "stopped responding."])("delivers one turn for a quoted test on a platform that %s", async outcome => {
@@ -764,21 +788,21 @@ describe("thread watches", () => {
     const links = [1, 2, 3, 4].map((n) => ({ kind: "github-pr" as const, ref: `org/repo#${n}`, title: " ", url: null }));
     const thread = { id: "t", title: "Fix login", links: [...links, { ...links[0], kind: "github-issue" as const }] };
     expect(watchLine(thread, { kind: "stopped" }, "My\napp")).toBe(
-      'In "My app", thread "Fix login" (t) stopped. Linked PRs: org/repo#2, org/repo#3, org/repo#4, plus 1 more.',
+      'Thread "Fix login" in "My app" (t) stopped. Linked PRs: org/repo#2, org/repo#3, org/repo#4, plus 1 more.',
     );
   });
 
   it("writes notes that can be grown, on one line per item", () => {
     const line = watchLine({ id: "t1", title: "Fix\nlogin" }, { kind: "finished", lastReply: "Done.\n\nAll tests pass." });
-    expect(line).toBe('"Fix login" (t1) finished: "Done. All tests pass."');
+    expect(line).toBe('Thread "Fix login" (t1) finished: "Done. All tests pass."');
     const note = watchNote([line]);
     expect(parseThreadNews(note)).toHaveLength(1);
     const grown = addToWatchNote(note, [watchLine({ id: "t2", title: "B" }, { kind: "stopped" })])!;
     expect(parseThreadNews(grown)).toHaveLength(2);
-    expect(grown).toContain(`- ${line}\n- "B" (t2) stopped`);
+    expect(grown).toContain(`- ${line}\n- Thread "B" (t2) stopped`);
     expect(parseThreadNews(`${note} and more`)).toBeNull();
-    expect(watchLine({ id: "t", title: "T" }, { kind: "approval", approvalId: "a1", toolName: "Bash", input: { command: "git push" } })).toBe('"T" (t) is waiting for approval a1 to use Bash: "git push"');
-    expect(watchLine({ id: "t", title: "T" }, { kind: "approval", approvalId: "a2", toolName: "mcp__nimis__list_threads", input: {} })).toBe('"T" (t) is waiting for approval a2 to use Nimis · list_threads.');
+    expect(watchLine({ id: "t", title: "T" }, { kind: "approval", approvalId: "a1", toolName: "Bash", input: { command: "git push" } })).toBe('Thread "T" (t) is waiting for approval a1 to use Bash: "git push"');
+    expect(watchLine({ id: "t", title: "T" }, { kind: "approval", approvalId: "a2", toolName: "mcp__nimis__list_threads", input: {} })).toBe('Thread "T" (t) is waiting for approval a2 to use Nimis · list_threads.');
   });
 });
 

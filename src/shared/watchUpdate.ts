@@ -30,7 +30,7 @@ export function parseWatchLine(line: string) {
 // Match the bounded list written by watchLine, including optional quoted
 // titles, rather than swallowing prose appended to a saved queue entry.
 function validPrList(list: string): boolean {
-  const label = /(?:"[^\n]{1,160}?" )?(?:[\w.-]+(?:\/[\w.-]+)?#\d+|\[[\w.-]+\/[\w.-]+#\d+\]\(https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+\))(?=, |$)/y;
+  const label = /(?:"\d+" )?(?:[\w.-]+(?:\/[\w.-]+)?#\d+|\[[\w.-]+\/[\w.-]+#\d+\]\(https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+\))(?=, |$)/y;
   for (let i = 0; i < 3; i++) {
     if (!label.test(list)) return false;
     if (label.lastIndex === list.length) return true;
@@ -40,30 +40,43 @@ function validPrList(list: string): boolean {
 }
 
 function workerUpdate(line: string): WorkerUpdate | null {
-  // Titles and excerpts are quoted without escaping. Only an ID followed
-  // by an event can be the boundary. Keep ambiguous reports in full.
-  let update: WorkerUpdate | null = null;
-  for (const boundary of line.matchAll(/" \(([^()\s]+)\)/g)) {
-    const body = line.slice(boundary.index + boundary[0].length);
-    const event = workerEvent(body);
-    if (!event) continue;
-    if (update) return null;
-    const who = /^- (?:In "(.+?)", thread )?"(.+)$/.exec(line.slice(0, boundary.index));
-    if (!who) return null;
-    update = { ...event, project: who[1], title: who[2], id: boundary[1] };
+  // New lines use JSON strings. Older writers left embedded quotes raw.
+  // Parse only the structure outside quoted fields, never the fields themselves.
+  const current = line.startsWith("- Thread ");
+  // Legacy titles were not escaped. Never infer which ID was intended
+  // when the original text contains more than one possible boundary.
+  if (!current && line.match(/" \([^()\s]+\)/g)?.length !== 1) return null;
+  const fields: string[] = [];
+  const quoted = current ? /"(?:[^"\\]|\\.)*"/g : /"[^"]*"/g;
+  let structure: string;
+  try {
+    structure = line.replace(quoted, value => {
+      fields.push(current ? JSON.parse(value) : value.slice(1, -1));
+      return `"${fields.length - 1}"`;
+    });
+  } catch {
+    return null;
   }
-  return update;
-}
-
-function workerEvent(body: string): Omit<WorkerUpdate, "project" | "title" | "id"> | null {
+  const who = current
+    ? /^- Thread "(\d+)"(?: in "(\d+)")? \(([^()"\s]+)\)(.*)$/.exec(structure)
+    : /^- (?:In "(\d+)", thread )?"(\d+)" \(([^()"\s]+)\)(.*)$/.exec(structure);
+  if (!who) return null;
+  const [, first, second, id, body] = who;
+  const title = fields[Number(current ? first : second)];
+  const projectIndex = current ? second : first;
+  const project = projectIndex === undefined ? undefined : fields[Number(projectIndex)];
+  const restore = (s: string) => s.replace(/"(\d+)"/g, (_, index) => `"${fields[index]}"`);
   const linked = /(?<=[".]) Linked PRs: (.+)\.$/.exec(body);
   if (linked && !validPrList(linked[1])) return null;
   const event = linked ? body.slice(0, linked.index) : body;
-  const thread = { body, pr: linked?.[1] };
-  const approval = /^ is waiting for approval \S+ to use ([\w.-]+(?: · [\w.-]+(?: [\w.-]+)*)*(?:\.|: ".*"))$/.exec(event);
-  if (approval) return { ...thread, status: "Needs approval", request: approval[1] };
-  const question = /^ (?:asks|is waiting for an answer to its question) \S+: "(.+)"$/.exec(event);
-  if (question) return { ...thread, status: "Needs answer", request: question[1] };
+  const thread = { id, title, project, body: restore(body), pr: linked ? restore(linked[1]) : undefined };
+  const approval = /^ is waiting for approval \S+ to use ([\w.-]+(?: · [\w.-]+(?: [\w.-]+)*)*(?:\.|: "\d+"))$/.exec(event);
+  if (approval) return { ...thread, status: "Needs approval", request: restore(approval[1]) };
+  const question = /^ (?:asks|is waiting for an answer to its question) \S+: "(\d+)"$/.exec(event);
+  if (question) {
+    const request = fields[Number(question[1])];
+    return request ? { ...thread, status: "Needs answer", request } : null;
+  }
   const status = /^: its PR (\S+) at (\S+) — (.+)\.$/.exec(body);
   if (status) {
     const [, ref, head, detail] = status;
@@ -76,13 +89,13 @@ function workerEvent(body: string): Omit<WorkerUpdate, "project" | "title" | "id
     };
   }
   const pr = /^: its PR (.+) (was merged|was closed|now conflicts with its base branch)\.$/.exec(event);
-  if (pr && validPrList(pr[1])) return { ...thread, pr: pr[1], warning: pr[2] === "now conflicts with its base branch", status: pr[2] === "was merged" ? "Merged" : pr[2] === "was closed" ? "Closed" : "Conflicts" };
+  if (pr && validPrList(pr[1])) return { ...thread, pr: restore(pr[1]), warning: pr[2] === "now conflicts with its base branch", status: pr[2] === "was merged" ? "Merged" : pr[2] === "was closed" ? "Closed" : "Conflicts" };
 
   const action = event.replace(/ (?:Settled|It has been settled since)\.$/, "");
-  if (/^ finished(?:\.|: ".*")$/.test(action)) return { ...thread, status: "Finished", routine: true };
-  if (/^ finished its turn\.( It ended with: ".*")?$/.test(action)) return { ...thread, status: "Finished" };
-  const failure = /^ failed(?:\.|: "(.*)")$/.exec(action);
-  if (failure) return { ...thread, status: "Failed", warning: true, error: failure[1] };
+  if (/^ finished(?:\.|: "\d+")$/.test(action)) return { ...thread, status: "Finished", routine: true };
+  if (/^ finished its turn\.( It ended with: "\d+")?$/.test(action)) return { ...thread, status: "Finished" };
+  const failure = /^ failed(?:\.|: "(\d+)")$/.exec(action);
+  if (failure) return { ...thread, status: "Failed", warning: true, error: fields[Number(failure[1])] };
   if (action === " stopped.") return { ...thread, status: "Stopped", routine: true };
   if (action === " was stopped partway through its turn.") return { ...thread, status: "Stopped" };
   return null;

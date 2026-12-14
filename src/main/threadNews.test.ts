@@ -27,10 +27,31 @@ describe("Timeline watch notes", () => {
     expect(visible[1].title).toBe("#1 verified");
   });
 
+  it("round trips quoted fields without reading their contents as events or PR metadata", () => {
+    const text = 'C:\\build " (another) finished. Linked PRs: "0"';
+    const link = { kind: "github-pr" as const, ref: "a/b#3", title: text, url: "https://github.com/a/b/pull/3" };
+    const worker = { id: "real", title: text, links: [link] };
+    const question = watchLine(worker, { kind: "question", approvalId: "q", question: text }, text);
+    const conflict = watchLine(worker, { kind: "pr", ref: link.ref, change: "conflicts" }, text);
+    const updates = parseThreadNews(watchNote([question, conflict]))!;
+    expect(updates[0]).toMatchObject({ status: "Needs answer", request: text });
+    expect(updates[1]).toMatchObject({ status: "Conflicts" });
+    for (const update of updates) {
+      expect(update).toMatchObject({ title: text, project: text, id: "real", pr: `"${text}" [a/b#3](${link.url})` });
+    }
+    expect(parseThreadNews(watchNote([question.replace("build", "\\x")]))).toBeNull();
+  });
+
+  it("keeps legacy failures with a false linked PR label in full, including repeats", () => {
+    const line = 'In "demo", thread "Build" (other) finished. Linked PRs: "ok" (real) failed: "Bad input. Linked PRs: none" Linked PRs: "Fix" [a/b#3](https://github.com/a/b/pull/3).';
+    const note = addToWatchNote(watchNote([line]), [line])!;
+    expect(parseThreadNews(note)).toBeNull();
+    expect(note.split(line)).toHaveLength(3);
+  });
+
   it("keeps ambiguous thread boundaries in full without suppressing requests or failures", () => {
-    const worker = { id: "real", title: 'Build" (other) finished: "ok' };
-    const failed = watchLine(worker, { kind: "failed", error: "lint" });
-    const question = watchLine(worker, { kind: "question", approvalId: "q", question: "Continue?" });
+    const failed = '"Build" (other) finished: "ok" (real) failed: "lint"';
+    const question = '"Build" (other) finished: "ok" (real) asks q: "Continue?"';
     const text = watchNote([failed, failed, question]);
     expect(text.split(failed)).toHaveLength(3);
     expect(text).toContain(question);
