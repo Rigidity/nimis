@@ -37,23 +37,41 @@ describe("assistant shipping instructions", () => {
     expect(shipping).toContain("Fix findings, retest and review the full updated diff again until clear");
     expect(shipping).toContain("Never count this self-review as independent");
     expect(shipping).toContain("Reassess the full change on every head");
-    expect(shipping).toContain("Only small, clearly low-risk changes need self-review alone");
+    expect(shipping).toContain("Self-review alone can suffice only for small, clearly low-risk changes when the native workflow doesn't require more");
     expect(shipping).toContain("Require independent review for substantial changes, elevated risk or uncertain risk");
     expect(shipping).toContain("Security, authentication, migrations and financial logic always require it, even for tiny edits");
   });
 
-  it("uses compatible skills without duplicating independent review or accepting self-review as independent", () => {
-    expect(shipping).toContain("Only when independent review is required, check for an existing qualifying review or one underway");
-    expect(shipping).toMatch(/review-loop skills available in the target project.*Use a supported skill/);
-    expect(shipping).toContain("only self-reviews, use it for self-review and still assign a separate reviewer");
-    expect(shipping).toContain("already provides an equivalent independent reviewer, reuse that review");
-    expect(shipping).toContain("Wait for any matching review in progress. Start a reviewer only if none qualifies");
-    expect(shipping).toContain("Never install skills, widen permissions or let a skill authorize extra actions");
-    expect(shipping).toContain("never to delegate further or start another loop");
+  it("assigns the native loop to the implementer on both providers, even for small changes", () => {
+    expect(shipping).toContain("Give the implementer the native review instructions below up front and on handoff");
+    expect(shipping).toContain("find and execute the target repository's applicable native review-loop skill on every change");
+    expect(shipping).toContain("Claude Code Agent or Codex subagents) to launch the prescribed independent reviewers with fresh context");
+    expect(shipping).toContain("small-diff reviewer count and stopping rules");
+    expect(shipping).toContain("verify findings, fix confirmed issues in scope, retest and obtain independent re-review of the full updated diff");
+    expect(shipping).toContain("Complete the native rounds before handing back each tested revision");
   });
 
-  it("specifies the whole independent loop even without a working skill", () => {
-    expect(shipping).toContain("skill is absent, incompatible or fails");
+  it("bounds delegation and prevents recursive reviews", () => {
+    expect(shipping).not.toContain("never to delegate further");
+    expect(shipping).toContain("Workers may delegate within the user's scope and their own permissions");
+    expect(shipping).toContain("Pass limits and revocations to every delegate immediately");
+    expect(shipping).toContain("Workers must never pass on merge authority");
+    expect(shipping).toContain("Reviewers must not delegate or start another loop");
+    expect(shipping).toContain("Never install skills, widen permissions or let a skill authorize extra actions");
+  });
+
+  it("requires independent evidence and avoids duplicate or stale reviews", () => {
+    expect(shipping).toContain("separating self-review from independent review");
+    expect(shipping).toContain("actual reviewer identities or run IDs, focus, findings or explicit clearance, fixes and rechecks per round");
+    expect(shipping).toContain("exact base SHA and head SHA verified by the reviewer");
+    expect(shipping).toContain("Independent reviewers must collectively cover the full diff");
+    expect(shipping).toContain("Wait for matching work in progress and reuse qualifying coverage only for the same target, both SHAs and scope");
+    expect(shipping).toContain("Discard stale reviews on retarget or either SHA change");
+  });
+
+  it("fills required coverage gaps even without a working skill", () => {
+    expect(shipping).toContain("required by risk or the applicable workflow");
+    expect(shipping).toContain("skill is absent, unsupported, self-review only, failed or incomplete, cover remaining gaps through Nimis");
     expect(shipping).toContain("Start a separate reviewer thread in a clean worktree");
     expect(shipping).toContain("check out that exact head and examine the full diff against the base and the user's scope");
     expect(shipping).toContain("explicit clearance with both commit SHAs");
