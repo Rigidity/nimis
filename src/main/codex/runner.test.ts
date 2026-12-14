@@ -803,6 +803,7 @@ describe("a Codex thread in the backend", () => {
     expect(await deny("fileChange", "leave the file alone")).toEqual({ decision: "decline" });
     expect(await deny("permissions", "stay offline")).toEqual({ permissions: {}, scope: "turn" });
     expect(server.count("turn/steer")).toBe(3);
+    expect(await deny("commandExecution", 42 as unknown as string)).toEqual({ decision: "decline" });
     await deny("commandExecution");
     await deny("fileChange", "  ");
     await deny("permissions", "stale", "turn-b");

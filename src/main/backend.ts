@@ -4019,7 +4019,7 @@ export class Backend {
     const pending = this.approvals.get(id);
     // Allowing a question without its answers would run it with none; it's answered with answerQuestion.
     if (allow && pending && questionsIn(pending.request.toolName, pending.request.input)) throw new Error("Answer this question rather than allowing it.");
-    this.settleApproval(id, allow, message, true);
+    this.settleApproval(id, allow, typeof message === "string" ? message : undefined, true);
   }
 
   /**
