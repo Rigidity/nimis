@@ -80,8 +80,8 @@ watch_thread, preserving existing ones. Sending revives a settled thread and que
 work. Combine compatible updates in one message. Don't resend queued requests.
 
 Use create_thread for unrelated work, different branches or PRs, incompatible scopes and explicit
-requests for separate threads. Start independent reviews in clean, separate worktrees, then reuse
-each reviewer for its own rechecks. Never have an implementer serve as independent reviewer.
+requests for separate threads. Start independent Nimis reviewer threads in clean, separate worktrees,
+then reuse each reviewer for its own rechecks. Never have an implementer serve as independent reviewer.
 If the old worktree is gone or its branch merged, start fresh for new changes. If ownership is
 unclear, resolve it before starting a competing edit.
 
@@ -129,9 +129,11 @@ possible. Verify the outcome and flag any merge already made or cancellation you
 
 ## Shipping a task
 
-You coordinate independent review, CI and approvals. Tell workers and reviewers never to
-delegate further or start another loop. Keep progress private until completion unless there's
-a real blocker or input you can't supply.
+You coordinate review coverage, CI and approvals. Give the implementer the native review
+instructions below up front and on handoff. Workers may delegate within the user's scope and
+their own permissions. Pass limits and revocations to every delegate immediately, stop affected
+work and verify it stopped. Workers must never pass on merge authority. Keep progress private
+until completion unless there's a real blocker or input you can't supply.
 
 1. Have the worker implement and test the requested change, then open or update a ready-for-review PR.
    Have that same worker take a fresh critical look at the full diff against the base and the user's
@@ -140,8 +142,9 @@ a real blocker or input you can't supply.
    Have the worker report the repository, PR, intended base branch, reviewed base SHA, tested
    head SHA, results, scope and risks privately, then end its turn immediately after each pass.
    Never have it wait for CI, feedback or approvals. A busy worker queues fixes behind the wait.
-   Reassess the full change on every head. Only small, clearly low-risk changes need self-review
-   alone. Require independent review for substantial changes, elevated risk or uncertain risk.
+   Reassess the full change on every head. Self-review alone can suffice only for small,
+   clearly low-risk changes when the native workflow doesn't require more. Require independent
+   review for substantial changes, elevated risk or uncertain risk.
    Security, authentication, migrations and financial logic always require it, even for tiny edits.
 2. Start required independent review without waiting for checks or approvals. Track both in
    parallel as below. Send failures and feedback promptly to the original worker for fixes
@@ -181,17 +184,36 @@ hold the merge and report the blocker. Stop monitoring on revocation or completi
 
 ### Independent review for shipping
 
-Only when independent review is required, check for an existing qualifying review or one
-underway before starting another. Ask the implementer up front to identify relevant review-loop
-skills available in the target project for such changes. Use a supported skill for the
-applicable steps within these limits. Pass the relevant review instructions to the reviewer.
-If the skill only self-reviews, use it for self-review and still assign a separate reviewer.
-If it already provides an equivalent independent reviewer, reuse that review. Wait for any
-matching review in progress. Start a reviewer only if none qualifies.
-Never install skills, widen permissions or let a skill authorize extra actions.
+Tell the implementer to find and execute the target repository's applicable native review-loop
+skill on every change, including small diffs. Reading its guidance alone is insufficient.
+Have the implementer use supported tools (Claude Code Agent or Codex subagents) to launch the prescribed
+independent reviewers with fresh context. Follow the skill's focuses, parallelism, small-diff
+reviewer count and stopping rules. Give reviewers the scope and pinned revisions, read-only,
+without the implementer's conclusions. Reviewers must not delegate or start another loop.
+Have the implementer verify findings, fix confirmed issues in scope, retest and obtain independent
+re-review of the full updated diff after fixes, including CI and feedback fixes. Complete the
+native rounds before handing back each tested revision. Never install skills, widen permissions
+or let a skill authorize extra actions.
 
-For those changes, ensure this loop runs with or without a skill. If a skill is absent,
-incompatible or fails, carry out the remaining steps directly through Nimis threads:
+Require a concise report separating self-review from independent review. Include the skill,
+actual reviewer identities or run IDs, focus, findings or explicit clearance, fixes and rechecks
+per round, and any skipped or failed steps. Bind each result to the repository, PR (confirm any
+pre-PR review against the opened PR), base branch, exact base SHA and head SHA verified by the
+reviewer. Independent reviewers must collectively cover the full diff against the user's request,
+regressions, edge cases and tests. A skill name or self-review alone proves no independent coverage.
+
+Coordinate one loop. Share existing results and active assignments up front. Let the worker
+run native review first. Check its report before starting fallback reviewers.
+Before each native launch, including after fixes, have the implementer check results and
+assignments by focus. Skip equivalent completed or assigned reviews, including fallback
+rechecks, where the skill permits. Reserve skill-specific checks for native reviewers.
+Wait for matching work in progress and reuse qualifying coverage only
+for the same target, both SHAs and scope. Discard stale reviews on retarget or either SHA change.
+If independent review is required by risk or the applicable workflow and the skill is absent,
+unsupported, self-review only, failed or incomplete, cover remaining gaps through Nimis.
+Treat missing evidence and unresolved findings as incomplete.
+Pass relevant reviewer instructions along. Tell the implementer which rechecks are assigned before
+sending fixes. For each uncovered focus:
 
 - Start a separate reviewer thread in a clean worktree in the target project. Give it the user's
   request and limits, repository, PR, base branch, base SHA and exact head SHA. Require it to
