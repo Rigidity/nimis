@@ -2780,7 +2780,7 @@ function SettingsView({
               <SettingRow
                 id="collapse-tool-calls"
                 title="Collapse tool calls by default"
-                description="Select a tool call to show or hide its input and output. Calls that need approval open automatically."
+                description="Expand consecutive calls as a group, then select a call to see its input and output. Calls that need approval open automatically."
                 compact
               >
                 <Checkbox id="collapse-tool-calls" checked={draft.collapseToolCalls} onCheckedChange={(v) => set("collapseToolCalls", v === true)} />

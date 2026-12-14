@@ -33,6 +33,7 @@ import {
   currentTurnStart,
   isAgentTool,
   type Item,
+  newlyRevealedTools,
   placeApprovals,
   resumedLabel,
   type Subagent,
@@ -42,6 +43,7 @@ import {
   type ToolItem,
   toolCallOpen,
   toolCallState,
+  toolRuns,
   turnSpend,
 } from "./timelineItems";
 import { ToolImages } from "./ToolImages";
@@ -421,7 +423,20 @@ export const Timeline = memo(function Timeline({
   // Keep explicit choices for this thread view, even when an approval moves from a
   // standalone card to its tool row or a sub-agent panel remounts.
   const [toolOverrides, setToolOverrides] = useState(() => new Map<string, boolean>());
+  // Track disclosure by member so a growing run or a late approval splitting it keeps the
+  // user's choice. Opening a single call also keeps it visible if a second one arrives.
+  const [revealed, setRevealed] = useState(() => new Set<string>());
   const ctx = useMemo((): Ctx => {
+    function reveal(ids: string[], open: boolean) {
+      setRevealed((previous) => {
+        const next = new Set(previous);
+        for (const id of ids) {
+          if (open) next.add(id);
+          else next.delete(id);
+        }
+        return next;
+      });
+    }
     const placed = placeApprovals(timeline, approvals);
     // Once per change, not per row: the list and every card ask for these.
     const statuses = new Map(
@@ -437,7 +452,14 @@ export const Timeline = memo(function Timeline({
       timeline,
       collapseToolCalls,
       toolOverrides,
-      setToolOpen: (id, open) => setToolOverrides((previous) => new Map(previous).set(id, open)),
+      revealed,
+      reveal,
+      setToolOpen: (id, open) => {
+        setToolOverrides((previous) => new Map(previous).set(id, open));
+        // Closing a standalone call clears its preference before another call arrives.
+        // In a group the other members keep the separator open.
+        reveal([id], open);
+      },
       approvalFor: new Map(approvals.map((a) => [a.toolUseId, a])),
       approvalsOn: (agent) => placed.byAgent.get(agent.toolUseId) ?? [],
       statusOf: (agent) => statuses.get(agent) ?? "interrupted",
@@ -452,7 +474,7 @@ export const Timeline = memo(function Timeline({
       onOpenThread,
       onOpenLocal,
     };
-  }, [collapseToolCalls, toolOverrides, threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
+  }, [collapseToolCalls, toolOverrides, revealed, threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
 
   // The first row mounted. Opening a long thread used to build every message and tool call in it at
   // once, freezing the window for a second or more; only the latest rows go in at first, and the
@@ -586,6 +608,8 @@ type Ctx = {
   timeline: TimelineData;
   collapseToolCalls: boolean;
   toolOverrides: ReadonlyMap<string, boolean>;
+  revealed: ReadonlySet<string>;
+  reveal: (ids: string[], open: boolean) => void;
   setToolOpen: (id: string, open: boolean) => void;
   approvalFor: Map<string, ApprovalRequest>;
   /** Approvals to show on this sub-agent's card (see placeApprovals). */
@@ -608,6 +632,44 @@ type Ctx = {
   onOpenLocal: (url: string) => void;
   onOpenThread: (threadId: string) => void;
 };
+
+function ToolRow({ tools, live, ctx }: { tools: ToolItem[]; live: boolean; ctx: Ctx }) {
+  const renderCall = (tool: ToolItem) => {
+    const agent = isAgentTool(tool.name) ? ctx.timeline.agents.get(tool.id) : undefined;
+    if (agent) return <SubagentCard key={tool.key} agent={agent} ctx={ctx} />;
+    return <ToolCall key={tool.key} item={tool} approval={ctx.approvalFor.get(tool.id)} live={live} ctx={ctx} />;
+  };
+  const runs = ctx.collapseToolCalls && tools.length > 1 ? toolRuns(tools, ctx.approvalFor, live) : null;
+  useEffect(() => {
+    if (!runs || !ctx.revealed.size) return;
+    const added = newlyRevealedTools(runs, ctx.revealed);
+    if (added.length) ctx.reveal(added, true);
+  }, [runs, ctx]);
+  const rows = runs ? runs.flatMap((run) => {
+    if (run.length === 1) return [renderCall(run[0])];
+    const open = run.some((tool) => ctx.revealed.has(tool.id));
+    const running = run.filter((tool) => !tool.result).length;
+    const toggle = (
+      <button
+        key={`run-${run[0].key}`}
+        type="button"
+        aria-expanded={open}
+        className="flex min-h-8 w-full items-center gap-2 px-3 text-xs font-medium text-muted-foreground not-first:border-t hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset pointer-coarse:min-h-11"
+        onClick={() => ctx.reveal(run.map((tool) => tool.id), !open)}
+      >
+        <ChevronRight aria-hidden className={cn("size-3.5", open && "rotate-90")} />
+        {run.length} tool calls
+        {running > 0 && <span className="text-info">{running} running</span>}
+        <span className="h-px flex-1 bg-border" />
+      </button>
+    );
+    return open ? [toggle, ...run.map(renderCall)] : [toggle];
+  }) : tools.map(renderCall);
+
+  // A lone disclosure is a divider. Keep the card around individual calls.
+  const divider = runs?.length === 1 && rows.length === 1;
+  return <div className={cn("overflow-hidden rounded-lg", !divider && "border bg-card")}>{rows}</div>;
+}
 
 /**
  * The rows of a chat: the thread's own, or a sub-agent's. Rows after index `liveAfter` belong to a
@@ -664,15 +726,7 @@ const ItemList = memo(function ItemList({
         );
       }
       case "tools":
-        return (
-          <div key={item.key} className="overflow-hidden rounded-lg border bg-card">
-            {item.tools.map((t) => {
-              const agent = isAgentTool(t.name) ? ctx.timeline.agents.get(t.id) : undefined;
-              if (agent) return <SubagentCard key={t.key} agent={agent} ctx={ctx} />;
-              return <ToolCall key={t.key} item={t} approval={ctx.approvalFor.get(t.id)} live={liveAfter !== null && index > liveAfter} ctx={ctx} />;
-            })}
-          </div>
-        );
+        return <ToolRow key={item.key} tools={item.tools} live={liveAfter !== null && index > liveAfter} ctx={ctx} />;
       case "setup":
         return <SetupCard key={item.key} lines={item.lines} failed={item.failed} active={settingUp && item.key === lastSetupKey} />;
       case "linked":
