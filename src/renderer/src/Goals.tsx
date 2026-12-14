@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AssistantGoal, GoalAction, GoalProposal, GoalProposalReview, GoalInput } from "@shared/goals";
+import type { GoalGrant, GoalPolicy, AssistantGoal, GoalAction, GoalProposal, GoalProposalReview, GoalInput } from "@shared/goals";
 import { legacyAccess, PUBLISHING, type Publishing, workerCeiling } from "@shared/goals";
 import { permissionModeLabel, permissionWithin, PERMISSION_MODES, type PermissionMode, type Project, type Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
@@ -28,8 +28,69 @@ const publishingLabels = {
   deliver: "Hands-free PR through merge",
 };
 
+function AgentStarts({ grant, repos, assistant, ceiling, busy, save }: {
+  grant: GoalGrant; repos: Project[]; assistant: Thread; ceiling: PermissionMode;
+  busy: boolean; save: (policy: GoalPolicy | null) => void;
+}) {
+  const [draft, setDraft] = useState<GoalPolicy>();
+  const policy = grant.policy;
+  const project = repos.find(p => p.id === (draft ?? policy)?.projectId);
+  const target = project?.githubRepo ?? undefined;
+  if (policy) return <div className="grid gap-2 rounded-md border p-3">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <strong>Agent starts enabled</strong>
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => save(null)}>Revoke agent starts</Button>
+    </div>
+    <p>{policy.projectAgents ? "Assistant and project chats" : "Assistant only"} · {project?.name ?? "Project unavailable"} {policy.target} · {workerModeLabel(policy.permissionMode, assistant.provider)} · {publishingLabels[policy.publishing]}</p>
+    <p>Up to {policy.limit} workers, {policy.slots} parallel, {policy.minutes} minutes each. Revoking stops work started under this grant. Revoke before changing limits.</p>
+  </div>;
+  if (!draft) return <div className="flex flex-wrap items-center justify-between gap-2">
+    <span>Agent starts off</span>
+    <Button size="sm" variant="outline" disabled={busy || !repos.length} onClick={() => setDraft({
+      projectId: repos[0].id, permissionMode: "default", publishing: "local",
+      slots: 1, limit: 2, minutes: 30, projectAgents: false,
+    })}>Configure agent starts</Button>
+  </div>;
+  const invalid = (draft.publishing !== "local" && !target) || !permissionWithin(draft.permissionMode, ceiling);
+  return <div className="grid gap-3 rounded-md border p-3">
+    <strong>Allow starts from ordinary chat</strong>
+    <p>Trust the assistant to decide when you ask to start a goal. It can start one paid goal per direct message in an idle chat, including a pending proposal, without asking again.</p>
+    <label>Authorized project
+      <OptionSelect label="Authorized project" value={draft.projectId} options={repos.map(p => ({ value: p.id, label: p.name }))}
+        onChange={projectId => setDraft({ ...draft, projectId, publishing: "local" })} />
+    </label>
+    <p className="break-all text-muted-foreground">{project?.path} {target}</p>
+    <label className="flex items-center gap-2"><Checkbox checked={draft.projectAgents} onCheckedChange={v => setDraft({ ...draft, projectAgents: v === true })} />Also trust agents in this project’s chats</label>
+    <div className="grid gap-3 sm:grid-cols-2">
+      <div>Worker permissions
+        <OptionSelect label="Agent worker permissions" value={draft.permissionMode} onChange={permissionMode => setDraft({ ...draft, permissionMode })}
+          options={PERMISSION_MODES.filter(m => m.value === draft.permissionMode || (m.value !== "plan" && permissionWithin(m.value, ceiling)))
+            .map(({ value }) => ({ value, label: workerModeLabel(value, assistant.provider) }))} />
+      </div>
+      <div>Publishing ceiling
+        <OptionSelect label="Publishing ceiling" value={draft.publishing} onChange={publishing => setDraft({ ...draft, publishing })}
+          options={PUBLISHING.map(value => ({ value, label: publishingLabels[value] }))} />
+      </div>
+    </div>
+    <div className="grid grid-cols-3 gap-2">
+      {(["slots", "limit", "minutes"] as const).map((key, i) => <label key={key}>{["Parallel", "Total", "Minutes each"][i]}
+        <Input type="number" min={1} max={[6, 50, 120][i]} value={draft[key] || ""} onChange={e => setDraft({ ...draft, [key]: Number(e.target.value) })} />
+      </label>)}
+    </div>
+    {draft.permissionMode === "bypassPermissions" && <p className="text-warning">Bypass allows commands outside the worktree without approval.</p>}
+    {draft.publishing === "deliver" && <p className="text-warning">Workers may merge their own PRs after tests, independent review, checks and required approvals.</p>}
+    <p>Publishing limits are instructions. They do not restrict shell access. New goals replace finished reports. Native continuation and progress updates stay off.</p>
+    {invalid && <p role="alert">Check worker permissions and select a GitHub project for publishing.</p>}
+    <div className="flex justify-end gap-2">
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => setDraft(undefined)}>Back</Button>
+      <Button size="sm" disabled={busy || invalid || !project} onClick={() => save({ ...draft, target })}>Enable agent starts</Button>
+    </div>
+  </div>;
+}
+
 export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultMode: PermissionMode; assistant: Thread; projects: Project[]; open: (id: string) => void }) {
   const repos = projects.filter(p => !p.assistant);
+  const [grant, setGrant] = useState<GoalGrant>();
   const [goal, setGoal] = useState<AssistantGoal | null>();
   const [proposal, setProposal] = useState<GoalProposal | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -87,8 +148,9 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
   const request = useRef(0);
   const refresh = useCallback(async () => {
     const seq = ++request.current;
-    const [report, draft] = await Promise.all([window.nimis.getGoal(), window.nimis.getGoalProposal()]);
+    const [report, draft, authorization] = await Promise.all([window.nimis.getGoal(), window.nimis.getGoalProposal(), window.nimis.getGoalGrant()]);
     if (seq === request.current) {
+      setGrant(authorization);
       setGoal(report);
       setProposal(draft);
     }
@@ -127,7 +189,8 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
   const active = goal?.state === "active";
   const ended = goal && (goal.state === "cancelled" || goal.state === "exhausted");
   const done = goal?.state === "exhausted" && goal.jobs.every(j => j.state === "verified" || j.state === "excluded");
-  const editable = goal && (goal.state === "paused" || goal.state === "exhausted");
+  const revoked = goal?.grantRevision && goal.grantRevision !== grant?.revision;
+  const editable = !revoked && goal && (goal.state === "paused" || goal.state === "exhausted");
   const label = (key: number) => goal?.general ? goal.general.tasks[key - 1] ?? "Outcome" : "#" + key;
   return (
     <Card className="gap-3 p-4 text-sm">
@@ -135,12 +198,16 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
         <h3 ref={heading} className="mr-auto scroll-mt-20 font-medium">Assistant goal</h3>
         {goal && !editing && <span className="text-muted-foreground capitalize">{done ? "Done" : goal.state}</span>}
         {goal && !editing && !ended && <>
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => control(active ? "pause" : "resume")}>{active ? "Pause" : "Resume"}</Button>
+          <Button size="sm" variant="outline" disabled={busy || (!!revoked && !active)} onClick={() => control(active ? "pause" : "resume")}>{active ? "Pause" : "Resume"}</Button>
           <Button size="sm" variant="outline" disabled={busy} onClick={() => control("cancel")}>Cancel goal</Button>
         </>}
         {(!goal || ended) && !editing && <Button size="sm" variant="outline" onClick={() => edit()}>New goal</Button>}
         {editable && !editing && <Button size="sm" variant="outline" onClick={() => edit(goal, goal.id)}>Edit goal</Button>}
       </div>
+      {grant && (!editing || grant.policy) && <AgentStarts key={grant.revision} grant={grant} repos={repos} busy={busy}
+        assistant={assistant} ceiling={workerCeiling(defaultMode, assistant.permissionMode)}
+        save={policy => void run(() => window.nimis.setGoalGrant(policy, grant.revision))} />}
+      {revoked && !ended && <p role="alert">Agent authorization revoked. Cancel this goal to start a new one.</p>}
       {!editing && <p className="text-muted-foreground">Start one worker from an idle chat with <code>/goal owner/repo default local 30 outcome</code>. Use the project’s thread or the assistant. The number is minutes. Replace local with push, pr or deliver to allow more publishing. Deliver includes merge after independent review and passing checks. Publishing limits are instructions only. Send <code>/pause-goal</code> to stop. New input in the initiating project chat pauses delivery.</p>}
       {proposal && !editing && <div className="rounded-md border p-3">
         <p className="mb-2 break-words">Assistant proposal · {proposal.input.scope}</p>

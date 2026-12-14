@@ -1,7 +1,7 @@
 import type { ProviderId } from "./providers";
 import { leastPermissive, type PermissionMode } from "./types";
 
-// Only the human start form or a direct user command supplies access. Never part of a proposal.
+// Access comes from the user’s start form, command or standing grant. Never part of a proposal.
 export const PUBLISHING = ["local", "push", "pr", "deliver"] as const;
 export type Publishing = typeof PUBLISHING[number];
 export interface GoalAccess {
@@ -33,6 +33,15 @@ export interface GoalInput {
   native: boolean;
 }
 
+export interface GoalPolicy extends GoalAccess, Pick<GoalInput, "projectId" | "slots" | "limit" | "minutes"> {
+  projectAgents: boolean;
+}
+
+export interface GoalGrant {
+  revision: string;
+  policy: GoalPolicy | null;
+}
+
 export interface GoalJob {
   /** Issue number for backlogs, stable one-based task position otherwise. */
   issue: number;
@@ -50,6 +59,8 @@ export interface AssistantGoal extends GoalInput {
   owner: string;
   /** Project thread that consumed the direct command, if distinct from the assistant. */
   requestedBy?: string;
+  /** Revoking this standing grant stops its assignments and prevents resume. */
+  grantRevision?: string;
   provider: ProviderId;
   model: string | null;
   state: "active" | "paused" | "cancelled" | "exhausted";

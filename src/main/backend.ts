@@ -60,7 +60,7 @@ import {
 import { forkPoints } from "@shared/forks";
 import { publicLink, type StoredQueuedMessage, type Store, type ThreadWatch } from "./db";
 import type { WakeRequest, WakeResult } from "./wake";
-import { Goals, assignment, directGoal, goalControllers, matchesGoalOrigin, workerInstructions } from "./goals";
+import { type AgentStart, type GoalTurn, Goals, assignment, directGoal, goalControllers, matchesGoalOrigin, workerInstructions } from "./goals";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
 import {
@@ -590,6 +590,7 @@ export class Backend {
   private pending = new Map<string, (Pick<Unanswered, "uuid" | "userMessages"> & {
     restartRequested?: "available" | "claimed";
     goalRequest?: GoalRequest;
+    goalTurn?: GoalTurn;
     startedGoal?: string;
     assignment?: string;
   })[]>();
@@ -2479,7 +2480,10 @@ export class Backend {
 
   /** Only direct UI input can authorize a restart. Schedules can also send without a fromThread. */
   sendUserMessage(threadId: string, text: string, uploads?: AttachmentUpload[]): void | Promise<void> {
-    for (const message of this.pending.get(threadId) ?? []) delete message.goalRequest;
+    for (const message of this.pending.get(threadId) ?? []) {
+      delete message.goalRequest;
+      delete message.goalTurn;
+    }
     const goal = this.goals.current;
     const controller = goal && goalControllers(goal).includes(threadId);
     if (text.trim() === "/pause-goal") {
@@ -2517,18 +2521,30 @@ export class Backend {
       { unsnooze: true, direct: true, goalRequest: request });
   }
 
-  startRequestedGoal(id: string) {
+  agentGoalContext(id: string) {
+    const turn = this.pending.get(id)?.[0]?.goalTurn;
+    if (!turn || turn.grantRevision !== this.goals.grant.revision) return;
+    const { policy } = this.goals.grant;
+    const draft = this.goals.proposal;
+    return { policy, proposal: draft && draft.revision === turn.proposalRevision &&
+      draft.input.projectId === policy?.projectId && !draft.changeId ? draft : null };
+  }
+
+  startRequestedGoal(id: string, args: AgentStart = {}) {
     const pending = this.pending.get(id);
     const message = pending?.length === 1 ? pending[0] : undefined;
     const request = message?.goalRequest;
     const caller = this.mustThread(id);
-    if (!message || !request || this.quitting || this.interrupted.has(id) || this.deleting.has(id) ||
+    const turn = message?.goalTurn;
+    if (!message || (!request && !turn) || this.quitting || this.interrupted.has(id) || this.deleting.has(id) ||
         caller.status !== "running" || this.goals.worker(id) || this.store.listQueue(id).length ||
-        (!caller.assistant && caller.projectId !== request.projectId) ||
-        !permissionWithin(request.access.permissionMode, caller.permissionMode))
-      throw new Error("No matching direct /goal request within this thread’s permissions.");
+        (request && ((!caller.assistant && caller.projectId !== request.projectId) ||
+        !permissionWithin(request.access.permissionMode, caller.permissionMode))))
+      throw new Error("No matching direct user turn within this thread’s permissions.");
     delete message.goalRequest;
-    this.goals.start({
+    delete message.goalTurn;
+    if (turn) this.goals.startForAgent(caller, turn, args);
+    else if (request) this.goals.start({
       projectId: request.projectId, repo: "", scope: request.outcome, issues: [], exclude: [],
       general: { constraints: "Only the requested work in this repository.", criteria: "Verify the outcome and report tests and evidence.", tasks: [] },
       slots: 1, limit: 1, minutes: request.minutes, native: false,
@@ -2601,11 +2617,16 @@ export class Backend {
     // Only immediate delivery can authorize this turn. Never persist permission in a queue or transcript.
     const explicit = how.direct && thread.assistant && thread.status === "idle" && !attachments.length
       && /^relaunch nimis$/i.test(trimmed) && this.getSettings().relaunchPolicy === "assistant";
+    const goalTurn = how.direct && !how.goalRequest && !explicit && thread.status === "idle" &&
+      !this.resumes.has(threadId) && !this.handoffs.has(threadId) && !this.hasActiveTasks(threadId) &&
+      !this.store.listQueue(threadId).length && !attachments.length && !trimmed.startsWith("/")
+      ? this.goals.agentTurn(thread) : undefined;
     const uuid = this.sendNow(threadId, trimmed, attachments);
     const pending = this.pending.get(threadId);
     if (pending?.length === 1 && pending[0].uuid === uuid) {
       if (explicit) pending[0].restartRequested = "available";
       if (how.goalRequest) pending[0].goalRequest = how.goalRequest;
+      if (goalTurn) pending[0].goalTurn = goalTurn;
     }
     return uuid;
   }
@@ -3071,6 +3092,8 @@ export class Backend {
           // The relaunch tool asks the user itself, once it knows what it would relaunch into (see relaunchApp).
           // Only a guarded completion request can run without an ordinary cleanup prompt.
           (toolName === RELAUNCH_TOOL && !safetyCheck) ||
+          (toolName === "mcp__nimis__start_goal" && !agentId && !safetyCheck && !userOnly &&
+            !!this.agentGoalContext(threadId) && this.store.getThread(threadId)?.permissionMode !== "plan") ||
           (thread.assistant && toolName === COMPLETE_WORKER_TOOL && !agentId && !safetyCheck && !userOnly && this.store.getThread(threadId)?.permissionMode !== "plan")
             ? Promise.resolve({ allow: true, input })
             : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly || !!this.goals.worker(threadId)),
@@ -3612,6 +3635,7 @@ export class Backend {
   async interruptThread(threadId: string, fromThread?: string): Promise<void> {
     for (const message of this.pending.get(threadId) ?? []) {
       delete message.restartRequested;
+      delete message.goalTurn;
       delete message.goalRequest;
     }
     const stoppingGoal = this.goals.stopOwned(threadId);

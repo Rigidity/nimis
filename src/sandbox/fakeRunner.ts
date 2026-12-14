@@ -612,6 +612,13 @@ export class FakeRunner implements AgentRunner {
         }
         await wait(300);
         this.assistant([{ type: "text", text: "Approved." }]);
+      } else if (lower.trim() === "please start the proposed goal") {
+        const context = await this.hooks.nimis.call("current_thread", {});
+        const proposal = JSON.parse(context.content[0].text).agentGoals?.proposal;
+        const input = { proposalRevision: proposal?.revision };
+        const id = `toolu_${randomUUID().slice(0, 8)}`;
+        this.assistant([{ type: "tool_use", id, name: "mcp__nimis__start_goal", input }]);
+        await callTool(id, "mcp__nimis__start_goal", input, () => this.hooks.nimis.call("start_goal", input));
       } else if (lower.startsWith("call start_goal once")) {
         const id = `toolu_${randomUUID().slice(0, 8)}`;
         this.assistant([{ type: "tool_use", id, name: "mcp__nimis__start_goal", input: {} }]);
