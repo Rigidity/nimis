@@ -180,6 +180,12 @@ describe("linksInUserText", () => {
     ]) {
       expect(refs(text).map((r) => r.split(" ").at(-1)), text).toEqual(["reviewing"]);
     }
+    // A PR named twice is still one PR, and one asked about by name is reviewing wherever else it's named.
+    expect(refs("https://github.com/acme/app/pull/6 is up. Can you review acme/app#6?")).toEqual(["github-pr acme/app#6 reviewing"]);
+    expect(refs("https://github.com/acme/app/pull/5 and https://github.com/acme/app/pull/6 are up. Can you review PR #6?")).toEqual([
+      "github-pr acme/app#5 implementing",
+      "github-pr acme/app#6 reviewing",
+    ]);
     // With several, asking in none of their sentences is about them all.
     expect(refs("Please review these:\n\nhttps://github.com/acme/app/pull/5\n\nhttps://github.com/acme/app/pull/6")).toEqual([
       "github-pr acme/app#5 reviewing",

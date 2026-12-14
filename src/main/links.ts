@@ -256,10 +256,12 @@ export function linksInUserText(text: string, ctx: LinkContext): Detection {
       for (const n of m[1].matchAll(SHORT_REF_NUMBER)) push(m.index, { ...githubLink(ctx.repo, "github-issue", n[1]), role: "implementing" });
     }
   }
-  // "Can you review?\n<a PR>": with one PR, the message is about it. With several, a review asked for
-  // in one's sentence is about that one; asked for in none of theirs, it's about them all.
-  const near = prs.length > 1 ? prs.filter((p) => reviewNear(p.at)) : [];
-  for (const p of near.length ? near : reviewAnywhere ? prs : []) p.link.role = "reviewing";
+  // "Can you review?\n<a PR>": with one PR (however often it's named), the message is about it. With
+  // several, a review asked for in a sentence naming one is about that one; asked for in none of
+  // theirs, it's about them all.
+  const refs = new Set(prs.map((p) => p.link.ref.toLowerCase()));
+  const near = new Set(refs.size > 1 ? prs.filter((p) => reviewNear(p.at)).map((p) => p.link.ref.toLowerCase()) : []);
+  for (const p of prs) if (near.size ? near.has(p.link.ref.toLowerCase()) : reviewAnywhere) p.link.role = "reviewing";
   if (site) {
     // A key-shaped label ("finding SC-7") isn't a ticket. Only projects the user works in count.
     const projects = new Set(ctx.jiraProjects);
