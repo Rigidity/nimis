@@ -1452,6 +1452,7 @@ const Composer = memo(function Composer({
   placeholder,
   textareaRef,
   voice,
+  assistant,
   snippets,
   dropZone,
   quotes,
@@ -1468,6 +1469,7 @@ const Composer = memo(function Composer({
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   /** Whether voice input is on in Settings. */
   voice: boolean;
+  assistant: boolean;
   /** The snippets offered in the thread's project. */
   snippets: PromptTemplate[];
   /** Where files can be dropped to attach them (see ComposerDropZone). */
@@ -1542,7 +1544,7 @@ const Composer = memo(function Composer({
         <PromptInputFooter>
           <ComposerOptions threadId={threadId} permissionMode={permissionMode} effort={effort} />
           <div className="flex shrink-0 items-center gap-1">
-            <VoiceInput enabled={voice} disabled={!canSend || guard.sending} context={{ threadId }} onText={insertIntoDraft(textareaRef, draft, setDraft)} />
+            <VoiceInput assistant={assistant} enabled={voice} disabled={!canSend || guard.sending} context={{ threadId }} onText={insertIntoDraft(textareaRef, draft, setDraft)} />
             <SnippetMenu snippets={snippets} onPick={insertSnippet} returnFocus={focusComposer} disabled={!canSend || guard.sending} />
             <AttachButton disabled={!canSend || guard.sending} />
             <ComposerSend threadId={threadId} busy={busy} canSend={canSend && !guard.sending} hasText={!!draft.trim() || quotes.length > 0} />
@@ -1946,6 +1948,7 @@ const ThreadView = memo(function ThreadView({
               canSend={canSend}
               placeholder={composerPlaceholder()}
               textareaRef={composer}
+              assistant={thread.assistant}
               voice={!!settings && settings.voiceModel !== "off"}
               snippets={snippets}
               dropZone={chat}

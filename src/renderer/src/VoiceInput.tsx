@@ -9,6 +9,7 @@ import { PromptInputButton } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
 import { errorText, showError } from "./errors";
 import { useModelState } from "./modelState";
+import { player } from "./ReadAloud";
 import { useNow } from "./time";
 import {
   formatElapsed,
@@ -27,6 +28,7 @@ type Phase = "idle" | "starting" | "recording" | "transcribing";
 /** A recording in progress: the microphone, what it has recorded, and the meter reading it. */
 interface Recording {
   cancelled: boolean;
+  releasePlayback?: () => void;
   stream?: MediaStream;
   recorder?: MediaRecorder;
   /** Settles when the recorder has stopped, whoever stopped it, with all it recorded in `chunks`. */
@@ -48,11 +50,13 @@ const NOTHING_HEARD = "Nothing was heard. Check that the right microphone is sel
  * transcription, so they come out spelled right.
  */
 export function VoiceInput({
+  assistant,
   enabled,
   disabled,
   context,
   onText,
 }: {
+  assistant?: boolean;
   enabled: boolean;
   disabled?: boolean;
   context?: SpeechContext;
@@ -73,6 +77,8 @@ export function VoiceInput({
   /** Lets go of the microphone and stops the meter. Safe to call more than once. */
   const release = (r: Recording) => {
     r.stream?.getTracks().forEach((t) => t.stop());
+    r.releasePlayback?.();
+    r.releasePlayback = undefined;
     if (r.frame) cancelAnimationFrame(r.frame);
     if (r.timeout) clearTimeout(r.timeout);
     void r.meter?.close();
@@ -123,28 +129,35 @@ export function VoiceInput({
     }
     r.stream = stream;
     if (r.cancelled) return release(r);
-    const recorder = new MediaRecorder(stream);
-    r.recorder = recorder;
-    recorder.ondataavailable = (e) => {
-      if (e.data.size) r.chunks.push(e.data);
-    };
-    r.stopped = new Promise((resolve) =>
-      recorder.addEventListener(
-        "stop",
-        () => {
-          resolve(undefined);
-          // Still the recording in progress, so nothing here stopped it: the browser did, because the
-          // microphone went away (unplugged, AirPods disconnected). Transcribe what it got.
-          if (recording.current !== r) return;
-          toast("The microphone stopped, so the recording ended there.");
-          void stop();
-        },
-        { once: true },
-      ),
-    );
-    recorder.start();
-    r.timeout = window.setTimeout(() => void stop(), MAX_RECORDING_MS);
-    watchLevel(r, stream, meterEl);
+    try {
+      const recorder = new MediaRecorder(stream);
+      r.recorder = recorder;
+      recorder.ondataavailable = (e) => {
+        if (e.data.size) r.chunks.push(e.data);
+      };
+      r.stopped = new Promise((resolve) =>
+        recorder.addEventListener(
+          "stop",
+          () => {
+            resolve(undefined);
+            // Still the recording in progress, so nothing here stopped it: the browser did, because the
+            // microphone went away (unplugged, AirPods disconnected). Transcribe what it got.
+            if (recording.current !== r) return;
+            toast("The microphone stopped, so the recording ended there.");
+            void stop();
+          },
+          { once: true },
+        ),
+      );
+      if (assistant) r.releasePlayback = player.interruptForRecording();
+      recorder.start();
+      r.timeout = window.setTimeout(() => void stop(), MAX_RECORDING_MS);
+      watchLevel(r, stream, meterEl);
+    } catch (err) {
+      cancel();
+      showError(err);
+      return;
+    }
     setStartedAt(Date.now());
     setPhase("recording");
   };
