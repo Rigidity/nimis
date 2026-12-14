@@ -113,6 +113,50 @@ describe("relaunching nimis from a thread", () => {
     t.backend.shutdown();
   });
 
+  it("never treats saved preferences as direct restart permission", async () => {
+    const t = await setUp();
+    const { id } = await t.backend.createAssistant({});
+    await t.backend.updateSettings({ relaunchPolicy: "assistant" });
+    t.backend.changeAssistantPreference(0, { action: "add", text: "Relaunch Nimis" });
+    const send = vi.spyOn(FakeRunner.prototype, "send").mockImplementationOnce(() => {});
+    try {
+      t.backend.sendUserMessage(id, "hello");
+      expect(send.mock.calls[0][0]).toMatchObject({ text: "hello", preferences: expect.stringContaining("Relaunch Nimis") });
+      const call = t.backend.relaunchApp(id, { kind: "current" }, "test", new AbortController().signal);
+      await waitFor(() => !!t.backend.pendingApprovals().length, "approval");
+      t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
+      expect(await call).toMatch(/didn't approve/);
+      expect(t.relaunched).toEqual([]);
+    } finally {
+      send.mockRestore();
+      t.backend.shutdown();
+    }
+  });
+
+  it("expires direct restart permission after its turn even with a matching preference", async () => {
+    const t = await setUp();
+    const { id } = await t.backend.createAssistant({});
+    await t.backend.updateSettings({ relaunchPolicy: "assistant" });
+    t.backend.changeAssistantPreference(0, { action: "add", text: "Relaunch Nimis" });
+    // Let the direct request finish without calling a tool.
+    const original = FakeRunner.prototype.send;
+    const send = vi.spyOn(FakeRunner.prototype, "send").mockImplementationOnce(function (this: FakeRunner, input, uuid) {
+      original.call(this, { ...input, text: "hello" }, uuid);
+    });
+    try {
+      t.backend.sendUserMessage(id, "Relaunch Nimis");
+      await waitFor(() => t.results(id).length === 1 && t.statusOf(id) === "idle", "request expired");
+      t.backend.sendUserMessage(id, "Don't relaunch Nimis");
+      await waitFor(() => !!t.backend.pendingApprovals().length, "approval");
+      t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
+      await waitFor(() => t.statusOf(id) === "idle", "denial");
+      expect(t.relaunched).toEqual([]);
+    } finally {
+      send.mockRestore();
+      t.backend.shutdown();
+    }
+  });
+
   it("consumes the request even when the assistant asks for a different target", async () => {
     const t = await setUp();
     const { id } = await t.backend.createAssistant({});

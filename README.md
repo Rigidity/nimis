@@ -135,6 +135,12 @@ The [browser sandbox guide](src/sandbox/README.md) lists fake agent triggers and
 
 The Electron backend lives in `src/main/`. The React UI in `src/renderer/` talks to it through `src/preload/`, with shared types in `src/shared/`.
 
+## Assistant preferences
+
+Use **Settings → Assistant → Personal preferences** to add, edit or delete up to 12 entries of 300 characters each. This global list lives in local SQLite. The assistant receives it as advisory context with its next message, including after restart or rotation. Current instructions take priority. Preferences never authorize actions. Keep secrets, temporary grants and task notes out of this list.
+
+Nimis leaves existing Markdown notes in place. The assistant is instructed to ignore old preferences there and retain task context and restrictions. Re-enter any preferences you want to keep in Settings. Deleting an entry changes future context but cannot erase earlier provider transcripts.
+
 ## Automatic assistant rotation
 
 In **Settings → Assistant**, choose a context threshold (75% by default) or Off. Only the assistant rotates. After a successful answer, nimis compares the latest request’s input tokens with the provider’s reported context window. Missing readings, compaction, queued work, background tasks, pending approvals and uncertain directions can defer rotation. A conservative check can keep a conversation with shipping or hold language on its current session until you use **New session**.

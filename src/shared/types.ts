@@ -1494,6 +1494,8 @@ export interface NimisApi {
   createAssistant(input: CreateAssistantInput): Promise<Thread>;
   /** Where the assistant's home folder goes unless the user picks another: next to the worktrees folder. */
   assistantFolder(): Promise<string>;
+  getAssistantPreferences(): Promise<import("./assistantPreferences").AssistantPreferences>;
+  changeAssistantPreference(revision: number, change: import("./assistantPreferences").PreferenceChange): Promise<import("./assistantPreferences").AssistantPreferences>;
   /**
    * Starts the assistant on a new session, with `model` (another provider's, to switch to it) or the
    * one it has. Its current session first brings its notes up to date (see Backend.startNewSession).

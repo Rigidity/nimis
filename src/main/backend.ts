@@ -111,6 +111,8 @@ import { isNimisNote } from "@shared/watchNote";
 import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
 import { ROTATION_PROMPT, continueConversation, readSummary, rotationInput } from "./rotation";
+import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
+import type { PreferenceChange } from "@shared/assistantPreferences";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText } from "@shared/speakable";
 import { addToWatchNote, isWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
@@ -2066,6 +2068,14 @@ export class Backend {
     }
   }
 
+  getAssistantPreferences() {
+    return readPreferences(this.store);
+  }
+
+  changeAssistantPreference(revision: number, change: PreferenceChange) {
+    return changePreference(this.store, revision, change);
+  }
+
   /** Where the assistant's home folder goes unless the user picks another (see defaultAssistantFolder). */
   assistantFolder(): string {
     return defaultAssistantFolder(this.getSettings().worktreesDir);
@@ -2829,7 +2839,10 @@ export class Backend {
     this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages }]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
-    runner.send(agentInput(text, attachments, this.images, threadId), uuid, steer ? "next" : undefined);
+    // Apply only at dispatch, after authorization checks and outside persisted user messages.
+    const input = agentInput(text, attachments, this.images, threadId);
+    if (currentThread.assistant && !isCompactCommand(text)) input.preferences = preferenceContext(this.store);
+    runner.send(input, uuid, steer ? "next" : undefined);
   }
 
   private onAgentEvent(threadId: string, event: AgentEvent): void {
