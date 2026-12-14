@@ -7,7 +7,7 @@ import type { RunnerHooks } from "./runner";
 import { COMPLETE_WORKER_TOOL, nimisMcp } from "./mcp";
 import { unchangedWorker } from "./git";
 
-async function setup() {
+async function setup(holdApproval = false) {
   const dir = tempDir();
   const { clone } = makeClone(dir);
   const t = await makeBackend(dir);
@@ -16,9 +16,14 @@ async function setup() {
   const { id } = await t.backend.createAssistant({});
   t.backend.sendMessage(id, "Hello");
   await waitFor(() => t.results(id).length === 1, "assistant ready");
-  const input = { projectId: project.id, prompt: "Explain this project", workspace: "worktree" as const };
+  const input = { projectId: project.id, prompt: holdApproval ? "slow report" : "Explain this project", workspace: "worktree" as const };
   const worker = await t.backend.createThread(input, id);
   const threadId = worker.id;
+  if (holdApproval) {
+    await waitFor(() => t.runners.length === 2, "worker session");
+    const { hooks } = t.runners[1] as unknown as { hooks: RunnerHooks };
+    void hooks.requestApproval("Bash", {}, "waiting", undefined, new AbortController().signal, "background");
+  }
   await waitFor(() => {
     const end = t.backend.getEvents(threadId).find(e => e.event.kind === "turn-end");
     return !!end && !!t.store.turnCommit(threadId, end.seq);
@@ -186,4 +191,13 @@ it("rejects a goal still awaiting review and active background work", async () =
   const { hooks } = t.runners[1] as unknown as { hooks: RunnerHooks };
   hooks.onEvent({ type: "record", event: { kind: "task", change: "started", taskId: "build", background: true } });
   expect((await t.confirm(token)).isError).toBe(true);
+});
+
+it("requires the worker to have finished without an approval still pending", async () => {
+  const t = await setup(true);
+  expect(t.current().status).toBe("awaiting-approval");
+  t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+  expect(t.current().status).toBe("idle");
+  t.backend.sendMessage(t.id, "slow report");
+  expect(await t.inspect()).toBeUndefined();
 });

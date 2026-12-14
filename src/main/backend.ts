@@ -5510,7 +5510,7 @@ export class Backend {
         || event.kind === "denied" || event.kind === "error" || (event.kind === "auto-answered" && !event.allowed)) {
         this.assignments.delete(threadId);
       } else if (event.kind === "turn-end") {
-        if (event.ok && !event.agent) this.assignments.set(threadId, seq);
+        if (event.ok && !event.agent && this.quietForSettlement(threadId)) this.assignments.set(threadId, seq);
         else this.assignments.delete(threadId);
       }
     }
