@@ -2104,12 +2104,15 @@ export class Backend {
     this.rotation = { id, controller: abort };
     let stage = "reading history";
     try {
+      // An older build can reset or rotate without clearing our checkpoint.
+      const boundary = previous?.seq ?? this.store.lastAssistantReset(id);
       let cursor = this.store.rotationCheckpoint(id);
+      if (cursor && cursor.seq <= boundary) cursor = null;
       let summary: string | null = null;
       // Limit usage per attempt. The next eligible answer resumes any saved
       // prefix, including after a provider compaction or app restart.
       for (let call = 0; call < 4; call++) {
-        const events = this.store.rotationEvents(id, cursor?.seq ?? previous?.seq ?? this.store.lastAssistantReset(id), seq);
+        const events = this.store.rotationEvents(id, cursor?.seq ?? boundary, seq);
         const page = rotationPage(events, cursor?.summary ?? previous?.summary, this.assistantWatches(id), seq, cursor?.openQuestion);
         if (typeof page === "string") return defer(page);
         const final = page.through === seq;

@@ -1,4 +1,5 @@
-import { replyText, type StoredEvent } from "@shared/types";
+import { parseSenderNote } from "@shared/threadRefs";
+import { isCompactCommand, replyText, type StoredEvent } from "@shared/types";
 import { isNimisNote, NIMIS_NOTE, watchNoteLines } from "@shared/watchNote";
 
 // A separate, ephemeral call. No turn on the assistant, access to its tools,
@@ -40,7 +41,7 @@ function eventMessages({ event }: StoredEvent) {
     // The fixed watch footer itself says "no". Check every variable line.
     const text = watchNoteLines(event.text)?.join("\n") ?? event.text;
     if (sensitive.test(text)) return "sensitive direction";
-    messages.push({ role: isNimisNote(event.text) ? "notification" : "message", text });
+    messages.push({ role: isNimisNote(event.text) || parseSenderNote(event.text) ? "notification" : "message", text });
   } else if (event.kind === "reply" && !event.agent) {
     for (const block of event.blocks) {
       if (block.type !== "tool") continue;
@@ -56,7 +57,7 @@ function eventMessages({ event }: StoredEvent) {
 
 // Count the serialized envelope and escaping exactly. Never truncate a message
 // or advance the cursor past data that was excluded from a summary.
-export function rotationPage(events: StoredEvent[], previous: string | undefined, watching: unknown, end: number, priorQuestion = false) {
+export function rotationPage(events: Iterable<StoredEvent>, previous: string | undefined, watching: unknown, end: number, priorQuestion = false) {
   const messages = [];
   let size = JSON.stringify({ previous, messages: [], watching }).length;
   let through = 0;
@@ -70,10 +71,13 @@ export function rotationPage(events: StoredEvent[], previous: string | undefined
     through = entry.seq;
   }
   if (!through) return "oversized event or watch list";
-  const last = messages.at(-1);
-  // A page boundary may separate a question from its answer. Empty events
-  // don't answer it, even if they make up the entire next page.
-  const openQuestion = last ? last.role === "assistant" && last.text.trimEnd().endsWith("?") : priorQuestion;
+  // A question can span pages. Only a user message could supply an answer.
+  // The final model check must still defer if the answer is unclear.
+  let openQuestion = priorQuestion;
+  for (const message of messages) {
+    if (message.role === "message" && !isCompactCommand(message.text)) openQuestion = false;
+    if (message.role === "assistant" && message.text.trimEnd().endsWith("?")) openQuestion = true;
+  }
   if (through === end && openQuestion) return "open question";
   if (!messages.length && !previous && through === end) return "empty history";
   return { through, openQuestion, input: JSON.stringify({ previous, messages, watching }) };

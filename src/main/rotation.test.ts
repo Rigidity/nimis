@@ -5,7 +5,8 @@ import { liveClaudeEvents } from "./claude/events";
 import { CodexEvents } from "./codex/events";
 import { nimisMcp } from "./mcp";
 import { watchNote } from "@shared/watchNote";
-import { rotationPage } from "./rotation";
+import { withSenderNote } from "@shared/threadRefs";
+import { CHECKPOINT_PROMPT, ROTATION_PROMPT, rotationPage } from "./rotation";
 import type { Titler } from "./titler";
 
 function deferred<T>() {
@@ -58,16 +59,21 @@ describe("automatic assistant rotation", () => {
 
     const u = await setup(t.dir);
     const final = deferred<typeof safe>();
-    u.complete.mockResolvedValueOnce(safe).mockReturnValueOnce(final.promise);
+    const answer = { ...JSON.parse(safe.text), work: "Check the catalog index" };
+    const question = { ...JSON.parse(safe.text), unresolved: "Which index?" };
+    u.complete.mockResolvedValueOnce({ ...safe, text: JSON.stringify(question) }).mockReturnValueOnce(final.promise);
     u.send("Inspect the cache");
     await u.done(2);
     expect(u.store.rotationCheckpoint(u.id)).toMatchObject({ seq: 2000, openQuestion: true });
-    final.resolve(safe);
+    final.resolve({ ...safe, text: JSON.stringify(answer) });
     await waitFor(() => !!u.store.continuity(u.id), "rotation");
     expect(u.complete).toHaveBeenCalledTimes(2);
+    expect(u.complete.mock.calls.map(call => call[0])).toEqual([CHECKPOINT_PROMPT, ROTATION_PROMPT]);
     expect(u.complete.mock.calls[0][1]).toContain("Check the index");
     const last = JSON.parse(u.complete.mock.calls[1][1]);
-    expect(JSON.parse(last.previous)).toMatchObject({ work: "Check the index", constraints: "Reply briefly" });
+    expect(JSON.parse(last.previous)).toMatchObject({ work: "Check the index", constraints: "Reply briefly", unresolved: "Which index?" });
+    expect(last.messages[0]).toEqual({ role: "message", text: "The catalog" });
+    expect(JSON.parse(u.store.continuity(u.id)!.summary).work).toBe("Check the catalog index");
     expect(last.messages).toContainEqual({ role: "message", text: "Inspect the cache" });
     expect(u.store.rotationCheckpoint(u.id)).toBeNull();
     u.backend.shutdown();
@@ -114,6 +120,27 @@ describe("automatic assistant rotation", () => {
     expect(rotationPage([empty], safe.text, [], 42, true)).toBe("open question");
     expect(rotationPage([{ ...base, event: { kind: "user", text: "x".repeat(80000) } }], undefined, [], 42))
       .toBe("oversized event or watch list");
+  });
+
+  it("keeps a question pending through automated messages and acknowledgements", () => {
+    const base = { threadId: "assistant", at: 1 };
+    const events = [watchNote(["Worker finished"]), withSenderNote("The catalog", "worker"), "/compact"]
+      .map((text, i) => ({ ...base, seq: i + 1, event: { kind: "user" as const, text } }));
+    const ack = { ...base, seq: 4, event: { kind: "reply" as const, blocks: [{ type: "text" as const, text: "Thanks" }] } };
+    expect(rotationPage([events[0]], safe.text, [], 1, true)).toBe("open question");
+    expect(rotationPage([...events, ack], safe.text, [], 4, true)).toBe("open question");
+  });
+
+  it("ignores checkpoints left behind by a reset on an older build", async () => {
+    const t = await setup();
+    const old = t.store.appendEvent(t.id, { kind: "user", text: "Earlier task" });
+    t.store.saveRotationCheckpoint(t.id, { seq: old.seq, summary: "Earlier task", openQuestion: false });
+    // Older builds wrote a divider but knew nothing about rotation_checkpoint.
+    t.store.appendEvent(t.id, { kind: "new-session", provider: "claude", model: null });
+    t.send("New task");
+    await t.done(1);
+    expect(t.complete.mock.calls[0][1]).not.toContain("Earlier task");
+    t.backend.shutdown();
   });
 
   it("keeps only validated progress when a later page is interrupted", async () => {

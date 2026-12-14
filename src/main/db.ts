@@ -1093,10 +1093,11 @@ export class Store {
   }
 
   /** Only this conversation's messages, never tool output or older sessions. */
-  rotationEvents(threadId: string, since: number, end: number): StoredEvent[] {
-    return this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ?
+  *rotationEvents(threadId: string, since: number, end: number): IterableIterator<StoredEvent> {
+    const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ?
       AND seq <= ? AND json_extract(json,'$.agent') IS NULL AND json_extract(json,'$.kind') IN ('user','reply','turn-end','compacted','denied','auto-answered')
-      ORDER BY seq LIMIT 2000`).all(threadId, since, end).map(row => storedEvent(threadId, row as Row));
+      ORDER BY seq LIMIT 2000`).iterate(threadId, since, end);
+    for (const row of rows) yield storedEvent(threadId, row as Row);
   }
 
   listEvents(threadId: string): StoredEvent[] {
