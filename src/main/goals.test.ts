@@ -1,3 +1,5 @@
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
 import type { RunnerHooks } from "./runner";
@@ -29,7 +31,169 @@ async function fixture(github = true) {
   return { ...t, dir, advance: () => { now += 31 * 60000; }, sends, boot, owner, input, workers, finish, goals: t.backend.goals };
 }
 
+function failSettingWrite(dir: string, key: "assistantGoal.v1" | "assistantGoalProposal.v1") {
+  const db = new DatabaseSync(join(dir, "nimis.db"));
+  try {
+    db.exec(`CREATE TRIGGER fail_goal_write BEFORE INSERT ON settings
+      WHEN NEW.key = '${key}' BEGIN SELECT RAISE(ABORT, 'injected write failure'); END`);
+  } finally {
+    db.close();
+  }
+  return () => {
+    const db = new DatabaseSync(join(dir, "nimis.db"));
+    try { db.exec("DROP TRIGGER fail_goal_write"); } finally { db.close(); }
+  };
+}
+
 describe("assistant goals", () => {
+  it.each(["assistantGoal.v1", "assistantGoalProposal.v1"] as const)("rolls back confirmation on a failed %s write and retries once after restart", async key => {
+    const { backend, dir, goals, input, boot, store, sends, events, finish } = await fixture(false);
+    const plan = { ...input, repo: "", issues: [], exclude: [],
+      general: { constraints: "Local", criteria: "Evidence", tasks: [] } };
+    goals.propose(plan);
+    const draft = goals.proposal!;
+    const review = { revision: draft.revision, confirm: true };
+    const launch = vi.spyOn(backend, "createThread");
+    const before = events.length;
+    const restore = failSettingWrite(dir, key);
+    try {
+      expect(() => goals.start(plan, undefined, null, review)).toThrow("injected write failure");
+    } finally { restore(); }
+    expect(store.getValue("assistantGoal.v1")).toBeNull();
+    expect(goals.proposal).toEqual(draft);
+    expect(goals.current).toBeNull();
+    goals.wake();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(launch).not.toHaveBeenCalled();
+    expect(events.slice(before).some(e => e.type === "goal-changed")).toBe(false);
+    backend.shutdown();
+
+    const next = (await boot()).backend;
+    expect(next.goals.current).toBeNull();
+    expect(next.goals.proposal).toEqual(draft);
+    next.goals.start(plan, undefined, null, review);
+    expect(next.goals.proposal).toBeNull();
+    expect(() => next.goals.start(plan, undefined, null, review)).toThrow();
+    next.goals.wake();
+    await waitFor(() => sends.length === 1, "confirmed assignment");
+    finish(sends[0], "REVIEW: checked");
+    await waitFor(() => next.goals.current?.state === "exhausted", "result");
+    next.shutdown();
+    const last = (await boot()).backend;
+    expect(last.goals.proposal).toBeNull();
+    expect(last.goals.current?.jobs[0].threadId).toBe(sends[0]);
+    expect(last.listThreads(input.projectId)).toHaveLength(1);
+    expect(sends).toHaveLength(1);
+    last.shutdown();
+  });
+
+  it("leaves a failed manual start dormant when COMMIT itself fails", async () => {
+    const { backend, dir, goals, input, sends, store, events } = await fixture(false);
+    const plan = { ...input, repo: "", issues: [], exclude: [],
+      general: { constraints: "Local", criteria: "Evidence", tasks: [] } };
+    const db = new DatabaseSync(join(dir, "nimis.db"));
+    try {
+      // Both statements succeed. Only the deferred constraint check at COMMIT fails.
+      db.exec(`CREATE TABLE reject_goal (missing TEXT REFERENCES settings(key) DEFERRABLE INITIALLY DEFERRED);
+        CREATE TRIGGER reject_goal_commit AFTER INSERT ON settings WHEN NEW.key = 'assistantGoal.v1'
+          BEGIN INSERT INTO reject_goal VALUES ('missing-key'); END`);
+      expect(() => goals.start(plan)).toThrow(/FOREIGN KEY/);
+      db.exec("DROP TRIGGER reject_goal_commit");
+    } finally { db.close(); }
+    goals.wake();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(goals.current).toBeNull();
+    expect(store.getValue("assistantGoal.v1")).toBeNull();
+    expect(events.some(e => e.type === "goal-changed")).toBe(false);
+    expect(backend.listThreads(input.projectId)).toHaveLength(0);
+    goals.start(plan);
+    await waitFor(() => sends.length === 1, "retry on the same connection");
+    backend.shutdown();
+  });
+
+  it.each(["claimed", "working"])("does not launch or lose an assignment if persisting %s fails", async state => {
+    const { backend, dir, goals, input, sends } = await fixture(false);
+    const db = new DatabaseSync(join(dir, "nimis.db"));
+    try {
+      db.exec(`CREATE TRIGGER fail_assignment BEFORE INSERT ON settings
+        WHEN NEW.key = 'assistantGoal.v1' AND json_extract(NEW.value, '$.jobs[0].state') = '${state}'
+        BEGIN SELECT RAISE(ABORT, 'assignment write failed'); END`);
+      goals.start({ ...input, repo: "", issues: [], exclude: [],
+        general: { constraints: "Local", criteria: "Evidence", tasks: [] } });
+      await waitFor(() => goals.current?.state === "paused", "assignment withheld");
+      expect(sends).toHaveLength(0);
+      const g = goals.current!;
+      if (state === "working") {
+        expect(g.jobs[0].state).toBe("blocked");
+        expect(backend.getThread(g.jobs[0].threadId!)?.status).toBe("error");
+      } else {
+        expect(g.jobs[0].state).toBe("waiting");
+        db.exec("DROP TRIGGER fail_assignment");
+        await goals.control(g.id, "resume", g.revision);
+        await waitFor(() => sends.length === 1, "fresh assignment after explicit resume");
+      }
+    } finally {
+      db.close();
+      backend.shutdown();
+    }
+  });
+
+  it("still stops workers if writing the pause fails", async () => {
+    const { backend, goals, input, sends, dir } = await fixture();
+    goals.start({ ...input, slots: 1 });
+    await waitFor(() => sends.length === 1, "first worker");
+    const g = goals.current!;
+    const restore = failSettingWrite(dir, "assistantGoal.v1");
+    try {
+      await expect(goals.control(g.id, "pause", g.revision)).rejects.toThrow("injected write failure");
+      expect(backend.getThread(sends[0])?.status).toBe("idle");
+    } finally { restore(); }
+    goals.wake();
+    await waitFor(() => g.jobs[0].state === "blocked", "interrupted worker");
+    expect(g.state).toBe("paused");
+    expect(sends).toHaveLength(1);
+    backend.shutdown();
+  });
+
+  it("keeps the previous report on a failed extension, verification or resume", async () => {
+    const { backend, dir, goals, input, store, sends, finish } = await fixture();
+    goals.start({ ...input, limit: 1 });
+    await waitFor(() => sends.length === 1, "worker");
+    finish(sends[0], "REVIEW: checked");
+    await waitFor(() => goals.current?.state === "exhausted", "limit");
+    const prior = structuredClone(goals.current!);
+    const wider = { ...input, slots: 1, limit: 3 };
+    goals.propose(wider, prior.id);
+    const draft = goals.proposal!;
+    const review = { revision: draft.revision, confirm: true };
+    const restore = failSettingWrite(dir, "assistantGoal.v1");
+    try {
+      expect(() => goals.start(wider, prior.id, prior.revision, review)).toThrow("injected write failure");
+      expect(goals.current).toEqual(prior);
+      expect(goals.proposal).toEqual(draft);
+      await expect(goals.control(prior.id, "verify", prior.revision, 1)).rejects.toThrow("injected write failure");
+      expect(goals.current).toEqual(prior);
+      expect(store.getValue("assistantGoal.v1")).toEqual(prior);
+    } finally { restore(); }
+    goals.start(wider, prior.id, prior.revision, review);
+    await waitFor(() => sends.length === 2, "second assignment");
+    await goals.control(goals.current!.id, "pause", goals.current!.revision);
+    await waitFor(() => goals.current?.jobs[2].state === "blocked", "worker stopped");
+    const paused = structuredClone(goals.current!);
+    const retry = failSettingWrite(dir, "assistantGoal.v1");
+    try {
+      await expect(goals.control(paused.id, "resume", paused.revision)).rejects.toThrow("injected write failure");
+    } finally { retry(); }
+    goals.wake();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(goals.current).toEqual(paused);
+    expect(store.getValue("assistantGoal.v1")).toEqual(paused);
+    expect(sends).toHaveLength(2);
+    await goals.control(paused.id, "resume", paused.revision);
+    await waitFor(() => sends.length === 3, "retried resume");
+    backend.shutdown();
+  });
+
   it("rejects a superseded proposal across restart and consumes only the confirmed revision", async () => {
     const { backend, goals, input, sends, boot, owner } = await fixture(false);
     const plan = { ...input, repo: "", issues: [], exclude: [],

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { AssistantGoal, GoalAction, GoalInput, GoalJob, GoalProposal, GoalProposalReview } from "@shared/goals";
 import { isBusy, isSettingUp, replyText, type Thread } from "@shared/types";
-import type { Store } from "./db";
+import { GOAL_KEY, GOAL_PROPOSAL_KEY, type Store } from "./db";
 
 const numbers = z.array(z.number().int().positive().max(2147483647)).max(100);
 const text = z.string().trim().min(1).max(1500);
@@ -26,9 +26,6 @@ export const definition = z.union([
     }),
   }),
 ]);
-const DRAFT = "assistantGoalProposal.v1";
-
-const KEY = "assistantGoal.v1";
 
 interface Host {
   changed(): void;
@@ -72,8 +69,8 @@ export class Goals {
 
   constructor(private store: Store, private host: Host) {
     const draft = this.proposal;
-    if (draft && !draft.revision) store.setSetting(DRAFT, { ...draft, revision: randomUUID() });
-    this.current = store.getValue<AssistantGoal>(KEY);
+    if (draft && !draft.revision) store.setSetting(GOAL_PROPOSAL_KEY, { ...draft, revision: randomUUID() });
+    this.current = store.getValue<AssistantGoal>(GOAL_KEY);
     const goal = this.current;
     if (!goal) return;
     this.savedState = this.confirmationState(goal);
@@ -102,14 +99,20 @@ export class Goals {
     return JSON.stringify([g.id, g.state, g.reason, g.jobs]);
   }
 
-  private save(initial = false) {
+  private save(next = this.current) {
     const g = this.current;
-    if (this.closed || !g) return;
-    const state = this.confirmationState(g);
-    if (g.revision && state === this.savedState) return;
-    if (!initial) g.revision = randomUUID();
-    this.store.setSetting(KEY, g);
+    if (this.closed || !g || !next) return;
+    const state = this.confirmationState(next);
+    if (next === g && g.revision && state === this.savedState) return;
+    const committed = { ...next, revision: randomUUID() };
+    this.store.setSetting(GOAL_KEY, committed);
+    // In-flight setup callbacks hold the original goal and job references.
+    Object.assign(g, committed);
     this.savedState = state;
+    this.publish(g);
+  }
+
+  private publish(g: AssistantGoal, initial = false) {
     this.host.changed();
     const summary = this.summary(g);
     const changed = summary !== this.reported;
@@ -120,23 +123,17 @@ export class Goals {
   }
 
   get proposal() {
-    return this.store.getValue<GoalProposal>(DRAFT);
+    return this.store.getValue<GoalProposal>(GOAL_PROPOSAL_KEY);
   }
 
   propose(input: GoalInput, changeId?: string) {
     const data = definition.parse(input);
     if (changeId && this.current?.id !== changeId) throw new Error("Goal changed.");
-    this.store.setSetting(DRAFT, { revision: randomUUID(), input: data, changeId });
+    this.store.setSetting(GOAL_PROPOSAL_KEY, { revision: randomUUID(), input: data, changeId });
     this.host.changed();
   }
 
   start(input: GoalInput, changeId?: string, expectedRevision: string | null = null, review: GoalProposalReview | null = null) {
-    // Both snapshots must still match before reserving work or consuming a draft.
-    const draft = this.proposal;
-    if ((draft?.revision ?? null) !== (review?.revision ?? null) ||
-        (review?.confirm && (!draft || draft.changeId !== (changeId ?? undefined)))) {
-      throw new Error("Proposal changed. Review the latest proposal first.");
-    }
     if (expectedRevision !== (this.current?.revision ?? null)) throw new Error("Goal changed. Review the latest report first.");
     if (this.closed || this.stopping) throw new Error("Wait for workers to stop.");
     if (this.current?.state === "cancelled" && this.current.jobs.some(j => j.state === "working"))
@@ -175,11 +172,13 @@ export class Goals {
       if (jobs.filter(j => j.threadId).length > data.limit) throw new Error("The limit must cover workers already started.");
     }
     if (jobs.every(j => j.state === "excluded")) throw new Error("All issues are excluded.");
-    this.current = { ...data, id: randomUUID(), revision: randomUUID(), owner: owner.id, provider: owner.provider, model: owner.model, state: "active", reason: "", jobs };
+    const goal: AssistantGoal = { ...data, id: randomUUID(), revision: randomUUID(), owner: owner.id, provider: owner.provider, model: owner.model, state: "active", reason: "", jobs };
+    this.store.commitAssistantGoal(goal, expectedRevision, changeId, review);
+    this.current = goal;
     this.generation++;
     this.muted = false;
-    if (review?.confirm) this.store.setSetting(DRAFT, null);
-    this.save(true);
+    this.savedState = this.confirmationState(goal);
+    this.publish(goal, true);
     this.wake();
   }
 
@@ -192,9 +191,16 @@ export class Goals {
     job.state = "working";
     job.startedAt = this.host.now();
     job.engine = "Standard";
+    try {
+      this.save();
+    } catch (error) {
+      // The thread exists but setup has not started. Keep the link for inspection.
+      job.state = "blocked";
+      job.detail = "Could not record the assignment. Setup stopped.";
+      throw error;
+    }
     const deadline = setTimeout(() => this.expire(id), this.current!.minutes * 60000);
     this.deadlines.set(id, deadline.unref());
-    this.save();
   }
 
   private clearDeadline(id: string) {
@@ -234,29 +240,34 @@ export class Goals {
     if (action === "verify") {
       const job = g.jobs.find(j => j.issue === issue);
       if (!job || !job.threadId || !["review", "decision", "blocked"].includes(job.state)) throw new Error("Check the worker first.");
-      job.state = "verified";
-      if (g.state === "exhausted") g.reason = this.report(g);
+      const next = { ...g, jobs: g.jobs.map(j => j === job ? { ...j, state: "verified" as const } : j) };
+      if (next.state === "exhausted") next.reason = this.report(next);
+      this.save(next);
     } else if (action === "resume" && g.state === "paused") {
       this.owner(g);
+      this.save({ ...g, state: "active", reason: "" });
       this.muted = false;
-      g.state = "active";
-      g.reason = "";
     } else if (action === "cancel" || (action === "pause" && (g.state === "active" || g.state === "paused"))) {
       g.state = action === "cancel" ? "cancelled" : "paused";
       g.reason = "Assignments stopped. Interrupted assignments need manual review.";
       this.generation++;
-      this.save();
+      // Fail closed on revocation. Even if storage is unavailable, keep assignments
+      // stopped in this process and interrupt workers before reporting the error.
       const ids = g.jobs.flatMap(j => j.state === "working" && j.threadId ? [j.threadId] : []);
       for (const worker of ids) this.clearDeadline(worker);
       this.stopping = true;
       try {
-        await Promise.all(ids.map(worker => this.host.stop(worker)));
+        try {
+          this.save();
+        } finally {
+          await Promise.all(ids.map(worker => this.host.stop(worker)));
+        }
       } finally {
         this.stopping = false;
         this.wake();
       }
+      return;
     } else throw new Error("That action is unavailable.");
-    this.save();
     this.wake();
   }
 
@@ -270,7 +281,9 @@ export class Goals {
     this.current.state = "paused";
     this.current.reason = reason;
     this.generation++;
-    this.save();
+    // An automatic pause must never prevent its caller from stopping a worker.
+    try { this.save(); }
+    catch (error) { console.warn("Could not persist automatic goal pause", error); }
   }
 
   private owner(g: AssistantGoal) {
@@ -338,12 +351,17 @@ export class Goals {
       }
     }
     if (this.running) { this.dirty = true; return; }
-    queueMicrotask(() => void this.run());
+    queueMicrotask(() => void this.run().catch(error => console.warn("Could not persist goal progress", error)));
   }
 
   private async run() {
     const g = this.current;
-    if (this.closed || this.running || !g || this.stopping || (g.state !== "active" && !g.jobs.some(j => j.state === "working"))) return;
+    if (this.closed || this.running || !g || this.stopping) return;
+    if (g.state !== "active" && !g.jobs.some(j => j.state === "working")) {
+      // A previous stop may have interrupted the workers while storage was unavailable.
+      this.save();
+      return;
+    }
     this.running = true;
     this.dirty = false;
     clearTimeout(this.timer);
@@ -374,8 +392,8 @@ export class Goals {
           continue;
         }
         job.state = "claimed";
-        this.save();
         try {
+          this.save();
           await this.host.launch(g, job, () => {
             if (this.closed || version !== this.generation) throw new Error("Goal stopped.");
             this.reconcile(g);

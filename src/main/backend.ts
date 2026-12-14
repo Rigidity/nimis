@@ -1778,7 +1778,12 @@ export class Backend {
     // Watched from the start, so no news is missed.
     if (fromThread && watch.length) this.store.setWatch(fromThread, id, watch, now);
     this.emit({ type: "thread-updated", thread });
-    bindGoal?.(id);
+    try {
+      bindGoal?.(id);
+    } catch (error) {
+      this.setupCutOff(id, "Goal assignment failed before setup: " + errorMessage(error));
+      throw error;
+    }
     if (fromThread && watch.length) this.refreshAssistantWatches(fromThread);
     const uuid = randomUUID();
     this.appendEvent(id, { kind: "user", text: prompt, uuid, ...withAttachments(attachments) });
