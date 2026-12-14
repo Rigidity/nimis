@@ -1,34 +1,34 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { handoffValidator, identity, replace } from "../scripts/mac-update.mjs";
+import { findInstallation, handoffValidator, identity, matchesPath, publish, replace } from "../scripts/mac-update.mjs";
 
 // No macOS commands or application processes. Only the renames are real.
-function fixture(t) {
+function fixture(t, name = "Nimis.app") {
   const dir = mkdtempSync(join(tmpdir(), "update-"));
   t.after(() => rmSync(dir, { recursive: true }));
   const stage = join(dir, "stage");
-  const target = join(dir, "nimis.app");
-  const next = join(stage, "nimis.app");
+  const target = join(dir, name);
+  const next = join(stage, "Nimis.app");
   mkdirSync(next, { recursive: true });
   mkdirSync(target);
   const calls = [];
   const original = identity(target);
   const candidate = identity(next);
   const run = overrides => replace({
-    stage, target, original, commit: "abc",
+    stage, target, roots: [dir], original, commit: "abc",
     validate: (app, sha) => {
       if (app === next) assert.equal(sha, "abc");
     },
     running: () => false,
-    open: fallback => calls.push([fallback, identity(target)]),
+    open: (fallback, app) => calls.push([fallback, identity(app)]),
     ready: async () => true,
     stop: async () => calls.push("stop"),
     ...overrides,
   });
-  return { stage, target, next, original, candidate, calls, run };
+  return { dir, stage, target, next, original, candidate, calls, run };
 }
 
 test("publishes the staged bundle and keeps the old one until readiness", async t => {
@@ -134,4 +134,106 @@ test("a matching seal cannot override failed signer verification during handoff"
   await assert.rejects(f.run({ validate }), /Wrong signer/);
   assert.deepEqual(verified, [[f.target, "pinned", true], [f.next, "pinned", false], [f.target, "pinned", true]]);
   assert.deepEqual(f.calls, [[true, f.original]]);
+});
+
+test("old updater's lowercase install stays put on restart and migrates on rebuild in either folder", async t => {
+  for (const local of [true, false]) {
+    const f = fixture(t, "nimis.app");
+    const other = join(f.dir, "other");
+    const roots = local ? [other, f.dir] : [f.dir, other];
+    const canonical = join(f.dir, "Nimis.app");
+    assert.equal(findInstallation(roots), f.target);
+    await f.run({ roots, commit: "", open: (_, app) => assert.equal(app, f.target) });
+    assert.ok(readdirSync(f.dir).includes("nimis.app"));
+    await f.run({
+      roots,
+      running: app => { assert.equal(app, f.target); return false; },
+      open: (fallback, app) => {
+        assert.equal(fallback, false);
+        assert.equal(app, canonical);
+        assert.equal(identity(app), f.candidate);
+      },
+      ready: async app => {
+        assert.equal(app, canonical);
+        assert.equal(identity(join(f.stage, "previous.app")), f.original);
+        return true;
+      },
+    });
+    assert.equal(findInstallation(roots), canonical);
+    assert.deepEqual(readdirSync(f.dir).filter(s => s.endsWith(".app")), ["Nimis.app"]);
+  }
+});
+
+test("timeout stops the capitalized bundle and reopens the restored lowercase original", async t => {
+  const f = fixture(t, "nimis.app");
+  const canonical = join(f.dir, "Nimis.app");
+  await assert.rejects(f.run({
+    open: (fallback, app) => f.calls.push([fallback, app]),
+    ready: async () => false,
+    stop: async app => f.calls.push(["stop", app]),
+  }), /did not report ready/);
+  assert.deepEqual(f.calls, [[false, canonical], ["stop", canonical], [true, f.target]]);
+  assert.equal(findInstallation([f.dir]), f.target);
+  assert.equal(identity(f.target), f.original);
+});
+
+test("refuses a second installation appearing in the other folder during validation", async t => {
+  const f = fixture(t, "nimis.app");
+  const other = join(f.dir, "other");
+  await assert.rejects(f.run({ roots: [f.dir, other], validate: app => {
+    if (app === f.next) mkdirSync(join(other, "Nimis.app"), { recursive: true });
+  } }), /two Nimis/);
+  assert.equal(identity(f.target), f.original);
+  assert.equal(identity(f.next), f.candidate);
+  assert.deepEqual(f.calls, []);
+});
+
+test("accepts only real filename aliases and rejects distinct installations", t => {
+  const f = fixture(t, "nimis.app");
+  const canonical = join(f.dir, "Nimis.app");
+  const alias = identity(canonical) === f.original;
+  for (const suffix of ["Contents/Resources/app", "Contents/MacOS/nimis"]) {
+    assert.equal(matchesPath(join(canonical, suffix), f.target, suffix), alias);
+    assert.equal(matchesPath(join(f.next, suffix), f.target, suffix), false);
+  }
+  if (!alias) {
+    mkdirSync(canonical);
+    assert.throws(() => findInstallation([f.dir]), /two Nimis/);
+  }
+});
+
+test("publication never replaces an empty directory or a dangling link", t => {
+  const f = fixture(t);
+  assert.throws(() => publish(f.next, f.target), /EEXIST/);
+  assert.equal(identity(f.target), f.original);
+  renameSync(f.target, join(f.stage, "elsewhere"));
+  symlinkSync(join(f.dir, "missing"), f.target);
+  assert.throws(() => publish(f.next, f.target), /EEXIST/);
+  assert.throws(() => findInstallation([f.dir]), /Expected an app directory/);
+  assert.equal(identity(f.next), f.candidate);
+});
+
+test("distinguishes same-folder duplicates from aliases regardless of the fixture volume", t => {
+  const f = fixture(t, "nimis.app");
+  assert.equal(findInstallation([f.dir], () => f.original), f.target);
+  assert.throws(() => findInstallation([f.dir], path => path === f.target ? f.original : f.candidate), /two Nimis/);
+});
+
+test("a replacement at the new path during readiness cannot cause backup cleanup", async t => {
+  const f = fixture(t, "nimis.app");
+  await assert.rejects(f.run({ ready: async app => {
+    renameSync(app, join(f.stage, "elsewhere"));
+    mkdirSync(app);
+    return true;
+  } }), /Cannot restore backup/);
+  assert.deepEqual(f.calls, [[false, f.candidate]]);
+  assert.equal(identity(join(f.stage, "previous.app")), f.original);
+});
+
+test("a rebuild with no previous install publishes and opens Nimis.app", async t => {
+  const f = fixture(t);
+  rmSync(f.target, { recursive: true });
+  await f.run({ original: "" });
+  assert.deepEqual(f.calls, [[false, f.candidate]]);
+  assert.equal(findInstallation([f.dir]), join(f.dir, "Nimis.app"));
 });

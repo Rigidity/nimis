@@ -331,7 +331,7 @@ async function buildUnlocked(o: BuildOptions): Promise<BuiltApp> {
 
   let macSeal: string | undefined;
   if (process.platform === "darwin" && !o.run) {
-    step("Packaging nimis.app");
+    step("Packaging Nimis.app");
     macSeal = await packageForRelaunch(o.branch, dir, run, line);
   }
 
@@ -423,7 +423,7 @@ async function stageMac(node: string, root: string, dir: string, pid: number | n
       });
       child.once("error", reject).once("exit", code => {
         if (code === 0) resolve();
-        else reject(new Error(`Could not stage nimis.app. See ${launchLog(root)}.`));
+        else reject(new Error(`Could not stage Nimis.app. See ${launchLog(root)}.`));
       });
     });
   } finally {

@@ -41,10 +41,10 @@ const [folder] = await packager({
   },
   ignore: /^\/(?!assets(?:\/|$)|out(?:\/|$)|node_modules(?:\/|$)|package\.json$|scripts(?:\/|$))/,
 });
-const app = join(out, "nimis.app");
+const app = join(out, "Nimis.app");
 renameSync(join(folder, "nimis.app"), app);
 // Packager derives the display name from the executable after applying extendInfo.
-// Set only the display label before signing, keeping nimis.app and its binary intact.
+// Set the display label before signing, keeping the executable name intact.
 run("/usr/bin/plutil", "-replace", "CFBundleDisplayName", "-string", "Nimis", join(app, "Contents/Info.plist"));
 writeFileSync(join(app, "Contents/Resources/app/build.json"), JSON.stringify({ source, commit, branch }));
 run("/usr/bin/codesign", "--force", "--deep", "--sign", "-", app);

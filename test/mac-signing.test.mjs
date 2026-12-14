@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -129,10 +129,53 @@ test("staging seals the package without looking up or using a persistent key", {
     { cwd, encoding: "utf8", stdio: "pipe", env: { NIMIS_SMOKE_DIR: cwd } });
   assert.throws(() => run(), /Expected --stage/);
   assert.match(run("--stage", "main"), new RegExp("^nimis-seal=" + pin + ":" + other + "\\n"));
-  const info = key => execFileSync("/usr/bin/plutil", ["-extract", key, "raw", "dist/mac/nimis.app/Contents/Info.plist"],
+  assert.ok(readdirSync(join(cwd, "dist/mac")).includes("Nimis.app"));
+  const info = key => execFileSync("/usr/bin/plutil", ["-extract", key, "raw", "dist/mac/Nimis.app/Contents/Info.plist"],
     { cwd, encoding: "utf8" }).trim();
   assert.equal(info("CFBundleDisplayName"), "Nimis");
   assert.equal(info("CFBundleExecutable"), "nimis");
   assert.equal(info("CFBundleIdentifier"), "com.rigidity.nimis");
   assert.throws(() => run("--sign"), /Unexpected command .*security/);
+});
+
+test("first install publishes Nimis.app and refuses either existing spelling", { skip: process.platform !== "darwin" }, t => {
+  const cwd = temporary(t);
+  const contents = join(cwd, "dist/mac/Nimis.app/Contents");
+  const resources = join(contents, "Resources/app");
+  for (const file of ["install-mac.mjs", "mac-update.mjs", "mac-signing.mjs"])
+    copyFileSync(new URL("../scripts/" + file, import.meta.url), join(cwd, file));
+  writeFileSync(join(cwd, "mac-signing.sha1"), pin);
+  mkdirSync(join(contents, "MacOS"), { recursive: true });
+  writeFileSync(join(contents, "MacOS/nimis"), "", { mode: 0o755 });
+  for (const file of ["out/main/index.js", "out/main/backend.js", "out/preload/index.cjs", "out/renderer/index.html",
+    "assets/icon-512.png", "scripts/mac-signing.mjs", "build.json"]) {
+    mkdirSync(join(resources, file, ".."), { recursive: true });
+    writeFileSync(join(resources, file), "{}");
+  }
+  writeFileSync(join(cwd, "commands.mjs"), `
+    import child from "node:child_process";
+    import { cpSync } from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    child.execFileSync = (cmd, args) => {
+      if (cmd === "/bin/cp") {
+        cpSync(args[1], args[2], { recursive: true });
+        return "";
+      }
+      if (cmd === "/usr/bin/plutil") return "com.rigidity.nimis";
+      if (cmd === "/usr/bin/codesign" && args[0] === "--verify") return "";
+      if (cmd === "/usr/bin/codesign" && args[0] === "-d") return 'designated => ${dr}';
+      throw Error("Unexpected command " + cmd);
+    };
+    child.spawn = child.spawnSync = () => { throw Error("Unexpected subprocess"); };
+    syncBuiltinESMExports();
+  `);
+  const install = () => execFileSync(process.execPath, ["--import", "./commands.mjs", "install-mac.mjs", "install"],
+    { cwd, encoding: "utf8", stdio: "pipe", env: { NIMIS_SMOKE_DIR: cwd } });
+  install();
+  assert.ok(readdirSync(cwd).includes("Nimis.app"));
+  assert.throws(install, /already exists/);
+  rmSync(join(cwd, "Nimis.app"), { recursive: true });
+  mkdirSync(join(cwd, "nimis.app"));
+  assert.throws(install, /already exists/);
+  assert.ok(readdirSync(cwd).includes("nimis.app"));
 });
