@@ -96,7 +96,7 @@ describe("assistant goals", () => {
   });
 
   it("allows an idle project agent only within its own scope and mode", async () => {
-    const { backend, goals, input, finish, sends, owner } = await fixture();
+    const { backend, goals, input, finish, sends, owner, stops } = await fixture();
     await backend.updateSettings({ defaultPermissionMode: "auto" });
     await backend.setPermissionMode(owner.id, "auto");
     const t = await backend.createThread({ projectId: input.projectId, prompt: "Hi", workspace: "local", permissionMode: "default" });
@@ -117,6 +117,10 @@ describe("assistant goals", () => {
     backend.sendUserMessage(t.id, request);
     expect((await agent.call("start_goal", { publishing: "deliver" })).isError).toBeFalsy();
     expect(goals.current?.access).toMatchObject({ permissionMode: "auto", publishing: "local" });
+    await waitFor(() => sends.length === 4, "authorized worker");
+    await backend.setPermissionMode(t.id, "default");
+    expect(goals.current?.state).toBe("paused");
+    expect(stops).toContain(sends[3]);
     backend.shutdown();
   });
 
@@ -195,14 +199,18 @@ describe("assistant goals", () => {
   });
 
   it("does not send a direct command into a completed inspection-only session", async () => {
-    const { backend, goals, input, sends, finish } = await fixture();
+    const { backend, goals, input, sends, finish, boot, store } = await fixture(true, "codex");
     goals.start({ ...input, limit: 1 });
     await waitFor(() => sends.length === 1, "worker");
     finish(sends[0], "REVIEW: done");
     await waitFor(() => goals.current?.state === "exhausted", "result");
     expect(() => backend.sendUserMessage(sends[0], command)).toThrow("regular project chat");
-    expect(sends).toHaveLength(1);
+    store.updateThread(sends[0], { sessionId: "previous-worker" });
     backend.shutdown();
+    const { backend: next } = await boot();
+    expect(() => next.sendUserMessage(sends[0], command)).toThrow("regular project chat");
+    expect(sends).toHaveLength(1);
+    next.shutdown();
   });
 
   it("surfaces stop failures from a chat pause", async () => {

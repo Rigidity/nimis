@@ -2501,9 +2501,12 @@ export class Backend {
     }
     const thread = this.mustThread(threadId);
     const runner = this.runners.get(threadId);
-    if (runner && this.inspectionOnly.has(runner)) throw new Error("Use the assistant or a regular project chat. This worker can only inspect goals.");
+    // Codex keeps the original dynamic tool set when resuming a provider session.
+    const resumedWorker = thread.provider === "codex" && thread.sessionId && goal?.jobs.some(job => job.threadId === threadId);
+    if (resumedWorker || (runner && this.inspectionOnly.has(runner)))
+      throw new Error("Use the assistant or a regular project chat. This worker can only inspect goals.");
     if (uploads?.length || thread.status !== "idle" || this.pending.has(threadId) || this.resumes.has(threadId) ||
-        this.store.listQueue(threadId).length || this.hasActiveTasks(threadId) || this.goals.worker(threadId))
+        this.handoffs.has(threadId) || this.store.listQueue(threadId).length || this.hasActiveTasks(threadId) || this.goals.worker(threadId))
       throw new Error("Send /goal alone to an idle assistant or project thread.");
     const command = directGoal(text.trim());
     const projects = this.listProjects().filter(p => !p.assistant && p.githubRepo?.toLowerCase() === command.target.toLowerCase()
