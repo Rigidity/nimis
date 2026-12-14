@@ -30,6 +30,77 @@ async function fixture(github = true) {
 }
 
 describe("assistant goals", () => {
+  it("rejects a superseded proposal across restart and consumes only the confirmed revision", async () => {
+    const { backend, goals, input, sends, boot, owner } = await fixture(false);
+    const plan = { ...input, repo: "", issues: [], exclude: [],
+      general: { constraints: "Local", criteria: "Evidence", tasks: [] } };
+    const assistant = nimisMcp(backend, owner.id);
+    await assistant.call("propose_goal", { input: plan });
+    const a = goals.proposal!;
+    const stale = { revision: a.revision, confirm: true };
+    await assistant.call("propose_goal", { input: { ...plan, scope: "Check examples" } });
+    const b = goals.proposal!;
+    expect(() => goals.start(a.input, undefined, null, stale)).toThrow("Proposal changed");
+    expect(() => goals.start(plan)).toThrow("Proposal changed");
+    expect(goals.current).toBeNull();
+    expect(goals.proposal).toEqual(b);
+    expect(sends).toEqual([]);
+    backend.shutdown();
+
+    const next = (await boot()).backend;
+    expect(next.goals.proposal).toEqual(b);
+    expect(() => next.goals.start(a.input, undefined, null, stale)).toThrow("Proposal changed");
+    expect(next.goals.current).toBeNull();
+    expect(next.goals.proposal).toEqual(b);
+    expect(next.listThreads(input.projectId)).toHaveLength(0);
+    const review = { revision: b.revision, confirm: true };
+    next.goals.start(b.input, undefined, null, review);
+    expect(next.goals.proposal).toBeNull();
+    expect(next.goals.current?.scope).toBe(b.input.scope);
+    expect(() => next.goals.start(b.input, undefined, null, review)).toThrow();
+    await waitFor(() => sends.length === 1, "one confirmed worker");
+    next.shutdown();
+  });
+
+  it("invalidates identical replacements for edits and protects newer drafts from manual forms", async () => {
+    const { backend, goals, input, sends, finish } = await fixture();
+    goals.start({ ...input, limit: 1 });
+    await waitFor(() => sends.length === 1, "first worker");
+    finish(sends[0], "REVIEW: evidence");
+    await waitFor(() => goals.current?.state === "exhausted", "limit");
+    const report = structuredClone(goals.current!);
+    const wider = { ...input, limit: 2 };
+    goals.propose(wider, report.id);
+    const old = goals.proposal!;
+    goals.propose(wider, report.id);
+    const latest = goals.proposal!;
+    for (const confirm of [true, false]) {
+      expect(() => goals.start(wider, report.id, report.revision, { revision: old.revision, confirm })).toThrow("Proposal changed");
+    }
+    const review = { revision: latest.revision, confirm: true };
+    expect(() => goals.start(wider, undefined, report.revision, review)).toThrow("Proposal changed");
+    expect(() => goals.start(wider, report.id, null, review)).toThrow("Goal changed");
+    expect(goals.current).toEqual(report);
+    expect(goals.proposal).toEqual(latest);
+    expect(sends).toHaveLength(1);
+    goals.start(wider, report.id, report.revision, review);
+    expect(goals.proposal).toBeNull();
+    await waitFor(() => sends.length === 2, "confirmed extension");
+    backend.shutdown();
+  });
+
+  it("versions legacy proposals without a goal and preserves them on a separate manual start", async () => {
+    const { backend, input, store, boot } = await fixture();
+    store.setSetting("assistantGoalProposal.v1", { input });
+    backend.shutdown();
+    const next = (await boot()).backend;
+    const draft = next.goals.proposal!;
+    expect(draft.revision).toBeTruthy();
+    next.goals.start({ ...input, scope: "Manual plan" }, undefined, null, { revision: draft.revision, confirm: false });
+    expect(next.goals.proposal).toEqual(draft);
+    next.shutdown();
+  });
+
   it("rejects a second client's old form and controls after resume and pause, including across restart", async () => {
     const { backend, goals, input, sends, boot } = await fixture(false);
     const plan = { ...input, repo: "", issues: [], exclude: [], slots: 1,
@@ -129,7 +200,8 @@ describe("assistant goals", () => {
     expect(sends).toEqual([]);
     backend.shutdown();
     const next = (await boot()).backend;
-    next.goals.start(next.goals.proposal!.input);
+    const draft = next.goals.proposal!;
+    next.goals.start(draft.input, undefined, null, { revision: draft.revision, confirm: true });
     expect(next.goals.proposal).toBeNull();
     const g = next.goals.current!;
     await waitFor(() => sends.length === 1, "local assignment");
@@ -169,7 +241,8 @@ describe("assistant goals", () => {
     await assistant.call("propose_goal", { input: wider, changeId: g.id });
     expect(next.goals.current?.limit).toBe(1);
     expect(sends).toHaveLength(1);
-    next.goals.start(next.goals.proposal!.input, g.id, next.goals.current!.revision);
+    const draft = next.goals.proposal!;
+    next.goals.start(draft.input, g.id, next.goals.current!.revision, { revision: draft.revision, confirm: true });
     expect(() => next.goals.start(wider, g.id, g.revision)).toThrow();
     await waitFor(() => sends.length === 2, "second assignment");
     const current = next.goals.current!;
@@ -213,8 +286,10 @@ describe("assistant goals", () => {
     await goals.control(g.id, "verify", g.revision, 1);
     const assistant = nimisMcp(backend, owner.id);
     await assistant.call("propose_goal", { input: { ...input, issues: [1, 9, 10], exclude: [9] }, changeId: g.id });
-    expect(() => goals.start({ ...input, exclude: [1] }, g.id, g.revision)).toThrow();
-    goals.start(goals.proposal!.input, g.id, g.revision);
+    const draft = goals.proposal!;
+    const review = { revision: draft.revision, confirm: true };
+    expect(() => goals.start({ ...input, exclude: [1] }, g.id, g.revision, review)).toThrow("Keep assigned items");
+    goals.start(draft.input, g.id, g.revision, review);
     await waitFor(() => sends.length === 2, "added issue");
     expect(goals.current?.jobs.map(j => j.state)).toEqual(["verified", "excluded", "working"]);
     await goals.control(goals.current!.id, "cancel", goals.current!.revision);

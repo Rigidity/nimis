@@ -36,6 +36,9 @@ export interface AssistantGoal extends GoalInput {
   jobs: GoalJob[];
 }
 
-export interface GoalProposal { input: GoalInput; changeId?: string }
+export interface GoalProposal { revision: string; input: GoalInput; changeId?: string }
+
+/** The draft visible when the form opened. Manual edits leave it pending. */
+export interface GoalProposalReview { revision: string; confirm: boolean }
 
 export type GoalAction = "pause" | "resume" | "cancel" | "verify";

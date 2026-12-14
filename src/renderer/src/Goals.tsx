@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AssistantGoal, GoalAction, GoalProposal, GoalInput } from "@shared/goals";
+import type { AssistantGoal, GoalAction, GoalProposal, GoalProposalReview, GoalInput } from "@shared/goals";
 import type { Project, Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -22,6 +22,7 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
   const [proposal, setProposal] = useState<GoalProposal | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const [expectedRevision, setExpectedRevision] = useState<string | null>(null);
+  const [review, setReview] = useState<GoalProposalReview | null>(null);
   const [changeId, setChangeId] = useState<string>();
   const [general, setGeneral] = useState(true);
   const [constraints, setConstraints] = useState("");
@@ -40,7 +41,8 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
   const [native, setNative] = useState(false);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
-  const edit = (input?: GoalInput, id?: string) => {
+  const edit = (input?: GoalInput, id?: string, confirm = false) => {
+    setReview(proposal ? { revision: proposal.revision, confirm } : null);
     setExpectedRevision(goal?.revision ?? null);
     setChangeId(id);
     setGeneral(!input || !!input.general);
@@ -96,7 +98,8 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
     if (goal) void run(() => window.nimis.controlGoal(goal.id, action, goal.revision, issue));
   };
   if (goal === undefined) return null;
-  const stale = expectedRevision !== (goal?.revision ?? null);
+  const proposalChanged = (review?.revision ?? null) !== (proposal?.revision ?? null);
+  const stale = proposalChanged || expectedRevision !== (goal?.revision ?? null);
   const taskList = tasks.split("\n").map(t => t.trim()).filter(Boolean);
   if (firstTask) taskList.unshift(firstTask);
   const active = goal?.state === "active";
@@ -119,9 +122,9 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
       {proposal && !editing && <div className="rounded-md border p-3">
         <p className="mb-2 break-words">Assistant proposal · {proposal.input.scope}</p>
         {proposal.changeId ? editable && goal.id === proposal.changeId
-          ? <Button size="sm" onClick={() => edit(proposal.input, proposal.changeId)}>Review changes</Button>
+          ? <Button size="sm" onClick={() => edit(proposal.input, proposal.changeId, true)}>Review changes</Button>
           : <p>{goal?.id === proposal.changeId && active ? "Pause to review changes." : "This proposal is out of date."}</p>
-          : !goal || ended ? <Button size="sm" onClick={() => edit(proposal.input)}>Review proposal</Button> : <p>Finish the current goal first.</p>}
+          : !goal || ended ? <Button size="sm" onClick={() => edit(proposal.input, undefined, true)}>Review proposal</Button> : <p>Finish the current goal first.</p>}
       </div>}
       {!goal && !editing && <p className="text-muted-foreground">Describe an outcome or work through a GitHub backlog. Review each result here.</p>}
       {editing && <>
@@ -162,7 +165,10 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
         <label className="flex items-center gap-2"><Checkbox checked={updates} onCheckedChange={v => setUpdates(v === true)} />Send progress to the assistant (may start additional paid turns)</label>
         {assistant.provider === "codex" && <label className="flex items-center gap-2"><Checkbox checked={native} onCheckedChange={v => setNative(v === true)} />Use native Codex Goals when available (3 turns, 50k token budget per worker)</label>}
         <p className="text-muted-foreground">Starts {assistant.model ?? assistant.provider} workers in new worktrees with standard approvals. Uses plan allowance and may continue after restart. Local work only. No publishing or merging. A new goal replaces the previous report.</p>
-        {stale && <p role="alert" className="text-warning">The goal changed. Go back and review the latest report before continuing.</p>}
+        {stale && <p role="alert" className="text-warning">
+          {proposalChanged ? "The proposal changed. Go back and review the latest proposal before continuing."
+            : "The goal changed. Go back and review the latest report before continuing."}
+        </p>}
         <div className="flex justify-end gap-2">
           <Button size="sm" variant="outline" onClick={() => setEditing(false)}>Back</Button>
           <Button size="sm" disabled={busy || stale || !repos.some(p => p.id === project) || !scope.trim() || (general ? !constraints.trim() || !criteria.trim() : !repo || !issues.trim())} onClick={() => void run(() => window.nimis.startGoal({
@@ -170,7 +176,7 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
             ...(general ? { repo: "", issues: [], exclude: [], general: { constraints, criteria, tasks: taskList } }
               : { repo: repo!, issues: numbers(issues), exclude: numbers(exclude) }),
             slots: Number(slots), limit: Number(limit), minutes: Number(minutes), native: native && assistant.provider === "codex",
-          }, changeId, expectedRevision))}>{changeId ? "Apply and resume" : "Start goal"}</Button>
+          }, changeId, expectedRevision, review))}>{changeId ? "Apply and resume" : "Start goal"}</Button>
         </div>
       </>}
       {goal && !editing && <>

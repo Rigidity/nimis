@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { AssistantGoal, GoalAction, GoalInput, GoalJob, GoalProposal } from "@shared/goals";
+import type { AssistantGoal, GoalAction, GoalInput, GoalJob, GoalProposal, GoalProposalReview } from "@shared/goals";
 import { isBusy, isSettingUp, replyText, type Thread } from "@shared/types";
 import type { Store } from "./db";
 
@@ -71,6 +71,8 @@ export class Goals {
   private deadlines = new Map<string, NodeJS.Timeout>();
 
   constructor(private store: Store, private host: Host) {
+    const draft = this.proposal;
+    if (draft && !draft.revision) store.setSetting(DRAFT, { ...draft, revision: randomUUID() });
     this.current = store.getValue<AssistantGoal>(KEY);
     const goal = this.current;
     if (!goal) return;
@@ -124,11 +126,17 @@ export class Goals {
   propose(input: GoalInput, changeId?: string) {
     const data = definition.parse(input);
     if (changeId && this.current?.id !== changeId) throw new Error("Goal changed.");
-    this.store.setSetting(DRAFT, { input: data, changeId });
+    this.store.setSetting(DRAFT, { revision: randomUUID(), input: data, changeId });
     this.host.changed();
   }
 
-  start(input: GoalInput, changeId?: string, expectedRevision: string | null = null) {
+  start(input: GoalInput, changeId?: string, expectedRevision: string | null = null, review: GoalProposalReview | null = null) {
+    // Both snapshots must still match before reserving work or consuming a draft.
+    const draft = this.proposal;
+    if ((draft?.revision ?? null) !== (review?.revision ?? null) ||
+        (review?.confirm && (!draft || draft.changeId !== (changeId ?? undefined)))) {
+      throw new Error("Proposal changed. Review the latest proposal first.");
+    }
     if (expectedRevision !== (this.current?.revision ?? null)) throw new Error("Goal changed. Review the latest report first.");
     if (this.closed || this.stopping) throw new Error("Wait for workers to stop.");
     if (this.current?.state === "cancelled" && this.current.jobs.some(j => j.state === "working"))
@@ -170,7 +178,7 @@ export class Goals {
     this.current = { ...data, id: randomUUID(), revision: randomUUID(), owner: owner.id, provider: owner.provider, model: owner.model, state: "active", reason: "", jobs };
     this.generation++;
     this.muted = false;
-    this.store.setSetting(DRAFT, null);
+    if (review?.confirm) this.store.setSetting(DRAFT, null);
     this.save(true);
     this.wake();
   }
