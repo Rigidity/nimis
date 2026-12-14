@@ -2794,6 +2794,10 @@ export class Backend {
     if (this.goalWorkerStops.has(id)) return;
     this.goalWorkerStops.add(id);
     this.scheduleGoalCheckpoint();
+    return this.persistGoalStops();
+  }
+
+  private persistGoalStops(): Error | undefined {
     try { this.store.setSetting(GOAL_WORKER_STOPS, [...this.goalWorkerStops]); }
     catch (error) { return new Error("Could not record goal worker stop. " + errorMessage(error)); }
   }
@@ -2808,6 +2812,11 @@ export class Backend {
 
   private checkpointGoalStops(): Error | undefined {
     if (!this.goalWorkerStops.size || this.quitting) return;
+    // The first journal write may have failed. Retry the full set before either
+    // checkpoint can throw, even at shutdown. If only the journal is unavailable,
+    // still try to make the queue and background snapshots safe independently.
+    const failure = this.persistGoalStops();
+    if (failure) console.warn(failure);
     try {
       this.saveQueuePauses();
       this.recordBackgroundTasks();

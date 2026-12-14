@@ -218,7 +218,11 @@ describe("assistant goals", () => {
     next.shutdown();
   });
 
-  it.each(["background", "queue", "both"] as const)("keeps a stopped worker out of recovery after goal replacement and failed %s writes", async mode => {
+  it.each([
+    ["background", "initial"], ["queue", "initial"], ["both", "initial"],
+    ["background", "retry"], ["queue", "retry"],
+    ["background", "shutdown"], ["queue", "shutdown"],
+  ] as const)("keeps stopped work out of recovery with failed %s writes and journal saved on %s", async (mode, journal) => {
     const { backend, goals, input, workers, sends, stops, dir, boot, finish, store } = await fixture(false);
     const plan = { ...input, repo: "", issues: [], exclude: [], slots: 1,
       general: { constraints: "Local", criteria: "Evidence", tasks: [] } };
@@ -243,6 +247,8 @@ describe("assistant goals", () => {
         ? "'queuePauses', 'goalQueueHolds.v1'" : "'queuePauses', 'goalQueueHolds.v1', 'backgroundTasks'";
       db.exec(`CREATE TRIGGER fail_cleanup BEFORE INSERT ON settings
         WHEN NEW.key IN (${keys}) BEGIN SELECT RAISE(ABORT, 'cleanup failed'); END`);
+      if (journal !== "initial") db.exec(`CREATE TRIGGER fail_journal BEFORE INSERT ON settings
+        WHEN NEW.key = 'goalWorkerStops.v1' BEGIN SELECT RAISE(ABORT, 'journal failed'); END`);
       await expect(goals.control(g.id, "cancel", g.revision)).rejects.toThrow("cleanup failed");
       await new Promise(resolve => setImmediate(resolve));
       expect(stops).toEqual([id]);
@@ -254,7 +260,16 @@ describe("assistant goals", () => {
         finish(sends[1], "REVIEW: new goal");
         await waitFor(() => goals.current?.state === "exhausted", "replacement finished");
       }
+      // Restore only the journal. Failed cleanup must not prevent the full set
+      // of stopped workers from reaching disk on the next retry or shutdown.
+      const recorded = () => store.getValue<string[]>("goalWorkerStops.v1") ?? [];
+      if (journal !== "initial") {
+        expect(recorded()).toEqual([]);
+        db.exec("DROP TRIGGER fail_journal");
+        if (journal === "retry") await waitFor(() => recorded().includes(id), "stop journal retry");
+      }
       backend.shutdown();
+      expect(recorded()).toEqual([id]);
       // Recover while the checkpoints are still unavailable. Do not let stale
       // background work or a missing queue pause create another turn.
       const count = sends.length;
@@ -272,6 +287,7 @@ describe("assistant goals", () => {
     const next = (await boot()).backend;
     await next.resumeInterrupted();
     expect(sends).toEqual(before);
+    expect(store.getValue("goalWorkerStops.v1")).toEqual([]);
     if (mode !== "background") expect(next.getQueue(id).paused).toBeTruthy();
     next.shutdown();
     const last = (await boot()).backend;
@@ -284,6 +300,32 @@ describe("assistant goals", () => {
     expect(workers.get(id)?.prompt).toBe(mode === "background" ? "New request" : "Explicitly resume me later");
     finish(id, "Done");
     last.shutdown();
+  });
+
+  it("journals every outstanding worker at shutdown while queue writes still fail", async () => {
+    const { backend, goals, input, sends, dir, store, boot } = await fixture();
+    goals.start({ ...input, slots: 2 });
+    await waitFor(() => sends.length === 2, "two workers");
+    const ids = [...sends];
+    for (const id of ids) backend.sendMessage(id, "Held follow-up");
+    const db = new DatabaseSync(join(dir, "nimis.db"));
+    try {
+      db.exec(`CREATE TRIGGER fail_queues BEFORE INSERT ON settings
+        WHEN NEW.key IN ('queuePauses', 'goalQueueHolds.v1') BEGIN SELECT RAISE(ABORT, 'queue failed'); END;
+        CREATE TRIGGER fail_journal BEFORE INSERT ON settings
+        WHEN NEW.key = 'goalWorkerStops.v1' BEGIN SELECT RAISE(ABORT, 'journal failed'); END`);
+      const g = goals.current!;
+      await expect(goals.control(g.id, "cancel", g.revision)).rejects.toThrow("queue failed");
+      db.exec("DROP TRIGGER fail_journal");
+      backend.shutdown();
+      expect(store.getValue<string[]>("goalWorkerStops.v1")?.sort()).toEqual([...ids].sort());
+      db.exec("DROP TRIGGER fail_queues");
+    } finally { db.close(); }
+    const next = (await boot()).backend;
+    await next.resumeInterrupted();
+    expect(sends).toEqual(ids);
+    for (const id of ids) expect(next.getQueue(id).paused).toBeTruthy();
+    next.shutdown();
   });
 
   it.each(["retry", "shutdown"])("clears the stale background checkpoint on %s before forgetting a stop", async path => {
