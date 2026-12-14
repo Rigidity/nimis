@@ -4,7 +4,7 @@ import { bundleId, buildSeal, configuredSigner, signBundle, verifySigner } from 
 import { appName } from "./mac-app.mjs";
 import { packager } from "@electron/packager";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 if (process.platform !== "darwin") throw Error("Requires macOS");
@@ -33,7 +33,7 @@ for (const size of [16, 32, 128, 256, 512]) {
 }
 run("iconutil", "-c", "icns", icons);
 const [folder] = await packager({
-  dir: process.cwd(), out, asar: false, name: "nimis", appBundleId: bundleId,
+  dir: process.cwd(), out, asar: false, name: "Nimis", executableName: "nimis", appBundleId: bundleId,
   electronVersion: JSON.parse(readFileSync("node_modules/electron/package.json")).version,
   icon: join(out, "nimis.icns"),
   extendInfo: {
@@ -43,12 +43,25 @@ const [folder] = await packager({
   ignore: /^\/(?!assets(?:\/|$)|out(?:\/|$)|node_modules(?:\/|$)|package\.json$|scripts(?:\/|$))/,
 });
 const app = join(out, appName);
-renameSync(join(folder, "nimis.app"), app);
-// After extendInfo, Packager derives CFBundleDisplayName from the executable
-// and CFBundleName (the app menu) from the name shared with the helpers.
-// Capitalize just the main bundle labels to preserve all executable paths.
-for (const key of ["CFBundleName", "CFBundleDisplayName"]) {
-  run("/usr/bin/plutil", "-replace", key, "-string", "Nimis", join(app, "Contents/Info.plist"));
+renameSync(join(folder, appName), app);
+// Packager uses name for CFBundleName and the helpers, but executableName for the display label.
+run("/usr/bin/plutil", "-replace", "CFBundleDisplayName", "-string", "Nimis", join(app, "Contents/Info.plist"));
+
+// Electron derives helper paths from CFBundleName and compares them byte-for-byte
+// with the canonical executable paths, even on case-insensitive volumes.
+const contents = realpathSync.native(join(app, "Contents"));
+const info = (dir, key) => run("/usr/bin/plutil", "-extract", key, "raw", join(dir, "Info.plist"));
+function checkExecutable(dir, name) {
+  const path = join(dir, "MacOS", name);
+  if (info(dir, "CFBundleExecutable") !== name || realpathSync.native(path) !== path)
+    throw Error("Unexpected macOS executable name or casing: " + path);
+  accessSync(path, constants.X_OK);
+}
+checkExecutable(contents, "nimis");
+const name = info(contents, "CFBundleName");
+for (const suffix of ["", " (GPU)", " (Plugin)", " (Renderer)"]) {
+  const helper = name + " Helper" + suffix;
+  checkExecutable(join(contents, "Frameworks", helper + ".app", "Contents"), helper);
 }
 writeFileSync(join(app, "Contents/Resources/app/build.json"), JSON.stringify({ source, commit, branch }));
 run("/usr/bin/codesign", "--force", "--deep", "--sign", "-", app);

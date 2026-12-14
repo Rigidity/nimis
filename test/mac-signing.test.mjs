@@ -105,8 +105,16 @@ test("staging seals the package without looking up or using a persistent key", {
       const contents = "packed/" + name + ".app/Contents";
       mkdirSync(contents + "/Resources/app", { recursive: true });
       mkdirSync(contents + "/MacOS");
-      writeFileSync(contents + "/MacOS/" + executableName, "");
-      mkdirSync(contents + "/Frameworks/" + name + " Helper.app", { recursive: true });
+      writeFileSync(contents + "/MacOS/" + executableName, "", { mode: 0o755 });
+      for (const suffix of ["", " (GPU)", " (Plugin)", " (Renderer)"]) {
+        const helper = name + " Helper" + suffix;
+        const basename = suffix === " (Renderer)" && process.env.BAD_CASE ? "nimis Helper" + suffix : helper;
+        const dir = contents + "/Frameworks/" + basename + ".app/Contents";
+        mkdirSync(dir + "/MacOS", { recursive: true });
+        writeFileSync(dir + "/MacOS/" + helper, "", { mode: 0o755 });
+        writeFileSync(dir + "/Info.plist", '<plist version="1.0"><dict>' +
+          '<key>CFBundleExecutable</key><string>' + helper + '</string></dict></plist>');
+      }
       writeFileSync(contents + "/Info.plist", '<plist version="1.0"><dict>' +
         '<key>CFBundleName</key><string>' + name + '</string>' +
         '<key>CFBundleDisplayName</key><string>' + executableName + '</string>' +
@@ -131,21 +139,32 @@ test("staging seals the package without looking up or using a persistent key", {
     };
     syncBuiltinESMExports();
   `);
+  const env = { NIMIS_SMOKE_DIR: cwd };
   const run = (...args) => execFileSync(process.execPath, ["--import", "./commands.mjs", "package-mac.mjs", ...args],
-    { cwd, encoding: "utf8", stdio: "pipe", env: { NIMIS_SMOKE_DIR: cwd } });
+    { cwd, encoding: "utf8", stdio: "pipe", env });
   assert.throws(() => run(), /Expected --stage/);
   assert.match(run("--stage", "main"), new RegExp("^nimis-seal=" + pin + ":" + other + "\\n"));
   assert.ok(readdirSync(join(cwd, "dist/mac")).includes("Nimis.app"));
   const contents = join(cwd, "dist/mac/Nimis.app/Contents");
   assert.ok(readdirSync(join(contents, "MacOS")).includes("nimis"));
-  assert.ok(readdirSync(join(contents, "Frameworks")).includes("nimis Helper.app"));
   const info = key => execFileSync("/usr/bin/plutil", ["-extract", key, "raw", join(contents, "Info.plist")],
     { cwd, encoding: "utf8" }).trim();
   assert.equal(info("CFBundleName"), "Nimis");
   assert.equal(info("CFBundleDisplayName"), "Nimis");
   assert.equal(info("CFBundleExecutable"), "nimis");
   assert.equal(info("CFBundleIdentifier"), "com.rigidity.nimis");
+  for (const suffix of ["", " (GPU)", " (Plugin)", " (Renderer)"]) {
+    const helper = info("CFBundleName") + " Helper" + suffix;
+    const dir = join(realpathSync.native(contents), "Frameworks", helper + ".app", "Contents");
+    const executable = join(dir, "MacOS", helper);
+    assert.equal(realpathSync.native(executable), executable);
+    assert.equal(execFileSync("/usr/bin/plutil", ["-extract", "CFBundleExecutable", "raw",
+      join(dir, "Info.plist")], { encoding: "utf8" }).trim(), helper);
+  }
   assert.throws(() => run("--sign"), /Unexpected command .*security/);
+  // A case-insensitive lookup succeeds, but Electron rejects the canonical path.
+  env.BAD_CASE = "1";
+  assert.throws(() => run("--stage", "main"), /Nimis Helper \(Renderer\)/);
 });
 
 function installer(t) {
@@ -220,13 +239,18 @@ test("first install publishes Nimis.app and refuses either existing spelling", {
   assert.ok(readdirSync(cwd).includes("nimis.app"));
 });
 
-test("one prepare/apply handoff migrates the signed lowercase install and verifies readiness", { skip: process.platform !== "darwin" }, t => {
-  const { cwd, run } = installer(t);
-  run("install");
-  const legacy = join(cwd, "nimis.app");
-  renameSync(join(cwd, "Nimis.app"), legacy);
-  run("prepare", cwd, "0", "test", "abc", join(legacy, "Contents/Resources/app"), pin + ":" + other);
-  const record = JSON.parse(readFileSync(join(cwd, "nimis.pid")));
-  assert.equal(record.dir, join(cwd, "Nimis.app/Contents/Resources/app"));
-  assert.deepEqual(readdirSync(cwd).filter(name => name.endsWith(".app") || name.startsWith(".nimis-")), ["Nimis.app"]);
-});
+for (const spelling of ["Nimis.app", "nimis.app"]) {
+  test(`one prepare/apply handoff updates the signed ${spelling} and verifies readiness`, { skip: process.platform !== "darwin" }, t => {
+    const { cwd, run } = installer(t);
+    run("install");
+    const current = join(cwd, spelling);
+    if (spelling === "nimis.app") renameSync(join(cwd, "Nimis.app"), current);
+    const build = "Contents/Resources/app/build.json";
+    writeFileSync(join(current, build), '{"commit":"previous"}');
+    run("prepare", cwd, "0", "test", "abc", join(current, "Contents/Resources/app"), pin + ":" + other);
+    const record = JSON.parse(readFileSync(join(cwd, "nimis.pid")));
+    assert.equal(record.dir, join(cwd, "Nimis.app/Contents/Resources/app"));
+    assert.equal(JSON.parse(readFileSync(join(record.dir, "build.json"))).commit, "abc");
+    assert.deepEqual(readdirSync(cwd).filter(name => name.endsWith(".app") || name.startsWith(".nimis-")), ["Nimis.app"]);
+  });
+}
