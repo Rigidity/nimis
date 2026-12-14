@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { agentChain, buildItems, buildTimeline, compactedLabel, currentTurnStart, formatTokens, placeApprovals, resumedLabel, subagentStatus, toolCallOpen, toolCallState, turnSpend } from "./timelineItems";
+import { agentChain, buildItems, buildTimeline, compactedLabel, currentTurnStart, formatTokens, placeApprovals, resumedLabel, subagentStatus, toolCallOpen, toolCallState, toolRuns, turnSpend } from "./timelineItems";
 import { fromSdk } from "../../test/sdkEvents";
 
 function stored(...events: ThreadEvent[]): StoredEvent[] {
@@ -13,6 +13,37 @@ const toolUse = (id: string, name = "Bash", parent: string | null = null) =>
 const toolResult = (id: string, content: unknown, isError = false) =>
   sdk({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content, is_error: isError }] } });
 const result = (fields: Record<string, unknown>) => sdk({ type: "result", duration_ms: 1000, num_turns: 1, total_cost_usd: 0.01, ...fields });
+
+describe("toolRuns", () => {
+  function groups(events: ThreadEvent[], live = true, pending = "") {
+    const approvals = new Map([[pending, { id: "approval", threadId: "t", toolUseId: pending, toolName: "Bash", input: {} }]]);
+    return buildItems(stored(...events)).flatMap((row) =>
+      row.kind === "tools" ? toolRuns(row.tools, approvals, live).map((run) => run.map((tool) => tool.id)) : [],
+    );
+  }
+
+  it("groups Claude blocks and sequential Codex calls across results, stopping at messages and turn ends", () => {
+    const claude = sdk({ type: "assistant", message: { content: ["a", "b"].map((id) => ({ type: "tool_use", id, name: "Bash", input: {} })) } });
+    const codex = (id: string): ThreadEvent => ({ kind: "reply", id, blocks: [{ type: "tool", id, name: "ApplyPatch", input: {} }] });
+    expect(groups([
+      claude, { kind: "reply", blocks: [{ type: "text", text: "Next" }] },
+      codex("c"), toolResult("c", "ok"), codex("d"), { kind: "user", text: "Continue" },
+      toolUse("e"), result({ subtype: "success" }), toolUse("f"),
+    ])).toEqual([["a", "b"], ["c", "d"], ["e"], ["f"]]);
+  });
+
+  it("leaves approvals, agent controls, failures and interrupted calls in order as results arrive", () => {
+    const calls = ["a", "b", "c", "d", "e"].map((id) => toolUse(id));
+    const split = [["a", "b"], ["c"], ["d", "e"]];
+    expect(groups(calls, true, "c")).toEqual(split);
+    expect(groups([...calls, toolResult("c", "ok")])).toEqual([["a", "b", "c", "d", "e"]]);
+    expect(groups([...calls, toolResult("c", "error", true)])).toEqual(split);
+    expect(groups([...calls, { kind: "denied", toolUseId: "c" }])).toEqual(split);
+    expect(groups([...calls, ...["a", "b", "d", "e"].map((id) => toolResult(id, "ok"))], false)).toEqual(split);
+    calls[2] = toolUse("c", "Agent");
+    expect(groups(calls)).toEqual(split);
+  });
+});
 
 describe("toolCallOpen", () => {
   it.each([true, false])("keeps overrides independent as results arrive (collapse %s)", (collapseToolCalls) => {
