@@ -443,7 +443,7 @@ const TOOLS = {
     description:
       "Restarts Nimis, the app running every thread, to try a change to Nimis itself on the real app (or the user's phone). Only when the user wants that. " +
       "`worktree`: run the branch checked out in that Nimis checkout, as committed (commit first). `branch`: run a branch as it is on Nimis's remote. Neither: restart on the current code. " +
-      "Other code is built first (minutes); a failed build changes nothing and returns the error. Then the user is asked to approve; if they do, every session stops and this turn carries on in the new Nimis, told what it runs. " +
+      "Other code is built first (minutes); a failed build changes nothing and returns the error. Settings may block relaunches. Builds always require approval. On relaunch every session stops and this turn carries on in the new Nimis, told what it runs. " +
       'branch "main" goes back to the usual build.',
     shape: {
       worktree: z.string().optional().describe("A Nimis checkout on this Mac (a full path, or one starting with ~/) whose checked-out branch to build and run."),

@@ -535,6 +535,40 @@ export async function describeCheckout(root: string, dir: string): Promise<{ sou
   }
 }
 
+// A CLI caller has no assistant identity. Never accept permission from argv, stdin or the environment.
+function checkCliPolicy(file: string): void {
+  if (!existsSync(file)) return;
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").get()) return;
+    const row = db.prepare("SELECT value FROM settings WHERE key = 'relaunchPolicy'").get();
+    if (row && JSON.parse(String(row.value)) === "never") throw new Error("Automatic relaunches are disabled in Settings.");
+  } finally {
+    db.close();
+  }
+}
+
+async function confirmCliRelaunch(message: string): Promise<boolean> {
+  // Keep the program fixed and the build details in a separate argument. Cancel is the default.
+  try {
+    if (process.platform === "darwin") {
+      const script = `on run argv
+        display dialog (item 1 of argv) with title "Relaunch Nimis?" buttons {"Cancel", "Relaunch"} default button "Cancel" cancel button "Cancel" with icon caution
+        return button returned of result
+      end run`;
+      const { stdout } = await promisify(execFile)("/usr/bin/osascript", ["-e", script, message]);
+      return stdout.trim() === "Relaunch";
+    }
+    if (process.platform === "linux") {
+      await promisify(execFile)("/usr/bin/zenity", ["--question", "--default-cancel", "--no-markup", "--title=Relaunch Nimis?", "--text", message]);
+      return true;
+    }
+  } catch {
+    // Cancelled or no graphical session.
+  }
+  return false;
+}
+
 export interface RelaunchFromCliOptions {
   root: string;
   source: string;
@@ -546,6 +580,8 @@ export interface RelaunchFromCliOptions {
   /** How long to wait for the running nimis to quit before saying the new one starts when it does. */
   quitTimeoutMs?: number;
   /** Overrides for tests. */
+  confirm?: (message: string) => Promise<boolean>;
+  verify?: typeof verifyBuild;
   build?: (o: BuildOptions) => Promise<BuiltApp>;
   launch?: (root: string, dir: string, pid: number | null) => void;
   processesUsing?: (file: string) => Promise<number[] | null>;
@@ -559,6 +595,7 @@ export interface RelaunchFromCliOptions {
  * existed, say) has to be quit by hand first, or two would share the database.
  */
 export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> {
+  checkCliPolicy(o.database);
   const findOpeners = o.processesUsing ?? processesUsing;
   // Checked before building as well, so a missing lsof doesn't cost a whole build first.
   if (!(await findOpeners(o.database)) && existsSync(o.database)) {
@@ -576,6 +613,22 @@ export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> 
 
   const warning = migrationWarning(built, readDatabaseState(o.database));
   if (warning && !o.force) throw new Error(`${warning}\nRun again with --force to relaunch anyway.`);
+
+  checkCliPolicy(o.database);
+  const message = [
+    "Every thread’s session will stop.",
+    built.macSeal && "This signs the build with your local Nimis identity. Only approve code you trust with Nimis’s permissions.",
+    warning,
+    `Commit: ${built.commit}`,
+    `Branch: ${built.branch}`,
+  ].filter(Boolean).join("\n\n");
+  if (!await (o.confirm ?? confirmCliRelaunch)(message)) {
+    throw new Error("Relaunch wasn't confirmed. Use Settings if a graphical prompt isn't available.");
+  }
+  await (o.verify ?? verifyBuild)(built);
+  checkCliPolicy(o.database);
+  const latest = migrationWarning(built, readDatabaseState(o.database));
+  if (latest && latest !== warning) throw new Error(latest);
 
   // Checked now, after the build, since nimis may have been started or quit meanwhile.
   const recorded = readPidFile(o.root);

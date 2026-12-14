@@ -37,6 +37,13 @@ export function leastPermissive(a: PermissionMode, b: PermissionMode): Permissio
   return permissionWithin(a, b) ? a : b;
 }
 
+export type RelaunchPolicy = "ask" | "assistant" | "never";
+export const RELAUNCH_POLICIES: { value: RelaunchPolicy; label: string }[] = [
+  { value: "ask", label: "Ask every time" },
+  { value: "assistant", label: "Allow on explicit request to the assistant" },
+  { value: "never", label: "Never allow automatic relaunches" },
+];
+
 /**
  * What a thread in "Bypass permissions" does with the calls Claude Code still asks about there: its
  * safety checks (writes to .git, .claude or shell config files, a dangerous rm and the like).
@@ -782,6 +789,7 @@ export interface Settings {
    * filesystem root or another top-level path is rejected rather than approved.
    */
   bypassAsks: BypassAsks;
+  relaunchPolicy: RelaunchPolicy;
   defaultEffort: EffortLevel;
   /** Name threads from what they're about, and rename them as the work moves on. */
   autoTitle: boolean;

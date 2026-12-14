@@ -15,6 +15,7 @@ import {
   effortLabel,
   modelLabel,
   BYPASS_ASKS,
+  RELAUNCH_POLICIES,
   VOICE_MODELS,
   type PermissionMode,
   type Project,
@@ -2706,6 +2707,15 @@ function SettingsView({
                 compact
               >
                 <Checkbox id="resume-on-launch" checked={draft.resumeOnLaunch} onCheckedChange={(v) => set("resumeOnLaunch", v === true)} />
+              </SettingRow>
+            </Card>
+            <Card className="gap-0 py-0">
+              <SettingRow
+                title="Automatic relaunches"
+                description="Applies to threads and the command line. You can always relaunch here."
+                details={<p>To skip confirmation, choose the assistant option and send “Relaunch Nimis” by itself to the idle assistant. This stops every session and restarts the current code. Other requests, including builds and CLI calls, still ask unless blocked.</p>}
+              >
+                <OptionSelect label="Automatic relaunches" options={RELAUNCH_POLICIES} value={draft.relaunchPolicy} onChange={(v) => set("relaunchPolicy", v)} />
               </SettingRow>
             </Card>
             <RelaunchCard />

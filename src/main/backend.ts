@@ -42,6 +42,7 @@ import {
   DEFAULT_SETTLE_MERGED,
   cleanupDueAt,
   BYPASS_ASKS,
+  RELAUNCH_POLICIES,
   VOICE_MODELS,
   DEFAULT_SNOOZE_MINUTES,
   MAX_SNOOZE_MINUTES,
@@ -383,6 +384,7 @@ export const DEFAULT_SETTINGS: Settings = {
   utilityModel: PROVIDERS[DEFAULT_PROVIDER].utilityModel,
   defaultPermissionMode: "default",
   bypassAsks: "ask",
+  relaunchPolicy: "ask",
   defaultEffort: "medium",
   autoTitle: true,
   collapseToolCalls: true,
@@ -557,7 +559,7 @@ export class Backend {
    * user's messages each stands for (more than one for a resume nudge). The thread is busy until this
    * is empty; a session may answer several queued messages with one result.
    */
-  private pending = new Map<string, Pick<Unanswered, "uuid" | "userMessages">[]>();
+  private pending = new Map<string, (Pick<Unanswered, "uuid" | "userMessages"> & { restartRequested?: boolean })[]>();
   /** Threads whose current turn the user stopped; their error result is expected, not a failure. */
   private interrupted = new Set<string>();
   /**
@@ -1408,6 +1410,7 @@ export class Backend {
     const providers = enabledProviders(settings.providers);
     return {
       ...settings,
+      relaunchPolicy: RELAUNCH_POLICIES.find(o => o.value === settings.relaunchPolicy)?.value ?? "ask",
       wakeAlarms: settings.wakeAlarms === true,
       providers,
       // "" meant "Claude Code's default", which is no longer offered. A model of a provider that's off gives way to one that's on.
@@ -1456,6 +1459,9 @@ export class Backend {
     }
     if (patch.branchPrefix !== undefined && !(await isValidBranchPrefix(patch.branchPrefix))) {
       throw new Error(`"${patch.branchPrefix}" can't start a git branch name. Use something like "nimis/" or "yourname/".`);
+    }
+    if (patch.relaunchPolicy !== undefined && !RELAUNCH_POLICIES.some(o => o.value === patch.relaunchPolicy)) {
+      throw new Error("Unknown automatic relaunch policy.");
     }
     if (patch.bypassAsks !== undefined && !BYPASS_ASKS.some((o) => o.value === patch.bypassAsks)) {
       throw new Error(`"${patch.bypassAsks}" isn't one of the choices for calls asked about in bypass mode.`);
@@ -2327,6 +2333,17 @@ export class Backend {
     if (!setup) return;
     setup.abort.abort();
     await setup.done;
+  }
+
+  /** Only direct UI input can authorize a restart. Schedules can also send without a fromThread. */
+  sendUserMessage(threadId: string, text: string, uploads?: AttachmentUpload[]): void {
+    const thread = this.mustThread(threadId);
+    const explicit = thread.assistant && thread.status === "idle" && !uploads?.length
+      && /^relaunch nimis$/i.test(text.trim()) && this.getSettings().relaunchPolicy === "assistant";
+    const uuid = this.deliverMessage(threadId, text, { uploads, unsnooze: true });
+    // A queued, held or replayed message never gets the in-memory permission.
+    const pending = this.pending.get(threadId);
+    if (explicit && pending?.length === 1 && pending[0].uuid === uuid) pending[0].restartRequested = true;
   }
 
   /**
@@ -3263,6 +3280,7 @@ export class Backend {
 
   /** `fromThread` is the thread whose agent stops it, if one does. */
   async interruptThread(threadId: string, fromThread?: string): Promise<void> {
+    for (const message of this.pending.get(threadId) ?? []) delete message.restartRequested;
     const stoppingGoal = this.goals.stopOwned(threadId);
     if (stoppingGoal) void stoppingGoal.catch(error => console.warn("Could not stop goal workers", error));
     if (this.goals.worker(threadId)) {
@@ -4279,12 +4297,23 @@ export class Backend {
   async relaunchApp(threadId: string, target: RelaunchTarget, toolUseId: string, signal: AbortSignal): Promise<string> {
     const relauncher = this.options.relauncher;
     if (!relauncher) throw new Error("This Nimis can't relaunch itself (it isn't the desktop app).");
-    this.mustThread(threadId);
+    const thread = this.mustThread(threadId);
+    const blocked = "Not relaunched: automatic relaunches are disabled in Settings.";
+    const policy = this.getSettings().relaunchPolicy;
+    if (policy === "never") return blocked;
+    const pending = this.pending.get(threadId);
+    const request = pending?.length === 1 && pending[0].restartRequested ? pending[0] : undefined;
+    if (request) delete request.restartRequested;
     if (target.kind === "worktree") target = { kind: "worktree", path: projectPath(target.path) };
     // The turn may be stopped while it builds without the call hearing of it: then nobody is waiting for the answer.
     const inTurn = this.inTurn(threadId);
     const prepared = await relauncher.prepare(target);
     if (signal.aborted || this.quitting || !this.store.getThread(threadId) || (inTurn && !this.inTurn(threadId))) return "Not relaunched: the call was cancelled.";
+    const currentPolicy = this.getSettings().relaunchPolicy;
+    if (currentPolicy === "never") return blocked;
+    const automatic = policy === "assistant" && currentPolicy === "assistant" && thread.assistant
+      && request && this.pending.get(threadId) === pending && !this.interrupted.has(threadId)
+      && target.kind === "current" && !prepared.built && !prepared.warning && !prepared.migrates;
     const working = this.listThreads().filter((t) => t.id !== threadId && isBusy(t.status)).length;
     const resumes = this.getSettings().resumeOnLaunch;
     const effect =
@@ -4296,7 +4325,7 @@ export class Backend {
       (prepared.migrates
         ? ` The new code changes Nimis's database (${prepared.migrates} ${prepared.migrates === 1 ? "change" : "changes"}) as it starts, and those stay if Nimis goes back to the code it runs now.`
         : "");
-    const decision = await this.requestApproval(
+    const decision = automatic ? { allow: true } : await this.requestApproval(
       threadId,
       RELAUNCH_TOOL,
       { relaunchInto: prepared.label, effect, ...(prepared.warning ? { warning: prepared.warning } : {}) },
@@ -4308,6 +4337,8 @@ export class Backend {
       signal,
     );
     if (!decision.allow) return "Not relaunched: the user didn't approve it. Nothing changed.";
+    if (this.getSettings().relaunchPolicy === "never") return blocked;
+    if (signal.aborted) return "Not relaunched: the call was cancelled.";
     if (this.quitting || !this.store.getThread(threadId)) return "Not relaunched: Nimis is already quitting.";
     // Kept before quitting, so the resumed thread hears what happened.
     const id = randomUUID();

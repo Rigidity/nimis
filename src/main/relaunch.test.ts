@@ -549,6 +549,8 @@ describe("relaunching from the command line", () => {
       database,
       log: (l: string) => log.push(l),
       quitTimeoutMs: 1_000,
+      confirm: async () => true,
+      verify: async () => {},
       build: async (o: BuildOptions) => ({ ...built, branch: o.branch }),
       launch: (_root: string, dir: string, pid: number | null) => launches.push({ dir, pid }),
       processesUsing: async () => [] as number[],
@@ -556,6 +558,28 @@ describe("relaunching from the command line", () => {
     };
     return { root, options, log, launches, run: () => relaunchFromCli(options) };
   }
+
+  it.each(["ask", "assistant", "never"])("enforces %s on main even with --force", async policy => {
+    const prompts: string[] = [];
+    const t = cli({ force: true, confirm: async message => { prompts.push(message); return false; } });
+    const store = new Store(t.options.database);
+    store.setSetting("relaunchPolicy", policy);
+    await expect(t.run()).rejects.toThrow(policy === "never" ? /disabled/ : /confirmed/);
+    expect(prompts).toEqual(policy === "never" ? [] : [expect.stringMatching(/c0ffee1234.*main/s)]);
+    expect(t.launches).toEqual([]);
+    expect(launchedSlot(t.root)).toBeNull();
+  });
+
+  it("asks on an existing profile with no preference and rechecks it before launch", async () => {
+    const t = cli();
+    const store = new Store(t.options.database);
+    t.options.confirm = async () => {
+      store.setSetting("relaunchPolicy", "never");
+      return true;
+    };
+    await expect(t.run()).rejects.toThrow(/disabled/);
+    expect(t.launches).toEqual([]);
+  });
 
   it.runIf(process.platform === "darwin")("recognizes the recorded app's utility child holding the database", async () => {
     const app = spawn("sh", ["-c", 'node -e "setInterval(() => {}, 1000)" -- --type=utility & echo $!; wait']);
