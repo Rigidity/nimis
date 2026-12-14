@@ -42,7 +42,7 @@ export function AttachmentList({
             </SavedThumbnail>
           ) : (
             <AttachedFile
-              key={a.kind === "file" ? a.path + i : i}
+              key={a.kind === "file" ? `${i}:${a.path}` : i}
               name={a.name}
               size={a.kind === "file" ? a.size : base64Bytes(a.kind === "upload" ? a.data : "")}
               onOpen={a.kind === "file" && !onRemove ? () => void openAttachment(threadId, a.path, a.name).catch(showError) : undefined}
@@ -101,7 +101,8 @@ export function RemoveButton({ name, onRemove }: { name: string; onRemove: () =>
 }
 
 function previewReader(a: AttachmentInput, threadId: string) {
-  if (a.kind === "file") return () => window.nimis.previewAttachment(threadId, a.path);
+  // Sanitizing the saved name can strip the extension.
+  if (a.kind === "file" && canPreviewText(a.path)) return () => window.nimis.previewAttachment(threadId, a.path);
   if (a.kind === "upload") {
     // A queued edit already holds base64. Decode only enough complete groups for the prefix.
     return async () => {

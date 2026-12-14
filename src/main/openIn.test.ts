@@ -1,5 +1,5 @@
 import { PREVIEW_BYTES } from "@shared/textPreview";
-import { writeFileSync, symlinkSync, existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { openedNote, openLabel } from "@shared/openIn";

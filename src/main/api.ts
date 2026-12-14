@@ -1,6 +1,6 @@
+import { constants, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { canPreviewText, decodePreview, PREVIEW_BYTES } from "@shared/textPreview";
-import { constants, existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { OpenTarget } from "@shared/openIn";
 import type { TemplateInput } from "@shared/templates";
 import type {
@@ -179,8 +179,14 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       if (!canPreviewText(file)) throw new Error("No text preview for this file.");
       const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
       try {
-        const { buffer, bytesRead } = await handle.read(Buffer.alloc(PREVIEW_BYTES + 1));
-        return decodePreview(buffer.subarray(0, bytesRead));
+        const buffer = Buffer.alloc(PREVIEW_BYTES + 1);
+        let length = 0;
+        while (length < buffer.length) {
+          const { bytesRead } = await handle.read(buffer.subarray(length));
+          if (!bytesRead) break;
+          length += bytesRead;
+        }
+        return decodePreview(buffer.subarray(0, length));
       } finally {
         await handle.close();
       }
