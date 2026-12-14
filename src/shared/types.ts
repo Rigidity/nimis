@@ -915,7 +915,7 @@ export interface CodexHistory {
   /** Observed requests grouped by minute. Cached input and reasoning are already included. */
   tokens: { at: number; input: number; output: number }[];
   /** Account-wide observations, never additive or attributed to a thread. */
-  snapshots: { at: number; windowId: string; utilization: number; resetsAt: number | null }[];
+  snapshots: { source: "summary" | "report"; at: number; windowId: string; utilization: number; resetsAt: number | null }[];
 }
 
 /** Plan usage by provider, for the providers that have reported it. */
@@ -1313,6 +1313,7 @@ export type BackendEvent =
   | { type: "projects-changed" }
   /** A template or snippet was added, changed or deleted, or went with its project. */
   | { type: "templates-changed" }
+  | { type: "codex-tokens-updated" }
   | { type: "usage-updated"; provider: ProviderId; usage: PlanUsage }
   /** Building nimis from a branch made progress (desktop app only; not persisted). */
   | { type: "relaunch-updated"; state: RelaunchState }

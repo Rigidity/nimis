@@ -11,7 +11,7 @@ import { git } from "../git";
 import { NIMIS_NOTE } from "../prActivity";
 import type { Transcript } from "../resume";
 import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResult, type ApprovalDecision, type RunnerHooks, type ToolServer, sessionPrompt } from "../runner";
-import { CodexEvents, codexInput, isObj, type Json, mcpName, rateLimitWindows, shellCommand, toolBlock } from "./events";
+import { CodexEvents, codexInput, isObj, type Json, mcpName, rateLimitReport, shellCommand, toolBlock } from "./events";
 import { NativeGoal } from "./goal";
 import { CodexConnection, CodexRpcError, processTransport, type TransportFactory } from "./rpc";
 
@@ -244,9 +244,8 @@ export class CodexRunner implements AgentRunner {
     // The plan's limits as they stand, before the first turn reports them.
     void conn.request<Json>("account/rateLimits/read").then(
       (r) => {
-        const limits = isObj(r) && isObj(r.rateLimits) ? r.rateLimits : null;
-        const windows = rateLimitWindows(limits);
-        if (windows.length) this.emit({ type: "plan-usage", windows, complete: limits?.limitId == null || limits.limitId === "codex" });
+        const report = isObj(r) && rateLimitReport(r.rateLimits);
+        if (report) this.emit(report);
       },
       () => {},
     );

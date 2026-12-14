@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AgentEvent } from "../runner";
-import { CodexEvents, rateLimitWindows, shellCommand, toolBlock, toolResult } from "./events";
+import { CodexEvents, rateLimitReport, shellCommand, toolBlock, toolResult } from "./events";
 
 /** A real turn's notifications, recorded from Codex's app server: a command, a call to nimis's list_threads, and two messages. */
 const recorded = readFileSync(join(__dirname, "fixtures", "turn.jsonl"), "utf8")
@@ -210,14 +210,14 @@ describe("shellCommand", () => {
   });
 });
 
-describe("rateLimitWindows", () => {
+describe("rateLimitReport", () => {
   it("marks a window that hit its limit as rejected", () => {
     expect(
-      rateLimitWindows({
+      rateLimitReport({
         primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: 10 },
         secondary: { usedPercent: 40, windowDurationMins: 10080, resetsAt: null },
         rateLimitReachedType: "primary",
-      }),
+      })?.windows,
     ).toEqual([
       { id: "five_hour", utilization: 1, resetsAt: 10_000, status: "rejected" },
       { id: "seven_day", utilization: 0.4, resetsAt: null, status: "allowed" },

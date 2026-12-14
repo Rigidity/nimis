@@ -2809,7 +2809,9 @@ export class Backend {
         return;
       }
       case "codex-tokens":
-        if (this.store.getThread(threadId)?.provider === "codex") this.store.insertCodexRequest(threadId, event, Date.now());
+        if (this.store.getThread(threadId)?.provider === "codex" && this.store.insertCodexRequest(threadId, event, Date.now())) {
+          this.emit({ type: "codex-tokens-updated" });
+        }
         return;
       case "plan-usage":
         this.onPlanUsage(threadId, event);

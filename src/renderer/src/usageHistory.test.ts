@@ -88,14 +88,16 @@ describe("formatMeasure", () => {
 
 describe("codexDays", () => {
   it("keeps missing days, observed zeroes and resets distinct and never adds snapshots", () => {
-    const before = { at: NOW - HOUR, windowId: "five_hour", utilization: 0.96, resetsAt: NOW - 1 };
-    const after = { at: NOW, windowId: "five_hour", utilization: 0, resetsAt: NOW + 5 * HOUR };
+    const before = { source: "report" as const, at: NOW - HOUR, windowId: "five_hour", utilization: 0.96, resetsAt: NOW - 1 };
+    const after = { source: "report" as const, at: NOW, windowId: "five_hour", utilization: 0, resetsAt: NOW + 5 * HOUR };
     const weekly = { ...after, windowId: "seven_day", utilization: 0.45, resetsAt: null };
+    const legacy = { ...weekly, source: "summary" as const, utilization: 0.95 };
     const { rows, windows } = codexDays({
       tokens: [{ at: dayStart(NOW, 2) - 1, input: 100, output: 500 }, { at: dayStart(NOW, 2), input: 20, output: 5 }],
-      snapshots: [{ ...before, at: dayStart(NOW, 3), windowId: "old" }, before, after, weekly],
+      snapshots: [{ ...before, at: dayStart(NOW, 3), windowId: "old" }, before, after, weekly, legacy],
     }, 3, NOW);
-    expect(windows).toEqual(["five_hour", "seven_day"]);
+    expect(windows.map((w) => w.key)).toEqual(["five_hour", "seven_day", "summary:seven_day"]);
+    expect(rows[0].snapshots.get("summary:seven_day")).toEqual([legacy]);
     expect(rows.map((r) => [r.input, r.output])).toEqual([[0, 0], [0, 0], [20, 5]]);
     expect(rows[0].snapshots.get("five_hour")).toEqual([before, after]);
     expect(rows[0].snapshots.get("seven_day")).toEqual([weekly]);

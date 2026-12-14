@@ -82,6 +82,18 @@ function setup(
 }
 
 describe("CodexRunner", () => {
+  it.each(["codex", "other"])("records the initial %s reading only for the main limit", async (limitId) => {
+    const primary = { usedPercent: 40, windowDurationMins: 10080 };
+    const server = new FakeCodexServer({ "account/rateLimits/read": () => ({ rateLimits: { limitId, primary } }) });
+    const t = await makeProject({ runner: (th, hooks) => new CodexRunner(th, hooks, () => server, async () => []), backend: { findAgent: () => "/opt/codex" } });
+    await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local", provider: "codex" });
+    await waitFor(() => !!t.backend.getUsage().codex, "initial reading");
+    const expected = { source: "report", at: expect.any(Number), windowId: "seven_day", utilization: 0.4, resetsAt: null };
+    expect(t.backend.getCodexHistory(0).snapshots).toEqual(limitId === "codex" ? [expected] : []);
+    t.backend.shutdown();
+  });
+
   it("records only distinct requests of the active turn and main plan reports, independently of cost", async () => {
     const server = new FakeCodexServer();
     const t = await makeProject({ runner: (th, hooks) => new CodexRunner(th, hooks, () => server, async () => []), backend: { findAgent: () => "/opt/codex" } });
@@ -104,13 +116,14 @@ describe("CodexRunner", () => {
     request(9000);
     request(9120);
     request(9000);
+    expect(t.events.filter((e) => e.type === "codex-tokens-updated")).toHaveLength(2);
     server.notify("account/rateLimits/updated", { rateLimits: { limitId: "codex", primary } });
     server.notify("turn/completed", { threadId, turn: { id: turnId, status: "completed" } });
     await tick();
     request(9240);
     const { tokens, snapshots } = t.backend.getCodexHistory(0);
     expect(tokens.reduce((sum, r) => sum + r.input + r.output, 0)).toBe(240);
-    expect(snapshots).toEqual([{ at: expect.any(Number), windowId: "five_hour", utilization: 0.3, resetsAt: null }]);
+    expect(snapshots).toEqual([{ source: "report", at: expect.any(Number), windowId: "five_hour", utilization: 0.3, resetsAt: null }]);
     expect(t.backend.getUsageHistory(0)).toEqual([]);
     t.backend.shutdown();
   });

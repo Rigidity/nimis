@@ -5,16 +5,22 @@ import { Card } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { codexDays, dayStart } from "./usageHistory";
 
-const date = (at: number) => new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-const time = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format;
+const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format;
 const rowClass = "grid grid-cols-[4rem_1fr_auto] items-center gap-3 py-2 text-xs tabular-nums";
 const listClass = "mt-3 max-h-72 overflow-y-auto divide-y border-t";
 
-export function CodexHistoryView({ history, days }: { history: CodexHistory; days: number }) {
-  const [chosen, setChosen] = useState<string>();
+interface CodexHistoryProps {
+  history: CodexHistory;
+  days: number;
+  chosen: string | undefined;
+  onChoose: (key: string) => void;
+}
+
+export function CodexHistoryView({ history, days, chosen, onChoose }: CodexHistoryProps) {
   const today = dayStart(Date.now());
   const { rows, windows } = useMemo(() => codexDays(history, days, today), [history, days, today]);
-  const windowId = chosen && windows.includes(chosen) ? chosen : windows[0];
+  const selected = windows.find((w) => w.key === chosen) ?? windows[0];
   const input = rows.reduce((sum, row) => sum + row.input, 0);
   const output = rows.reduce((sum, row) => sum + row.output, 0);
   const max = Math.max(...rows.map((row) => row.input + row.output));
@@ -47,29 +53,33 @@ export function CodexHistoryView({ history, days }: { history: CodexHistory; day
         ) : <p className="mt-3 text-sm">No token counts recorded in these {days} days.</p>}
         <p className="mt-3 text-xs text-muted-foreground">
           {max ? "Input includes cached tokens. Output includes reasoning. A dash means no report. " : ""}
-          Nimis counts requests it observes from the start of token tracking.
+          Token counts start when Nimis begins tracking requests. Older turns can’t be reconstructed.
         </p>
       </Card>
       <Card className="gap-0 px-4 py-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-medium">Subscription usage</h2>
-          {windowId && (
-            <Select value={windowId} onValueChange={setChosen}>
+          {selected && (
+            <Select value={selected.key} onValueChange={onChoose}>
               <SelectTrigger size="sm" aria-label="Plan window"><SelectValue /></SelectTrigger>
               <SelectContent>
-                {windows.map((id) => <SelectItem key={id} value={id}>{usageWindowLabel(id)} limit</SelectItem>)}
+                {windows.map(({ key, id, summary }) => (
+                  <SelectItem key={key} value={key}>{usageWindowLabel(id)} {summary ? "summaries" : "limit"}</SelectItem>
+                ))}
               </SelectContent>
             </Select>
           )}
         </div>
-        {windowId ? (
+        {selected ? (
           <>
             <p className="mt-2 text-xs text-muted-foreground">
-              Last reading each day across your account, including usage outside Nimis. Expand a day to see readings and reset times.
+              {selected.summary
+                ? "Older turn summaries may combine different limits. Times mark the last account update. The limit and its exact reading time are unverified."
+                : "Last reading each day across your account, including usage outside Nimis. Expand a day to see readings and reset times."}
             </p>
-            <div className={listClass} key={windowId}>
+            <div className={listClass} key={selected.key}>
               {rows.map(({ start, snapshots }) => {
-                const samples = snapshots.get(windowId);
+                const samples = snapshots.get(selected.key);
                 if (!samples?.length) return (
                   <div key={start} className={rowClass}><span>{day(start)}</span><span className="text-muted-foreground">No reading</span></div>
                 );
@@ -79,7 +89,7 @@ export function CodexHistoryView({ history, days }: { history: CodexHistory; day
           </>
         ) : <p className="mt-3 text-sm">No subscription readings in these {days} days.</p>}
         <p className="mt-3 text-xs text-muted-foreground">
-          Nimis keeps the last reading each minute. Usage can drop after a reset. Older readings come from saved turn summaries and may have gaps.
+          Nimis keeps the last reading each minute. Usage can drop after a reset. Gaps mean no reading was saved.
         </p>
       </Card>
     </>

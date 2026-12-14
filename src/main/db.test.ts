@@ -188,7 +188,7 @@ describe("Store", () => {
       store.appendEvent("a", report(190000));
       store.appendEvent("c", { kind: "turn-end", ok: true, context: { tokens: 420, capacity: 4000 }, sessionCostUsd: null, durationMs: 1, turns: 1 });
       expect(new Store(file).getCodexHistory(0)).toEqual({
-        tokens: [], snapshots: [{ at: 125000, windowId: "seven_day", utilization: 0.45, resetsAt: null }],
+        tokens: [], snapshots: [{ source: "summary", at: 125000, windowId: "seven_day", utilization: 0.45, resetsAt: null }],
       });
     });
 
@@ -197,7 +197,7 @@ describe("Store", () => {
       const request = { turnId: "turn", cumulative: 3000, input: 25, output: 5 };
       store.insertCodexRequest("t", request, 120001);
       store.insertCodexRequest("t", { ...request, cumulative: 3030 }, 120002);
-      const snapshot = { at: 120010, windowId: "five_hour", utilization: 0.82, resetsAt: 180000 };
+      const snapshot = { source: "report", at: 120010, windowId: "five_hour", utilization: 0.82, resetsAt: 180000 };
       store.insertCodexSnapshot({ ...snapshot, at: 120000, utilization: 0.7 });
       store.insertCodexSnapshot(snapshot);
       const weekly = { ...snapshot, at: 120012, windowId: "seven_day", resetsAt: null };

@@ -320,10 +320,10 @@ export const MIGRATIONS = [
    CREATE INDEX codex_requests_at ON codex_requests (at);
    CREATE TABLE codex_snapshots (
      minute INTEGER NOT NULL, window_id TEXT NOT NULL, at INTEGER NOT NULL,
-     utilization REAL NOT NULL, resets_at INTEGER,
+     utilization REAL NOT NULL, resets_at INTEGER, source TEXT NOT NULL,
      PRIMARY KEY (minute, window_id)
    );
-   INSERT OR REPLACE INTO codex_snapshots (minute, window_id, at, utilization, resets_at)
+   INSERT OR REPLACE INTO codex_snapshots (minute, window_id, at, utilization, resets_at, source)
    WITH reports AS MATERIALIZED (
      SELECT e.at AS ended, json_extract(e.json, '$.usage') AS usage
      FROM threads t JOIN events e ON e.thread_id = t.id
@@ -334,7 +334,7 @@ export const MIGRATIONS = [
      SELECT r.ended, json_extract(r.usage, '$.at') AS reported, w.value AS sample
      FROM reports r, json_each(r.usage, '$.windows') w WHERE w.type = 'object'
    )
-   SELECT reported / 60000, sample ->> '$.id', reported, sample ->> '$.utilization', sample ->> '$.resetsAt'
+   SELECT reported / 60000, sample ->> '$.id', reported, sample ->> '$.utilization', sample ->> '$.resetsAt', 'summary'
    FROM samples
    WHERE typeof(reported) = 'integer' AND reported BETWEEN 1 AND ended
      AND sample ->> '$.id' IN ('five_hour', 'seven_day')
@@ -1320,23 +1320,23 @@ export class Store {
 
   // Usage history
 
-  insertCodexRequest(threadId: string, request: { turnId: string; cumulative: number; input: number; output: number }, at: number): void {
-    this.db.prepare(`INSERT INTO codex_requests VALUES (?, ?, ?, ?, ?, ?)
+  insertCodexRequest(threadId: string, request: { turnId: string; cumulative: number; input: number; output: number }, at: number): boolean {
+    return this.db.prepare(`INSERT INTO codex_requests VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(thread_id, turn_id, cumulative) DO NOTHING`)
-      .run(threadId, request.turnId, request.cumulative, at, request.input, request.output);
+      .run(threadId, request.turnId, request.cumulative, at, request.input, request.output).changes === 1;
   }
 
   /** Keep the last observation per minute and window, even when several threads report it. */
-  insertCodexSnapshot(snapshot: CodexHistory["snapshots"][number]): void {
+  insertCodexSnapshot(snapshot: Omit<CodexHistory["snapshots"][number], "source">): void {
     const { at, windowId, utilization, resetsAt } = snapshot;
-    this.db.prepare("INSERT OR REPLACE INTO codex_snapshots VALUES (?, ?, ?, ?, ?)")
+    this.db.prepare("INSERT OR REPLACE INTO codex_snapshots VALUES (?, ?, ?, ?, ?, 'report')")
       .run(Math.floor(at / 60000), windowId, at, utilization, resetsAt);
   }
 
   getCodexHistory(since: number): CodexHistory {
     const tokens = this.db.prepare(`SELECT max(at) AS at, sum(input) AS input, sum(output) AS output
       FROM codex_requests WHERE at >= ? GROUP BY at / 60000 ORDER BY at`).all(since) as CodexHistory["tokens"];
-    const snapshots = this.db.prepare(`SELECT at, window_id AS windowId, utilization, resets_at AS resetsAt
+    const snapshots = this.db.prepare(`SELECT source, at, window_id AS windowId, utilization, resets_at AS resetsAt
       FROM codex_snapshots WHERE minute >= ? AND at >= ? ORDER BY at`).all(Math.floor(since / 60000), since) as CodexHistory["snapshots"];
     return { tokens, snapshots };
   }

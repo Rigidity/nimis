@@ -187,8 +187,8 @@ function contentResult(toolId: string, content: unknown[], isError: boolean): To
 const tokenCount = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 
 /** Codex's rate limits as nimis's usage windows: its 5-hour and weekly windows take Claude's ids. */
-export function rateLimitWindows(rateLimits: unknown): UsageWindow[] {
-  if (!isObj(rateLimits)) return [];
+export function rateLimitReport(rateLimits: unknown): Extract<AgentEvent, { type: "plan-usage" }> | null {
+  if (!isObj(rateLimits)) return null;
   const reached = rateLimits.rateLimitReachedType != null;
   const windows: UsageWindow[] = [];
   for (const window of [rateLimits.primary, rateLimits.secondary]) {
@@ -203,7 +203,9 @@ export function rateLimitWindows(rateLimits: unknown): UsageWindow[] {
       status: reached && utilization >= 1 ? "rejected" : "allowed",
     });
   }
-  return windows;
+  // Only the main limit replaces all windows. Other limits are folded into the meter.
+  const complete = rateLimits.limitId == null || rateLimits.limitId === "codex";
+  return windows.length ? { type: "plan-usage", windows, complete } : null;
 }
 
 /**
@@ -304,13 +306,8 @@ export class CodexEvents {
         return [{ type: "codex-tokens", turnId: this.turnId, cumulative, input, output }];
       }
       case "account/rateLimits/updated": {
-        const windows = rateLimitWindows(params.rateLimits);
-        // Codex sends every window of its main ("codex") limit each time, so a window it leaves out
-        // is gone, as the 5-hour one is after a move from Plus to Pro. Another limit's report is
-        // only folded in.
-        const limitId = isObj(params.rateLimits) ? params.rateLimits.limitId : undefined;
-        const complete = limitId == null || limitId === "codex";
-        return windows.length ? [{ type: "plan-usage", windows, complete }] : [];
+        const report = rateLimitReport(params.rateLimits);
+        return report ? [report] : [];
       }
       case "thread/compacted":
         return this.compacted();

@@ -38,15 +38,17 @@ function useHistory<T>(provider: ProviderId, load: (since: number) => Promise<T>
     let timer: ReturnType<typeof setTimeout> | undefined;
     // A burst of results (several threads finishing) refetches once.
     const later = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => setRefresh((n) => n + 1), 500);
+      timer ??= setTimeout(() => {
+        timer = undefined;
+        setRefresh((n) => n + 1);
+      }, 500);
     };
     const off = window.nimis.onEvent((e) => {
       // A finished turn's row is written before its result updates the thread.
       // A paired device that reconnects may have missed some.
       if (e.type === "resync" || (e.type === "thread-updated" && e.thread.provider === provider)) later();
       if (provider === "claude" && e.type === "thread-deleted") later();
-      if (provider === "codex" && e.type === "usage-updated" && e.provider === provider) later();
+      if (provider === "codex" && (e.type === "codex-tokens-updated" || (e.type === "usage-updated" && e.provider === provider))) later();
     });
     return () => {
       off();
@@ -98,8 +100,9 @@ export function UsageHistoryView({ provider, onProviderChange, onOpenThread }: H
 }
 
 function CodexHistory({ days }: { days: number }) {
+  const [chosen, setChosen] = useState<string>();
   const history = useHistory("codex", window.nimis.getCodexHistory, dayStart(Date.now(), days - 1));
-  return history && <CodexHistoryView history={history} days={days} />;
+  return history && <CodexHistoryView history={history} days={days} chosen={chosen} onChoose={setChosen} />;
 }
 
 async function loadClaude(since: number): Promise<TurnUsage[]> {
