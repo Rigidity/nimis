@@ -101,11 +101,17 @@ test("staging seals the package without looking up or using a persistent key", {
     copyFileSync(new URL("../scripts/" + file, import.meta.url), join(cwd, file));
   writeFileSync(join(packager, "index.js"), `
     import { mkdirSync, writeFileSync } from "node:fs";
-    export function packager() {
-      mkdirSync("packed/nimis.app/Contents/Resources/app", { recursive: true });
-      writeFileSync("packed/nimis.app/Contents/Info.plist", '<plist version="1.0"><dict>' +
-        '<key>CFBundleDisplayName</key><string>nimis</string><key>CFBundleExecutable</key><string>nimis</string>' +
-        '<key>CFBundleIdentifier</key><string>com.rigidity.nimis</string></dict></plist>');
+    export function packager({ name, executableName = name, appBundleId }) {
+      const contents = "packed/" + name + ".app/Contents";
+      mkdirSync(contents + "/Resources/app", { recursive: true });
+      mkdirSync(contents + "/MacOS");
+      writeFileSync(contents + "/MacOS/" + executableName, "");
+      mkdirSync(contents + "/Frameworks/" + name + " Helper.app", { recursive: true });
+      writeFileSync(contents + "/Info.plist", '<plist version="1.0"><dict>' +
+        '<key>CFBundleName</key><string>' + name + '</string>' +
+        '<key>CFBundleDisplayName</key><string>' + executableName + '</string>' +
+        '<key>CFBundleExecutable</key><string>' + executableName + '</string>' +
+        '<key>CFBundleIdentifier</key><string>' + appBundleId + '</string></dict></plist>');
       return ["packed"];
     }
   `);
@@ -130,8 +136,12 @@ test("staging seals the package without looking up or using a persistent key", {
   assert.throws(() => run(), /Expected --stage/);
   assert.match(run("--stage", "main"), new RegExp("^nimis-seal=" + pin + ":" + other + "\\n"));
   assert.ok(readdirSync(join(cwd, "dist/mac")).includes("Nimis.app"));
-  const info = key => execFileSync("/usr/bin/plutil", ["-extract", key, "raw", "dist/mac/Nimis.app/Contents/Info.plist"],
+  const contents = join(cwd, "dist/mac/Nimis.app/Contents");
+  assert.ok(readdirSync(join(contents, "MacOS")).includes("nimis"));
+  assert.ok(readdirSync(join(contents, "Frameworks")).includes("nimis Helper.app"));
+  const info = key => execFileSync("/usr/bin/plutil", ["-extract", key, "raw", join(contents, "Info.plist")],
     { cwd, encoding: "utf8" }).trim();
+  assert.equal(info("CFBundleName"), "Nimis");
   assert.equal(info("CFBundleDisplayName"), "Nimis");
   assert.equal(info("CFBundleExecutable"), "nimis");
   assert.equal(info("CFBundleIdentifier"), "com.rigidity.nimis");
