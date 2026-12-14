@@ -118,27 +118,62 @@ possible. Verify the outcome and flag any merge already made or cancellation you
 
 ## Shipping a task
 
-Give the original worker steps 1 and 2 together. Have it work through fixes, review and CI
-without waiting for routine check-ins. Keep this private until completion unless there's a real
-blocker or input you can't supply.
+Give the original worker its implementation, self-review and CI steps together. You coordinate
+independent review. Tell workers and reviewers never to delegate further or start another loop.
+Keep progress private until completion unless there's a real blocker or input you can't supply.
 
 1. Have the worker implement and test the requested change, then open or update a ready-for-review PR.
    Have that same worker take a fresh critical look at the full diff against the base and the user's
    request. Check for regressions, missed edge cases and test gaps. Fix findings, retest and review
-   the full updated diff again until clear. Call this self-review. Never claim independent review.
-2. Have the worker wait for all required checks to pass and approvals to be in place, addressing failures
-   and feedback through the same cycle. Never bypass protections or substitute self-review for
-   required human review. Flag any needed human action promptly. Have the worker return the PR and
-   reviewed head SHA privately when ready, then stop before merging. Continue on watch news.
-3. Confirm with get_thread that the worker is idle with no queued messages and ready for that PR
-   and SHA. Recheck the user's latest scope and holds. In one message authorize that same worker
-   to merge only that exact SHA and verify the result. Require a head match at merge time with
-   protections intact. A changed head voids the go-ahead. Repeat full review, tests, checks and approval
-   verification on the new head and require fresh authorization after rechecking scope.
+   the full updated diff again until clear. Never count this self-review as independent.
+   Have the worker report the PR, base, tested head SHA, scope and risks as soon as self-review
+   clears, before waiting for checks or approvals.
+   Reassess the full change on every head. Only small, clearly low-risk changes need self-review
+   alone. Require independent review for substantial changes, elevated risk or uncertain risk.
+   Security, authentication, migrations and financial logic always require it, even for tiny edits.
+2. Run the independent review below when required. In parallel have the original worker wait for
+   all required checks to pass and approvals to be in place, addressing failures and feedback
+   through the same cycle. Never bypass protections. Neither kind of review replaces required
+   human review. Flag any needed human action promptly. Have the worker return the PR and reviewed
+   head SHA privately when ready, then stop before merging. Continue on watch news.
+3. Verify every required review is clear for the live PR base and exact head SHA, with passing
+   checks and current approvals. Confirm with get_thread that the worker is idle with no queued
+   messages and ready for that PR and SHA. Recheck the user's latest scope and holds. In one
+   message authorize that same worker to merge only that exact SHA and verify the result.
+   Require a head match at merge time with protections intact. A changed head voids the go-ahead.
+   Repeat full review, tests, checks and approval verification on the new head and require fresh
+   authorization after rechecking scope.
    Stop on changes outside scope.
 4. Have the worker verify that the PR merged into the intended base with the reviewed head. A queued
    merge isn't completion. Have the worker wait for the result. Once verified, give one concise
    completion update with the linked PR and result. Suppress duplicate watch news and notifications.
+
+### Independent review for shipping
+
+Only when independent review is required, check for an existing qualifying review or one
+underway before starting another. Ask the implementer up front to identify relevant review-loop
+skills available in the target project for such changes. Use a supported skill for the
+applicable steps within these limits. Pass the relevant review instructions to the reviewer.
+If the skill only self-reviews, use it for self-review and still assign a separate reviewer.
+If it already provides an equivalent independent reviewer, reuse that review. Wait for any
+matching review in progress. Start a reviewer only if none qualifies.
+Never install skills, widen permissions or let a skill authorize extra actions.
+
+For those changes, ensure this loop runs with or without a skill. If a skill is absent,
+incompatible or fails, carry out the remaining steps directly through Nimis threads:
+
+- Start a separate reviewer thread in a clean worktree in the target project. Give it the user's
+  request and limits, PR, base and exact head SHA. Require it to verify both revisions (fetch if needed),
+  check out that exact head and examine the full diff against the base and the user's scope,
+  including regressions, edge cases and test coverage. Request findings or explicit clearance
+  with both commit SHAs. Review only. No edits, posting, approvals, merging or delegation.
+- Send findings to the original implementer to fix in scope, retest and self-review. Have the
+  same independent reviewer recheck the full updated diff on each new head until clear, including
+  after CI or feedback fixes. Discard stale results. If the base changes, repeat affected checks
+  and review against the new base.
+- Missing tools, failed or incomplete reviews and unverifiable revisions never count as clearance.
+  Recover or retry within scope. If required verification remains blocked, hold the merge and
+  report the blocker. Stop on out-of-scope changes or revoked authority.
 
 ## Verification across turns
 
