@@ -167,24 +167,26 @@ describe("Store", () => {
       const file = join(dir, "nimis.db");
       return { file, store: new Store(file, migrations) };
     }
-    function addThread(store: Store, id: string, title: string, provider: "claude" | "codex" = "claude") {
+    function addThread(store: Store, id: string, title: string, provider: "claude" | "codex" = "claude", assistant = false) {
       if (!store.getProject("p1")) store.insertProject({ id: "p1", name: "Project", path: "/tmp/p1", setupScript: "", createdAt: 1 });
       store.insertThread({
         id, projectId: "p1", title, titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp", worktreePath: null,
-        branch: null, sessionId: null, provider, model: null, permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 1, updatedAt: 1,
+        branch: null, sessionId: null, provider, assistant, model: null, permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 1, updatedAt: 1,
       });
     }
     it("migrates retained Codex plan reports at their original time, excluding expired windows, Claude and context sizes", () => {
       const { file, store } = makeStore(MIGRATIONS.slice(0, MIGRATIONS.findIndex((m) => m.includes("CREATE TABLE codex_requests"))));
       addThread(store, "c", "Codex", "codex");
       addThread(store, "a", "Claude");
-      const report = (at: number): ThreadEvent => ({ kind: "usage", usage: { at, windows: [
-        { id: "seven_day", utilization: 0.45, resetsAt: null, status: "allowed" },
+      addThread(store, "assistant", "Assistant", "codex", true);
+      const report = (at: number, utilization = 0.45): ThreadEvent => ({ kind: "usage", usage: { at, windows: [
+        { id: "seven_day", utilization, resetsAt: null, status: "allowed" },
         { id: "five_hour", utilization: 0, resetsAt: 500000, status: "allowed" },
       ] } });
       store.appendEvent("c", report(125000));
-      store.appendEvent("c", report(121000));
       store.appendEvent("c", report(125000));
+      store.appendEvent("c", report(121000, 0.1));
+      store.appendEvent("assistant", report(260000));
       store.appendEvent("a", report(190000));
       store.appendEvent("c", { kind: "turn-end", ok: true, context: { tokens: 420, capacity: 4000 }, sessionCostUsd: null, durationMs: 1, turns: 1 });
       expect(new Store(file).getCodexHistory(0)).toEqual({

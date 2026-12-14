@@ -33,16 +33,31 @@ const dayName = (start: number, today: number, style: "short" | "long" = "long")
 /** Keep the previous results during a refresh only if they cover the requested range. */
 function useHistory<T>(provider: ProviderId, load: (since: number) => Promise<T>, since: number): T | null {
   const [data, setData] = useState<{ since: number; value: T } | null>(null);
-  const [refresh, setRefresh] = useState(0);
   useEffect(() => {
+    let live = true;
+    let loading = false;
+    let pending = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    // A burst of results (several threads finishing) refetches once.
-    const later = () => {
-      timer ??= setTimeout(() => {
-        timer = undefined;
-        setRefresh((n) => n + 1);
-      }, 500);
-    };
+    // A slow paired device should still receive results during continuous activity.
+    // Collapse a burst of changes into one follow-up read after the current one settles.
+    function later() {
+      pending = true;
+      if (!loading) timer ??= setTimeout(refresh, 500);
+    }
+    async function refresh() {
+      timer = undefined;
+      pending = false;
+      loading = true;
+      try {
+        const value = await load(since);
+        if (live) setData({ since, value });
+      } catch (err) {
+        if (live) showError(err);
+      } finally {
+        loading = false;
+        if (live && pending) later();
+      }
+    }
     const off = window.nimis.onEvent((e) => {
       // A finished turn's row is written before its result updates the thread.
       // A paired device that reconnects may have missed some.
@@ -50,21 +65,13 @@ function useHistory<T>(provider: ProviderId, load: (since: number) => Promise<T>
       if (provider === "claude" && e.type === "thread-deleted") later();
       if (provider === "codex" && (e.type === "codex-tokens-updated" || (e.type === "usage-updated" && e.provider === provider))) later();
     });
+    timer = setTimeout(refresh, 0);
     return () => {
+      live = false;
       off();
       clearTimeout(timer);
     };
-  }, [provider]);
-  useEffect(() => {
-    let live = true;
-    load(since).then(
-      (value) => live && setData({ since, value }),
-      (err) => live && showError(err),
-    );
-    return () => {
-      live = false;
-    };
-  }, [refresh, load, since]);
+  }, [provider, load, since]);
   return data && data.since <= since ? data.value : null;
 }
 
