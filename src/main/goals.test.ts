@@ -1,13 +1,16 @@
-import { describe, expect, it } from "vitest";
-import { makeBackend, makeClone, tempDir, waitFor } from "../test/helpers";
+import { describe, expect, it, vi } from "vitest";
+import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
 import type { RunnerHooks } from "./runner";
 
 async function fixture() {
   const dir = tempDir();
+  let now = Date.now();
   const { clone } = makeClone(dir);
+  sh(clone, "config", "remote.origin.gh-resolved", "acme/demo");
+  const sends: string[] = [];
   const workers = new Map<string, { hooks: RunnerHooks; uuid: string; prompt: string }>();
-  const boot = () => makeBackend(dir, { runner: (t, hooks) => ({
-    send: (input, uuid) => { workers.set(t.id, { hooks, uuid, prompt: input.text }); },
+  const boot = () => makeBackend(dir, { backend: { now: () => now }, runner: (t, hooks) => ({
+    send: (input, uuid) => { sends.push(t.id); workers.set(t.id, { hooks, uuid, prompt: input.text }); },
     interrupt: async () => hooks.onExit(null),
     stop: async () => hooks.onExit(null),
     setModel: async () => {}, setPermissionMode: async () => {}, setEffort: async () => {},
@@ -16,13 +19,13 @@ async function fixture() {
   const t = await boot();
   const project = await t.backend.addProject(clone);
   const owner = await t.backend.createAssistant({ permissionMode: "default" });
-  const input = { projectId: project.id, scope: "Simple layout fixes only", issues: [1, 2, 3, 3, 4, 5, 6, 7], exclude: [2], slots: 3, limit: 5, native: false };
+  const input = { projectId: project.id, repo: "acme/demo", scope: "Simple layout fixes only", issues: [1, 2, 3, 3, 4, 5, 6, 7], exclude: [2], slots: 3, limit: 5, minutes: 30, native: false };
   const finish = (id: string, text: string) => {
     const { hooks, uuid } = workers.get(id)!;
     hooks.onEvent({ type: "record", event: { kind: "reply", blocks: [{ type: "text", text }] } });
     hooks.onEvent({ type: "record", event: { kind: "turn-end", ok: true, answers: [uuid], durationMs: 42, turns: 1, sessionCostUsd: null } });
   };
-  return { ...t, dir, boot, owner, input, workers, finish, goals: t.backend.goals };
+  return { ...t, dir, advance: () => { now += 31 * 60000; }, sends, boot, owner, input, workers, finish, goals: t.backend.goals };
 }
 
 describe("assistant goals", () => {
@@ -87,6 +90,96 @@ describe("assistant goals", () => {
     await backend.interruptThread(goals.current!.jobs[0].threadId!);
     expect(goals.current!.state).toBe("paused");
     expect(workers.size).toBe(1);
+    backend.shutdown();
+  });
+
+  it("checks live approvals after lookup and allows only one replacement after the user answers", async () => {
+    const { goals, input, workers, finish, backend, sends } = await fixture();
+    goals.start({ ...input, slots: 2 });
+    await waitFor(() => sends.length === 2, "two running workers");
+    const [a, b] = sends;
+    const original = backend.createThread.bind(backend);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const launch = vi.spyOn(backend, "createThread").mockImplementationOnce(async (...args) => {
+      await gate;
+      return original(...args);
+    });
+    finish(a, "REVIEW: OK");
+    await waitFor(() => launch.mock.calls.length > 0, "lookup");
+    const approval = workers.get(b)!.hooks.requestApproval("Bash", {}, "test", undefined, new AbortController().signal);
+    release();
+    await waitFor(() => goals.current!.jobs[2].detail === "Waiting for approval", "held slot");
+    expect(backend.listThreads(input.projectId)).toHaveLength(2);
+    backend.resolveApproval(backend.pendingApprovals()[0].id, true);
+    await approval;
+    await waitFor(() => sends.length === 3, "replacement");
+    await goals.control(goals.current!.id, "cancel");
+    backend.shutdown();
+  });
+
+  it("never replays an approval or a busy assignment after restart", async () => {
+    const { goals, input, workers, backend, boot, sends } = await fixture();
+    goals.start({ ...input, slots: 2 });
+    await waitFor(() => sends.length === 2, "both running");
+    const a = sends[0];
+    void workers.get(a)!.hooks.requestApproval("Bash", {}, "test", undefined, new AbortController().signal);
+    expect(backend.pendingApprovals()).toHaveLength(1);
+    backend.shutdown();
+    const next = (await boot()).backend;
+    await next.resumeInterrupted();
+    expect(next.goals.current!.state).toBe("paused");
+    expect(next.pendingApprovals()).toHaveLength(0);
+    expect(sends).toHaveLength(2);
+    next.shutdown();
+  });
+
+  it("honors disabled startup recovery and ignores unrelated repositories when deduplicating", async () => {
+    const { goals, input, backend, boot, sends, store, finish } = await fixture();
+    goals.start({ ...input, slots: 1 });
+    await waitFor(() => sends.length === 1, "worker");
+    const first = sends[0];
+    expect(store.hasImplementation("ACME/demo#1")).toBe(true);
+    await backend.addLink(first, "https://github.com/other/demo/issues/3", "implementing");
+    await backend.updateSettings({ resumeOnLaunch: false });
+    finish(first, "REVIEW: done");
+    backend.shutdown();
+    const next = (await boot()).backend;
+    await next.resumeInterrupted();
+    expect(next.goals.current!.state).toBe("paused");
+    expect(sends).toHaveLength(1);
+    await next.goals.control(next.goals.current!.id, "cancel");
+    next.goals.start({ ...input, slots: 1 });
+    await waitFor(() => sends.length === 2, "next issue");
+    expect(next.goals.current!.jobs[0].state).toBe("blocked");
+    expect(next.goals.current!.jobs[2].threadId).toBe(sends[1]);
+    next.shutdown();
+  });
+
+  it("rechecks permissions after worktree setup", async () => {
+    const { goals, input, backend, owner, sends } = await fixture();
+    const create = backend.createThread.bind(backend);
+    vi.spyOn(backend, "createThread").mockImplementationOnce(async (...args) => {
+      const t = await create(...args);
+      await backend.setPermissionMode(owner.id, "plan");
+      return t;
+    });
+    goals.start({ ...input, slots: 1 });
+    await waitFor(() => goals.current!.jobs[0].state === "blocked", "setup stopped");
+    expect(goals.current!.state).toBe("paused");
+    expect(sends).toHaveLength(0);
+    backend.shutdown();
+  });
+
+  it("stops an overlong worker without spending another slot", async () => {
+    const { goals, input, backend, sends, advance } = await fixture();
+    goals.start({ ...input, slots: 1 });
+    await waitFor(() => sends.length === 1, "running");
+    advance();
+    goals.wake();
+    await waitFor(() => goals.current!.jobs[0].state === "blocked", "timeout");
+    expect(goals.current!.state).toBe("paused");
+    expect(sends).toHaveLength(1);
     backend.shutdown();
   });
 });

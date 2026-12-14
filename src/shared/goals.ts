@@ -2,11 +2,13 @@ import type { ProviderId } from "./providers";
 
 export interface GoalInput {
   projectId: string;
+  repo: string;
   scope: string;
   issues: number[];
   exclude: number[];
   slots: number;
   limit: number;
+  minutes: number;
   native: boolean;
 }
 
@@ -14,6 +16,7 @@ export interface GoalJob {
   issue: number;
   state: "waiting" | "excluded" | "claimed" | "working" | "decision" | "review" | "verified" | "blocked";
   threadId?: string;
+  startedAt?: number;
   detail?: string;
   engine?: string;
 }

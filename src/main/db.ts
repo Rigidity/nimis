@@ -916,6 +916,13 @@ export class Store {
 
   // Links
 
+  hasImplementation(ref: string): boolean {
+    return !!this.db.prepare(
+      `SELECT 1 FROM thread_links l JOIN threads t ON l.thread_id = t.id
+       WHERE l.ref = ? COLLATE NOCASE AND l.role = 'implementing' AND l.dismissed = 0 AND t.settled_at IS NULL LIMIT 1`,
+    ).get(ref);
+  }
+
   /** A thread's links, oldest first, without the removed ones. */
   listLinks(threadId: string): ThreadLink[] {
     return this.links("thread_id = ?", threadId);

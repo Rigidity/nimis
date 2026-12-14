@@ -899,4 +899,30 @@ describe("native assignment goals", () => {
     expect(b.server.closed).toBe(true);
     expect(b.server.last("thread/goal/set")?.status).toBe("paused");
   });
+
+  it("enforces the native budget and never starts a fourth turn", async () => {
+    const { server, records, runner } = native();
+    await tick();
+    expect(server.requests.find(r => r.method === "thread/goal/set")?.params).toEqual({ ...goal, status: "paused", origin: "automatic" });
+    for (const id of ["first", "next", "last"]) {
+      server.notify("turn/started", { threadId, turn: { id } });
+      server.notify("turn/completed", { threadId, turn: { id, status: "completed" } });
+    }
+    await tick();
+    expect(server.count("thread/goal/clear")).toBe(1);
+    expect(records().filter(e => e.kind === "turn-end")).toMatchObject([{ ok: false, turns: 3, answers: ["msg"] }]);
+    server.notify("turn/started", { threadId, turn: { id: "stray" } });
+    expect(server.closed).toBe(true);
+    await runner.stop();
+  });
+
+  it("closes the worker on an unexpected objective or missing budget", async () => {
+    for (const change of [{ objective: "different" }, { tokenBudget: null }]) {
+      const { server, exits } = native();
+      await tick();
+      server.notify("thread/goal/updated", { threadId, goal: { ...goal, status: "active", ...change } });
+      expect(server.closed).toBe(true);
+      expect(exits[0]).toBeInstanceOf(Error);
+    }
+  });
 });

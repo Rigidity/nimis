@@ -1627,10 +1627,10 @@ export interface NimisApi {
   /** Sets how wide the thread's page lays out. */
   setBrowserViewport(threadId: string, viewport: BrowserViewport): Promise<void>;
 
-  /** Every schedule, soonest next run first; paused and finished ones last. */
   getGoal(): Promise<import("./goals").AssistantGoal | null>;
   startGoal(input: import("./goals").GoalInput): Promise<void>;
   controlGoal(id: string, action: import("./goals").GoalAction, issue?: number): Promise<void>;
+  /** Every schedule, soonest next run first; paused and finished ones last. */
   listSchedules(): Promise<Schedule[]>;
   createSchedule(input: ScheduleInput): Promise<Schedule>;
   /** Changes what a schedule does or when; works out its next run again from now. */

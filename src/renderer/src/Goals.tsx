@@ -20,11 +20,13 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
   const repos = projects.filter(p => !p.assistant);
   const [goal, setGoal] = useState<AssistantGoal | null>();
   const [project, setProject] = useState(repos[0]?.id ?? "");
+  const repo = repos.find(p => p.id === project)?.githubRepo;
   const [scope, setScope] = useState("");
   const [issues, setIssues] = useState("");
   const [exclude, setExclude] = useState("");
   const [slots, setSlots] = useState("3");
   const [limit, setLimit] = useState("6");
+  const [minutes, setMinutes] = useState("30");
   const [native, setNative] = useState(false);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -42,6 +44,7 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
       await action();
       setGoal(await window.nimis.getGoal());
       setEditing(false);
+      setScope(""); setIssues(""); setExclude(""); setNative(false);
     } catch (error) { showError(error); }
     finally { setBusy(false); }
   };
@@ -67,6 +70,7 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
         <div className="flex items-center justify-between">Repository
           <OptionSelect label="Goal repository" value={project} options={repos.map(p => ({ value: p.id, label: p.name }))} onChange={setProject} />
         </div>
+        <p className="text-muted-foreground">{repo || "Choose a project with a GitHub remote."}</p>
         <label>Scope and success criteria
           <Textarea value={scope} onChange={e => setScope(e.target.value)} maxLength={1500} placeholder="Fix simple layout bugs and verify both themes. Ask about design changes." />
         </label>
@@ -76,20 +80,22 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
           <label>Parallel workers (1–6)<Input type="number" min={1} max={6} value={slots} onChange={e => setSlots(e.target.value)} /></label>
           <label>Total workers (1–50)<Input type="number" min={1} max={50} value={limit} onChange={e => setLimit(e.target.value)} /></label>
         </div>
+        <label>Minutes per worker, including setup and approvals (1–120)<Input type="number" min={1} max={120} value={minutes} onChange={e => setMinutes(e.target.value)} /></label>
         {assistant.provider === "codex" && <label className="flex items-center gap-2"><Checkbox checked={native} onCheckedChange={v => setNative(v === true)} />Use native Codex Goals when available (3 turns, 50k token budget per issue)</label>}
         <p className="text-muted-foreground">Starts {assistant.model ?? assistant.provider} workers in new worktrees with standard approvals. Uses plan allowance and may continue after restart. Local work only. No publishing or merging. A new goal replaces the previous report.</p>
         <div className="flex justify-end gap-2">
           <Button size="sm" variant="outline" onClick={() => setEditing(false)}>Back</Button>
-          <Button size="sm" disabled={busy || !project || !scope.trim() || !issues.trim()} onClick={() => void run(() => window.nimis.startGoal({
-            projectId: project, scope, issues: numbers(issues), exclude: numbers(exclude), slots: Number(slots), limit: Number(limit), native: native && assistant.provider === "codex",
+          <Button size="sm" disabled={busy || !repo || !project || !scope.trim() || !issues.trim()} onClick={() => void run(() => window.nimis.startGoal({
+            projectId: project, repo: repo!, scope, issues: numbers(issues), exclude: numbers(exclude), slots: Number(slots), limit: Number(limit), minutes: Number(minutes), native: native && assistant.provider === "codex",
           }))}>Start goal</Button>
         </div>
       </>}
       {goal && !editing && <>
         <p className="break-words">{goal.scope}</p>
-        <p className="text-muted-foreground">{repos.find(p => p.id === goal.projectId)?.name ?? "Project unavailable"} · {goal.model ?? goal.provider} · {goal.slots} parallel · {goal.jobs.filter(j => j.threadId).length}/{goal.limit} started · {goal.jobs.filter(j => j.state === "verified").length} verified</p>
+        <p className="text-muted-foreground">{goal.repo} · {goal.model ?? goal.provider} · {goal.slots} parallel · {goal.minutes} min each · {goal.jobs.filter(j => j.threadId).length}/{goal.limit} started · {goal.jobs.filter(j => j.state === "verified").length} verified</p>
         {goal.reason && <p>{goal.reason}</p>}
         {!ended && <p className="text-muted-foreground">Pause or cancel stops current workers. Resume picks up unstarted issues only.</p>}
+        {goal.exclude.length > 0 && <p className="text-muted-foreground">Excluded: {goal.exclude.map(n => "#" + n).join(", ")}</p>}
         <div className="divide-y">
           {goal.jobs.map(j => <div className="py-2" key={j.issue}>
             <div className="flex flex-wrap items-center gap-2">

@@ -23,6 +23,15 @@ Add a local Git repository and start a thread. Claude Code is enabled by default
 
 Choose **Worktree** for a fresh branch based on the remote default branch, or **Local** to work in your existing checkout. New worktrees live under `~/.nimis/worktrees/` by default.
 
+## Assistant backlog goals
+
+In **Settings → Assistant → New goal**, choose a GitHub project, scope and success criteria, issue numbers in priority order, exclusions and limits. Start explicitly. A goal runs independent local tasks with the assistant’s current provider and model. Each new worker uses a separate worktree, the project’s normal setup script and standard tool approvals. Plan mode prevents starting a goal. Workers receive inspection-only nimis tools and instructions to avoid delegation, publishing and merging. Normal provider permissions still govern shell tools. No shipping default or authority from conversation history is stored.
+
+- Choose 1–6 parallel slots, 1–50 workers total and 1–120 minutes per worker, including setup and approvals. Time limits are checked about every 15 seconds while nimis runs. Usage stops still apply. A pending approval holds new assignments. An error pauses replenishment.
+- Review results and decisions in the goal card. Click an issue to open its thread. Only you mark a result verified. **Exhausted** means there are no more assignments within the limits. Check the report before starting another goal, which replaces it. There is one goal at a time.
+- **Pause** and **Cancel goal** stop assigned workers. Resume starts only untouched issues. Interrupted work needs manual inspection. Stopping one worker pauses replenishment. A session rotation preserves the goal. With Resume on launch enabled, nimis checks missed completions on startup. It does not replay an interrupted assignment or approval. It skips issues already linked as active implementations.
+- For Codex, optionally use a native goal inside each worker. Codex controls continuation for up to three turns with a 50,000-token goal budget. If the capability probe fails, the worker uses one standard turn. Uncertain mutations fail closed. To prevent unintended continuation after a crash, these worker sessions are never resumed by provider ID. Their timelines and worktrees remain available.
+
 ## Native schedules through nimis MCP
 
 Use `list_schedules({projectId})` for timing and status in the calling thread's repository. The assistant can specify any ordinary repository. Only the creating thread can change a `managed` entry. UI-created schedules and definitions subsequently edited in the UI stay under UI control. The list omits prompt bodies and error text.

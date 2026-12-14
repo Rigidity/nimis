@@ -785,22 +785,30 @@ export class Backend {
     const launchedFor = options.relauncher?.launchedFor;
     this.relaunched = record && launchedFor?.id === record.id ? { record, fellBack: launchedFor.fellBack } : null;
     this.goals = new Goals(store, {
+      now: () => this.now(),
+      approval: id => this.hasPendingApproval(id) || this.store.getThread(id)?.status === "awaiting-approval",
       busy: id => this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.pending.has(id),
       launch: (goal, job, check) => this.createThread({
         projectId: goal.projectId, workspace: "worktree", permissionMode: "default",
         title: "Issue #" + job.issue, prompt: assignment(goal, job.issue),
         provider: goal.provider, model: goal.model ?? undefined,
-      }, goal.owner, [], check, id => {
-        job.threadId = id;
-        job.state = "working";
-        this.goals.engine(id, "Standard");
+      }, goal.owner, [], () => {
+        check();
+        const project = store.getProject(goal.projectId);
+        if (!project || this.githubRepos.get(project.path)?.toLowerCase() !== goal.repo.toLowerCase())
+          throw new Error("The project’s GitHub repository changed. Check the goal.");
+        if (!this.getSettings().providers.includes(goal.provider)) throw new Error("Provider disabled.");
+      }, id => {
+        this.goals.bind(job, id);
+        this.saveLinks(id, [{ ...githubLink(goal.repo, "github-issue", job.issue), role: "implementing" }], "user");
       }),
       stop: async id => {
         this.pauseQueue(id, QUEUE_PAUSED.stopped);
         if (this.setups.has(id)) {
           await this.cancelSetup(id);
           if (this.store.getThread(id)?.status === "creating") this.setupAborted(id);
-        } else if (this.runners.has(id)) {
+        }
+        if (this.runners.has(id)) {
           await this.stopRunner(id);
         }
       },
@@ -837,6 +845,7 @@ export class Backend {
     for (const t of store.listThreads()) {
       // Never replay a goal assignment or an outstanding approval after a crash.
       if (this.goals.worker(t.id)) {
+        if (t.status === "awaiting-approval") this.goals.pause("Approval interrupted by restart. Inspect the worker before resuming.");
         if (isSettingUp(t.status)) this.setupCutOff(t.id, QUIT_MID_SETUP);
         else if (isBusy(t.status)) this.cutOff(t.id, QUIT_MID_TURN);
         this.pauseQueue(t.id, QUEUE_PAUSED.stopped);
@@ -1585,6 +1594,7 @@ export class Backend {
 
   async removeProject(id: string): Promise<void> {
     const threads = this.store.listThreads(id);
+    if (id === this.goals.current?.projectId || threads.some(t => t.id === this.goals.current?.owner)) this.goals.pause("Project removed.");
     await Promise.all(threads.map((t) => this.cancelSetup(t.id)));
     for (const t of threads) {
       this.dropResume(t.id);
@@ -1661,7 +1671,9 @@ export class Backend {
     const workspace = fork ? "worktree" : input.workspace;
     // Up to date before the thread's first links are found, so they land where they were found. A
     // stuck filesystem mustn't hold up the thread, though; detection waits for it then.
-    await Promise.race([this.lookUpGitHubRepo(project.path), sleep(REPO_LOOKUP_WAIT_MS, undefined, { ref: false })]);
+    const lookup = this.lookUpGitHubRepo(project.path);
+    if (bindGoal) await lookup;
+    else await Promise.race([lookup, sleep(REPO_LOOKUP_WAIT_MS, undefined, { ref: false })]);
     if (!this.store.getProject(project.id)) throw new Error("Unknown project.");
     // The thread that asked was deleted or settled meanwhile, so nothing wants this one any more.
     // A schedule may outlive its owner's runner. Check durable authority again after the lookup.
@@ -1708,10 +1720,10 @@ export class Backend {
       updatedAt: now,
       parentId: fromThread ?? null,
     });
-    bindGoal?.(id);
     // Watched from the start, so no news is missed.
     if (fromThread && watch.length) this.store.setWatch(fromThread, id, watch, now);
     this.emit({ type: "thread-updated", thread });
+    bindGoal?.(id);
     if (fromThread && watch.length) this.refreshAssistantWatches(fromThread);
     const uuid = randomUUID();
     this.appendEvent(id, { kind: "user", text: prompt, uuid, ...withAttachments(attachments) });
@@ -2170,7 +2182,8 @@ export class Backend {
         this.appendEvent(thread.id, { kind: "setup", stream: "info", text: "Setup script finished." });
       }
       signal.throwIfAborted();
-      if (this.goals.worker(thread.id) && this.goals.current?.state !== "active") throw new Error("Goal paused before setup finished.");
+      this.goals.checkWorker(thread.id);
+      if (this.goals.worker(thread.id) && !this.getSettings().providers.includes(thread.provider)) throw new Error("Provider disabled.");
       this.startTurn(thread.id, prompt.text, prompt.uuid, 1, false, prompt.attachments);
     } catch (err) {
       if (signal.aborted) {
@@ -2720,7 +2733,7 @@ export class Backend {
           // The relaunch tool asks the user itself, once it knows what it would relaunch into (see relaunchApp).
           toolName === RELAUNCH_TOOL && !safetyCheck
             ? Promise.resolve({ allow: true, input })
-            : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly),
+            : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly || !!this.goals.worker(threadId)),
         browser: this.options.browser && browserTools(threadId, thread.projectId, this.options.browser),
         onExit: (error) => {
           // A session stopped earlier can finish exiting after a new one has started; leave that one be.
@@ -3230,7 +3243,12 @@ export class Backend {
 
   /** `fromThread` is the thread whose agent stops it, if one does. */
   async interruptThread(threadId: string, fromThread?: string): Promise<void> {
-    if (this.goals.worker(threadId) || this.goals.current?.owner === threadId) this.goals.pause("Stopped explicitly. Check workers before resuming.");
+    const stoppingGoal = this.goals.current?.owner === threadId && this.goals.current.state === "active"
+      ? this.goals.control(this.goals.current.id, "pause") : undefined;
+    if (stoppingGoal) void stoppingGoal.catch(error => console.warn("Could not stop goal workers", error));
+    if (this.goals.worker(threadId)) {
+      this.goals.pause("Worker stopped explicitly. Check remaining workers before resuming.");
+    }
     this.noteStoppedBy(threadId, fromThread);
     if (this.resumes.has(threadId)) {
       // Stopped before its session was resumed: there's nothing to interrupt, only the cut-off turn to close.
@@ -3264,6 +3282,9 @@ export class Backend {
   }
 
   async setPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
+    if (this.goals.worker(threadId) && mode !== "default" && mode !== "plan") throw new Error("Stop the goal worker before increasing its permissions.");
+    if (mode === "plan" && this.goals.current?.owner === threadId && this.goals.current.state === "active")
+      await this.goals.control(this.goals.current.id, "pause");
     // The stored mode decides whether bypassAsks answers the session's safety checks, so it moves into
     // bypass only once the session has, and out of it before the session does.
     if (this.rotation?.id === threadId) this.rotation.controller.abort();
@@ -3725,6 +3746,10 @@ export class Backend {
     }
     if (inProgress) return inProgress;
     if (!this.store.hasThread(threadId)) return Promise.reject(new Error("Unknown thread."));
+    if (this.goals.current?.owner === threadId && this.goals.current.state === "active") {
+      return this.goals.control(this.goals.current.id, "pause").then(() => this.deleteThread(threadId, removeWorktreeToo));
+    }
+    if (this.goals.worker(threadId)) this.goals.pause("Thread deleted.");
     const deletion = this.deleteThreadNow(threadId, removeWorktreeToo).finally(() => {
       this.deleting.delete(threadId);
       // A snoozed thread due back while it was being deleted, and kept after all, comes back now.
@@ -5182,7 +5207,7 @@ export class Backend {
     const thread = this.store.updateThread(id, patch);
     if (!thread) return;
     this.emit({ type: "thread-updated", thread });
-    if (patch.status && this.goals?.worker(id)) this.goals.wake();
+    if (patch.status && (this.goals?.worker(id) || this.goals?.current?.owner === id)) this.goals.wake();
     if (before && (isBusy(before) || isSettingUp(before)) && !isBusy(thread.status) && !isSettingUp(thread.status)) this.checkAttention(id);
   }
 

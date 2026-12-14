@@ -16,6 +16,8 @@ export class NativeGoal {
   private objective = "";
   private terminal = false;
   private turn?: string;
+  private startedByUs = false;
+  private status = "paused";
 
   constructor(
     private conn: CodexConnection,
@@ -52,6 +54,8 @@ export class NativeGoal {
     this.objective = objective;
     const { goal } = await this.request("set", { objective, status: "paused", tokenBudget: BUDGET, origin: "automatic" });
     if (!this.matches(goal) || goal.status !== "paused") throw new Error("Codex could not prepare a bounded goal.");
+    if (this.ended || this.terminal) throw new Error("Goal stopped before activation.");
+    this.startedByUs = true;
     this.report("Codex goal");
     return true;
   }
@@ -71,6 +75,8 @@ export class NativeGoal {
     if (this.ended) return;
     if (!this.matches(goal)) return this.fail(new Error("Codex goal scope or budget changed."));
     if (!this.active && goal.status === "paused") return;
+    if (goal.status === "active" && (!this.active || this.terminal)) return this.fail(new Error("Unexpected Codex goal activation."));
+    this.status = String(goal.status);
     if (goal.status !== "active") {
       this.terminal = true;
       this.report("Codex · " + String(goal.status));
@@ -80,7 +86,7 @@ export class NativeGoal {
 
   started(id: string) {
     if (id === this.turn) return;
-    if (this.ended || (this.count && (!this.waiting || this.terminal)) || ++this.count > 3) {
+    if (!this.startedByUs || this.ended || (this.count && (!this.waiting || this.terminal)) || ++this.count > 3) {
       this.fail(new Error("Unexpected Codex goal continuation."));
       return;
     }
@@ -89,8 +95,9 @@ export class NativeGoal {
     this.waiting = undefined;
   }
 
-  completed(end: End) {
+  completed(end: End, id: unknown) {
     if (this.ended) return;
+    if (this.waiting || !this.turn || id !== this.turn) return this.fail(new Error("Unexpected Codex goal result."));
     const previous = this.result;
     this.result = previous ? {
       ...end, answers: [...(previous.answers ?? []), ...(end.answers ?? [])],
@@ -105,7 +112,12 @@ export class NativeGoal {
     const result = this.result;
     this.ended = true;
     clearTimeout(this.waiting);
-    void this.request("clear", { origin: "automatic" }).then(() => this.release(result), this.fail);
+    void this.request("clear", { origin: "automatic" }).then(response => {
+      if (response.cleared !== true) return this.fail(new Error("Could not confirm Codex goal cleanup."));
+      if (result.ok && this.status !== "complete" && this.status !== "blocked") {
+        this.release({ ...result, ok: false, failure: "Codex goal stopped before completion (" + this.status + ")." });
+      } else this.release(result);
+    }, this.fail);
   }
 
   stop() {

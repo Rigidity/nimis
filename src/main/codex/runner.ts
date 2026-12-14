@@ -133,14 +133,17 @@ export class CodexRunner implements AgentRunner {
     const goal = this.goal = new NativeGoal(this.conn!, this.threadId!, this.hooks.nativeGoal!, end => {
       if (this.stopped || this.exited) return;
       this.goal = undefined;
-      this.emit({ type: "record", event: end });
+      this.emit({ type: "record", event: { ...end, answers: [...new Set([item.uuid, ...(end.answers ?? [])])] } });
       this.turnId = null;
       this.next();
     }, this.failGoal);
     if (!await goal.prepare(item.input.text)) this.goal = undefined;
     if (this.exited || this.stopped) return {};
     const reply = await start();
-    if (isObj(reply.turn) && typeof reply.turn.id === "string") goal.started(reply.turn.id);
+    if (this.goal && !this.stopped && !this.exited) {
+      if (!isObj(reply.turn) || typeof reply.turn.id !== "string") throw new Error("Missing Codex goal turn id.");
+      goal.started(reply.turn.id);
+    }
     if (this.goal && !this.stopped && !this.exited) await goal.activate();
     return reply;
   }
@@ -301,15 +304,15 @@ export class CodexRunner implements AgentRunner {
     const compact = isCompactCommand(item.input.text) && !item.input.images.length;
     if (compact) this.events.compactRequested = item.uuid;
     const start = () => conn.request<Json>("turn/start", {
-          threadId,
-          clientUserMessageId: item.uuid,
-          input: [...this.takeRestatement(), ...codexInput(item.input)],
-          ...(this.model && { model: this.model }),
-          effort: this.effort,
-          approvalPolicy: policy.approvalPolicy,
-          sandboxPolicy: policy.sandboxPolicy,
-          cwd: this.thread.cwd,
-        });
+      threadId,
+      clientUserMessageId: item.uuid,
+      input: [...this.takeRestatement(), ...codexInput(item.input)],
+      ...(this.model && { model: this.model }),
+      effort: this.effort,
+      approvalPolicy: policy.approvalPolicy,
+      sandboxPolicy: policy.sandboxPolicy,
+      cwd: this.thread.cwd,
+    });
     const native = !compact && !this.nativeAttempted && !this.thread.sessionId && this.hooks.nativeGoal;
     this.nativeAttempted = true;
     const request = compact ? conn.request("thread/compact/start", { threadId }) : native ? this.startGoal(item, start) : start();
@@ -418,6 +421,9 @@ export class CodexRunner implements AgentRunner {
 
   private onNotification(method: string, params: unknown): void {
     if (this.stopped || this.exited) return;
+    if (this.hooks.nativeGoal && !this.goal && method === "turn/started" && this.turnId === null) {
+      return this.failGoal(new Error("Unowned Codex continuation."));
+    }
     if (this.goal && isObj(params) && params.threadId === this.threadId) {
       if (method === "thread/goal/updated") this.goal.update(params.goal);
       if (method === "thread/goal/cleared") this.goal.update(null);
@@ -461,7 +467,7 @@ export class CodexRunner implements AgentRunner {
     if (this.goal) {
       this.cancelApprovals();
       for (const event of events) {
-        if (event.type === "record" && event.event.kind === "turn-end") this.goal.completed(event.event);
+        if (event.type === "record" && event.event.kind === "turn-end") this.goal.completed(event.event, isObj(params.turn) ? params.turn.id : null);
         else this.emit(event);
       }
       return;
@@ -476,6 +482,7 @@ export class CodexRunner implements AgentRunner {
   }
 
   private onRequest(method: string, params: unknown, requestId: string): Promise<unknown> {
+    if (this.exited || this.stopped) return Promise.reject(new CodexRpcError("Session stopped.", -32603));
     const p = isObj(params) ? params : {};
     switch (method) {
       case "item/commandExecution/requestApproval":
