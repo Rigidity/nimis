@@ -33,6 +33,7 @@ import {
   currentTurnStart,
   isAgentTool,
   type Item,
+  newlyRevealedTools,
   placeApprovals,
   resumedLabel,
   type Subagent,
@@ -455,7 +456,9 @@ export const Timeline = memo(function Timeline({
       reveal,
       setToolOpen: (id, open) => {
         setToolOverrides((previous) => new Map(previous).set(id, open));
-        if (open) reveal([id], true);
+        // Closing a standalone call clears its preference before another call arrives.
+        // In a group the other members keep the separator open.
+        reveal([id], open);
       },
       approvalFor: new Map(approvals.map((a) => [a.toolUseId, a])),
       approvalsOn: (agent) => placed.byAgent.get(agent.toolUseId) ?? [],
@@ -637,6 +640,11 @@ function ToolRow({ tools, live, ctx }: { tools: ToolItem[]; live: boolean; ctx: 
     return <ToolCall key={tool.key} item={tool} approval={ctx.approvalFor.get(tool.id)} live={live} ctx={ctx} />;
   };
   const runs = ctx.collapseToolCalls && tools.length > 1 ? toolRuns(tools, ctx.approvalFor, live) : null;
+  useEffect(() => {
+    if (!runs || !ctx.revealed.size) return;
+    const added = newlyRevealedTools(runs, ctx.revealed);
+    if (added.length) ctx.reveal(added, true);
+  }, [runs, ctx]);
   const rows = runs ? runs.flatMap((run) => {
     if (run.length === 1) return [renderCall(run[0])];
     const open = run.some((tool) => ctx.revealed.has(tool.id));

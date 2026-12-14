@@ -518,6 +518,18 @@ export function toolRuns(tools: ToolItem[], approvals: ReadonlyMap<string, Appro
   return runs;
 }
 
+/** Remember new members of an expanded run before a late approval or error can split it. */
+export function newlyRevealedTools(runs: ToolItem[][], revealed: ReadonlySet<string>): string[] {
+  const added: string[] = [];
+  for (const run of runs) {
+    if (run.length < 2 || !run.some((tool) => revealed.has(tool.id))) continue;
+    for (const tool of run) {
+      if (!revealed.has(tool.id)) added.push(tool.id);
+    }
+  }
+  return added;
+}
+
 /** A pending decision shows its input unless the user has already toggled this call. */
 export function toolCallOpen(id: string, view: { toolOverrides: ReadonlyMap<string, boolean>; collapseToolCalls: boolean }, needsInput: boolean): boolean {
   return view.toolOverrides.get(id) ?? (!view.collapseToolCalls || needsInput);

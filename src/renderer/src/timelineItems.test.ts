@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { agentChain, buildItems, buildTimeline, compactedLabel, currentTurnStart, formatTokens, placeApprovals, resumedLabel, subagentStatus, toolCallOpen, toolCallState, toolRuns, turnSpend } from "./timelineItems";
+import { agentChain, buildItems, buildTimeline, compactedLabel, currentTurnStart, formatTokens, newlyRevealedTools, placeApprovals, resumedLabel, subagentStatus, toolCallOpen, toolCallState, toolRuns, turnSpend } from "./timelineItems";
 import { fromSdk } from "../../test/sdkEvents";
 
 function stored(...events: ThreadEvent[]): StoredEvent[] {
@@ -30,6 +30,22 @@ describe("toolRuns", () => {
       codex("c"), toolResult("c", "ok"), codex("d"), { kind: "user", text: "Continue" },
       toolUse("e"), result({ subtype: "success" }), toolUse("f"),
     ])).toEqual([["a", "b"], ["c", "d"], ["e"], ["f"]]);
+  });
+
+  it("keeps both halves of an expanded run visible when a late failure splits off newly streamed calls", () => {
+    const calls = ["a", "b", "c", "d", "e"].map((id) => toolUse(id));
+    const runs = (...events: ThreadEvent[]) => buildItems(stored(...calls, ...events)).flatMap((row) =>
+      row.kind === "tools" ? toolRuns(row.tools, new Map(), true) : [],
+    );
+    const expanded = new Set(["a", "b"]);
+    const added = newlyRevealedTools(runs(), expanded);
+    expect(added).toEqual(["c", "d", "e"]);
+    const split = runs(toolResult("c", "failed", true));
+    expect(newlyRevealedTools(split, expanded)).toEqual([]);
+    const visible = new Set([...expanded, ...added]);
+    expect(split.map((run) => run.some((tool) => visible.has(tool.id)))).toEqual([true, true, true]);
+    expect(newlyRevealedTools(split, visible)).toEqual([]);
+    expect(newlyRevealedTools(runs(), new Set())).toEqual([]);
   });
 
   it("leaves approvals, agent controls, failures and interrupted calls in order as results arrive", () => {
