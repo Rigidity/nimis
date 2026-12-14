@@ -65,6 +65,8 @@ describe("assistant shipping instructions", () => {
     expect(shipping).toContain("actual reviewer identities or run IDs, focus, findings or explicit clearance, fixes and rechecks per round");
     expect(shipping).toContain("exact base SHA and head SHA verified by the reviewer");
     expect(shipping).toContain("Independent reviewers must collectively cover the full diff");
+    expect(shipping).toContain("Before each native launch, including after fixes, have the implementer check results and assignments by focus");
+    expect(shipping).toContain("Skip equivalent completed or assigned reviews, including fallback rechecks, where the skill permits");
     expect(shipping).toContain("Wait for matching work in progress and reuse qualifying coverage only for the same target, both SHAs and scope");
     expect(shipping).toContain("Discard stale reviews on retarget or either SHA change");
   });

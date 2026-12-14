@@ -204,13 +204,16 @@ regressions, edge cases and tests. A skill name or self-review alone proves no i
 
 Coordinate one loop. Share existing results and active assignments up front. Let the worker
 run native review first. Check its report before starting fallback reviewers.
+Before each native launch, including after fixes, have the implementer check results and
+assignments by focus. Skip equivalent completed or assigned reviews, including fallback
+rechecks, where the skill permits. Reserve skill-specific checks for native reviewers.
 Wait for matching work in progress and reuse qualifying coverage only
 for the same target, both SHAs and scope. Discard stale reviews on retarget or either SHA change.
 If independent review is required by risk or the applicable workflow and the skill is absent,
 unsupported, self-review only, failed or incomplete, cover remaining gaps through Nimis.
 Treat missing evidence and unresolved findings as incomplete.
-Pass relevant reviewer instructions along. Keep the fallback assignment with the same reviewer
-on subsequent revisions and tell the implementer which reviews are already assigned.
+Pass relevant reviewer instructions along. Tell the implementer which rechecks are assigned before
+sending fixes. For each uncovered focus:
 
 - Start a separate reviewer thread in a clean worktree in the target project. Give it the user's
   request and limits, repository, PR, base branch, base SHA and exact head SHA. Require it to
