@@ -13,7 +13,7 @@ export const legacyAccess: GoalAccess = { permissionMode: "default", publishing:
 
 export function workerCeiling(userDefault: PermissionMode, assistant: PermissionMode, prior?: AssistantGoal) {
   const limit = leastPermissive(userDefault, assistant);
-  return prior ? leastPermissive(limit, (prior.access ?? legacyAccess).permissionMode) : limit;
+  return prior ? leastPermissive(limit, prior.access.permissionMode) : limit;
 }
 
 export interface GoalInput {
@@ -42,8 +42,7 @@ export interface GoalJob {
 }
 
 export interface AssistantGoal extends GoalInput {
-  /** Absent in reports predating human access selection. */
-  access?: GoalAccess;
+  access: GoalAccess;
   id: string;
   revision: string;
   owner: string;

@@ -833,7 +833,7 @@ export class Backend {
       approval: id => this.hasPendingApproval(id) || this.store.getThread(id)?.status === "awaiting-approval",
       busy: id => this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.pending.has(id),
       launch: (goal, job, check) => this.createThread({
-        projectId: goal.projectId, workspace: "worktree", permissionMode: goal.access?.permissionMode ?? "default",
+        projectId: goal.projectId, workspace: "worktree", permissionMode: goal.access.permissionMode,
         title: goal.general ? (goal.general.tasks[job.issue - 1] ?? goal.scope).slice(0, 80) : "Issue #" + job.issue,
         prompt: assignment(goal, job.issue),
         provider: goal.provider, model: goal.model ?? undefined,
@@ -3555,14 +3555,13 @@ export class Backend {
   async setPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
     if (this.goals.worker(threadId)) {
       const worker = this.mustThread(threadId);
-      if (!permissionWithin(mode, worker.permissionMode)) throw new Error("Stop the goal worker before increasing its permissions.");
-      // Codex takes policy at turn/start. Autonomous continuations can keep the
-      // old policy without ever giving us another turn/start to change it.
-      if (worker.provider === "codex" && this.runners.has(threadId) && mode !== worker.permissionMode)
-        throw new Error("Stop the Codex goal worker before changing its permissions.");
+      // Claude can resolve a different mode and native Codex continuations
+      // can retain the initial policy. Keep the approved mode for the assignment.
+      if (mode !== worker.permissionMode) throw new Error("Stop the goal worker before changing its permissions.");
+      return;
     }
     const goal = this.goals.current;
-    if (goal?.owner === threadId && !permissionWithin(goal.access?.permissionMode ?? "default", mode))
+    if (goal?.owner === threadId && !permissionWithin(goal.access.permissionMode, mode))
       await this.goals.stopOwned(threadId);
     // The stored mode decides whether bypassAsks answers the session's safety checks, so it moves into
     // bypass only once the session has, and out of it before the session does.

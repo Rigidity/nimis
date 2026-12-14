@@ -937,7 +937,7 @@ describe("native assignment goals", () => {
     await waitFor(() => server.last("thread/goal/set")?.status === "active", "native worker");
     const id = backend.goals.current!.jobs[0].threadId!;
     expect(server.last("turn/start")?.approvalPolicy).toBe("never");
-    await expect(backend.setPermissionMode(id, "default")).rejects.toThrow("Stop the Codex goal worker");
+    await expect(backend.setPermissionMode(id, "default")).rejects.toThrow("Stop the goal worker");
     expect(backend.getThread(id)?.permissionMode).toBe("bypassPermissions");
     backend.shutdown();
   });

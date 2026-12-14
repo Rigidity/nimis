@@ -37,7 +37,11 @@ export const definition = z.union([
 ]);
 
 // Internal recovery data only. Proposals and goal snapshots never supply it.
-type StoredGoal = AssistantGoal & { workerStops?: [string, number][] };
+type StoredGoal = Omit<AssistantGoal, "access"> & {
+  /** Absent in reports predating human access selection. */
+  access?: GoalAccess;
+  workerStops?: [string, number][];
+};
 
 interface Host {
   defaultMode(): PermissionMode;
@@ -54,7 +58,7 @@ interface Host {
 // Only fixed instructions go into the provider system prompt. The same limits
 // travel with the task as the objective for native Codex goals.
 export function workerInstructions(goal: AssistantGoal): string {
-  const publishing = goal.access?.publishing;
+  const publishing = goal.access.publishing;
   const publish = publishing === "push" || publishing === "pr"
     ? "You may push only this assignment’s worktree branch to this project’s origin. Never force push, delete branches or push to the default branch. " +
       (publishing === "pr" ? "You may open or update a pull request for that branch in this repository." : "Do not open or update pull requests.")
@@ -107,7 +111,7 @@ export class Goals {
       }
       delete saved.workerStops;
     }
-    this.current = saved;
+    this.current = saved && { ...saved, access: saved.access ?? legacyAccess };
     const goal = this.current;
     if (!goal) return;
     this.savedState = this.confirmationState(goal);
@@ -182,7 +186,7 @@ export class Goals {
 
   // Carry outstanding stops through replacement in the same write as the goal.
   // This also covers a failed standalone journal and repeated replacements.
-  private forStorage(goal: AssistantGoal): StoredGoal {
+  private forStorage(goal: AssistantGoal) {
     if (!this.host.stoppedWorkers.size) return goal;
     const workerStops = Array.from(this.host.stoppedWorkers, (id): [string, number] => [id, this.store.countUserMessages(id)]);
     return { ...goal, workerStops };
@@ -249,7 +253,7 @@ export class Goals {
     const ceiling = workerCeiling(this.host.defaultMode(), owner.permissionMode, prior ?? undefined);
     if (access.permissionMode === "plan" || !permissionWithin(access.permissionMode, ceiling))
       throw new Error("Review worker permissions. Check the assistant and new-thread settings.");
-    if (prior && PUBLISHING.indexOf(access.publishing) > PUBLISHING.indexOf((prior.access ?? legacyAccess).publishing))
+    if (prior && PUBLISHING.indexOf(access.publishing) > PUBLISHING.indexOf(prior.access.publishing))
       throw new Error("Start a new goal to increase publishing access.");
     const tasks = data.general?.tasks;
     const keys = tasks ? Array.from({ length: tasks.length || 1 }, (_, i) => i + 1) : [...new Set(data.issues)];
@@ -397,7 +401,7 @@ export class Goals {
     const owner = this.store.getThread(g.owner);
     if (!owner?.assistant || owner.permissionMode === "plan" || owner.provider !== g.provider || owner.model !== g.model ||
         !this.store.getProject(g.projectId)) throw new Error("Assistant or project changed. Check the goal before continuing.");
-    if (!permissionWithin((g.access ?? legacyAccess).permissionMode, workerCeiling(this.host.defaultMode(), owner.permissionMode)))
+    if (!permissionWithin(g.access.permissionMode, workerCeiling(this.host.defaultMode(), owner.permissionMode)))
       throw new Error("Worker permissions exceed current settings. Edit the goal before continuing.");
   }
 

@@ -60,7 +60,7 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
     setChangeId(id);
     // Snapshot what the user sees. A settings refresh must never widen an open form.
     setPermissionMode(workerCeiling(defaultMode, assistant.permissionMode, id ? goal ?? undefined : undefined));
-    setPublishing(id && !confirm ? goal?.access?.publishing ?? "local" : "local");
+    setPublishing(id && !confirm ? goal?.access.publishing ?? "local" : "local");
     setGeneral(!input || !!input.general);
     setProject(input?.projectId ?? repos[0]?.id ?? "");
     setScope(input?.scope ?? "");
