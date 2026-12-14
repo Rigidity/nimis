@@ -44,9 +44,10 @@ const [folder] = await packager({
 });
 const app = join(out, appName);
 renameSync(join(folder, "nimis.app"), app);
-// Packager derives the display name from the executable after applying extendInfo.
-// Set the display label before signing, keeping the executable name intact.
-run("/usr/bin/plutil", "-replace", "CFBundleDisplayName", "-string", "Nimis", join(app, "Contents/Info.plist"));
+// Packager sets both names after extendInfo. macOS uses CFBundleName for the app menu.
+for (const key of ["CFBundleName", "CFBundleDisplayName"]) {
+  run("/usr/bin/plutil", "-replace", key, "-string", "Nimis", join(app, "Contents/Info.plist"));
+}
 writeFileSync(join(app, "Contents/Resources/app/build.json"), JSON.stringify({ source, commit, branch }));
 run("/usr/bin/codesign", "--force", "--deep", "--sign", "-", app);
 // Pre-approval builds get only a disposable seal. The installer signs
