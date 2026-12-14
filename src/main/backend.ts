@@ -821,10 +821,10 @@ export class Backend {
       defaultMode: () => this.getSettings().defaultPermissionMode,
       stoppedWorkers: this.goalWorkerStops,
       changed: () => emit({ type: "goal-changed" }),
-      news: (owner, summary) => {
+      news: (owner, goalId, summary) => {
         if (this.quitting || !this.store.getThread(owner)?.assistant || !this.mayHearNews(owner) || this.queuePaused.has(owner) || this.resumes.has(owner)) return;
         try {
-          this.deliverWatchNews(owner, [`Assistant goal: ${summary}. Inspect get_goal for current details. Report only, no authorization to act or ship.`]);
+          this.deliverWatchNews(owner, [`Goal ${goalId}: ${summary}`]);
         } catch (error) {
           console.warn("Could not deliver goal news", error);
         }
@@ -5535,7 +5535,7 @@ export class Backend {
   private deliverWatchNews(watcherId: string, lines: string[]): void {
     const queue = this.store.listQueue(watcherId);
     const last = queue.at(-1);
-    if (last && isWatchNote(last.text) && !this.queueEditing.has(last.id) && this.forcing.get(watcherId) !== last.id) {
+    if (last && !last.attachments.length && isWatchNote(last.text) && !this.queueEditing.has(last.id) && this.forcing.get(watcherId) !== last.id) {
       this.queueAuthors.delete(last.id);
       this.store.updateQueuedMessage(last.id, addToWatchNote(last.text, lines), last.attachments);
       this.emitQueue(watcherId);

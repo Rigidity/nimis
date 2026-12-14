@@ -31,7 +31,7 @@ export function parseNotice(text: string): Notice | null {
   }
   if (body.startsWith("Read-only re-review")) {
     const pushes = body.split("\n\n")[0].split("\n").slice(1);
-    if (!pushes.length || note !== reviewPushMessage(pushes)) return null;
+    if (!pushes.length || (note !== reviewPushMessage(pushes) && note !== reviewPushMessage(pushes, true))) return null;
     const rows: string[] = [];
     for (const push of pushes) {
       const match = /^- ([\w.-]+\/[\w.-]+)#(\d+): ([\da-f]+) -> ([\da-f]+)$/.exec(push);
@@ -46,10 +46,9 @@ export function parseNotice(text: string): Notice | null {
   const [, repo, number] = ref;
   const activity: PrActivity = { failed: [], newThreads: 0, changesRequested: false, conflicts: false };
   const rows = [`https://github.com/${repo}/pull/${number}`];
-  // GitHub check summaries can contain paragraphs. Only split the check list
-  // from its instructions, then parse the remaining sections normally.
-  const end = body.indexOf("\n\nFind out why (");
-  const sections = end < 0 ? body.split("\n\n") : [body.slice(0, end), ...body.slice(end + 2).split("\n\n")];
+  // Keep paragraphs in check summaries together. Only the final paragraph
+  // contains the fixed notice footer, in both versions.
+  const sections = body.slice(0, body.lastIndexOf("\n\n")).split(/\n\n(?=Find out why \(|New review comments on PR |PR )/);
   for (const section of sections) {
     if (section.startsWith("Checks failed on ")) {
       for (const line of section.split(/\n(?=- `)/).slice(1)) {
@@ -59,7 +58,7 @@ export function parseNotice(text: string): Notice | null {
       }
       rows.push("Failed checks · " + activity.failed.map(c => c.name).join(", "));
     } else if (section.startsWith("New review comments on ")) {
-      const detail = section.slice(section.indexOf(": ") + 2, section.indexOf(". Read them ("));
+      const detail = section.slice(section.indexOf(": ") + 2).split(". Read them (")[0].replace(/\.$/, "");
       activity.changesRequested = detail.includes("a reviewer requested changes");
       activity.newThreads = Number(/(\d+) new unresolved/.exec(detail)?.[1] ?? 0);
       rows.push(detail);
@@ -68,6 +67,6 @@ export function parseNotice(text: string): Notice | null {
       rows.push("Merge conflict");
     }
   }
-  if (note !== prActivityMessage(repo, Number(number), activity)) return null;
+  if (note !== prActivityMessage(repo, Number(number), activity) && note !== prActivityMessage(repo, Number(number), activity, true)) return null;
   return { heading: "PR activity", rows, warning: true };
 }

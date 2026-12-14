@@ -47,7 +47,7 @@ interface Host {
   defaultMode(): PermissionMode;
   stoppedWorkers: Set<string>;
   changed(): void;
-  news(owner: string, message: string): void;
+  news(owner: string, goalId: string, message: string): void;
   now(): number;
   busy(id: string): boolean;
   approval(id: string): boolean;
@@ -219,7 +219,7 @@ export class Goals {
     const changed = summary !== this.reported;
     this.reported = summary;
     if (changed && !initial && !this.muted && g.updates && g.state !== "cancelled") {
-      this.host.news(g.owner, summary);
+      this.host.news(g.owner, g.id, summary);
     }
   }
 

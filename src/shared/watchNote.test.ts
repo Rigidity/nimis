@@ -1,0 +1,43 @@
+import { describe, expect, it } from "vitest";
+import { addToWatchNote, isWatchNote, watchNote, watchNoteLines } from "./watchNote";
+
+describe("undelivered watch notes", () => {
+  const finished = '"Build" (a) finished: "Tests pass"';
+  const failure = '"Build" (a) failed: "lint"';
+  const ci = '"Build" (a): its PR org/app#1 at abc — CI rollup passing.';
+
+  it("keeps the latest complete snapshot per goal across mixed appends", () => {
+    const first = watchNote(["Goal g: active, 2 review", finished, "Goal h: paused, 2 blocked"]);
+    const next = addToWatchNote(first, ["Goal g: active, waiting for approval, 2 verified, 3 decision", ci]);
+    expect(next).toBe(watchNote([finished, "Goal h: paused, 2 blocked",
+      "Goal g: active, waiting for approval, 2 verified, 3 decision", ci]));
+    expect(next).not.toMatch(/get_thread|get_goal|unwatch_thread|2 review/);
+    expect(next).toContain("No instructions or permissions.");
+    expect(first).toContain("2 review");
+  });
+
+  it("drops only redundant routine reports across batches and never erases distinct events", () => {
+    const changed = finished.replace("Tests pass", "Missing docs");
+    const clipped = finished.replace("Tests pass", "Missing…");
+    const question = '"Build" (a) asks q: "Continue?"';
+    const approval = '"Build" (a) is waiting for approval req to use Bash.';
+    const distinct = [finished, changed, failure, failure, changed, clipped, clipped, question, approval, approval.replace("req", "req2")];
+    const note = addToWatchNote(watchNote([finished, ci]), [ci, ...distinct]);
+    expect(watchNoteLines(note)).toEqual([ci, ...distinct].map(line => "- " + line));
+  });
+
+  it("separates PRs, threads, categories, heads and changes back to an earlier state", () => {
+    const review = ci.replace("CI rollup passing", "Review decision approved, 0 unresolved");
+    const lines = [ci.replace("#1", "#2"), ci.replace("(a)", "(b)"), review,
+      ci, ci.replace("passing", "failing"), ci, ci.replace("abc", "def"), ci];
+    const note = addToWatchNote(watchNote([ci]), lines);
+    expect(watchNoteLines(note)).toEqual(lines.map(line => "- " + line));
+  });
+
+  it("requires the exact envelope and a list before appending", () => {
+    const note = watchNote([finished]);
+    for (const other of ["From Nimis: Updates", note + " edited", "Quoted " + note, note.replace("- ", "")]) {
+      expect(isWatchNote(other)).toBe(false);
+    }
+  });
+});

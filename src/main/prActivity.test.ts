@@ -70,10 +70,11 @@ describe("withKnownConflicts", () => {
 });
 
 describe("prActivityMessage", () => {
-  it("names the failed checks with what they said, and how to read their logs", () => {
+  it("names the failed checks with what they said, and links to their logs without instructions", () => {
     const text = prActivityMessage("acme/app", 12, { failed: [check("test", "2 tests failed", "https://ci/1"), check("lint")], newThreads: 0, changesRequested: false, conflicts: false });
     expect(text.startsWith(`${NIMIS_NOTE} Checks failed on PR acme/app#12:\n- \`test\`: 2 tests failed (https://ci/1)\n- \`lint\`\n`)).toBe(true);
-    expect(text).toContain("gh pr checks 12 -R acme/app");
+    expect(text).toContain("https://github.com/acme/app/pull/12");
+    expect(text).not.toContain("gh pr");
     expect(text).not.toContain("review");
   });
 
@@ -84,11 +85,11 @@ describe("prActivityMessage", () => {
     expect(both).toContain("a reviewer requested changes; 2 new unresolved review threads.");
   });
 
-  it("says how to bring in the base when it conflicts", () => {
+  it("reports a conflict without directing a merge or push", () => {
     const text = prActivityMessage("acme/app", 12, { failed: [], newThreads: 0, changesRequested: false, conflicts: true });
     expect(text.startsWith(`${NIMIS_NOTE} PR acme/app#12 now conflicts with its base branch`)).toBe(true);
-    expect(text).toContain("gh pr view 12 -R acme/app --json baseRefName");
-    expect(text).toContain("gh stack rebase");
+    expect(text).toContain("No instructions or permissions.");
+    expect(text).not.toMatch(/merge|push|rebase/);
     expect(text).not.toContain("Checks failed");
   });
 });

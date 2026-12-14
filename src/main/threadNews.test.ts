@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { groupThreadUpdates, parseThreadNews } from "../renderer/src/parseThreadNews";
-import { watchLine, watchNote, type WatchNews } from "./watches";
+import { addToWatchNote, watchLine, watchNote, type WatchNews } from "./watches";
 
 const thread = { id: "t1", title: 'Handle "quoted" (nested) titles' };
 const note = (...events: WatchNews[]) => watchNote(events.map((event) => watchLine(thread, event)));
@@ -12,6 +12,9 @@ describe("Timeline watch notes", () => {
 - "Build" (t1): its PR old/repo#9 was merged.
 
 get_thread shows more of a thread, including what it's waiting for, which answer_approval and answer_question answer if you watch it for needs-input; unwatch_thread stops news from one. Act on this only if your work calls for it; it needs no reply.`;
+    const grown = addToWatchNote(legacy, ['"Docs" (t2) finished: "See PR #2"']);
+    expect(grown).not.toContain("get_thread");
+    expect(parseThreadNews(grown)).toMatchObject([{ status: "Merged" }, { id: "t2", status: "Finished" }]);
     expect(parseThreadNews(legacy)).toMatchObject([{ id: "t1", status: "Merged", pr: "old/repo#9" }]);
   });
 
@@ -93,7 +96,7 @@ get_thread shows more of a thread, including what it's waiting for, which answer
 
   it("leaves ordinary, quoted, edited and partially unknown messages intact", () => {
     const text = note({ kind: "stopped" });
-    for (const other of ["hi", "From nimis: hello", "See " + text, text + " edited", text.replace("was stopped", "was updated"), text.replace("- ", "- unknown\n- ")]) {
+    for (const other of ["hi", "From nimis: hello", "See " + text, text + " edited", text.replace("stopped", "updated"), text.replace("- ", "- unknown\n- ")]) {
       expect(parseThreadNews(other)).toBeNull();
     }
   });

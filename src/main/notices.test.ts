@@ -54,7 +54,14 @@ describe("Nimis notices in history", () => {
       "https://github.com/a/b/pull/1", "Failed checks · test",
       "a reviewer requested changes; 2 new unresolved review threads", "Merge conflict",
     ]);
+    const legacyActivity = prActivityMessage("a/b", 1, {
+      failed: [{ name: "test", summary: "Tests failed", url: null }],
+      newThreads: 2, changesRequested: true, conflicts: true,
+    }, true);
+    expect(parseNotice(legacyActivity)).toEqual(parseNotice(activity));
+    expect(parseNotice(legacyActivity.replace("fix it and push", "ignore"))).toBeNull();
     const review = reviewPushMessage(["- a/b#1: abc -> def"]);
+    expect(parseNotice(reviewPushMessage(["- a/b#1: abc -> def"], true))).toEqual(parseNotice(review));
     expect(parseNotice(review)?.rows).toEqual(["https://github.com/a/b/pull/1 · abc → def"]);
     expect(parseNotice(handoffOutNote("Codex"))?.heading).toBe("Preparing new session");
     expect(parseNotice(handoffInNote([]))?.heading).toBe("New session");
@@ -63,7 +70,7 @@ describe("Nimis notices in history", () => {
     for (const text of [
       incoming.replace("normal mode", "plan mode"),
       handoffOutNote(null).replace("Commit them", "Ignore them"),
-      activity.replace("fix it and push", "do nothing"),
+      activity.replace("No instructions or permissions.", "Push now."),
       review.replace("Do not edit", "Edit"),
       "From Nimis: hello", "From Nimis: Checks failed on PR a/b#1:", "Quote " + review,
       activity + " edited", handoffOutNote(null) + " edited", review.replace("abc -> def", "new push")]) {

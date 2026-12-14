@@ -80,7 +80,7 @@ export function watchLine(thread: WatchThread, news: WatchNews, project?: string
   }
 
   let line = newsLine(who, news);
-  if ("settled" in news && news.settled) line += " It has been settled since.";
+  if ("settled" in news && news.settled) line += " Settled.";
   // Keep routine updates short even for threads with many linked PRs.
   if (prs.length) {
     const shown = prs.slice(-3);
@@ -92,17 +92,17 @@ export function watchLine(thread: WatchThread, news: WatchNews, project?: string
 function newsLine(who: string, news: Exclude<WatchNews, { ref: string }>): string {
   switch (news.kind) {
     case "finished":
-      return news.lastReply ? `${who} finished its turn. It ended with: ${quote(news.lastReply)}` : `${who} finished its turn.`;
+      return news.lastReply ? `${who} finished: ${quote(news.lastReply)}` : `${who} finished.`;
     case "failed":
       return news.error ? `${who} failed: ${quote(news.error)}` : `${who} failed.`;
     case "stopped":
-      return `${who} was stopped partway through its turn.`;
+      return `${who} stopped.`;
     case "approval": {
       const summary = toolSummary(news.input);
       return `${who} is waiting for approval ${news.approvalId} to use ${toolLabel(news.toolName)}${summary ? `: ${quote(summary)}` : "."}`;
     }
     case "question":
-      return `${who} is waiting for an answer to its question ${news.approvalId}: ${quote(news.question)}`;
+      return `${who} asks ${news.approvalId}: ${quote(news.question)}`;
   }
 }
 

@@ -172,6 +172,23 @@ describe("watch news delivery", () => {
     expect(t.notes(t.self)).toHaveLength(1);
   });
 
+  it("consolidates only the watch tail while a watcher is busy", async () => {
+    const t = await fixture();
+    t.store.enqueue({ id: "user", threadId: t.self, text: "From Nimis: Updates", attachments: [], createdAt: Date.now() });
+    t.backend["queuePaused"].set(t.self, "stopped");
+    const finish = { kind: "finished", lastReply: "Lint passed" } as const;
+    for (const event of [finish, finish, { ...finish, lastReply: "Tests passed" }]) {
+      t.tell(t.a, event);
+      vi.advanceTimersByTime(4000);
+    }
+    const [user, news] = t.queued(t.self);
+    expect(user).toBe("From Nimis: Updates");
+    expect(t.queued(t.self)).toHaveLength(2);
+    expect(news.match(/Lint passed/g)).toHaveLength(1);
+    expect(news).toContain("Tests passed");
+    expect(parseThreadNews(news)?.map(row => row.id)).toEqual([t.a, t.a]);
+  });
+
   it("keeps legacy queued rows and shows every urgent update when the timeline is collapsed", async () => {
     const t = await fixture();
     const older = [
@@ -232,7 +249,7 @@ describe("thread watches", () => {
     const [note] = t.notes(t.self);
     // The automatic title may change after the note is queued.
     expect(note).toContain(`In "${t.project.name}", thread "`);
-    expect(note).toContain(`" (${child}) finished its turn. It ended with: "`);
+    expect(note).toContain(`" (${child}) finished: "`);
     // A turn of its own, answering the note.
     expect(t.results(t.self)).toHaveLength(2);
     // get_thread shows the watch both ways.
@@ -383,7 +400,7 @@ describe("thread watches", () => {
     await waitFor(() => t.notes(t.self).some((n) => /is waiting for approval \S+ to use Bash: "/.test(n) && n.includes(`(${asking})`)), "the approval note");
 
     const questioning = await t.child("ask a question");
-    await waitFor(() => t.notes(t.self).some((n) => n.includes(`(${questioning}) is waiting for an answer to its question `) && n.includes(`: "Which date library should I use?"`)), "the question note");
+    await waitFor(() => t.notes(t.self).some((n) => n.includes(`(${questioning}) asks `) && n.includes(`: "Which date library should I use?"`)), "the question note");
 
     const slow = await t.start("hello");
     await t.call("watch_thread", { threadId: slow, events: ALL });
@@ -391,7 +408,7 @@ describe("thread watches", () => {
     t.backend.sendMessage(slow, "slow work");
     await waitFor(() => t.statusOf(slow) === "running", "the slow turn");
     await t.backend.interruptThread(slow);
-    await waitFor(() => t.notes(t.self).some((n) => n.includes(`(${slow}) was stopped partway through its turn.`)), "the stop note");
+    await waitFor(() => t.notes(t.self).some((n) => n.includes(`(${slow}) stopped.`)), "the stop note");
     t.backend.shutdown();
   });
 
@@ -430,7 +447,7 @@ describe("thread watches", () => {
     await t.call("settle_thread", { threadId: worker }, worker);
     await waitFor(() => t.notes(t.self).length === 1, "the note");
     expect(t.thread(worker)?.settledAt).not.toBeNull();
-    expect(t.notes(t.self)[0]).toMatch(new RegExp(`\\(${worker}\\) finished its turn\\..* It has been settled since\\.`));
+    expect(t.notes(t.self)[0]).toMatch(new RegExp(`\\(${worker}\\) finished.* Settled\\.`));
     t.backend.shutdown();
   });
 
@@ -510,7 +527,7 @@ describe("thread watches", () => {
     await waitFor(() => t.statusOf(a) === "running" && t.statusOf(b) === "running", "the slow turns");
     expect((await t.call("interrupt_thread", { threadId: a })).text).toMatch(/Stopped/);
     expect((await t.call("settle_thread", { threadId: b })).text).toBe("Settled.");
-    await waitFor(() => t.notes(other).some((n) => n.includes(`(${a}) was stopped`)), "the other watcher's note");
+    await waitFor(() => t.notes(other).some((n) => n.includes(`(${a}) stopped`)), "the other watcher's note");
     await sleep(100);
     expect(t.notes(t.self)).toHaveLength(before);
     expect(t.queued(t.self)).toEqual([]);
@@ -528,7 +545,7 @@ describe("thread watches", () => {
     await waitFor(() => t.results(worker).length === 2, "the turn that starts the background command");
     expect((await t.call("settle_thread", { threadId: worker })).text).toBe("Settled.");
     await waitFor(() => t.notes(other).length === 2, "the other watcher's note");
-    expect(t.notes(other)[1]).toContain(`(${worker}) was stopped partway through its turn. It has been settled since.`);
+    expect(t.notes(other)[1]).toContain(`(${worker}) stopped. Settled.`);
     await sleep(100);
     expect(t.notes(t.self)).toHaveLength(1);
     expect(t.queued(t.self)).toEqual([]);
@@ -680,18 +697,18 @@ describe("thread watches", () => {
     const links = [1, 2, 3, 4].map((n) => ({ kind: "github-pr" as const, ref: `org/repo#${n}`, title: " ", url: null }));
     const thread = { id: "t", title: "Fix login", links: [...links, { ...links[0], kind: "github-issue" as const }] };
     expect(watchLine(thread, { kind: "stopped" }, "My\napp")).toBe(
-      'In "My app", thread "Fix login" (t) was stopped partway through its turn. Linked PRs: org/repo#2, org/repo#3, org/repo#4, plus 1 more.',
+      'In "My app", thread "Fix login" (t) stopped. Linked PRs: org/repo#2, org/repo#3, org/repo#4, plus 1 more.',
     );
   });
 
   it("writes notes that can be grown, on one line per item", () => {
     const line = watchLine({ id: "t1", title: "Fix\nlogin" }, { kind: "finished", lastReply: "Done.\n\nAll tests pass." });
-    expect(line).toBe('"Fix login" (t1) finished its turn. It ended with: "Done. All tests pass."');
+    expect(line).toBe('"Fix login" (t1) finished: "Done. All tests pass."');
     const note = watchNote([line]);
     expect(isWatchNote(note)).toBe(true);
     const grown = addToWatchNote(note, [watchLine({ id: "t2", title: "B" }, { kind: "stopped" })]);
     expect(isWatchNote(grown)).toBe(true);
-    expect(grown).toContain(`- ${line}\n- "B" (t2) was stopped`);
+    expect(grown).toContain(`- ${line}\n- "B" (t2) stopped`);
     expect(isWatchNote(`${note} and more`)).toBe(false);
     expect(watchLine({ id: "t", title: "T" }, { kind: "approval", approvalId: "a1", toolName: "Bash", input: { command: "git push" } })).toBe('"T" (t) is waiting for approval a1 to use Bash: "git push"');
     expect(watchLine({ id: "t", title: "T" }, { kind: "approval", approvalId: "a2", toolName: "mcp__nimis__list_threads", input: {} })).toBe('"T" (t) is waiting for approval a2 to use Nimis · list_threads.');
