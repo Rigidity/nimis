@@ -60,7 +60,7 @@ import {
 import { forkPoints } from "@shared/forks";
 import { publicLink, type StoredQueuedMessage, type Store, type ThreadWatch } from "./db";
 import type { WakeRequest, WakeResult } from "./wake";
-import { Goals, assignment } from "./goals";
+import { Goals, assignment, workerInstructions } from "./goals";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
 import {
@@ -818,6 +818,7 @@ export class Backend {
     this.relaunched = record && launchedFor?.id === record.id ? { record, fellBack: launchedFor.fellBack } : null;
     this.goalWorkerStops = new Set(store.getValue<string[]>(GOAL_WORKER_STOPS) ?? []);
     this.goals = new Goals(store, {
+      defaultMode: () => this.getSettings().defaultPermissionMode,
       stoppedWorkers: this.goalWorkerStops,
       changed: () => emit({ type: "goal-changed" }),
       news: (owner, summary) => {
@@ -832,7 +833,7 @@ export class Backend {
       approval: id => this.hasPendingApproval(id) || this.store.getThread(id)?.status === "awaiting-approval",
       busy: id => this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.pending.has(id),
       launch: (goal, job, check) => this.createThread({
-        projectId: goal.projectId, workspace: "worktree", permissionMode: "default",
+        projectId: goal.projectId, workspace: "worktree", permissionMode: goal.access.permissionMode,
         title: goal.general ? (goal.general.tasks[job.issue - 1] ?? goal.scope).slice(0, 80) : "Issue #" + job.issue,
         prompt: assignment(goal, job.issue),
         provider: goal.provider, model: goal.model ?? undefined,
@@ -2959,12 +2960,14 @@ export class Backend {
       const thread = currentThread;
       // A home set up before nimis told the assistant how to work has the old briefing, which said less.
       if (thread.assistant) refreshBriefing(thread.cwd);
+      const goal = this.goals.worker(threadId) ? this.goals.current : null;
       const created: AgentRunner = (runner = this.createRunner(thread, {
         onEvent: (event) => {
           if (!thread.assistant || this.runners.get(threadId) === created) this.onAgentEvent(threadId, event);
         },
-        nimis: nimisMcp(this, threadId, !!this.goals.worker(threadId)),
-        nativeGoal: thread.provider === "codex" && this.goals.worker(threadId) && this.goals.current?.native && !thread.sessionId
+        nimis: nimisMcp(this, threadId, !!goal),
+        goalInstructions: goal ? workerInstructions(goal) : undefined,
+        nativeGoal: thread.provider === "codex" && goal?.native && !thread.sessionId
           ? engine => this.goals.engine(threadId, engine) : undefined,
         sessionInstructions: { given: this.store.sessionInstructions(threadId), record: (fingerprint) => this.store.setSessionInstructions(threadId, fingerprint) },
         requestApproval: (toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly) =>
@@ -3550,8 +3553,16 @@ export class Backend {
   }
 
   async setPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
-    if (this.goals.worker(threadId) && mode !== "default" && mode !== "plan") throw new Error("Stop the goal worker before increasing its permissions.");
-    if (mode === "plan" && this.goals.current?.owner === threadId) await this.goals.stopOwned(threadId);
+    if (this.goals.worker(threadId)) {
+      const worker = this.mustThread(threadId);
+      // Claude can resolve a different mode and native Codex continuations
+      // can retain the initial policy. Keep the approved mode for the assignment.
+      if (mode !== worker.permissionMode) throw new Error("Stop the goal worker before changing its permissions.");
+      return;
+    }
+    const goal = this.goals.current;
+    if (goal?.owner === threadId && !permissionWithin(goal.access.permissionMode, mode))
+      await this.goals.stopOwned(threadId);
     // The stored mode decides whether bypassAsks answers the session's safety checks, so it moves into
     // bypass only once the session has, and out of it before the session does.
     if (this.rotation?.id === threadId) this.rotation.controller.abort();

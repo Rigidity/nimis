@@ -82,8 +82,8 @@ export function dynamicTools(servers: ToolServer[]): Json[] {
 }
 
 /** What the session is told on top of Codex's own instructions: how to use nimis's tools, then nimis's own (see sessionPrompt). */
-function developerInstructions(thread: Thread, servers: ToolServer[]): string {
-  return [...servers.map((s) => s.instructions), sessionPrompt(thread) ?? []].flat().join("\n\n");
+function developerInstructions(servers: ToolServer[], prompt?: string): string {
+  return [...servers.map((s) => s.instructions), prompt ?? []].flat().join("\n\n");
 }
 
 /** Changed instructions, told to a session that was started with others. */
@@ -213,7 +213,8 @@ export class CodexRunner implements AgentRunner {
     await conn.initialize();
     this.writableRoots = [this.thread.cwd, ...(await this.findGitDirs(this.thread.cwd))];
     const policy = codexPolicy(this.mode, this.writableRoots);
-    const instructions = developerInstructions(this.thread, this.servers);
+    const prompt = sessionPrompt(this.thread, this.hooks.goalInstructions);
+    const instructions = developerInstructions(this.servers, prompt);
     const fingerprint = createHash("sha256").update(instructions).digest("hex").slice(0, 16);
     const known = this.hooks.sessionInstructions;
     const common = {
@@ -235,7 +236,7 @@ export class CodexRunner implements AgentRunner {
     // changed ones go ahead of its next message. One started before nimis kept track is told only when
     // nimis says something of its own (the assistant's way of working, a fork's whereabouts).
     if (known && known.given !== fingerprint) {
-      if (this.thread.sessionId && (known.given !== null || sessionPrompt(this.thread))) this.restate = { text: instructions, fingerprint };
+      if (this.thread.sessionId && (known.given !== null || prompt)) this.restate = { text: instructions, fingerprint };
       else known.record(fingerprint);
     }
     this.events.setThread(threadId);

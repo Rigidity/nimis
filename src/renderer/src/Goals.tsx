@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AssistantGoal, GoalAction, GoalProposal, GoalProposalReview, GoalInput } from "@shared/goals";
-import type { Project, Thread } from "@shared/types";
+import { legacyAccess, PUBLISHING, type Publishing, workerCeiling } from "@shared/goals";
+import { permissionModeLabel, permissionWithin, PERMISSION_MODES, type PermissionMode, type Project, type Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -16,7 +17,17 @@ function numbers(text: string) {
   });
 }
 
-export function GoalsCard({ assistant, projects, open }: { assistant: Thread; projects: Project[]; open: (id: string) => void }) {
+function workerModeLabel(mode: PermissionMode, provider: Thread["provider"]) {
+  return provider === "codex" && mode === "auto" ? "Auto (workspace write)" : permissionModeLabel(mode);
+}
+
+const publishingLabels = {
+  local: "Local only",
+  push: "Push worker branch only",
+  pr: "Push and open or update a PR",
+};
+
+export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultMode: PermissionMode; assistant: Thread; projects: Project[]; open: (id: string) => void }) {
   const repos = projects.filter(p => !p.assistant);
   const [goal, setGoal] = useState<AssistantGoal | null>();
   const [proposal, setProposal] = useState<GoalProposal | null>(null);
@@ -38,6 +49,8 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
   const [slots, setSlots] = useState("3");
   const [limit, setLimit] = useState("6");
   const [minutes, setMinutes] = useState("30");
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>("default");
+  const [publishing, setPublishing] = useState<Publishing>("local");
   const [native, setNative] = useState(false);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -45,6 +58,9 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
     setReview(proposal ? { revision: proposal.revision, confirm } : null);
     setExpectedRevision(goal?.revision ?? null);
     setChangeId(id);
+    // Snapshot what the user sees. A settings refresh must never widen an open form.
+    setPermissionMode(workerCeiling(defaultMode, assistant.permissionMode, id ? goal ?? undefined : undefined));
+    setPublishing(id && !confirm ? goal?.access.publishing ?? "local" : "local");
     setGeneral(!input || !!input.general);
     setProject(input?.projectId ?? repos[0]?.id ?? "");
     setScope(input?.scope ?? "");
@@ -98,6 +114,9 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
     if (goal) void run(() => window.nimis.controlGoal(goal.id, action, goal.revision, issue));
   };
   if (goal === undefined) return null;
+  const access = goal?.access ?? legacyAccess;
+  const ceiling = workerCeiling(defaultMode, assistant.permissionMode, changeId ? goal ?? undefined : undefined);
+  const invalidMode = permissionMode === "plan" || !permissionWithin(permissionMode, ceiling);
   const proposalChanged = (review?.revision ?? null) !== (proposal?.revision ?? null);
   const stale = proposalChanged || expectedRevision !== (goal?.revision ?? null);
   const taskList = tasks.split("\n").map(t => t.trim()).filter(Boolean);
@@ -164,23 +183,41 @@ export function GoalsCard({ assistant, projects, open }: { assistant: Thread; pr
         <label>Minutes per worker, including setup and approvals (1–120)<Input type="number" min={1} max={120} value={minutes} onChange={e => setMinutes(e.target.value)} /></label>
         <label className="flex items-center gap-2"><Checkbox checked={updates} onCheckedChange={v => setUpdates(v === true)} />Send progress to the assistant (may start additional paid turns)</label>
         {assistant.provider === "codex" && <label className="flex items-center gap-2"><Checkbox checked={native} onCheckedChange={v => setNative(v === true)} />Use native Codex Goals when available (3 turns, 50k token budget per worker)</label>}
-        <p className="text-muted-foreground">Starts {assistant.model ?? assistant.provider} workers in new worktrees with standard approvals. Uses plan allowance and may continue after restart. Local work only. No publishing or merging. A new goal replaces the previous report.</p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>Worker permissions
+            <OptionSelect label="Worker permissions" value={permissionMode} onChange={setPermissionMode}
+              options={PERMISSION_MODES.filter(m => m.value === permissionMode || (m.value !== "plan" && permissionWithin(m.value, ceiling)))
+                .map(({ value }) => ({ value, label: workerModeLabel(value, assistant.provider) }))} />
+          </div>
+          <div>Publishing
+            <OptionSelect label="Publishing" value={publishing} onChange={setPublishing}
+              options={PUBLISHING.slice(0, changeId ? PUBLISHING.indexOf(access.publishing) + 1 : undefined)
+                .map(value => ({ value, label: publishingLabels[value] }))} />
+          </div>
+        </div>
+        <p className="text-muted-foreground">Worker permissions are capped by the assistant and the new-thread default. Start a new goal to increase either limit.</p>
+        {invalidMode && <p role="alert" className="text-warning">Check worker permissions. Plan mode prevents starting a goal.</p>}
+        {assistant.provider === "codex" && permissionMode === "auto" && <p>Codex can run commands in its workspace with network access without asking.</p>}
+        {permissionMode === "bypassPermissions" && <p className="text-warning">Bypass lets workers run commands without approval, including outside the worktree.</p>}
+        <p>{publishing === "local" ? "No pushes or pull requests." : "Only the worker’s branch on this project’s origin. No force pushes or default branch pushes."} Never merge. These instructions do not restrict shell access.</p>
+        <p className="text-muted-foreground">Starts {assistant.model ?? assistant.provider} workers in new worktrees. Uses plan allowance and may continue after restart. A new goal replaces the previous report.</p>
         {stale && <p role="alert" className="text-warning">
           {proposalChanged ? "The proposal changed. Go back and review the latest proposal before continuing."
             : "The goal changed. Go back and review the latest report before continuing."}
         </p>}
         <div className="flex justify-end gap-2">
           <Button size="sm" variant="outline" onClick={() => setEditing(false)}>Back</Button>
-          <Button size="sm" disabled={busy || stale || !repos.some(p => p.id === project) || !scope.trim() || (general ? !constraints.trim() || !criteria.trim() : !repo || !issues.trim())} onClick={() => void run(() => window.nimis.startGoal({
+          <Button size="sm" disabled={busy || stale || invalidMode || !repos.some(p => p.id === project) || !scope.trim() || (general ? !constraints.trim() || !criteria.trim() : !repo || !issues.trim())} onClick={() => void run(() => window.nimis.startGoal({
             projectId: project, scope, updates,
             ...(general ? { repo: "", issues: [], exclude: [], general: { constraints, criteria, tasks: taskList } }
               : { repo: repo!, issues: numbers(issues), exclude: numbers(exclude) }),
             slots: Number(slots), limit: Number(limit), minutes: Number(minutes), native: native && assistant.provider === "codex",
-          }, changeId, expectedRevision, review))}>{changeId ? "Apply and resume" : "Start goal"}</Button>
+          }, changeId, expectedRevision, review, { permissionMode, publishing }))}>{changeId ? "Apply and resume" : "Start goal"}</Button>
         </div>
       </>}
       {goal && !editing && <>
         <p className="break-words">{goal.scope}</p>
+        <p>Worker limits · {workerModeLabel(access.permissionMode, goal.provider)} · {publishingLabels[access.publishing]} · Never merge</p>
         {goal.general && <>
           <p className="break-words">Constraints · {goal.general.constraints}</p>
           <p className="break-words">Done when · {goal.general.criteria}</p>

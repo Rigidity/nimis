@@ -184,6 +184,7 @@ it.each(["backlog", "general"])("rejects a %s goal awaiting review and active ba
   expect(earlier).toBeTruthy();
   t.backend.goals.current = {
     id: "goal", revision: "review", owner: t.id, provider: "claude", model: null, projectId: t.current().projectId,
+    access: { permissionMode: "default", publishing: "local" },
     ...(template === "general"
       ? { repo: "", issues: [], general: { constraints: "Local", criteria: "Evidence", tasks: [] } }
       : { repo: "acme/demo", issues: [1] }),

@@ -3077,7 +3077,7 @@ function SettingsView({
         const assistant = threads.find((t) => t.assistant);
         return (
           <>
-            {assistant && <GoalsCard assistant={assistant} projects={projects} open={onOpenThread} />}
+            {assistant && <GoalsCard defaultMode={settings.defaultPermissionMode} assistant={assistant} projects={projects} open={onOpenThread} />}
             <AssistantCard settings={settings} assistant={assistant} home={projects.find((p) => p.assistant)?.path} onOpenThread={onOpenThread} />
             <AssistantPreferencesCard />
             <Card className="gap-0 py-0">
