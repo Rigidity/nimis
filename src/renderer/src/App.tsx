@@ -71,6 +71,7 @@ import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
 import { SubagentPanel, type SubagentPanelTargets, useOpenSubagent } from "./Subagents";
 import { activity, count as countOf, waitingOnUser, watchedWork } from "./activity";
 import { CommandPalette, type ThreadCommands } from "./CommandPalette";
+import { showIdleCompactNotice } from "./compaction";
 import { CompactNotice } from "./CompactNotice";
 import { shortcutFor, shortcutLabel } from "./shortcuts";
 import { type DiffQuote, quoteBlock, quoteLabel } from "./diffQuotes";
@@ -1945,7 +1946,9 @@ const ThreadView = memo(function ThreadView({
             {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
             <QueuePanel key={thread.id} threadId={thread.id} busy={busy} canSend={canSend} onError={showError} />
             <UsageStopBanner provider={thread.provider} usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
-            <CompactNotice threadId={thread.id} events={events} show={capabilities(thread.provider).compact && !busy && !compacting && canSend && thread.settledAt === null} />
+            {showIdleCompactNotice(thread.assistant, settings?.assistantRotationPercent) && (
+              <CompactNotice threadId={thread.id} events={events} show={capabilities(thread.provider).compact && !busy && !compacting && canSend && thread.settledAt === null} />
+            )}
             <ReadAloudBar threadId={thread.id} onOpenThread={onOpenThread} />
             <Profiler id="composer" onRender={onProfilerRender}>
             <Composer

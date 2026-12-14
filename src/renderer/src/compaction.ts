@@ -12,6 +12,11 @@ export const CACHE_TTL_MS = 60 * 60 * 1000;
 /** Contexts at least this big are worth compacting before going on once their cache has expired. */
 export const LARGE_CONTEXT_TOKENS = 100_000;
 
+/** Wait for settings before suggesting compaction in the assistant. */
+export function showIdleCompactNotice(assistant: boolean, rotationPercent: number | null | undefined): boolean {
+  return !assistant || rotationPercent === null;
+}
+
 export type ContextSize = {
   /** The context's size in tokens, as the last request (or compaction) left it; null if unknown. */
   tokens: number | null;
