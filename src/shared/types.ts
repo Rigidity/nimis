@@ -563,9 +563,9 @@ export type ThreadEvent =
    * Something the agent said: text, reasoning and tool calls, in order. `agent` is set for a
    * sub-agent's (the tool call that started it). `id` and `sessionId` identify it in its session,
    * where a fork is cut off. `contextTokens` is the size of the context the request that wrote it
-   * sent, when the provider says.
+   * sent, when the provider says. Codex supplies `phase` to distinguish commentary from a final answer.
    */
-  | { kind: "reply"; blocks: ReplyBlock[]; agent?: string; id?: string; sessionId?: string; contextTokens?: number }
+  | { kind: "reply"; blocks: ReplyBlock[]; phase?: string; agent?: string; id?: string; sessionId?: string; contextTokens?: number }
   /** Results of tool calls, and (`texts`) anything else said to a sub-agent, such as its prompt. */
   | { kind: "tool-results"; results: ToolResult[]; agent?: string; texts?: string[] }
   /**

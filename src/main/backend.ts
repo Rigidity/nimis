@@ -1768,7 +1768,7 @@ export class Backend {
     this.appendEvent(id, { kind: "user", text: prompt, uuid, ...withAttachments(attachments) });
     if (fromThread) this.assignments.delete(fromThread); // A worker that delegated again has dependencies.
     if (fromThread && !recheckSchedule && !bindGoal && !fork && workspace === "worktree" && this.store.getThread(fromThread)?.assistant) {
-      this.assignments.set(id, 0);
+      this.assignments.set(id, {});
     }
     // Links the creator gave take the place of what detection would find in the prompt.
     if (explicitLinks) this.saveLinks(id, explicitLinks, "agent");
@@ -2302,6 +2302,10 @@ export class Backend {
         await removeWorktree(project.path, worktreePath, branch, forkStart(thread, true)).catch(() => {});
         return null;
       }
+      // Thread.branch follows checkout changes. Remember the allocation separately
+      // for the life of this assignment, before any setup script can switch it.
+      const assignment = this.assignments.get(thread.id);
+      if (assignment) assignment.branch ??= branch;
       this.update(thread.id, { worktreePath, branch, cwd: worktreePath, status: "setting-up" });
       this.changes.schedule(thread.id);
       this.detectLinks(thread.id, (ctx) => linksInBranch(branch, this.store.jiraProjects(), ctx));
@@ -3610,7 +3614,7 @@ export class Backend {
 
   // Only live, directly delegated, single-turn assignments. A restart, follow-up,
   // explicit settlement or a second turn permanently drops eligibility.
-  private assignments = new Map<string, number>();
+  private assignments = new Map<string, { branch?: string; end?: number }>();
   private workerReviews = new Map<string, { turn: string; token: string; confirmedAfter?: number }>();
 
   private quietForSettlement(id: string): boolean {
@@ -3622,16 +3626,17 @@ export class Backend {
   }
 
   private finishedAssignment(owner: string, id: string) {
-    if (!this.assignments.get(id) || !this.quietForSettlement(id)) return;
+    const assignment = this.assignments.get(id);
+    if (!assignment?.branch || !assignment.end || !this.quietForSettlement(id)) return;
     const assistant = this.store.getThread(owner);
     if (!assistant?.assistant || assistant.permissionMode === "plan") return;
     const t = this.store.getThread(id);
     if (!t || t.parentId !== owner || t.status !== "idle" || t.error || t.settledAt !== null || t.snoozedUntil !== null
-      || !autoSettles(t, this.getSettings()) || !t.branch || !t.worktreePath || t.cwd !== t.worktreePath || t.links.length
+      || !autoSettles(t, this.getSettings()) || t.branch !== assignment.branch || !t.worktreePath || t.cwd !== t.worktreePath || t.links.length
       || this.goals.current?.jobs.some(job => job.threadId === id) || this.goals.current?.owner === id || this.store.watching(id).length
       || this.store.watchersOf(id).some(w => w.threadId !== owner)
       || this.listSchedules().some(s => s.threadId === id || this.store.scheduleDelegation(s.id)?.owner === id)) return;
-    return t;
+    return { thread: t, branch: assignment.branch, end: assignment.end };
   }
 
   // listMessageEvents skips tools and their results. Text before more work
@@ -3639,13 +3644,18 @@ export class Backend {
   private finalReply(id: string, end: number | undefined) {
     const last = this.store.listMessageEvents(id, 1)[0];
     if (last?.event.kind !== "reply" || !end || last.seq >= end || last.event.blocks.some(b => b.type === "tool")) return;
+    // Codex may end successfully after commentary alone. Missing or unfamiliar
+    // phases cannot prove completion. Claude replies have no phase.
+    if (last.event.phase !== "final_answer" && (last.event.phase !== undefined || this.store.getThread(id)?.provider !== "claude")) return;
     return replyText(last.event).trim() && this.store.onlyUsageBetween(id, last.seq, end) ? last.seq : undefined;
   }
 
   /** Only a full get_thread during the reporting turn offers a one-turn review token. */
   reviewWorker(owner: string, id: string): string | undefined {
     const pending = this.pending.get(owner);
-    if (pending?.length !== 1 || !this.finishedAssignment(owner, id) || !this.finalReply(id, this.assignments.get(id))) return;
+    if (pending?.length !== 1) return;
+    const assignment = this.finishedAssignment(owner, id);
+    if (!assignment || !this.finalReply(id, assignment.end)) return;
     const token = randomUUID();
     this.workerReviews.set(id, { turn: pending[0].uuid, token });
     return token;
@@ -3674,17 +3684,18 @@ export class Backend {
   }
 
   private async settleReviewedWorker(owner: string, id: string, report: number): Promise<void> {
-    const t = this.finishedAssignment(owner, id);
-    if (!t?.branch || !t.worktreePath) return;
-    const repo = this.store.getProject(t.projectId)?.path;
-    const commit = this.store.turnCommit(id, this.assignments.get(id)!);
-    if (!repo || !commit || !await unchangedWorker(repo, t.worktreePath, t.branch, commit)) return;
+    const assignment = this.finishedAssignment(owner, id);
+    if (!assignment) return;
+    const { thread, branch, end } = assignment;
+    const repo = this.store.getProject(thread.projectId)?.path;
+    const commit = this.store.turnCommit(id, end);
+    if (!repo || !commit || !await unchangedWorker(repo, thread.cwd, branch, commit)) return;
 
     // No await between the final state check and settleThread marking it settled.
     if (!this.quietForSettlement(owner) || this.store.getThread(owner)?.status !== "idle"
       || this.store.listMessageEvents(owner, 1)[0]?.seq !== report) return;
     const current = this.finishedAssignment(owner, id);
-    if (!current || current.branch !== t.branch || current.cwd !== t.cwd) return;
+    if (!current || current.branch !== branch || current.thread.cwd !== thread.cwd) return;
     await this.settleThread(id, owner);
     console.info(`[nimis] Settled worker ${id} after assistant report ${report}`);
   }
@@ -4215,7 +4226,7 @@ export class Backend {
   ): Promise<ApprovalDecision> {
     // A late approval can open and close while Git is running. Even an
     // allowed call means the worker still has work after its answer.
-    if (this.assignments.get(threadId)) this.assignments.delete(threadId);
+    if (this.assignments.get(threadId)?.end) this.assignments.delete(threadId);
     const answer = safetyCheck ? this.bypassAnswer(threadId) : null;
     if (answer) {
       // Removing the home folder, the filesystem root or another top-level path is never approved unseen.
@@ -4868,6 +4879,10 @@ export class Backend {
         branches.set(project.path, byPath);
       }
       const branch = byPath.get(diskPathKey(thread.worktreePath));
+      // A different or unknown checkout permanently disqualifies this assignment,
+      // even if a later refresh sees the original branch again.
+      const assignment = this.assignments.get(thread.id);
+      if (assignment && branch !== assignment.branch) this.assignments.delete(thread.id);
       if (!branch || branch === thread.branch) continue;
       const latest = this.store.getThread(thread.id);
       if (latest?.worktreePath !== thread.worktreePath || this.deleting.has(thread.id)) continue;
@@ -5505,12 +5520,13 @@ export class Backend {
 
   private publishEvent(stored: StoredEvent): void {
     const { threadId, event, seq } = stored;
-    if (this.assignments.has(threadId)) {
-      if (this.assignments.get(threadId) || event.kind === "user" || event.kind === "linked" || event.kind === "interrupted"
+    const assignment = this.assignments.get(threadId);
+    if (assignment) {
+      if (assignment.end || event.kind === "user" || event.kind === "linked" || event.kind === "interrupted"
         || event.kind === "denied" || event.kind === "error" || (event.kind === "auto-answered" && !event.allowed)) {
         this.assignments.delete(threadId);
       } else if (event.kind === "turn-end") {
-        if (event.ok && !event.agent && this.quietForSettlement(threadId)) this.assignments.set(threadId, seq);
+        if (assignment.branch && event.ok && !event.agent && this.quietForSettlement(threadId)) assignment.end = seq;
         else this.assignments.delete(threadId);
       }
     }

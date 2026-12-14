@@ -2,6 +2,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { commit, makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
+import { CodexEvents } from "./codex/events";
 import * as git from "./git";
 import type { RunnerHooks } from "./runner";
 import { COMPLETE_WORKER_TOOL, nimisMcp } from "./mcp";
@@ -200,4 +201,100 @@ it("requires the worker to have finished without an approval still pending", asy
   expect(t.current().status).toBe("idle");
   t.backend.sendMessage(t.id, "slow report");
   expect(await t.inspect()).toBeUndefined();
+});
+
+it("never adopts a refreshed branch, even at the same commit", async () => {
+  const t = await setup();
+  const { cwd, branch } = t.current();
+  sh(cwd, "switch", "-c", "unrelated");
+  await t.backend.refreshLinks(t.threadId);
+  expect(t.current().branch).toBe("unrelated");
+  t.backend.sendMessage(t.id, "slow report");
+  expect(await t.inspect()).toBeUndefined();
+  sh(cwd, "switch", branch!);
+  await t.backend.refreshLinks(t.threadId);
+  expect(t.current().branch).toBe(branch);
+  expect(await t.inspect()).toBeUndefined();
+});
+
+it("invalidates an earlier review when a refresh can no longer identify the checkout", async () => {
+  const t = await setup();
+  t.backend.sendMessage(t.id, "slow report");
+  const token = await t.inspect();
+  expect(token).toBeTruthy();
+  sh(t.current().cwd, "switch", "--detach");
+  await t.backend.refreshLinks(t.threadId);
+  expect((await t.confirm(token)).isError).toBe(true);
+  expect(await t.inspect()).toBeUndefined();
+});
+
+it("drops an already confirmed worker if a different branch is discovered before settlement", async () => {
+  const t = await setup();
+  const probe = vi.spyOn(git, "unchangedWorker").mockImplementationOnce(async () => {
+    sh(t.current().cwd, "switch", "-c", "unrelated");
+    await t.backend.refreshLinks(t.threadId);
+    return true;
+  });
+  onTestFinished(() => probe.mockRestore());
+  t.backend.sendMessage(t.id, "slow report");
+  expect((await t.confirm(await t.inspect())).isError).toBeUndefined();
+  await waitFor(() => t.current().branch === "unrelated", "branch refresh");
+  await probe.mock.results[0].value;
+  expect(t.current().settledAt).toBeNull();
+});
+
+async function codexSetup() {
+  const dir = tempDir();
+  const { clone } = makeClone(dir);
+  const turns = new Map<string, { hooks: RunnerHooks; uuid: string }>();
+  const t = await makeBackend(dir, { runner: (thread, hooks) => ({
+    send: (_, uuid) => { turns.set(thread.id, { hooks, uuid }); },
+    stop: async () => {}, interrupt: async () => {}, setModel: async () => {}, setPermissionMode: async () => {},
+    setEffort: async () => {}, stopTask: async () => {}, backgroundTask: async () => false,
+  }) });
+  onTestFinished(() => t.backend.shutdown());
+  await t.backend.updateSettings({ providers: ["claude", "codex"] });
+  const project = await t.backend.addProject(clone);
+  const { id } = await t.backend.createAssistant({ provider: "codex" });
+  t.backend.sendMessage(id, "Review the result");
+  const worker = await t.backend.createThread({ projectId: project.id, prompt: "Investigate", provider: "codex", workspace: "worktree" }, id);
+  await waitFor(() => turns.has(worker.id), "Codex assignment");
+  function finish(threadId: string, phase: string | undefined) {
+    const { hooks, uuid } = turns.get(threadId)!;
+    const events = new CodexEvents(threadId);
+    const emit = (method: string, params: object) => {
+      for (const e of events.notification(method, { threadId, ...params })) hooks.onEvent(e);
+    };
+    emit("turn/started", { turn: { id: uuid } });
+    emit("item/started", { item: { type: "userMessage", clientId: uuid } });
+    emit("item/completed", { item: { type: "agentMessage", phase, text: phase === "final_answer" ? "Finished." : "I am still checking." } });
+    emit("turn/completed", { turn: { id: uuid, status: "completed" } });
+    expect(t.results(threadId).at(-1)?.ok).toBe(true);
+  }
+  const inspect = async () => JSON.parse((await nimisMcp(t.backend, id).call("get_thread", { threadId: worker.id })).content[0].text).completionToken;
+  return { ...t, id, worker, finish, inspect };
+}
+
+it.each(["commentary", undefined, "unknown"])("rejects a Codex worker reply with phase %s", async phase => {
+  const t = await codexSetup();
+  t.finish(t.worker.id, phase);
+  expect(await t.inspect()).toBeUndefined();
+});
+
+it.each(["commentary", undefined, "unknown", "final_answer"])("checks Codex assistant report phase %s", async phase => {
+  const t = await codexSetup();
+  const probe = vi.spyOn(git, "unchangedWorker");
+  onTestFinished(() => probe.mockRestore());
+  t.finish(t.worker.id, "final_answer");
+  const end = t.backend.getEvents(t.worker.id).at(-1)!;
+  await waitFor(() => !!t.store.turnCommit(t.worker.id, end.seq), "worker commit");
+  const token = await t.inspect();
+  expect(token).toBeTruthy();
+  t.backend.confirmWorker(t.id, t.worker.id, token);
+  t.finish(t.id, phase);
+  if (phase === "final_answer") await waitFor(() => !!t.thread(t.worker.id)?.settledAt, "Codex settlement");
+  else {
+    expect(probe).not.toHaveBeenCalled();
+    expect(t.thread(t.worker.id)?.settledAt).toBeNull();
+  }
 });
