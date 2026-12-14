@@ -106,6 +106,8 @@ function PendingApproval({ request, who }: { request: ApprovalRequest; who?: str
   return questions ? <QuestionForm request={request} questions={questions} who={who} /> : <Approval request={request} who={who} />;
 }
 
+const OUTPUT_LIMIT = 20_000;
+
 function ToolCall({ item, approval, live, ctx }: { item: ToolItem; approval?: ApprovalRequest; live: boolean; ctx: Ctx }) {
   const { threadId, agent: who, setToolOpen } = ctx;
   const state = toolCallState(item, !!approval, live);
@@ -114,8 +116,9 @@ function ToolCall({ item, approval, live, ctx }: { item: ToolItem; approval?: Ap
   const patch = patchText(item.name, item.input);
   const label = toolLabel(item.name);
   const images = item.result?.images ?? [];
-  const output = item.result && !item.result.isError ? item.result.text.slice(0, 20000) || (images.length ? undefined : "(no output)") : undefined;
-  const urls = useMemo(() => item.name === "Bash" && output ? localUrls(output) : [], [item.name, output]);
+  const output = item.result && !item.result.isError ? item.result.text.slice(0, OUTPUT_LIMIT) || (images.length ? undefined : "(no output)") : undefined;
+  const truncated = (item.result?.text.length ?? 0) > OUTPUT_LIMIT;
+  const urls = useMemo(() => item.name === "Bash" && output ? localUrls(output, truncated) : [], [item.name, output, truncated]);
   // The thread one of nimis's own tools read, messaged, started or changed, unless it's this one.
   const named = toolThreadId(item.name, item.input, item.result?.text, item.result?.isError);
   const otherThread = named !== threadId ? named : null;

@@ -19,6 +19,19 @@ describe("localUrls", () => {
     ].join("\n"))).toEqual([]);
   });
 
+  it("keeps punctuation in paths and removes a surrounding pair of parentheses", () => {
+    expect(localUrls("http://localhost:5173/docs/foo(bar) (http://localhost:3000/a(b))")).toEqual([
+      "http://localhost:5173/docs/foo(bar)",
+      "http://localhost:3000/a(b)",
+    ]);
+  });
+
+  it("does not turn a truncated token into a different URL", () => {
+    const prefix = "http://localhost:3000";
+    expect(localUrls(prefix, true)).toEqual([]);
+    expect(localUrls(prefix, false)).toEqual([prefix + "/"]);
+  });
+
   it("bounds the number of buttons per command", () => {
     expect(localUrls("http://localhost:1 http://localhost:2 http://localhost:3 http://localhost:4")).toHaveLength(3);
   });
