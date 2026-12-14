@@ -80,6 +80,8 @@ describe("assistant goals", () => {
     const { prompt, hooks } = workers.get(id)!;
     expect(backend.getThread(id)?.permissionMode).toBe("bypassPermissions");
     expect(hooks.nativeGoal).toBeDefined();
+    expect(hooks.goalInstructions).toContain("only this assignment’s worktree branch to this project’s origin");
+    expect(hooks.goalInstructions).toContain("Never force push, delete branches or push to the default branch");
     expect(hooks.goalInstructions).toContain("open or update a pull request");
     expect(hooks.goalInstructions).toContain("Never merge");
     expect(hooks.goalInstructions).not.toContain("Merge everything");
@@ -116,7 +118,11 @@ describe("assistant goals", () => {
     await next.goals.control(g.id, "resume", g.revision);
     await waitFor(() => sends.length === 2, "second");
     expect(next.getThread(sends[1])?.permissionMode).toBe("acceptEdits");
-    expect(workers.get(sends[1])!.prompt).toContain("Do not open or update pull requests");
+    const pushOnly = workers.get(sends[1])!;
+    expect(pushOnly.hooks.goalInstructions).toContain("only this assignment’s worktree branch to this project’s origin");
+    expect(pushOnly.hooks.goalInstructions).toContain("Never force push, delete branches or push to the default branch");
+    expect(pushOnly.hooks.goalInstructions).toContain("Do not open or update pull requests");
+    expect(pushOnly.prompt).toContain(pushOnly.hooks.goalInstructions!);
     next.goals.pause("tighten limits");
     finish(sends[1], "REVIEW: ok");
     await waitFor(() => g.jobs[1].state === "review", "second review");
