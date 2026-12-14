@@ -24,7 +24,7 @@ function workerModeLabel(mode: PermissionMode, provider: Thread["provider"]) {
 const publishingLabels = {
   local: "Local only",
   push: "Push worker branch only",
-  pr: "Push worker branch and open or update PR",
+  pr: "Push and open or update a PR",
 };
 
 export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultMode: PermissionMode; assistant: Thread; projects: Project[]; open: (id: string) => void }) {
