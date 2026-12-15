@@ -293,7 +293,7 @@ export function renderTitlePrompt(ctx: TitleContext): string {
 
   parts.push(
     ctx.allowKeep
-      ? `The thread is currently named "${ctx.currentTitle}". Compare it with your NOW line. If it still describes that and fits the length rule, keep it: don't reword it for style or swap in synonyms, since the user is used to it. If NOW is a different task, or the name is wrong, misleading, too long, or an issue, PR or ticket number where the thread now shows what the work is, replace it. To keep it, write NAME: KEEP (and still give a BRANCH line).`
+      ? `The thread is currently named "${ctx.currentTitle}". Compare it with your NOW line. If it still describes that and fits the length rule, keep it: don't reword it for style or swap in synonyms, since the user is used to it. If NOW is a different task, or the name is wrong, misleading, too long, or has an issue, PR or ticket number in it that what the thread shows makes unnecessary, replace it. To keep it, write NAME: KEEP (and still give a BRANCH line).`
       : "Name the thread.",
   );
   return parts.join("\n\n");
