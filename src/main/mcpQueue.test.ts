@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { withSenderNote } from "@shared/threadRefs";
 import { FakeRunner } from "../sandbox/fakeRunner";
-import { makeProject, makeRepo, waitFor } from "../test/helpers";
+import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
 import { nimisMcp, type NimisToolName } from "./mcp";
 
@@ -215,4 +215,31 @@ it("honors a manual Stop that arrives just after the interrupt finished", async 
   expect((await tools.call("resume_queue", { threadId, revision: fresh.revision })).isError).toBe(true);
   expect(fresh.revision).not.toBe(revision);
   expect((await inspect()).paused).toBe(true);
+});
+
+it("lets a same-project worker resume both owned messages in order", async () => {
+  const { backend, threadId, call, revision, first, last, statusOf } = await interruptedQueue();
+  await call("resume_queue", { revision });
+  expect(backend.getQueue(threadId).items.map(m => m.id)).toEqual([last.messageId]);
+  await waitFor(() => statusOf(threadId) === "idle" && !backend.getQueue(threadId).items.length, "both delivered");
+  const sent = backend.getEvents(threadId).flatMap(({ event }) => event.kind === "user" ? [event.uuid] : []);
+  expect(sent.slice(1)).toEqual([first.messageId, last.messageId]);
+});
+
+it("restores a paused queue with a new revision but no agent authority", async () => {
+  const t = await interruptedQueue();
+  const { threadId, caller } = t;
+  await t.backend.interruptThread(caller.id);
+  await waitFor(() => t.statusOf(caller.id) === "idle", "caller idle");
+  t.backend.shutdown();
+  const { backend } = await makeBackend(t.dir);
+  backend.sendMessage(caller.id, "slow");
+  const tools = nimisMcp(backend, caller.id);
+  const snapshot = JSON.parse((await tools.call("get_queue", { threadId })).content[0].text);
+  expect(snapshot).toMatchObject({ paused: true, revision: expect.any(String) });
+  expect(snapshot.revision).not.toBe(t.revision);
+  const args = { threadId, revision: snapshot.revision };
+  expect((await tools.call("resume_queue", args)).isError).toBe(true);
+  expect((await tools.call("edit_queued", { ...args, messageId: t.first.messageId, text: "replace" })).isError).toBe(true);
+  expect(backend.getQueue(threadId).paused).toBeTruthy();
 });
