@@ -4,9 +4,10 @@ import { describe, expect, it } from "vitest";
 import { commit, makeBackend, makeClone, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { CodeLookup, describeAge, lookupPath, MAX_LINE_CHARS, MAX_RESULT_CHARS, MAX_SEARCH_MATCHES, STALE_AFTER_MS } from "./codeLookup";
-import { ASSISTANT_INSTRUCTIONS, LOOKUP_AGENT, LOOKUP_TOOLS, lookupAgent } from "./assistant";
-import { nimisMcp } from "./mcp";
+import { ASSISTANT_INSTRUCTIONS, LOOKUP_AGENT, lookupAgent } from "./assistant";
+import { LOOKUP_TOOLS, nimisMcp } from "./mcp";
 import type { RunnerHooks } from "./runner";
+import { replyText } from "@shared/types";
 
 /** A clone whose origin has moved on, with a fetch run so origin/main is ahead of the local main. */
 function cloneBehind() {
@@ -98,6 +99,11 @@ describe("CodeLookup", () => {
     expect(many.split("\n").filter((l) => l.startsWith("src/lines.txt:"))).toHaveLength(MAX_SEARCH_MATCHES);
     expect(many).toMatch(/Showing the first 100 matches/);
     expect(await lookup.search(c.clone, { query: "^line 5[0-9]{2}$", regex: true })).toContain("src/lines.txt:500:line 500");
+    // Fixed strings by default, case-insensitive on request, and paths taken literally.
+    expect(await lookup.search(c.clone, { query: "LINE 42" })).toMatch(/No matches\./);
+    expect(await lookup.search(c.clone, { query: "LINE 42", ignoreCase: true })).toContain("src/lines.txt:42:line 42");
+    expect(await lookup.search(c.clone, { query: "line 4." })).toMatch(/No matches\./);
+    expect(await lookup.search(c.clone, { query: "line", path: "src/*" })).toMatch(/No matches\./);
   });
 
   it("shows history newest first, filtered and capped", async () => {
@@ -160,6 +166,51 @@ describe("CodeLookup", () => {
     expect(early).not.toContain("upstream-1");
     await waitFor(() => sh(c.clone, "rev-parse", "origin/main") === sh(c.origin, "rev-parse", "main"), "the fetch");
     expect(await lookup.log(c.clone, {})).toContain("Change upstream-1.txt");
+  });
+
+  it("stops waiting for a slow fetch once, not on every lookup while it runs", async () => {
+    const c = makeClone(tempDir());
+    c.advanceOrigin();
+    const lookup = new CodeLookup(Date.now, { fetchWaitMs: 2000 });
+    // Hold the fetch up: a remote whose upload-pack takes a few seconds to start.
+    sh(c.clone, "config", "remote.origin.uploadpack", "sleep 6; git-upload-pack");
+    const first = Date.now();
+    expect(await lookup.log(c.clone, {})).toMatch(/still running/);
+    expect(Date.now() - first).toBeGreaterThanOrEqual(1900);
+    const second = Date.now();
+    expect(await lookup.log(c.clone, {})).toMatch(/still running/);
+    expect(Date.now() - second).toBeLessThan(1500);
+    await waitFor(() => sh(c.clone, "rev-parse", "origin/main") === sh(c.origin, "rev-parse", "main"), "the fetch", 20_000);
+  }, 30_000);
+
+  it("ends a lookup waiting on a fetch as soon as it's cancelled", async () => {
+    const c = makeClone(tempDir());
+    c.advanceOrigin();
+    sh(c.clone, "config", "remote.origin.uploadpack", "sleep 5; git-upload-pack");
+    const lookup = new CodeLookup(Date.now, { fetchWaitMs: 60_000 });
+    const cancel = new AbortController();
+    const started = Date.now();
+    const call = lookup.log(c.clone, {}, cancel.signal);
+    setTimeout(() => cancel.abort(new Error("Interrupted.")), 100);
+    await expect(call).rejects.toThrow(/Interrupted\./);
+    expect(Date.now() - started).toBeLessThan(3500);
+    // The fetch carries on, and the next lookup waits for it.
+    expect(await lookup.log(c.clone, {})).toContain("Change upstream-1.txt");
+  }, 30_000);
+
+  it("counts a fetch in the main checkout that moved nothing as fresh, and only for its own branch", async () => {
+    const c = makeClone(tempDir());
+    // Writes FETCH_HEAD; origin/main doesn't move, so its reflog doesn't show it.
+    sh(c.clone, "fetch", "-q", "origin");
+    c.advanceOrigin();
+    await expect(new CodeLookup().read(c.clone, { path: "upstream-1.txt" })).rejects.toThrow(/isn't on origin\/main/);
+
+    // A fetch of another branch at the same commit doesn't count.
+    const d = makeClone(tempDir());
+    sh(join(d.origin, ".."), "--git-dir", d.origin, "branch", "other", "main");
+    sh(d.clone, "fetch", "-q", "origin", "other");
+    d.advanceOrigin();
+    expect(await new CodeLookup().read(d.clone, { path: "upstream-1.txt" })).toContain("1\t1");
   });
 
   it("takes paths from the repository's top when the project is a folder inside it", async () => {
@@ -259,6 +310,30 @@ describe("the assistant's lookup tools", () => {
     // Not the assistant's own home, which isn't one of the user's projects.
     const home = t.backend.listProjects().find((p) => p.assistant)!;
     expect(await mcp.call("git_log", { project: home.id })).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/No project is/) }] });
+    t.backend.shutdown();
+  });
+
+  it("run through the assistant's approvals, as the sandbox's lookup trigger shows", async () => {
+    const t = await setUp();
+    const assistant = await t.backend.createAssistant({});
+    const replies = () => t.backend.getEvents(assistant.id).flatMap((e) => (e.event.kind === "reply" && !e.event.agent ? [replyText(e.event)] : []));
+    const answerApprovals = (allow: (tool: string) => boolean) => {
+      let answered = 0;
+      return () => {
+        for (const e of t.events.slice(answered)) if (e.type === "approval-requested") t.backend.resolveApproval(e.request.id, allow(e.request.toolName));
+        answered = t.events.length;
+      };
+    };
+    const allowAll = answerApprovals(() => true);
+    t.backend.sendMessage(assistant.id, "lookup");
+    await waitFor(() => (allowAll(), replies().some((r) => r.includes("without starting a thread"))), "the lookups");
+    const calls = t.backend.getEvents(assistant.id).flatMap((e) => (e.event.kind === "reply" ? e.event.blocks.flatMap((b) => (b.type === "tool" ? [b.name] : [])) : []));
+    expect(calls).toEqual(["mcp__nimis__search_code", "mcp__nimis__read_code", "mcp__nimis__git_log"]);
+
+    await waitFor(() => t.statusOf(assistant.id) === "idle", "the turn's end");
+    const denyLog = answerApprovals((tool) => tool !== "mcp__nimis__git_log");
+    t.backend.sendMessage(assistant.id, "lookup again");
+    await waitFor(() => (denyLog(), replies().some((r) => r.includes("failed or was denied"))), "the denied lookup");
     t.backend.shutdown();
   });
 

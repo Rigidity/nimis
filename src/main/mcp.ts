@@ -16,7 +16,6 @@ import { questionsIn } from "@shared/questions";
 import { withSenderNote } from "@shared/threadRefs";
 import { toolLabel, toolSummary } from "@shared/tools";
 import { queueTools } from "./mcpQueue";
-import { LOOKUP_TOOL_NAMES } from "./assistant";
 import { DEFAULT_LOG_COMMITS, DEFAULT_READ_LINES, MAX_LOG_COMMITS, MAX_READ_LINES } from "./codeLookup";
 import type { Backend } from "./backend";
 import type { RelaunchTarget } from "./relaunch";
@@ -33,6 +32,9 @@ export const NIMIS_SERVER = "nimis";
 /** The name the relaunch tool has in a session; the backend lets the session call it without asking, since it asks itself. */
 export const RELAUNCH_TOOL = `mcp__${NIMIS_SERVER}__relaunch_nimis` satisfies `mcp__nimis__${NimisToolName}`;
 export const COMPLETE_WORKER_TOOL = `mcp__${NIMIS_SERVER}__complete_worker` satisfies `mcp__nimis__${NimisToolName}`;
+/** The assistant's quick read-only lookups, which its lookup helper has and nothing else (see lookupAgent). */
+export const LOOKUP_TOOL_NAMES = ["search_code", "read_code", "git_log"] as const satisfies readonly NimisToolName[];
+export const LOOKUP_TOOLS = LOOKUP_TOOL_NAMES.map((name) => `mcp__${NIMIS_SERVER}__${name}` as const);
 
 /** A tool's result text, flagged when the call failed. */
 export type NimisToolResult = {

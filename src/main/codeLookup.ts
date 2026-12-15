@@ -5,8 +5,9 @@
 // Every lookup reads one commit: the tip of the remote default branch (origin/main, say) as last
 // fetched. Never the working tree or a local branch, which drift (the user's local main is often
 // days behind) and may hold uncommitted or untracked files such as .env. The remote is fetched first
-// only when nothing has fetched its default branch for a while (see STALE_AFTER_MS). Each git command
-// runs with fixed arguments, no shell, a time limit and an output cap.
+// only when nothing has fetched its default branch for a while (see STALE_AFTER_MS). Git runs with
+// fixed arguments and no shell, and the fetch and each lookup's command with a time limit and an
+// output cap (finding the ref and its commit first is local and quick).
 
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
@@ -60,8 +61,11 @@ interface Snapshot {
 export class CodeLookup {
   /** Each project folder's repository: its top folder and its shared git folder. */
   private repos = new Map<string, { top: string; common: string }>();
-  /** The fetch running in each repository (by its top folder), if any. */
-  private fetches = new Map<string, Promise<void>>();
+  /**
+   * The fetch running in each repository (by its top folder), if any, and when lookups stop waiting
+   * for it: once one has given up, the rest read what's there straight away.
+   */
+  private fetches = new Map<string, { done: Promise<void>; waitUntil: number }>();
   /** When each repository's fetch was last started, so a failing one isn't retried on every call. */
   private attempted = new Map<string, number>();
   /** When each repository's last fetch here succeeded, in case git's own records don't show it. */
@@ -168,9 +172,12 @@ export class CodeLookup {
     const { top, common } = await this.repo(repo);
     const remote = await defaultRemote(top);
     if (!remote) throw new Error("This project has no git remote. Lookups only read a remote's default branch, so hand questions about it to a thread.");
-    let ref = await remoteDefaultRef(top, remote);
-    let commit = ref && (await this.commitOf(top, ref));
-    let fetchedAt = this.latest(top, await lastFetched(top, common, ref, commit));
+    const current = async () => {
+      const ref = await remoteDefaultRef(top, remote);
+      const commit = ref && (await this.commitOf(top, ref));
+      return { ref, commit, fetchedAt: this.latest(top, await lastFetched(top, common, ref, commit)) };
+    };
+    let { ref, commit, fetchedAt } = await current();
     let stale: string | undefined;
     const now = this.now();
     const attempted = this.attempted.get(top);
@@ -179,9 +186,7 @@ export class CodeLookup {
     const running = this.fetches.get(top) ?? (due ? this.startFetch(top, remote) : undefined);
     if (running) {
       stale = await this.wait(running, signal);
-      ref = await remoteDefaultRef(top, remote);
-      commit = ref && (await this.commitOf(top, ref));
-      fetchedAt = this.latest(top, await lastFetched(top, common, ref, commit));
+      ({ ref, commit, fetchedAt } = await current());
     }
     if (!ref || !commit) throw new Error(`Nothing has been fetched from ${remote}'s default branch in this project. Hand questions about it to a thread.`);
     return { top, ref, commit, fetchedAt, ...(stale ? { stale } : {}) };
@@ -208,7 +213,7 @@ export class CodeLookup {
   }
 
   /** Fetches `remote` in the background; the promise rejects with why it failed. */
-  private startFetch(top: string, remote: string): Promise<void> {
+  private startFetch(top: string, remote: string): { done: Promise<void>; waitUntil: number } {
     this.attempted.set(top, this.now());
     // Remote-tracking refs only: no tags, no submodules.
     const running = gitBounded(top, [...GIT_ARGS, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", remote], { timeoutMs: this.limits.fetchMs, maxChars: 64 * 1024, env: GIT_ENV }).then(
@@ -218,18 +223,19 @@ export class CodeLookup {
         this.fetched.set(top, this.now());
       },
     );
-    this.fetches.set(top, running);
+    const fetch = { done: running, waitUntil: Date.now() + this.limits.fetchWaitMs };
+    this.fetches.set(top, fetch);
     void running.catch(() => {}).finally(() => this.fetches.delete(top));
-    return running;
+    return fetch;
   }
 
   /** Waits a while for a fetch: resolves with why its result can't be used yet, or undefined once it's done. */
-  private async wait(fetch: Promise<void>, signal?: AbortSignal): Promise<string | undefined> {
+  private async wait(fetch: { done: Promise<void>; waitUntil: number }, signal?: AbortSignal): Promise<string | undefined> {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<string>((done) => (timer = setTimeout(() => done("it's still running"), this.limits.fetchWaitMs)));
+    const late = new Promise<string>((done) => (timer = setTimeout(() => done("it's still running"), Math.max(0, fetch.waitUntil - Date.now()))));
     try {
       return await Promise.race([
-        fetch.then(() => undefined, (err: unknown) => (err instanceof Error ? err.message : String(err))),
+        fetch.done.then(() => undefined, (err: unknown) => (err instanceof Error ? err.message : String(err))),
         late,
         ...(signal ? [aborted(signal)] : []),
       ]);
