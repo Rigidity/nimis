@@ -36,8 +36,9 @@ function item(number: number, extra: Partial<ActivityItem> = {}): ActivityItem {
   return { repo: REPO, number, title: `Item ${number}`, url: `https://github.com/${REPO}/issues/${number}`, author: "alice", createdAt: T0 + number, ...extra };
 }
 
+/** A repository's activity; its PRs by when they were opened are its PRs, unless given. */
 function activity(extra: Partial<RepoActivity> = {}): RepoActivity {
-  return { main: { branch: "main", oid: "aaaaaaa1", checks: "passing", failed: [], running: 0 }, issues: [], prs: [], ...extra };
+  return { main: { branch: "main", oid: "aaaaaaa1", checks: "passing", failed: [], running: 0 }, issues: [], prs: [], newPrs: extra.prs ?? [], ...extra };
 }
 
 /** observeRepo with the usual arguments, and only its lines. */
@@ -50,7 +51,7 @@ describe("observeRepo", () => {
   it("only takes note on the first look", () => {
     const first = look(undefined, activity({ main: { branch: "main", oid: "b", checks: "failing", failed: [{ name: "test", url: null, summary: null }], running: 0 }, issues: [item(5)] }), { rr: [item(6)], as: [item(7)] });
     expect(first.lines).toEqual([]);
-    expect(first.memory).toMatchObject({ ci: { outcome: "failing" }, issuesSince: T0, prsSince: T0, assigned: [7], reviewRequests: [6] });
+    expect(first.memory).toMatchObject({ ci: { outcome: "failing" }, issuesSince: T0 + 5, prsSince: T0, assigned: [7], reviewRequests: [6] });
   });
 
   it("tells when the default branch starts failing (urgently), not again while it fails, and when it passes again", () => {
@@ -79,6 +80,19 @@ describe("observeRepo", () => {
     const next = look(base, activity({ issues: [item(3, { createdAt: T0 + 20, title: "Crash\nnow" }), item(2, { createdAt: T0 + 10, author: "you" }), item(1, { createdAt: T0 - 5 })] }));
     expect(next.lines).toEqual([`GitHub octo/demo: new issue #3 "Crash now" by @alice. https://github.com/octo/demo/issues/3`]);
     expect(look(next.memory, activity({ issues: [item(3, { createdAt: T0 + 20 })] })).lines).toEqual([]);
+  });
+
+  it("counts new ones from the newest opened at the first look, by GitHub's clock", () => {
+    // This Mac's clock is ahead: an issue opened after the first look still counts.
+    const base = look(undefined, activity({ issues: [item(1, { createdAt: T0 - 100 })] }), { now: T0 + 60_000 }).memory;
+    expect(base.issuesSince).toBe(T0 - 100);
+    expect(look(base, activity({ issues: [item(2, { createdAt: T0 })] })).lines).toEqual([expect.stringContaining("new issue #2")]);
+  });
+
+  it("tells a new PR found in the list by when they were opened, even when others were updated since", () => {
+    const base = look(undefined, activity()).memory;
+    const opened = item(5, { createdAt: T0 + 5, head: "h" });
+    expect(look(base, activity({ prs: [], newPrs: [opened] })).lines).toEqual([expect.stringContaining("new PR #5")]);
   });
 
   it("tells issues newly assigned to the user once, and not also as new", () => {

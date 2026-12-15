@@ -103,7 +103,8 @@ export class FakeGitHub implements GitHub {
       const branch = this.branches.get(repo.toLowerCase());
       answer.repos[repo.toLowerCase()] = {
         main: branch ? structuredClone(branch) : null,
-        issues: items.filter((i) => i.kind === "github-issue").slice(0, 25).map((i) => activityItem(repo, i)),
+        issues: byOpened(items.filter((i) => i.kind === "github-issue")).slice(0, 25).map((i) => activityItem(repo, i)),
+        newPrs: byOpened(items.filter((i) => i.kind === "github-pr")).slice(0, 25).map((i) => activityItem(repo, i)),
         prs: items.filter((i) => i.kind === "github-pr").slice(0, 25).map((i) => activityItem(repo, i)),
       };
       for (const item of items) {
@@ -185,6 +186,9 @@ export class FakeGitHub implements GitHub {
     return [...(items?.values() ?? [])].filter((i) => i.head === head && (i.state === "open" || i.state === "draft")).reverse();
   }
 }
+
+/** Items most recently opened first. */
+const byOpened = (items: FakeItem[]) => [...items].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
 
 /** An item as GitHub reports it in a repository's activity. */
 function activityItem(repo: string, item: FakeItem): ActivityItem {

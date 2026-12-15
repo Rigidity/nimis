@@ -76,9 +76,11 @@ export interface BranchStatus {
 export interface RepoActivity {
   /** Null for an empty repository. */
   main: BranchStatus | null;
-  /** Open issues, most recently updated first. */
+  /** Open issues, most recently opened first. */
   issues: ActivityItem[];
-  /** Open PRs, most recently updated first. */
+  /** Open PRs, most recently opened first (for new ones). */
+  newPrs: ActivityItem[];
+  /** Open PRs, most recently updated first (for pushes). */
   prs: ActivityItem[];
 }
 
@@ -417,8 +419,11 @@ const ASSIGNED_SEARCH = "is:open is:issue archived:false assignee:@me sort:creat
 
 const ACTIVITY_ITEM_FIELDS = "number title url createdAt author { login }";
 const BRANCH_FIELDS = `defaultBranchRef { name target { ... on Commit { oid ${CHECK_ROLLUP_FIELDS} } } }`;
+// What's new is read from lists in the order things were opened, so items updated meanwhile can't
+// push a new one out of them; pushes are read from PRs in the order they were updated.
 const REPO_FIELDS =
-  `${BRANCH_FIELDS} issues(first: ${ACTIVITY_ITEMS}, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { ${ACTIVITY_ITEM_FIELDS} } } ` +
+  `${BRANCH_FIELDS} issues(first: ${ACTIVITY_ITEMS}, states: OPEN, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { ${ACTIVITY_ITEM_FIELDS} } } ` +
+  `newPrs: pullRequests(first: ${ACTIVITY_ITEMS}, states: OPEN, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { ${ACTIVITY_ITEM_FIELDS} isDraft headRefOid } } ` +
   `pullRequests(first: ${ACTIVITY_ITEMS}, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { ${ACTIVITY_ITEM_FIELDS} isDraft headRefOid } }`;
 const SEARCH_FIELDS = `issueCount nodes { __typename ... on Issue { ${ACTIVITY_ITEM_FIELDS} repository { nameWithOwner } } ... on PullRequest { ${ACTIVITY_ITEM_FIELDS} isDraft headRefOid repository { nameWithOwner } } }`;
 
@@ -511,6 +516,7 @@ export function parseActivity(q: ActivityQuery, output: string): ActivityAnswer 
     answer.repos[repo.toLowerCase()] = {
       main: branchStatus(node.defaultBranchRef as Node | null),
       issues: nodesOf(node.issues).flatMap((n) => activityItem(n, repo) ?? []),
+      newPrs: nodesOf(node.newPrs).flatMap((n) => activityItem(n, repo) ?? []),
       prs: nodesOf(node.pullRequests).flatMap((n) => activityItem(n, repo) ?? []),
     };
   });

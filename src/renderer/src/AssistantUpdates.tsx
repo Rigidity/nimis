@@ -17,13 +17,13 @@ const SOURCES: { key: Exclude<keyof UpdateSources, "prs">; title: string; descri
 const QUIET_FOR = [
   { label: "1 hour", minutes: 60 },
   { label: "4 hours", minutes: 240 },
-  { label: "Until tomorrow", minutes: null },
+  { label: "Until morning", minutes: null },
 ];
 
-/** 8am tomorrow, local time. */
-function tomorrowMorning(now: number): number {
+/** The next 8am, local time: today's before 8, else tomorrow's. */
+function nextMorning(now: number): number {
   const date = new Date(now);
-  date.setDate(date.getDate() + 1);
+  if (date.getHours() >= 8) date.setDate(date.getDate() + 1);
   date.setHours(8, 0, 0, 0);
   return date.getTime();
 }
@@ -123,7 +123,7 @@ export function AssistantUpdatesCard({
                   </Button>
                 ) : (
                   QUIET_FOR.map(({ label, minutes }) => (
-                    <Button key={label} size="sm" variant="outline" onClick={() => void quiet(minutes === null ? tomorrowMorning(Date.now()) : Date.now() + minutes * 60_000)}>
+                    <Button key={label} size="sm" variant="outline" onClick={() => void quiet(minutes === null ? nextMorning(Date.now()) : Date.now() + minutes * 60_000)}>
                       {label}
                     </Button>
                   ))

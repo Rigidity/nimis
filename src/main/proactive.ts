@@ -168,6 +168,12 @@ function keep(found: number[], known: number[] | undefined, truncated: boolean |
   return [...new Set([...found, ...known])].slice(0, MAX_REMEMBERED);
 }
 
+/**
+ * Where a first look starts counting new ones from: the newest opened so far, by GitHub's clock (so
+ * this Mac's clock being off doesn't matter), or now with none.
+ */
+const newest = (items: ActivityItem[], now: number) => (items.length ? Math.max(...items.map((i) => i.createdAt)) : now);
+
 const short = (oid: string | null | undefined) => (oid ? oid.slice(0, 7) : "?");
 const by = (item: ActivityItem) => (item.author ? ` by @${item.author}` : "");
 const link = (item: ActivityItem) => (item.url ? ` ${item.url}` : "");
@@ -237,7 +243,7 @@ export function observeRepo(
 
   // Issues other people open.
   if (!sources.issues) delete memory.issuesSince;
-  else if (memory.issuesSince === undefined) memory.issuesSince = now;
+  else if (memory.issuesSince === undefined) memory.issuesSince = newest(activity.issues, now);
   else {
     let since = memory.issuesSince;
     for (const issue of activity.issues) {
@@ -270,10 +276,10 @@ export function observeRepo(
   // PRs other people open.
   const newPrs = new Set<number>();
   if (level === "off") delete memory.prsSince;
-  else if (memory.prsSince === undefined) memory.prsSince = now;
+  else if (memory.prsSince === undefined) memory.prsSince = newest(activity.newPrs, now);
   else {
     let since = memory.prsSince;
-    for (const pr of activity.prs) {
+    for (const pr of activity.newPrs) {
       if (pr.createdAt <= memory.prsSince) continue;
       since = Math.max(since, pr.createdAt);
       if (!fromOthers(pr) || isLinked(pr.number)) continue;
