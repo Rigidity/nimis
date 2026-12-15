@@ -381,7 +381,7 @@ in notes/, and commit them.
     expect(tools(assistant.id)).toEqual(expect.arrayContaining(["cleanup_suggestions", "settle_suggestion"]));
     expect(tools(other.id)).not.toContain("cleanup_suggestions");
     expect(tools(other.id)).not.toContain("settle_suggestion");
-    expect(JSON.parse((await t.call(assistant.id, "cleanup_suggestions", {})).text)).toEqual({ suggestions: [], excludedCount: 0 });
+    expect(JSON.parse((await t.call(assistant.id, "cleanup_suggestions", {})).text)).toEqual({ suggestions: [], excludedCount: 0, inactiveAfter: "1 day" });
     // Not a suggestion (it was active just now), so it isn't settled.
     expect(await t.call(assistant.id, "settle_suggestion", { threadId: other.id })).toMatchObject({ error: true, text: expect.stringMatching(/isn't a cleanup suggestion/) });
     // Even called directly, they refuse any other thread.

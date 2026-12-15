@@ -460,7 +460,7 @@ export function cleanupDueAt(thread: Pick<Thread, "settledAt">, settings: Pick<S
   return thread.settledAt + settings.cleanUpSettledAfterHours * 3_600_000;
 }
 
-/** Delays offered for cleaning up settled threads, in hours. */
+/** Delays offered for cleaning up settled threads, and for suggesting settling inactive ones, in hours. */
 export const CLEANUP_DELAYS: { value: number; label: string }[] = [
   { value: 1, label: "1 hour" },
   { value: 24, label: "1 day" },
@@ -866,6 +866,11 @@ export interface Settings {
   cleanUpSettled: boolean;
   /** How long a thread stays settled before it's cleaned up, in hours. */
   cleanUpSettledAfterHours: number;
+  /**
+   * How long an active thread must be inactive, in whole hours, before it's suggested for settling
+   * (see NimisApi.cleanupSuggestions). Threads whose PRs are all merged or closed don't wait for it.
+   */
+  suggestSettlingAfterHours: number;
   /** Pick up threads that were working when nimis quit, without waiting for a message. */
   resumeOnLaunch: boolean;
   /** Assistant only: the context percentage at which it hands off to a fresh session. null turns automatic handoff off. */
@@ -1483,8 +1488,15 @@ export interface StorageReport {
 /** Why a thread is suggested for cleanup (see NimisApi.cleanupSuggestions). */
 export type CleanupReason = "pr-done" | "idle";
 
-/** No activity for this long makes a thread with nothing at risk a cleanup suggestion. */
-export const CLEANUP_IDLE_DAYS = 7;
+/** The most Settings allows for "Suggest settling inactive threads after", in hours: a year. */
+export const MAX_SUGGEST_SETTLING_HOURS = 8_760;
+
+/** How long a thread has been inactive, in words, floored: "45 minutes", "1 hour", "30 hours", "9 days". */
+export function inactiveFor(ms: number): string {
+  const minutes = Math.max(0, Math.floor(ms / 60_000));
+  const [n, word] = minutes < 60 ? [minutes, "minute"] : minutes < 48 * 60 ? [Math.floor(minutes / 60), "hour"] : [Math.floor(minutes / 1440), "day"];
+  return `${n} ${word}${n === 1 ? "" : "s"}`;
+}
 
 /** An active thread that looks finished, and settling it would lose nothing. */
 export interface CleanupSuggestion {
@@ -1914,7 +1926,7 @@ export interface NimisApi {
 
   /**
    * Active threads that look finished: every PR they're implementing is merged or closed, or they've
-   * been idle for CLEANUP_IDLE_DAYS. Only threads that aren't working, waiting on you or holding
+   * been inactive for Settings.suggestSettlingAfterHours. Only threads that aren't working, waiting on you or holding
    * uncommitted or unpushed work are listed. Nothing is settled or deleted.
    */
   cleanupSuggestions(): Promise<CleanupSuggestions>;

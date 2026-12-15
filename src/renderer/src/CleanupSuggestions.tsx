@@ -1,7 +1,7 @@
 import { Archive, EyeOff, RefreshCw, Undo2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { CLEANUP_IDLE_DAYS, type CleanupSuggestions, type Project } from "@shared/types";
+import { type CleanupSuggestions, type Project, snoozeLabel } from "@shared/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -11,10 +11,19 @@ import { TONE } from "./status";
 
 /**
  * Settings' cleanup suggestions: active threads that look finished (their PRs are merged or closed, or
- * they've been idle a week) with nothing at risk, to settle one by one or never suggest again.
- * Settling is checked again first, and nothing here deletes anything.
+ * they've had no activity for `inactiveAfterHours`) with nothing at risk, to settle one by one or never
+ * suggest again. Settling is checked again first, and nothing here deletes anything.
  */
-export function CleanupSuggestionsCard({ projects, onOpenThread }: { projects: Project[]; onOpenThread: (threadId: string) => void }) {
+export function CleanupSuggestionsCard({
+  projects,
+  inactiveAfterHours,
+  onOpenThread,
+}: {
+  projects: Project[];
+  /** The saved "Suggest settling inactive threads after" setting; the list is loaded again when it changes. */
+  inactiveAfterHours: number;
+  onOpenThread: (threadId: string) => void;
+}) {
   const [list, setList] = useState<CleanupSuggestions | null>(null);
   const [loading, setLoading] = useState(false);
   const [working, setWorking] = useState(false);
@@ -34,7 +43,8 @@ export function CleanupSuggestionsCard({ projects, onOpenThread }: { projects: P
       if (id === loadId.current) setLoading(false);
     }
   };
-  useEffect(() => void load(), []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- load again when the saved threshold changes
+  useEffect(() => void load(), [inactiveAfterHours]);
 
   const act = async (action: () => Promise<void>, done?: string) => {
     setWorking(true);
@@ -57,7 +67,7 @@ export function CleanupSuggestionsCard({ projects, onOpenThread }: { projects: P
         <div className="min-w-0 flex-1">
           <div className="font-medium">Cleanup suggestions</div>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            Active threads whose PRs are merged or closed, or that have been idle {CLEANUP_IDLE_DAYS} days, with nothing uncommitted or unpushed. Settling one is
+            Active threads whose PRs are merged or closed, or that have had no activity for {snoozeLabel(inactiveAfterHours * 60)}, with nothing uncommitted or unpushed. Settling one is
             checked again first, and you can take it back from its project's settled threads.
           </p>
         </div>

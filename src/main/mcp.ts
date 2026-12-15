@@ -10,7 +10,7 @@ import { closeShape, endGrantShape, grantShape, trackShape } from "./tracker";
 import { inspectionTools } from "./mcpInspection";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { CLEANUP_IDLE_DAYS, formatPercent, isBusy, leastPermissive, PERMISSION_MODES, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
+import { formatPercent, isBusy, leastPermissive, PERMISSION_MODES, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, snoozeLabel, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
 import { allModels, PROVIDER_IDS, type ProviderId } from "@shared/providers";
 import { questionsIn } from "@shared/questions";
 import { withSenderNote } from "@shared/threadRefs";
@@ -501,13 +501,13 @@ const TOOLS = {
 
   cleanup_suggestions: def({
     description:
-      `Lists active threads that look finished, to suggest settling them to the user: every PR a thread is implementing is merged or closed, or it's been idle ${CLEANUP_IDLE_DAYS}+ days. Only threads that aren't working, waiting on the user or holding uncommitted or unpushed work are listed, and none the user excluded. Nothing is changed. Settle one with settle_suggestion.`,
+      `Lists active threads that look finished, to suggest settling them to the user: every PR a thread is implementing is merged or closed, or it's had no activity for as long as the user's "Suggest settling inactive threads after" setting (inactiveAfter in the result). Only threads that aren't working, waiting on the user or holding uncommitted or unpushed work are listed, and none the user excluded. Nothing is changed. Settle one with settle_suggestion.`,
     shape: {},
     readOnly: true,
     run: async ({ backend, self }) => {
       mustBeAssistant(backend, self);
       const { suggestions, excluded } = await backend.cleanupSuggestions();
-      return { suggestions, excludedCount: excluded.length };
+      return { suggestions, excludedCount: excluded.length, inactiveAfter: snoozeLabel(backend.getSettings().suggestSettlingAfterHours * 60) };
     },
   }),
 

@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { basename, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { isBusy, MAX_SNOOZE_MINUTES, replyText, type StoredEvent, type Thread, type ThreadEvent } from "@shared/types";
+import { cleanupDueAt, isBusy, MAX_SNOOZE_MINUTES, replyText, type StoredEvent, type Thread, type ThreadEvent } from "@shared/types";
 import { buildItems, currentTurnStart, toolCallState } from "../renderer/src/timelineItems";
 import { FakeRunner, type FakeRunnerOptions, resetFakeUsage } from "../sandbox/fakeRunner";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
@@ -4807,7 +4807,7 @@ describe("link status and auto-settle", () => {
       let clock = Date.now();
       const t = await ghProject({ now: () => clock });
       await t.backend.updateSettings({ autoSettleMerged: false });
-      return { ...t, advance: (ms: number) => void (clock += ms), ids: async () => (await t.backend.cleanupSuggestions()).suggestions.map((s) => s.threadId) };
+      return { ...t, advance: (ms: number) => void (clock += ms), at: (ms: number) => void (clock = ms), ids: async () => (await t.backend.cleanupSuggestions()).suggestions.map((s) => s.threadId) };
     }
 
     it("suggests threads whose PRs are done, never ones with a PR still open", async () => {
@@ -4837,7 +4837,7 @@ describe("link status and auto-settle", () => {
       t.backend.shutdown();
     });
 
-    it("suggests a thread idle a week only with nothing uncommitted or unpushed", async () => {
+    it("suggests a thread idle past the setting only with nothing uncommitted or unpushed", async () => {
       const t = await clocked();
       const id = await t.start();
       expect(await t.ids()).toEqual([]);
@@ -5002,6 +5002,60 @@ describe("link status and auto-settle", () => {
       clock += 8 * DAY + 60_000;
       expect((await t.backend.cleanupSuggestions()).suggestions).toEqual([]);
       await expect(t.backend.settleSuggestion(thread.id)).rejects.toThrow(/can't tell whether its commits are pushed/);
+      t.backend.shutdown();
+    });
+
+    it("waits the suggest-settling setting, apart from the settled-thread cleanup delay", async () => {
+      const HOUR = 3_600_000;
+      const t = await clocked();
+      expect(t.backend.getSettings()).toMatchObject({ suggestSettlingAfterHours: 24, cleanUpSettled: true, cleanUpSettledAfterHours: 72 });
+      const id = await t.start();
+      const last = () => t.thread(id)!.updatedAt;
+      // The default: a day, to the millisecond.
+      t.at(last() + 24 * HOUR - 1);
+      expect(await t.ids()).toEqual([]);
+      await expect(t.backend.settleSuggestion(id)).rejects.toThrow(/active in the last 1 day/);
+      t.at(last() + 24 * HOUR);
+      expect((await t.backend.cleanupSuggestions()).suggestions).toEqual([expect.objectContaining({ threadId: id, reason: "idle", detail: "No activity for 24 hours. Nothing uncommitted or unpushed." })]);
+
+      // Raising it is read at each check, including the one before settling.
+      await t.backend.updateSettings({ suggestSettlingAfterHours: 48 });
+      expect(await t.ids()).toEqual([]);
+      await expect(t.backend.settleSuggestion(id)).rejects.toThrow(/active in the last 2 days/);
+      expect(t.thread(id)!.settledAt).toBeNull();
+
+      // Each setting is stored on its own: changing one leaves the other.
+      await t.backend.updateSettings({ cleanUpSettledAfterHours: 1 });
+      expect(t.backend.getSettings()).toMatchObject({ suggestSettlingAfterHours: 48, cleanUpSettledAfterHours: 1 });
+      await t.backend.updateSettings({ cleanUpSettledAfterHours: 72, suggestSettlingAfterHours: 1 });
+      // Their own rows in the settings table.
+      expect([t.store.getValue("suggestSettlingAfterHours"), t.store.getValue("cleanUpSettledAfterHours")]).toEqual([1, 72]);
+
+      // Under a day, in hours.
+      t.at(last() + HOUR - 1);
+      await expect(t.backend.settleSuggestion(id)).rejects.toThrow(/active in the last 1 hour\b/);
+      t.at(last() + HOUR);
+      expect((await t.backend.cleanupSuggestions()).suggestions).toEqual([expect.objectContaining({ threadId: id, detail: "No activity for 1 hour. Nothing uncommitted or unpushed." })]);
+      await t.backend.settleSuggestion(id);
+      // Settling starts the cleanup delay, not the suggestion one.
+      const settled = t.thread(id)!;
+      expect(cleanupDueAt(settled, t.backend.getSettings())).toBe(settled.settledAt! + 72 * HOUR);
+      t.backend.unsettleThread(id);
+
+      // A thread whose PRs are done is suggested right away, however long the setting.
+      await t.backend.updateSettings({ suggestSettlingAfterHours: 8_760 });
+      const pr = await t.start("openpr");
+      await t.send(pr, "mergepr");
+      await t.backend.refreshLinks();
+      expect(await t.ids()).toEqual([pr]);
+
+      for (const bad of [0, 1.5, 8_761, "24"]) {
+        await expect(t.backend.updateSettings({ suggestSettlingAfterHours: bad as number })).rejects.toThrow(/whole number of hours from 1 to 8760/);
+      }
+      expect(t.backend.getSettings().suggestSettlingAfterHours).toBe(8_760);
+      // A stored value that won't do (from an older or hand-edited database) reads as the default.
+      t.store.setSetting("suggestSettlingAfterHours", 0);
+      expect(t.backend.getSettings().suggestSettlingAfterHours).toBe(24);
       t.backend.shutdown();
     });
 

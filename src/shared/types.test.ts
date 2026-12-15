@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_SNOOZE_MINUTES,
+  inactiveFor,
   isBrowserViewport,
   parseSnoozeLength,
   snoozeLabel,
@@ -154,5 +155,19 @@ describe("snooze lengths", () => {
     expect(snoozeLabel(4320)).toBe("3 days");
     expect(snoozeLabel(10080)).toBe("1 week");
     expect(snoozeLabel(DEFAULT_SNOOZE_MINUTES[0])).toBe("1 hour");
+  });
+});
+
+describe("inactiveFor", () => {
+  it("says minutes under an hour, hours under two days, then days, rounding down", () => {
+    const MIN = 60_000;
+    expect(inactiveFor(-5)).toBe("0 minutes");
+    expect(inactiveFor(MIN)).toBe("1 minute");
+    expect(inactiveFor(60 * MIN - 1)).toBe("59 minutes");
+    expect(inactiveFor(60 * MIN)).toBe("1 hour");
+    expect(inactiveFor(24 * 60 * MIN)).toBe("24 hours");
+    expect(inactiveFor(48 * 60 * MIN - 1)).toBe("47 hours");
+    expect(inactiveFor(48 * 60 * MIN)).toBe("2 days");
+    expect(inactiveFor(8 * 1440 * MIN + MIN)).toBe("8 days");
   });
 });

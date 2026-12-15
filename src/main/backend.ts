@@ -150,7 +150,7 @@ import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
 import { agentInput, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
-import { CLEANUP_IDLE_DAYS, type CleanupReason, type CleanupSuggestion, type CleanupSuggestions } from "@shared/types";
+import { inactiveFor, MAX_SUGGEST_SETTLING_HOURS, snoozeLabel, type CleanupReason, type CleanupSuggestion, type CleanupSuggestions } from "@shared/types";
 import type { AttentionReason, ChangeSection, ChangeTotals, DiskWorktree, PrStatus, ProviderStatus, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
 import { checkAnswers, DISMISSED_BY_THREAD, questionsIn, type QuestionAnswers } from "@shared/questions";
@@ -457,6 +457,11 @@ export interface BackendOptions {
 /** What the backend needs of the host's Relauncher. */
 export type AppRelauncher = Pick<Relauncher, "prepare" | "relaunchInto" | "launchedFor">;
 
+/** Whether a value can be the suggestSettlingAfterHours setting: a whole number of hours from 1 to MAX_SUGGEST_SETTLING_HOURS. */
+function validSuggestSettlingHours(value: unknown): value is number {
+  return Number.isInteger(value) && (value as number) >= 1 && (value as number) <= MAX_SUGGEST_SETTLING_HOURS;
+}
+
 /** The snooze lengths to save from Settings, shortest first without repeats. Throws if they won't do. */
 function checkSnoozeMinutes(value: unknown): number[] {
   if (!Array.isArray(value) || !value.every((m) => Number.isInteger(m) && m >= 1 && m <= MAX_SNOOZE_MINUTES)) {
@@ -486,6 +491,7 @@ export const DEFAULT_SETTINGS: Settings = {
   titleMaxWords: 5,
   cleanUpSettled: true,
   cleanUpSettledAfterHours: 72,
+  suggestSettlingAfterHours: 24,
   resumeOnLaunch: true,
   jiraSite: "",
   ntfyTopic: "",
@@ -1687,6 +1693,7 @@ export class Backend {
       trackerNudgeMinutes: Number.isInteger(settings.trackerNudgeMinutes) && settings.trackerNudgeMinutes >= 0
         ? Math.min(settings.trackerNudgeMinutes, MAX_NUDGE_MINUTES) : DEFAULT_SETTINGS.trackerNudgeMinutes,
       modelHeadlines: settings.modelHeadlines === true,
+      suggestSettlingAfterHours: validSuggestSettlingHours(settings.suggestSettlingAfterHours) ? settings.suggestSettlingAfterHours : DEFAULT_SETTINGS.suggestSettlingAfterHours,
       providers,
       // "" meant "Claude Code's default", which is no longer offered. A model of a provider that's off gives way to one that's on.
       defaultModel: enabledModel(settings.defaultModel || DEFAULT_SETTINGS.defaultModel, providers, "defaultModel"),
@@ -1725,6 +1732,10 @@ export class Backend {
     const hours = patch.cleanUpSettledAfterHours;
     if (hours !== undefined && !(typeof hours === "number" && Number.isFinite(hours) && hours > 0)) {
       throw new Error("The cleanup delay must be a positive number of hours.");
+    }
+    const suggestAfter = patch.suggestSettlingAfterHours;
+    if (suggestAfter !== undefined && !validSuggestSettlingHours(suggestAfter)) {
+      throw new Error(`The inactivity before suggesting settling must be a whole number of hours from 1 to ${MAX_SUGGEST_SETTLING_HOURS}.`);
     }
     if (patch.snoozeMinutes !== undefined) patch = { ...patch, snoozeMinutes: checkSnoozeMinutes(patch.snoozeMinutes) };
     const words = patch.titleMaxWords;
@@ -4845,14 +4856,16 @@ export class Backend {
 
   /**
    * The thread as a cleanup suggestion, or why it isn't one: with no PR it implements or reviews still
-   * open, every PR it's implementing is merged or closed, or it's been idle CLEANUP_IDLE_DAYS. Either way its folder must have no
+   * open, every PR it's implementing is merged or closed, or it's been inactive for the
+   * suggestSettlingAfterHours setting, read at each check. Either way its folder must have no
    * uncommitted work and no commits that aren't pushed; when that can't be told, it isn't one.
    */
   private async cleanupSuggestion(t: Thread): Promise<CleanupSuggestion | string> {
     const why = this.whyNotCleanupCandidate(t);
     if (why !== null) return why;
     const prs = implementingPrs(t);
-    const days = Math.floor((this.now() - t.updatedAt) / 86_400_000);
+    const inactiveMs = this.now() - t.updatedAt;
+    const afterHours = this.getSettings().suggestSettlingAfterHours;
     let reason: CleanupReason;
     let detail: string;
     // An open PR it only reviews counts too: settling would drop its re-reviews of new pushes.
@@ -4862,11 +4875,11 @@ export class Backend {
       const merged = prs.filter((l) => l.state === "merged").map((l) => l.ref);
       const closed = prs.filter((l) => l.state === "closed").map((l) => l.ref);
       detail = [merged.length && `${merged.join(", ")} merged`, closed.length && `${closed.join(", ")} closed`].filter(Boolean).join("; ") + ".";
-    } else if (days >= CLEANUP_IDLE_DAYS) {
+    } else if (inactiveMs >= afterHours * 3_600_000) {
       reason = "idle";
-      detail = `No activity for ${days} days.`;
+      detail = `No activity for ${inactiveFor(inactiveMs)}.`;
     } else {
-      return `it's been active in the last ${CLEANUP_IDLE_DAYS} days`;
+      return `it's been active in the last ${snoozeLabel(afterHours * 60)}`;
     }
     const folder = threadFolder(t);
     if (folder) {

@@ -3015,8 +3015,31 @@ function SettingsView({
                   </Select>
                 </div>
               </SettingRow>
+              <SettingRow
+                id="suggest-settling-after"
+                title="Suggest settling inactive threads after"
+                description="Lists an active thread under Cleanup suggestions once it's had no activity this long. You settle each one yourself."
+                details="Only threads with nothing uncommitted or unpushed are suggested. A thread whose PRs are all merged or closed is suggested right away, whatever this is set to."
+              >
+                <Select value={String(draft.suggestSettlingAfterHours)} onValueChange={(v) => set("suggestSettlingAfterHours", Number(v))}>
+                  <SelectTrigger id="suggest-settling-after" className="w-full" aria-label="Suggest settling after">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(CLEANUP_DELAYS.some((d) => d.value === draft.suggestSettlingAfterHours)
+                      ? CLEANUP_DELAYS
+                      : // A length set outside these options (through the API) is still shown.
+                        [...CLEANUP_DELAYS, { value: draft.suggestSettlingAfterHours, label: snoozeLabel(draft.suggestSettlingAfterHours * 60) }]
+                    ).map((d) => (
+                      <SelectItem key={d.value} value={String(d.value)}>
+                        After {d.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </SettingRow>
             </Card>
-            <CleanupSuggestionsCard projects={projects} onOpenThread={onOpenThread} />
+            <CleanupSuggestionsCard projects={projects} inactiveAfterHours={settings.suggestSettlingAfterHours} onOpenThread={onOpenThread} />
             <Card className="gap-0 py-0">
               <SettingRow
                 id="build-slots"
