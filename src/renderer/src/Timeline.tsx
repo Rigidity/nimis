@@ -2,13 +2,12 @@ import { useCodexModels } from "./codexModels";
 import { AlertCircle, Bot, ChevronRight, CircleStop, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, XCircle, type LucideIcon } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useStickToBottomContext } from "use-stick-to-bottom";
 import { modelLabel, providerLabel } from "@shared/providers";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, SESSION_OUTLIVED_QUIT, type StoredEvent } from "@shared/types";
 import { QUESTION_TOOL, questionsIn } from "@shared/questions";
 import { PATCH_TOOL, patchText, toolLabel, toolSummary } from "@shared/tools";
 import { parseSenderNote, toolThreadId } from "@shared/threadRefs";
-import { Conversation, ConversationContent, ConversationScrollButton } from "@/components/ai-elements/conversation";
+import { Conversation, ConversationContent, ConversationScrollButton, useConversation } from "@/components/ai-elements/conversation";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { StatusBadge, Tool, TOOL_STATUS, ToolContent, ToolHeader, ToolInput, ToolOutput, type ToolState } from "@/components/ai-elements/tool";
@@ -230,33 +229,17 @@ const savedScroll = new Map<string, "bottom" | { top: number; from: number }>();
  * down from the top every time a thread is opened.
  */
 function ScrollMemory({ threadId, from }: { threadId: string; from: number }) {
-  const { scrollRef, stopScroll, state } = useStickToBottomContext();
+  const { position, moveTo } = useConversation();
   const fromRef = useRef(from);
   fromRef.current = from;
   useLayoutEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
     const saved = savedScroll.get(threadId) ?? "bottom";
-    if (saved === "bottom") {
-      el.scrollTop = el.scrollHeight;
-    } else {
-      // Let go of the bottom first, so the library doesn't pull the thread back down to it.
-      stopScroll();
-      el.scrollTop = saved.top;
-    }
-    // Tracked as it scrolls rather than read on the way out, when it can already read 0.
-    let top = el.scrollTop;
-    const onScroll = () => {
-      top = el.scrollTop;
-    };
-    el.addEventListener("scroll", onScroll, { passive: true });
+    moveTo(saved === "bottom" ? saved : saved.top);
     return () => {
-      el.removeEventListener("scroll", onScroll);
-      // The library's lock, not the distance from the end: while content streams in, its scroll
-      // animation trails the end by hundreds of pixels even though the thread is following it.
-      savedScroll.set(threadId, state.isAtBottom ? "bottom" : { top, from: fromRef.current });
+      const { top, following } = position.current;
+      savedScroll.set(threadId, following ? "bottom" : { top, from: fromRef.current });
     };
-  }, [threadId, scrollRef, stopScroll, state]);
+  }, [threadId, moveTo, position]);
   return null;
 }
 
@@ -270,24 +253,17 @@ const FOCUS_RING = ["rounded-lg", "ring-2", "ring-info/50", "ring-offset-4", "ri
  * has put the thread back where it was. Its first block, when it has several; nothing if it's gone.
  */
 function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
-  const context = useStickToBottomContext();
-  // Read through a ref: the context's functions change as the timeline re-renders, and re-running
-  // for them would take the ring off early.
-  const latest = useRef(context);
-  latest.current = context;
+  const { scrollRef, moveTo } = useConversation();
   useLayoutEffect(() => {
-    const { scrollRef, stopScroll } = latest.current;
     const scroller = scrollRef.current;
     const el = focus && scroller?.querySelector<HTMLElement>(`[data-seq="${focus.seq}"]`);
     if (!scroller || !el) return;
-    // Let go of the bottom, so following new content doesn't pull the thread away from the message.
-    stopScroll();
     const place = () => {
       const box = el.getBoundingClientRect();
       const view = scroller.getBoundingClientRect();
       // Centred, or its top a little below the top when it's taller than the view.
       const offset = box.height > view.height - 48 ? 24 : (view.height - box.height) / 2;
-      scroller.scrollTop += box.top - view.top - offset;
+      moveTo(scroller.scrollTop + box.top - view.top - offset);
     };
     place();
     // Again once the markdown inside it and above it has had a frame to lay out.
@@ -302,7 +278,7 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
       clearTimeout(timer);
       ringed.classList.remove(...FOCUS_RING);
     };
-  }, [focus]);
+  }, [focus, scrollRef, moveTo]);
   return null;
 }
 
@@ -311,7 +287,7 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
  * keeps what's on screen where it was while they push the content down.
  */
 function EarlierRows({ from, onMore }: { from: number; onMore: () => void }) {
-  const { scrollRef } = useStickToBottomContext();
+  const { scrollRef } = useConversation();
   const sentinel = useRef<HTMLDivElement>(null);
   // The distance from the end before the rows were added, to put back once they're in.
   const fromEnd = useRef<number | null>(null);
@@ -505,13 +481,8 @@ export const Timeline = memo(function Timeline({
       {!loaded ? (
         <div className="min-h-0 flex-1" />
       ) : (
-        // While a turn runs the content grows many times a second (each streamed update, each tool
-        // call), and a smooth scroll would start a spring animation for every one of them, trailing
-        // behind the end. Following it instantly keeps up for a fraction of the work.
-        <Conversation className="min-h-0" initial="instant" resize={running ? "instant" : "smooth"}>
-          {/* Scrollable from the first render: the library only sets overflow in its own layout effect,
-              which runs after ScrollMemory's, so ScrollMemory couldn't set scrollTop yet. */}
-          <ConversationContent scrollClassName="overflow-y-auto pointer-coarse:overscroll-none" className="mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8 max-md:px-3 max-md:pt-4">
+        <Conversation className="min-h-0">
+          <ConversationContent scrollClassName="pointer-coarse:overscroll-none" className="mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8 max-md:px-3 max-md:pt-4">
             {from > 0 && <EarlierRows from={from} onMore={showEarlier} />}
             <ItemList items={timeline.items} from={from} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} />
             {ctx.orphanApprovals.map((a) => (
