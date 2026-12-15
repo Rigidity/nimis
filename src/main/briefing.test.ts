@@ -145,6 +145,18 @@ describe("briefing schedules", () => {
     t.backend.shutdown();
   });
 
+  it("keeps only the current low priority update without promoting it on wake", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ ntfyTopic: "nimis-test" });
+    const { id } = await t.backend.createAssistant({ permissionMode: "default" });
+    t.backend.snoozeThread(id, 60);
+    for (const message of ["old", "current"]) await t.backend.notifyUser(id, { message, priority: "low" });
+    t.backend.unsnoozeThread(id);
+    await waitFor(() => t.sent.length === 1, "latest alert");
+    expect(t.sent[0]).toMatchObject({ priority: 2, message: "current" });
+    t.backend.shutdown();
+  });
+
   it("holds even urgent updates and overflow, dropping superseded turns", async () => {
     const t = await setUp();
     await t.backend.updateSettings({ ntfyTopic: "nimis-test" });

@@ -530,11 +530,34 @@ export class AssistantUpdater {
       this.memory = memory;
       this.saveMemory();
     }
-    if (items.length) {
-      this.outbox = addToOutbox(this.outbox, items);
+    // Complete searches replace the corresponding membership in memory.
+    // Missing/truncated searches preserve it. Drop withdrawn requests before
+    // any quiet-hours or snooze backlog can start a paid assistant turn.
+    const pending = this.outbox.items.filter(item => {
+      const repo = item.repo.toLowerCase();
+      const sources = byRepo.get(repo)?.sources;
+      if (!sources) return false;
+      const [kind, number] = item.key.split(":")[0].split("#");
+      const seen = memory[repo];
+      if (kind === "ci") return sources.ci;
+      if (kind === "issue") return sources.issues;
+      if (kind === "assigned") return sources.assigned && (seen?.assigned?.includes(Number(number)) ?? true);
+      if (linked.has(repo + "#" + number)) return false;
+      if (kind === "review") return sources.reviewRequests && (seen?.reviewRequests?.includes(Number(number)) ?? true);
+      if (kind === "push") return sources.prs === "all" || (sources.prs === "reviewing" && (seen?.reviewRequests?.includes(Number(number)) ?? true));
+      return sources.prs !== "off";
+    });
+    if (items.length || pending.length !== this.outbox.items.length) {
+      this.outbox = addToOutbox({ ...this.outbox, items: pending }, items);
       this.saveOutbox();
     }
     this.flush();
+  }
+
+  /** A review request or assignment can disappear while its recipient sleeps. */
+  wake(): void {
+    if (this.outbox.items.some(item => /^(review|assigned|push)#/.test(item.key))) void this.check();
+    else this.flush();
   }
 
   /** Delivers the waiting updates if they're due and not held; else sets a timer to look again. */

@@ -1354,6 +1354,12 @@ export class Store {
       .run(id);
   }
 
+  snoozedRefs(): Set<string> {
+    const rows = this.db.prepare(`SELECT DISTINCT ref FROM thread_links JOIN threads ON thread_id = threads.id
+      WHERE snoozed_until IS NOT NULL AND dismissed = 0`).all();
+    return new Set(rows.map(row => prIdentity(String(row.ref))!));
+  }
+
   /** The snoozed threads and when each comes back, without loading the threads themselves. */
   snoozedThreads(): { id: string; snoozedUntil: number }[] {
     return this.db

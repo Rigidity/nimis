@@ -1583,8 +1583,9 @@ describe("thread watches", () => {
     const [a, b] = [await t.start("one"), await t.start("two")];
     await t.call("watch_thread", { threadId: a, events: ALL });
     await t.call("watch_thread", { threadId: b, events: ALL });
-    t.backend.sendMessage(t.self, "slow work");
-    await waitFor(() => t.statusOf(t.self) === "running", "the watcher's slow turn");
+    await t.backend.setPermissionMode(t.self, "default");
+    t.backend.sendMessage(t.self, "use a tool");
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the watcher's approval");
     t.backend.sendMessage(a, "more");
     await waitFor(() => t.queued(t.self)[0]?.includes(`(${a})`), "first report in the queue");
     const first = t.backend.getQueue(t.self).items[0];
@@ -1592,6 +1593,7 @@ describe("thread watches", () => {
     await waitFor(() => t.queued(t.self).length === 1 && t.queued(t.self)[0].includes(`(${a})`) && t.queued(t.self)[0].includes(`(${b})`), "both in one queued note");
     const [combined] = t.backend.getQueue(t.self).items;
     expect(combined.id).toBe(first.id);
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
     await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "the note's turn");
     expect(t.notes(t.self)).toEqual([combined.text]);
     t.backend.shutdown();
@@ -1800,7 +1802,7 @@ describe("thread watches", () => {
     t.backend.shutdown();
   });
 
-  it("saving a snoozed report unchanged cannot release it twice", async () => {
+  it.each(["before", "during", "replace"])("keeps queued snooze provenance on editor save (%s)", async action => {
     const t = await setUp(5);
     const worker = await t.start();
     t.backend.watchThread(t.self, worker, ALL);
@@ -1809,13 +1811,17 @@ describe("thread watches", () => {
     await waitFor(() => t.queued(t.self).length === 1, "report");
     const item = t.backend.getQueue(t.self).items[0];
     t.backend.updateQueuedMessage(item.id, { editor: "a", editing: true });
-    t.backend.snoozeThread(worker, 60);
-    t.backend.updateQueuedMessage(item.id, { editor: "a", editing: false, text: item.text });
-    expect(t.queued(t.self)).toEqual([]);
+    if (action !== "before") t.backend.snoozeThread(worker, 60);
+    t.backend.updateQueuedMessage(item.id, { editor: "a", editing: false, text: action === "replace" ? "replacement" : item.text });
+    if (action === "before") t.backend.snoozeThread(worker, 60);
     await waitFor(() => t.idle(t.self), "first turn");
     expect(t.notes(t.self)).toEqual([]);
     t.backend.unsnoozeThread(worker);
-    await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "one update");
+    if (action === "replace") {
+      await sleep(80);
+      expect(t.userTexts(t.self)).toContain("replacement");
+      expect(t.notes(t.self)).toEqual([]);
+    } else await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "one update");
     t.backend.shutdown();
   });
 

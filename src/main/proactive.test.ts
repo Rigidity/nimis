@@ -410,6 +410,26 @@ describe("the assistant's updates in a backend", () => {
     t.backend.shutdown();
   });
 
+  it("discards withdrawn assignments and review requests during snooze", async () => {
+    const t = await setUp();
+    await t.watch();
+    await t.backend.assistantUpdater.check();
+    t.backend.snoozeThread(t.assistant.id, 60);
+    const update = (on: boolean) => {
+      t.github.put(REPO, { kind: "github-pr", number: 2, title: "Review", state: "open", author: "alice", createdAt: 10, reviewRequested: on });
+      t.github.put(REPO, { kind: "github-issue", number: 3, title: "Assigned", state: "open", author: "alice", createdAt: 10, assigned: on });
+      return t.backend.assistantUpdater.check();
+    };
+    await update(true);
+    expect(t.backend.assistantUpdater.waiting).toBe(2);
+    await update(false);
+    expect(t.backend.assistantUpdater.waiting).toBe(0);
+    t.backend.unsnoozeThread(t.assistant.id);
+    await t.backend.assistantUpdater.check();
+    expect(t.notes()).toEqual([]);
+    t.backend.shutdown();
+  });
+
   it("keeps urgent GitHub updates in the outbox until the assistant wakes", async () => {
     const t = await setUp();
     await t.watch();

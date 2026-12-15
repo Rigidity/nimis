@@ -25,20 +25,26 @@ interface Origin {
   thread: string;
   turn?: number;
   urgent: boolean;
+  priority: Notification["priority"];
   deferred: boolean;
 }
 
+interface Entry {
+  line: string;
+  origin: Origin | null;
+}
+
 interface Batch {
-  origins?: (Origin | null)[];
   topic: string;
-  lines: string[];
+  entries: Entry[];
   extra: number;
   attempts: number;
   retryAt: number;
 }
 
 // Leave room for the count and stay below ntfy's 4 KiB message limit even for Unicode.
-function digest({ lines, extra }: Batch): Notification {
+function digest({ entries, extra }: Batch): Notification {
+  const lines = entries.map(e => e.line);
   const shown: string[] = [];
   for (const line of lines) {
     if (Buffer.byteLength([...shown, line].join("\n")) > 3900) break;
@@ -63,7 +69,11 @@ export class PhoneDigest {
     private now: () => number,
     private fetch?: typeof globalThis.fetch,
   ) {
-    this.batch = store.getValue<Batch>(KEY);
+    const saved = store.getValue<Batch | (Omit<Batch, "entries"> & { lines: string[] })>(KEY);
+    if (saved && "lines" in saved) {
+      const { lines, ...batch } = saved;
+      this.batch = { ...batch, entries: lines.map(line => ({ line, origin: null })) };
+    } else this.batch = saved;
     this.refresh();
   }
 
@@ -72,25 +82,16 @@ export class PhoneDigest {
     const urgent = !routine || n.priority === "high";
     const deferred = !!thread && this.store.getThread(thread)?.snoozedUntil != null;
     if (!deferred && (urgent || !quietNow(phoneQuietHours, this.now()))) return false;
-    const origin = thread ? { thread, turn: this.store.lastInputSequence(thread), urgent, deferred } : null;
+    const origin = thread ? { thread, turn: this.store.lastInputSequence(thread), urgent, deferred, priority: n.priority ?? "default" } : null;
     const line = n.title ? `${n.title} — ${n.message}` : n.message;
     // A previous settings refresh may have failed during a topic change.
-    const batch: Batch = this.batch?.topic === ntfyTopic ? this.batch : { topic: ntfyTopic, lines: [], extra: 0, attempts: 0, retryAt: 0 };
-    const origins = batch.origins ?? batch.lines.map(() => null);
-    if (!batch.lines.some((l, i) => l === line && origins[i]?.thread === thread && origins[i]?.turn === origin?.turn)) {
-      // An enqueue that failed must never appear in a later delivery. Keep the identity
-      // of an in-flight batch so its acknowledgement still clears only its own prefix.
-      // Coalesce a sleeping source separately, so it cannot crowd out unrelated
-      // alerts or contribute to an anonymous count sent before wake.
-      const replace = deferred && !this.sending ? origins.findIndex(o => o?.thread === thread && o?.urgent === urgent) : -1;
-      const lines = [...batch.lines];
-      const sources = [...origins];
-      if (replace >= 0) {
-        lines.splice(replace, 1);
-        sources.splice(replace, 1);
-      }
-      const next = lines.length < 100 || deferred
-        ? { ...batch, lines: [...lines, line], origins: [...sources, origin] }
+    const batch: Batch = this.batch?.topic === ntfyTopic ? this.batch : { topic: ntfyTopic, entries: [], extra: 0, attempts: 0, retryAt: 0 };
+    if (!batch.entries.some(e => e.line === line && e.origin?.thread === thread && e.origin?.turn === origin?.turn && e.origin?.urgent === origin?.urgent && e.origin?.priority === origin?.priority)) {
+      // Keep only the latest sleeping alert per thread and priority. An
+      // acknowledgement removes exactly the objects included in that POST.
+      const entries = deferred ? batch.entries.filter(e => e.origin?.thread !== thread || e.origin?.urgent !== urgent || e.origin?.priority !== origin?.priority) : batch.entries;
+      const next = entries.length < 100 || deferred
+        ? { ...batch, entries: [...entries, { line, origin }] }
         : { ...batch, extra: batch.extra + 1 };
       this.store.setSetting(KEY, next);
       this.batch = Object.assign(batch, next);
@@ -165,11 +166,11 @@ export class PhoneDigest {
       if (!this.persist()) return;
     }
     const quiet = quietNow(phoneQuietHours, now);
-    const ready = new Set<number>();
-    const stale = new Set<number>();
-    const origins = batch.origins ?? batch.lines.map(() => null);
+    const ready = new Set<Entry>();
+    const stale = new Set<Entry>();
     const states = new Map<string, { asleep: boolean; seq: number } | null>();
-    for (const [i, origin] of origins.entries()) {
+    for (const entry of batch.entries) {
+      const { origin } = entry;
       if (origin) {
         if (!states.has(origin.thread)) {
           const t = this.store.getThread(origin.thread);
@@ -178,7 +179,7 @@ export class PhoneDigest {
         }
         const state = states.get(origin.thread);
         if (!state || (origin.deferred && origin.turn !== state.seq)) {
-          stale.add(i);
+          stale.add(entry);
           continue;
         }
         if (state.asleep) {
@@ -189,12 +190,11 @@ export class PhoneDigest {
           continue;
         }
       }
-      if (!quiet || origin?.urgent) ready.add(i);
+      if (!quiet || origin?.urgent) ready.add(entry);
     }
-    const remove = (indexes: Set<number>) => {
-      batch.lines = batch.lines.filter((_, i) => !indexes.has(i));
-      batch.origins = batch.origins?.filter((_, i) => !indexes.has(i));
-      if (!batch.lines.length && !batch.extra) this.batch = null;
+    const remove = (sent: Set<Entry>) => {
+      batch.entries = batch.entries.filter(entry => !sent.has(entry));
+      if (!batch.entries.length && !batch.extra) this.batch = null;
     };
     if (stale.size) {
       remove(stale);
@@ -212,16 +212,17 @@ export class PhoneDigest {
     if (!this.persist()) return;
     this.sending = true;
     const extra = quiet ? 0 : batch.extra;
-    const recap = digest({ ...batch, extra, lines: batch.lines.filter((_, i) => ready.has(i)) });
-    if ([...ready].some(i => origins[i]?.deferred)) recap.title = "Nimis · Updates";
-    if ([...ready].some(i => origins[i]?.urgent)) recap.priority = "high";
+    const recap = digest({ ...batch, extra, entries: [...ready] });
+    if ([...ready].some(e => e.origin?.deferred)) recap.title = "Nimis · Updates";
+    if ([...ready].some(e => e.origin?.priority === "high")) recap.priority = "high";
+    else if ([...ready].every(e => e.origin?.priority === "low")) recap.priority = "low";
     void sendNtfy(ntfyTopic, ntfyToken, recap, this.fetch, "error").then(() => {
       if (this.batch !== batch) return;
       // A settings or clock change may have started another quiet period during the request.
       batch.extra -= extra;
       remove(ready);
       batch.attempts = batch.retryAt = 0;
-      if (!batch.lines.length && !batch.extra) this.batch = null;
+      if (!batch.entries.length && !batch.extra) this.batch = null;
       this.persist();
     }, () => {
       console.warn("[nimis] Phone recap failed. Will retry outside quiet hours.");
