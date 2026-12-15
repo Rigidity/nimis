@@ -114,7 +114,7 @@ export function BeadSetupPanel({ project, browse }: { project: Project; browse: 
               </> : confirm === "shared" && status?.state === "available" ? <>
                 <p className="font-mono">{project.path}</p>
                 <p>Create a local database and shareable .beads files with prefix {status.prefix}-. Automatic JSONL exports can include private task details. Review before committing.</p>
-                <p>Adds AGENTS.md and CLAUDE.md only if missing. Hook scripts stay inactive until installed. Nothing is staged, committed or pushed.</p>
+                <p>Adds missing AGENTS.md and CLAUDE.md, non-executable hooks and a local Git exclude for .beads.gate.lock. Nothing is staged, committed or pushed.</p>
               </> : confirm === "setup" && status?.state === "available" ? <>
                 <p className="font-mono">{project.path}</p>
                 <p>Creates a local .beads database shared by this checkout’s worktrees. Task IDs start with {status.prefix}-.</p>

@@ -895,7 +895,7 @@ export function App() {
   const family = useMemo((): ThreadFamily | null => (familyKey ? JSON.parse(familyKey) : null), [familyKey]);
   const forkParent = view.kind === "new-thread" && view.fork ? threads.find((t) => t.id === view.fork!.threadId) : undefined;
   // The new-thread page is remounted, with its own draft, per project and per fork.
-  const newThreadKey = view.kind === "new-thread" ? (view.fork ? forkDraftKey(view.fork.threadId, view.fork.seq) : newThreadDraftKey(view.projectId) + (view.beadId ? ":" + view.beadId : "")) : "";
+  const newThreadKey = view.kind === "new-thread" ? (view.fork ? forkDraftKey(view.fork.threadId, view.fork.seq) : newThreadDraftKey(view.projectId, view.beadId)) : "";
   const newThreadFromTemplate = (projectId: string, templateId: string) =>
     setView({ kind: "new-thread", projectId, request: ++newThreadRequests.current, templateId });
   const openTemplateSettings = () => setView({ kind: "settings", section: "templates" });
@@ -1362,7 +1362,7 @@ export function App() {
         {view.kind === "project-beads" && currentProject && <ProjectBeads key={currentProject.id + currentProject.beads} project={currentProject}
           start={beadId => {
             const projectId = currentProject.id;
-            const key = newThreadDraftKey(projectId) + ":" + beadId;
+            const key = newThreadDraftKey(projectId, beadId);
             if (!drafts.get(key)) drafts.set(key, beadPrompt(beadId));
             setView({ kind: "new-thread", projectId, beadId, workspace: "worktree", request: ++newThreadRequests.current });
           }}
@@ -2299,7 +2299,7 @@ function NewThread({
   /** Where the thread was asked to run; asking again (a new `request`) applies it again, keeping the prompt. Without one, the page keeps its own. */
   workspace: Workspace | undefined;
   request: number;
-  /** Where the prompt's draft is saved (see drafts.ts): one per project, and one per fork. */
+  /** Where the prompt's draft is saved (see drafts.ts): one per project, Beads task or fork. */
   draftKey: string;
   /** Makes the thread a fork of `thread` (undefined once it's deleted) after the reply at `seq`. */
   fork?: { thread: Thread | undefined; seq: number };

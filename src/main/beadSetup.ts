@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, chmod, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { promisify } from "node:util";
@@ -137,6 +137,16 @@ export async function previewBeads(project: Project) {
   }
 }
 
+const sharedFiles = [".gitignore", "README.md", "config.yaml", "metadata.json", "issues.jsonl", "hooks"];
+
+async function checkSharedFiles(root: string) {
+  const ignored = await git(root, "check-ignore", "--", ...sharedFiles.map(name => ".beads/" + name)).catch(error => {
+    if (error.code === 1) return "";
+    throw error;
+  });
+  if (ignored) throw new Error("Git ignores team files. Review .gitignore and .git/info/exclude before setup: " + ignored);
+}
+
 // Run non-stealth init (which commits) or bootstrap (which otherwise trusts
 // repository routing and can silently import JSONL) in an isolated Git repo.
 async function sharedSetup(root: string, home: string, cli: string, prefix: string, target: string | undefined, check: () => void) {
@@ -175,8 +185,16 @@ async function sharedSetup(root: string, home: string, cli: string, prefix: stri
   check();
   const copy = (name: string) => cp(join(source, name), join(dest, name), { recursive: true, force: false, errorOnExist: true });
   if (!target) {
+    await checkCheckout(root);
+    await checkSharedFiles(root);
+    check();
+    const hooks = await readdir(join(source, "hooks"));
+    for (const hook of hooks) await chmod(join(source, "hooks", hook), 0o644);
     await mkdir(dest, { mode: 0o700 });
-    for (const name of [".gitignore", "README.md", "config.yaml", "metadata.json", "issues.jsonl", "hooks"]) await copy(name);
+    for (const name of sharedFiles) await copy(name);
+    const exclude = join(root, ".git/info/exclude");
+    await mkdir(join(root, ".git/info"), { recursive: true });
+    await appendFile(exclude, "\n/.beads.gate.lock\n");
     for (const name of ["AGENTS.md", "CLAUDE.md"]) {
       if (!file(join(root, name)) && !await git(root, "ls-files", "--", name))
         await writeFile(join(root, name), await readFile(join(stage, name)), { flag: "wx" });
@@ -185,7 +203,18 @@ async function sharedSetup(root: string, home: string, cli: string, prefix: stri
   const ignored = await git(root, "check-ignore", "--", ".beads/embeddeddolt/").catch(() => "");
   if (!ignored) throw new Error("Check .beads/.gitignore before installing the local database.");
   if (target) check();
-  await copy("embeddeddolt");
+  // Keep interrupted copies outside the worktree. The store only becomes
+  // visible to bd when the entire directory is in place.
+  const incoming = await mkdtemp(join(root, ".git/nimis-beads-"));
+  try {
+    const data = join(incoming, "embeddeddolt");
+    await cp(join(source, "embeddeddolt"), data, { recursive: true });
+    const problem = inspectStore(dest);
+    if (typeof problem !== "object" || problem.prefix !== prefix) throw new Error("Beads setup changed during installation.");
+    await rename(data, join(dest, "embeddeddolt"));
+  } finally {
+    await rm(incoming, { recursive: true, force: true });
+  }
 }
 
 export async function initializeBeads(project: () => Project, confirmation: BeadInit) {
@@ -203,6 +232,7 @@ export async function initializeBeads(project: () => Project, confirmation: Bead
   try {
     if (!restore) await checkCheckout(root);
     else if (!confirmation.destination || confirmation.destination !== await origin(root)) throw new Error("Review the Git origin again.");
+    if (confirmation.mode === "shared") await checkSharedFiles(root);
     // Ignore user-level bd defaults, in particular sync.remote, during local setup.
     const home = await mkdtemp(join(tmpdir(), "nimis-beads-"));
     try {

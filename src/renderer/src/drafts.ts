@@ -11,8 +11,8 @@ export const DRAFT_PREFIX = "nimis.draft:";
 
 /** The draft key for a thread's composer. */
 export const threadDraftKey = (threadId: string) => `thread:${threadId}`;
-/** The draft key for the new-thread page of a project. */
-export const newThreadDraftKey = (projectId: string) => `new:${projectId}`;
+/** The draft key for the new-thread page of a project or a particular Beads task. */
+export const newThreadDraftKey = (projectId: string, beadId?: string) => `new:${projectId}` + (beadId ? ":" + beadId : "");
 /** The draft key for the prompt of a fork of `threadId` after the reply at `seq`. */
 export const forkDraftKey = (threadId: string, seq: number) => `fork:${threadId}:${seq}`;
 

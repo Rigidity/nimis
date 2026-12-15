@@ -133,7 +133,7 @@ import { speakableText, speechContext } from "@shared/speakable";
 import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline } from "@shared/headline";
 import { briefingContext, withoutBriefingContext } from "./briefing";
 import { addToWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
-import { previewBeads, beadSetup, initializeBeads } from "./beadSetup";
+import { previewBeads, initializeBeads } from "./beadSetup";
 import { Beads, beadEdit, taskDigest, type BeadChange } from "./beads";
 import { COMPLETE_WORKER_TOOL, isScheduleMutation, nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
@@ -1900,12 +1900,8 @@ export class Backend {
     return project;
   }
 
-  previewBeads(projectId: string) {
-    return previewBeads(this.beadProject(projectId));
-  }
-
   beadSetup(projectId: string) {
-    return beadSetup(this.beadProject(projectId));
+    return previewBeads(this.beadProject(projectId));
   }
 
   initializeBeads(projectId: string, confirmation: BeadInit) {
