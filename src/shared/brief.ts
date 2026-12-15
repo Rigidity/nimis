@@ -17,7 +17,7 @@ export function replyBrief(full: string, headline?: string, context?: SpeechCont
     .flatMap((block) => block.split(SENTENCE_END))
     .filter(Boolean);
   const priority = lines.filter(
-    (line) => PRIORITY.test(line) && !/^(?:blockers?|urgent|decision (?:needed|required))[.:]?$|\b(?:no blockers?|not blocked)\b/i.test(line),
+    (line) => PRIORITY.test(line) && !/^(?:blockers?|urgent|action required|blocking issue|decision (?:needed|required))[.:]?$|\b(?:no blockers?|not blocked)\b/i.test(line),
   );
   const questions = lines.filter((line) => /[?？؟]/.test(line));
   const important = new Set([...priority.slice(0, 1), ...questions]);
@@ -33,7 +33,10 @@ export function replyBrief(full: string, headline?: string, context?: SpeechCont
   if (index < 0) {
     const normalized = speakableText(lead, context);
     index = normalized.endsWith("…") ? lines.findIndex((line) => line.startsWith(normalized.slice(0, -1))) : lines.indexOf(normalized);
-    if (index < 0) return { full, brief: lead, rest: spoken };
+    if (index < 0 && headline) return { full, brief: lead, rest: spoken };
+    // Link targets and inline code can change the words. If the rule's plain
+    // headline no longer maps to speech, take the first spoken sentence.
+    if (index < 0) index = 0;
   }
   const line = lines[index]!;
   if (line.length <= 160) {

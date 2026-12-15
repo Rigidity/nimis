@@ -29,3 +29,8 @@ it("clips after pronouncing a long PR opener", () => {
 it("skips empty blocker labels and negatives before a decision", () => {
   expect(replyBrief("## Blockers\nNo blockers. Please choose a deployment region. " + detail).brief).toBe("Please choose a deployment region.");
 });
+
+it("reads the action under a priority heading and resumes after a linked PR", () => {
+  expect(replyBrief("## Action required\nPlease choose a region. " + detail).brief).toBe("Please choose a region.");
+  expect(replyBrief("[#42](https://github.com/org/repo/pull/42) merged. " + detail).rest).not.toContain("42");
+});
