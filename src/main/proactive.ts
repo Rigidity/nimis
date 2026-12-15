@@ -381,6 +381,7 @@ export interface UpdatesHost {
   /** The assistant's thread id, or null with no assistant (nothing is checked then). */
   assistant(): string | null;
   paused?(): boolean;
+  snoozedRefs?(): Set<string>;
   /** The GitHub repositories ("owner/repo") of these projects, by project id; a project without one is left out. */
   repos(projectIds: string[]): Promise<Map<string, string>>;
   /** The PRs linked to unsettled threads, as lowercase "owner/repo#n": thread watches tell about those. */
@@ -539,11 +540,18 @@ export class AssistantUpdater {
   /** Delivers the waiting updates if they're due and not held; else sets a timer to look again. */
   flush(): void {
     if (this.stopped) return;
-    if (this.deliverable()) {
+    if (this.outbox.items.length && !this.host.paused?.()) {
+      const asleep = this.host.snoozedRefs?.();
+      const held = this.outbox.items.filter(item => {
+        const number = /^(?:review|push|pr|assigned|issue)#(\d+):/.exec(item.key)?.[1];
+        return number && asleep?.has(item.repo.toLowerCase() + "#" + number);
+      });
+      const ready = { ...this.outbox, items: this.outbox.items.filter(item => !held.includes(item)) };
+      if (!this.deliverable(ready)) return this.scheduleFlush();
       const now = this.host.now();
       try {
-        this.host.deliver(this.host.assistant()!, deliveryLines(this.outbox));
-        this.outbox = { items: [], dropped: 0, sent: [...this.outbox.sent.filter((t) => t > now - HOUR_MS), now] };
+        this.host.deliver(this.host.assistant()!, deliveryLines(ready));
+        this.outbox = { items: held, dropped: 0, sent: [...this.outbox.sent.filter((t) => t > now - HOUR_MS), now] };
         this.saveOutbox();
         this.deliveryFailing = false;
       } catch (err) {
@@ -555,11 +563,11 @@ export class AssistantUpdater {
   }
 
   /** Whether the waiting updates may go to the assistant now. */
-  private deliverable(): boolean {
+  private deliverable(ready: Outbox): boolean {
     const now = this.host.now();
-    const due = deliveryDue(this.outbox, now);
+    const due = deliveryDue(ready, now);
     const settings = this.host.settings();
-    return due !== null && due <= now && !!this.host.assistant() && !this.host.paused?.() && settings.assistantUpdates.enabled && !updatesQuiet(settings, now);
+    return due !== null && due <= now && !!this.host.assistant() && settings.assistantUpdates.enabled && !updatesQuiet(settings, now);
   }
 
   private saveMemory(): void {

@@ -67,16 +67,12 @@ export class PhoneDigest {
     this.refresh();
   }
 
-  private turn(id: string): number | undefined {
-    return this.store.listMessageEvents(id, 50).find(m => m.event.kind === "user")?.seq;
-  }
-
   defer(n: Notification, thread?: string, routine = true): boolean {
     const { phoneQuietHours, ntfyTopic } = this.settings();
     const urgent = !routine || n.priority === "high";
     const deferred = !!thread && this.store.getThread(thread)?.snoozedUntil != null;
     if (!deferred && (urgent || !quietNow(phoneQuietHours, this.now()))) return false;
-    const origin = thread ? { thread, turn: this.turn(thread), urgent, deferred } : null;
+    const origin = thread ? { thread, turn: this.store.lastInputSequence(thread), urgent, deferred } : null;
     const line = n.title ? `${n.title} — ${n.message}` : n.message;
     // A previous settings refresh may have failed during a topic change.
     const batch: Batch = this.batch?.topic === ntfyTopic ? this.batch : { topic: ntfyTopic, lines: [], extra: 0, attempts: 0, retryAt: 0 };
@@ -84,6 +80,8 @@ export class PhoneDigest {
     if (!batch.lines.some((l, i) => l === line && origins[i]?.thread === thread && origins[i]?.turn === origin?.turn)) {
       // An enqueue that failed must never appear in a later delivery. Keep the identity
       // of an in-flight batch so its acknowledgement still clears only its own prefix.
+      // Anonymous overflow counts cannot be released safely for a held source.
+      if (origin && batch.lines.length >= 100) return true;
       const next = batch.lines.length < 100 ? { ...batch, lines: [...batch.lines, line], origins: [...origins, origin] } : { ...batch, extra: batch.extra + 1 };
       this.store.setSetting(KEY, next);
       this.batch = Object.assign(batch, next);
@@ -164,7 +162,7 @@ export class PhoneDigest {
     for (const [i, origin] of origins.entries()) {
       if (origin) {
         const t = this.store.getThread(origin.thread);
-        if (!t || t.settledAt !== null || (origin.deferred && origin.turn !== this.turn(t.id))) {
+        if (!t || t.settledAt !== null || (origin.deferred && origin.turn !== this.store.lastInputSequence(t.id))) {
           stale.add(i);
           continue;
         }

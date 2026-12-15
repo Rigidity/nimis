@@ -145,6 +145,24 @@ describe("briefing schedules", () => {
     t.backend.shutdown();
   });
 
+  it("holds even urgent updates and overflow, dropping superseded turns", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ ntfyTopic: "nimis-test" });
+    const assistant = await t.backend.createAssistant({ permissionMode: "default" });
+    const id = assistant.id;
+    t.backend.sendUserMessage(id, "first");
+    await waitFor(() => t.idle(id), "initial reply");
+    t.backend.sendUserMessage(id, "second");
+    await waitFor(() => t.idle(id), "second reply");
+    t.backend.snoozeThread(id, 60);
+    for (let i = 0; i < 101; i++) await t.backend.notifyUser(id, { message: "old " + i, priority: "high" });
+    expect(t.sent).toEqual([]);
+    t.backend.sendUserMessage(id, "superseding input");
+    await waitFor(() => t.idle(id), "new turn");
+    expect(t.sent).toEqual([]);
+    t.backend.shutdown();
+  });
+
   it("splits a quiet recap by snoozed source and releases only the held phone update after restart", async () => {
     const t = await setUp(new Date(2026, 0, 1, 23).getTime());
     const hours = t.backend.getSettings().phoneQuietHours;

@@ -4381,9 +4381,11 @@ describe("link status and auto-settle", () => {
     const t = await ghProject();
     const id = await t.start("openpr");
     await t.backend.refreshLinks(id);
-    const { ref, number } = t.pr(id);
+    const { ref } = t.pr(id);
+    await t.backend.updateSettings({ resolveConflicts: false });
+    await t.send(id, "conflictpr");
     t.backend.snoozeThread(id, 60);
-    t.github.setStatus("acme/app", number, { conflicts: true });
+    await t.backend.updateSettings({ resolveConflicts: true });
     await t.backend.refreshLinks(id);
     expect(t.link(id, ref)?.pr?.conflicts).toBe(true);
     expect(t.link(id, ref)?.conflictResolution?.attempts ?? 0).toBe(0);
