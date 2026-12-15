@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { basename, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TrackedWork } from "@shared/tracker";
 import { isBusy, MAX_SNOOZE_MINUTES, replyText, type StoredEvent, type Thread, type ThreadEvent } from "@shared/types";
 import { buildItems, currentTurnStart, toolCallState } from "../renderer/src/timelineItems";
 import { FakeRunner, type FakeRunnerOptions, resetFakeUsage } from "../sandbox/fakeRunner";
@@ -4859,6 +4860,13 @@ describe("link status and auto-settle", () => {
       t.backend.shutdown();
     });
 
+    /** A tracked work item (see tracker.ts) that `threadId` does. */
+    const trackedWork = (threadId: string, status: TrackedWork["status"]): TrackedWork => ({
+      id: `work-${threadId}`, title: "Work", doneWhen: "Done", mode: "normal", grant: null, nextStep: "Wait", threadIds: [threadId], pr: null,
+      waitingOnUser: false, status, outcome: status === "open" ? null : "Finished", createdAt: 1, updatedAt: 1, progressAt: 1, nudgedAt: null, nudges: 0,
+      closedAt: status === "open" ? null : 2,
+    });
+
     it("leaves out threads that are working, waiting on you or tied to other work, saying why", async () => {
       const t = await clocked();
       const assistant = await t.backend.createAssistant({});
@@ -4885,7 +4893,7 @@ describe("link status and auto-settle", () => {
           await t.backend.interruptThread(id);
           await waitFor(() => t.results(id).length > turns && t.statusOf(id) === "idle", "the stopped turn");
         }, /stopped/],
-        ["in a goal", (id) => void (t.backend.goals.current = { owner: "x", jobs: [{ threadId: id }] } as unknown as NonNullable<typeof t.backend.goals.current>), /goal/],
+        ["in the assistant's open tracked work", (id) => t.store.saveTrackedWork(trackedWork(id, "open")), /tracked work/],
         ["a schedule's target", (id) => void t.backend.createSchedule({ projectId: t.project.id, name: "", prompt: "check", when: { kind: "cron", cron: "0 * * * *" }, threadId: id, workspace: "local", model: "claude-haiku-5-5", permissionMode: "acceptEdits", effort: "low" }), /schedule/],
         ["a schedule's owner", async (id) => {
           const input = { projectId: t.project.id, name: `mine-${id}`, prompt: "report", threadId: null, workspace: "local", model: "claude-haiku-5-5", permissionMode: "default", effort: "low", when: { kind: "cron", cron: "@daily" } };
@@ -4903,13 +4911,17 @@ describe("link status and auto-settle", () => {
         expect(await t.ids(), what).not.toContain(id);
         await expect(t.backend.settleSuggestion(id), what).rejects.toThrow(why);
         expect(t.thread(id)!.settledAt, what).toBeNull();
-        t.backend.goals.current = null;
       }
       // The assistant watching a thread doesn't keep it off the list.
       const followed = await t.start();
       t.backend.watchThread(assistant.id, followed, ["finished"]);
       t.advance(8 * DAY + 60_000);
       expect(await t.ids()).toContain(followed);
+      // Nor does tracked work the assistant has closed.
+      const closed = await t.start();
+      t.store.saveTrackedWork(trackedWork(closed, "done"));
+      t.advance(8 * DAY + 60_000);
+      expect(await t.ids()).toContain(closed);
       // The assistant itself, done with a turn and idle a week, never is.
       await t.send(assistant.id, "hello");
       t.advance(8 * DAY + 60_000);

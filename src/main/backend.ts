@@ -4825,7 +4825,7 @@ export class Backend {
    * Why the thread can't be a cleanup suggestion right now, judged from nimis's own state, or null if
    * it can. It must be active and idle, its last turn must have ended well (a failed or stopped one
    * needs a look), with nothing running, queued or waiting on the user, and nothing else depending on
-   * it: a goal, a schedule it receives or owns, or a watch (other than the assistant's).
+   * it: the assistant's open tracked work, a schedule it receives or owns, or a watch (other than the assistant's).
    */
   private whyNotCleanupCandidate(t: Thread): string | null {
     const id = t.id;
