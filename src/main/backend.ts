@@ -151,7 +151,7 @@ import { type AgentEvent, type AgentRecord, type AgentRunner, type ApprovalDecis
 import { createRunner as providerRunner, ProviderTitler, readTranscript } from "./providers";
 import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProviders, isProviderId, modelFits, modelLabel, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import type { RelaunchTarget, Relauncher } from "./relaunch";
-import { type ProcessSystem, type SessionRecord, SessionProcesses } from "./sessionProcesses";
+import { type ProcessSystem, type SessionRecord, SessionProcesses, type SweepResult } from "./sessionProcesses";
 import { commandOf, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { applyPlanUsage, type Calibration, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
 
@@ -286,6 +286,8 @@ const OWN_TURN_WAIT_MS = 30_000;
 
 const QUIT_MID_TURN = "Nimis quit during this turn.";
 const QUIT_WITH_TASKS = "Nimis quit while this thread's background tasks were running, which ended them.";
+/** Why a thread cut off by a quit wasn't resumed: the session nimis left running may still be (see SessionProcesses.sweep). */
+const UNCLEARED_NOTE = "It wasn't resumed automatically because Nimis couldn't make sure its earlier session had stopped, which may still be working in its folder. Check for it before sending a message to carry on.";
 const QUIT_MID_COMPACT = "Nimis quit while the conversation was being compacted. Compact it again if it didn't finish.";
 /**
  * How many times in a row a thread is resumed after a restart only for background tasks the restart
@@ -769,8 +771,8 @@ export class Backend {
   private stillRunning = new Set<string>();
   /** The agent processes this start's sessions run in, and what earlier starts left running. */
   private processes: SessionProcesses;
-  /** Stopping what earlier starts left running; resolves with the threads whose session was still running. */
-  private leftovers: Promise<Set<string>>;
+  /** Stopping what earlier starts left running (see SessionProcesses.sweep). */
+  private leftovers: Promise<SweepResult>;
   /**
    * PR links with news a thread couldn't be told yet (it was setting up, say), by link id: the status
    * that news is measured from. Kept in memory, so a restart forgets it.
@@ -922,7 +924,7 @@ export class Backend {
     // Before anything is resumed (see recoverWork): two sessions must never work in one thread at once.
     this.leftovers = this.processes.sweep().catch((err) => {
       console.warn(`[nimis] Couldn't stop the sessions an earlier Nimis left running: ${errorMessage(err)}`);
-      return new Set<string>();
+      return { stopped: new Set<string>(), uncleared: new Set<string>() };
     });
     this.images = options.imagesDir ? new ImageFiles(options.imagesDir) : null;
     this.sizes = new SizeCache(() => this.now());
@@ -1266,8 +1268,15 @@ export class Backend {
 
   private async recoverWork(): Promise<void> {
     if (this.quitting) return;
-    this.stillRunning = await this.leftovers;
+    const { stopped, uncleared } = await this.leftovers;
+    this.stillRunning = stopped;
     if (this.quitting) return;
+    // Its earlier session may still be working: resuming would put a second one in the thread.
+    for (const threadId of uncleared) {
+      if (!this.resumes.has(threadId)) continue;
+      this.startupQueues.delete(threadId);
+      this.abandonResume(threadId, `${this.quitNote(threadId)} ${UNCLEARED_NOTE}`, false);
+    }
     this.store.setSetting(RELAUNCH_KEY, null);
     // Idle queues share the launch delay with interrupted turns. Paused queues need
     // no slot, and an explicit Resume can release them at any time.

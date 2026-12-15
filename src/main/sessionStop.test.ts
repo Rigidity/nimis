@@ -160,15 +160,18 @@ describe("stopping sessions' processes", () => {
     await second.backend.shutdown();
   });
 
-  it("still resumes threads when the process table can't be read, without the note", async () => {
+  it("doesn't resume a thread whose earlier session it can't make sure has stopped", async () => {
     const { first, thread } = await busyThread();
     finished.push(first);
     const system = new FakeProcesses(machine());
     system.list = () => Promise.reject(new Error("ps failed"));
+    const sent = vi.spyOn(FakeRunner.prototype, "send");
     const { second } = await restart(first, system);
     await second.backend.resumeInterrupted();
-    expect(resumedEvents(second, thread.id)).toHaveLength(1);
-    expect(resumedEvents(second, thread.id)[0]).not.toHaveProperty("leftover");
+    expect(resumedEvents(second, thread.id)).toHaveLength(0);
+    expect(sent).not.toHaveBeenCalled();
+    const errors = second.backend.getEvents(thread.id).flatMap((e) => (e.event.kind === "error" ? [e.event.text] : []));
+    expect(errors.at(-1)).toContain("couldn't make sure its earlier session had stopped");
     // Kept for the next start to try again.
     expect(records(second)).toHaveLength(1);
     await second.backend.shutdown();

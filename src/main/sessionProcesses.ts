@@ -61,6 +61,12 @@ export interface ProcessSystem {
   self: number;
 }
 
+/** What a sweep did: threads whose earlier session it stopped, and threads it couldn't be sure of. */
+export interface SweepResult {
+  stopped: Set<string>;
+  uncleared: Set<string>;
+}
+
 /** Where the records are kept: the database, so they survive a crash. */
 export interface SessionStorage {
   load(): SessionRecord[];
@@ -74,7 +80,8 @@ const KILL_WAIT_MS = 1_000;
 const POLL_MS = 100;
 
 /**
- * Parses `ps -A -o pid=,ppid=,pgid=,lstart=,comm=` with LC_ALL=C. lstart is
+ * Parses `ps -A -o pid=,ppid=,pgid=,lstart=,comm=` with LC_ALL=C and TZ=UTC (so a start time reads
+ * the same whatever the time zone). lstart is
  * "Sat Dec  5 19:24:21 2026"; its spacing is normalised so the same start reads the same every time.
  */
 export function parsePs(output: string): ProcessRow[] {
@@ -92,7 +99,7 @@ function listProcesses(): Promise<ProcessRow[]> {
     execFile(
       "ps",
       ["-A", "-o", "pid=,ppid=,pgid=,lstart=,comm="],
-      { env: { ...process.env, LC_ALL: "C" }, maxBuffer: 16 * 1024 * 1024, timeout: 10_000 },
+      { env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, maxBuffer: 16 * 1024 * 1024, timeout: 10_000 },
       (err, stdout) => (err ? reject(err) : resolve(parsePs(stdout))),
     );
   });
@@ -267,7 +274,7 @@ export class SessionProcesses {
   private inherited: SessionRecord[];
   /** Start times being looked up for processes just started, so stopping waits for their records. */
   private recording = new Set<Promise<void>>();
-  private sweeping: Promise<Set<string>> | null = null;
+  private sweeping: Promise<SweepResult> | null = null;
   private swept = false;
 
   constructor(
@@ -288,8 +295,9 @@ export class SessionProcesses {
       .list()
       .then((table) => {
         const row = table.find((r) => r.pid === pid);
-        // Exited before it could be looked up: there's nothing to stop. (Its pid may already be another process's.)
-        if (!row || exited) return;
+        // Exited before it could be looked up: there's nothing to stop. Not still this process's child
+        // leading its own group, it has exited and its pid is another process's.
+        if (!row || exited || row.ppid !== this.system.self || row.pgid !== pid) return;
         const self = table.find((r) => r.pid === this.system.self);
         this.live.set(pid, { launch: this.launch, pid, started: row.started, threadId, provider, ...(self && { owner: { pid: self.pid, started: self.started } }) });
         this.save();
@@ -338,24 +346,36 @@ export class SessionProcesses {
 
   /**
    * Stops what earlier nimis starts left running (see the top of this file), once. Resolves with the
-   * threads that had a session still running. Without records it's done at once, without looking at
-   * the process table. If it fails, the records are kept for the next start to try again.
+   * threads whose session was still running and is now stopped, and those it couldn't clear: a
+   * session another nimis still running owns, one that didn't stop, or all of them if it couldn't
+   * read the process table. Records it couldn't clear are kept for the next start. Without records
+   * it's done at once, without looking at the process table.
    */
-  sweep(): Promise<Set<string>> {
+  sweep(): Promise<SweepResult> {
     return (this.sweeping ??= this.sweepOnce().finally(() => (this.swept = true)));
   }
 
-  private async sweepOnce(): Promise<Set<string>> {
-    const stopped = new Set<string>();
-    if (!this.inherited.length) return stopped;
-    const index = new ProcessIndex(await this.system.list(), this.system.self);
+  private async sweepOnce(): Promise<SweepResult> {
+    const result: SweepResult = { stopped: new Set(), uncleared: new Set() };
+    if (!this.inherited.length) return result;
+    const unknown = (err: unknown) => {
+      console.warn(`[nimis] Couldn't make sure the sessions an earlier Nimis left running have stopped: ${errorText(err)}`);
+      for (const record of this.inherited) result.uncleared.add(record.threadId);
+      return result;
+    };
+    let index: ProcessIndex;
+    try {
+      index = new ProcessIndex(await this.system.list(), this.system.self);
+    } catch (err) {
+      return unknown(err);
+    }
+    // Another nimis that's still running (on a copy of this data folder) owns its sessions: they aren't leftovers.
+    const owned = this.inherited.filter((record) => record.owner && index.running(record.owner));
+    for (const record of owned) console.warn(`[nimis] Leaving thread ${record.threadId}'s session (pid ${record.pid}) alone: the Nimis that started it (pid ${record.owner!.pid}) is still running.`);
     const targets = new Map<number, ProcessRow>();
     const found = new Map<SessionRecord, ProcessRow[]>();
-    // Another nimis that's still running (on a copy of this data folder) owns its sessions: they aren't leftovers.
-    const live = this.inherited.filter((record) => record.owner && index.running(record.owner));
-    for (const record of live) console.warn(`[nimis] Leaving thread ${record.threadId}'s session (pid ${record.pid}) alone: the Nimis that started it (pid ${record.owner!.pid}) is still running.`);
-    this.inherited = this.inherited.filter((record) => !live.includes(record));
     for (const record of this.inherited) {
+      if (owned.includes(record)) continue;
       const rows = index.processesOf(record);
       found.set(record, rows);
       if (rows.length) {
@@ -365,16 +385,17 @@ export class SessionProcesses {
       for (const row of rows) targets.set(row.pid, row);
     }
     const left = await terminate([...targets.values()], this.system);
-    if (!left) throw new Error("Couldn't read the process table to see whether an earlier Nimis's sessions stopped.");
+    if (!left) return unknown(new Error("the process table couldn't be read"));
     const survivors = new Set(left.map((row) => row.pid));
-    // A record whose processes didn't all stop is kept for the next start.
-    this.inherited = this.inherited.filter((record) => found.get(record)!.some((row) => survivors.has(row.pid)));
+    // A record whose processes didn't all stop, or that another nimis owns, is kept for the next start.
+    this.inherited = this.inherited.filter((record) => owned.includes(record) || found.get(record)!.some((row) => survivors.has(row.pid)));
+    for (const record of this.inherited) result.uncleared.add(record.threadId);
     for (const [record, rows] of found) {
       // Only a session process that was still running had its session working; what a gone one left is cleaned up quietly.
-      if (index.running(record) && rows.length && !this.inherited.includes(record)) stopped.add(record.threadId);
+      if (index.running(record) && rows.length && !this.inherited.includes(record)) result.stopped.add(record.threadId);
     }
     this.save();
-    return stopped;
+    return result;
   }
 
   /**

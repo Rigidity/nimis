@@ -189,7 +189,7 @@ describe("SessionProcesses", () => {
     system.self = 11;
     const next = new SessionProcesses(storage, system, "next");
     // Not a session still working: no note for its thread.
-    expect([...(await next.sweep())]).toEqual([]);
+    expect([...(await next.sweep()).stopped]).toEqual([]);
     expect(system.signalled("SIGTERM")).toEqual([103]);
     expect(storage.records).toEqual([]);
   });
@@ -201,11 +201,27 @@ describe("SessionProcesses", () => {
     const open = system.hold();
     const c = child(100);
     processes.track(c, "t1", "claude");
-    // It exits, and its pid goes to another process.
+    // It exits, and its pid goes to another process (one that looks like a session nimis started).
     c.exit();
-    system.rows.set(100, row(100, 1, 100, LATER));
+    system.rows.set(100, row(100, 10, 100, LATER));
+    const saved: number[] = [];
+    const save = storage.save.bind(storage);
+    storage.save = (records) => { saved.push(...records.map((r) => r.pid)); save(records); };
     open();
     await flush();
+    await flush();
+    expect(saved).not.toContain(100);
+    expect(storage.records).toEqual([]);
+  });
+
+  it("doesn't record a process that isn't this process's child leading its own group", async () => {
+    const system = new FakeProcesses(machine());
+    const storage = memory();
+    const processes = new SessionProcesses(storage, system, "now");
+    // 200 is the user's own session; 101 is in a group nimis didn't start it in, under 100.
+    processes.track(child(200), "t1", "claude");
+    processes.track(child(101), "t2", "claude");
+    processes.track(child(103), "t3", "claude");
     await flush();
     expect(storage.records).toEqual([]);
   });
@@ -272,7 +288,7 @@ describe("SessionProcesses", () => {
     processes.track(child(400), "t3", "claude");
     expect(processes.awaitingSweep("t1")).toBe(true);
     expect(processes.awaitingSweep("t3")).toBe(false);
-    expect([...(await processes.sweep())]).toEqual(["t1"]);
+    expect([...(await processes.sweep()).stopped]).toEqual(["t1"]);
     expect(processes.awaitingSweep("t1")).toBe(false);
     expect(system.signalled("SIGTERM")).toEqual([100, 101, 102, 103, 104]);
     expect(pids(await system.list())).toEqual([1, 5, 10, 11, 200, 400]);
@@ -303,6 +319,22 @@ describe("SessionProcesses", () => {
     expect(storage.records.map((r) => r.pid)).toEqual([100]);
   });
 
+  it("keeps this start's records when it can't re-read the process table after signalling", async () => {
+    const system = new FakeProcesses(machine().map((r) => (r.pid === 102 ? { ...r, ignoresTerm: true } : r)));
+    const storage = memory();
+    const processes = new SessionProcesses(storage, system, "now");
+    processes.track(child(100), "t1", "claude");
+    await flush();
+    const snapshot = await processes.snapshot();
+    const list = system.list.bind(system);
+    let reads = 0;
+    // stopAll's own snapshot and terminate's check before signalling work; the check after doesn't.
+    system.list = () => (++reads <= 2 ? list() : Promise.reject(new Error("ps failed")));
+    await processes.stopAll(snapshot, 10);
+    expect(system.signalled("SIGTERM")).toEqual([100, 101, 102, 103, 104]);
+    expect(storage.records.map((r) => r.pid)).toEqual([100]);
+  });
+
   it("keeps an earlier start's records, and says nothing was stopped, when it can't see the processes stop", async () => {
     const system = new FakeProcesses(machine());
     const list = system.list.bind(system);
@@ -310,7 +342,7 @@ describe("SessionProcesses", () => {
     system.list = () => (++reads === 1 ? list() : Promise.reject(new Error("ps failed")));
     const storage = memory([session(100)]);
     const processes = new SessionProcesses(storage, system, "now");
-    await expect(processes.sweep()).rejects.toThrow("Couldn't read the process table");
+    expect(await processes.sweep()).toEqual({ stopped: new Set(), uncleared: new Set(["t1"]) });
     expect(storage.records).toEqual([session(100)]);
   });
 
@@ -318,7 +350,7 @@ describe("SessionProcesses", () => {
     const system = new FakeProcesses([...machine().map((r) => (r.pid === 102 ? { ...r, unkillable: true } : r)), row(300, 1, 300, T0, "codex")]);
     const storage = memory([session(100), session(300, T0, { threadId: "t2", provider: "codex" })]);
     const processes = new SessionProcesses(storage, system, "now");
-    expect([...(await processes.sweep())]).toEqual(["t2"]);
+    expect(await processes.sweep()).toEqual({ stopped: new Set(["t2"]), uncleared: new Set(["t1"]) });
     expect(storage.records).toEqual([session(100)]);
   });
 
@@ -327,7 +359,7 @@ describe("SessionProcesses", () => {
     system.list = () => Promise.reject(new Error("ps failed"));
     const storage = memory([session(100)]);
     const processes = new SessionProcesses(storage, system, "now");
-    await expect(processes.sweep()).rejects.toThrow("ps failed");
+    expect(await processes.sweep()).toEqual({ stopped: new Set(), uncleared: new Set(["t1"]) });
     expect(processes.awaitingSweep("t1")).toBe(false);
     expect(storage.records).toEqual([session(100)]);
   });
@@ -341,9 +373,11 @@ describe("SessionProcesses", () => {
       session(100, T0, { threadId: "t2", owner: { pid: 300, started: BEFORE } }),
     ]);
     const processes = new SessionProcesses(storage, system, "now");
-    expect([...(await processes.sweep())]).toEqual(["t2"]);
+    expect(await processes.sweep()).toEqual({ stopped: new Set(["t2"]), uncleared: new Set(["t1"]) });
     expect(system.signalled("SIGTERM")).toEqual([100, 101, 102, 103, 104]);
     expect(system.rows.has(400)).toBe(true);
+    // Its record is kept, in case that nimis is gone by the next start.
+    expect(storage.records).toEqual([session(400, T0, { owner: { pid: 300, started: T0 } })]);
   });
 
   it("records which nimis started a session", async () => {
@@ -358,15 +392,16 @@ describe("SessionProcesses", () => {
     const system = new FakeProcesses(machine());
     const storage = memory([session(100)]);
     const processes = new SessionProcesses(storage, system, "now");
-    processes.track(child(200), "t2", "claude");
+    system.rows.set(400, row(400, 10, 400, LATER, "claude"));
+    processes.track(child(400), "t2", "claude");
     await flush();
-    expect(storage.records.map((r) => r.pid)).toEqual([100, 200]);
+    expect(storage.records.map((r) => r.pid)).toEqual([100, 400]);
   });
 
   it("doesn't look at the process table when nothing was left", async () => {
     const system = new FakeProcesses(machine());
     const processes = new SessionProcesses(memory(), system, "now");
-    expect((await processes.sweep()).size).toBe(0);
+    expect(await processes.sweep()).toEqual({ stopped: new Set(), uncleared: new Set() });
     expect(await processes.snapshot()).toEqual([]);
     expect(system.listCalls).toBe(0);
   });
@@ -423,17 +458,16 @@ describe("SessionProcesses with real processes", () => {
     const dir = tempDir();
     const earlier = await realSession(dir, "earlier");
     const storage = memory();
-    // The earlier nimis: a process that has since exited.
-    const gone = spawn("true");
-    await new Promise((r) => gone.once("exit", r));
-    const before = new SessionProcesses(storage, { ...realProcessSystem, self: gone.pid! }, "before");
+    const before = new SessionProcesses(storage, realProcessSystem, "before");
     before.track(earlier.root, "t1", "claude");
     await waitFor(() => storage.records.length === 1, "the record");
+    // The nimis that recorded it has since gone, and its pid is another process's (this test's).
+    storage.records = storage.records.map((r) => ({ ...r, owner: { pid: process.pid, started: "Thu Jan 1 00:00:00 1970" } }));
     // The earlier nimis crashes; this one starts a session of its own before sweeping.
     const now = new SessionProcesses(storage, realProcessSystem, "now");
     const current = await realSession(dir, "now");
     now.track(current.root, "t2", "claude");
-    expect([...(await now.sweep())]).toEqual(["t1"]);
+    expect([...(await now.sweep()).stopped]).toEqual(["t1"]);
     await waitFor(() => !isAlive(earlier.root.pid) && !isAlive(earlier.grandchild), "the leftover processes to exit");
     expect(isAlive(current.root.pid) && isAlive(current.grandchild)).toBe(true);
     expect(storage.records.map((r) => r.threadId)).toEqual(["t2"]);
