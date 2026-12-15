@@ -143,6 +143,14 @@ describe("automatic titles", () => {
     expect(promptTitle("when")).toBe("when");
   });
 
+  it("preserves capitalized identifiers and continues a wrapped phrase", () => {
+    expect(fitTitle("Compare B to A")).toBe("Compare B to A");
+    expect(promptTitle("Fix project A")).toBe("Fix project A");
+    for (const newline of ["\n", "  \r\n"]) {
+      expect(promptTitle("Show recently finished threads across" + newline + "projects")).toBe("Show recently finished threads across projects");
+    }
+  });
+
   it("marks long prompt previews and preserves graphemes", () => {
     expect(promptTitle("Show finished threads across " + "x".repeat(80))).toBe("Show finished threads…");
     const prefix = "x".repeat(78);
