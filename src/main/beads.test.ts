@@ -515,6 +515,8 @@ it.runIf(process.env.NIMIS_TEST_BD === "1")("shares a project and restores fresh
   expect(sh(repo, "check-ignore", ".beads.gate.lock")).toBe(".beads.gate.lock");
   backend.updateProject(project.id, { beads: "write" });
   const old = await backend.editBead(project.id, { action: "create", title: "Already done", priority: 2 });
+  expect(old.id).toMatch(/^example-team-/);
+  expect(JSON.parse(readFileSync(join(repo, ".beads/metadata.json"), "utf8")).dolt_database).toBe("example_team");
   expect(readFileSync(join(repo, ".beads/issues.jsonl"), "utf8")).toContain(old.id);
   sh(repo, "add", ".beads", "CLAUDE.md");
   sh(repo, "commit", "-m", "Shared metadata");
@@ -566,11 +568,11 @@ it("rejects a changed origin before restoring tracked embedded metadata", async 
   expect(existsSync(join(t.root, "embeddeddolt"))).toBe(false);
 });
 
-it("refuses team setup with leftover stealth excludes", async () => {
+it.each([".beads/", "hooks/"])("refuses team setup with ignored files (%s)", async rule => {
   const { backend, project, repo, dir } = await makeProject();
   vi.stubEnv("PATH", dir + ":" + process.env.PATH);
   writeFileSync(join(dir, "bd"), "#!/bin/sh\nexit 1", { mode: 0o755 });
-  writeFileSync(join(repo, ".git/info/exclude"), ".beads/\n");
+  writeFileSync(join(repo, ".git/info/exclude"), rule + "\n");
   const status = await backend.beadSetup(project.id);
   if (status.state !== "available") throw new Error("Expected available");
   await expect(backend.initializeBeads(project.id, { ...status, mode: "shared", confirmed: true })).rejects.toThrow(/ignores team/);

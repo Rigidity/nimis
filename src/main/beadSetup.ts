@@ -145,12 +145,29 @@ function remoteHistory(root: string, target: string) {
 
 const sharedFiles = [".gitignore", "README.md", "config.yaml", "metadata.json", "issues.jsonl", "hooks"];
 
-async function checkSharedFiles(root: string) {
-  const ignored = await git(root, "check-ignore", "--", ...sharedFiles.map(name => ".beads/" + name)).catch(error => {
+function ignoredPaths(root: string, ...paths: string[]) {
+  return git(root, "check-ignore", "--", ...paths).catch(error => {
     if (error.code === 1) return "";
     throw error;
   });
+}
+
+async function checkSharedFiles(root: string, hooks: string[] = []) {
+  const ignored = await ignoredPaths(root, ...sharedFiles.map(name => ".beads/" + name), ".beads/hooks/", ...hooks.map(name => ".beads/hooks/" + name));
   if (ignored) throw new Error("Git ignores team files. Review .gitignore and .git/info/exclude before setup: " + ignored);
+}
+
+async function excludeGateLock(root: string) {
+  const lock = ".beads.gate.lock";
+  if (await ignoredPaths(root, lock)) return;
+  const info = join(root, ".git/info");
+  const exclude = join(info, "exclude");
+  const entry = file(exclude);
+  if ((file(info) && !file(info)?.isDirectory()) || (entry && (!entry.isFile() || entry.nlink !== 1n)))
+    throw new Error("Check .git/info/exclude before setup.");
+  await mkdir(info, { recursive: true });
+  await appendFile(exclude, "\n/.beads.gate.lock\n");
+  if (!await ignoredPaths(root, lock)) throw new Error("Check conflicting Git rules for .beads.gate.lock.");
 }
 
 // Run non-stealth init (which commits) or bootstrap (which otherwise trusts
@@ -192,10 +209,11 @@ async function sharedSetup(root: string, home: string, cli: string, prefix: stri
   const copy = (name: string) => cp(join(source, name), join(dest, name), { recursive: true, force: false, errorOnExist: true });
   if (!target) {
     await checkCheckout(root);
-    await checkSharedFiles(root);
-    check();
     const hooks = await readdir(join(source, "hooks"));
+    await checkSharedFiles(root, hooks);
+    check();
     for (const hook of hooks) await chmod(join(source, "hooks", hook), 0o644);
+    await excludeGateLock(root);
     await mkdir(dest, { mode: 0o700 });
     for (const name of sharedFiles) await copy(name);
     for (const name of ["AGENTS.md", "CLAUDE.md"]) {
@@ -203,7 +221,7 @@ async function sharedSetup(root: string, home: string, cli: string, prefix: stri
         await writeFile(join(root, name), await readFile(join(stage, name)), { flag: "wx" });
     }
   }
-  const ignored = await git(root, "check-ignore", "--", ".beads/embeddeddolt/").catch(() => "");
+  const ignored = await ignoredPaths(root, ".beads/embeddeddolt/");
   if (!ignored) throw new Error("Check .beads/.gitignore before installing the local database.");
   if (target) check();
   // Keep interrupted copies outside the worktree. The store only becomes
@@ -216,15 +234,9 @@ async function sharedSetup(root: string, home: string, cli: string, prefix: stri
     const pending = inspectStore(dest);
     const metadata = JSON.parse(await readFile(join(source, "metadata.json"), "utf8"));
     if (typeof pending !== "object" || pending.prefix !== metadata.dolt_database) throw new Error("Beads setup changed during installation.");
-    if (target) check();
-    const info = join(root, ".git/info");
-    const exclude = join(info, "exclude");
-    if (!await git(root, "check-ignore", "--", ".beads.gate.lock").catch(() => "")) {
-      const entry = file(exclude);
-      if ((file(info) && !file(info)?.isDirectory()) || (entry && (!entry.isFile() || entry.nlink !== 1n)))
-        throw new Error("Check .git/info/exclude before setup.");
-      await mkdir(info, { recursive: true });
-      await appendFile(exclude, "\n/.beads.gate.lock\n");
+    if (target) {
+      await excludeGateLock(root);
+      check();
     }
     await rename(data, join(dest, "embeddeddolt"));
   } finally {
@@ -276,7 +288,7 @@ export async function initializeBeads(project: () => Project, confirmation: Bead
         throw new Error("Partial setup. Could not confirm the maintainer role. Check local Git configuration.");
       // A higher-priority .gitignore negation can override info/exclude.
       const local = [".beads", ".beads/config.yaml", ".beads/metadata.json"];
-      const ignored = await git(root, "check-ignore", "--", ...local).catch(() => "");
+      const ignored = await ignoredPaths(root, ...local);
       if (ignored !== local.join("\n"))
         throw new Error("Partial setup. Check Git ignore rules before staging changes. Beads files may be visible to Git.");
       const problem = setupProblem(join(root, ".beads"));
