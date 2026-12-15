@@ -323,6 +323,12 @@ function routinePrReply(news: WatchNews): boolean {
 }
 
 const WATCH_BASELINES = "watchBaselines.v1";
+interface QueuedWatch {
+  hash: string;
+  /** Rows to discard when the open editor releases the original note unchanged. */
+  omit?: number[];
+}
+
 const WATCH_QUEUE = "watchQueue.v1";
 const watchDigest = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -906,16 +912,19 @@ export class Backend {
     // thread or its last turn, leaving ordinary queued messages ready to send.
     const pauses = store.getValue<QueuePauses>(QUEUE_PAUSES_KEY);
     this.goalQueueHolds = new Set(store.getValue<string[]>(GOAL_QUEUE_HOLDS) ?? []);
-    for (const [id, refs] of store.getValue<[string, string[]][]>(WATCH_BASELINES) ?? []) {
-      if (store.hasThread(id)) this.uncheckedSinceSettled.set(id, new Set(refs));
+    for (const [key, refs] of store.getValue<[string, string[]][]>(WATCH_BASELINES) ?? []) {
+      const [worker, watcher] = key.split(":");
+      if (store.hasThread(worker) && (!watcher || store.hasThread(watcher))) this.uncheckedSinceSettled.set(key, new Set(refs));
+    }
+    const notes = store.getValue<Record<string, QueuedWatch>>(WATCH_QUEUE) ?? {};
+    for (const [id, note] of Object.entries(notes)) {
+      const item = store.getQueued(id);
+      if (item && note.hash === watchDigest(item.text)) this.queuedWatches.set(id, note);
+    }
+    for (const [id, note] of this.queuedWatches) {
+      if (note.omit) this.releaseWatchNote(store.getQueued(id)!, note);
     }
     this.startupQueues = new Set(store.threadsWithQueue());
-    const digests = store.getValue<Record<string, string>>(WATCH_QUEUE) ?? {};
-    for (const id of this.startupQueues) {
-      for (const item of store.listQueue(id)) {
-        if (digests[item.id] === watchDigest(item.text)) this.watchDigests.set(item.id, digests[item.id]);
-      }
-    }
     for (const id of this.startupQueues) {
       const thread = store.getThread(id);
       if (!thread) continue;
@@ -2887,7 +2896,11 @@ export class Backend {
         this.queueAuthors.delete(id);
         this.forgetWatchNote(id);
       }
-      if (patch.editing === false || saving) this.queueEditing.delete(id);
+      if (patch.editing === false || saving) {
+        this.queueEditing.delete(id);
+        const note = this.queuedWatches.get(id);
+        if (note?.omit) this.releaseWatchNote(item, note);
+      }
     }
     this.emitQueue(item.threadId);
     this.drainQueue(item.threadId);
@@ -4199,10 +4212,20 @@ export class Backend {
 
     // Catch up at once, so a PR merged from here on (by the turn a reply starts, say) counts again.
     const unchecked = thread.links.filter((l) => pollable(l)).map((l) => l.ref.toLowerCase());
-    if (unchecked.length) {
-      this.uncheckedSinceSettled.set(threadId, new Set(unchecked));
-      this.saveWatchBaselines();
+    if (unchecked.length) this.uncheckedSinceSettled.set(threadId, new Set(unchecked));
+    // A watcher can have slept through changes on a worker that remained
+    // active. Suppress only this subscription's first fresh PR observations.
+    const catchUp: string[] = [];
+    for (const watch of this.store.watching(threadId, true)) {
+      if (!watch.events.some(event => event.startsWith("pr"))) continue;
+      const refs = this.store.listLinks(watch.threadId).filter(l => pollable(l)).map(l => l.ref.toLowerCase());
+      if (!refs.length) continue;
+      const key = watch.threadId + ":" + threadId;
+      this.changedDuringCheck?.add(key);
+      this.uncheckedSinceSettled.set(key, new Set(refs));
+      catchUp.push(watch.threadId);
     }
+    if (unchecked.length || catchUp.length) this.saveWatchBaselines();
     this.changedDuringCheck?.add(threadId);
     this.update(threadId, { settledAt: null, cleanupBlocked: null, updatedAt: thread.updatedAt });
     for (const watcher of this.store.watchersOf(threadId)) this.refreshAssistantWatches(watcher.threadId);
@@ -4211,6 +4234,7 @@ export class Backend {
       // branch PRs can wait for the next regular refresh or the end of the turn.
       void this.refreshLinks(threadId, true);
     }
+    for (const id of catchUp) void this.refreshLinks(id);
   }
 
   // Snoozing
@@ -4440,7 +4464,11 @@ export class Backend {
     this.store.deleteThread(threadId);
     this.cleanupTried.delete(threadId);
     this.settleWaiting.delete(threadId);
-    if (this.uncheckedSinceSettled.delete(threadId)) this.saveWatchBaselines();
+    const count = this.uncheckedSinceSettled.size;
+    for (const key of this.uncheckedSinceSettled.keys()) {
+      if (key.split(":").includes(threadId)) this.uncheckedSinceSettled.delete(key);
+    }
+    if (count !== this.uncheckedSinceSettled.size) this.saveWatchBaselines();
     this.lastTurnStopped.delete(threadId);
     this.assignments.delete(threadId);
     this.workerReviews.delete(threadId);
@@ -5431,13 +5459,14 @@ export class Backend {
       if (!told && newConflict) this.callOverForConflict(threadId);
       if (thread.links.some((link) => link.reviewHead !== undefined)) this.reviewPushes(threadId, fresh);
       // What GitHub has now answered about counts again, if it was waiting for that after an unsettle.
-      const unchecked = this.uncheckedSinceSettled.get(threadId);
-      if (unchecked) {
-        const size = unchecked.size;
-        for (const link of saved) unchecked.delete(link.ref.toLowerCase());
-        if (!unchecked.size) this.uncheckedSinceSettled.delete(threadId);
-        if (unchecked.size !== size) this.saveWatchBaselines();
+      let cleared = false;
+      for (const [key, unchecked] of this.uncheckedSinceSettled) {
+        if (key !== threadId && !key.startsWith(threadId + ":")) continue;
+        if (changed.has(key)) continue;
+        for (const link of saved) if (unchecked.delete(link.ref.toLowerCase())) cleared = true;
+        if (!unchecked.size) this.uncheckedSinceSettled.delete(key);
       }
+      if (cleared) this.saveWatchBaselines();
     }
   }
 
@@ -5616,44 +5645,62 @@ export class Backend {
 
   // Remember only which untouched generated rows can be pruned after a restart.
   // Never restore an agent's editing authority or infer authorship from message text.
-  private watchDigests = new Map<string, string>();
+  private queuedWatches = new Map<string, QueuedWatch>();
 
   private recordWatchNote(id: string, text: string): void {
     this.queueAuthors.set(id, WATCH_AUTHOR);
-    this.watchDigests.set(id, watchDigest(text));
-    this.store.setSetting(WATCH_QUEUE, Object.fromEntries(this.watchDigests));
+    this.queuedWatches.set(id, { hash: watchDigest(text) });
+    this.saveQueuedWatches();
+  }
+
+  private saveQueuedWatches(): void {
+    this.store.setSetting(WATCH_QUEUE, Object.fromEntries(this.queuedWatches));
   }
 
   private forgetWatchNote(id: string): void {
-    if (this.watchDigests.delete(id)) this.store.setSetting(WATCH_QUEUE, Object.fromEntries(this.watchDigests));
+    if (this.queuedWatches.delete(id)) this.saveQueuedWatches();
+  }
+
+  private releaseWatchNote(item: StoredQueuedMessage, note: QueuedWatch): void {
+    if (item.attachments.length || note.hash !== watchDigest(item.text)) return;
+    const lines = watchNoteLines(item.text);
+    if (!lines) return;
+    const kept = lines.filter((_, index) => !note.omit?.includes(index));
+    if (kept.length) {
+      const text = watchNote(kept.map(line => line.slice(2)));
+      this.store.updateQueuedMessage(item.id, text, []);
+      this.queuedWatches.set(item.id, { hash: watchDigest(text) });
+      this.saveQueuedWatches();
+    } else {
+      this.store.dequeue(item.id);
+      this.forgetQueuedItem(item);
+    }
   }
 
   /** Drop only the affected rows from mixed batches. A worker's final outcome
    * still belongs to an active parent, even when the worker auto-settles. */
   private pruneQueuedNews(watcher: string, worker?: string, keepFinal = true): void {
-    if (!this.watchDigests.size) return;
+    if (!this.queuedWatches.size) return;
     let changed = false;
     for (const item of this.store.listQueue(watcher)) {
-      if (this.watchDigests.get(item.id) !== watchDigest(item.text) || item.attachments.length || this.queueEditing.has(item.id) || this.forcing.get(watcher) === item.id) continue;
+      const note = this.queuedWatches.get(item.id);
+      if (!note || item.attachments.length || this.forcing.get(watcher) === item.id) continue;
       const lines = watchNoteLines(item.text);
       if (!lines) continue;
-      const kept = lines.filter(line => {
+      const omit = new Set(note.omit);
+      lines.forEach((line, index) => {
         const row = parseWatchLine(line);
-        if (!row || "goal" in row) return true;
-        if (!worker) return false;
-        return row.id !== worker || (keepFinal && ["Finished", "Failed", "Stopped", "Merged", "Closed"].includes(row.status));
+        if (!row || "goal" in row || (worker && row.id !== worker)) return;
+        if (worker && keepFinal && ["Finished", "Failed", "Stopped", "Merged", "Closed"].includes(row.status)) return;
+        omit.add(index);
       });
-      if (kept.length === lines.length) continue;
-      if (kept.length) {
-        const text = watchNote(kept.map(line => line.slice(2)));
-        this.store.updateQueuedMessage(item.id, text, []);
-        this.watchDigests.set(item.id, watchDigest(text));
-        this.store.setSetting(WATCH_QUEUE, Object.fromEntries(this.watchDigests));
-      } else {
-        this.store.dequeue(item.id);
-        this.forgetQueuedItem(item);
+      if (!omit.size) continue;
+      note.omit = [...omit];
+      if (this.queueEditing.has(item.id)) this.saveQueuedWatches();
+      else {
+        this.releaseWatchNote(item, note);
+        changed = true;
       }
-      changed = true;
     }
     if (changed) this.emitQueue(watcher);
   }
@@ -5839,6 +5886,7 @@ export class Backend {
     if (this.prRoutes.get(watchedId)?.parent === watcherId) this.prRoutes.delete(watchedId);
     const removed = this.store.removeWatch(watcherId, watchedId);
     if (removed) {
+      if (this.uncheckedSinceSettled.delete(watchedId + ":" + watcherId)) this.saveWatchBaselines();
       this.pruneQueuedNews(watcherId, watchedId, false);
       this.refreshAssistantWatches(watcherId);
     }
@@ -5915,6 +5963,7 @@ export class Backend {
     const line = "head" in news ? "" : watchLine(thread, news, this.store.getProject(thread.projectId)?.name);
     for (const { threadId: watcherId, verbosePr } of watchers) {
       const route = this.prRoutes.get(threadId);
+      if ("ref" in news && this.uncheckedSinceSettled.get(threadId + ":" + watcherId)?.has(news.ref.toLowerCase())) continue;
       if ("head" in news && verbosePr && verbosePr !== news.ref) continue;
       if (route?.parent === watcherId && verbosePr !== route.ref) {
         if (news.kind === "pr" && news.change === "conflicts" && route.ref === news.ref) continue;

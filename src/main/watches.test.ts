@@ -476,6 +476,63 @@ describe("suspended watches", () => {
     u.backend.shutdown();
   });
 
+  it("suppresses a dormant watcher's catch-up only for that watcher", async () => {
+    const t = await linked();
+    const other = await t.start();
+    t.backend.watchThread(other, t.worker, ["pr-review"]);
+    await t.backend.settleThread(t.self);
+    t.github.setStatus("acme/app", 1, { unresolved: 1 });
+    t.backend.unsettleThread(t.self);
+    await t.backend.refreshLinks(t.worker);
+    await waitFor(() => t.notes(other).length === 1 && t.idle(other), "continuing watcher");
+    expect(t.notes(t.self)).toEqual([]);
+    t.github.setStatus("acme/app", 1, { unresolved: 2 });
+    await t.backend.refreshLinks(t.worker);
+    await waitFor(() => t.notes(t.self).length === 1 && t.notes(other).length === 2, "future review");
+    t.backend.shutdown();
+  });
+
+  it.each(["cancel", "save", "restart"])("handles a queued report open in the editor on suspension (%s)", async action => {
+    const t = await linked();
+    t.store.enqueue({ id: "user", threadId: t.self, text: "ordinary", attachments: [], createdAt: Date.now() });
+    t.backend["queuePaused"].set(t.self, "stopped");
+    t.github.setStatus("acme/app", 1, { conflicts: true });
+    await t.backend.refreshLinks(t.worker);
+    await waitFor(() => t.queued(t.self).length === 2, "report");
+    const item = t.backend.getQueue(t.self).items[1];
+    t.backend.updateQueuedMessage(item.id, { editor: "a", editing: true });
+    await t.backend.settleThread(t.worker);
+    t.backend.unsettleThread(t.worker);
+    await t.backend.refreshLinks(t.worker);
+    expect(t.queued(t.self)).toEqual(["ordinary", item.text]);
+    if (action === "restart") {
+      t.backend.shutdown();
+      const u = await makeBackend(t.dir);
+      expect(u.queued(t.self)).toEqual(["ordinary"]);
+      u.backend.shutdown();
+    } else {
+      t.backend.updateQueuedMessage(item.id, { editor: "a", editing: false, ...(action === "save" && { text: item.text }) });
+      expect(t.queued(t.self)).toEqual(action === "save" ? ["ordinary", item.text] : ["ordinary"]);
+      t.backend.shutdown();
+    }
+  });
+
+  it("suspends approval authority until the watcher reopens", async () => {
+    const t = await setUp();
+    const worker = await t.start("hello", "default");
+    t.backend.watchThread(t.self, worker, ["needs-input"]);
+    await t.backend.settleThread(t.self);
+    t.backend.sendMessage(worker, "run a tool");
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "approval");
+    const answer = () => t.backend.answerForThread(t.self, worker, t.backend.pendingApprovals()[0].id, { allow: true });
+    expect(answer).toThrow(/needs-input/);
+    expect(t.backend.pendingApprovals()).toHaveLength(1);
+    t.backend.unsettleThread(t.self);
+    answer();
+    await waitFor(() => t.idle(worker), "approved");
+    t.backend.shutdown();
+  });
+
   it("does not replay pending news to a watcher that settles and reopens", async () => {
     const t = await linked();
     t.github.setStatus("acme/app", 1, { unresolved: 1 });
