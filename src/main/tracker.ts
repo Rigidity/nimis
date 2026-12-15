@@ -96,7 +96,9 @@ export class Tracker {
   /** Open items (and the latest `closed` closed ones), with any grant that no longer checks out ended first. */
   list(closed = 0): TrackedWork[] {
     const items = this.store.listTrackedWork(closed);
-    const reset = this.latestReset();
+    const oldest = Math.min(...items.map(w => w.grant?.messageSeq ?? Infinity));
+    if (oldest === Infinity) return items;
+    const reset = this.latestReset(oldest);
     const failed = items.flatMap((w) => (w.grant && !this.verify(w.grant, w, reset) ? [w.grant] : []));
     if (!failed.length) return items;
     const now = this.host.now();
@@ -252,14 +254,14 @@ export class Tracker {
   }
 
   /** A reset records exactly which verified grants crossed it. Older dividers carry nothing. */
-  private latestReset() {
+  private latestReset(since: number) {
     const id = this.host.assistantId();
-    const seq = id ? this.store.lastAssistantReset(id, 0) : 0;
+    const seq = id ? this.store.lastAssistantReset(id, since) : 0;
     const divider = id && seq ? this.store.eventAt(id, seq) : undefined;
     return { seq, kept: new Set(divider?.kind === "new-session" ? divider.carriedShip : []) };
   }
 
-  verify(g: WorkGrant, listed?: TrackedWork, reset = this.latestReset()): boolean {
+  verify(g: WorkGrant, listed?: TrackedWork, reset = this.latestReset(g.messageSeq)): boolean {
     if (g.threadId !== this.host.assistantId()) return false;
     if (reset.seq >= g.messageSeq && (g.mode !== "ship" || !reset.kept.has(g.id))) return false;
     const message = this.store.eventAt(g.threadId, g.messageSeq);

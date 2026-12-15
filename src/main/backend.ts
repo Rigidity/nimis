@@ -541,6 +541,11 @@ function anyActive(tasks: Map<string, Task> | null | undefined): boolean {
   return [...(tasks?.values() ?? [])].some((t) => t.active);
 }
 
+/** GitHub treats case and leading zeroes as insignificant. Never narrow a Hold by spelling. */
+function prIdentity(pr: string | null) {
+  return pr?.toLowerCase().replace(/#0+(?=\d)/, "#");
+}
+
 type ShipAnswers = Map<string, { seq: number; uuid: string; item: TrackedWork }>;
 
 interface PendingApproval {
@@ -5467,12 +5472,12 @@ export class Backend {
       const current = this.tracker.list();
       const holds = new Set<string>();
       const items = questions.map(q => {
-        const pr = [...snapshot, ...current].find(w => w.pr && shippingLabels(w.pr).question === q.question)?.pr;
-        if (!pr) return;
+        const pr = /^Ship (.+)\?$/.exec(q.question)?.[1];
+        if (!pr || !parseGitHubRef(pr)) return;
         const expected = shippingQuestion(pr);
         if (q.multiSelect || q.header !== expected.header || JSON.stringify(q.options) !== JSON.stringify(expected.options)) return;
         const labels = shippingLabels(pr);
-        const matches = (w: TrackedWork) => w.pr?.toLowerCase() === pr.toLowerCase();
+        const matches = (w: TrackedWork) => prIdentity(w.pr) === prIdentity(pr);
         if (checked[q.question] === labels.hold) {
           // A Hold applies to the entire PR, even when duplicate items make a grant ambiguous.
           for (const w of current.filter(matches)) holds.add(w.id);
@@ -6766,7 +6771,7 @@ export class Backend {
   grantWorkMode(assistantId: string, id: string, mode: GrantMode, words: string): TrackedWork {
     const answer = this.shipAnswers.get(assistantId)?.get(id);
     if (answer && this.inTurn(assistantId) && mode === "ship" && answer.item.pr && words === shippingLabels(answer.item.pr).ship) {
-      const current = this.tracker.list().filter(w => w.pr?.toLowerCase() === answer.item.pr?.toLowerCase());
+      const current = this.tracker.list().filter(w => prIdentity(w.pr) === prIdentity(answer.item.pr));
       if (current.length !== 1 || JSON.stringify(current[0]) !== JSON.stringify(answer.item)) throw new Error("Tracked work changed. Ask again.");
       return this.tracker.grant(id, mode, { threadId: assistantId, messageId: answer.uuid, answerSeq: answer.seq });
     }

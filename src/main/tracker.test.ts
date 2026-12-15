@@ -471,11 +471,13 @@ describe("modes the user grants tracked work", () => {
     await t.backend.sendQueuedMessage(t.store.listQueue(t.assistant.id)[0].id, "steer");
     expect(() => grant(a.id)).toThrow();
     await waitFor(() => t.statusOf(t.assistant.id) === "idle", "steered");
-    const uuid = await answer("Ship acme/app#267");
+    const uuid = await answer("Ship acme/app#267", "shipping question", "Ship acme/app#268");
     expect(() => grant(b.id)).toThrow();
-    expect(() => grant(b.id, "Ship acme/app#268")).toThrow();
     const g = grant(a.id).grant!;
     expect(t.item(a.id).grant).toMatchObject({ messageId: uuid, quote: "Ship acme/app#267", inReplyTo: "Ship acme/app#267?" });
+    expect(grant(b.id, "Ship acme/app#268").grant).toMatchObject({
+      messageId: uuid, quote: "Ship acme/app#268", inReplyTo: "Ship acme/app#268?",
+    });
     expect(t.backend.tracker.verify({ ...g, workId: b.id })).toBe(false);
     expect(t.backend.tracker.verify({ ...g, quote: "Ship acme/app#268" })).toBe(false);
     await waitFor(() => t.statusOf(t.assistant.id) === "idle", "answered");
@@ -483,7 +485,7 @@ describe("modes the user grants tracked work", () => {
     await t.backend.startNewSession(t.assistant.id);
     await waitFor(() => t.eventKinds(t.assistant.id).includes("new-session") && t.statusOf(t.assistant.id) === "idle", "reset");
     expect(t.item(a.id).grant).toEqual(g);
-    expect(t.item(b.id).grant).toBeNull();
+    expect(t.item(b.id).mode).toBe("ship");
     await t.track({ title: "Duplicate", nextStep: "Review", pr: "acme/app#267" });
     await answer("Hold acme/app#267");
     expect(t.item(a.id).grant).toBeNull();
@@ -492,6 +494,34 @@ describe("modes the user grants tracked work", () => {
     await answer("Hold acme/app#267", "shipping question", "Ship acme/app#268");
     expect(() => grant(b.id, "Ship acme/app#268")).toThrow();
     expect(t.item(b.id).mode).toBe("walkthrough");
+    t.backend.shutdown();
+  });
+
+  it("rejects changes during a question and applies Holds across PR spellings", async () => {
+    const t = await setup();
+    const a = await t.track({ title: "A", nextStep: "Review", pr: "acme/app#267" });
+    const b = await t.track({ title: "B", nextStep: "Review", pr: "acme/app#268" });
+    t.backend.sendUserMessage(t.assistant.id, "shipping question");
+    await waitFor(() => !!t.backend.pendingApprovals().length, "question");
+    await t.track({ id: a.id, title: "Changed scope" });
+    await t.track({ title: "Duplicate", nextStep: "Review", pr: "Acme/app#0268" });
+    t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, {
+      "Ship acme/app#267?": "Ship acme/app#267", "Ship acme/app#268?": "Ship acme/app#268",
+    });
+    for (const item of [a, b]) {
+      expect(() => t.backend.grantWorkMode(t.assistant.id, item.id, "ship", `Ship ${item.pr}`)).toThrow(/changed/);
+      expect(t.item(item.id).grant).toBeNull();
+    }
+    await waitFor(() => t.statusOf(t.assistant.id) === "idle", "answered");
+    await t.track({ id: a.id, pr: "Acme/App#267" });
+    await t.ask("grant ship");
+    expect(t.backend.tracker.list().every(w => w.mode === "ship")).toBe(true);
+    t.backend.sendUserMessage(t.assistant.id, "shipping question");
+    await waitFor(() => !!t.backend.pendingApprovals().length, "hold question");
+    t.backend.answerQuestion(t.backend.pendingApprovals()[0].id, {
+      "Ship acme/app#267?": "Hold acme/app#267", "Ship acme/app#268?": "Hold acme/app#268",
+    });
+    expect(t.backend.tracker.list().every(w => w.grant === null)).toBe(true);
     t.backend.shutdown();
   });
 
