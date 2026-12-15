@@ -252,7 +252,12 @@ export class Tracker {
     if (match.workId !== undefined && !this.get(match.workId)) {
       throw new Error(`No tracked work has the id "${match.workId}". list_work shows them.`);
     }
-    const ended = this.store.endGrants({ ...match, owner: this.owner }, this.host.now(), reason, messageId);
+    // Explicit shipping holds already marked the queue on receipt. Ending a
+    // grant when the owner processes that hold must spare newer instructions.
+    const owner = this.ownerId();
+    const source = messageId && owner ? this.store.userMessage(owner, messageId) : undefined;
+    const queuedAtReceipt = !!source?.fromUser && holdsPrWork(source.text);
+    const ended = this.store.endGrants({ ...match, owner: this.owner, queuedAtReceipt }, this.host.now(), reason, messageId);
     if (ended.length) this.host.changed();
     return ended;
   }

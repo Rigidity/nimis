@@ -571,6 +571,8 @@ export const MIGRATIONS = [
    UPDATE threads SET grants_after = coalesce((SELECT max(seq) FROM events WHERE thread_id = threads.id), 0)
      WHERE assistant = 0;
    ALTER TABLE queued_messages ADD COLUMN blocked_grant TEXT;
+   -- Old queues can have been reordered across a Hold before the upgrade.
+   UPDATE queued_messages SET blocked_grant = 'ship' WHERE from_user = 1;
    ALTER TABLE queued_messages ADD COLUMN direct_edit INTEGER NOT NULL DEFAULT 0;
    -- Before this migration, editing even just an attachment on a delegated message
    -- set from_user outside the assistant. Preserve direct routing without granting authority.
@@ -1996,15 +1998,15 @@ export class Store {
    * Ends the active grants that match (all of them with no filter), saying why. Returns those it ended.
    * An ended grant is never active again: only a new message from the user gives a new one.
    */
-  endGrants(match: { owner?: string | null; workId?: string; mode?: GrantMode; id?: string }, at: number, reason: string, messageId: string | null = null): WorkGrant[] {
+  endGrants(match: { queuedAtReceipt?: boolean; owner?: string | null; workId?: string; mode?: GrantMode; id?: string }, at: number, reason: string, messageId: string | null = null): WorkGrant[] {
     // A withdrawal also invalidates later instructions already in flight. Queued
     // messages have no event sequence yet, but keep their UUID through dispatch.
     const rows = this.db.prepare(`UPDATE work_grants SET ended_at = ?1, end_reason = ?2, end_message_id = ?3,
         ended_through = (SELECT max(seq) FROM events WHERE thread_id = work_grants.thread_id),
-        ended_queue = (SELECT json_group_array(id) FROM queued_messages WHERE thread_id = work_grants.thread_id AND from_user = 1)
+        ended_queue = CASE WHEN ?9 AND mode = 'ship' THEN NULL ELSE (SELECT json_group_array(id) FROM queued_messages WHERE thread_id = work_grants.thread_id AND from_user = 1) END
       WHERE ended_at IS NULL AND (?4 IS NULL OR work_id = ?4) AND (?5 IS NULL OR mode = ?5) AND (?6 IS NULL OR id = ?6)
         AND (?7 OR work_id IN (SELECT id FROM tracked_work WHERE owner_id IS ?8)) RETURNING *`)
-      .all(at, reason, messageId, match.workId ?? null, match.mode ?? null, match.id ?? null, Number(match.owner === undefined), match.owner ?? null) as Row[];
+      .all(at, reason, messageId, match.workId ?? null, match.mode ?? null, match.id ?? null, Number(match.owner === undefined), match.owner ?? null, Number(!!match.queuedAtReceipt)) as Row[];
     return rows.map(toGrant);
   }
 

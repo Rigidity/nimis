@@ -428,6 +428,21 @@ it("accepts a fresh instruction queued after a stop has been received", async ()
   t.backend.shutdown();
 });
 
+it("accepts newer queued consent when processing a stop ends a live grant", async () => {
+  const t = await setup();
+  const id = t.assistant.id;
+  const item = await t.track({ title: "docs", nextStep: "review" });
+  await t.ask("grant ship");
+  const first = t.item(item.id).grant!;
+  t.backend.sendUserMessage(id, "slow");
+  t.backend.sendUserMessage(id, "stop shipping");
+  t.backend.sendUserMessage(id, "grant ship again");
+  await waitFor(() => !t.store.listQueue(id).length && t.statusOf(id) === "idle", "queue drained");
+  expect(t.store.getGrant(first.id)?.endedAt).not.toBeNull();
+  expect(t.item(item.id).grant?.quote).toBe("grant ship again");
+  t.backend.shutdown();
+});
+
 it.each([false, true])("keeps an explicit shipping hold after restart (hold already answered %s)", async answered => {
   const t = await setup();
   const id = t.worker.id;
@@ -586,12 +601,21 @@ it("upgrades populated assistant work and deletes only the ordinary owner's list
     INSERT INTO work_grants (id, work_id, mode, thread_id, message_id, message_seq, quote, granted_at)
     VALUES ('grant', 'docs', 'ship', 'assistant', 'direct', 1, 'ship docs', 1)`);
   legacy.appendEvent(owner, { kind: "user", uuid: crypto.randomUUID(), text: "slow ship docs", fromUser: true });
+  for (const [id, text] of [["old-ship", "slow ship docs"], ["later-hold", "hold shipping"]]) {
+    legacy.enqueue({ id, threadId: "assistant", text, fromUser: true, attachments: [], createdAt: Date.now() });
+  }
+  legacy.reorderQueue("assistant", ["later-hold", "old-ship"]);
   legacy.enqueue({ id: "legacy-edit", threadId: owner, text: "old", fromUser: true, attachments: [], createdAt: Date.now() });
   db.close();
   const { backend, store } = await makeBackend(dir);
   expect(store.getQueued("legacy-edit")).toMatchObject({ directEdit: true });
   expect(store.getQueued("legacy-edit")?.fromUser).toBeFalsy();
   store.dequeue("legacy-edit");
+  for (const m of store.listQueue("assistant")) {
+    store.beginQueuedTurn("assistant", { kind: "user", uuid: m.id, text: m.text, fromUser: true });
+  }
+  expect(store.userMessage("assistant", "old-ship")?.blockedGrant).toBe("ship");
+  store.updateThread("assistant", { status: "idle" });
   await backend.resumeInterrupted();
   const tracker = backend.trackerFor(owner);
   expect(tracker.list()).toEqual([]);
