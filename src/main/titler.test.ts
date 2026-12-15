@@ -137,6 +137,12 @@ describe("automatic titles", () => {
     expect(fitTitle("x".repeat(81))).toBeNull();
   });
 
+  it("skips numbered list markers and rejects standalone fragments", () => {
+    expect(promptTitle("1. Fix login redirects\n2. Add tests")).toBe("Fix login redirects");
+    expect(fitTitle("when")).toBeNull();
+    expect(promptTitle("when")).toBe("when");
+  });
+
   it("marks long prompt previews and preserves graphemes", () => {
     expect(promptTitle("Show finished threads across " + "x".repeat(80))).toBe("Show finished threads…");
     const prefix = "x".repeat(78);

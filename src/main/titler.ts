@@ -85,7 +85,7 @@ const TITLE_CHARS = 80;
 const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
 
 // Only flag standalone connectors. A path or identifier like "send-to" can end in one.
-const dangling = /(?:\s+(?:a|an|the|to|across|when|while|because|if|and|or|of|for|from|with|without|into|between|through|after|before|during|using|via))+[.!?]*$/iu;
+const dangling = /(?:(?:^|\s+)(?:a|an|the|to|across|when|while|because|if|and|or|of|for|from|with|without|into|between|through|after|before|during|using|via))+[.!?]*$/iu;
 
 /** Suggestions and replacements must stand on their own. Never manufacture a shorter name. */
 export function fitTitle(raw: string): string | null {
@@ -96,11 +96,12 @@ export function fitTitle(raw: string): string | null {
 
 /** A prompt may be all we have. Prefer a sentence, then a clearly marked excerpt. */
 export function promptTitle(prompt: string): string {
-  const first = prompt.trim().split("\n", 1)[0].replace(/\s+/gu, " ").split(/(?<=[.!?])\s/u, 1)[0];
-  if (first.length <= TITLE_CHARS) return first.replace(dangling, "");
+  const first = prompt.trim().replace(/^\d+[.)]\s+(?=\S)/u, "").split("\n", 1)[0].replace(/\s+/gu, " ").split(/(?<=[.!?])\s/u, 1)[0];
+  if (first.length <= TITLE_CHARS) return first.replace(dangling, "") || first;
   const space = first.lastIndexOf(" ", TITLE_CHARS - 1);
   if (space > first.indexOf(" ")) {
-    return first.slice(0, space).replace(dangling, "") + "…";
+    const excerpt = first.slice(0, space).replace(dangling, "");
+    if (excerpt) return excerpt + "…";
   }
   // Keep useful context even for oversized identifiers, without splitting a grapheme.
   let prefix = "";

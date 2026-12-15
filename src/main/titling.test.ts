@@ -298,6 +298,16 @@ describe("thread titles", () => {
     await settled(t, thread.id);
   });
 
+  it("falls back to the prompt for both name and branch when the model returns a fragment", async () => {
+    const s = scriptedTitler(() => "NAME: Add user thread groups to\nBRANCH: unrelated", 30);
+    const t = await makeProject({ titler: s.titler, backend: { branchNameWaitMs: 2000 } });
+    const prompt = "Fix flaky test";
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "worktree" });
+    await settled(t, thread.id);
+    expect(t.thread(thread.id)).toMatchObject({ title: prompt, titleSource: "prompt", branch: "test/fix-flaky-test" });
+    expect(t.thread(thread.id)!.worktreePath!.split("/").pop()).toBe("fix-flaky-test");
+  });
+
   it("names the branch with the title model's shorter branch name, and gives it the length setting", async () => {
     const s = scriptedTitler(() => "NOW: Adding a dark mode toggle.\nNAME: Add dark mode toggle to settings\nBRANCH: dark-mode", 300);
     const t = await makeProject({ titler: s.titler });
@@ -351,13 +361,13 @@ describe("thread titles", () => {
   });
 
   it("waits for a name the user asked for during the wait, not the one it replaced", async () => {
-    const s = scriptedTitler((_ctx, n) => (n === 1 ? "First try" : "Asked for"), 300);
+    const s = scriptedTitler((_ctx, n) => (n === 1 ? "First try" : "Requested name"), 300);
     const t = await makeProject({ titler: s.titler, backend: { branchNameWaitMs: 2000 } });
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "placeholder words", workspace: "worktree" });
     await waitFor(() => t.backend.titlingThreads().includes(thread.id), "naming to start");
     await t.backend.renameThread(thread.id, "");
     await waitFor(() => t.thread(thread.id)!.branch !== null, "the worktree");
-    expect(t.thread(thread.id)!.branch).toBe("test/asked-for");
+    expect(t.thread(thread.id)!.branch).toBe("test/requested-name");
     await settled(t, thread.id);
   });
 
@@ -652,7 +662,7 @@ describe("thread titles", () => {
 
     it("skips threads settled or renamed while they wait, and doesn't count one cancelled mid-call", async () => {
       const g = gatedTitler();
-      const { t, threads } = await bulkProject(g.titler, ["a", "b", "c", "d", "e"]);
+      const { t, threads } = await bulkProject(g.titler, ["alpha", "b", "c", "d", "e"]);
       const run = t.backend.regenerateOpenTitles();
       await waitFor(() => g.inFlight() === 3, "three calls to start");
       const [first] = threads.filter((th) => g.asked.includes(th.title));
@@ -670,7 +680,7 @@ describe("thread titles", () => {
 
     it("a second call joins the run going rather than starting another", async () => {
       const g = gatedTitler();
-      const { t } = await bulkProject(g.titler, ["a", "b", "c", "d"]);
+      const { t } = await bulkProject(g.titler, ["alpha", "b", "c", "d"]);
       const first = t.backend.regenerateOpenTitles();
       await waitFor(() => g.inFlight() === 3, "three calls to start");
       const second = t.backend.regenerateOpenTitles();
@@ -683,7 +693,7 @@ describe("thread titles", () => {
 
     it("leaves a thread already being named to that call", async () => {
       const g = gatedTitler();
-      const { t, threads } = await bulkProject(g.titler, ["a", "b"]);
+      const { t, threads } = await bulkProject(g.titler, ["alpha", "b"]);
       const single = t.backend.regenerateTitle(threads[0].id);
       await waitFor(() => g.inFlight() === 1, "the single call to start");
       const run = t.backend.regenerateOpenTitles();
@@ -691,13 +701,13 @@ describe("thread titles", () => {
       g.release();
       expect(await run).toEqual({ renamed: 1, failed: 0, error: null });
       await single;
-      expect(g.asked.sort()).toEqual(["a", "b"]);
-      expect(t.thread(threads[0].id)!.title).toBe("Renamed a");
+      expect(g.asked.sort()).toEqual(["alpha", "b"]);
+      expect(t.thread(threads[0].id)!.title).toBe("Renamed alpha");
     });
 
     it("stops starting calls when nimis quits", async () => {
       const g = gatedTitler();
-      const { t } = await bulkProject(g.titler, ["a", "b", "c", "d", "e"]);
+      const { t } = await bulkProject(g.titler, ["alpha", "b", "c", "d", "e"]);
       const run = t.backend.regenerateOpenTitles();
       await waitFor(() => g.inFlight() === 3, "three calls to start");
       t.backend.shutdown();
