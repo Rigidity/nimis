@@ -279,7 +279,10 @@ describe("Backend changes", () => {
     await expect(t.backend.reviewList(thread.id, "a/b#1")).rejects.toThrow();
     commit(cwd, request.path, "first\n");
     commit(cwd, request.path, "second\n");
-    const [head] = await t.backend.reviewCommits(thread.id);
+    sh(cwd, "config", "log.showSignature", "true");
+    const history = await t.backend.reviewCommits(thread.id);
+    expect(history.map((c) => c.sha)).toEqual([sh(cwd, "rev-parse", "HEAD"), sh(cwd, "rev-parse", "HEAD^")]);
+    const [head] = history;
     expect((await t.backend.reviewList(thread.id, head.sha)).files[0].path).toBe(request.path);
     expect(await t.backend.reviewFile(thread.id, { source: head.sha, path: request.path })).toMatchObject({ before: "first\n", after: "second\n" });
     expect(await t.backend.reviewFile(thread.id, { source: "committed", path: request.path })).toMatchObject({ before: "", after: "second\n" });

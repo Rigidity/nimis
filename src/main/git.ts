@@ -724,7 +724,7 @@ export async function unchangedWorker(repo: string, path: string, branch: string
 
 // Pin both ends before reading blobs. A later checkout can't mix revisions within a file.
 export async function reviewHistory(cwd: string, base: string) {
-  const log = await gitOutput(cwd, ["log", "--format=%H %s", base + "..HEAD", "--"]);
+  const log = await gitOutput(cwd, ["log", "--no-show-signature", "--format=%H %s", base + "..HEAD", "--"]);
   return log
     .split("\n")
     .filter(Boolean)
