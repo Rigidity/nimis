@@ -1,7 +1,8 @@
+import { notificationOrigin } from "@shared/notificationOrigin";
 import { AssistantUpdatesCard } from "./AssistantUpdates";
 import { CodexModels, useModelDiscovery, useCodexModels } from "./codexModels";
-import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FileText, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Inbox, ListChecks, MessageSquare, MessageSquarePlus, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, Volume2, X } from "lucide-react";
-import { type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Inbox, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { createContext, type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { FileUIPart } from "ai";
 import {
@@ -105,7 +106,9 @@ import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs"
 import { ancestorIds, descendants, nestThreads, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachedFile } from "./Attachments";
 import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, composerUploads, useHasAttachments, useSendGuard } from "./ComposerAttachments";
-import { changedSettings, hasUnsavedSettings } from "./settingsDraft";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { Autosave, useEdits } from "./settingsDraft";
+import { AutosaveStatus } from "./AutosaveStatus";
 import { addSnoozeLength } from "./snoozeLengths";
 import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow, SettingWarning } from "./FormParts";
 import { SchedulesView } from "./Schedules";
@@ -130,7 +133,7 @@ import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
 import { voiceShortcutLabel } from "./voice";
 import { insertIntoDraft, useSpeechState, VoiceInput } from "./VoiceInput";
 import { useInConversation, VoiceConversationControl } from "./VoiceConversation";
-import { ReadAloudBar, ReadAloudDeviceSettings, useReadAloudCleanup, useReadAloudState } from "./ReadAloud";
+import { AutoReadButton, ReadAloudBar, ReadAloudDeviceSettings, useReadAloudCleanup, useReadAloudState } from "./ReadAloud";
 import { UsageHistoryView } from "./UsageHistoryView";
 import { UsageMeter, UsageStopBanner } from "./UsageMeter";
 import { onProfilerRender } from "./perfMonitor";
@@ -539,6 +542,7 @@ function SidebarGroupToggle({
 
 /** A sidebar row's Snooze submenu: the lengths from Settings (see snoozeChoices). */
 function SnoozeSubmenu({ thread, choices, label }: { thread: Thread; choices: readonly number[]; label: string }) {
+  const editLengths = useContext(EditLengths);
   const threadId = thread.id;
   return (
     <ContextMenuSub>
@@ -552,6 +556,7 @@ function SnoozeSubmenu({ thread, choices, label }: { thread: Thread; choices: re
             {snoozeLabel(m)}
           </ContextMenuItem>
         ))}
+        <ContextMenuItem onSelect={editLengths}>Edit lengths…</ContextMenuItem>
       </ContextMenuSubContent>
     </ContextMenuSub>
   );
@@ -799,8 +804,31 @@ function Logo({ className }: { className?: string }) {
   return <img src={logoUrl} alt="" draggable={false} className={cn("size-8 shrink-0 [image-rendering:pixelated]", className)} />;
 }
 
+const EditLengths = createContext(() => {});
+const preferences = new Autosave<Settings>(showError);
+type Destination = Pick<Settings, "ntfyTopic" | "ntfyToken">;
+const destinations = new Autosave<{ pair: Destination }>(showError);
+type SyncSettings = (patch?: Partial<Settings>, base?: Partial<Settings>) => Promise<Settings>;
+
+function LengthsDialog({ settings, syncSettings, close }: { settings: Settings; syncSettings: SyncSettings; close: () => void }) {
+  const { patch } = useEdits(preferences);
+  const [text, setText] = useState("");
+  return (
+    <Dialog open onOpenChange={open => !open && close()}>
+      <DialogContent>
+        <DialogTitle>Snooze lengths</DialogTitle>
+        <DialogDescription>These choices apply to every thread on all devices.</DialogDescription>
+        <SnoozeLengths value={patch.snoozeMinutes ?? settings.snoozeMinutes} onChange={value => preferences.edit(settings, "snoozeMinutes", value, syncSettings)} text={text} onTextChange={setText} />
+        <AutosaveStatus queue={preferences} />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function App() {
-  const { projects: allProjects, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages, usage, templates, syncSettings, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
+  const [editingLengths, setEditingLengths] = useState(false);
+  const editLengths = useCallback(() => setEditingLengths(true), []);
+  const { projects: allProjects, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages, usage, templates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread, reorderProjects, reorderThreads } = useBackendState();
   const codexModels = useModelDiscovery(settings?.providers.includes("codex") ?? false);
   useReadAloudCleanup(threads, settings);
   const sidebar = useSidebarWidth();
@@ -1059,6 +1087,8 @@ export function App() {
 
   return (
     <div className="flex h-full">
+      <EditLengths.Provider value={editLengths}>
+      {editingLengths && settings && <LengthsDialog settings={settings} syncSettings={syncSettings} close={() => setEditingLengths(false)} />}
       <Profiler id="sidebar" onRender={onProfilerRender}>
       <aside
         className={cn("relative flex shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground select-none", narrow && "w-full border-r-0", narrow && showMain && "hidden")}
@@ -1159,6 +1189,7 @@ export function App() {
             </Tooltip>
           )}
         </div>
+        {!searching && threads.some(t => !t.assistant && !t.settledAt) && <RenameOpenThreadsButton />}
 
         <nav
           // Hidden rather than unmounted while searching, so the folds and drags in it are kept.
@@ -1391,7 +1422,7 @@ export function App() {
             setView({ kind: "new-thread", projectId, beadId, workspace: "worktree", request: ++newThreadRequests.current });
           }}
           settings={() => setView({ kind: "project-settings", projectId: currentProject.id })} />}
-        {view.kind === "project-settings" && currentProject && <ProjectSettings key={view.projectId} project={currentProject} threads={threads} browse={() => setView({ kind: "project-beads", projectId: currentProject.id })} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} onOpenStorage={openStorageSettings} />}
+        {view.kind === "project-settings" && currentProject && <ProjectSettings syncProject={syncProject} key={view.projectId} project={currentProject} threads={threads} browse={() => setView({ kind: "project-beads", projectId: currentProject.id })} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} onOpenStorage={openStorageSettings} />}
         {view.kind === "schedules" && settings && (
           <SchedulesView
             projects={projects}
@@ -1414,6 +1445,7 @@ export function App() {
           <SettingsView
             settings={settings}
             onPlan={Object.keys(usage).length > 0}
+            syncTemplate={syncTemplate}
             syncSettings={syncSettings}
             templates={templates}
             projects={allProjects}
@@ -1441,7 +1473,12 @@ export function App() {
         below, which reach up under the strip, would otherwise mark the usage meter a drag area again.
         On a phone it sits in the sidebar instead (above).
       */}
-      {!narrow && <div className="drag fixed inset-x-0 top-[env(safe-area-inset-top)] z-10 flex h-8 items-center justify-end gap-2 pr-[calc(0.75rem+env(safe-area-inset-right))]">{topStrip}</div>}
+      {!narrow && (
+        <div className="drag fixed inset-x-0 top-[env(safe-area-inset-top)] z-10 flex h-8 items-center justify-end gap-2 bg-background pr-[calc(0.75rem+env(safe-area-inset-right))]">
+          <span className="pointer-events-none absolute inset-y-0 left-[env(safe-area-inset-left)] -z-10 border-r bg-sidebar" style={{ width: sidebar.width }} />
+          {topStrip}
+        </div>
+      )}
 
       <PerfOverlay context={() => `${threads.filter((t) => isBusy(t.status)).length} of ${threads.length} threads working, ${view.kind} view.`} />
 
@@ -1470,6 +1507,7 @@ export function App() {
       />
       </Profiler>
       </CodexModels.Provider>
+      </EditLengths.Provider>
     </div>
   );
 }
@@ -1612,6 +1650,7 @@ const Composer = memo(function Composer({
         <PromptInputFooter className={conversing ? "max-md:flex-wrap max-md:[&>div:first-child]:min-w-16" : undefined}>
           <ComposerOptions threadId={threadId} permissionMode={permissionMode} effort={effort} />
           <div className="flex shrink-0 items-center gap-1">
+            {readAloud && !conversing && <AutoReadButton />}
             {assistant && voice && <VoiceConversationControl threadId={threadId} busy={busy} waiting={waiting} readAloud={readAloud} disabled={!canSend} />}
             <VoiceInput assistant={assistant} enabled={voice && !conversing} disabled={!canSend || guard.sending} context={{ threadId }} onText={insertIntoDraft(textareaRef, draft, setDraft)} />
             <SnippetMenu snippets={snippets} onPick={insertSnippet} returnFocus={focusComposer} disabled={!canSend || guard.sending} />
@@ -2202,6 +2241,7 @@ function ThreadMenu({
   onStorage: () => void;
   triggerRef: RefObject<HTMLButtonElement | null>;
 }) {
+  const editLengths = useContext(EditLengths);
   // Rename and Delete put the focus in a field or a dialog, so they wait until the menu has handed
   // the focus back to its button; otherwise the menu would take it back from them as it closed.
   const afterClose = useRef<(() => void) | null>(null);
@@ -2258,6 +2298,7 @@ function ThreadMenu({
                     {snoozeLabel(m)}
                   </DropdownMenuItem>
                 ))}
+                <DropdownMenuItem onSelect={editLengths}>Edit lengths…</DropdownMenuItem>
               </DropdownMenuSubContent>
             </DropdownMenuSub>
           ) : (
@@ -2548,19 +2589,8 @@ function Kbd({ children }: { children: ReactNode }) {
   return <kbd className="rounded border border-b-2 px-1 font-sans text-[11px]">{children}</kbd>;
 }
 
-function useFlash(): [boolean, () => void] {
-  const [on, setOn] = useState(false);
-  return [
-    on,
-    () => {
-      setOn(true);
-      setTimeout(() => setOn(false), 1500);
-    },
-  ];
-}
-
 /**
- * The run renaming every open thread, kept outside the component so leaving Settings and coming back
+ * The run renaming every open thread, kept outside the component so leaving the thread list and coming back
  * still shows it going. Its result is reported once, by whoever started it.
  */
 let renamingOpenThreads: Promise<unknown> | null = null;
@@ -2590,22 +2620,17 @@ function RenameOpenThreadsButton() {
     if (renamingOpenThreads) follow(renamingOpenThreads);
   }, []);
   return (
-    <Button variant="outline" onClick={() => follow(renameOpenThreads())} disabled={running}>
-      <Sparkles /> {running ? "Renaming…" : "Rename now"}
+    <Button variant="ghost" size="xs" className="mx-2 self-start text-muted-foreground" title="Regenerate names for all open threads. Names you set are kept." onClick={() => follow(renameOpenThreads())} disabled={running}>
+      <Sparkles /> {running ? "Renaming…" : "Rename open threads"}
     </Button>
   );
 }
 
-function SaveBar({ saved, onSave }: { saved: boolean; onSave: () => void }) {
-  return (
-    <div className="flex items-center justify-end gap-2.5">
-      {saved && <span className="text-xs text-success">Saved</span>}
-      <Button onClick={onSave}>Save changes</Button>
-    </div>
-  );
-}
+const projectEdits = new Map<string, Autosave<Project>>();
+
 
 function ProjectSettings({
+  syncProject,
   project,
   threads,
   browse,
@@ -2617,33 +2642,30 @@ function ProjectSettings({
   browse: () => void;
   onOpenThread: (threadId: string) => void;
   onOpenStorage: () => void;
+  syncProject: (id: string, change: Partial<Project>) => Promise<void>;
 }) {
-  const [name, setName] = useState(project.name);
-  // An unrelated save must not undo a permission change from another window.
-  const [pendingBeads, setPendingBeads] = useState<Project["beads"]>();
-  const [script, setScript] = useState(project.setupScript);
-  const [saved, flash] = useFlash();
+  const [queue] = useState(() => {
+    if (!projectEdits.has(project.id)) projectEdits.set(project.id, new Autosave<Project>(showError));
+    return projectEdits.get(project.id)!;
+  });
+  const { patch } = useEdits(queue);
+  useEffect(() => queue.flush, [queue]);
+  const set = <K extends "name" | "beads" | "setupScript">(key: K, value: Project[K]) =>
+    queue.edit(project, key, value, async change => {
+      if (change.name !== undefined && !change.name.trim()) throw new Error("Enter a project name.");
+      await syncProject(project.id, change);
+    }, key, key === "setupScript" ? null : 350);
   const [removing, setRemoving] = useState(false);
-
-  const save = async () => {
-    try {
-      await window.nimis.updateProject(project.id, { name, setupScript: script, ...(pendingBeads && { beads: pendingBeads }) });
-      setPendingBeads(current => current === pendingBeads ? undefined : current);
-      flash();
-    } catch (err) {
-      showError(err);
-    }
-  };
 
   return (
     <FormPage title={project.name} subtitle={<span className="font-mono text-xs">{project.path}</span>}>
       <Card className="gap-0 py-0">
         <SettingRow id="project-name" title="Name" description="Shown in the sidebar.">
-          <Input id="project-name" value={name} onChange={(e) => setName(e.target.value)} />
+          <Input id="project-name" value={patch.name ?? project.name} onChange={(e) => set("name", e.target.value)} />
         </SettingRow>
         <SettingRow id="beads" title="Beads tasks" stacked
           description="Use bd in this trusted project folder across all worktrees. Read only allows local thread links. Read and write also lets agents create, claim, close and edit dependencies. Start a new session for new tools.">
-          <OptionSelect id="beads" label="Beads access" value={pendingBeads ?? project.beads ?? "off"} onChange={setPendingBeads}
+          <OptionSelect id="beads" label="Beads access" value={patch.beads ?? project.beads ?? "off"} onChange={value => set("beads", value)}
             options={[{ value: "off", label: "Off" }, { value: "read", label: "Read only" }, { value: "write", label: "Read and write" }]} />
           <BeadSetupPanel project={project} browse={browse} />
         </SettingRow>
@@ -2664,15 +2686,16 @@ function ProjectSettings({
         >
           <Textarea
             id="setup-script"
+            onBlur={queue.flush}
             rows={6}
             className="font-mono text-xs"
             placeholder={'pnpm install\ncp "$NIMIS_PROJECT_ROOT/.env" .'}
-            value={script}
-            onChange={(e) => setScript(e.target.value)}
+            value={patch.setupScript ?? project.setupScript}
+            onChange={(e) => set("setupScript", e.target.value)}
           />
         </SettingRow>
       </Card>
-      <SaveBar saved={saved} onSave={save} />
+      <AutosaveStatus queue={queue} />
 
       <ProjectStorageCard project={project} threads={threads} onOpenThread={onOpenThread} onOpenStorage={onOpenStorage} />
 
@@ -2708,29 +2731,27 @@ function ProjectSettings({
 
 /** The parts of the Settings page, in the order its side menu lists them. */
 const SETTINGS_SECTIONS = [
-  { id: "general", label: "General", icon: SlidersHorizontal, description: "Where worktrees go and what opens them." },
-  { id: "assistant", label: "Assistant", icon: Sparkles, description: "One long-lived thread to talk to, which hands work to other threads and follows them." },
-  { id: "new-threads", label: "New threads", icon: MessageSquarePlus, description: "What new threads start with. Each thread can change them." },
-  { id: "threads", label: "Threads", icon: MessagesSquare, description: "Tool calls, naming, snoozing and cleanup." },
-  { id: "github", label: "GitHub & Jira", icon: GitPullRequest, description: "Linking threads to issues, PRs and tickets, and following up on them." },
-  { id: "notifications", label: "Notifications", icon: Bell, description: "When a thread needs you, and the assistant's notifications to your phone." },
+  { id: "general", label: "General", icon: SlidersHorizontal, description: "Startup, worktrees, apps, storage and maintenance." },
+  { id: "threads", label: "Threads", icon: MessagesSquare, description: "Defaults, appearance, naming, cleanup and templates." },
+  { id: "assistant", label: "Assistant", icon: Sparkles, description: "Preferences, memory, updates and handoffs." },
+  { id: "voice", label: "Voice", icon: Mic, description: "Voice input, read aloud, hands-free conversations and Siri." },
+  { id: "notifications", label: "Notifications", icon: Bell, description: "Desktop alerts, phone notifications, quiet hours and alarms." },
+  { id: "github", label: "Integrations", icon: GitPullRequest, description: "GitHub, PR automation and Jira." },
   { id: "usage", label: "Usage", icon: Gauge, description: "Plan limits, and where usage went." },
-  { id: "voice", label: "Voice input", icon: Mic, description: "Talk into the composer. Transcribed on this computer; recordings never leave it." },
-  { id: "read-aloud", label: "Read aloud", icon: Volume2, description: "Hear replies, on this computer or your phone. Speech is synthesized on this computer." },
-  { id: "templates", label: "Templates", icon: FileText, description: "Prompts to start threads from, and snippets to insert into replies. Saved as you change them." },
-  { id: "disk", label: "Storage", icon: HardDrive, description: "What Nimis keeps on disk, and the worktrees you can remove to free space." },
   { id: "remote-access", label: "Remote access", icon: Smartphone, description: "Use Nimis from your phone or another computer. Changes apply at once." },
 ] as const;
 
-export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]["id"];
+export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]["id"] | "new-threads" | "templates" | "disk" | "read-aloud";
+
+function Heading({ children, id }: { children: string; id?: string }) {
+  return <h3 id={id} className="mt-2 scroll-mt-14 text-sm font-semibold">{children}</h3>;
+}
 
 function ReReviewSettings({ threads }: { threads: Thread[] }) {
   const rules = reReviewRules(threads);
+  if (!rules.length) return null;
   return (
-    <SettingRow title="Re-review on push" description={rules.length > 0 && "Disabling a rule takes effect immediately."} stacked>
-      {rules.length === 0 ? (
-        <p className="text-xs text-muted-foreground">No re-reviews enabled. Turn this on from a PR a thread is reviewing.</p>
-      ) : (
+    <SettingRow title="Re-review on push" description="Disabling a rule takes effect immediately." stacked>
         <ul className="divide-y">
           {rules.map(({ reviewer, settled, link, head }) => (
             <li key={link.id} className="flex items-center gap-3 py-2 first:pt-0 last:pb-0">
@@ -2755,7 +2776,6 @@ function ReReviewSettings({ threads }: { threads: Thread[] }) {
             </li>
           ))}
         </ul>
-      )}
     </SettingRow>
   );
 }
@@ -2768,6 +2788,7 @@ function SettingsView({
   settings,
   onPlan,
   syncSettings,
+  syncTemplate,
   templates,
   projects,
   threads,
@@ -2780,7 +2801,8 @@ function SettingsView({
   threads: Thread[];
   settings: Settings;
   onPlan: boolean;
-  syncSettings: (patch?: Partial<Settings>) => Promise<Settings>;
+  syncSettings: SyncSettings;
+  syncTemplate: ReturnType<typeof useBackendState>["syncTemplate"];
   templates: PromptTemplate[];
   projects: Project[];
   /** The section to show, from the view; none shows General, or on a phone the list of sections. */
@@ -2790,87 +2812,41 @@ function SettingsView({
   onOpenProject: (projectId: string) => void;
   onOpenUsageHistory: () => void;
 }) {
-  const [draft, setDraft] = useState(settings);
-  /**
-   * The settings the draft was taken from. Changes are worked out against these rather than the
-   * latest `settings`, so one nimis changed meanwhile (the Jira site, say) isn't counted as the
-   * user's, or put back by Save.
-   */
-  const [base, setBase] = useState(settings);
-  /** A snooze length typed but not added yet; Save adds it. */
-  const [snoozeText, setSnoozeText] = useState("");
-  const [saved, flash] = useFlash();
+  const { patch, pending, errors } = useEdits(preferences);
+  const draft = { ...settings, ...patch };
+  // Keep the destination shown when typing began, even on a live refresh.
+  // Compare and write the pair together. A stale edit needs explicit recovery.
+  const phone = useEdits(destinations);
+  const pair = { ntfyTopic: settings.ntfyTopic, ntfyToken: settings.ntfyToken };
+  const destination = phone.patch.pair ?? pair;
+  const editDestination = (next: Destination) => {
+    destinations.edit({ pair }, "pair", next, (value, base) => syncSettings(value.pair, base.pair), "pair", null);
+  };
+  useEffect(() => destinations.flush, [section]);
+  const set = <K extends keyof Settings>(key: K, value: Settings[K]) => {
+    const group = key === "editorCommand" ? "editor" : key === "terminalCommand" ? "terminal"
+      : ["providers", "defaultModel", "utilityModel"].includes(key) ? "models" : key;
+    // Never activate a half-typed command, notification destination or token.
+    const leaveField = ["editorCommand", "terminalCommand", "jiraSite", "worktreesDir"].includes(key);
+    preferences.edit(settings, key, value, async (patch, base) => {
+      if (patch.worktreesDir !== undefined && !patch.worktreesDir.trim()) throw new Error("Enter a worktrees folder.");
+      await syncSettings(patch, base);
+    }, group, leaveField ? null : typeof value === "string" ? 400 : 0);
+  };
   const narrow = useNarrow();
   const scroller = useRef<HTMLDivElement>(null);
-  const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setDraft((d) => ({ ...d, [key]: value }));
-  /** To warn when voice input can't work: whisper.cpp isn't installed. */
   const speech = useSpeechState();
-  /** To say why reading aloud fails. */
   const readAloud = useReadAloudState();
-
-  /** The section shown. On a phone, none at first: the page is a list of them to pick from, like a phone's settings app. */
-  const active: SettingsSection | null = section ?? (narrow ? null : "general");
-
-  useEffect(() => {
-    scroller.current?.scrollTo({ top: 0 });
-  }, [active]);
-
-  // nimis may have filled in a setting since the app loaded them (the Jira site, say).
-  useEffect(() => {
-    void syncSettings().then((latest) => {
-      // Keep edits made while opening Settings. The live switch is reconciled
-      // separately below, since its saved value may already be newer.
-      setDraft((current) => ({ ...latest, ...changedSettings(current, base), loadRemoteImages: current.loadRemoteImages }));
-      setBase((current) => ({ ...latest, loadRemoteImages: current.loadRemoteImages }));
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the page opens
-  }, []);
-
-  // Keep a clean checkbox in sync when another device changes the shared policy.
-  useEffect(() => {
-    if (draft.loadRemoteImages !== base.loadRemoteImages || base.loadRemoteImages === settings.loadRemoteImages) return;
-    setBase((current) => ({ ...current, loadRemoteImages: settings.loadRemoteImages }));
-    setDraft((current) => ({ ...current, loadRemoteImages: settings.loadRemoteImages }));
-  }, [settings.loadRemoteImages, base.loadRemoteImages, draft.loadRemoteImages]);
-
-  /** Changes not saved yet, wherever on the page they were made. */
-  const dirty = hasUnsavedSettings(draft, base, snoozeText);
   const hours = draft.phoneQuietHours;
   const invalidHours = hours.enabled && (!hours.start || !hours.end || hours.start === hours.end);
-
-  const save = async () => {
-    if (invalidHours) {
-      onSection("notifications");
-      requestAnimationFrame(() => scroller.current?.querySelector<HTMLInputElement>('input[type="time"]')?.focus());
-      return;
-    }
-    let toSave = draft;
-    // A length typed and not added is meant to be saved too; one that won't do stops the save.
-    if (snoozeText.trim()) {
-      const added = addSnoozeLength(draft.snoozeMinutes, snoozeText);
-      if ("problem" in added && !/already there/.test(added.problem)) {
-        onSection("threads");
-        return showError(added.problem);
-      }
-      if ("lengths" in added) toSave = { ...draft, snoozeMinutes: added.lengths };
-      setSnoozeText("");
-    }
-    try {
-      const latest = await syncSettings(changedSettings(toSave, base));
-      // Shows what was stored, such as the Jira site as nimis normalized it.
-      setDraft(latest);
-      setBase(latest);
-      flash();
-    } catch (err) {
-      showError(err);
-    }
-  };
-
-  const discard = () => {
-    setDraft(settings);
-    setBase(settings);
-    setSnoozeText("");
-  };
+  const active = section === "templates" || section === "new-threads" ? "threads" : section === "disk" ? "general"
+    : section === "read-aloud" ? "voice" : section ?? (narrow ? null : "general");
+  useEffect(() => {
+    scroller.current?.scrollTo({ top: 0 });
+    if (section) scroller.current?.querySelector('#section-' + section)?.scrollIntoView();
+  }, [section, active]);
+  useEffect(() => { void syncSettings().catch(showError); }, []);
+  useEffect(() => preferences.flush, [active]);
 
   const current = SETTINGS_SECTIONS.find((s) => s.id === active);
 
@@ -2880,6 +2856,7 @@ function SettingsView({
       case "general":
         return (
           <>
+            <Heading>Workspace and startup</Heading>
             <Card className="gap-0 py-0">
               <SettingRow id="branch-prefix" title="Branch prefix" description="Starts the name of the branch each worktree gets.">
                 <Input id="branch-prefix" className="font-mono text-xs" value={draft.branchPrefix} onChange={(e) => set("branchPrefix", e.target.value)} />
@@ -2904,6 +2881,9 @@ function SettingsView({
                 <Checkbox id="resume-on-launch" checked={draft.resumeOnLaunch} onCheckedChange={(v) => set("resumeOnLaunch", v === true)} />
               </SettingRow>
             </Card>
+            <Heading id="section-disk">Storage</Heading>
+            <StorageSettings projects={projects} threads={threads} onOpenThread={onOpenThread} onOpenProject={onOpenProject} />
+            <Heading>Maintenance</Heading>
             <Card className="gap-0 py-0">
               <SettingRow
                 title="Automatic relaunches"
@@ -2918,13 +2898,21 @@ function SettingsView({
             <RelaunchCard />
           </>
         );
-      case "new-threads":
+      case "threads":
         return (
           <>
+            <Heading id="section-new-threads">New threads</Heading>
             <ProvidersCard draft={draft} set={set} />
             <Card className="gap-0 py-0">
               <SettingRow title="Model">
                 <ModelSelect value={draft.defaultModel} onChange={(v) => set("defaultModel", v)} providers={draft.providers} />
+              </SettingRow>
+              <SettingRow
+                title="Utility model"
+                description="Names threads and generates optional headlines and spoken summaries."
+                details="A fast, cheap model is enough. On a plan, its use counts toward that provider's limits."
+              >
+                <ModelSelect label="Utility model" value={draft.utilityModel} onChange={(v) => set("utilityModel", v)} providers={draft.providers} />
               </SettingRow>
               <SettingRow title="Permissions" description="How tool calls are handled.">
                 <PermissionSelect value={draft.defaultPermissionMode} onChange={(v) => set("defaultPermissionMode", v)} />
@@ -2966,11 +2954,7 @@ function SettingsView({
                 <OptionSelect label="Safety checks in bypass mode" options={BYPASS_ASKS} value={draft.bypassAsks} onChange={(v) => set("bypassAsks", v)} />
               </SettingRow>
             </Card>
-          </>
-        );
-      case "threads":
-        return (
-          <>
+            <Heading>Appearance and naming</Heading>
             <Card className="gap-0 py-0">
               <SettingRow
                 id="load-remote-images"
@@ -2997,34 +2981,9 @@ function SettingsView({
               >
                 <Checkbox id="auto-title" checked={draft.autoTitle} onCheckedChange={(v) => set("autoTitle", v === true)} />
               </SettingRow>
-              <SettingRow
-                title="Name length"
-                description="The most words a generated name may have."
-                details="Branch names for new worktrees are shorter still. Applies the next time a thread is named."
-              >
-                <OptionSelect label="Name length" options={TITLE_LENGTHS} value={String(draft.titleMaxWords)} onChange={(v) => set("titleMaxWords", Number(v))} />
-              </SettingRow>
-              <SettingRow
-                title="Utility model"
-                description="Names threads, whichever provider they run with."
-                details="A fast, cheap model is enough. On a plan, its use counts toward that provider's limits."
-              >
-                <ModelSelect label="Utility model" value={draft.utilityModel} onChange={(v) => set("utilityModel", v)} providers={draft.providers} />
-              </SettingRow>
-              <SettingRow title="Rename open threads" description="Names every thread that isn't settled again, now. Names you set are kept.">
-                <RenameOpenThreadsButton />
-              </SettingRow>
             </Card>
+            <Heading>Cleanup and build limits</Heading>
             <Card className="gap-0 py-0">
-              <SettingRow
-                id="snooze-length"
-                title="Snooze lengths"
-                description="The choices Snooze offers."
-                details="A snoozed thread keeps working, out of the way in its project's Snoozed section. It comes back to the top when the time is up, when it needs an approval, or when you write to it."
-                stacked
-              >
-                <SnoozeLengths value={draft.snoozeMinutes} onChange={(v) => set("snoozeMinutes", v)} text={snoozeText} onTextChange={setSnoozeText} />
-              </SettingRow>
               <SettingRow
                 id="clean-up-settled"
                 title="Clean up settled threads"
@@ -3070,6 +3029,18 @@ function SettingsView({
                   value={draft.buildSlots === null ? "off" : String(draft.buildSlots)}
                   onChange={(v) => set("buildSlots", v === "off" ? null : Number(v))}
                 />
+              </SettingRow>
+            </Card>
+            <Heading id="section-templates">Templates and snippets</Heading>
+            <TemplatesSettings syncTemplate={syncTemplate} templates={templates} projects={projects.filter((p) => !p.assistant)} providers={settings.providers} />
+            <Heading>Advanced</Heading>
+            <Card className="gap-0 py-0">
+              <SettingRow
+                title="Name length"
+                description="The most words a generated name may have."
+                details="Branch names for new worktrees are shorter still. Applies the next time a thread is named."
+              >
+                <OptionSelect label="Name length" options={TITLE_LENGTHS} value={String(draft.titleMaxWords)} onChange={(v) => set("titleMaxWords", Number(v))} />
               </SettingRow>
             </Card>
           </>
@@ -3161,13 +3132,16 @@ function SettingsView({
               <AlarmTest />
             </Card>
             <PhoneNotificationsCard
-              topic={draft.ntfyTopic}
-              token={draft.ntfyToken}
+              topic={destination.ntfyTopic}
+              token={destination.ntfyToken}
               hours={hours}
               invalidHours={invalidHours}
-              onTopic={(v) => set("ntfyTopic", v)}
-              onToken={(v) => set("ntfyToken", v)}
-              onHours={(v) => set("phoneQuietHours", !v.enabled && invalidHours ? { ...base.phoneQuietHours, enabled: false } : v)}
+              onTopic={ntfyTopic => editDestination({
+                ntfyTopic,
+                ntfyToken: notificationOrigin(ntfyTopic) === notificationOrigin(destination.ntfyTopic) ? destination.ntfyToken : "",
+              })}
+              onToken={ntfyToken => editDestination({ ...destination, ntfyToken })}
+              onHours={(v) => set("phoneQuietHours", !v.enabled && invalidHours ? { ...settings.phoneQuietHours, enabled: false } : v)}
             />
           </>
         );
@@ -3179,7 +3153,7 @@ function SettingsView({
               title="Stop a provider's work near its weekly limit"
               description={
                 onPlan
-                  ? "Stops that provider's threads and starts none of its work until the limit resets. Other providers' threads carry on. If usage is already past it, work stops when you save."
+                  ? "Stops that provider's threads and starts none of its work until the limit resets. Other providers' threads carry on. If usage is already past it, work stops immediately."
                   : "Needs a subscription plan, once a thread has reported usage. An API key reports none."
               }
               details={
@@ -3205,6 +3179,8 @@ function SettingsView({
         );
       case "voice":
         return (
+          <>
+            <Heading>Voice input · All devices</Heading>
           <Card className="gap-0 py-0">
             <SettingRow
               id="voice-model"
@@ -3247,9 +3223,11 @@ function SettingsView({
               </SettingRow>
             )}
           </Card>
-        );
-      case "read-aloud":
-        return (
+            <Heading id="section-read-aloud">Read aloud and hands-free · This device</Heading>
+            {draft.readAloud ? <Card className="gap-0 py-0"><ReadAloudDeviceSettings /></Card>
+              : <p className="text-sm text-muted-foreground">Read aloud is disabled for all devices in Advanced below.</p>}
+            {threads.some(t => t.assistant) && <VoiceShortcutCard />}
+            <Heading>Advanced · All devices</Heading>
           <Card className="gap-0 py-0">
             <SettingRow
               id="read-aloud"
@@ -3274,14 +3252,9 @@ function SettingsView({
             >
               <Checkbox id="read-aloud" checked={draft.readAloud} onCheckedChange={(v) => set("readAloud", v === true)} />
             </SettingRow>
-            {/* As saved, not the draft: until it's saved, the Mac won't speak. */}
-            {settings.readAloud && <ReadAloudDeviceSettings />}
           </Card>
+          </>
         );
-      case "templates":
-        return <TemplatesSettings templates={templates} projects={projects.filter((p) => !p.assistant)} providers={settings.providers} />;
-      case "disk":
-        return <StorageSettings projects={projects} threads={threads} onOpenThread={onOpenThread} onOpenProject={onOpenProject} />;
       case "remote-access":
         return <RemoteAccessCard />;
       case "assistant": {
@@ -3291,37 +3264,17 @@ function SettingsView({
             {assistant && <TrackedWorkCard threads={threads} projects={projects} onOpenThread={onOpenThread} />}
             <AssistantCard settings={settings} assistant={assistant} home={projects.find((p) => p.assistant)?.path} onOpenThread={onOpenThread} />
             <AssistantPreferencesCard />
+            {assistant && <Card className="p-4 text-sm"><AssistantMemory showPreferences={false} openThread={onOpenThread} /></Card>}
             {assistant && (
               <AssistantUpdatesCard
                 draft={draft.assistantUpdates}
                 projects={projects}
                 onChange={(v) => set("assistantUpdates", v)}
                 quietUntil={draft.assistantUpdatesQuietUntil}
-                saveQuiet={async (until) => {
-                  const latest = await syncSettings({ assistantUpdatesQuietUntil: until });
-                  // Saved at once: only this setting, keeping the rest of the page's unsaved changes.
-                  setDraft((d) => ({ ...d, assistantUpdatesQuietUntil: latest.assistantUpdatesQuietUntil }));
-                  setBase((b) => ({ ...b, assistantUpdatesQuietUntil: latest.assistantUpdatesQuietUntil }));
-                }}
+                onQuiet={until => set("assistantUpdatesQuietUntil", until)}
               />
             )}
             <Card className="gap-0 py-0">
-              <SettingRow
-                title="Automatic handoff"
-                description="When the assistant’s context fills this far, Nimis moves it to a fresh session between turns, ahead of compaction. Worker threads stay as they are."
-                details={<p>The fresh session picks up from the assistant’s tracked work, its notes and the latest messages, quoted as they were. Modes you granted tracked work, like Ship it, carry over, along with everything you wrote since. It goes after any of the assistant’s turns, once that turn and its background work are done; messages and news waiting for it go to the fresh session. Compaction stays as the fallback if context fills during a long turn. For Claude the percentage is of the 200k tokens Claude Code compacts at, whatever the model’s window. New session still resets the conversation and ends every grant.</p>}
-              >
-                <OptionSelect
-                  label="Automatic handoff"
-                  options={[
-                    { value: "off", label: "Off" },
-                    ...[...new Set([50, 60, 70, 75, draft.assistantRotationPercent ?? 75])].sort((a, b) => a - b)
-                      .map(p => ({ value: String(p), label: `At ${p}% context` })),
-                  ]}
-                  value={String(draft.assistantRotationPercent ?? "off")}
-                  onChange={(v) => set("assistantRotationPercent", v === "off" ? null : Number(v))}
-                />
-              </SettingRow>
               <SettingRow
                 title="Nudge about quiet tracked work"
                 description="When none of a tracked item’s threads is working and nothing has moved for this long, Nimis reminds the assistant to follow it up."
@@ -3348,7 +3301,25 @@ function SettingsView({
                 <Checkbox id="model-headlines" checked={draft.modelHeadlines} onCheckedChange={(v) => set("modelHeadlines", v === true)} />
               </SettingRow>
             </Card>
-            {assistant && <VoiceShortcutCard />}
+            <Heading>Advanced</Heading>
+            <Card className="gap-0 py-0">
+              <SettingRow
+                title="Automatic handoff"
+                description="When the assistant’s context fills this far, Nimis moves it to a fresh session between turns, ahead of compaction. Worker threads stay as they are."
+                details={<p>The fresh session picks up from the assistant’s tracked work, its notes and the latest messages, quoted as they were. Modes you granted tracked work, like Ship it, carry over, along with everything you wrote since. It goes after any of the assistant’s turns, once that turn and its background work are done; messages and news waiting for it go to the fresh session. Compaction stays as the fallback if context fills during a long turn. For Claude the percentage is of the 200k tokens Claude Code compacts at, whatever the model’s window. New session still resets the conversation and ends every grant.</p>}
+              >
+                <OptionSelect
+                  label="Automatic handoff"
+                  options={[
+                    { value: "off", label: "Off" },
+                    ...[...new Set([50, 60, 70, 75, draft.assistantRotationPercent ?? 75])].sort((a, b) => a - b)
+                      .map(p => ({ value: String(p), label: `At ${p}% context` })),
+                  ]}
+                  value={String(draft.assistantRotationPercent ?? "off")}
+                  onChange={(v) => set("assistantRotationPercent", v === "off" ? null : Number(v))}
+                />
+              </SettingRow>
+            </Card>
           </>
         );
       }
@@ -3360,7 +3331,10 @@ function SettingsView({
   })();
 
   return (
-    <div ref={scroller} className="overflow-y-auto pointer-coarse:overscroll-none">
+    <div ref={scroller} onBlur={event => {
+      preferences.flush();
+      if (event.relatedTarget?.id !== "ntfy-topic" && event.relatedTarget?.id !== "ntfy-token") destinations.flush();
+    }} className="overflow-y-auto pointer-coarse:overscroll-none">
       <div className="mx-auto flex w-full max-w-236 items-start gap-10 px-6 pt-13 pb-10 max-md:flex-col max-md:items-stretch max-md:gap-4 max-md:px-4 max-md:pt-4">
         {!narrow && (
           <nav aria-label="Settings sections" className="sticky top-13 w-48 shrink-0">
@@ -3390,7 +3364,7 @@ function SettingsView({
             <>
               <header>
                 <h2 className={cn("font-semibold", narrow ? "text-xl tracking-tight" : "text-base")}>{current.label}</h2>
-                <p className="mt-0.5 text-xs text-muted-foreground">{current.description}</p>
+                <p className="mt-0.5 text-xs text-muted-foreground">{current.description} Shared across devices unless marked otherwise.</p>
               </header>
               {content}
             </>
@@ -3407,7 +3381,7 @@ function SettingsView({
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className="block font-medium">{label}</span>
-                          <span className="block truncate text-xs text-muted-foreground">{description}</span>
+                          <span className="block text-xs text-muted-foreground">{description}</span>
                         </span>
                         <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
                       </button>
@@ -3417,21 +3391,13 @@ function SettingsView({
               </Card>
             </>
           )}
-          {(dirty || saved) && (
-            <div className="sticky bottom-4 z-10 flex items-center gap-2.5 rounded-lg border bg-card py-2 pr-2 pl-4 shadow-md">
-              <span className={cn("flex-1 text-sm", dirty ? "text-muted-foreground" : "text-success")}>{dirty ? "Unsaved changes" : "Saved"}</span>
-              {dirty && (
-                <>
-                  <Button variant="ghost" size="sm" onClick={discard}>
-                    Discard
-                  </Button>
-                  <Button size="sm" onClick={() => void save()}>
-                    Save changes
-                  </Button>
-                </>
-              )}
-            </div>
-          )}
+          <div className={cn("space-y-1 rounded-md bg-background p-2", (pending || errors.length || phone.pending || phone.errors.length) && "sticky bottom-2")}>
+            {(phone.pending || phone.errors.length > 0) && <AutosaveStatus queue={destinations} />}
+            {phone.errors.length > 0 && (
+              <Button size="sm" variant="outline" onClick={() => destinations.takeFailed()}>Use current phone destination</Button>
+            )}
+            <AutosaveStatus queue={preferences} />
+          </div>
         </div>
       </div>
     </div>
@@ -3508,8 +3474,8 @@ function ProvidersCard({ draft, set }: { draft: Settings; set: <K extends keyof 
     const providers = PROVIDER_IDS.filter((p) => (p === provider ? on : draft.providers.includes(p)));
     if (!providers.length) return;
     set("providers", providers);
-    set("defaultModel", enabledModel(draft.defaultModel, providers, "defaultModel"));
-    set("utilityModel", enabledModel(draft.utilityModel, providers, "utilityModel"));
+    if (!providers.includes(providerOfModel(draft.defaultModel))) set("defaultModel", enabledModel(draft.defaultModel, providers, "defaultModel"));
+    if (!providers.includes(providerOfModel(draft.utilityModel))) set("utilityModel", enabledModel(draft.utilityModel, providers, "utilityModel"));
   };
   return (
     <Card className="gap-0 py-0">

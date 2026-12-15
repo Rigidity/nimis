@@ -270,6 +270,15 @@ export class VoiceConversation {
     this.set("off");
   }
 
+  /** Silence the conversation without ending capture. Remains off across turns. */
+  setSpeech(enabled: boolean): void {
+    this.speaks = enabled && !!this.options.service.speak;
+    if (!this.speaks) {
+      this.interrupt();
+      this.remember("");
+    }
+  }
+
   /** Stops speaking (a tap, or Escape), and keeps quiet for the rest of the turn, as talking over it does. */
   interrupt(): void {
     if (!this.playing && !this.pieces.length && !this.pendingBrief) return;
@@ -425,6 +434,7 @@ export class VoiceConversation {
   }
 
   private say(texts: string[]): void {
+    if (!this.speaks) return;
     if (!texts.length) return;
     this.pieces.push(...texts.map((text) => ({ text })));
     if (this.playing) this.readyAhead();

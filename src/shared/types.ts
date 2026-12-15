@@ -1576,6 +1576,7 @@ export type BackendEvent =
   | { type: "thread-attention"; threadId: string; reason: AttentionReason }
   /** The voice input model started or finished downloading or loading, or failed. Not persisted. */
   | { type: "speech-updated"; state: SpeechState }
+  | { type: "settings-changed" }
   /** Automatic loading of HTTPS images in chat changed on this or another device. */
   | { type: "remote-images-enabled"; enabled: boolean }
   /** The shared switch changed. Auto-read itself is per device. */
@@ -1948,13 +1949,13 @@ export interface NimisApi {
   getSettings(): Promise<Settings>;
   /** Whether each provider's agent is installed on the machine running nimis. */
   providerStatus(includeModels?: boolean): Promise<ProviderStatus[]>;
-  updateSettings(patch: Partial<Settings>): Promise<Settings>;
+  updateSettings(patch: Partial<Settings>, base?: Partial<Settings>): Promise<Settings>;
 
   /** Every template and snippet, global and per project. */
   listTemplates(): Promise<PromptTemplate[]>;
   createTemplate(input: TemplateInput): Promise<PromptTemplate>;
-  updateTemplate(id: string, input: TemplateInput): Promise<PromptTemplate>;
-  deleteTemplate(id: string): Promise<void>;
+  updateTemplate(id: string, input: Partial<TemplateInput>): Promise<PromptTemplate>;
+  deleteTemplate(id: string, expectedUpdatedAt?: number): Promise<void>;
 
   /** Running nimis from a branch; null where it isn't possible (the real-agent sandbox, or an app not run from a git checkout). */
   relaunchInfo(): Promise<RelaunchInfo | null>;

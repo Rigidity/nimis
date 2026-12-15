@@ -1,3 +1,5 @@
+import { Autosave, useEdits } from "./settingsDraft";
+import { AutosaveStatus } from "./AutosaveStatus";
 import { useCodexModels } from "./codexModels";
 // Templates and snippets: the new-thread composer's template menu, the thread composer's snippet
 // menu, the dialog that fills in a template's {{placeholders}}, and the Settings card that edits them.
@@ -205,9 +207,13 @@ export function SnippetMenu(props: { snippets: PromptTemplate[]; onPick: (t: Pro
 }
 
 /** The Settings card that lists, adds, edits and deletes templates and snippets. Each change is saved at once. */
-export function TemplatesSettings({ templates, projects, providers }: { templates: PromptTemplate[]; projects: Project[]; providers: readonly ProviderId[] }) {
+type SyncTemplate = (id: string, patch: Partial<TemplateInput>) => Promise<void>;
+
+export function TemplatesSettings({ templates, projects, providers, syncTemplate }: { syncTemplate: SyncTemplate; templates: PromptTemplate[]; projects: Project[]; providers: readonly ProviderId[] }) {
   const [editing, setEditing] = useState<{ id: string | null; input: TemplateInput } | null>(null);
-  const [deleting, setDeleting] = useState<PromptTemplate | null>(null);
+  const [confirmation, setDeleting] = useState<PromptTemplate | null>(null);
+  const deleting = templates.find(t => t.id === confirmation?.id && t.updatedAt === confirmation.updatedAt);
+  const live = templates.find(t => t.id === editing?.id);
   const projectName = (id: string | null) => (id === null ? "All projects" : (projects.find((p) => p.id === id)?.name ?? ""));
   const blank = (kind: TemplateKind): TemplateInput => ({ kind, projectId: null, name: "", text: "", workspace: null, permissionMode: null, model: null, effort: null });
 
@@ -262,8 +268,8 @@ export function TemplatesSettings({ templates, projects, providers }: { template
         {section("template")}
         {section("snippet")}
       </Card>
-      {editing && <TemplateEditor key={editing.id ?? "new"} id={editing.id} initial={editing.input} projects={projects} providers={providers} onClose={() => setEditing(null)} />}
-      <AlertDialog open={deleting !== null} onOpenChange={(open) => !open && setDeleting(null)}>
+      {editing && <TemplateEditor syncTemplate={syncTemplate} key={editing.id ?? "new"} id={editing.id} initial={live ?? editing.input} missing={!!editing.id && !live} projects={projects} providers={providers} onClose={() => setEditing(null)} />}
+      <AlertDialog open={!!deleting} onOpenChange={(open) => !open && setDeleting(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete “{deleting?.name}”?</AlertDialogTitle>
@@ -271,7 +277,7 @@ export function TemplatesSettings({ templates, projects, providers }: { template
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => deleting && window.nimis.deleteTemplate(deleting.id).catch(showError)}>
+            <AlertDialogAction variant="destructive" onClick={() => deleting && window.nimis.deleteTemplate(deleting.id, deleting.updatedAt).catch(showError)}>
               Delete
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -285,21 +291,37 @@ export function TemplatesSettings({ templates, projects, providers }: { template
 const KEEP = "__keep";
 const ALL_PROJECTS = "__all";
 
-function TemplateEditor({ id, initial, projects, providers, onClose }: { id: string | null; initial: TemplateInput; projects: Project[]; providers: readonly ProviderId[]; onClose: () => void }) {
+const templateEdits = new Map<string, Autosave<TemplateInput>>();
+
+function TemplateEditor({ id, initial, missing, projects, providers, onClose, syncTemplate }: { missing: boolean; syncTemplate: SyncTemplate; id: string | null; initial: TemplateInput; projects: Project[]; providers: readonly ProviderId[]; onClose: () => void }) {
   const codexModels = useCodexModels();
-  const [draft, setDraft] = useState<TemplateInput>(initial);
+  const [created, setCreated] = useState(initial);
+  // The backend trims names. Keep the space between words during typing pauses.
+  const [typedName, setTypedName] = useState<string>();
   const [saving, setSaving] = useState(false);
-  const set = <K extends keyof TemplateInput>(key: K, value: TemplateInput[K]) => setDraft((d) => ({ ...d, [key]: value }));
+  const [queue] = useState(() => {
+    if (!id) return new Autosave<TemplateInput>();
+    if (!templateEdits.has(id)) templateEdits.set(id, new Autosave<TemplateInput>(showError));
+    return templateEdits.get(id)!;
+  });
+  const { patch, pending, errors } = useEdits(queue);
+  const last = useRef(initial);
+  if (!missing) last.current = initial;
+  const draft = id ? { ...(missing ? last.current : initial), ...patch } : created;
+  const set = <K extends keyof TemplateInput>(key: K, value: TemplateInput[K]) => {
+    if (id) queue.edit(initial, key, value, change => syncTemplate(id, change));
+    else setCreated(d => ({ ...d, [key]: value }));
+  };
   const isTemplate = draft.kind === "template";
   const fields = templateFields(draft.text);
 
   const save = async (e: FormEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    if ((id && !missing) || saving) return;
     setSaving(true);
     try {
-      if (id === null) await window.nimis.createTemplate(draft);
-      else await window.nimis.updateTemplate(id, draft);
+      await window.nimis.createTemplate(draft);
       onClose();
     } catch (err) {
       showError(err);
@@ -333,7 +355,8 @@ function TemplateEditor({ id, initial, projects, providers, onClose }: { id: str
               <Label htmlFor="template-name" className="text-xs text-muted-foreground">
                 Name
               </Label>
-              <Input id="template-name" autoFocus value={draft.name} onChange={(e) => set("name", e.target.value)} placeholder={isTemplate ? "Review a PR" : "Run the tests"} />
+              <Input id="template-name" autoFocus value={typedName ?? draft.name} onBlur={() => setTypedName(undefined)}
+                onChange={e => { setTypedName(e.target.value); set("name", e.target.value); }} placeholder={isTemplate ? "Review a PR" : "Run the tests"} />
             </div>
             <div className="flex flex-col gap-1.5">
               <Label className="text-xs text-muted-foreground">Offered in</Label>
@@ -369,12 +392,14 @@ function TemplateEditor({ id, initial, projects, providers, onClose }: { id: str
             </div>
           )}
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={saving}>
-              Save
-            </Button>
+            {id && !missing ? <>
+              <AutosaveStatus queue={queue} />
+              <Button type="button" disabled={pending || !!errors.length} onClick={onClose}>Done</Button>
+            </> : <>
+              <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
+              {missing && <p role="alert">Deleted on another device. Create a copy to keep these edits.</p>}
+              <Button type="submit" disabled={saving || pending}>Create {draft.kind}</Button>
+            </>}
           </DialogFooter>
         </form>
       </DialogContent>

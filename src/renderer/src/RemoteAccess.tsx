@@ -1,3 +1,5 @@
+import { Autosave, useEdits } from "./settingsDraft";
+import { AutosaveStatus } from "./AutosaveStatus";
 import { Smartphone, TriangleAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { RemoteAccessPatch, RemoteAccessState, RemoteBind } from "@shared/types";
@@ -16,16 +18,26 @@ const BINDS: { value: RemoteBind; label: string }[] = [
   { value: "tailnet", label: "Tailnet" },
 ];
 
+function parsePort(text: string): number {
+  const port = Number(text);
+  if (!/^\d+$/.test(text) || port < 1024 || port > 65535) throw new Error("Enter a port from 1024 to 65535.");
+  return port;
+}
+
+const ports = new Autosave<{ port: string }>(showError);
+
 /** Settings → Remote access: turning it on, where it listens, pairing a device and revoking them. Changes apply at once. */
 export function RemoteAccessCard() {
   const [state, setState] = useState<RemoteAccessState | null>(null);
   /** Why remote access's state couldn't be loaded. */
   const [unavailable, setUnavailable] = useState<string | null>(null);
   /** The paired device this page runs on, when it isn't the Mac. Calls say; events (to every device) don't. */
-  const [thisDevice, setThisDevice] = useState<string | null>(null);
+  const [thisDevice, setThisDevice] = useState<string | null>();
   /** A change that would cut this device off, waiting for the user to confirm it. */
   const [cutOff, setCutOff] = useState<{ title: string; description: string; confirm: string; action: () => Promise<RemoteAccessState> } | null>(null);
-  const [port, setPort] = useState("");
+  const { patch } = useEdits(ports);
+  const [proposed, setProposed] = useState<string>();
+  const port = proposed ?? patch.port ?? String(state?.port ?? "");
   const [busy, setBusy] = useState(false);
 
   const loaded = (next: RemoteAccessState) => {
@@ -34,17 +46,17 @@ export function RemoteAccessCard() {
   };
 
   useEffect(() => {
-    window.nimis.getRemoteAccess().then(loaded, (err: unknown) => setUnavailable(errorText(err)));
-    return window.nimis.onEvent((e) => {
+    let active = true;
+    window.nimis.getRemoteAccess().then(next => {
+      if (!active) return;
+      setThisDevice(next.thisDevice ?? null);
+      setState(current => current ?? next);
+    }, (err: unknown) => { if (active) setUnavailable(errorText(err)); });
+    const off = window.nimis.onEvent((e) => {
       if (e.type === "remote-access-updated") setState(e.state);
     });
+    return () => { active = false; off(); };
   }, []);
-  // The field shows the port in use whenever that changes.
-  const statePort = state?.port;
-  useEffect(() => {
-    if (statePort !== undefined) setPort(String(statePort));
-  }, [statePort]);
-
   if (unavailable) {
     return (
       <Card className="gap-0 py-0">
@@ -54,7 +66,7 @@ export function RemoteAccessCard() {
       </Card>
     );
   }
-  if (!state) return null;
+  if (!state || thisDevice === undefined) return <p role="status">Loading remote access…</p>;
 
   const run = async (action: () => Promise<RemoteAccessState>) => {
     setBusy(true);
@@ -86,9 +98,21 @@ export function RemoteAccessCard() {
       { title: id === null ? "Revoke every device?" : "Revoke this device?", description: "This device is signed out at once, and needs a new pairing code to get back in.", confirm: "Revoke" },
       () => window.nimis.revokeRemoteDevice(id),
     );
-  const savePort = () => {
-    const value = Number(port);
-    if (value !== state.port) update({ port: value });
+  const changePort = (text: string) => {
+    if (thisDevice) return setProposed(text);
+    ports.edit({ port: String(state.port) }, "port", text, async ({ port }) => {
+      await window.nimis.updateRemoteAccess({ port: parsePort(port ?? "") });
+    }, "port", 700);
+  };
+  const confirmPort = () => {
+    if (proposed === undefined) return;
+    try {
+      const port = parsePort(proposed);
+      setProposed(undefined);
+      if (port !== state.port) update({ port });
+    } catch (error) {
+      showError(error);
+    }
   };
 
   return (
@@ -121,18 +145,10 @@ export function RemoteAccessCard() {
         <OptionSelect id="remote-bind" label="Listen on" options={BINDS} value={state.bind} onChange={(v) => update({ bind: v })} disabled={busy} />
       </SettingRow>
       <SettingRow id="remote-port" title="Port" description="The port it listens on.">
-        <form
-          className="flex gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            savePort();
-          }}
-        >
-          <Input id="remote-port" inputMode="numeric" className="font-mono text-xs" value={port} onChange={(e) => setPort(e.target.value)} disabled={busy} />
-          <Button type="submit" variant="outline" disabled={busy || port === String(state.port)}>
-            Save
-          </Button>
-        </form>
+        <Input id="remote-port" inputMode="numeric" className="font-mono text-xs" value={port}
+          onChange={e => changePort(e.target.value)} onBlur={confirmPort}
+          onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }} disabled={busy} />
+        {thisDevice ? <p className="mt-1 text-xs text-muted-foreground">Changing ports disconnects this device. Confirm when leaving the field.</p> : <AutosaveStatus queue={ports} />}
       </SettingRow>
       {state.enabled && (
         <div className="flex flex-col gap-3 border-t px-4.5 py-4 text-sm">

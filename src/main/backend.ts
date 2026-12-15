@@ -1,3 +1,5 @@
+import { notificationOrigin } from "../shared/notificationOrigin";
+import { mergeEdits } from "../shared/mergeSettings";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -470,7 +472,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autoTitle: true,
   collapseToolCalls: true,
   loadRemoteImages: true,
-  titleMaxWords: 4,
+  titleMaxWords: 5,
   cleanUpSettled: true,
   cleanUpSettledAfterHours: 72,
   resumeOnLaunch: true,
@@ -487,7 +489,7 @@ export const DEFAULT_SETTINGS: Settings = {
   alertSound: true,
   wakeAlarms: false,
   trackerNudgeMinutes: 60,
-  alertBounce: true,
+  alertBounce: false,
   alertNotify: false,
   editor: EDITORS[0]!.id,
   editorCommand: "",
@@ -1703,7 +1705,7 @@ export class Backend {
     });
   }
 
-  async updateSettings(patch: Partial<Settings>): Promise<Settings> {
+  async updateSettings(patch: Partial<Settings>, base?: Partial<Settings>): Promise<Settings> {
     const rotation = patch.assistantRotationPercent;
     if (rotation !== undefined && rotation !== null && !(Number.isInteger(rotation) && rotation >= 1 && rotation <= MAX_HANDOFF_PERCENT)) {
       throw new Error(`Automatic handoff must be a whole percentage from 1 to ${MAX_HANDOFF_PERCENT}, or off.`);
@@ -1743,12 +1745,26 @@ export class Backend {
       if (!Array.isArray(given) || given.length === 0 || !given.every(isProviderId)) throw new Error("Turn on at least one of the providers Nimis can run threads with.");
       patch = { ...patch, providers: enabledProviders(given) };
     }
+    const current = this.getSettings();
+    const providers = patch.providers ?? current.providers;
     for (const key of ["defaultModel", "utilityModel"] as const) {
       const model = patch[key];
-      const providers = patch.providers ?? this.getSettings().providers;
       if (model !== undefined && !providers.includes(providerOfModel(model))) throw new Error(`${modelLabel(model)} is a ${providerLabel(providerOfModel(model))} model, which is turned off.`);
     }
-    const merged = { ...this.getSettings(), ...patch };
+    if (base?.assistantUpdates && patch.assistantUpdates) {
+      patch.assistantUpdates = mergeEdits(base.assistantUpdates, patch.assistantUpdates, current.assistantUpdates);
+    }
+    if (base?.phoneQuietHours && patch.phoneQuietHours) {
+      patch.phoneQuietHours = mergeEdits(base.phoneQuietHours, patch.phoneQuietHours, current.phoneQuietHours);
+    }
+    if (base?.snoozeMinutes && patch.snoozeMinutes) {
+      const next = patch.snoozeMinutes;
+      patch.snoozeMinutes = checkSnoozeMinutes([
+        ...current.snoozeMinutes.filter(m => !base.snoozeMinutes!.includes(m) || next.includes(m)),
+        ...next.filter(m => !base.snoozeMinutes!.includes(m)),
+      ]);
+    }
+    const merged = { ...current, ...patch };
     for (const key of ["editor", "terminal"] as const) {
       const choice = patch[key];
       if (choice !== undefined && choice !== CUSTOM_APP && !openPresets(key).some((p) => p.id === choice)) throw new Error(`"${choice}" isn't one of the ${key}s Nimis offers.`);
@@ -1765,6 +1781,19 @@ export class Backend {
     if (patch.ntfyToken !== undefined) {
       if (!validNtfyToken(patch.ntfyToken)) throw new Error(INVALID_TOKEN);
       patch = { ...patch, ntfyToken: patch.ntfyToken.trim() };
+    }
+    // A token belongs to its server. Never pair an old credential with a new
+    // destination, including a token typed while another client moved it.
+    if (base?.ntfyTopic !== undefined && (patch.ntfyToken !== undefined || patch.ntfyTopic !== undefined)) {
+      const changed = normalizeNtfyTopic(base.ntfyTopic) !== current.ntfyTopic ||
+        (base.ntfyToken !== undefined && base.ntfyToken.trim() !== current.ntfyToken);
+      const identical = (patch.ntfyTopic ?? current.ntfyTopic) === current.ntfyTopic &&
+        (patch.ntfyToken ?? current.ntfyToken) === current.ntfyToken;
+      if (changed && !identical) throw new Error("Phone notifications changed on another device. Review the current destination before editing.");
+    }
+    if (patch.ntfyTopic !== undefined && patch.ntfyToken === undefined &&
+        notificationOrigin(patch.ntfyTopic) !== notificationOrigin(current.ntfyTopic)) {
+      patch = { ...patch, ntfyToken: "" };
     }
     let jiraSite: string | null = null;
     if (patch.jiraSite !== undefined) {
@@ -1785,6 +1814,7 @@ export class Backend {
       // A due handoff checks again against the new setting, and lets news it held go if it's off.
       this.pokeRotation();
     }
+    if (patch.loadRemoteImages === undefined && patch.readAloud === undefined) this.emit({ type: "settings-changed" });
     if (typeof patch.loadRemoteImages === "boolean") this.emit({ type: "remote-images-enabled", enabled: patch.loadRemoteImages });
     if (typeof patch.readAloud === "boolean") this.emit({ type: "read-aloud-enabled", enabled: patch.readAloud });
     if (jiraSite) this.fillJiraUrls(jiraSite);
@@ -1831,16 +1861,19 @@ export class Backend {
     return template;
   }
 
-  updateTemplate(id: string, input: TemplateInput): PromptTemplate {
+  updateTemplate(id: string, input: Partial<TemplateInput>): PromptTemplate {
     const existing = this.store.getTemplate(id);
     if (!existing) throw new Error("That template no longer exists.");
-    const template = { ...existing, ...this.checkTemplate(input), updatedAt: Date.now() };
+    const template = { ...existing, ...this.checkTemplate({ ...existing, ...input }), updatedAt: Math.max(existing.updatedAt + 1, Date.now()) };
     this.store.saveTemplate(template);
     this.emit({ type: "templates-changed" });
     return template;
   }
 
-  deleteTemplate(id: string): void {
+  deleteTemplate(id: string, expectedUpdatedAt?: number): void {
+    if (expectedUpdatedAt !== undefined && this.store.getTemplate(id)?.updatedAt !== expectedUpdatedAt) {
+      throw new Error("This template changed. Review it again before deleting.");
+    }
     this.store.deleteTemplate(id);
     this.emit({ type: "templates-changed" });
   }
@@ -6925,6 +6958,7 @@ export class Backend {
   private learnJiraSite(site: string | null): void {
     if (!site || this.getSettings().jiraSite) return;
     this.store.setSetting("jiraSite", site);
+    this.emit({ type: "settings-changed" });
     this.fillJiraUrls(site);
   }
 

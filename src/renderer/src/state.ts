@@ -5,6 +5,8 @@ import { taskCount } from "./activity";
 import { timelineSync } from "./mergeEvents";
 import { bySidebarOrder, restoreProjectOrder } from "./reorder";
 import { eventsConnected } from "./httpBridge";
+import { RefreshFailure } from "./settingsDraft";
+import { showError } from "./errors";
 import { drafts } from "./drafts";
 
 /** A thread's task counts from what the backend sent, keeping `old` when they're unchanged so rows showing them don't re-render. */
@@ -12,26 +14,91 @@ function taskCounts({ subagents, otherTasks }: TaskCounts, old?: TaskCounts): Ta
   return old && old.subagents === subagents && old.otherTasks === otherTasks ? old : { subagents, otherTasks };
 }
 
+/** Don't retire an edit until the latest overlapping refresh has been applied. */
+async function latestRead<T>(load: () => Promise<T>, latest: { current: Promise<T> | null }) {
+  try {
+    let read = load();
+    for (;;) {
+      await read;
+      if (!latest.current || latest.current === read) return;
+      read = latest.current;
+    }
+  } catch (error) {
+    throw new RefreshFailure(error, () => latestRead(load, latest));
+  }
+}
+
 /** Live projects, threads, pending approvals, the tasks (sub-agents, background commands…) threads are running, and plan usage, kept in sync with backend events. */
 export function useBackendState() {
   const [projects, setProjects] = useState<Project[]>([]);
+  const pendingCollapse = useRef<Map<string, boolean> | undefined>(undefined);
+  const projectRead = useRef<Promise<Project[]> | null>(null);
+  const loadProjects = () => {
+    const changes = new Map<string, boolean>();
+    pendingCollapse.current = changes;
+    const read = window.nimis.listProjects().then(projects => {
+      if (pendingCollapse.current === changes) {
+        pendingCollapse.current = undefined;
+        setProjects(projects.map(p => ({ ...p, collapsed: changes.get(p.id) ?? p.collapsed })));
+      }
+      return projects;
+    });
+    projectRead.current = read;
+    return read;
+  };
+  const syncProject = async (id: string, change: Partial<Project>) => {
+    await window.nimis.updateProject(id, change);
+    await latestRead(loadProjects, projectRead);
+  };
   const [threads, setThreads] = useState<Thread[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [privacyReady, setPrivacyReady] = useState(false);
   const [settings, setSettings] = useState<Settings | null>(null);
-  // Settings can be open on several devices at once. Keep a newer live switch
-  // change when an earlier settings request finishes, in either direction.
-  const policyRevision = useRef(0);
-  const syncSettings = async (patch?: Partial<Settings>) => {
-    const revision = policyRevision.current;
-    const latest = await (patch ? window.nimis.updateSettings(patch) : window.nimis.getSettings());
-    const stale = revision !== policyRevision.current;
-    if (!stale && patch?.loadRemoteImages !== undefined) policyRevision.current++;
-    setSettings((current) => stale && current ? { ...latest, loadRemoteImages: current.loadRemoteImages } : latest);
-    return latest;
+  // A refresh may arrive before a write returns. Keep the draft until a
+  // snapshot requested after that write is actually applied.
+  const revision = useRef(0);
+  const refreshing = useRef<Promise<Settings> | null>(null);
+  const loadSettings = () => {
+    const request = ++revision.current;
+    const connected = eventsConnected();
+    const result = window.nimis.getSettings().then(latest => {
+      if (request === revision.current) {
+        setSettings(latest);
+        setPrivacyReady(connected && eventsConnected());
+      }
+      return latest;
+    });
+    refreshing.current = result;
+    return result;
+  };
+  const syncSettings = async (patch?: Partial<Settings>, base?: Partial<Settings>) => {
+    if (!patch) return loadSettings();
+    const before = revision.current;
+    const saved = await window.nimis.updateSettings(patch, base);
+    if (before === revision.current) {
+      revision.current++;
+      setSettings(saved);
+    } else {
+      // The write may have raced an unrelated client or a resync.
+      await latestRead(loadSettings, refreshing);
+    }
+    return saved;
   };
   /** Every template and snippet, global and per project. */
   const [templates, setTemplates] = useState<PromptTemplate[]>([]);
+  const templateRead = useRef<Promise<PromptTemplate[]> | null>(null);
+  const loadTemplates = () => {
+    const read = window.nimis.listTemplates().then(items => {
+      if (templateRead.current === read) setTemplates(items);
+      return items;
+    });
+    templateRead.current = read;
+    return read;
+  };
+  const syncTemplate = async (...args: Parameters<typeof window.nimis.updateTemplate>) => {
+    await window.nimis.updateTemplate(...args);
+    await latestRead(loadTemplates, templateRead);
+  };
   const [usage, setUsage] = useState<ProviderUsage>({});
   /** Threads whose title is being generated right now. */
   const [titling, setTitling] = useState<ReadonlySet<string>>(new Set());
@@ -42,50 +109,28 @@ export function useBackendState() {
 
   useEffect(() => {
     const api = window.nimis;
-    // A collapse event can arrive while a project snapshot is in flight.
-    let pendingCollapse: Map<string, boolean> | undefined;
+    let threadVersion = 0;
     // Also drops the drafts of threads and projects that are gone: deleted while the app was closed,
     // or the threads of a removed project, which get no thread-deleted each.
     const loadProjectsAndThreads = () => {
-      const changes = new Map<string, boolean>();
-      pendingCollapse = changes;
-      void Promise.all([api.listProjects(), api.listThreads()]).then(([projects, threads]) => {
-        if (pendingCollapse !== changes) return;
-        pendingCollapse = undefined;
-        setProjects(projects.map((p) => ({ ...p, collapsed: changes.get(p.id) ?? p.collapsed })));
+      const version = ++threadVersion;
+      void Promise.all([loadProjects(), api.listThreads()]).then(([projects, threads]) => {
+        if (threadVersion !== version) return;
         setThreads(threads);
         drafts.prune(new Set(threads.map((t) => t.id)), new Set(projects.map((p) => p.id)));
-      });
+      }).catch(showError);
     };
     // As with usage, a thread's count that arrived while this was loading is newer than what it loaded.
     const tasksLive = new Set<string>();
     // Compacting can take a minute, so a thread opened partway through shows it too; as with tasks,
     // a thread's state that arrived while this was loading is newer than what it loaded.
     const compactingLive = new Set<string>();
-    // A switch change during a settings load takes precedence over that snapshot.
-    let liveSettings: Partial<Settings> = {};
-    let settingsVersion = 0;
-    // Only a snapshot requested after stream registration can authorize automatic
-    // image loads. An opt-out before registration would otherwise be missed.
-    const loadSettings = () => {
-      const version = ++settingsVersion;
-      const revision = ++policyRevision.current;
-      const connected = eventsConnected();
-      liveSettings = {};
-      void api.getSettings().then((latest) => {
-        if (version !== settingsVersion) return;
-        const snapshot = { ...latest, ...liveSettings };
-        const stale = revision !== policyRevision.current;
-        setSettings((current) => stale && current ? { ...snapshot, loadRemoteImages: current.loadRemoteImages } : snapshot);
-        setPrivacyReady(connected && eventsConnected());
-      });
-    };
     /** Loads everything; again after a resync, when events may have been missed. */
     const load = (resync: boolean) => {
       loadProjectsAndThreads();
       void api.pendingApprovals().then(setApprovals);
-      loadSettings();
-      void api.listTemplates().then(setTemplates);
+      void loadSettings().catch(showError);
+      void loadTemplates().catch(showError);
       // Per provider: one that reported while this was loading is newer than what it loaded (but not one from before a resync).
       void api.getUsage().then((loaded) => setUsage((live) => (resync ? { ...live, ...loaded } : { ...loaded, ...live })));
       void api.titlingThreads().then((ids) => setTitling(new Set(ids)));
@@ -107,7 +152,7 @@ export function useBackendState() {
     const unsubscribe = api.onEvent((e) => {
       switch (e.type) {
         case "events-connected":
-          loadSettings();
+          void loadSettings().catch(showError);
           break;
         case "events-disconnected":
           setPrivacyReady(false);
@@ -119,11 +164,11 @@ export function useBackendState() {
           loadProjectsAndThreads();
           break;
         case "project-collapse-changed":
-          pendingCollapse?.set(e.projectId, e.collapsed);
+          pendingCollapse.current?.set(e.projectId, e.collapsed);
           setProjects((ps) => ps.map((p) => p.id === e.projectId ? { ...p, collapsed: e.collapsed } : p));
           break;
         case "templates-changed":
-          void api.listTemplates().then(setTemplates);
+          void loadTemplates().catch(showError);
           break;
         case "thread-updated":
           setThreads((ts) => [...ts.filter((t) => t.id !== e.thread.id), e.thread].sort(bySidebarOrder));
@@ -171,13 +216,15 @@ export function useBackendState() {
           break;
         case "thread-attention":
           break; // An alert; handled by useAttentionAlerts.
+        case "settings-changed":
+          void loadSettings().catch(showError);
+          break;
         case "remote-images-enabled":
-          policyRevision.current++;
-          liveSettings.loadRemoteImages = e.enabled;
+          void loadSettings().catch(showError);
           setSettings((current) => current && { ...current, loadRemoteImages: e.enabled });
           break;
         case "read-aloud-enabled":
-          liveSettings.readAloud = e.enabled;
+          void loadSettings().catch(showError);
           setSettings((current) => current && { ...current, readAloud: e.enabled });
           break;
         case "read-aloud-updated":
@@ -199,8 +246,10 @@ export function useBackendState() {
       }
     });
     return () => {
-      pendingCollapse = undefined;
-      settingsVersion++;
+      pendingCollapse.current = undefined;
+      threadVersion++;
+      templateRead.current = null;
+      revision.current++;
       unsubscribe();
     };
   }, []);
@@ -231,7 +280,7 @@ export function useBackendState() {
     });
   };
 
-  return { projects, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages: privacyReady && !!settings?.loadRemoteImages, usage, templates, syncSettings, upsertProject, upsertThread, reorderProjects, reorderThreads };
+  return { projects, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages: privacyReady && !!settings?.loadRemoteImages, usage, templates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread, reorderProjects, reorderThreads };
 }
 
 /** A thread's timeline, loaded once and then appended to from live events. */

@@ -5,7 +5,6 @@ import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { SettingRow } from "./FormParts";
 import { OptionSelect } from "./OptionSelect";
-import { showError } from "./errors";
 
 const SOURCES: { key: Exclude<keyof UpdateSources, "prs">; title: string; description: string }[] = [
   { key: "ci", title: "CI on the default branch", description: "When it starts failing, and when it passes again." },
@@ -30,30 +29,22 @@ function nextMorning(now: number): number {
 
 /**
  * Settings → Assistant: what Nimis tells the assistant about the user's GitHub repositories without
- * being asked (see proactive.ts). Edits the draft like the rest of the page, except quieting, which
- * takes effect at once.
+ * being asked (see proactive.ts).
  */
 export function AssistantUpdatesCard({
   draft,
   projects,
   onChange,
   quietUntil,
-  saveQuiet,
+  onQuiet,
 }: {
   draft: AssistantUpdates;
   projects: Project[];
   onChange: (next: AssistantUpdates) => void;
   quietUntil: number | null;
-  saveQuiet: (until: number | null) => Promise<void>;
+  onQuiet: (until: number | null) => void;
 }) {
   const set = <K extends keyof AssistantUpdates>(key: K, value: AssistantUpdates[K]) => onChange({ ...draft, [key]: value });
-  const quiet = async (until: number | null) => {
-    try {
-      await saveQuiet(until);
-    } catch (err) {
-      showError(err);
-    }
-  };
   const [now, setNow] = useState(Date.now);
   const quieted = quietUntil !== null && quietUntil > now;
   // Switch back to the quiet buttons when the hold ends.
@@ -118,12 +109,12 @@ export function AssistantUpdatesCard({
             >
               <div className="flex flex-wrap justify-end gap-2">
                 {quieted ? (
-                  <Button size="sm" variant="outline" onClick={() => void quiet(null)}>
+                  <Button size="sm" variant="outline" onClick={() => onQuiet(null)}>
                     Resume
                   </Button>
                 ) : (
                   QUIET_FOR.map(({ label, minutes }) => (
-                    <Button key={label} size="sm" variant="outline" onClick={() => void quiet(minutes === null ? nextMorning(Date.now()) : Date.now() + minutes * 60_000)}>
+                    <Button key={label} size="sm" variant="outline" onClick={() => onQuiet(minutes === null ? nextMorning(Date.now()) : Date.now() + minutes * 60_000)}>
                       {label}
                     </Button>
                   ))
@@ -154,7 +145,6 @@ type Choice = "default" | "on" | "off";
 function WatchedProject({ project, updates, onChange }: { project: Project; updates: AssistantUpdates; onChange: (next: AssistantUpdates) => void }) {
   const own = updates.projects[project.id];
   const watched = own !== undefined;
-  const [open, setOpen] = useState(false);
   const customized = watched && Object.keys(own).length > 0;
   const setOwn = (next: Partial<UpdateSources> | undefined) => {
     const projects = { ...updates.projects };
@@ -179,12 +169,12 @@ function WatchedProject({ project, updates, onChange }: { project: Project; upda
           <span className="ml-2 text-muted-foreground">{project.githubRepo ?? "No GitHub repository"}</span>
         </label>
         {watched && (
-          <Button size="sm" variant="ghost" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+          <span className="text-xs text-muted-foreground">
             {customized ? "Customized" : "Uses the defaults"}
-          </Button>
+          </span>
         )}
       </div>
-      {watched && open && (
+      {watched && (
         <div className="mt-3 grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-2 pl-7 text-sm max-md:grid-cols-1">
           {SOURCES.map(({ key, title }) => (
             <SourceChoice

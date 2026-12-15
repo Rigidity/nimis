@@ -28,7 +28,7 @@ const DEVICES_KEY = "remoteDevices";
 const VOICE_KEY = "remoteVoice";
 /** Dictation is a few sentences; a voice request is refused past this. */
 const MAX_VOICE_BODY = 16 * 1024;
-const REFUSED_VOICE_TOKEN = "Nimis didn't accept this shortcut's token. Make a new one in Nimis: Settings, Assistant, Voice shortcut.";
+const REFUSED_VOICE_TOKEN = "Nimis didn't accept this shortcut's token. Make a new one in Nimis: Settings, Voice, Voice shortcut.";
 /** How long a pairing code works, and how many wrong codes use it up. */
 export const PAIRING_MS = 10 * 60_000;
 export const PAIRING_TRIES = 5;

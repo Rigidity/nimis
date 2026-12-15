@@ -1,4 +1,4 @@
-import { LoaderCircle, Pause, Play, SkipBack, SkipForward, Square, Volume2, X } from "lucide-react";
+import { LoaderCircle, Pause, Play, SkipBack, SkipForward, Square, Volume2, VolumeX, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { type BackendEvent, type NimisApi, READ_ALOUD_VOICES, type ReadAloudState, type ReadAloudVoice, type Settings, type Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
@@ -11,7 +11,7 @@ import { SettingRow } from "./FormParts";
 import { OptionSelect } from "./OptionSelect";
 import { browserReadingMusic, type PlayerState, ReadAloudPlayer } from "./readAloudPlayer";
 import { useModelState } from "./modelState";
-import { READ_ALOUD_RATES, repliesToRead, type SeenReplies, type TurnReply } from "./readAloudView";
+import { PREFS_KEY, READ_ALOUD_RATES, repliesToRead, type SeenReplies, type TurnReply } from "./readAloudView";
 
 /** The page's player, playing through an audio element and speaking through window.nimis. */
 export const player = new ReadAloudPlayer({
@@ -33,6 +33,9 @@ export const player = new ReadAloudPlayer({
 });
 
 globalThis.window?.addEventListener("pagehide", () => player.stop());
+globalThis.window?.addEventListener("storage", event => {
+  if (event.key === PREFS_KEY || event.key === null) player.refreshPrefs();
+});
 
 export function usePlayer(): PlayerState {
   return useSyncExternalStore(player.subscribe, player.getState);
@@ -266,13 +269,27 @@ export function ReadAloudDeviceSettings() {
         <Checkbox
           id="read-aloud-auto"
           checked={prefs.autoRead}
-          onCheckedChange={(v) => {
-            // Only the tap may unlock playback on a phone. Preparing the model needs no audio.
-            if (v === true) player.unlock();
-            player.setPrefs({ autoRead: v === true });
-          }}
+          onCheckedChange={value => setAutoRead(value === true)}
         />
       </SettingRow>
     </>
+  );
+}
+
+function setAutoRead(enabled: boolean) {
+  if (enabled) player.unlock();
+  player.setPrefs({ autoRead: enabled });
+}
+
+export function AutoReadButton() {
+  const enabled = useSyncExternalStore(player.subscribe, autoReadEnabled);
+  const label = "Read new replies aloud on this device";
+  return (
+    <Button type="button" size="icon-sm" variant="ghost" aria-label={label} aria-pressed={enabled}
+      title={enabled ? "Stop and turn off automatic reading" : label}
+      className={cn("rounded-full", enabled ? "bg-accent" : "text-muted-foreground")}
+      onClick={() => setAutoRead(!enabled)}>
+      {enabled ? <Volume2 /> : <VolumeX />}
+    </Button>
   );
 }

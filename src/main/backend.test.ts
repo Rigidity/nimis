@@ -1923,6 +1923,71 @@ describe("plan usage", () => {
 });
 
 describe("settings", () => {
+  it("keeps credentials bound to the server when editing destinations and rejects stale token writes", async () => {
+    const { backend } = await makeBackend(tempDir());
+    const old = await backend.updateSettings({ ntfyTopic: "https://old.example/topic", ntfyToken: "first" });
+    expect(await backend.updateSettings({ ntfyTopic: "https://old.example/other" })).toMatchObject({ ntfyToken: "first" });
+    expect(await backend.updateSettings({ ntfyTopic: "https://new.example/topic" })).toMatchObject({ ntfyToken: "" });
+    await expect(backend.updateSettings({ ntfyToken: "second" }, old)).rejects.toThrow(/another device/);
+    await expect(backend.updateSettings({ ntfyTopic: "https://new.example/other", ntfyToken: "second" }, old)).rejects.toThrow(/another device/);
+    expect(backend.getSettings().ntfyToken).toBe("");
+    const prior = await backend.updateSettings({ ntfyToken: "prior" });
+    await backend.updateSettings({ ntfyToken: "rotated" });
+    await expect(backend.updateSettings({ ntfyTopic: prior.ntfyTopic, ntfyToken: "stale" }, prior)).rejects.toThrow(/another device/);
+    expect(backend.getSettings().ntfyToken).toBe("rotated");
+    backend.shutdown();
+  });
+
+  it("keeps a concurrent unwatch while changing another watched project", async () => {
+    const { backend } = await makeBackend(tempDir());
+    const old = { ...backend.getSettings().assistantUpdates, projects: { a: {}, b: {} } };
+    await backend.updateSettings({ assistantUpdates: old });
+    await backend.updateSettings({ assistantUpdates: { ...old, projects: { b: {} } } });
+    const { assistantUpdates } = await backend.updateSettings({
+      assistantUpdates: { ...old, projects: { a: {}, b: { ci: false } } },
+    }, { assistantUpdates: old });
+    expect(assistantUpdates.projects).toStrictEqual({ b: { ci: false } });
+    const stale = await backend.updateSettings({
+      assistantUpdates: { ...old, projects: { a: { issues: false }, b: {} } },
+    }, { assistantUpdates: old });
+    expect(stale.assistantUpdates.projects).toStrictEqual({ b: { ci: false } });
+    backend.shutdown();
+  });
+
+  it("defaults to five words and no bounce while honoring explicit choices after restart", async () => {
+    const dir = tempDir();
+    const { backend } = await makeBackend(dir);
+    expect(backend.getSettings()).toMatchObject({
+      titleMaxWords: 5, alertBounce: false, readAloud: true, cleanUpSettled: true,
+      cleanUpSettledAfterHours: 72, loadRemoteImages: true, resumeOnLaunch: true,
+    });
+    const choices = { titleMaxWords: 4, alertBounce: true, readAloud: false };
+    await backend.updateSettings(choices);
+    backend.shutdown();
+    const next = await makeBackend(dir);
+    expect(next.backend.getSettings()).toMatchObject(choices);
+    next.backend.shutdown();
+  });
+
+  it("merges simultaneous edits by two devices inside shared preferences", async () => {
+    const { backend } = await makeBackend(tempDir());
+    const { assistantUpdates, phoneQuietHours, snoozeMinutes } = backend.getSettings();
+    await backend.updateSettings({
+      assistantUpdates: { ...assistantUpdates, issues: false },
+      phoneQuietHours: { ...phoneQuietHours, start: "21:00" },
+      snoozeMinutes: [...snoozeMinutes, 40],
+    });
+    const saved = await backend.updateSettings({
+      assistantUpdates: { ...assistantUpdates, ci: false },
+      phoneQuietHours: { ...phoneQuietHours, end: "09:00" },
+      snoozeMinutes: snoozeMinutes.slice(1),
+    }, { assistantUpdates, phoneQuietHours, snoozeMinutes });
+    expect(saved.assistantUpdates).toMatchObject({ ci: false, issues: false });
+    expect(saved.phoneQuietHours).toMatchObject({ start: "21:00", end: "09:00" });
+    expect(saved.snoozeMinutes).toEqual([40, ...snoozeMinutes.slice(1)]);
+    backend.shutdown();
+  });
+
   it("collapses tools when the setting is missing and remembers either choice across restarts", async () => {
     const dir = tempDir();
     const first = await makeBackend(dir);

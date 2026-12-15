@@ -98,7 +98,7 @@ export interface ReadAloudPrefs {
 
 export const DEFAULT_READ_ALOUD_PREFS: ReadAloudPrefs = { voice: DEFAULT_READ_ALOUD_VOICE, rate: 1, autoRead: false, briefFirst: true };
 
-const PREFS_KEY = "nimis.readAloud";
+export const PREFS_KEY = "nimis.readAloud";
 
 /** This device's choices, from `storage`; any that's missing or unreadable is the default. */
 export function loadReadAloudPrefs(storage: Pick<Storage, "getItem"> | undefined): ReadAloudPrefs {
@@ -117,10 +117,12 @@ export function loadReadAloudPrefs(storage: Pick<Storage, "getItem"> | undefined
   };
 }
 
-export function saveReadAloudPrefs(storage: Pick<Storage, "setItem"> | undefined, prefs: ReadAloudPrefs): void {
+export function saveReadAloudPrefs(storage: Pick<Storage, "setItem"> | undefined, prefs: ReadAloudPrefs): boolean {
   try {
-    storage?.setItem(PREFS_KEY, JSON.stringify(prefs));
+    if (!storage) return false;
+    storage.setItem(PREFS_KEY, JSON.stringify(prefs));
+    return true;
   } catch {
-    // Storage full or blocked: the choice lasts until the page is closed.
+    return false;
   }
 }

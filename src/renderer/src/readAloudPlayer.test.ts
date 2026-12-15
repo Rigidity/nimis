@@ -46,7 +46,7 @@ class FakeAudio implements PlayerAudio {
 
 const tick = () => new Promise((r) => setTimeout(r, 5));
 
-function makePlayer(options: { setReadingMusic?: PlayerDeps["setReadingMusic"]; fail?: (text: string) => boolean; speak?: PlayerDeps["speak"]; page?: string; mediaSession?: MediaSession } = {}) {
+function makePlayer(options: { storage?: PlayerDeps["storage"]; setReadingMusic?: PlayerDeps["setReadingMusic"]; fail?: (text: string) => boolean; speak?: PlayerDeps["speak"]; page?: string; mediaSession?: MediaSession } = {}) {
   const audio = new FakeAudio();
   const spoken: { text: string; reading: string }[] = [];
   const errors: unknown[] = [];
@@ -54,6 +54,7 @@ function makePlayer(options: { setReadingMusic?: PlayerDeps["setReadingMusic"]; 
   const music: boolean[] = [];
   const player = new ReadAloudPlayer({
     setReadingMusic: options.setReadingMusic ?? (async (active) => { music.push(active); }),
+    storage: options.storage,
     page: options.page ?? "page",
     speak: options.speak ?? (async (text, _voice, reading) => {
       spoken.push({ text, reading });
@@ -74,6 +75,22 @@ const reply = (seq: number, text: string) => ({ threadId: "t", seq, title: "Thre
 const long = Array.from({ length: 12 }, (_, i) => `Sentence number ${i + 1} is here and it is long enough to matter.`).join(" ");
 
 describe("ReadAloudPlayer", () => {
+  it("stops playback and clears queued replies when another tab disables auto-read", async () => {
+    let value = "";
+    const storage = { getItem: () => value, setItem: (_key: string, text: string) => { value = text; } };
+    const { player, audio } = makePlayer({ storage });
+    player.setPrefs({ autoRead: true });
+    player.read(reply(1, "First reply."));
+    player.read(reply(2, "Second reply."), { queue: true });
+    await tick();
+    expect(audio.paused).toBe(false);
+    expect(player.getState().queued).toHaveLength(1);
+    makePlayer({ storage }).player.setPrefs({ autoRead: false });
+    player.refreshPrefs();
+    expect(audio.paused).toBe(true);
+    expect(player.getState()).toMatchObject({ reading: null, queued: [], prefs: { autoRead: false } });
+  });
+
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
