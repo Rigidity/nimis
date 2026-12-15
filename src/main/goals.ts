@@ -300,8 +300,8 @@ export class Goals {
     const next = policy === null ? null : policySchema.parse(policy);
     if (next) {
       const project = this.store.getProject(next.projectId);
-      const owner = this.store.listThreads().find(t => t.assistant);
-      if (!owner || owner.id !== next.assistantId || owner.provider !== next.provider ||
+      const owner = this.store.getThread(next.assistantId);
+      if (!owner?.assistant || owner.provider !== next.provider ||
           !project || project.assistant || next.permissionMode === "plan" ||
           !permissionWithin(next.permissionMode, workerCeiling(this.host.defaultMode(), owner.permissionMode)))
         throw new Error("Check the project, assistant and new-thread permissions.");

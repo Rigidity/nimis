@@ -145,6 +145,23 @@ describe("standing authorization for agent starts", () => {
     backend.shutdown();
   });
 
+  it("rolls back a provider change if the grant cannot be cleared and allows retry", async () => {
+    const { goals, policy, backend, owner, dir } = await setup();
+    await backend.updateSettings({ providers: ["claude", "codex"] });
+    await goals.setGrant(policy, "");
+    const grant = goals.grant;
+    const restore = failSettingWrite(dir, "goalGrant.v1");
+    await backend.startNewSession(owner.id, PROVIDERS.codex.defaultModel);
+    restore();
+    expect(backend.getThread(owner.id)?.provider).toBe("claude");
+    expect(goals.grant).toEqual(grant);
+    expect(backend.getEvents(owner.id).some(({ event }) => event.kind === "error" && event.text.includes("injected write failure"))).toBe(true);
+    await backend.startNewSession(owner.id, PROVIDERS.codex.defaultModel);
+    expect(backend.getThread(owner.id)?.provider).toBe("codex");
+    expect(goals.grant.policy).toBeNull();
+    backend.shutdown();
+  });
+
   it("pauses delegated workers when the assistant switches provider", async () => {
     const { goals, policy, backend, owner, send, input, finish, sends, stops } = await setup(true);
     await backend.updateSettings({ providers: ["claude", "codex"] });
@@ -200,6 +217,8 @@ describe("standing authorization for agent starts", () => {
     const result = await agent.nimis.call("start_goal", { input: { ...input, projectId: project.id } });
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain("Outside the authorized goal limits");
+    expect(JSON.parse((await agent.nimis.call("current_thread", {})).content[0].text).agentGoals).toBeUndefined();
+    expect((await agent.nimis.call("start_goal", { input })).isError).toBe(true);
     expect(goals.current).toBeNull();
     expect(sends).toEqual([owner.id]);
     backend.shutdown();
@@ -391,6 +410,26 @@ describe("assistant goals", () => {
     await backend.setPermissionMode(t.id, "default");
     expect(goals.current?.state).toBe("paused");
     expect(stops).toContain(sends[3]);
+    backend.shutdown();
+  });
+
+  it.each(["switch", "replace"])("rejects a pending project command after an assistant %s", async change => {
+    const { backend, owner, input, sends, finish, goals } = await fixture();
+    await backend.updateSettings({ providers: ["claude", "codex"], defaultPermissionMode: "bypassPermissions", bypassAsks: "reject" });
+    await backend.setPermissionMode(owner.id, "bypassPermissions");
+    const t = await backend.createThread({ projectId: input.projectId, prompt: "Hi", workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => sends.includes(t.id), "agent");
+    finish(t.id, "ready");
+    await waitFor(() => backend.listProjects().some(p => p.githubRepo === input.repo), "repository lookup");
+    backend.sendUserMessage(t.id, "/goal acme/demo bypassPermissions local 15 Check examples");
+    if (change === "switch") {
+      await backend.startNewSession(owner.id, PROVIDERS.codex.defaultModel);
+    } else {
+      await backend.deleteThread(owner.id, false);
+      await backend.createAssistant({ provider: "claude", permissionMode: "bypassPermissions" });
+    }
+    expect((await nimisMcp(backend, t.id).call("start_goal", {})).isError).toBe(true);
+    expect(goals.current).toBeNull();
     backend.shutdown();
   });
 

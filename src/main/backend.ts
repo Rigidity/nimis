@@ -189,7 +189,9 @@ const PENDING_WORKTREES_KEY = "pendingWorktrees";
  * next start reads it, so the resumed thread can be told how it went.
  */
 const RELAUNCH_KEY = "relaunchRequested";
-type GoalRequest = ReturnType<typeof directGoal> & { projectId: string; revision: string | null };
+type GoalRequest = ReturnType<typeof directGoal> & {
+  projectId: string; revision: string | null; assistantId: string; provider: ProviderId;
+};
 type PendingWorktrees = Record<string, { branch: string; worktreePath: string }>;
 import {
   BRANCH_CHARS,
@@ -2529,7 +2531,10 @@ export class Backend {
     const projects = this.listProjects().filter(p => !p.assistant && p.githubRepo?.toLowerCase() === command.target.toLowerCase()
       && (thread.assistant || thread.projectId === p.id));
     if (projects.length !== 1) throw new Error("Choose one matching GitHub project in scope.");
-    const request = { ...command, projectId: projects[0].id, revision: this.goals.current?.revision ?? null };
+    const owner = thread.assistant ? thread : this.store.listThreads().find(t => t.assistant);
+    if (!owner) throw new Error("Set up the assistant before starting a goal.");
+    const request = { ...command, projectId: projects[0].id, revision: this.goals.current?.revision ?? null,
+      assistantId: owner.id, provider: owner.provider };
     this.deliverMessage(threadId, "Call start_goal once for this direct request. If unavailable, report the blocker and stop. Do not implement or delegate it yourself.\n" + text.trim(),
       { unsnooze: true, direct: true, goalRequest: request });
   }
@@ -2558,6 +2563,9 @@ export class Backend {
       this.goals.startForAgent(caller, start.turn, args);
     } else {
       const { request } = start;
+      const owner = this.store.getThread(request.assistantId);
+      if (!owner?.assistant || owner.provider !== request.provider)
+        throw new Error("The assistant changed. Send a new goal command.");
       if ((!caller.assistant && caller.projectId !== request.projectId) ||
           !permissionWithin(request.access.permissionMode, caller.permissionMode))
         throw new Error("Command exceeds this thread’s permissions.");
