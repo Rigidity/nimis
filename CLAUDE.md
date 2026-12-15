@@ -43,7 +43,7 @@ A PR that changes what the UI looks like or how it behaves (anything under `src/
 
 ## Reviewed work
 
-To take a change all the way to a reviewed PR, use the `review-loop` skill in `.claude/skills/review-loop`. It holds the reviewer checklists, the ways to verify a claim here, and the final checks.
+To take a change all the way to a reviewed PR, use the [review-loop skill](.claude/skills/review-loop/SKILL.md). Include a separate UX reviewer in each regular round for user-facing changes, including small diffs and backend-generated content. Judge actual outcomes against the user’s task and report coverage gaps.
 
 ## Checks
 
