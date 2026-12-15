@@ -31,6 +31,8 @@ export interface FakeRunnerOptions {
    * not after its usual time: for tests that need it running until they say.
    */
   backgroundRuns?: () => Promise<void>;
+  /** Whether a finished background command is reported in a turn of the session's own. Default: always. */
+  reportsBackground?: () => boolean;
   /** The fake GitHub the "openpr", "mergepr" and "closepr" triggers work in. Without one, they fail. */
   github?: FakeGitHub;
   /** Where the "browse" trigger points the browser. Default: the sandbox's demo page on its default port. */
@@ -138,6 +140,7 @@ export class FakeRunner implements AgentRunner {
   private events = liveClaudeEvents();
   private timeScale: number;
   private backgroundRuns?: () => Promise<void>;
+  private reportsBackground: () => boolean;
   private plan: boolean;
   private reportsTurnCost: boolean;
   private github: FakeGitHub | undefined;
@@ -164,6 +167,7 @@ export class FakeRunner implements AgentRunner {
     this.model = thread.model;
     this.timeScale = options.timeScale ?? 1;
     this.backgroundRuns = options.backgroundRuns;
+    this.reportsBackground = options.reportsBackground ?? (() => true);
     this.plan = options.plan ?? true;
     this.reportsTurnCost = options.turnCost ?? true;
     this.github = options.github;
@@ -489,7 +493,7 @@ export class FakeRunner implements AgentRunner {
         this.emit({ type: "system", subtype: "task_updated", task_id: taskId, patch: { status: status === "completed" ? "completed" : "killed", end_time: Date.now() } });
         const summary = status === "completed" ? `Background command "${description}" completed (exit code 0)` : `Background command "${description}" was stopped`;
         this.emit({ type: "system", subtype: "task_notification", task_id: taskId, tool_use_id: toolUseId, status, output_file: `/tmp/fake/${taskId}.output`, summary, duration_ms: Date.now() - startedAt });
-        if (status === "completed") await this.reportInOwnTurn(`The background command "${description}" finished: every benchmark ran within 2% of the last run.`);
+        if (status === "completed" && this.reportsBackground()) await this.reportInOwnTurn(`The background command "${description}" finished: every benchmark ran within 2% of the last run.`);
       });
     return `Command running in background with ID: ${taskId}. Output is being written to: /tmp/fake/${taskId}.output`;
   }

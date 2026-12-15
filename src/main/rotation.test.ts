@@ -21,6 +21,8 @@ function deferred<T>() {
 async function setup(dir = tempDir(), backend?: BackendOptions) {
   // Background commands run until the test ends them (see finishBackground), however slow the machine.
   let background = deferred<void>();
+  /** Whether the session reports finished background work in a turn of its own, as Claude Code does. */
+  const reports = { background: true };
   const finishBackground = () => {
     background.resolve();
     background = deferred<void>();
@@ -46,7 +48,7 @@ async function setup(dir = tempDir(), backend?: BackendOptions) {
           if (busyTurn) for (let i = 0; i < 100; i++) hooks.onEvent({ type: "record", event: { kind: "reply", blocks: [] } });
         }
         hooks.onEvent(e);
-      } }, { timeScale: 0.01, backgroundRuns: () => background.promise });
+      } }, { timeScale: 0.01, backgroundRuns: () => background.promise, reportsBackground: () => reports.background });
       const send = runner.send.bind(runner);
       runner.send = (input, ...args) => {
         context = { ...metric };
@@ -63,7 +65,7 @@ async function setup(dir = tempDir(), backend?: BackendOptions) {
   const { id } = t.backend.listThreads().find(t => t.assistant) ?? await t.backend.createAssistant({});
   const send = (message: string) => t.backend.sendMessage(id, message);
   const done = (n: number) => waitFor(() => t.results(id).length === n && t.statusOf(id) === "idle", "assistant turns");
-  return { ...t, id, dir, complete, send, sent, heard, done, metric, stop, finishBackground };
+  return { ...t, id, dir, complete, send, sent, heard, done, metric, stop, finishBackground, reports };
 }
 
 /** The assistant's turn ends past the threshold with its work still running, and a worker's news is held. */
@@ -759,6 +761,17 @@ describe("automatic assistant handoff", () => {
     expect(t.events.some(e => e.type === "tasks-changed" && e.threadId === t.id && e.taskIds.length === 0)).toBe(false);
     expect(t.heard[1]).toMatch(/said: step one/);
     expect(t.runnerThreads.filter(r => r.assistant)).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
+  it("hands off before held news goes when the background work's report turn never comes", async () => {
+    const t = await setup(undefined, { watchBatchMs: 5, ownTurnWaitMs: 50 });
+    t.reports.background = false;
+    await holdNews(t);
+    t.finishBackground();
+    await waitFor(() => t.heard.length === 2 && t.statusOf(t.id) === "idle" && !t.backend.getQueue(t.id).items.length, "news delivered");
+    // The new session hears the news; the old one never took a turn on it.
+    expect(t.heard[1]).toMatch(/Automatic handoff[\s\S]*Incoming message:\nFrom Nimis: Updates[\s\S]*said: step one/);
     t.backend.shutdown();
   });
 
