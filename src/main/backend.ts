@@ -2531,8 +2531,16 @@ export class Backend {
     for (const message of this.pending.get(threadId) ?? []) {
       delete message.goalStart;
     }
-    this.cancelPrRoutes(threadId);
     const hold = SHIPPING_HOLD.test(text.trim());
+    this.cancelPrRoutes(threadId);
+    if (hold) {
+      // A coordinator can have delegated through another project thread.
+      const descendants = new Set(this.store.childThreadIds(threadId));
+      for (const id of descendants) {
+        this.cancelPrRoutes(id);
+        for (const child of this.store.childThreadIds(id)) descendants.add(child);
+      }
+    }
     if (hold && this.store.getThread(threadId)?.assistant) {
       // A project chat may still be deciding what to publish. A grant has no
       // selected publishing level until invocation, so withdraw the whole turn.
@@ -2656,7 +2664,7 @@ export class Backend {
     if (isCompactCommand(trimmed) && !capabilities(thread.provider).compact) throw new Error(`${providerLabel(thread.provider)} threads can't be compacted.`);
     this.checkUsageStop(thread.provider, fromThread);
     const attachments = saveAttachments(this.images, threadId, uploads);
-    if (!how.watch && !how.direct) this.cancelPrRoutes(threadId);
+    if (!how.watch && !how.direct) this.cancelPrRoutes(threadId, thread.parentId);
     if (thread.assistant && how.direct) {
       for (const message of this.pending.get(threadId) ?? []) delete message.restartRequested;
     }
@@ -3744,7 +3752,21 @@ export class Backend {
     if (queueFailure) throw queueFailure;
   }
 
+  private changingPermissions = new Map<string, number>();
+
   async setPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
+    this.cancelPrRoutes(threadId);
+    this.changingPermissions.set(threadId, (this.changingPermissions.get(threadId) ?? 0) + 1);
+    try {
+      await this.applyPermissionMode(threadId, mode);
+    } finally {
+      const left = this.changingPermissions.get(threadId)! - 1;
+      if (left) this.changingPermissions.set(threadId, left);
+      else this.changingPermissions.delete(threadId);
+    }
+  }
+
+  private async applyPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
     if (this.goals.worker(threadId)) {
       const worker = this.mustThread(threadId);
       // Claude can resolve a different mode and native Codex continuations
@@ -5583,10 +5605,9 @@ export class Backend {
     return { parent, ref, remaining, continueOnPass };
   }
 
-  private cancelPrRoutes(id: string): void {
+  private cancelPrRoutes(id: string, parent = this.store.getThread(id)?.parentId): void {
     // A tool call from the old turn can arrive after a hold has been queued.
     for (const message of this.pending.get(id) ?? []) message.superseded = true;
-    const parent = this.store.getThread(id)?.parentId;
     if (parent) {
       for (const message of this.pending.get(parent) ?? []) (message.changedChildren ??= new Set()).add(id);
     }
@@ -5599,7 +5620,7 @@ export class Backend {
     const providers = this.getSettings().providers;
     return worker.parentId === parent.id && !worker.assistant && parent.permissionMode !== "plan"
       && permissionWithin(worker.permissionMode, parent.permissionMode)
-      && [parent, worker].every(t => this.activeWatcher(t) && !this.interrupted.has(t.id) && !this.lastTurnStopped.has(t.id)
+      && [parent, worker].every(t => this.activeWatcher(t) && !this.changingPermissions.has(t.id) && !this.interrupted.has(t.id) && !this.lastTurnStopped.has(t.id)
         && t.status !== "error" && !this.pendingStops.has(t.id) && !this.goalWorkerStops.has(t.id)
         && providers.includes(t.provider)
         && !this.inspectionSession(t) && !goal?.jobs.some(job => job.threadId === t.id) && !(goal && goalControllers(goal).includes(t.id)));
@@ -5986,7 +6007,7 @@ export class Backend {
     const before = patch.status === "idle" || patch.status === "error" ? this.store.getThread(id)?.status : undefined;
     const thread = this.store.updateThread(id, patch);
     if (!thread) return;
-    if (patch.settledAt || patch.permissionMode || patch.status === "error") this.cancelPrRoutes(id);
+    if (patch.settledAt || patch.status === "error") this.cancelPrRoutes(id, thread.parentId);
     this.emit({ type: "thread-updated", thread });
     const goal = this.goals?.current;
     if (patch.status && goal && (this.goals.worker(id) || goalControllers(goal).includes(id))) this.goals.wake();
