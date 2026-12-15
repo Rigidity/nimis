@@ -2053,6 +2053,8 @@ export class Backend {
       return;
     }
     if (target.provider !== thread.provider) {
+      // Pending commands must not revive if the user switches back.
+      this.withdrawGoalStarts();
       this.emit({ type: "goal-changed" });
       if (this.goals.current?.grantRevision)
         void this.goals.stopOwned(threadId)?.catch(error => console.warn("Could not pause goal after provider switch", error));
@@ -2491,6 +2493,16 @@ export class Backend {
     await setup.done;
   }
 
+  private withdrawGoalStarts(scope: "all" | "publishing" = "all") {
+    for (const messages of this.pending.values()) {
+      for (const message of messages) {
+        const start = message.goalStart;
+        if (start && (scope === "all" || start.kind === "grant" || start.request.access.publishing !== "local"))
+          delete message.goalStart;
+      }
+    }
+  }
+
   private inspectionSession(thread: Thread) {
     const runner = this.runners.get(thread.id);
     // Codex keeps the original dynamic tool set when resuming a provider session.
@@ -2507,13 +2519,7 @@ export class Backend {
     if (hold && this.store.getThread(threadId)?.assistant) {
       // A project chat may still be deciding what to publish. A grant has no
       // selected publishing level until invocation, so withdraw the whole turn.
-      for (const messages of this.pending.values()) {
-        for (const message of messages) {
-          const start = message.goalStart;
-          if (start && (start.kind === "grant" || start.request.access.publishing !== "local"))
-            delete message.goalStart;
-        }
-      }
+      this.withdrawGoalStarts("publishing");
     }
     const goal = this.goals.current;
     const controller = goal && goalControllers(goal).includes(threadId);

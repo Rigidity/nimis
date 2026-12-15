@@ -93,6 +93,9 @@ describe("standing authorization for agent starts", () => {
     await expect(goals.setGrant(policy, revision)).rejects.toThrow("changed");
     await goals.setGrant(policy, goals.grant.revision);
     await expect(goals.control(g.id, "resume", g.revision)).rejects.toThrow("revoked");
+    expect(() => goals.start(input, g.id, g.revision, null, g.access)).toThrow("revoked");
+    expect(goals.current).toBe(g);
+    expect(sends).toHaveLength(3);
     backend.shutdown();
   });
 
@@ -442,7 +445,7 @@ describe("assistant goals", () => {
     backend.shutdown();
   });
 
-  it.each(["switch", "replace"])("rejects a pending project command after an assistant %s", async change => {
+  it.each(["switch", "switch back", "replace"])("rejects a pending project command after an assistant %s", async change => {
     const { backend, owner, input, sends, finish, goals } = await fixture();
     await backend.updateSettings({ providers: ["claude", "codex"], defaultPermissionMode: "bypassPermissions", bypassAsks: "reject" });
     await backend.setPermissionMode(owner.id, "bypassPermissions");
@@ -451,8 +454,9 @@ describe("assistant goals", () => {
     finish(t.id, "ready");
     await waitFor(() => backend.listProjects().some(p => p.githubRepo === input.repo), "repository lookup");
     backend.sendUserMessage(t.id, "/goal acme/demo bypassPermissions local 15 Check examples");
-    if (change === "switch") {
+    if (change !== "replace") {
       await backend.startNewSession(owner.id, PROVIDERS.codex.defaultModel);
+      if (change === "switch back") await backend.startNewSession(owner.id, PROVIDERS.claude.defaultModel);
     } else {
       await backend.deleteThread(owner.id, false);
       await backend.createAssistant({ provider: "claude", permissionMode: "bypassPermissions" });

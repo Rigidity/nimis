@@ -565,6 +565,10 @@ export class CodexRunner implements AgentRunner {
     const server = this.servers.find((s) => s.name === namespace) ?? (namespace === null ? this.servers.find((s) => s.tools.some((t) => t.name === name)) : undefined);
     const tool = server?.tools.find((t) => t.name === name);
     if (!server || !tool) return failed(`There's no tool named ${name}.`);
+    // A child thread or late call must never borrow the current turn's goal authority.
+    const bound = server.name === "nimis" && (name === "start_goal" || name === "goal_delivery_status");
+    const stale = () => bound && (this.stopped || !this.turnId || p.threadId !== this.threadId || p.turnId !== this.turnId);
+    if (stale()) return failed("Goal tool requires the current thread and turn.");
     const parsed = z.object(tool.shape).safeParse(p.arguments ?? {});
     if (!parsed.success) return failed(`Invalid arguments: ${parsed.error.message}`);
     let args = parsed.data as Json;
@@ -573,6 +577,7 @@ export class CodexRunner implements AgentRunner {
     if (!tool.readOnly && (this.mode === "default" || this.mode === "acceptEdits" || this.mode === "plan")) {
       const decision = await this.approve(requestId, { itemId: p.callId }, fullName, args);
       if (!decision.allow) return failed(decision.message);
+      if (stale()) return failed("Goal turn changed during approval.");
       args = decision.input;
     }
     // Aborted as an approval is: when Codex settles the request some other way, the turn ends or the session stops.

@@ -928,6 +928,38 @@ describe("native assignment goals", () => {
     return { ...t, report };
   }
 
+  it("rejects a turn change during goal approval", async () => {
+    const { runner, server, tools, approvals } = setup({ approve: async (_, input) => {
+      server.notify("turn/started", { threadId, turn: { id: "next" } });
+      return { allow: true, input };
+    } });
+    const start = tool("start_goal", { shape: {} });
+    tools.push(start);
+    server.handle("turn/start", () => ({ turn: { id: "current" } }));
+    runner.send({ text: "start", images: [] }, "msg");
+    await tick();
+    const call = { threadId, turnId: "current", namespace: "nimis", tool: start.name, arguments: {}, callId: "start" };
+    expect(await server.request("item/tool/call", call).answer).toMatchObject({ result: { success: false } });
+    expect(approvals).toHaveLength(1);
+    expect(start.run).not.toHaveBeenCalled();
+    await runner.stop();
+  });
+
+  it("only checks delivery status for the current worker turn", async () => {
+    const { runner, server, tools } = setup({ goalInstructions: "Only this assignment." });
+    const status = tool("goal_delivery_status", { readOnly: true, shape: {} });
+    tools.push(status);
+    server.handle("turn/start", () => ({ turn: { id: "current" } }));
+    runner.send({ text: "check", images: [] }, "msg");
+    await tick();
+    const call = { threadId, turnId: "current", namespace: "nimis", tool: status.name, arguments: {} };
+    for (const patch of [{ threadId: "child" }, { turnId: "old" }, { turnId: undefined }])
+      expect(await server.request("item/tool/call", { ...call, callId: "bad", ...patch }).answer).toMatchObject({ result: { success: false } });
+    expect(status.run).not.toHaveBeenCalled();
+    expect(await server.request("item/tool/call", { ...call, callId: "ok" }).answer).toMatchObject({ result: { success: true } });
+    await runner.stop();
+  });
+
   it("runs start_goal over Codex dynamic tools under a grant without prompting", async () => {
     const server = new FakeCodexServer();
     const { backend, project } = await makeProject({
@@ -938,13 +970,16 @@ describe("native assignment goals", () => {
     const owner = await backend.createAssistant({ provider: "codex", permissionMode: "default" });
     const limits = { projectId: project.id, slots: 2, limit: 2, minutes: 10 };
     await backend.goals.setGrant({ ...limits, assistantId: owner.id, provider: owner.provider, permissionMode: "default", publishing: "local", projectAgents: false }, "");
+    server.handle("turn/start", () => ({ turn: { id: "current" } }));
     backend.sendUserMessage(owner.id, "Start a goal to check the tests and documentation.");
     await waitFor(() => !!server.last("turn/start"), "assistant started");
     const input = { ...limits, repo: "", scope: "Check the project", issues: [], exclude: [], native: false,
       general: { tasks: ["Check tests", "Check docs"], constraints: "Local", criteria: "Report results" } };
-    const response = server.request("item/tool/call", {
-      threadId: "codex-thread", callId: "start", namespace: "nimis", tool: "start_goal", arguments: { input },
-    });
+    const call = { threadId, turnId: "current", namespace: "nimis", tool: "start_goal", arguments: { input } };
+    for (const patch of [{ threadId: "child" }, { turnId: "old" }, { turnId: undefined }])
+      expect(await server.request("item/tool/call", { ...call, callId: "bad", ...patch }).answer).toMatchObject({ result: { success: false } });
+    expect(backend.goals.current).toBeNull();
+    const response = server.request("item/tool/call", { ...call, callId: "start" });
     await tick();
     expect(backend.pendingApprovals()).toHaveLength(0);
     expect(await response.answer).toMatchObject({ result: { success: true } });
