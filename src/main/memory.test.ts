@@ -179,25 +179,35 @@ it("lets only the assistant record commitments and flags them stale against live
   // Existing notes from before commitments had a state still load and stay editable.
   const hold = backend.changeAssistantMemory(backend.getAssistantMemory().version, { action: "save", id: null, note });
   const holdId = hold.entries[0].id;
-  expect(await text(a.id, { id: holdId, text: "Ship it", state: "done", next: "Merged" })).toMatch(/Unknown commitment/);
+  expect(await text(a.id, { id: holdId, text: "Ship it", state: "done", next: "Merged" })).toMatch(/no longer exists or isn.t a commitment/);
   expect(() => backend.changeAssistantMemory(hold.version, { action: "save", id: holdId, note: { ...note, state: "running" } })).toThrow(/Invalid/);
 
+  expect(await text(a.id, { text: "Mine", state: "running", next: "x", threadId: a.id })).toMatch(/not your own/);
   const recorded = await text(a.id, { text: "Fix the parser", state: "running", next: "Worker is testing", threadId: worker.id });
-  const id = recorded.match(/commitment (\S+)\./)![1];
+  let [, id, revision] = recorded.match(/commitment (\S+), revision (\S+)\./)!;
   let entry = backend.getAssistantMemory().entries.find(e => e.id === id)!;
   expect(entry.note).toMatchObject({ category: "Commitments", projectId: project.id, threadId: worker.id, state: "running", next: "Worker is testing" });
   expect(entry.note!.when).toMatch(/^\d{4}-\d{2}-\d{2}$/);
 
   // Running on record but idle live: flagged in context, with the live state alongside.
   let context = memoryContext(store, a.projectId);
-  expect(context).toContain(`"id":"${id}"`);
+  expect(context).toContain(`"id":"${id}","revision":"${revision}"`);
   expect(context).toContain(`"conversation":{"status":"idle","settled":false}`);
   expect(context).toMatch(/"stale":"Its conversation is idle, not running\."/);
 
-  // Waiting for the user's decision matches an idle thread.
-  await text(a.id, { id, text: "Fix the parser", state: "waiting", next: "User picks an approach" });
+  // An update needs the revision it read, so a correction the user made meanwhile survives.
+  expect(await text(a.id, { id, text: "Fix it", state: "done", next: "x" })).toMatch(/user changed this commitment/);
+  const corrected = { ...entry.note!, text: "Fix the parser and the lexer", state: "blocked" as const };
+  backend.changeAssistantMemory(backend.getAssistantMemory().version, { action: "save", id, note: corrected });
+  const stale = await text(a.id, { id, revision, state: "running", next: "Worker is testing" });
+  expect(stale).toMatch(/user changed this commitment/);
+  expect(backend.getAssistantMemory().entries.find(e => e.id === id)?.note).toEqual(corrected);
+  revision = stale.match(/"revision":"(\w+)"/)![1];
+
+  // Waiting for the user's decision matches an idle thread. Leaving out text keeps the user's.
+  [, , revision] = (await text(a.id, { id, revision, state: "waiting", next: "User picks an approach" })).match(/commitment (\S+), revision (\S+)\./)!;
   entry = backend.getAssistantMemory().entries.find(e => e.id === id)!;
-  expect(entry.note).toMatchObject({ threadId: worker.id, state: "waiting" });
+  expect(entry.note).toMatchObject({ threadId: worker.id, state: "waiting", text: "Fix the parser and the lexer" });
   expect(memoryContext(store, a.projectId)).not.toContain('"stale"');
 
   await backend.settleThread(worker.id);
@@ -208,10 +218,39 @@ it("lets only the assistant record commitments and flags them stale against live
   expect(context).toContain("Its conversation no longer exists.");
 
   // Done never goes stale, and the user's other notes are untouched.
-  await text(a.id, { id, text: "Fix the parser", state: "done", next: "PR #1 merged" });
+  await text(a.id, { id, revision, state: "done", next: "PR #1 merged" });
   context = memoryContext(store, a.projectId);
   expect(context).not.toContain('"stale"');
   expect(backend.getAssistantMemory().entries.find(e => e.id === holdId)?.note).toEqual(note);
-  expect(await text(a.id, { text: "Other", state: "running", next: "x", threadId: "missing" })).toBe("Unknown thread.");
+  expect(await text(a.id, { text: "Other", state: "running", next: "x", threadId: "missing" })).toMatch(/not your own/);
+  expect(await text(a.id, { state: "running", next: "x" })).toMatch(/Describe/);
+
+  // Deleting cancels it for good: the assistant can't record it again by id.
+  const current = backend.getAssistantMemory();
+  backend.changeAssistantMemory(current.version, { action: "delete", id });
+  expect(await text(a.id, { id, revision: "anything", state: "running", next: "x" })).toMatch(/user cancelled this commitment/);
+  expect(backend.getAssistantMemory().entries.find(e => e.id === id)).toBeUndefined();
+  backend.shutdown();
+});
+
+it("caps commitments, invalidates open dialogs and updates notes saved before commitments had a state", async () => {
+  const { backend, store } = await makeBackend(tempDir());
+  const a = await backend.createAssistant({});
+  const legacy = { category: "Commitments" as const, text: "Old promise", projectId: null, threadId: null, when: "", why: "" };
+  store.setSetting("assistantMemory:" + a.projectId, { revision: 1, items: [{ id: "old", note: legacy }] });
+  const opened = backend.getAssistantMemory();
+  expect(opened.entries[0].note).toEqual(legacy);
+  const mcp = nimisMcp(backend, a.id);
+  const text = async (input: Record<string, unknown>) => (await mcp.call("record_commitment", input)).content[0].text;
+  const revision = memoryContext(store, a.projectId).match(/"id":"old","revision":"(\w+)"/)![1];
+  expect(await text({ id: "old", revision, state: "done", next: "Shipped" })).toMatch(/Recorded commitment old/);
+  expect(backend.getAssistantMemory().entries[0].note).toEqual({ ...legacy, state: "done", next: "Shipped" });
+  // A dialog opened before the assistant's write can't save over it.
+  expect(() => backend.changeAssistantMemory(opened.version, { action: "delete", id: "old" })).toThrow(/Memory changed/);
+
+  for (let i = 1; i < 50; i++) expect(await text({ text: `Task ${i}`, state: "running", next: "x" })).toMatch(/Recorded/);
+  expect(await text({ text: "One more", state: "running", next: "x" })).toMatch(/at most 50/);
+  const latest = memoryContext(store, a.projectId).match(/"id":"old","revision":"(\w+)"/)![1];
+  expect(await text({ id: "old", revision: latest, state: "done", next: "Shipped and announced" })).toMatch(/Recorded/);
   backend.shutdown();
 });

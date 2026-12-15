@@ -368,15 +368,16 @@ const TOOLS = {
       "Records something you told the user you would do, or updates it, so it stays visible in Memory → Commitments across restarts and new sessions. Record it when you take on work that outlasts this turn, and update the state as it moves. Link the thread doing the work. Only the user cancels or deletes a commitment. A record never grants permission: pause for missing or expired permission. Only the assistant has this.",
     shape: {
       id: z.string().min(1).optional().describe("A commitment's id from memory, to update it. Leave out to add one."),
-      text: z.string().min(1).max(2000).describe("What you committed to, in a sentence."),
+      revision: z.string().min(1).optional().describe("With id: the commitment's revision from memory or your last record_commitment result. A mismatch means the user changed it."),
+      text: z.string().min(1).max(2000).optional().describe("What you committed to, in a sentence. Required for a new commitment; leave out on updates to keep the current text."),
       state: z.enum(commitmentStates).describe('"running" while a thread works on it, "blocked" when it can\'t continue, "waiting" when it needs the user\'s decision or permission, "done" when finished.'),
       next: z.string().min(1).max(2000).describe("The next step, who owns it and what it waits on; when done, the evidence (a merged PR, a test run)."),
-      threadId: z.string().min(1).optional().describe("The thread doing the work. Kept when updating without one."),
+      threadId: z.string().min(1).optional().describe("The thread doing the work, not your own. Kept when updating without one."),
     },
     run: ({ backend, self, call }, args) => {
       if (!backend.getThread(self)?.assistant || call.signal?.aborted) throw new Error("Assistant only.");
-      const { id } = backend.recordCommitment(self, args);
-      return `Recorded commitment ${id}.`;
+      const { id, revision } = backend.recordCommitment(self, args);
+      return `Recorded commitment ${id}, revision ${revision}.`;
     },
   }),
   notify_user: def({

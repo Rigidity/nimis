@@ -33,7 +33,7 @@ Nimis keeps notes and overrides with the assistant home project in its local dat
 
 ### Commitments
 
-The assistant records what it tells you it will do with `record_commitment`: what it promised, its state (Running, Blocked, Waiting for you or Completed), the next step or evidence of completion, and the thread doing the work. It updates the same record as work moves, and it can't touch your other notes, holds or decisions, or delete a commitment. Open **Memory → Commitments** to see them, open the linked thread, or edit and delete to correct or cancel one. You can add your own too.
+The assistant records what it tells you it will do with `record_commitment`: what it promised, its state (Running, Blocked, Waiting for you or Completed), the next step or evidence of completion, and the thread doing the work. It updates the same record as work moves, naming the revision it last saw, so a correction you made in the meantime is never overwritten. It can't touch your other notes, holds or decisions, delete a commitment, or record one you deleted again. Open **Memory → Commitments** to see them, open the linked thread, or edit and delete to correct or cancel one. You can add your own too.
 
 Commitments are stored once in Nimis's database, so they survive restarts and session rotation without replaying any work. Nimis compares each open commitment with its thread's live state. One marked Running whose thread is idle or in error, or whose thread is settled or deleted, shows as stale in Memory and in the assistant's context, so the assistant tells you rather than acting on it. A commitment never grants permission: resuming stopped work, or anything with missing or expired permission, still needs you.
 
