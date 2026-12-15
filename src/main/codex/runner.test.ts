@@ -953,20 +953,59 @@ describe("a Codex thread in the backend", () => {
     expect(server.count("turn/start")).toBe(1);
   });
 
-  it("keeps a startup steer in the backend queue so Stop pauses it", async () => {
-    const server = new FakeCodexServer();
-    let respond!: () => void;
-    server.handle("turn/start", () => new Promise(resolve => { respond = () => resolve({ turn: { id: "starting" } }); }));
+  async function steeringPeers(server: FakeCodexServer, mode: "default" | "bypassPermissions" = "default") {
     const t = await makeProject({
       runner: (th, hooks) => th.provider === "codex" ? new CodexRunner(th, hooks, () => server, async () => []) : new FakeRunner(th, hooks),
       backend: { findAgent: () => "/opt/codex" },
     });
     await t.backend.updateSettings({ providers: ["claude", "codex"] });
-    const start = (provider: "claude" | "codex") => t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local", provider });
-    const caller = await start("claude");
-    const { id } = await start("codex");
+    const common = { projectId: t.project.id, prompt: "slow", workspace: "local" as const };
+    const caller = await t.backend.createThread({ ...common, provider: "claude", permissionMode: "default" });
+    const { id } = await t.backend.createThread({ ...common, provider: "codex", permissionMode: mode });
     await waitFor(() => server.count("turn/start") === 1, "starting");
-    const receipt = await nimisMcp(t.backend, caller.id).call("send_message", { threadId: id, text: "correction", delivery: "steer" });
+    const steer = () => nimisMcp(t.backend, caller.id).call("send_message", { threadId: id, text: "correction", delivery: "steer" });
+    return { ...t, id, steer };
+  }
+
+  it("steers a ready Codex peer once under its current policy", async () => {
+    const server = new FakeCodexServer();
+    server.handle("turn/start", () => ({ turn: { id: "active" } }));
+    const t = await steeringPeers(server);
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "active" } });
+    expect((await t.steer()).content[0].text).toContain("Steering requested");
+    expect(server.count("turn/steer")).toBe(1);
+    expect(server.last("turn/steer")).toMatchObject({ expectedTurnId: "active" });
+    expect(t.backend.getQueue(t.id).items).toHaveLength(0);
+    t.backend.shutdown();
+  });
+
+  it("queues steering after a Codex permission downgrade until the new policy applies", async () => {
+    const server = new FakeCodexServer();
+    server.handle("turn/start", () => ({ turn: { id: "active" } }));
+    const t = await steeringPeers(server, "bypassPermissions");
+    const { id } = t;
+    const clientId = server.last("turn/start")!.clientUserMessageId;
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "active" } });
+    server.notify("item/started", { threadId: "codex-thread", item: { type: "userMessage", id: "first", clientId, content: [] } });
+    expect(server.last("turn/start")).toMatchObject({ sandboxPolicy: { type: "dangerFullAccess" } });
+    await t.backend.setPermissionMode(id, "default");
+    const receipt = await t.steer();
+    expect(server.count("turn/steer")).toBe(0);
+    const queued = JSON.parse(receipt.content[0].text);
+    expect(queued.status).toBe("Queued");
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "active", status: "completed" } });
+    await waitFor(() => server.count("turn/start") === 2, "queued turn");
+    expect(server.last("turn/start")).toMatchObject({ clientUserMessageId: queued.messageId, approvalPolicy: "untrusted" });
+    t.backend.shutdown();
+  });
+
+  it("keeps a startup steer in the backend queue so Stop pauses it", async () => {
+    const server = new FakeCodexServer();
+    let respond!: () => void;
+    server.handle("turn/start", () => new Promise(resolve => { respond = () => resolve({ turn: { id: "starting" } }); }));
+    const t = await steeringPeers(server);
+    const { id } = t;
+    const receipt = await t.steer();
     await t.backend.interruptThread(id);
     respond();
     await tick();

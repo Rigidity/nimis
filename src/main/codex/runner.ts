@@ -141,6 +141,7 @@ export class CodexRunner implements AgentRunner {
   private model: string | null;
   private effort: EffortLevel;
   private mode: PermissionMode;
+  private turnMode: PermissionMode | null = null;
   private servers: ToolServer[];
   /** Where the sandbox lets commands write: the thread's folder and its git folders. */
   private writableRoots: string[];
@@ -233,8 +234,13 @@ export class CodexRunner implements AgentRunner {
     return [{ type: "text", text: restatement(restate.text), text_elements: [] }];
   }
 
-  get canSteer(): boolean {
+  private get liveTurn(): boolean {
     return !!this.turnId && !!this.threadId && !!this.conn && !this.stopped && !this.held && !this.interruptPending;
+  }
+
+  get canSteer(): boolean {
+    // A mode change only reaches Codex on turn/start. Don't steer into the old policy.
+    return this.liveTurn && this.turnMode === this.mode;
   }
 
   send(input: AgentInput, uuid: string, priority?: "next"): void {
@@ -275,6 +281,7 @@ export class CodexRunner implements AgentRunner {
     const item = this.queue.shift();
     if (!item) return;
     this.turnId = "";
+    this.turnMode = this.mode;
     const threadId = this.threadId;
     const policy = codexPolicy(this.mode, this.writableRoots);
     const compact = isCompactCommand(item.input.text) && !item.input.images.length;
@@ -521,7 +528,7 @@ export class CodexRunner implements AgentRunner {
     if (!server || !tool) return failed(`There's no tool named ${name}.`);
     // A child thread or late call must never act on the current turn's message from the user.
     const stale = (args: unknown) => server.name === "nimis" && needsCurrentTurn(name, args)
-      && (!this.canSteer || p.threadId !== this.threadId || p.turnId !== this.turnId);
+      && (!this.liveTurn || p.threadId !== this.threadId || p.turnId !== this.turnId);
     if (stale(p.arguments)) return failed("This tool needs the current thread and turn.");
     const parsed = z.object(tool.shape).safeParse(p.arguments ?? {});
     if (!parsed.success) return failed(`Invalid arguments: ${parsed.error.message}`);

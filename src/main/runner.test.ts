@@ -29,18 +29,24 @@ describe("deferredRunner", () => {
   it("starts the session once ready, passing on what it was told meanwhile in order", async () => {
     const { ready, open } = gate();
     const { calls, runner } = recording();
-    const make = vi.fn(() => runner);
+    let readyToSteer = false;
+    const make = vi.fn(() => ({ ...runner, get canSteer() { return readyToSteer; } }));
     const deferred = deferredRunner(ready, make, () => {});
     deferred.send(input("one"), "u1");
     void deferred.setPermissionMode("plan");
     deferred.send(input("two"), "u2");
     await flush();
     expect(make).not.toHaveBeenCalled();
+    expect(deferred.canSteer).toBe(false);
     open();
     await flush();
+    expect(deferred.canSteer).toBe(false);
+    readyToSteer = true;
+    expect(deferred.canSteer).toBe(true);
     expect(calls).toEqual(["send one", "mode plan", "send two"]);
     expect(await deferred.backgroundTask("t")).toBe(true);
     await deferred.stop();
+    expect(deferred.canSteer).toBe(false);
     expect(calls.at(-1)).toBe("stop");
   });
 

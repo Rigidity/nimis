@@ -63,9 +63,10 @@ it.each(["assistant", "worker"] as const)("steers once ahead of its own follow-u
   expect(t.queue().items.map(m => m.id)).toEqual([later.messageId]);
 });
 
-it("never overtakes an assistant-owned shipping hold", async () => {
+it.each(["hold shipping", "Stop shipping.", "Hold shipping for PR #285"])("never steers or overtakes %s", async text => {
   const t = await steeringFixture();
-  const hold = JSON.parse((await t.send("hold shipping")).content[0].text);
+  expect((await t.send(text, "steer")).isError).toBe(true);
+  const hold = JSON.parse((await t.send(text)).content[0].text);
   const update = JSON.parse((await t.send("use another file", "steer")).content[0].text);
   expect(update.status).toBe("Queued");
   expect(t.queue().items.map(item => item.id)).toEqual([hold.messageId, update.messageId]);
@@ -207,6 +208,41 @@ it("blocks idleOnly if the assistant receives a hold before dispatch", async () 
   expect(t.dispatch).not.toHaveBeenCalled();
   expect(t.queue().items).toHaveLength(0);
   expect(t.backend.getQueue(t.senderId).items[0].text).toBe("stop shipping");
+});
+
+it.each(["end grant", "drop work"])("blocks idleOnly on a Settings revocation (%s)", async action => {
+  const t = await steeringFixture();
+  const result = { type: "result", subtype: "success", is_error: false };
+  feedSdk(t.backend, t.threadId, result);
+  feedSdk(t.backend, t.senderId, result);
+  t.backend.sendUserMessage(t.senderId, "ship this change");
+  const tracked = await t.tools.call("track_work", { title: "Fix login", nextStep: "Check the fix", threadIds: [t.threadId] });
+  const { item } = JSON.parse(tracked.content[0].text);
+  const grant = t.backend.grantWorkMode(t.senderId, item.id, "ship", "ship this change").grant!;
+  if (action === "end grant") t.backend.endWorkGrant(grant.id);
+  else t.backend.dropTrackedWork(item.id);
+  expect(t.backend.getQueue(t.senderId).items).toHaveLength(1);
+  expect((await t.send("authorize", "idleOnly")).isError).toBe(true);
+  expect(t.dispatch).not.toHaveBeenCalled();
+  expect(t.queue().items).toHaveLength(0);
+});
+
+it("keeps a hold effective while paused across fresh assistant turns", async () => {
+  const t = await steeringFixture();
+  const result = { type: "result", subtype: "success", is_error: false };
+  feedSdk(t.backend, t.threadId, result);
+  t.backend.sendUserMessage(t.senderId, "stop shipping");
+  const [hold] = t.backend.getQueue(t.senderId).items;
+  await t.backend.interruptThread(t.senderId);
+  feedSdk(t.backend, t.senderId, result);
+  t.backend.sendUserMessage(t.senderId, "check again");
+  expect(t.backend.getQueue(t.senderId).paused).toBeTruthy();
+  expect((await t.send("authorize", "idleOnly")).isError).toBe(true);
+  expect(t.dispatch).not.toHaveBeenCalled();
+  t.backend.removeQueuedMessage(hold.id);
+  feedSdk(t.backend, t.senderId, result);
+  t.backend.sendUserMessage(t.senderId, "new task");
+  expect((await t.send("update", "idleOnly")).content[0].text).toBe("Sent.");
 });
 
 it("blocks idleOnly during background work until the worker has reported", async () => {

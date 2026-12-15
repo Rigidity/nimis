@@ -218,7 +218,7 @@ const PENDING_WORKTREES_KEY = "pendingWorktrees";
  * next start reads it, so the resumed thread can be told how it went.
  */
 const RELAUNCH_KEY = "relaunchRequested";
-const SHIPPING_HOLD = /^(?:stop shipping|hold shipping)$/i;
+const SHIPPING_HOLD = /\b(?:stop|hold)\s+shipping\b/i;
 type PendingWorktrees = Record<string, { branch: string; worktreePath: string }>;
 import {
   asksForWork,
@@ -3299,10 +3299,11 @@ export class Backend {
     }
     const queue = this.getQueue(threadId);
     if (delivery === "idleOnly") {
-      // A queued revocation supersedes the assistant's decision before it reads the update.
+      // Settings revocations are queued as notes, not direct user input.
+      // Require an empty sender queue too, including across pauses and restarts.
       const pending = this.pending.get(self);
       if (!pending?.length || pending.some(message => message.superseded || message.changedChildren?.has(threadId))
-        || this.store.listQueue(self).some(item => item.fromUser || holdsPrWork(item.text))) {
+        || this.store.listQueue(self).length) {
         throw new Error("Not sent. Process outstanding instructions and recheck authorization.");
       }
       if (target.status !== "idle" || this.inTurn(threadId) || queue.paused || queue.items.length || this.hasActiveTasks(threadId)) {
@@ -6896,6 +6897,12 @@ export class Backend {
     return this.tracker.endGrants({ workId: match.id, mode: match.mode }, source ? "the user narrowed or withdrew it" : "the assistant ended it", source);
   }
 
+  // Invalidate in-flight decisions even if a usage stop prevents delivering the notice.
+  private revokeShippingDecision(id: string): void {
+    this.shipAnswers.delete(id);
+    for (const message of this.pending.get(id) ?? []) message.superseded = true;
+  }
+
   /** The user ends a grant from Settings. */
   endWorkGrant(grantId: string): void {
     const [ended] = this.tracker.endGrants({ id: grantId }, "the user ended it in Settings");
@@ -6903,6 +6910,7 @@ export class Backend {
     const assistant = this.store.getAssistantThread();
     // As if they'd said so: the session still has the message that granted it.
     if (item && assistant) {
+      this.revokeShippingDecision(assistant.id);
       try {
         this.deliverMessage(assistant.id, `${NIMIS_NOTE} The user ended the ${ended.mode} mode on tracked work ${item.id} "${item.title}" in Settings. Treat it as if they'd told you to stop: their message granting it no longer counts, so withdraw it from any thread you passed it to and hold anything it would have allowed until they say otherwise.`, { unsnooze: false, note: true });
       } catch (err) {
@@ -6929,6 +6937,7 @@ export class Backend {
     this.tracker.close(id, "dropped", "The user dropped it in Settings.");
     const assistant = this.store.getAssistantThread();
     if (assistant) {
+      this.revokeShippingDecision(assistant.id);
       try {
         this.deliverMessage(assistant.id, `${NIMIS_NOTE} The user dropped tracked work ${item.id} "${item.title}" in Settings, ending any mode they had granted it. Stop driving it: send its threads nothing more for it and leave them as they are, and don't track it again unless the user asks.`, { unsnooze: false, note: true });
       } catch (err) {
