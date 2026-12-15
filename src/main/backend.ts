@@ -2565,6 +2565,22 @@ export class Backend {
    * turns (see noteRotationDue): never mid-turn, with work running in the background, or while it waits
    * on an answer of its own. The new session starts with the next message, seeded ahead of it.
    */
+  /**
+   * News queued for the assistant goes behind everything else queued, as the handoff starts: the new
+   * session's first turn mustn't act on news before a withdrawal the user (or Nimis, ending a grant)
+   * queued after it, which the seed can't quote while it's still queued.
+   */
+  private putNewsLast(id: string): void {
+    const queue = this.store.listQueue(id);
+    const news = queue.filter(m => this.queuedWatches.has(m.id));
+    const rest = queue.filter(m => !this.queuedWatches.has(m.id));
+    const order = [...rest, ...news].map(m => m.id);
+    if (order.some((qid, i) => qid !== queue[i].id)) {
+      this.store.reorderQueue(id, order);
+      this.emitQueue(id);
+    }
+  }
+
   private async tryRotation(id: string): Promise<void> {
     const due = this.rotationDue.get(id);
     if (!due || this.quitting) return;
@@ -2593,6 +2609,8 @@ export class Backend {
         due.timer.unref?.();
       }
     };
+    // This one, under way: nothing to wait for or log.
+    if (this.rotation?.id === id) return;
     if (this.rotation) return defer("another handoff");
     if (this.now() < this.nextRotation) return defer("cooling down");
     if (!this.rotationReady(id, sessionId, model, percent)) return defer("the assistant is busy");
@@ -2613,6 +2631,7 @@ export class Backend {
       // Reuse the manual switch's queue barrier: input arriving now waits for the new session. Keep
       // the old session resumable until stop succeeds. No welcome turn.
       this.handoffs.set(id, { provider, model, noteUuid: null });
+      this.putNewsLast(id);
       try {
         await this.stopForHandoff(id);
         if (!abort.signal.aborted && this.rotationReady(id, sessionId, model, percent, "stopped")
@@ -3890,6 +3909,8 @@ export class Backend {
     this.clearOwnTurnWait(threadId);
     if (!this.ownTurns.delete(threadId) || this.pending.has(threadId)) return;
     if (this.store.getThread(threadId)?.status === "running") this.update(threadId, { status: "idle" });
+    // As at a turn's end: a due handoff goes up before the queue moves on.
+    if (this.rotationDue.has(threadId)) this.retryRotation(threadId);
     this.afterResult(threadId, false);
   }
 

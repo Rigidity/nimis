@@ -762,6 +762,23 @@ describe("automatic assistant handoff", () => {
     t.backend.shutdown();
   });
 
+  it("puts a withdrawal queued during a turn ahead of earlier news when the handoff starts", async () => {
+    const t = await setup(undefined, { watchBatchMs: 5 });
+    const project = await t.backend.addProject(makeClone(t.dir).clone);
+    const worker = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.results(worker.id).length === 1, "worker");
+    t.backend.watchThread(t.id, worker.id, ["finished"]);
+    t.backend.sendMessage(t.id, "slow report");
+    await waitFor(() => t.statusOf(t.id) === "running", "busy");
+    t.backend.sendMessage(worker.id, "CI is green");
+    await waitFor(() => t.backend.getQueue(t.id).items.length === 1, "news queued");
+    t.backend.sendUserMessage(t.id, "hold the merge");
+    await waitFor(() => t.heard.length === 3 && t.statusOf(t.id) === "idle", "both delivered");
+    expect(t.heard[1]).toMatch(/Automatic handoff[\s\S]*Incoming message:\nhold the merge$/);
+    expect(t.heard[2]).toMatch(/^From Nimis: Updates[\s\S]*said: CI is green/);
+    t.backend.shutdown();
+  });
+
   it("tells the old session at once that the user ended a grant, even while news is held", async () => {
     const t = await setup(undefined, { watchBatchMs: 5 });
     const project = await t.backend.addProject(makeClone(t.dir).clone);
