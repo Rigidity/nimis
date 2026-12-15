@@ -23,18 +23,18 @@ const FILLER = /^(?:done|all done|all set|ok(?:ay)?|sure|got it|great|perfect|al
 
 /**
  * A reply's headline by rule: its first sentence that says something, skipping filler ("Done.",
- * "Here's what I found:"), headings like "Summary", lead-ins that end in a colon, and code and
- * tables, cut to HEADLINE_CHARS. Plain text, with the reply's own wording. Empty for a reply with no
+ * "Here's what I found:"), headings (labels like "Plan", not answers), lead-ins that end in a
+ * colon, and code and tables, cut to HEADLINE_CHARS. Plain text, with the reply's own wording. Empty for a reply with no
  * prose at all.
  */
 export function replyHeadline(markdown: string): string {
   const root = fromMarkdown(markdown, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
-  const blocks: string[] = [];
+  const blocks: { text: string; heading: boolean }[] = [];
   function visit(node: Nodes): void {
     switch (node.type) {
       case "heading":
       case "paragraph":
-        blocks.push(plain(node).replace(/\s+/g, " ").trim());
+        blocks.push({ text: plain(node).replace(/\s+/g, " ").trim(), heading: node.type === "heading" });
         break;
       case "code":
       case "table":
@@ -46,9 +46,9 @@ export function replyHeadline(markdown: string): string {
     }
   }
   visit(root);
-  const sentences = blocks.filter(Boolean).flatMap((block) => block.split(/(?<=[.!?…])\s+(?=\S)/));
-  const said = sentences.find((s) => !FILLER.test(s) && !/:$/.test(s) && /\p{L}/u.test(s));
-  return clipHeadline(said ?? sentences[0] ?? "");
+  const sentences = blocks.filter((b) => b.text).flatMap((b) => b.text.split(/(?<=[.!?…])\s+(?=\S)/).map((text) => ({ text, heading: b.heading })));
+  const said = sentences.find((s) => !s.heading && !FILLER.test(s.text) && !/:$/.test(s.text) && /\p{L}/u.test(s.text));
+  return clipHeadline(said?.text ?? sentences.find((s) => !s.heading)?.text ?? sentences[0]?.text ?? "");
 }
 
 /** `text` as one line of at most HEADLINE_CHARS, cut at a word with an ellipsis when it's longer. */

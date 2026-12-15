@@ -24,6 +24,11 @@ describe("replyHeadline", () => {
     expect(replyHeadline("")).toBe("");
   });
 
+  it("skips headings, which label rather than answer, unless there's nothing else", () => {
+    expect(replyHeadline("## Plan\nI looked through the repository. More.")).toBe("I looked through the repository.");
+    expect(replyHeadline("# Release notes\n\n```\nlog\n```")).toBe("Release notes");
+  });
+
   it("keeps a question as the headline", () => {
     expect(replyHeadline("Should I merge PR #12 now, or wait for review?")).toBe("Should I merge PR #12 now, or wait for review?");
   });
