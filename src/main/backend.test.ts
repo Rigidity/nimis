@@ -4349,6 +4349,77 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
+  it("recovers interrupted conflict work without replay and honors the remaining budget after restart", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ resolveConflicts: false });
+    const id = await t.start("openpr");
+    await t.send(id, "conflictpr");
+    const { ref } = t.pr(id);
+    await t.backend.updateSettings({ resolveConflicts: true });
+    t.backend.shutdown();
+    const next = await makeBackend(t.dir, { github: t.github });
+    await next.backend.refreshLinks(id);
+    await waitFor(() => next.thread(id)?.links[0].conflictResolution?.blocked === true, "existing conflict");
+    next.backend.shutdown();
+    next.store.pauseConflict(ref, false);
+    expect(next.store.claimConflict(ref, id)).toBe(true);
+    next.store.updateThread(id, { status: "running" });
+    const recovered = await makeBackend(t.dir, { github: t.github });
+    await recovered.backend.resumeInterrupted();
+    await recovered.backend.refreshLinks(id);
+    expect(recovered.runnersCreated()).toBe(0);
+    const link = recovered.thread(id)!.links[0];
+    expect(link.conflictResolution).toMatchObject({ attempts: 2, blocked: true });
+    await recovered.backend.setConflictResolution(id, link.id, true);
+    await waitFor(() => recovered.thread(id)?.links[0].conflictResolution?.attempts === 3, "explicit restart");
+    recovered.backend.shutdown();
+  });
+
+  it("refuses plan mode, ambiguous ownership, dropped work, and dirty checkouts", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    const { ref } = t.pr(id);
+    await t.backend.setPermissionMode(id, "plan");
+    await t.send(id, "conflictpr");
+    const refresh = () => t.backend.refreshLinks(id);
+    const state = () => t.link(id, ref)?.conflictResolution;
+    const resume = () => t.backend.setConflictResolution(id, t.link(id, ref)!.id, true);
+    await refresh();
+    expect(state()).toBeUndefined();
+    const other = await t.start();
+    const duplicate = await t.backend.addLink(other, ref, "implementing");
+    await t.backend.setPermissionMode(id, "default");
+    await refresh();
+    expect(state()).toMatchObject({ paused: true, attempts: 0 });
+    t.backend.removeLink(other, duplicate.id);
+    writeFileSync(join(t.thread(id)!.cwd, "unsaved"), "mine");
+    await resume();
+    expect(state()).toMatchObject({ paused: true, attempts: 0 });
+    rmSync(join(t.thread(id)!.cwd, "unsaved"));
+    const item = t.backend.tracker.track({ title: "example", nextStep: "review", threadIds: [id], pr: ref.replace("#", "#00") }).item;
+    t.store.pauseConflict(ref, false);
+    t.backend.dropTrackedWork(item.id);
+    await refresh();
+    expect(state()).toMatchObject({ paused: true, attempts: 0 });
+    await resume();
+    expect(state()?.attempts).toBe(1);
+    t.backend.shutdown();
+  });
+
+  it("never lets a dismissed clean snapshot clear another implementer's budget", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    await t.backend.refreshLinks(id);
+    const { ref, number } = t.pr(id);
+    t.backend.removeLink(id, t.link(id, ref)!.id);
+    t.github.setStatus("acme/app", number, { conflicts: true });
+    expect(t.store.claimConflict(ref, "other")).toBe(true);
+    t.store.finishConflict("other", false);
+    await t.backend.refreshLinks(id);
+    expect(t.store.claimConflict(ref, "other")).toBe(false);
+    t.backend.shutdown();
+  });
+
   it.each([false, true])("resolves existing conflicts independently of CI notes (child=%s)", async child => {
     const t = await ghProject();
     expect(t.backend.getSettings().resolveConflicts).toBe(true);
@@ -4390,6 +4461,7 @@ describe("link status and auto-settle", () => {
     await waitFor(() => attempts() === 3 && t.statusOf(id) === "idle", "retry limit");
     await refresh();
     expect(attempts()).toBe(3);
+    expect(t.backend.getEvents(id).filter(({ event }) => event.kind === "error" && event.text.includes("three attempts"))).toHaveLength(1);
     t.github.setStatus("acme/app", number, { conflicts: false });
     await refresh();
     expect(attempts()).toBe(0);

@@ -9,6 +9,11 @@ import type { GitHubState, LinkKind, LinkRole, LinkSource, PrStatus, ThreadLink 
 import { parseSenderNote } from "@shared/threadRefs";
 import type { Remote } from "./git";
 
+/** GitHub treats case and leading zeroes as insignificant. Never narrow a Hold by spelling. */
+export function prIdentity(pr: string | null) {
+  return pr?.toLowerCase().replace(/\.git#/, "#").replace(/#0+(?=\d)/, "#");
+}
+
 /** A link as found in a prompt, tool call, branch name or target typed by hand, before it's stored. */
 export interface FoundLink {
   kind: LinkKind;

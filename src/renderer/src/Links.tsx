@@ -180,6 +180,7 @@ function LinkChip({ link, repo }: { link: ThreadLink; repo: string | null }) {
           )}
           {link.kind === "github-pr" && link.role === "implementing" && (
             <DropdownMenuCheckboxItem
+              disabled={link.conflictResolution?.attempts === 3}
               checked={!link.conflictResolution?.paused && !link.conflictResolution?.blocked}
               onCheckedChange={(on) => window.nimis.setConflictResolution(link.threadId, link.id, on).catch(showError)}
             >

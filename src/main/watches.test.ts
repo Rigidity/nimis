@@ -532,7 +532,8 @@ describe("delegated PR follow-up", () => {
     await t.refresh();
     t.github.setStatus("acme/app", 1, { conflicts: true });
     await t.refresh();
-    expect(t.userTexts(t.worker)).toHaveLength(3);
+    // No verified head and base. A followPr route cannot authorize conflict work.
+    expect(t.userTexts(t.worker)).toHaveLength(2);
     await waitFor(() => t.notes(t.parent).some(n => n.includes("now conflicts")), "future conflict");
     await waitFor(() => t.notes(other).length === (endpoint === "parent" ? 2 : 1), "other watcher sees future conflict");
     t.backend.shutdown();

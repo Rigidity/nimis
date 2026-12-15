@@ -28,7 +28,7 @@ describe("Store", () => {
       expect(session.claimConflict(ref, "worker")).toBe(true);
       expect(session.claimConflict(ref.toUpperCase(), "other")).toBe(false);
       expect(session.finishConflict("worker", true)).toBe(true);
-      session.pauseConflict(ref, true);
+      session.pauseConflict("ACME/app#0012", true);
       expect(db.claimConflict(ref, "worker")).toBe(false);
       db.pauseConflict(ref, false);
     }

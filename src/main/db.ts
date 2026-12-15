@@ -33,7 +33,7 @@ import type {
 import { byName, type PromptTemplate, type TemplateKind } from "@shared/templates";
 import type { GrantMode, TrackedWork, WorkGrant, WorkStatus } from "@shared/tracker";
 import { threadMatched } from "@shared/types";
-import type { LinkRecord } from "./links";
+import { prIdentity, type LinkRecord } from "./links";
 import { parseQuery, snippet } from "./search";
 import { isWatchEvent, type WatchEvent } from "./watches";
 
@@ -508,10 +508,27 @@ export const MIGRATIONS = [
      paused INTEGER NOT NULL DEFAULT 0,
      attempts INTEGER NOT NULL DEFAULT 0,
      blocked INTEGER NOT NULL DEFAULT 0,
+     escalated INTEGER NOT NULL DEFAULT 0,
      worker TEXT
    );
+   CREATE TABLE conflict_holds (
+     thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE
+   );
+   INSERT INTO conflict_holds
+     WITH RECURSIVE held(id) AS (
+       SELECT DISTINCT thread_id FROM events WHERE json_valid(json) AND
+         json_extract(json, '$.kind') = 'user' AND lower(trim(json_extract(json, '$.text'))) IN ('hold shipping','stop shipping')
+       UNION SELECT threads.id FROM threads JOIN held ON threads.parent_id = held.id
+     ) SELECT id FROM held;
+   INSERT OR IGNORE INTO conflict_resolution(pr, paused)
+     SELECT pr_key(ref), 1 FROM thread_links WHERE role = 'implementing' AND kind = 'github-pr'
+       AND thread_id IN (SELECT thread_id FROM conflict_holds);
    INSERT OR IGNORE INTO settings(key, value)
-     SELECT 'resolveConflicts', 'false' FROM settings WHERE key='notifyPrActivity' AND value='false';`,
+     SELECT 'resolveConflicts', 'false' FROM settings WHERE key='notifyPrActivity' AND value='false';
+   INSERT OR IGNORE INTO conflict_resolution(pr, paused)
+     SELECT pr_key(pr), 1 FROM tracked_work WHERE pr IS NOT NULL AND
+       (status = 'dropped' OR id IN (SELECT work_id FROM work_grants WHERE end_reason IN
+         ('the user chose Hold', 'the user ended it in Settings', 'the user narrowed or withdrew it')));`,
 ];
 
 /**
@@ -1002,8 +1019,9 @@ export class Store {
 
   /** `migrations` is for tests, which play a database's history forward; nimis always runs them all. */
   constructor(file: string, migrations: readonly string[] = MIGRATIONS) {
-    this.conflictJoin = migrations.some(m => m.includes('CREATE TABLE conflict_resolution')) ? 'LEFT JOIN conflict_resolution ON pr = ref' : '';
+    this.conflictJoin = migrations.some(m => m.includes("CREATE TABLE conflict_resolution")) ? "LEFT JOIN conflict_resolution ON pr = pr_key(ref)" : "";
     this.db = new DatabaseSync(file);
+    this.db.function("pr_key", { deterministic: true }, ref => prIdentity(String(ref))!);
     // Every write runs on Electron's main thread, which also draws the window and routes its input,
     // and a running thread stores one row per message. With the default synchronous = FULL each of
     // those commits waited on an fsync, up to tens of milliseconds apiece on a busy disk, and the
@@ -1397,31 +1415,51 @@ export class Store {
 
   // Links
 
+  holdConflictLinks(id: string): void {
+    this.db.prepare("INSERT OR IGNORE INTO conflict_holds SELECT id FROM threads WHERE id = ?").run(id);
+  }
+
+  inheritConflictHold(id: string, ref: string): void {
+    this.db.prepare(`INSERT OR IGNORE INTO conflict_resolution(pr, paused)
+      SELECT pr_key(?), 1 FROM conflict_holds WHERE thread_id = ?`).run(ref, id);
+  }
+
   conflictOwners(ref: string): string[] {
     return this.db.prepare(`SELECT thread_id FROM thread_links JOIN threads ON threads.id = thread_id
-      WHERE ref = ? AND dismissed = 0 AND role = 'implementing' AND settled_at IS NULL`)
+      WHERE pr_key(ref) = pr_key(?) AND dismissed = 0 AND role = 'implementing' AND settled_at IS NULL`)
       .all(ref).map(row => String(row.thread_id));
   }
 
   pauseConflict(ref: string, paused: boolean): void {
-    this.db.prepare(`INSERT INTO conflict_resolution(pr, paused) VALUES (?, ?)
+    this.db.prepare(`INSERT INTO conflict_resolution(pr, paused) VALUES (pr_key(?), ?)
       ON CONFLICT(pr) DO UPDATE SET paused = excluded.paused,
       blocked = CASE WHEN excluded.paused THEN blocked ELSE 0 END`).run(ref, Number(paused));
   }
 
   resetConflict(ref: string): boolean {
-    return !!this.db.prepare(`UPDATE conflict_resolution SET attempts = 0, blocked = 0
-      WHERE pr = ? AND worker IS NULL AND (attempts OR blocked)`).run(ref).changes;
+    return !!this.db.prepare(`UPDATE conflict_resolution SET attempts = 0, blocked = 0, escalated = 0
+      WHERE pr = pr_key(?) AND worker IS NULL AND (attempts OR blocked)`).run(ref).changes;
   }
 
   claimConflict(ref: string, worker: string): boolean {
-    return !!this.db.prepare(`INSERT INTO conflict_resolution(pr, attempts, worker) VALUES (?, 1, ?)
+    return !!this.db.prepare(`INSERT INTO conflict_resolution(pr, attempts, worker) VALUES (pr_key(?), 1, ?)
       ON CONFLICT(pr) DO UPDATE SET attempts = attempts + 1, worker = excluded.worker
       WHERE NOT paused AND NOT blocked AND attempts < 3 AND worker IS NULL`).run(ref, worker).changes;
   }
 
+  recoverConflicts(): Set<string> {
+    const ids = this.db.prepare("SELECT worker FROM conflict_resolution WHERE worker IS NOT NULL").all();
+    if (ids.length) this.db.exec("UPDATE conflict_resolution SET worker = NULL, blocked = 1 WHERE worker IS NOT NULL");
+    return new Set(ids.map(r => String(r.worker)));
+  }
+
+  escalateConflict(ref: string): boolean {
+    return !!this.db.prepare(`UPDATE conflict_resolution SET escalated = 1
+      WHERE pr = pr_key(?) AND attempts = 3 AND worker IS NULL AND NOT escalated`).run(ref).changes;
+  }
+
   finishConflict(worker: string, retry: boolean): boolean {
-    return !!this.db.prepare(`UPDATE conflict_resolution SET worker = NULL, blocked = ?
+    return !!this.db.prepare(`UPDATE conflict_resolution SET worker = NULL, blocked = (attempts >= 3 OR ?)
       WHERE worker = ?`).run(Number(!retry), worker).changes;
   }
 
@@ -1449,7 +1487,7 @@ export class Store {
 
   /** A thread's link to `ref` (ignoring case), removed or not. */
   findLink(threadId: string, ref: string): LinkRecord | undefined {
-    const r = this.db.prepare("SELECT * FROM thread_links WHERE thread_id = ? AND ref = ?").get(threadId, ref);
+    const r = this.db.prepare("SELECT * FROM thread_links WHERE thread_id = ? AND pr_key(ref) = pr_key(?) ORDER BY ref = ? DESC LIMIT 1").get(threadId, ref, ref);
     return r ? toLink(r as Row) : undefined;
   }
 
