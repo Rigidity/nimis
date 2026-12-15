@@ -209,35 +209,42 @@ export async function terminate(targets: ProcessRow[], system: ProcessSystem, gr
     try {
       system.signal(t.pid, s);
     } catch (err) {
-      console.warn(`[nimis] Couldn't send ${s} to ${t.command} (pid ${t.pid}): ${err instanceof Error ? err.message : String(err)}`);
+      console.warn(`[nimis] Couldn't send ${s} to ${t.command} (pid ${t.pid}): ${errorText(err)}`);
     }
   };
   let left = targets;
-  /** Drops the ones that have exited (or whose pid is another process's now). */
-  const check = async () => {
+  /**
+   * Drops the ones that have exited (or whose pid is another process's now). Whether the table could
+   * be read: until it has been since the last signals, nothing is signalled, as a pid can't be told
+   * to be the same process without it.
+   */
+  const check = async (): Promise<boolean> => {
     try {
       const index = new ProcessIndex(await system.list(), system.self);
       left = left.filter((t) => index.running(t));
-    } catch {
-      // Not knowing which are left, it keeps all of them.
+      return true;
+    } catch (err) {
+      console.warn(`[nimis] Couldn't read the process table: ${errorText(err)}`);
+      return false;
     }
   };
-  /** Waits until none is left or the deadline passes. */
-  const waitUntil = async (deadline: number) => {
+  /** Waits until none is left or the deadline passes; whether the last look at the table worked. */
+  const waitUntil = async (deadline: number): Promise<boolean> => {
+    let known = true;
     while (left.length && system.now() < deadline) {
       await system.sleep(POLL_MS);
-      await check();
+      known = await check();
     }
+    return known || (await check());
   };
   // The targets may come from an earlier look at the table (see SessionProcesses.snapshot).
-  await check();
+  if (!(await check())) return;
   for (const t of left) {
     signal(t, "SIGTERM");
     // Stopped processes (a shell suspended with ^Z, say) only act on SIGTERM once continued.
     signal(t, "SIGCONT");
   }
-  await waitUntil(system.now() + graceMs);
-  if (!left.length) return;
+  if (!(await waitUntil(system.now() + graceMs)) || !left.length) return;
   for (const t of left) signal(t, "SIGKILL");
   await waitUntil(system.now() + KILL_WAIT_MS);
   if (left.length) console.warn(`[nimis] Processes still running after SIGKILL: ${left.map((t) => `${t.command} (pid ${t.pid})`).join(", ")}`);
@@ -364,15 +371,12 @@ export class SessionProcesses {
    * SIGKILL), then forgets this start's records.
    */
   async stopAll(snapshot: ProcessRow[], graceMs = TERM_GRACE_MS): Promise<void> {
-    await Promise.all([...this.recording]);
     const targets = new Map(snapshot.map((row) => [row.pid, row]));
-    if (this.live.size) {
-      try {
-        for (const [pid, row] of new ProcessIndex(await this.system.list(), this.system.self).processesOfAll(this.live.values())) targets.set(pid, row);
-      } catch (err) {
-        console.warn(`[nimis] Couldn't list the sessions' processes: ${errorText(err)}`);
-      }
-    }
+    const now = await this.snapshot().catch((err) => {
+      console.warn(`[nimis] Couldn't list the sessions' processes: ${errorText(err)}`);
+      return [];
+    });
+    for (const row of now) targets.set(row.pid, row);
     await terminate([...targets.values()], this.system, graceMs);
     this.live.clear();
     this.save();

@@ -3644,7 +3644,7 @@ export class Backend {
       };
       // An earlier nimis's session for the thread may still be running until the startup sweep has stopped it.
       const created: AgentRunner = (runner = this.processes.awaitingSweep(threadId)
-        ? deferredRunner(this.leftovers, () => this.createRunner(thread, hooks), (error) => hooks.onExit(error))
+        ? deferredRunner(this.leftovers, () => this.createRunner(thread, hooks), hooks.onExit)
         : this.createRunner(thread, hooks));
       if (goal) this.inspectionOnly.add(created);
       this.runners.set(threadId, created);

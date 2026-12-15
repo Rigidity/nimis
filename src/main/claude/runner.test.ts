@@ -69,6 +69,17 @@ const thread: Thread = {
 };
 
 describe("ClaudeRunner", () => {
+  it("starts Claude Code itself, so its process is recorded", async () => {
+    const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
+    const tracked: number[] = [];
+    const runner = new ClaudeRunner(thread, { onEvent: () => {}, requestApproval: vi.fn(), onExit: () => {}, nimis, track: (c) => tracked.push(c.pid!) });
+    const spawnClaude = session.options!.spawnClaudeCodeProcess as (o: unknown) => { once(e: "exit", l: () => void): void; pid?: number };
+    const child = spawnClaude({ command: process.execPath, args: ["-e", ""], env: process.env, cwd: process.cwd(), signal: new AbortController().signal });
+    expect(tracked).toEqual([child.pid]);
+    await new Promise<void>((resolve) => child.once("exit", resolve));
+    await runner.stop();
+  });
+
   it.each(["default", "bypassPermissions"] as const)("blocks subagent goal actions before approval in %s", async permissionMode => {
     const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
     const requestApproval = vi.fn();

@@ -169,15 +169,16 @@ export type RunnerFactory = (thread: Thread, hooks: RunnerHooks) => AgentRunner;
 /**
  * A runner whose session starts only once `ready` settles (when an earlier nimis's session for the
  * thread may still be running, until it's stopped), and takes calls meanwhile, passing them on in
- * order. Stopped before then, it never starts. `failed` hears a session that couldn't be made.
+ * order. Stopped before then, it never starts, and reports its exit to `onExit` as a session would;
+ * so does a session that couldn't be made, with why.
  */
-export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner, failed: (error: Error) => void): AgentRunner {
+export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner, onExit: RunnerHooks["onExit"]): AgentRunner {
   let stopped = false;
-  const real: Promise<AgentRunner | null> = ready.then(
-    () => (stopped ? null : make()),
-    () => (stopped ? null : make()),
+  const real: Promise<AgentRunner | null> = ready.catch(() => {}).then(() => (stopped ? null : make()));
+  real.then(
+    (runner) => runner ?? onExit(null),
+    (err) => onExit(err instanceof Error ? err : new Error(String(err))),
   );
-  real.catch((err) => failed(err instanceof Error ? err : new Error(String(err))));
   const later = (call: (runner: AgentRunner) => Promise<void> | void) => real.then((runner) => (runner ? call(runner) : undefined));
   return {
     send: (input, uuid, priority) => void later((r) => r.send(input, uuid, priority)).catch(() => {}),

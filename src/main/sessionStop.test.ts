@@ -90,6 +90,26 @@ describe("stopping sessions' processes", () => {
     expect(records(first)).toEqual([]);
   });
 
+  it("lets sessions stop by themselves for a moment before signalling what's left", async () => {
+    const system = new FakeProcesses(machine());
+    const { first } = await busyThread(system);
+    const order: string[] = [];
+    const signal = system.signal.bind(system);
+    system.signal = (pid, s) => {
+      order.push(`${s} ${pid}`);
+      signal(pid, s);
+    };
+    const stop = FakeRunner.prototype.stop;
+    vi.spyOn(FakeRunner.prototype, "stop").mockImplementation(async function (this: FakeRunner) {
+      await new Promise((r) => setTimeout(r, 100));
+      order.push("stopped");
+      return stop.call(this);
+    });
+    await first.backend.shutdown();
+    expect(order[0]).toBe("stopped");
+    expect(order).toContain("SIGTERM 100");
+  });
+
   it("stops what an earlier nimis left running before resuming its thread, and tells the session and the user", async () => {
     const { first, thread } = await busyThread();
     finished.push(first);

@@ -12,6 +12,10 @@ import { WakeClient } from "./wakeRpc";
 import type { NotificationSpec } from "./notifications";
 
 const parentPort = process.parentPort;
+// Ctrl-C on `npm run dev`, or closing its terminal, signals the whole process group, this process
+// included. The main process quits on those as from the menu, which asks this process to stop the
+// sessions (whose own process groups the signal doesn't reach), so it mustn't die of them first.
+for (const signal of ["SIGINT", "SIGHUP"] as const) process.on(signal, () => {});
 let receiveFromMain: (message: unknown) => void = () => {};
 parentPort.on("message", (e) => {
   if (e.data?.kind === WINDOW_PORT && e.ports[0]) connectWindow(e.ports[0]);

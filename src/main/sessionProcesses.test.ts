@@ -66,6 +66,8 @@ describe("ProcessIndex.processesOf", () => {
 
   it("finds nothing when the pid belongs to another process now", () => {
     expect(processesOf(session(100, BEFORE), machine())).toEqual([]);
+    // Even what it left when it exited: that pid being another process's says the record is stale.
+    expect(processesOf(session(100, BEFORE, { left: [{ pid: 103, started: T0 }] }), machine())).toEqual([]);
   });
 
   it("finds nothing for a session process that exited, unless what it left was recorded then", () => {
@@ -103,6 +105,7 @@ describe("terminate", () => {
     const system = new FakeProcesses(machine().map((r) => (r.pid === 102 ? { ...r, ignoresTerm: true } : r)));
     await terminate(new ProcessIndex(await system.list(), 10).processesOf(session(100)), system);
     expect(system.signalled("SIGTERM")).toEqual([100, 101, 102, 103, 104]);
+    expect(system.signalled("SIGCONT")).toEqual([100, 101, 102, 103, 104]);
     expect(system.signalled("SIGKILL")).toEqual([102]);
     expect(pids(await system.list())).toEqual([1, 5, 10, 11, 200]);
   });
@@ -130,10 +133,25 @@ describe("terminate", () => {
     };
     let reads = 0;
     const list = system.list.bind(system);
-    system.list = () => (++reads === 1 ? Promise.reject(new Error("ps failed")) : list());
+    system.list = () => (++reads === 2 ? Promise.reject(new Error("ps failed")) : list());
     await terminate(targets, system);
     expect(pids(await system.list())).toEqual([1, 5, 10, 11, 101, 200]);
     expect(system.signalled("SIGKILL")).toEqual([103]);
+  });
+
+  it("signals nothing it can't confirm in a fresh look at the table", async () => {
+    const system = new FakeProcesses(machine().map((r) => (r.pid === 102 ? { ...r, ignoresTerm: true } : r)));
+    const targets = new ProcessIndex(await system.list(), 10).processesOf(session(100));
+    const list = system.list.bind(system);
+    system.list = () => Promise.reject(new Error("ps failed"));
+    await terminate(targets, system);
+    expect(system.signals).toEqual([]);
+    // Readable at first, but not after SIGTERM: no SIGKILL on the strength of the old look.
+    let reads = 0;
+    system.list = () => (++reads === 1 ? list() : Promise.reject(new Error("ps failed")));
+    await terminate(targets, system);
+    expect(system.signalled("SIGTERM")).toEqual([100, 101, 102, 103, 104]);
+    expect(system.signalled("SIGKILL")).toEqual([]);
   });
 
   it("gives up waiting by the clock, however long reading the table takes", async () => {
@@ -167,8 +185,25 @@ describe("SessionProcesses", () => {
     expect(storage.records).toEqual([session(100, T0, { launch: "now", left: [{ pid: 103, started: T0 }] })]);
     // At the next start, only that MCP server is stopped.
     const next = new SessionProcesses(storage, system, "next");
-    await next.sweep();
+    // Not a session still working: no note for its thread.
+    expect([...(await next.sweep())]).toEqual([]);
     expect(system.signalled("SIGTERM")).toEqual([103]);
+    expect(storage.records).toEqual([]);
+  });
+
+  it("doesn't record a process that exited before its start time was read", async () => {
+    const system = new FakeProcesses(machine());
+    const storage = memory();
+    const processes = new SessionProcesses(storage, system, "now");
+    const open = system.hold();
+    const c = child(100);
+    processes.track(c, "t1", "claude");
+    // It exits, and its pid goes to another process.
+    c.exit();
+    system.rows.set(100, row(100, 1, 100, LATER));
+    open();
+    await flush();
+    await flush();
     expect(storage.records).toEqual([]);
   });
 
@@ -196,10 +231,13 @@ describe("SessionProcesses", () => {
     system.rows.delete(100);
     system.rows.set(101, { ...system.rows.get(101)!, ppid: 1 });
     system.rows.set(103, { ...system.rows.get(103)!, ppid: 1 });
-    // And another session starts after the snapshot.
+    // And another session starts after the snapshot, its record still being made as the quit goes on.
     system.rows.set(400, row(400, 10, 400, LATER));
+    const open = system.hold();
     processes.track(child(400), "t2", "claude");
-    await processes.stopAll(snapshot);
+    const stopping = processes.stopAll(snapshot);
+    open();
+    await stopping;
     expect(pids(await system.list())).toEqual([1, 5, 10, 11, 200]);
     expect(system.signalled("SIGKILL")).toEqual([102]);
     expect(storage.records).toEqual([]);
