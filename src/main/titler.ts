@@ -85,12 +85,18 @@ const TITLE_CHARS = 80;
 const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
 
 // Match lowercase standalone connectors so identifiers like "send-to" and "project A" survive.
-const dangling = /(?:(?:^|\s+)(?:a|an|the|to|across|when|while|because|if|and|or|of|for|from|with|without|into|between|through|after|before|during|using|via))+[.!?]*$/u;
+const dangling = /(?:(?:^| )(?:a|an|the|to|in|by|at|across|when|while|because|if|and|or|of|for|from|with|without|into|between|through|after|before|during|using|via))+[.!?]*$/u;
+
+function withoutDanglingWords(text: string): string {
+  // "in" also completes common verbs, as in "Keep users logged in".
+  if (/\b(?:log|logged|sign|signed|check|checked|opt|opted|zoom) in[.!?]*$/iu.test(text)) return text;
+  return text.replace(dangling, "");
+}
 
 /** Suggestions and replacements must stand on their own. Never manufacture a shorter name. */
 export function fitTitle(raw: string): string | null {
   const text = raw.trim().replace(/\s+/gu, " ");
-  if (!text || text.length > TITLE_CHARS || dangling.test(text) || /(?:…|\.{2,}|[,;:]|\s[-–—])$/u.test(text)) return null;
+  if (!text || text.length > TITLE_CHARS || withoutDanglingWords(text) !== text || /(?:…|\.{2,}|[,;:]|\s[-–—])$/u.test(text)) return null;
   return text;
 }
 
@@ -100,13 +106,13 @@ export function promptTitle(prompt: string): string {
   const lines = body.split("\n", 2);
   const sentence = (line: string) => line.trim().replace(/\s+/gu, " ").split(/(?<=[.!?])\s/u, 1)[0];
   let first = sentence(lines[0]);
-  if (dangling.test(first) && lines[1]?.trim()) {
+  if (first.length <= TITLE_CHARS && lines[1]?.trim() && withoutDanglingWords(first) !== first) {
     first += " " + sentence(lines[1]);
   }
-  if (first.length <= TITLE_CHARS) return first.replace(dangling, "") || first;
+  if (first.length <= TITLE_CHARS) return withoutDanglingWords(first) || first;
   const space = first.lastIndexOf(" ", TITLE_CHARS - 1);
   if (space > first.indexOf(" ")) {
-    const excerpt = first.slice(0, space).replace(dangling, "");
+    const excerpt = withoutDanglingWords(first.slice(0, space));
     if (excerpt) return excerpt + "…";
   }
   // Keep useful context even for oversized identifiers, without splitting a grapheme.

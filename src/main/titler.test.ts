@@ -119,6 +119,9 @@ describe("renderTitlePrompt", () => {
 
 describe("automatic titles", () => {
   it.each([
+    ["Show recently finished threads in", "Show recently finished threads in Nimis"],
+    ["Group threads by", "Group threads by project"],
+    ["Run checks at", "Run checks at startup"],
     ["Why hands-free summaries play when", "Why hands-free summaries play when muted"],
     ["Add user thread groups to", "Add user thread groups to the sidebar"],
     ["Show recently finished threads across", "Show recently finished threads across projects"],
@@ -144,6 +147,8 @@ describe("automatic titles", () => {
   });
 
   it("preserves capitalized identifiers and continues a wrapped phrase", () => {
+    expect(fitTitle("Sign in")).toBe("Sign in");
+    expect(promptTitle("Keep users logged in")).toBe("Keep users logged in");
     expect(fitTitle("Compare B to A")).toBe("Compare B to A");
     expect(promptTitle("Fix project A")).toBe("Fix project A");
     for (const newline of ["\n", "  \r\n"]) {
@@ -153,6 +158,7 @@ describe("automatic titles", () => {
 
   it("marks long prompt previews and preserves graphemes", () => {
     expect(promptTitle("Show finished threads across " + "x".repeat(80))).toBe("Show finished threads…");
+    expect(promptTitle("Show threads " + "a ".repeat(5000) + "test")).toBe("Show threads…");
     const prefix = "x".repeat(78);
     expect(promptTitle(prefix + "👩‍💻")).toBe(prefix + "…");
     expect(promptTitle(prefix + "e\u0301x")).toBe(prefix + "…");
