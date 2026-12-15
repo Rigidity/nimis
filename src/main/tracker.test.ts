@@ -124,6 +124,11 @@ describe("the assistant's tracker", () => {
     const quiet = () => t.backend.tracker.quiet(HOUR);
     expect(quiet().map(w => w.threadIds)).toEqual([[other.id]]);
     expect(t.item(single.id).threadIds).toEqual([id]);
+    t.backend.nudgeQuietWork();
+    await waitFor(() => t.statusOf(t.assistant.id) === "idle", "nudge");
+    const runner = t.runners[t.runnerThreads.findIndex(w => w.id === t.assistant.id)];
+    expect(runner["lastContext"] ?? "").not.toContain(id);
+    expect(t.userTexts(t.assistant.id).at(-1)).toContain(other.id);
     t.backend.sendMessage(id, "new assignment", t.assistant.id);
     await waitFor(() => t.statusOf(id) === "idle", "assignment");
     t.advance(2 * HOUR);

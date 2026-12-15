@@ -1693,8 +1693,8 @@ export class Store {
       .run(m.id, m.threadId, m.text, JSON.stringify(m.attachments), m.threadId, m.createdAt, m.fromUser ? 1 : 0);
   }
 
-  updateQueuedMessage(id: string, text: string, attachments: MessageAttachment[]): void {
-    this.db.prepare("UPDATE queued_messages SET text = ?, attachments = ? WHERE id = ?").run(text, JSON.stringify(attachments), id);
+  updateQueuedMessage(id: string, text: string, attachments: MessageAttachment[], fromUser = false): void {
+    this.db.prepare("UPDATE queued_messages SET text = ?, attachments = ?, from_user = max(from_user, ?) WHERE id = ?").run(text, JSON.stringify(attachments), Number(fromUser), id);
   }
 
   dequeue(id: string): void {

@@ -12,12 +12,12 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const ALL = [...WATCH_EVENTS];
 
 /** A project whose origin is acme/app on a fake GitHub, with one local thread (the watcher) that has finished its first turn. */
-async function setUp(watchBatchMs: number | null = 20, now?: () => number) {
+async function setUp(watchBatchMs: number | null = 20, now?: () => number, backgroundRuns?: () => Promise<void>) {
   const github = new FakeGitHub({ repo: "acme/app" });
   const dir = tempDir();
   const { clone } = makeClone(dir);
   sh(clone, "config", "remote.origin.gh-resolved", "acme/app");
-  const t = await makeBackend(dir, { github, backend: { watchBatchMs: watchBatchMs ?? undefined, now } });
+  const t = await makeBackend(dir, { github, fake: { backgroundRuns }, backend: { watchBatchMs: watchBatchMs ?? undefined, now } });
   const project = await t.backend.addProject(clone);
   const idle = (id: string) => t.statusOf(id) === "idle" && !t.backend.getQueue(id).items.length;
   /** A local thread, finished with its first turn. */
@@ -45,6 +45,41 @@ async function setUp(watchBatchMs: number | null = 20, now?: () => number) {
 }
 
 describe("direct turns on watched threads", () => {
+  it.each([true, false])("attributes background reports to their starting turn (direct %s)", async direct => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const t = await setUp(5, undefined, () => gate);
+    const assistant = (await t.backend.createAssistant({ permissionMode: "auto" })).id;
+    const worker = await t.start();
+    t.backend.watchThread(assistant, worker, ALL);
+    t.backend.watchThread(t.self, worker, ALL);
+    const send = (text: string, user: boolean) => user ? t.backend.sendUserMessage(worker, text) : t.backend.sendMessage(worker, text, assistant);
+    send("background", direct);
+    await waitFor(() => t.idle(worker), "task started");
+    send("intervening message", !direct);
+    await waitFor(() => t.idle(worker), "intervening reply");
+    release();
+    await waitFor(() => t.notes(t.self).join("").includes("benchmark"), "background report");
+    await waitFor(() => t.notes(assistant).length > 0, "delegated work");
+    const reports = t.notes(assistant).join("");
+    expect(reports).toContain(direct ? "intervening message" : "benchmark");
+    expect(reports).not.toContain(direct ? "benchmark" : "intervening message");
+  });
+
+  it("treats a queued replacement written in the user editor as direct", async () => {
+    const t = await setUp(5);
+    const assistant = (await t.backend.createAssistant({ permissionMode: "auto" })).id;
+    const worker = await t.start();
+    t.backend.watchThread(assistant, worker, ALL);
+    t.backend.watchThread(t.self, worker, ALL);
+    t.backend.sendUserMessage(worker, "hello");
+    t.backend.sendMessage(worker, "delegated", assistant);
+    const [item] = t.backend.getQueue(worker).items;
+    t.backend.updateQueuedMessage(item.id, { editor: "window", text: "personal" });
+    await waitFor(() => t.notes(t.self).join("").includes("personal"), "edited reply");
+    expect(t.notes(assistant)).toEqual([]);
+  });
+
   it("preserves delegated handoffs on both sides of a queued user question", async () => {
     const t = await setUp(5);
     const assistant = (await t.backend.createAssistant({ permissionMode: "auto" })).id;
