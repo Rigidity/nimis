@@ -17,6 +17,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -165,6 +166,7 @@ function ScheduleCard({
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span className="truncate font-medium">{s.name}</span>
+            {s.briefing && <Badge variant="outline">Briefing</Badge>}
             {s.paused && <Badge variant="secondary">Paused</Badge>}
             {done && <Badge variant="secondary">Done</Badge>}
           </div>
@@ -291,16 +293,26 @@ function ScheduleEditor({
           onChange={(projectId) => setDraft((d) => ({ ...d, projectId, target: NEW_THREAD }))}
         />
       </SettingRow>
-      <SettingRow id="schedule-target" title="Sends to" description="A new thread each time it runs, or a message to a thread of this project.">
-        <OptionSelect
-          id="schedule-target"
-          label="Sends to"
-          options={[{ value: NEW_THREAD, label: "A new thread" }, ...targets.map((t) => ({ value: t.id, label: t.title }))]}
-          value={draft.target}
-          onChange={(v) => set("target", v)}
-        />
+      <SettingRow
+        id="schedule-briefing"
+        title="Briefing"
+        description="Each run starts a new thread, told what changed in the project since the last briefing. Its reply goes to your phone if notifications are set up, in the quiet hours recap during quiet hours."
+        compact
+      >
+        <Checkbox id="schedule-briefing" checked={draft.briefing} onCheckedChange={(v) => setDraft((d) => ({ ...d, briefing: v === true, ...(v === true ? { target: NEW_THREAD } : {}) }))} />
       </SettingRow>
-      {draft.target === NEW_THREAD && (
+      {!draft.briefing && (
+        <SettingRow id="schedule-target" title="Sends to" description="A new thread each time it runs, or a message to a thread of this project.">
+          <OptionSelect
+            id="schedule-target"
+            label="Sends to"
+            options={[{ value: NEW_THREAD, label: "A new thread" }, ...targets.map((t) => ({ value: t.id, label: t.title }))]}
+            value={draft.target}
+            onChange={(v) => set("target", v)}
+          />
+        </SettingRow>
+      )}
+      {(draft.briefing || draft.target === NEW_THREAD) && (
         <SettingRow title="New thread" description="Where it runs, and its model, permission mode and reasoning effort. In “Ask before tools” mode, it waits for you at the first tool call.">
           <div className="flex flex-col gap-2">
             <ToggleGroup type="single" variant="outline" size="sm" value={draft.workspace} onValueChange={(v) => v && set("workspace", v as ScheduleDraft["workspace"])} aria-label="Where the thread runs">

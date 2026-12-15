@@ -360,6 +360,9 @@ export const MIGRATIONS = [
   // The agent's latest reply in one short line (ReplyHeadline as JSON).
   `ALTER TABLE threads ADD COLUMN headline TEXT;`,
   DISMISS_INCIDENTAL_REVIEWS,
+  // Briefing schedules (see Schedule.briefing), and when each last ran for the next one's changes.
+  `ALTER TABLE schedules ADD COLUMN briefing INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE schedules ADD COLUMN briefed_at INTEGER;`,
 ];
 
 /**
@@ -736,6 +739,8 @@ function toSchedule(r: Row): Schedule {
     lastRunAt: (r.last_run_at as number | null) ?? null,
     lastThreadId: (r.last_thread_id as string | null) ?? null,
     lastError: (r.last_error as string | null) ?? null,
+    briefing: r.briefing === 1,
+    briefedAt: (r.briefed_at as number | null) ?? null,
     createdAt: r.created_at as number,
     updatedAt: r.updated_at as number,
   };
@@ -1495,8 +1500,8 @@ export class Store {
     this.db
       .prepare(
         `INSERT OR REPLACE INTO schedules (id, project_id, name, prompt, run_at, cron, thread_id, workspace, model, permission_mode, effort,
-           paused, next_run_at, delegated_next_run_at, last_run_at, last_thread_id, last_error, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           paused, next_run_at, delegated_next_run_at, last_run_at, last_thread_id, last_error, briefing, briefed_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         s.id,
@@ -1516,6 +1521,8 @@ export class Store {
         s.lastRunAt,
         s.lastThreadId,
         s.lastError,
+        s.briefing ? 1 : 0,
+        s.briefedAt,
         s.createdAt,
         s.updatedAt,
       );

@@ -1016,12 +1016,20 @@ export interface Schedule {
   lastThreadId: string | null;
   /** Why its last run didn't happen (work was stopped at the usage limit, the thread was gone…), or null. */
   lastError: string | null;
+  /**
+   * A briefing: each run starts a new thread with what changed in the project since the previous
+   * briefing added to the prompt, and its reply goes to the phone (held for the quiet hours recap
+   * during quiet hours) when a notification topic is set.
+   */
+  briefing: boolean;
+  /** When the last briefing run started, which the next one reports changes since; null before the first. */
+  briefedAt: number | null;
   createdAt: number;
   updatedAt: number;
 }
 
-/** What the user sets on a schedule. An empty name is filled in from the prompt. */
-export type ScheduleInput = Pick<Schedule, "projectId" | "name" | "prompt" | "when" | "threadId" | "workspace" | "model" | "permissionMode" | "effort">;
+/** What the user sets on a schedule. An empty name is filled in from the prompt. Not a briefing unless `briefing` says so. */
+export type ScheduleInput = Pick<Schedule, "projectId" | "name" | "prompt" | "when" | "threadId" | "workspace" | "model" | "permissionMode" | "effort"> & { briefing?: boolean };
 
 export interface CodexHistory {
   /** Observed requests grouped by minute. Cached input and reasoning are already included. */

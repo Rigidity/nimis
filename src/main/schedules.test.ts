@@ -271,6 +271,8 @@ describe("the schedule timer", () => {
       },
       sendMessage: () => {},
       queued: () => [],
+      briefingContext: () => "",
+      briefingStarted: () => {},
     });
     const due = clock + 40 * 24 * HOUR;
     scheduler.create({ projectId: t.project.id, name: "", prompt: "monthly", when: { kind: "once", at: due }, threadId: null, workspace: "local", model: "m", permissionMode: "default", effort: "low" });
