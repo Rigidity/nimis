@@ -57,6 +57,28 @@ describe("direct turns on watched threads", () => {
     return { ...t, worker, assistant, send };
   }
 
+  it("recovers an interrupted direct report even after an intervening assignment", async () => {
+    const t = await watchedWorker();
+    const { worker, assistant } = t;
+    t.send("start", true);
+    t.backend["trackTask"](worker, { kind: "task", change: "started", taskId: "job", background: true });
+    await waitFor(() => t.idle(worker), "direct turn");
+    const original = t.store.directInputAt(worker);
+    t.send("assignment", false);
+    await waitFor(() => t.notes(assistant).length === 1 && t.idle(assistant), "assignment");
+    t.backend["trackTask"](worker, { kind: "task", change: "ended", taskId: "job", status: "completed" });
+    t.backend["onAgentEvent"](worker, { type: "turn-start" });
+    t.backend["onAgentEvent"](worker, { type: "record", event: { kind: "reply", blocks: [{ type: "text", text: "private report" }] } });
+    t.backend.shutdown();
+    const second = await makeBackend(t.dir, { backend: { watchBatchMs: 5 } });
+    await second.backend.resumeInterrupted();
+    const notes = (id: string) => second.backend.getEvents(id).filter(({ event }) => event.kind === "user" && watchNoteLines(event.text));
+    await waitFor(() => notes(t.self).length > 0, "resumed report");
+    expect(notes(assistant)).toHaveLength(1);
+    expect(second.store.directInputAt(worker)).toBe(original);
+    second.backend.shutdown();
+  });
+
   it("keeps a direct background task private through restart after its turn has ended", async () => {
     const t = await watchedWorker(() => new Promise(() => {}));
     const { worker, assistant } = t;

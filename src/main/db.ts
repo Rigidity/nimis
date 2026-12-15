@@ -1844,6 +1844,7 @@ export class Store {
         if (wanted && (!event.uuid || !wanted.delete(event.uuid))) continue;
         input = true;
         if (event.kind === "resumed") {
+          lostAt = Math.max(lostAt, event.directReportAt ?? 0);
           for (const task of event.lostTasks ?? []) lostAt = Math.max(lostAt, task.directAt ?? 0);
           if (wanted) for (const uuid of event.covers) wanted.add(uuid);
         } else if (event.fromUser) return Math.max(lostAt, Number(row.at));

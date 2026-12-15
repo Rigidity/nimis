@@ -1344,6 +1344,10 @@ export class Backend {
     // A turn Claude Code started by itself answers none of the user's messages, so it shows only in
     // its output; a busy thread with neither (one whose session crashed, say) has nothing to pick up.
     const ownTurn = !!plan && inOwnTurn(events);
+    // Recovery of an autonomous report has neither an unanswered input nor
+    // a live task. Its output carries the originating input timestamp.
+    const output = ownTurn ? events.findLast(({ event }) => event.kind === "reply" && !event.agent)?.event : undefined;
+    const directReportAt = output?.kind === "reply" ? output.directReportAt : undefined;
     // A turn that was only compacting the conversation isn't picked up: the note would have Claude carry
     // on with whatever the summary left pending, which nobody asked for. It's closed instead, and the
     // messages the session never received (a /compact among them) are sent again as usual.
@@ -1382,6 +1386,7 @@ export class Backend {
       kind: "resumed",
       ...(nudge ? { uuid: nudge } : {}),
       covers: plan.covers,
+      ...(directReportAt && { directReportAt }),
       ...(resends.length ? { resends } : {}),
       ...(lostTasks ? { lostTasks } : {}),
       ...(turnEnded ? { turnEnded: true as const } : {}),
@@ -2487,7 +2492,7 @@ export class Backend {
         const current = this.mustThread(threadId);
         this.checkCanSend(current);
         this.checkUsageStop(current.provider);
-        this.sendNow(threadId, handoffInNote(watching), [], true);
+        this.sendNow(threadId, handoffInNote(watching), [], { welcome: true });
       } catch (err) {
         this.appendEvent(threadId, { kind: "error", text: `The new session wasn't told to read its notes: ${errorMessage(err)} Tell it to when you next write to it.` });
       }
@@ -3073,7 +3078,7 @@ export class Backend {
     // Only immediate delivery can authorize this turn. Never persist permission in a queue or transcript.
     const explicit = how.direct && thread.assistant && thread.status === "idle" && !attachments.length
       && /^relaunch nimis$/i.test(trimmed) && this.getSettings().relaunchPolicy === "assistant";
-    const uuid = this.sendNow(threadId, trimmed, attachments, false, how.fromUser, how.note === "nudge");
+    const uuid = this.sendNow(threadId, trimmed, attachments, how);
     const pending = this.pending.get(threadId);
     if (explicit && pending?.length === 1 && pending[0].uuid === uuid) pending[0].restartRequested = "available";
     return uuid;
@@ -3094,10 +3099,11 @@ export class Backend {
   /**
    * Records a new message and sends it to the session, or holds it for recovery.
    */
-  private sendNow(threadId: string, text: string, attachments: MessageAttachment[], welcome = false, fromUser = false, nudge = false): string {
+  private sendNow(threadId: string, text: string, attachments: MessageAttachment[],
+    { welcome, fromUser, note }: { welcome?: boolean; fromUser?: boolean; note?: boolean | "nudge" } = {}): string {
     const uuid = randomUUID();
     this.appendEvent(threadId, { kind: "user", text, uuid, ...(welcome && { welcome }), ...(fromUser && { fromUser }), ...withAttachments(attachments) });
-    this.sendRecorded(threadId, text, attachments, uuid, false, nudge);
+    this.sendRecorded(threadId, text, attachments, uuid, false, note === "nudge");
     return uuid;
   }
 
@@ -3695,6 +3701,10 @@ export class Backend {
     if (record.kind === "task") this.trackTask(threadId, record);
     if (record.kind === "turn-end") this.setCompacting(threadId, false);
     // Late output from a session winding down can arrive after its thread is deleted, images and all.
+    if (own && record.kind === "reply" && this.ownTurns.has(threadId)) {
+      const directReportAt = this.turnOrigin(threadId).directAt;
+      if (directReportAt) record = { ...record, directReportAt };
+    }
     const stored = this.appendEvent(threadId, this.withSavedImages(threadId, record));
     if (stored && own && record.kind === "reply") this.headlineReply(threadId, stored.seq, record);
     if (stored && own && record.kind === "compacted") {
