@@ -60,6 +60,15 @@ it("steers once with provenance ahead of the assistant's own independent follow-
   expect(t.queue().items.map(m => m.id)).toEqual([later.messageId]);
 });
 
+it("never overtakes an assistant-owned shipping hold", async () => {
+  const t = await steeringFixture();
+  const hold = JSON.parse((await t.send("hold shipping")).content[0].text);
+  const update = JSON.parse((await t.send("use another file", "steer")).content[0].text);
+  expect(update.status).toBe("Queued");
+  expect(t.queue().items.map(item => item.id)).toEqual([hold.messageId, update.messageId]);
+  expect(t.dispatch).not.toHaveBeenCalled();
+});
+
 it("queues once behind a pending approval without answering it", async () => {
   const t = await steeringFixture("question");
   await waitFor(() => t.backend.pendingApprovals().length === 1, "question");

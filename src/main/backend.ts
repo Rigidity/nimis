@@ -3303,7 +3303,8 @@ export class Backend {
     text = STEERING_NOTICE + text;
     if (target.status === "running" && this.pending.has(threadId) && this.runners.has(threadId)
       && !this.hasPendingApproval(threadId) && !this.compacting.has(threadId) && !queue.paused
-      && queue.items.every(item => !item.editor && this.ownsQueuedMessage(self, item))) {
+      && queue.items.every(item => item.editor === null && this.ownsQueuedMessage(self, item)
+        && !holdsPrWork(item.text) && !item.text.startsWith(STEERING_NOTICE))) {
       this.deliverMessage(threadId, text, { fromThread: self, unsnooze: false, steer: true });
       return { status: "Steering requested", fallback: "Provider may deliver next. Do not resend." };
     }
