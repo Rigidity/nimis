@@ -794,6 +794,7 @@ export class Backend {
   // A save, reorder or restart clears authorship. Never replace queued
   // snapshots based only on the shape of the text.
   private queueAuthors = new Map<string, string | typeof WATCH_AUTHOR>();
+  private queuePausedBy = new Map<string, string>();
   private queueRevisions = new Map<string, string>();
   /**
    * The queued message each thread is sending now: its running turn was interrupted for it, and it's
@@ -1002,6 +1003,7 @@ export class Backend {
     for (const id of this.startupQueues) {
       const thread = store.getThread(id);
       if (!thread) continue;
+      this.queueRevisions.set(id, randomUUID());
       let reason = pauses?.reasons[id];
       if (!reason && retired.has(id)) reason = QUEUE_PAUSED.stopped;
       if (!reason && thread.settledAt !== null) reason = QUEUE_PAUSED.settled;
@@ -3101,6 +3103,7 @@ export class Backend {
   inspectQueue(threadId: string, limit: number, offset: number) {
     return {
       paused: this.queuePaused.has(threadId),
+      revision: this.queueRevisions.get(threadId) ?? null,
       items: this.store.queueMetadata(threadId, limit, offset).map((item) => ({
         ...item,
         editing: this.queueEditing.has(item.id),
@@ -3145,23 +3148,45 @@ export class Backend {
     const caller = this.mustThread(self);
     const target = this.mustThread(threadId);
     if (!this.runners.has(self) || caller.permissionMode === "plan" || !permissionWithin(target.permissionMode, caller.permissionMode)
-      || caller.projectId !== target.projectId || (target.assistant && self !== threadId)
+      || (!caller.assistant && caller.projectId !== target.projectId) || (target.assistant && self !== threadId)
       || caller.settledAt !== null || target.settledAt !== null || this.quitting
       || this.deleting.has(self) || this.deleting.has(threadId) || this.hasPendingApproval(self) || this.hasPendingApproval(threadId)
-      || this.pendingStops.has(self) || this.pendingStops.has(threadId) || this.handoffs.has(self) || this.handoffs.has(threadId)) {
+      || this.changingPermissions.has(self) || this.changingPermissions.has(threadId)
+      || this.pendingStops.has(self) || this.handoffs.has(self) || this.handoffs.has(threadId)) {
       throw new Error("Thread unavailable for agent control.");
     }
+    if (this.pendingStops.has(threadId)) throw new Error("Wait for the stop to finish, then refresh with get_queue.");
     return target;
+  }
+
+  private agentQueue(self: string, threadId: string, revision: string) {
+    const target = this.controlTarget(self, threadId);
+    const queue = this.getQueue(threadId);
+    if (self === threadId || !revision || revision !== this.queueRevisions.get(threadId)) {
+      throw new Error("Queue changed. Refresh with get_queue before retrying.");
+    }
+    if (queue.paused !== null && this.queuePausedBy.get(threadId) !== self) {
+      throw new Error("You did not create this pause or control was revoked. Leave it for the user.");
+    }
+    if (queue.items.some((m) => m.editor !== null || m.sending)) throw new Error("Queue in use.");
+    return { target, queue };
+  }
+
+  resumeAgentQueue(self: string, threadId: string, revision: string) {
+    const { target, queue } = this.agentQueue(self, threadId, revision);
+    if (!queue.paused || target.status !== "idle" || target.snoozedUntil !== null) {
+      throw new Error("Resume requires a paused queue and an idle, unsnoozed thread.");
+    }
+    if (!queue.items.length || queue.items.some(m => this.queueAuthors.get(m.id) !== self || m.attachments.length)) {
+      throw new Error("You can resume only a queue of your own untouched messages.");
+    }
+    this.resumeQueue(threadId);
+    return { paused: this.queuePaused.has(threadId), revision: this.queueRevisions.get(threadId) ?? null };
   }
 
   changeAgentQueue(self: string, { threadId, messageId, revision }: { threadId: string; messageId: string; revision: string },
     change: { kind: "edit"; text: string } | { kind: "remove" } | { kind: "move"; neighborId: string }) {
-    const target = this.controlTarget(self, threadId);
-    const queue = this.getQueue(threadId);
-    if (self === threadId || !revision || revision !== this.queueRevisions.get(threadId)
-      || queue.paused !== null || queue.items.some((m) => m.editor !== null || m.sending)) {
-      throw new Error("Queue changed, paused or in use.");
-    }
+    const { target, queue } = this.agentQueue(self, threadId, revision);
     const ownedIndex = (id: string) => {
       const index = queue.items.findIndex((m) => m.id === id);
       if (index < 0 || this.queueAuthors.get(id) !== self || queue.items[index].attachments.length) {
@@ -3385,7 +3410,7 @@ export class Backend {
   }
 
   /** Stops a thread's queue sending by itself, if anything is queued, saying why. */
-  private pauseQueue(threadId: string, reason: string): void {
+  private pauseQueue(threadId: string, reason: string, fromThread?: string): void {
     // The first reason stands: a Stop, say, is why a session ending after it left the queue paused.
     // Resuming or emptying the queue does not undo Stop on the current turn.
     const stopping = reason === QUEUE_PAUSED.stopped && this.inTurn(threadId) && !this.onlyAwaitingOwnTurn(threadId);
@@ -3394,7 +3419,14 @@ export class Backend {
       if (stopping) this.saveQueuePauses();
       return;
     }
-    if (!this.queuePaused.has(threadId)) this.queuePaused.set(threadId, reason);
+    // Only the original interrupt can grant control. A subsequent Stop or system pause
+    // revokes it even though the first reason remains visible.
+    if (!this.queuePaused.has(threadId)) {
+      this.queuePaused.set(threadId, reason);
+      if (fromThread) this.queuePausedBy.set(threadId, fromThread);
+    } else if (this.queuePausedBy.get(threadId) !== fromThread) {
+      this.queuePausedBy.delete(threadId);
+    }
     this.saveQueuePauses();
     this.emitQueue(threadId);
   }
@@ -3407,6 +3439,7 @@ export class Backend {
   }
 
   private clearQueuePause(threadId: string): void {
+    this.queuePausedBy.delete(threadId);
     if (this.queuePaused.delete(threadId)) this.saveQueuePauses();
   }
 
@@ -4022,7 +4055,7 @@ export class Backend {
     this.noteStoppedBy(threadId, fromThread);
     if (this.resumes.has(threadId)) {
       // Stopped before its session was resumed: there's nothing to interrupt, only the cut-off turn to close.
-      this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
+      this.pauseQueue(threadId, QUEUE_PAUSED.stopped, fromThread);
       this.abandonResume(threadId, `${this.quitNote(threadId)} It was stopped before it resumed.`);
       return;
     }
@@ -4032,7 +4065,7 @@ export class Backend {
     if (!runner || !status || !isBusy(status)) return;
     // Stop means stop: nothing queued goes by itself afterwards, including a message being sent now.
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
-    this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
+    this.pauseQueue(threadId, QUEUE_PAUSED.stopped, fromThread);
     // Stopped by hand, the thread isn't done; it shouldn't settle when the turn ends.
     this.cancelSettleAfterTurn(threadId);
     // The report turn hasn't begun: the thread stops working now rather than once it would have ended.

@@ -155,7 +155,7 @@ it("returns stable queue and live task IDs without drafts, descriptions or outpu
   ]);
   for (const id of ["first", "second"]) t.store.enqueue({ threadId: t.id, id, text: "draft", createdAt: 1, attachments: [] });
   const queue = await t.call("get_queue", { limit: 1 });
-  expect(queue).toEqual({ paused: false, nextOffset: 1, items: [{ id: "first", editing: false, sending: false, createdAt: 1, attachmentCount: 0 }] });
+  expect(queue).toEqual({ paused: false, revision: null, nextOffset: 1, items: [{ id: "first", editing: false, sending: false, createdAt: 1, attachmentCount: 0 }] });
   expect((await t.call("get_queue", { offset: queue.nextOffset })).items[0].id).toBe("second");
 });
 

@@ -249,7 +249,7 @@ const TOOLS = {
 
   send_message: def({
     description:
-      "Sends a message to another thread, as if the user wrote it (it notes which thread sent it). A thread that's working gets it after its current turn and any messages already queued for it; a settled one is taken back. Queued sends return messageId and queue revision for edit_queued, remove_queued or move_queued. Not for replying just to acknowledge a message.",
+      "Sends a message to another thread, as if the user wrote it (it notes which thread sent it). A thread that's working gets it after its current turn and any messages already queued for it; a settled one is taken back. An idle thread with a paused queue runs new messages immediately and leaves the queue paused. Use resume_queue instead of resending. Queued sends return messageId and queue revision for edit_queued, remove_queued or move_queued. Not for replying just to acknowledge a message.",
     shape: { threadId: threadIdArg, text: z.string().describe("The message.") },
     run: ({ backend, self }, args) => {
       if (args.threadId === self) throw new Error("A thread can't send a message to itself.");
@@ -411,7 +411,7 @@ const TOOLS = {
   }),
 
   interrupt_thread: def({
-    description: "Stops another thread's current turn, like the user pressing Stop. Its session stays open for further messages.",
+    description: "Stops another thread's current turn, like the user pressing Stop. Pauses queued messages. Wait for idle, then use get_queue for a fresh revision and resume_queue for your own queue.",
     shape: { threadId: threadIdArg },
     destructive: true,
     run: async ({ backend, self }, args) => {

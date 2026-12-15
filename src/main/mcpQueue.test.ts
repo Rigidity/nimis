@@ -129,3 +129,65 @@ it("fails closed on cancelled calls, plan mode and a more privileged recipient",
   expect((await t.tools.call("remove_queued", args)).isError).toBe(true);
   expect(t.queue().items).toHaveLength(1);
 });
+
+async function interruptedQueue(assistant = false, userMessage = false) {
+  const t = await makeProject({ fake: { timeScale: 1 } });
+  const caller = assistant
+    ? await t.backend.createAssistant({ permissionMode: "acceptEdits" })
+    : await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local" });
+  if (assistant) t.backend.sendMessage(caller.id, "slow");
+  const { id: threadId } = await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local", permissionMode: caller.permissionMode });
+  const tools = nimisMcp(t.backend, caller.id);
+  const call = async (name: NimisToolName, args = {}) => {
+    const result = await tools.call(name, { threadId, ...args });
+    expect(result.isError, result.content[0].text).toBeFalsy();
+    return result.content[0].text;
+  };
+  const first = JSON.parse(await call("send_message", { text: "one" }));
+  if (userMessage) t.backend.sendUserMessage(threadId, "private");
+  const last = JSON.parse(await call("send_message", { text: "two" }));
+  await call("interrupt_thread");
+  await waitFor(() => t.statusOf(threadId) === "idle", "interrupted");
+  const inspect = async () => JSON.parse(await call("get_queue"));
+  const snapshot = await inspect();
+  expect(snapshot.paused).toBe(true);
+  expect(snapshot.revision).not.toBe(last.revision);
+  return { ...t, threadId, caller, tools, call, inspect, first, last, revision: snapshot.revision };
+}
+
+it("lets the assistant recover its paused messages across projects and deliver the edited message once", async () => {
+  const { caller, threadId, tools, call, first, last, revision, inspect, backend } = await interruptedQueue(true);
+  expect((await tools.call("resume_queue", { threadId, revision: last.revision })).isError).toBe(true);
+  const moved = JSON.parse(await call("move_queued", { revision, messageId: first.messageId, neighborId: last.messageId }));
+  const edited = JSON.parse(await call("edit_queued", { ...moved, text: "updated" }));
+  const removed = JSON.parse(await call("remove_queued", { ...edited, messageId: last.messageId }));
+  expect(await inspect()).toMatchObject({ paused: true, revision: removed.revision, items: [{ id: first.messageId }] });
+  await call("resume_queue", { revision: removed.revision });
+  expect(await inspect()).toMatchObject({ paused: false, revision: null, items: [] });
+  expect((await tools.call("resume_queue", { threadId, revision: removed.revision })).isError).toBe(true);
+  expect(backend.getEvents(threadId).filter(({ event }) => event.kind === "user" && event.text === withSenderNote("updated", caller.id))).toHaveLength(1);
+});
+
+it("does not resume mixed queues or let another caller take over the pause", async () => {
+  const { backend, project, threadId, tools, revision, first } = await interruptedQueue(false, true);
+  const other = await backend.createThread({ projectId: project.id, prompt: "slow", workspace: "local" });
+  const args = { threadId, revision };
+  expect((await tools.call("resume_queue", args)).isError).toBe(true);
+  expect((await nimisMcp(backend, other.id).call("remove_queued", { ...args, messageId: first.messageId })).isError).toBe(true);
+  expect((await tools.call("remove_queued", { ...args, messageId: first.messageId })).isError).toBeFalsy();
+  expect(backend.getQueue(threadId).paused).toBeTruthy();
+});
+
+it("a later manual Stop revokes resume and another interrupt cannot reclaim it", async () => {
+  const { backend, threadId, tools, inspect, call, first, statusOf } = await interruptedQueue();
+  for (const manual of [true, false]) {
+    expect(await call("send_message", { text: "slow" })).toBe("Sent.");
+    if (manual) await backend.interruptThread(threadId);
+    else await call("interrupt_thread");
+    await waitFor(() => statusOf(threadId) === "idle", "stopped");
+    const args = { threadId, revision: (await inspect()).revision };
+    expect((await tools.call("resume_queue", args)).isError).toBe(true);
+    expect((await tools.call("remove_queued", { ...args, messageId: first.messageId })).isError).toBe(true);
+    expect((await inspect()).paused).toBe(true);
+  }
+});
