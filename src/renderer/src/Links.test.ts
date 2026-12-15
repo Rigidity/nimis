@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MessageResponse } from "@/components/ai-elements/message";
@@ -76,4 +77,36 @@ it("offers linked text files as an in-app preview on every device, without a nav
   // A file that isn't text keeps the Mac-only note.
   expect(html.match(/Mac app only/g)).toHaveLength(1);
   expect(html).not.toMatch(/href=|file:/);
+});
+
+describe("Markdown images", () => {
+  const render = (text: string) => renderToStaticMarkup(createElement(MessageResponse, { components: RESPONSE_COMPONENTS }, text));
+
+  it("permits HTTPS images in the renderer CSP without enabling HTTP or file URLs", () => {
+    const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+    expect(html.match(/img-src [^;]+/)?.[0]).toBe("img-src 'self' data: blob: https:");
+  });
+
+  it("loads HTTPS images inline without sending the page URL", () => {
+    const html = render("![Poster](https://example.org/poster.jpg)");
+    expect(html).toMatch(/<img [^>]*src="https:\/\/example.org\/poster.jpg"/);
+    expect(html).toContain('alt="Poster"');
+    expect(html).toContain('referrerPolicy="no-referrer"');
+    expect(html).toContain("max-w-full");
+  });
+
+  it.each(["http://example.org/x", "//example.org/x", "/x", "file:///x", "javascript:alert", "data:image/svg+xml,x", "blob:https://example.org/x"])("never loads %s", (url) => {
+    expect(render(`![Poster](${url})`)).not.toContain("<img");
+  });
+
+  it("preserves the enclosing link without nesting a viewer button", () => {
+    const html = render("[![Badge](https://example.org/badge.png)](https://example.org/)");
+    expect(html).toContain("<img");
+    expect(html).not.toContain("cursor-zoom-in");
+  });
+
+  it("ignores alternate sources and event handlers in HTML", () => {
+    const html = render('<picture><source srcset="http://example.org/x"><img src="https://example.org/y" onerror="alert(1)"></picture>');
+    expect(html).not.toMatch(/srcset|onerror|http:/i);
+  });
 });
