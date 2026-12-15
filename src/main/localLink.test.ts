@@ -73,7 +73,7 @@ describe("previewing linked local text files", () => {
   let home: string;
   let project: string;
   const url = (path: string) => pathToFileURL(path).href;
-  const preview = (path: string, roots: string[] = [], worktrees = join(home, ".nimis", "worktrees")) => previewLocalFile(url(path), { home, worktrees, roots });
+  const preview = (path: string, roots: string[] = [], worktrees = join(home, ".nimis", "worktrees")) => previewLocalFile(url(path), { home, worktrees, roots: () => roots });
 
   beforeEach(async () => {
     // Real paths, since the temporary folder sits behind a symlink on macOS.
@@ -171,7 +171,7 @@ describe("previewing linked local text files", () => {
     await expect(preview(join(home, "image.json"))).rejects.toThrow("isn't UTF-8 text");
     await expect(preview(join(home, "missing.md"))).rejects.toThrow("Can't find");
     for (const input of [null, "https://example.org/a.md", "file://host/a.md", "file:///a/../b.md", "file:///a.md?x"]) {
-      await expect(previewLocalFile(input, { home, worktrees: home, roots: [] })).rejects.toThrow("Invalid local link");
+      await expect(previewLocalFile(input, { home, worktrees: home, roots: () => [] })).rejects.toThrow("Invalid local link");
     }
   });
 });
@@ -179,19 +179,27 @@ describe("previewing linked local text files", () => {
 describe("local chat image access", () => {
   const png = Buffer.from("89504e470d0a1a0a", "hex");
 
-  it("reads signed image bytes only in the home, worktrees and projects, relative to the given thread", async () => {
+  it("checks image signatures and reads bytes only in the home, worktrees and projects, relative to the given thread", async () => {
     const home = await realpath(tempDir());
     const project = await realpath(tempDir());
     const worktrees = join(home, ".nimis", "worktrees");
     const cwd = join(worktrees, "test");
-    const places = { home, worktrees, roots: [project] };
+    const places = { home, worktrees, roots: vi.fn(() => [project]) };
     await mkdir(cwd, { recursive: true });
-    for (const folder of [home, project, cwd]) await writeFile(join(folder, "a b.png"), png);
-    for (const src of ["~/a%20b.png", join(project, "a b.png"), pathToFileURL(join(home, "a b.png")).href, "a%20b.png", "./a%20b.png"]) {
-      await expect(previewLocalImage(src, places, cwd), src).resolves.toBe("data:image/png;base64,iVBORw0KGgo=");
+    for (const [folder, sources] of [
+      [home, ["~/a%20b.png", pathToFileURL(join(home, "a b.png")).href]],
+      [cwd, ["a%20b.png", "./a%20b.png"]],
+      [project, [join(project, "a b.png")]],
+    ] as const) {
+      const bytes = Buffer.concat([png, Buffer.from(folder)]);
+      await writeFile(join(folder, "a b.png"), bytes);
+      for (const src of sources) {
+        await expect(previewLocalImage(src, places, cwd), src).resolves.toBe(`data:image/png;base64,${bytes.toString("base64")}`);
+      }
     }
+    expect(places.roots).toHaveBeenCalledTimes(1);
     await expect(previewLocalImage("a%20b.png", places)).resolves.toBeNull();
-    await expect(previewLocalImage(join(project, "a b.png"), { ...places, roots: [] })).resolves.toBeNull();
+    await expect(previewLocalImage(join(project, "a b.png"), { ...places, roots: () => [] })).resolves.toBeNull();
   });
 
   it("refuses traversal, hidden paths, Library, hard links, symlinks, executables, pipes, disguised text and oversized files", async () => {
@@ -204,7 +212,7 @@ describe("local chat image access", () => {
       await mkdir(folder, { recursive: true });
       await writeFile(join(folder, "a.png"), png);
     }
-    const places = { home, worktrees, roots: [hidden, library, cwd] };
+    const places = { home, worktrees, roots: () => [hidden, library, cwd] };
     await writeFile(join(home, ".hidden.png"), png);
     await writeFile(join(home, "run.png"), png, { mode: 0o755 });
     await writeFile(join(home, "fake.png"), "<svg></svg>");

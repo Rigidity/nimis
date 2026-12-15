@@ -1771,6 +1771,7 @@ export class Backend {
       // A due handoff checks again against the new setting, and lets news it held go if it's off.
       this.pokeRotation();
     }
+    if (typeof patch.loadRemoteImages === "boolean") this.emit({ type: "remote-images-enabled", enabled: patch.loadRemoteImages });
     if (typeof patch.readAloud === "boolean") this.emit({ type: "read-aloud-enabled", enabled: patch.readAloud });
     if (jiraSite) this.fillJiraUrls(jiraSite);
     if (stopAt !== undefined) this.updateUsageStop();
@@ -2052,12 +2053,17 @@ export class Backend {
   }
 
   /** Folders whose files a message's local links may preview besides the home folder: the worktrees folder, and projects' and threads' folders outside it. */
-  localFileRoots(): { worktrees: string; roots: string[] } {
+  localFileRoots() {
     const worktrees = this.getSettings().worktreesDir;
-    const roots = [worktrees, ...this.store.listProjects().map((p) => p.path)];
-    // Most threads' folders are in one of those already; only the rest need resolving on each preview.
-    const inside = (path: string) => roots.some((root) => path === root || path.startsWith(root + sep));
-    return { worktrees, roots: [...roots.slice(1), ...new Set(this.store.listThreads().map((t) => t.cwd).filter((cwd) => cwd && !inside(cwd)))] };
+    // Most chat images need only the home and worktrees checks. Avoid listing every
+    // thread and resolving every project for each one.
+    const roots = () => {
+      const projects = this.store.listProjects().map((p) => p.path);
+      const known = [worktrees, ...projects];
+      const inside = (path: string) => known.some((root) => path === root || path.startsWith(root + sep));
+      return [...projects, ...this.store.listThreads().map((t) => t.cwd).filter((cwd) => cwd && !inside(cwd))];
+    };
+    return { worktrees, roots };
   }
 
   /** The path of a file attached to one of the thread's messages; throws for any other path. */

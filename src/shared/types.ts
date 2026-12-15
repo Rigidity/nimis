@@ -1555,6 +1555,8 @@ export type BackendEvent =
   | { type: "thread-attention"; threadId: string; reason: AttentionReason }
   /** The voice input model started or finished downloading or loading, or failed. Not persisted. */
   | { type: "speech-updated"; state: SpeechState }
+  /** Automatic loading of HTTPS images in chat changed on this or another device. */
+  | { type: "remote-images-enabled"; enabled: boolean }
   /** The shared switch changed. Auto-read itself is per device. */
   | { type: "read-aloud-enabled"; enabled: boolean }
   /** Read aloud's speech model started or finished downloading or loading, or failed. Not persisted. */

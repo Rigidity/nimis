@@ -84,7 +84,7 @@ function below(root: string, path: string): string[] | null {
 /** How macOS compares names by default: ignoring case and Unicode normalization. */
 const folded = (path: string) => path.normalize("NFC").toLowerCase();
 
-type Places = { home: string; worktrees: string; roots: string[] };
+type Places = { home: string; worktrees: string; roots: () => string[] };
 
 export async function previewLocalFile(url: unknown, places: Places): Promise<TextPreview> {
   const path = localLinkPath(url);
@@ -131,9 +131,11 @@ async function checkedPreview(path: string, places: Places, allowed: (name: stri
   const visible = (parts: string[] | null) => parts !== null && parts.every((part) => !part.startsWith("."));
   // A project in a hidden folder of the home (~/.config, say) holds credentials; nimis's own
   // worktrees folder, hidden by default, doesn't.
-  if (inHome && !visible(inHome) && !(worktrees && visible(below(worktrees, real)))) throw new Error(BLOCKED);
-  const roots = await Promise.all([...new Set([places.worktrees, ...places.roots])].map(resolve));
-  if (!visible(inHome) && !roots.some((root) => root && visible(below(root, real)))) throw new Error(BLOCKED);
+  if (!visible(inHome) && !(worktrees && visible(below(worktrees, real)))) {
+    if (inHome) throw new Error(BLOCKED);
+    const roots = await Promise.all([...new Set(places.roots())].map(resolve));
+    if (!roots.some((root) => root && visible(below(root, real)))) throw new Error(BLOCKED);
+  }
   const expected = await lstat(real);
   // Bind the open descriptor to the checked path even if a parent was swapped during open.
   if (await realpath(real) !== real) throw new Error(BLOCKED);

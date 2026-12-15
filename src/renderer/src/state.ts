@@ -50,16 +50,18 @@ export function useBackendState() {
     // a thread's state that arrived while this was loading is newer than what it loaded.
     const compactingLive = new Set<string>();
     // A switch change during a settings load takes precedence over that snapshot.
-    let liveReadAloud: boolean | undefined;
+    let liveSettings: Partial<Settings> = {};
     let settingsVersion = 0;
     /** Loads everything; again after a resync, when events may have been missed. */
     const load = (resync: boolean) => {
       loadProjectsAndThreads();
       void api.pendingApprovals().then(setApprovals);
       const version = ++settingsVersion;
-      liveReadAloud = undefined;
+      liveSettings = {};
+      // A disconnected device may have missed a switch to click-to-load.
+      if (resync) setSettings((current) => current && { ...current, loadRemoteImages: false });
       void api.getSettings().then((latest) => {
-        if (version === settingsVersion) setSettings(liveReadAloud === undefined ? latest : { ...latest, readAloud: liveReadAloud });
+        if (version === settingsVersion) setSettings({ ...latest, ...liveSettings });
       });
       void api.listTemplates().then(setTemplates);
       // Per provider: one that reported while this was loading is newer than what it loaded (but not one from before a resync).
@@ -141,8 +143,12 @@ export function useBackendState() {
           break;
         case "thread-attention":
           break; // An alert; handled by useAttentionAlerts.
+        case "remote-images-enabled":
+          liveSettings.loadRemoteImages = e.enabled;
+          setSettings((current) => current && { ...current, loadRemoteImages: e.enabled });
+          break;
         case "read-aloud-enabled":
-          liveReadAloud = e.enabled;
+          liveSettings.readAloud = e.enabled;
           setSettings((current) => current && { ...current, readAloud: e.enabled });
           break;
         case "read-aloud-updated":
@@ -165,6 +171,7 @@ export function useBackendState() {
     });
     return () => {
       pendingCollapse = undefined;
+      settingsVersion++;
       unsubscribe();
     };
   }, []);

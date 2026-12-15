@@ -1381,7 +1381,8 @@ export function App() {
           <SettingsView
             settings={settings}
             onPlan={Object.keys(usage).length > 0}
-            onSaved={setSettings}
+            // A delayed Settings response must not undo a newer privacy switch event.
+            onSaved={(latest) => setSettings((current) => ({ ...latest, loadRemoteImages: current?.loadRemoteImages ?? false }))}
             templates={templates}
             projects={allProjects}
             threads={threads}
