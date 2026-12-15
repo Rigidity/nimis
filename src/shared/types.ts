@@ -1565,6 +1565,8 @@ export type BackendEvent =
   | { type: "open-thread"; threadId: string }
   /** Remote access changed: turned on or off, a device paired or was revoked, a pairing code was used up. Never sent to remote devices. */
   | { type: "remote-access-updated"; state: RemoteAccessState }
+  /** The HTTP bridge lost its live connection. Privacy settings may be stale. */
+  | { type: "events-disconnected" }
   /**
    * Not from the backend: the HTTP bridge (httpBridge.ts) gives this to its own listeners when its event
    * stream comes back after a drop (a phone waking up), since events sent meanwhile are lost. Anything

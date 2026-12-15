@@ -15,6 +15,8 @@ import { localLinkTarget } from "@/lib/markdownPlugins";
 import { canPreviewLocalText, isMarkdownPath } from "@shared/textPreview";
 import { cn } from "@/lib/utils";
 import { count } from "./activity";
+import { watchLocalImage } from "./localImages";
+import { useNearby } from "./useNearby";
 import { ImageLightbox, sizeChatImage } from "./ToolImages";
 import { TextPreviewDialog } from "./Attachments";
 import { showError } from "./errors";
@@ -496,19 +498,24 @@ function UnavailableImage({ alt }: ComponentProps<"img">) {
 function LocalImage({ path, alt }: { path?: string; alt?: string }) {
   const { threadId } = useContext(LinksContext);
   if (!path || !threadId) return <UnavailableImage alt={alt} />;
-  return <LocalPreview key={JSON.stringify([threadId, path])} path={path} threadId={threadId} alt={alt} />;
+  return <NearbyImage key={JSON.stringify([threadId, path])} path={path} threadId={threadId} alt={alt} />;
 }
 
-function LocalPreview({ path, threadId, alt }: { path: string; threadId: string; alt?: string }) {
+type LocalImageProps = { path: string; threadId: string; alt?: string };
+
+function NearbyImage(props: LocalImageProps) {
+  const { ref, near, previous } = useNearby<HTMLSpanElement>();
+  return (
+    <span ref={ref} className="inline-block max-w-full align-middle">
+      {near ? <LocalPreview {...props} /> : <span className="block h-16 w-24 max-w-full" style={previous} aria-label="Loading image" />}
+    </span>
+  );
+}
+
+function LocalPreview({ path, threadId, alt }: LocalImageProps) {
   const [url, setUrl] = useState<string | null>();
-  useEffect(() => {
-    let current = true;
-    void window.nimis.previewLocalImage(path, threadId).catch(() => null).then((result) => {
-      if (current) setUrl(result);
-    });
-    return () => { current = false; };
-  }, [path, threadId]);
-  if (url === undefined) return <span className="inline-block h-16 w-24 animate-pulse rounded-md bg-muted" aria-label="Loading image" />;
+  useEffect(() => watchLocalImage(threadId, path, setUrl), [path, threadId]);
+  if (url === undefined) return <span className="block h-16 w-24 max-w-full animate-pulse rounded-md bg-muted" aria-label="Loading image" />;
   return url ? <ChatImage src={url} alt={alt} /> : <UnavailableImage alt={alt} />;
 }
 

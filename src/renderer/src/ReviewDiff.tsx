@@ -1,3 +1,4 @@
+import { useNearby } from "./useNearby";
 import { memo, useMemo, useCallback, useEffect, useRef, useState } from "react";
 import { bundledLanguagesInfo, codeToTokens, type BundledLanguage, type ThemedToken } from "shiki";
 import { cn } from "@/lib/utils";
@@ -13,17 +14,6 @@ type Side = "old" | "next";
 type PickLine = (side: Side, line: number, extend: boolean, contextLine?: number) => void;
 const text = (s: string) => s.replace(/\r?\n$/, "");
 const CHUNK = 60;
-
-export function useNearby() {
-  const ref = useRef<HTMLDivElement>(null);
-  const [near, set] = useState(false);
-  useEffect(() => {
-    const observer = new IntersectionObserver(([entry]) => set(entry.isIntersecting), { rootMargin: "600px" });
-    observer.observe(ref.current!);
-    return () => observer.disconnect();
-  }, []);
-  return { ref, near };
-}
 
 function language(path: string) {
   const extension = path.split(".").pop()?.toLowerCase() ?? "";

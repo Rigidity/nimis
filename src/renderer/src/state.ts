@@ -84,6 +84,10 @@ export function useBackendState() {
     load(false);
     const unsubscribe = api.onEvent((e) => {
       switch (e.type) {
+        case "events-disconnected":
+          liveSettings.loadRemoteImages = false;
+          setSettings((current) => current && { ...current, loadRemoteImages: false });
+          break;
         case "resync":
           load(true);
           break;

@@ -106,7 +106,7 @@ export async function previewLocalImage(src: unknown, places: Places, cwd?: stri
       if (size > MAX_PREVIEW_IMAGE) throw new Error(BLOCKED);
       return size;
     }, check);
-    const type = sniffImageType(bytes.subarray(0, 18).toString("base64"));
+    const type = sniffImageType(bytes);
     return type ? `data:${type};base64,${bytes.toString("base64")}` : null;
   } catch {
     // Neither path nor filesystem errors belong in a message.

@@ -62,6 +62,7 @@ export function connectEvents(host: EventsHost): void {
       missed = false;
     };
     source.onerror = () => {
+      if (!missed) host.deliver({ type: "events-disconnected" });
       missed = true;
       if (source.readyState !== CLOSED) return;
       source.close();
