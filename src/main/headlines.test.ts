@@ -245,8 +245,9 @@ describe("Store.setHeadline", () => {
 });
 
 describe("hands-free utility call", () => {
-  it.each(["timeout", "disable"])("aborts on %s and never uses or retries a late result", async (reason) => {
+  it.each(["timeout", "disable", "usage limit"])("aborts on %s and never uses or retries a late result", async (reason) => {
     const titler = new FakeTitler({ headlines: true, timeScale: 0.01 });
+    resetFakeUsage();
     let finish!: (value: { text: string; costUsd: number }) => void;
     const complete = vi.spyOn(titler, "complete").mockImplementation(() => new Promise((resolve) => (finish = resolve)));
     const t = await makeProject({ titler });
@@ -260,6 +261,7 @@ describe("hands-free utility call", () => {
       const signal = complete.mock.calls[0]![2];
       expect(signal.aborted).toBe(false);
       if (reason === "timeout") await vi.advanceTimersByTimeAsync(3000);
+      else if (reason === "usage limit") await t.backend.updateSettings({ usageStopPercent: 10 });
       else await t.backend.updateSettings({ readAloud: false });
       expect(signal.aborted).toBe(true);
       finish({ text: "Too late.", costUsd: 0 });

@@ -53,6 +53,19 @@ it("keeps the options following a decision in both the fallback and model guard"
   expect(readSpokenBrief("Please choose a deployment target:", required)).toBeNull();
 });
 
-it.each(["**The build passed.**", "## Build passed", "1. Build passed", "Build passed.\n- Logs attached."])("rejects Markdown in %s", (answer) => {
-  expect(readSpokenBrief(answer, [])).toBeNull();
+it.each(["~~Build failed.~~ Build passed.", "**The build passed.**", "## Build passed", "1. Build passed", "Build passed.\n- Logs attached."])(
+  "rejects Markdown in %s",
+  (answer) => {
+    expect(readSpokenBrief(answer, [])).toBeNull();
+  },
+);
+
+it("keeps decision headings with the choices underneath", () => {
+  const { required } = replyBrief(detail + "\n\n## Decision needed\n\n- London\n- Sydney");
+  expect(required).toEqual(["Decision needed.", "London.", "Sydney."]);
+});
+
+it("keeps repeated prompts and option text in order even when an option sounds like an instruction", () => {
+  const { required } = replyBrief(detail + "\n\nWhich target?\n- Deploy to London\n- Choose Sydney for lower cost\n\nWhich target?\n- Oslo\n- Paris");
+  expect(required).toEqual(["Which target?", "Deploy to London.", "Choose Sydney for lower cost.", "Which target?", "Oslo.", "Paris."]);
 });

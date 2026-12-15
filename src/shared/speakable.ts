@@ -58,11 +58,17 @@ const countWord = (n: number) => NUMBER_WORDS[n] ?? String(n);
  * are, links as their text or site, PRs by number (and title, when `context` knows it), commit hashes
  * and IDs as what they are, paths as file names, long lists cut short. Parse the complete reply.
  */
-export function speakableText(markdown: string | Root, context: SpeechContext = {}, fullLists = false): string {
-  const root = typeof markdown === "string" ? parseReply(markdown) : markdown;
+export function speakableText(markdown: string, context: SpeechContext = {}): string {
+  return spokenBlocks(parseReply(markdown), context, false).map(block => block.text).join("\n\n");
+}
+
+/** Preserve list nesting so a spoken question can keep its options together. */
+export function spokenBlocks(root: Root, context: SpeechContext = {}, fullLists = true) {
   // A reference link may precede its definition. Collect blocks before rendering their labels.
   const definitions = new Map<string, string>();
-  const blocks: (string | Heading | Paragraph | Table)[] = [];
+  type Block = string | Heading | Paragraph | Table;
+  const blocks: { value: Block; depth: number }[] = [];
+  const add = (value: Block) => blocks.push({ value, depth: listDepth });
   let listDepth = 0;
 
   function visit(node: Nodes): void {
@@ -70,28 +76,28 @@ export function speakableText(markdown: string | Root, context: SpeechContext = 
       case "list": {
         const items = node.children.length;
         const top = listDepth === 0;
-        if (top && items >= LIST_ANNOUNCE) blocks.push(`${countWord(items).replace(/^\w/, (c) => c.toUpperCase())} items:`);
-        const read = !fullLists && top && items > LIST_MAX ? node.children.slice(0, LIST_SPOKEN) : node.children;
         listDepth++;
+        if (top && items >= LIST_ANNOUNCE) add(`${countWord(items).replace(/^\w/, (c) => c.toUpperCase())} items:`);
+        const read = !fullLists && top && items > LIST_MAX ? node.children.slice(0, LIST_SPOKEN) : node.children;
         read.forEach(visit);
         listDepth--;
-        if (read.length < items) blocks.push(`And ${countWord(items - read.length)} more, on screen.`);
+        if (read.length < items) add(`And ${countWord(items - read.length)} more, on screen.`);
         break;
       }
       case "heading":
       case "paragraph":
       case "table":
-        blocks.push(node);
+        add(node);
         break;
       case "definition":
         if (!definitions.has(node.identifier)) definitions.set(node.identifier, node.url);
         break;
       case "html":
-        blocks.push(htmlText(parseFragment(node.value)));
+        add(htmlText(parseFragment(node.value)));
         break;
       case "code": {
         const lines = node.value ? node.value.split(/\r\n?|\n/).length : 0;
-        blocks.push(lines === 1 ? "A line of code." : `A code block, ${lines} lines.`);
+        add(lines === 1 ? "A line of code." : `A code block, ${lines} lines.`);
         break;
       }
       default:
@@ -100,14 +106,14 @@ export function speakableText(markdown: string | Root, context: SpeechContext = 
   }
 
   visit(root);
-  return blocks
-    .flatMap((block) => {
-      if (typeof block === "string") return block;
-      return block.type === "table" ? tableRows(block, definitions, context) : inline(block.children, definitions, context);
-    })
-    .map((text) => sentence(text.replace(EMOJI, "").replace(/\s+/g, " ")))
-    .filter(Boolean)
-    .join("\n\n");
+  return blocks.flatMap(({ value, depth }) => {
+    const rows = typeof value === "string" ? [value] : value.type === "table"
+      ? tableRows(value, definitions, context)
+      : [inline(value.children, definitions, context)];
+    return rows.map(text => sentence(text.replace(EMOJI, "").replace(/\s+/g, " ")))
+      .filter(Boolean)
+      .map(text => ({ text, depth }));
+  });
 }
 
 // Keep every nonempty row as a separate, skippable paragraph. Read each value with its own
