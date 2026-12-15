@@ -474,6 +474,20 @@ describe("automatic assistant handoff", () => {
     t.backend.shutdown();
   });
 
+  it("reads \"stop shipping\" as a PR hold even with the handoff's seed ahead of it", async () => {
+    const t = await setup();
+    await t.backend.setPermissionMode(t.id, "bypassPermissions");
+    t.send("hello");
+    await waitFor(() => !!t.store.continuity(t.id), "handoff");
+    const pending = vi.spyOn(t.backend["pending"], "set");
+    t.metric.tokens = 10;
+    t.backend.sendUserMessage(t.id, "stop shipping");
+    await t.done(2);
+    expect(t.sent.at(-1)).toMatch(/same conversation.*stop shipping$/s);
+    expect(pending.mock.calls.at(-1)?.[1]).toEqual([expect.objectContaining({ superseded: true })]);
+    t.backend.shutdown();
+  });
+
   it("ends no grant when a handoff turns out stale", async () => {
     const t = await setup();
     await t.backend.setPermissionMode(t.id, "bypassPermissions");

@@ -456,6 +456,25 @@ describe("modes the user grants tracked work", () => {
     t.backend.shutdown();
   });
 
+  it("carries the user's messages since a grant over a compaction, ending grants they don't fit", async () => {
+    const t = await setup();
+    const item = await t.track({ title: "Login fix", nextStep: "Merge" });
+    await t.ask("grant ship");
+    const first = t.item(item.id).grant!;
+    await t.ask("hold the login fix until I've looked");
+    await t.ask("/compact");
+    expect(t.store.continuity(t.assistant.id)).toMatchObject({ pending: true, summary: expect.stringMatching(/compacted.*end_work_mode.*\[user\]\n> hold the login fix until I've looked/s) });
+    expect(t.item(item.id).grant?.id).toBe(first.id);
+    await t.ask("next");
+    expect(t.store.continuity(t.assistant.id)?.pending).toBeFalsy();
+    // When they don't all fit, the grant ends, and the assistant hears so.
+    for (const c of ["a", "b", "c"]) await t.ask(c.repeat(7000));
+    await t.ask("/compact");
+    expect(t.store.getGrant(first.id)?.endReason).toMatch(/compaction/);
+    expect(t.store.continuity(t.assistant.id)?.summary).toContain(`Nimis ended the ship mode on ${item.id}`);
+    t.backend.shutdown();
+  });
+
   it("keeps grants through an automatic handoff, where the fresh session sees them", async () => {
     const t = await setup();
     const item = await t.track({ title: "A", nextStep: "Merge", threadIds: [t.worker.id] });
@@ -601,8 +620,11 @@ describe("retiring assistant goals", () => {
     db.prepare("INSERT INTO events (thread_id, seq, at, json) VALUES ('a', 1, 0, ?)")
       .run(JSON.stringify({ kind: "user", text: "hold the docs PR until Bob reviews it", uuid: "u1", fromUser: true }));
     db.close();
+    const store = new Store(file);
+    store.enqueue({ id: "q", threadId: "a", text: "queued behind the cut-off turn", attachments: [], createdAt: 1 });
     const t = await makeBackend(dir);
     if (provider === "codex") {
+      expect(t.backend.getQueue("a")).toMatchObject({ paused: expect.anything(), items: [{ text: "queued behind the cut-off turn" }] });
       expect(t.thread("a")).toMatchObject({ sessionId: null, status: "idle" });
       expect(JSON.stringify(t.backend.getEvents("a").at(-1)?.event)).toContain("needed a fresh session");
       expect(t.store.continuity("a")).toMatchObject({ pending: true, summary: expect.stringMatching(/^From Nimis: .*track_work.*\[user\]\n> hold the docs PR until Bob reviews it/s) });
@@ -649,7 +671,7 @@ describe("retiring assistant goals", () => {
       },
     });
     expect(t.store.getValue<string[]>(GOAL_WORKER_NOTICE_KEY)).toContain("review");
-    // A /compact goes as it is, and keeps the note for the next message.
+    // A slash command (/compact here) goes as it is, and keeps the note for the next message.
     t.backend.sendMessage("review", "/compact");
     await waitFor(() => t.statusOf("review") !== "running" && sent.length === 1 && t.results("review").length === 1, "compact");
     expect(sent.shift()!.text).toBe("/compact");

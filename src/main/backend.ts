@@ -123,7 +123,7 @@ import { parseWatchLine } from "@shared/watchUpdate";
 import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
 import { PhoneDigest, checkHours } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
-import { CLAUDE_COMPACT_WINDOW, continueConversation, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, upgradeSeed, userMessagesSince } from "./rotation";
+import { CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, upgradeSeed, userMessagesSince } from "./rotation";
 import { changeMemory, getMemory, memoryContext } from "./memory";
 import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
 import type { PreferenceChange } from "@shared/assistantPreferences";
@@ -3335,7 +3335,8 @@ export class Backend {
     }
     // A former goal worker hears, with its next message, that its goal's authority ended: again with each
     // message until a turn answering one finishes (see onRecord), so a quit or failed start can't lose it.
-    if (!isCompactCommand(text) && this.store.getValue<string[]>(GOAL_WORKER_NOTICE_KEY)?.includes(threadId)) {
+    // Not on a slash command, whose arguments it would become: it rides on the next ordinary message.
+    if (!text.startsWith("/") && this.store.getValue<string[]>(GOAL_WORKER_NOTICE_KEY)?.includes(threadId)) {
       text = `${text}\n\n${GOAL_WORKER_NOTE}`;
       this.goalNotes.set(threadId, uuid);
     }
@@ -3445,6 +3446,7 @@ export class Backend {
     // Late output from a session winding down can arrive after its thread is deleted, images and all.
     const stored = this.appendEvent(threadId, this.withSavedImages(threadId, record));
     if (stored && own && record.kind === "reply") this.headlineReply(threadId, stored.seq, record);
+    if (stored && own && record.kind === "compacted") this.afterCompaction(threadId, stored.seq);
     // Where the thread's code was as the turn ended, for a fork from it to start from.
     if (stored && record.kind === "turn-end" && record.ok) void this.recordTurnCommit(threadId, stored.seq);
     // Subagents (reviewers, explorers) read plenty of PRs and tickets that aren't the thread's.
@@ -6122,6 +6124,22 @@ export class Backend {
    * Makes sure the assistant hears when a thread it tracks finishes, fails, stops, needs input or
    * changes its PR, adding to (never narrowing) any watch it has. A reason when it can't.
    */
+  /**
+   * The assistant's context was compacted, and its summary may have dropped what the user said about a
+   * mode they granted. Its next message carries everything the user wrote since the oldest active grant,
+   * as an automatic handoff's seed does; a grant with later messages that don't fit ends now.
+   */
+  private afterCompaction(id: string, seq: number): void {
+    if (!this.store.getThread(id)?.assistant) return;
+    const grants = this.tracker.list().flatMap(w => w.grant ? [w.grant] : []);
+    if (!grants.length) return;
+    const since = Math.min(...grants.map(g => g.messageSeq));
+    const earlier = userMessagesSince(this.store.userMessagesBetween(id, since, seq));
+    const ending = grants.filter(g => g.messageSeq < earlier.missed);
+    for (const g of ending) this.tracker.endGrants({ id: g.id }, "too much conversation followed it to carry it over a compaction safely");
+    this.store.noteAfterCompaction(id, seq, compactionSeed(ending.length < grants.length ? earlier.text : "", ending));
+  }
+
   /**
    * Moves a Codex assistant to a fresh session with its next message, once, after the update that
    * replaced goals with tracked work: a resumed Codex session keeps the tools it started with. The seed

@@ -1113,6 +1113,16 @@ export class Store {
     return typeof json === "string" ? JSON.parse(json) : null;
   }
 
+  /**
+   * Puts `note` ahead of the assistant's next message, on the session it has (see
+   * Backend.afterCompaction). A handoff's seed already waiting is left as it is.
+   */
+  noteAfterCompaction(id: string, seq: number, note: string): void {
+    this.db.prepare(`UPDATE threads SET assistant_continuity = ? WHERE id = ? AND assistant = 1
+      AND (assistant_continuity IS NULL OR json_extract(assistant_continuity, '$.pending') IS NULL)`)
+      .run(JSON.stringify({ seq, summary: note, pending: true }), id);
+  }
+
   acknowledgeContinuity(id: string): void {
     this.db.prepare("UPDATE threads SET assistant_continuity = json_remove(assistant_continuity, '$.pending') WHERE id = ?").run(id);
   }

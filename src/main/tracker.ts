@@ -308,7 +308,7 @@ Check each one (get_thread for its threads) and move it on: send its next step, 
     // The mode comes first and every free text is quoted, so nothing written into an item or a thread's
     // title can pass for a grant.
     const parts = [
-      g ? `${w.id}: mode ${g.mode}, granted ${ago(now - g.grantedAt)} by the user's message ${g.messageId}, whole: ${JSON.stringify(g.quote)}` : `${w.id}: mode normal`,
+      g ? `${w.id}: mode ${g.mode}, granted ${ago(now - g.grantedAt)} by the user's message ${g.messageId}, whole: ${JSON.stringify(g.quote)}${g.inReplyTo ? `, in reply to your ${JSON.stringify(g.inReplyTo)}` : ""}` : `${w.id}: mode normal`,
       `title ${JSON.stringify(clip(w.title, CLIP))}`,
       threads.length ? `threads ${threads.join(", ")}` : "no threads yet",
       ...(w.pr ? [`PR ${JSON.stringify(w.pr)}`] : []),
