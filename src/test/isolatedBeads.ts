@@ -1,0 +1,19 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { vi } from "vitest";
+import { findOnPath } from "../main/commands";
+
+/** Run both fixture commands and backend calls with a disposable HOME and no inherited routing. */
+export function isolatedBeads(dir: string, repo: string) {
+  const home = join(dir, "isolated-home");
+  mkdirSync(home);
+  const cli = findOnPath("bd");
+  if (!cli) throw new Error("NIMIS_TEST_BD needs bd on PATH");
+  const wrapper = join(dir, "bd");
+  const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
+  writeFileSync(wrapper, `#!/bin/sh
+exec /usr/bin/env -i HOME=${quote(home)} PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin TMPDIR=${quote(home)} USER=fixture BD_DISABLE_METRICS=1 GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=Fixture GIT_COMMITTER_NAME=Fixture GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_EMAIL=test@example.invalid BD_ROUTING_MODE=explicit BD_ROUTING_DEFAULT=. BEADS_DIR=${quote(join(repo, ".beads"))} ${quote(cli)} "$@"`, { mode: 0o755 });
+  vi.stubEnv("PATH", dir + ":" + process.env.PATH);
+  return (...args: string[]) => execFileSync(wrapper, args, { cwd: repo, encoding: "utf8", stdio: "pipe" });
+}

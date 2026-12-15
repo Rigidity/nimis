@@ -130,6 +130,10 @@ export function installHttpBridge(): void {
       const path = window.prompt("The full path of a git repository on the Mac running Nimis (like ~/code/app):");
       return path?.trim() ? call("addProject", path) : null;
     },
+    projectBeads: fn("projectBeads"),
+    projectBead: fn("projectBead"),
+    editBead: fn("editBead"),
+    beadSetup: fn("beadSetup"),
     listBeads: fn("listBeads"),
     linkBead: fn("linkBead"),
     updateProject: fn("updateProject"),

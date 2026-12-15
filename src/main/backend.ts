@@ -9,6 +9,8 @@ import {
   type ApprovalRequest,
   type AttachmentUpload,
   type BeadView,
+  type BeadEdit,
+  type BeadList,
   type BackendEvent,
   type CodexHistory,
   type CreateAssistantInput,
@@ -121,7 +123,7 @@ import type { PreferenceChange } from "@shared/assistantPreferences";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText } from "@shared/speakable";
 import { addToWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
-import { Beads, beadStoreKey, type BeadChange } from "./beads";
+import { Beads, beadEdit, beadSetup, beadStoreKey, type BeadChange } from "./beads";
 import { COMPLETE_WORKER_TOOL, isScheduleMutation, nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import type { PromptTemplate, TemplateInput } from "@shared/templates";
@@ -1700,27 +1702,71 @@ export class Backend {
     return this.beads(self).list(view, this.mustThread(self).beadId, signal);
   }
 
-  async linkBead(self: string, id: string | null, signal?: AbortSignal) {
+  async linkBead(self: string, id: string | null, signal?: AbortSignal, ifUnlinkedIn?: string) {
+    const check = () => {
+      const thread = this.mustThread(self);
+      if (ifUnlinkedIn !== undefined && (thread.projectId !== ifUnlinkedIn || thread.beadId || thread.settledAt !== null))
+        throw new Error("Thread changed. Choose an unlinked thread in this project.");
+    };
+    check();
     if (id !== null) await this.beads(self).show(id, signal);
     signal?.throwIfAborted();
+    check();
     if (!this.beadAccess(self)) throw new Error("Beads is disabled for this thread.");
     if (this.goals.current?.jobs.some(j => j.bead && j.threadId === self) && this.goals.current.state !== "cancelled")
       throw new Error("The Beads goal owns this link.");
     this.update(self, { beadId: id });
   }
 
+  private beadProject(projectId: string) {
+    const project = this.store.getProject(projectId);
+    if (!project || project.assistant) throw new Error("Choose a registered project.");
+    return project;
+  }
+
+  beadSetup(projectId: string) {
+    return beadSetup(this.beadProject(projectId));
+  }
+
+  private projectTasks(projectId: string, edit?: BeadEdit) {
+    return new Beads(() => {
+      const project = this.beadProject(projectId);
+      if (project.beads !== "read" && project.beads !== "write")
+        throw new Error("Enable Beads in project settings.");
+      if (edit) this.checkBeadWrite(project, edit);
+      return project;
+    });
+  }
+
+  projectBeads(projectId: string, view: BeadList) {
+    return this.projectTasks(projectId).browse(view);
+  }
+
+  projectBead(projectId: string, id: string) {
+    return this.projectTasks(projectId).show(id);
+  }
+
+  editBead(projectId: string, input: BeadEdit) {
+    const edit = beadEdit.parse(input);
+    return this.projectTasks(projectId, edit).edit(edit);
+  }
+
+  private checkBeadWrite(project: Project, input: BeadChange | BeadEdit, self?: string) {
+    if (project.beads !== "write") throw new Error("Beads writes are disabled in this project.");
+    const goal = this.goals.current;
+    const owner = goal?.beads && this.store.getProject(goal.projectId);
+    if (goal?.beads && owner && goal.state !== "cancelled" &&
+        (goal.projectId === project.id || beadStoreKey(owner.path) === beadStoreKey(project.path))) {
+      if ((input.action === "claim" && goal.jobs.some(j => j.threadId === self)) || ("id" in input && goal.beads.ids.includes(input.id)))
+        throw new Error("The Beads goal owns this assignment. Use the goal report.");
+    }
+  }
+
   async changeBead(self: string, input: BeadChange, signal?: AbortSignal) {
     const allowed = () => {
       const project = this.beadAccess(self);
-      if (project?.beads !== "write") throw new Error("Beads writes are disabled in this project.");
-      const goal = this.goals.current;
-      const owner = goal?.beads && this.store.getProject(goal.projectId);
-      if (goal?.beads && owner && goal.state !== "cancelled" &&
-          (goal.projectId === project.id || beadStoreKey(owner.path) === beadStoreKey(project.path))) {
-        const locked = goal.jobs.some(j => j.threadId === self);
-        if ((input.action === "claim" && locked) || ("id" in input && goal.beads.ids.includes(input.id)))
-          throw new Error("The Beads goal owns this assignment. Use the goal report.");
-      }
+      if (!project) throw new Error("Beads writes are disabled in this project.");
+      this.checkBeadWrite(project, input, self);
       return project;
     };
     allowed();

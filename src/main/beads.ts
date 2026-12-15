@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
-import { existsSync, lstatSync } from "node:fs";
-import { join } from "node:path";
+import { lstatSync } from "node:fs";
+import { findOnPath } from "./commands";
+import { basename, join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { BEAD_VIEWS, type Bead, type Project } from "@shared/types";
+import { BEAD_VIEWS, type Bead, type BeadEdit, type BeadList, type BeadSetup, type Project } from "@shared/types";
 import type { DefineTool } from "./mcp";
 
 const execute = promisify(execFile);
@@ -16,6 +17,14 @@ export const discovery = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("depends_on"), dependsOn: id }),
 ]);
 export type Discovery = z.infer<typeof discovery>;
+
+const fields = { title, priority: z.number().int().min(0).max(4) };
+const versioned = { id, revision: z.string().regex(/^-?\d+$/) };
+export const beadEdit = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("create"), ...fields }),
+  z.strictObject({ action: z.literal("edit"), ...versioned, ...fields }),
+  z.strictObject({ action: z.literal("close"), ...versioned }),
+]);
 
 const query = z.enum(BEAD_VIEWS);
 // Ready returns raw edges. Show embeds the related task instead.
@@ -74,6 +83,37 @@ export function beadTools(def: DefineTool) {
   };
 }
 
+const initializing = new Set<string>();
+
+function file(path: string) {
+  return lstatSync(path, { bigint: true, throwIfNoEntry: false });
+}
+
+function setupProblem(dir: string) {
+  if (!file(dir)?.isDirectory()) return "Beads isn't initialized here. Use Project settings in the main checkout.";
+  if (["redirect", "routes.jsonl", ".env"].some(name => file(join(dir, name))))
+    return "Beads redirects, routes and .beads/.env overrides aren't supported. Use a standalone project.";
+  if (!file(join(dir, "metadata.json"))?.isFile()) return "Incomplete Beads setup. Inspect .beads and run bd doctor before continuing.";
+}
+
+// Opening settings only inspects the filesystem, even when access is off.
+export function beadSetup(project: Project): BeadSetup {
+  const cli = findOnPath("bd");
+  const root = project.path;
+  const git = file(join(root, ".git"));
+  if (!git?.isDirectory() || !file(root)?.isDirectory())
+    return { cli, state: "unsupported", reason: "Use the main checkout with its own .git directory." };
+  const checkout = git.dev + ":" + git.ino;
+  if (initializing.has(checkout)) return { cli, state: "initializing" };
+  const dir = join(root, ".beads");
+  if (file(dir)) {
+    const reason = setupProblem(dir);
+    return reason ? { cli, state: "unsupported", reason } : { cli, state: "initialized" };
+  }
+  const prefix = basename(root).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32).replace(/-$/, "") || "task";
+  return { cli, state: "available", checkout, prefix };
+}
+
 // Embedded Dolt takes an exclusive lock. A status refresh must not race another
 // Nimis command in the same checkout. Never cache authorization across the wait.
 const pending = new Map<string, Promise<void>>();
@@ -122,12 +162,9 @@ export class Beads {
     const project = this.project();
     if (write && project.beads !== "write") throw new Error("Beads is read only in this project.");
     const dir = join(project.path, ".beads");
-    if (!existsSync(dir) || !lstatSync(dir).isDirectory() || !existsSync(join(dir, "metadata.json"))) {
-      throw new Error("Beads isn't initialized here. Add the initialized main checkout as your Nimis project.");
-    }
-    if (["redirect", "routes.jsonl", ".env"].some(file => existsSync(join(dir, file)))) {
-      throw new Error("Beads redirects, routes and .beads/.env overrides aren't supported. Use a standalone project.");
-    }
+    const problem = setupProblem(dir);
+    if (problem) throw new Error(problem);
+    if (initializing.size && beadSetup(project).state === "initializing") throw new Error("Beads setup is still running.");
     signal?.throwIfAborted();
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(BEADS_|BD_|GIT_|DOLT_)/.test(key)));
     let stdout: string;
@@ -166,6 +203,27 @@ export class Beads {
     }
     const result = await this.run(view === "ready" ? ["ready", "--limit=50"] : ["blocked"], signal);
     return z.array(issue).parse(result ?? []).slice(0, 50);
+  }
+
+  async browse(view: BeadList) {
+    if (view === "ready" || view === "blocked") return this.list(view);
+    if (view !== "recent") throw new Error("Unknown Beads view.");
+    return z.array(issue).parse(await this.run(["list", "--all", "--sort=updated", "--limit=50"])).slice(0, 50);
+  }
+
+  async edit(op: BeadEdit) {
+    if (op.action === "create") {
+      return issue.parse(await this.run(["create", "--repo=.", "--title=" + op.title, "--priority=" + op.priority, "--actor=nimis-user"], undefined, true));
+    }
+    const task = await this.show(op.id);
+    if (task.revision !== op.revision || task.status === "closed")
+      throw new Error("Task changed or closed. Refresh and review it again.");
+    if (op.action === "close") return this.closeRow(op.id, "nimis-user", op.revision);
+    const result = await this.run(["update", op.id, "--title=" + op.title, "--priority=" + op.priority,
+      "--if-revision=" + op.revision, "--actor=nimis-user"], undefined, true);
+    const updated = z.array(issue).parse(result).find(row => row.id === op.id);
+    if (!updated) throw new Error("Beads did not confirm the edit. Refresh before retrying.");
+    return updated;
   }
 
   // Never let bd expand a short ID or route a foreign prefix on a mutation.

@@ -168,6 +168,17 @@ export { allModels, modelLabel, modelOptions, PROVIDERS, providerLabel, provider
 export const BEAD_VIEWS = ["linked", "ready", "blocked"] as const;
 export type BeadView = typeof BEAD_VIEWS[number];
 
+export type BeadSetup = { cli: string | null } & (
+  | { state: "initialized" | "initializing" }
+  | { state: "available"; checkout: string; prefix: string }
+  | { state: "unsupported"; reason: string }
+);
+export type BeadList = "recent" | "ready" | "blocked";
+export type BeadEdit =
+  | { action: "create"; title: string; priority: number }
+  | { action: "edit"; id: string; revision: string; title: string; priority: number }
+  | { action: "close"; id: string; revision: string };
+
 export interface Bead {
   revision?: string;
   acceptance_criteria?: string;
@@ -1505,8 +1516,12 @@ export interface NimisApi {
    * one, the folder the user picks in the Mac's folder dialog. Null if they cancel the dialog.
    */
   addProject(path?: string): Promise<Project | null>;
+  beadSetup(projectId: string): Promise<BeadSetup>;
+  projectBeads(projectId: string, view: BeadList): Promise<Bead[]>;
+  projectBead(projectId: string, id: string): Promise<Bead>;
+  editBead(projectId: string, edit: BeadEdit): Promise<Bead>;
   listBeads(threadId: string, view: BeadView): Promise<Bead[]>;
-  linkBead(threadId: string, id: string | null): Promise<void>;
+  linkBead(threadId: string, id: string | null, ifUnlinkedIn?: string): Promise<void>;
   updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads">>): Promise<Project>;
   removeProject(id: string): Promise<void>;
   /** Puts the projects in the sidebar in this order. */

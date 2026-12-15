@@ -116,8 +116,12 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       const picked = await host.pickDirectory();
       return picked ? backend.addProject(picked) : null;
     },
+    projectBeads: (projectId, view) => backend.projectBeads(projectId, view),
+    projectBead: (projectId, id) => backend.projectBead(projectId, id),
+    editBead: (projectId, edit) => backend.editBead(projectId, edit),
+    beadSetup: (projectId) => backend.beadSetup(projectId),
     listBeads: (threadId: string, view: BeadView) => backend.listBeads(threadId, view),
-    linkBead: (threadId: string, id: string | null) => backend.linkBead(threadId, id),
+    linkBead: (threadId, id, ifUnlinkedIn) => backend.linkBead(threadId, id, undefined, ifUnlinkedIn),
     updateProject: (id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads">>) => backend.updateProject(id, patch),
     removeProject: (id: string) => backend.removeProject(id),
     reorderProjects: (ids: string[]) => backend.reorderProjects(ids),

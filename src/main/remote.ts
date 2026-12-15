@@ -63,6 +63,10 @@ export type CallTable = Record<string, (...args: unknown[]) => unknown>;
 export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   listProjects: true,
   addProject: true,
+  projectBeads: true,
+  projectBead: true,
+  editBead: true,
+  beadSetup: true,
   listBeads: true,
   linkBead: true,
   updateProject: true,

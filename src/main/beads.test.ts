@@ -1,3 +1,4 @@
+import { isolatedBeads } from "../test/isolatedBeads";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -141,3 +142,53 @@ it("binds worktree calls to the project, claims for the caller and preserves edg
   expect((await mutate({ action: "close", id: "app-1" })).isError).toBeFalsy();
   expect(t.commands()).toContain("update app-1 --status=closed --if-revision=-42");
 });
+
+it("protects project task writes, stale revisions and existing thread links", async () => {
+  const t = await fixture();
+  t.init();
+  t.install();
+  const p = t.project.id;
+  const edit = { action: "edit", id: "app-1", title: "New title", priority: 1, revision: "-42" } as const;
+  await expect(t.backend.projectBeads(p, "ready")).rejects.toThrow(/Enable/);
+  t.enable("read");
+  expect((await t.backend.projectBeads(p, "recent"))[0].id).toBe("app-1");
+  expect((await t.backend.projectBead(p, edit.id)).revision).toBe("-42");
+  await expect(t.backend.editBead(p, edit)).rejects.toThrow(/disabled/);
+  await expect(t.backend.linkBead(t.thread.id, edit.id, undefined, "different")).rejects.toThrow(/Thread changed/);
+  await t.backend.linkBead(t.thread.id, edit.id, undefined, p);
+  await expect(t.backend.linkBead(t.thread.id, "app-2", undefined, p)).rejects.toThrow(/Thread changed/);
+  t.enable("write");
+  await expect(t.backend.editBead(p, { ...edit, revision: "43" })).rejects.toThrow(/changed/);
+  const pending = t.backend.editBead(p, edit);
+  t.enable("read");
+  await expect(pending).rejects.toThrow(/disabled/);
+  expect(t.commands()).not.toMatch(/^update/m);
+  t.enable("write");
+  await t.backend.editBead(p, edit);
+  expect(t.commands()).toContain("update app-1 --title=New title --priority=1 --if-revision=-42");
+  await t.backend.editBead(p, { action: "close", id: edit.id, revision: "-42" });
+  expect(t.commands()).toContain("update app-1 --status=closed --if-revision=-42 --actor=nimis-user");
+  expect(t.backend.getThread(t.thread.id)?.beadId).toBe(edit.id);
+});
+
+it.runIf(process.env.NIMIS_TEST_BD === "1")("manages real project tasks and rejects stale edits", async () => {
+  const { dir, repo, backend, project } = await makeProject();
+  const run = isolatedBeads(dir, repo);
+  const p = project.id;
+  try {
+    run("init", "--skip-hooks", "--skip-agents", "--stealth", "--non-interactive", "--prefix=demo");
+    expect(backend.beadSetup(p).state).toBe("initialized");
+    backend.updateProject(p, { beads: "write" });
+    const { id } = await backend.editBead(p, { action: "create", title: "Check examples", priority: 2 });
+    expect(await backend.projectBeads(p, "recent")).toMatchObject([{ id, priority: 2 }]);
+    const first = await backend.projectBead(p, id);
+    const edit = { action: "edit", id, revision: first.revision!, title: "Check every example", priority: 1 } as const;
+    await backend.editBead(p, edit);
+    await expect(backend.editBead(p, { ...edit, title: "Stale" })).rejects.toThrow(/changed/);
+    await expect(backend.editBead(p, { action: "close", id, revision: first.revision! })).rejects.toThrow(/changed/);
+    const updated = await backend.projectBead(p, id);
+    expect(updated).toMatchObject({ id, title: edit.title, priority: 1, status: "open" });
+    await backend.editBead(p, { action: "close", id, revision: updated.revision! });
+    expect((await backend.projectBead(p, id)).status).toBe("closed");
+  } finally { backend.shutdown(); }
+}, 120000);

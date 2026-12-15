@@ -1,5 +1,5 @@
 import { CodexModels, useModelDiscovery, useCodexModels } from "./codexModels";
-import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, FileDiff, FileText, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, MessageSquare, MessageSquarePlus, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, Volume2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, FileDiff, FileText, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, ListChecks, MessageSquare, MessageSquarePlus, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, Volume2, X } from "lucide-react";
 import { type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { FileUIPart } from "ai";
@@ -67,6 +67,8 @@ import { cn } from "@/lib/utils";
 import { agentName, capabilities, enabledModel, modelGroups, PROVIDER_IDS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import { showError } from "./errors";
 import { Beads } from "./Beads";
+import { BeadSetupPanel } from "./BeadSetup";
+import { ProjectBeads } from "./ProjectBeads";
 import { LinkChips, LinksContext, RowLinks } from "./Links";
 import { githubState, jiraSites, linksLine, reReviewRules } from "./linkView";
 import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
@@ -159,6 +161,7 @@ type View =
    * thread after the reply at `seq`.
    */
   | { kind: "new-thread"; projectId: string; workspace?: Workspace; request: number; templateId?: string; fork?: { threadId: string; seq: number } }
+  | { kind: "project-beads"; projectId: string }
   | { kind: "project-settings"; projectId: string }
   /** `section` is the part of the page to show. Without one, it's General, or on a phone the list of sections. */
   | { kind: "settings"; section?: SettingsSection }
@@ -833,7 +836,7 @@ export function App() {
   // Leave views whose thread or project was deleted.
   useEffect(() => {
     if (view.kind === "thread" && !threads.some((t) => t.id === view.threadId)) setView({ kind: "empty" });
-    if ((view.kind === "new-thread" || view.kind === "project-settings") && !projects.some((p) => p.id === view.projectId))
+    if ((view.kind === "new-thread" || view.kind === "project-beads" || view.kind === "project-settings") && !projects.some((p) => p.id === view.projectId))
       setView({ kind: "empty" });
   }, [threads, projects, view]);
 
@@ -870,7 +873,7 @@ export function App() {
   // timeline don't re-render whenever another thread updates.
   const threadApprovals = useMemo(() => approvals.filter((a) => a.threadId === openThreadId), [approvals, openThreadId]);
   const currentProject =
-    view.kind === "new-thread" || view.kind === "project-settings" ? projects.find((p) => p.id === view.projectId) : undefined;
+    view.kind === "new-thread" || view.kind === "project-beads" || view.kind === "project-settings" ? projects.find((p) => p.id === view.projectId) : undefined;
 
   /** The project a new thread goes in by default: the one on screen, else the first. */
   const defaultProjectId = (currentThread?.assistant ? undefined : currentThread?.projectId) ?? currentProject?.id ?? projects[0]?.id ?? null;
@@ -1217,6 +1220,9 @@ export function App() {
                     )}
                   </button>
                   <div className="flex pr-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 max-md:opacity-100">
+                    {p.beads && p.beads !== "off" && <IconButton label="Project tasks" onClick={() => setView({ kind: "project-beads", projectId: p.id })} className="size-6">
+                      <ListChecks />
+                    </IconButton>}
                     <IconButton label="Project settings" onClick={() => setView({ kind: "project-settings", projectId: p.id })} className="size-6">
                       <SlidersHorizontal />
                     </IconButton>
@@ -1348,7 +1354,9 @@ export function App() {
             }}
           />
         )}
-        {view.kind === "project-settings" && currentProject && <ProjectSettings key={view.projectId} project={currentProject} />}
+        {view.kind === "project-beads" && currentProject && <ProjectBeads key={currentProject.id + currentProject.beads} project={currentProject}
+          settings={() => setView({ kind: "project-settings", projectId: currentProject.id })} />}
+        {view.kind === "project-settings" && currentProject && <ProjectSettings key={view.projectId} project={currentProject} browse={() => setView({ kind: "project-beads", projectId: currentProject.id })} />}
         {view.kind === "schedules" && settings && (
           <SchedulesView
             projects={projects}
@@ -2457,7 +2465,7 @@ function SaveBar({ saved, onSave }: { saved: boolean; onSave: () => void }) {
   );
 }
 
-function ProjectSettings({ project }: { project: Project }) {
+function ProjectSettings({ project, browse }: { project: Project; browse: () => void }) {
   const [name, setName] = useState(project.name);
   // An unrelated save must not undo a permission change from another window.
   const [pendingBeads, setPendingBeads] = useState<Project["beads"]>();
@@ -2481,10 +2489,11 @@ function ProjectSettings({ project }: { project: Project }) {
         <SettingRow id="project-name" title="Name" description="Shown in the sidebar.">
           <Input id="project-name" value={name} onChange={(e) => setName(e.target.value)} />
         </SettingRow>
-        <SettingRow id="beads" title="Beads tasks"
+        <SettingRow id="beads" title="Beads tasks" stacked
           description="Use bd in this trusted project folder across all worktrees. Read only allows local thread links. Read and write also lets agents create, claim, close and edit dependencies. Start a new session for new tools.">
           <OptionSelect id="beads" label="Beads access" value={pendingBeads ?? project.beads ?? "off"} onChange={setPendingBeads}
             options={[{ value: "off", label: "Off" }, { value: "read", label: "Read only" }, { value: "write", label: "Read and write" }]} />
+          <BeadSetupPanel project={project} browse={browse} />
         </SettingRow>
         <SettingRow
           id="setup-script"

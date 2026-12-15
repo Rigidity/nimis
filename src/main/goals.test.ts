@@ -1,7 +1,6 @@
 import { FakeRunner } from "../sandbox/fakeRunner";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
-import { findOnPath } from "./commands";
+import { isolatedBeads } from "../test/isolatedBeads";
+import { mkdirSync, symlinkSync } from "node:fs";
 import { Beads } from "./beads";
 import { PROVIDERS } from "@shared/providers";
 import { workerCeiling } from "@shared/goals";
@@ -1987,6 +1986,8 @@ describe("Beads backlog", () => {
       t.backend.updateProject(project.id, { beads: "write" });
       const peer = await t.backend.createThread({ projectId: project.id, prompt: "peer", workspace: "local" });
       await expect(t.backend.changeBead(peer.id, { action: "close", id: row.id })).rejects.toThrow(/goal/);
+      await expect(t.backend.editBead(project.id, { action: "close", id: row.id, revision: "-8" })).rejects.toThrow(/goal/);
+      await expect(t.backend.editBead(input.projectId, { action: "edit", id: row.id, revision: "-8", title: "Changed", priority: 3 })).rejects.toThrow(/goal/);
       expect(mutation).not.toHaveBeenCalled();
       expect(() => t.goals.propose({ ...input, scope: "different" }, g.id)).toThrow(/scope/);
       await t.goals.control(g.id, "pause", g.revision);
@@ -2104,15 +2105,7 @@ describe("Beads backlog", () => {
   it.runIf(process.env.NIMIS_TEST_BD === "1")("uses real guarded claims and verified closure to unblock selected work", async () => {
     const t = await fixture(false);
     const path = join(t.dir, "clone");
-    const home = join(t.dir, "isolated-home");
-    mkdirSync(home);
-    const cli = findOnPath("bd");
-    if (!cli) throw new Error("NIMIS_TEST_BD needs bd on PATH");
-    const wrapper = join(t.dir, "bd");
-    writeFileSync(wrapper, `#!/bin/sh
-exec /usr/bin/env -i HOME="${home}" PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" TMPDIR="${home}" USER=fixture BD_DISABLE_METRICS=1 GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=Fixture GIT_COMMITTER_NAME=Fixture GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_EMAIL=test@example.invalid BD_ROUTING_MODE=explicit BD_ROUTING_DEFAULT=. "${cli}" "$@"`, { mode: 0o755 });
-    vi.stubEnv("PATH", t.dir + ":" + process.env.PATH);
-    const run = (...args: string[]) => execFileSync(wrapper, args, { cwd: path, encoding: "utf8", stdio: "pipe" });
+    const run = isolatedBeads(t.dir, path);
     const task = (id: string) => JSON.parse(run("show", id, "--json"))[0];
     const create = (title: string) => JSON.parse(run("create", "--title=" + title, "--json")).id as string;
     try {

@@ -81,15 +81,7 @@ function TaskList({ thread }: { thread: Thread }) {
           (view === "linked" ? "No task linked to this thread." : `No ${view} tasks.`) :
           tasks.map(task => (
             <div key={task.id} className="flex items-center gap-2 py-2">
-              <div className="min-w-0 flex-1 wrap-anywhere">
-                <div className="font-medium">{task.title}</div>
-                <div className="mt-1 text-muted-foreground">
-                  {task.id} · {task.status}{task.priority != null && ` · P${task.priority}`}{task.assignee && ` · ${task.assignee}`}
-                  {!!task.blocked_by?.length && <div>Blocked by {task.blocked_by.join(", ")}</div>}
-                  {task.dependencies?.filter(d => d.dependency_type === "blocks").map(d =>
-                    <div key={d.id}>Depends on {d.id}{d.status && ` · ${d.status}`}</div>)}
-                </div>
-              </div>
+              <div className="min-w-0 flex-1"><BeadSummary task={task} /></div>
               {reserved === false && thread.beadId !== task.id && <Button size="xs" variant="outline" disabled={saving} onClick={() => link(task.id)}>
                 {thread.beadId ? "Replace link" : "Link"}
               </Button>}
@@ -103,4 +95,16 @@ function TaskList({ thread }: { thread: Thread }) {
       </div>
     </>
   );
+}
+
+export function BeadSummary({ task }: { task: Bead }) {
+  return <div className="space-y-1 wrap-anywhere">
+    <div className="font-medium">{task.title}</div>
+    <div className="text-xs text-muted-foreground">
+      {task.id} · {task.status}{task.priority != null && ` · P${task.priority}`}{task.assignee && ` · ${task.assignee}`}
+      {!!task.blocked_by?.length && <div>Blocked by {task.blocked_by.join(", ")}</div>}
+      {task.dependencies?.filter(d => d.dependency_type === "blocks").map(d =>
+        <div key={d.id}>Depends on {d.id}{d.status && ` · ${d.status}`}</div>)}
+    </div>
+  </div>;
 }
