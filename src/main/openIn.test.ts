@@ -191,6 +191,9 @@ describe("from a device without the Mac's screen", () => {
     for (const file of [join(cwd, ".env"), join(cwd, ".github", "notes.md"), elsewhere]) {
       await expect(handlers.previewLocalFile(link(file)), file).rejects.toThrow(/can't be previewed/);
     }
+    // A thread's folder stays readable after the worktrees folder moves elsewhere.
+    await t.backend.updateSettings({ worktreesDir: tempDir() });
+    await expect(handlers.previewLocalFile(link(join(cwd, "notes.md")))).resolves.toEqual({ text: "# worktree notes", truncated: false });
   });
 
   it("adds a project at a typed path instead of opening the folder dialog", async () => {

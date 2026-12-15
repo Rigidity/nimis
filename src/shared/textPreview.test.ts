@@ -18,7 +18,8 @@ it("rejects binary and malformed UTF-8", () => {
 });
 
 it("opens linked text, data and source files, never secret-looking or key files", () => {
-  for (const path of ["/a/README.md", "/a/notes.TXT", "/a/data.json", "/a/run.log", "/a/main.rs", "/a/app.tsx", "/a/report.csv"]) expect(canPreviewLocalText(path), path).toBe(true);
+  for (const path of ["/a/README.md", "/a/notes.TXT", "/a/data.json", "/a/run.log", "/a/main.rs", "/a/app.tsx", "/a/report.csv",
+    "/a/token.rs", "/a/tokenizer.py", "/a/password-reset.tsx", "/a/secrets-management.md"]) expect(canPreviewLocalText(path), path).toBe(true);
   for (const path of ["/a/.env", "/a/prod.env", "/a/id_rsa", "/a/server.pem", "/a/tls.key", "/a/cert.p12", "/a/README", "/a/.md", "/a/photo.png", "/a/app.exe",
     "/a/credentials.json", "/a/client_secret.json", "/a/passwords.txt", "/a/token.txt", "/a/private-key.txt", "/a/service_account.json", "/a/wallet.json", "/a/mnemonic.txt",
     "/a/bitwarden_export_20261201.json", "/a/1PasswordExport-abc.csv", "/a/lastpass_export.csv", "/a/kubeconfig.yaml", "/a/myproj-3f2a1b9c0d4e.json"]) {

@@ -194,7 +194,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       if (!canPreviewText(file)) throw new Error("No text preview for this file.");
       return readTextPreview(file);
     },
-    previewLocalFile: (url: string) => previewLocalFile(url, { home: homedir(), roots: backend.localFileRoots() }),
+    previewLocalFile: (url: string) => previewLocalFile(url, { home: homedir(), ...backend.localFileRoots() }),
 
     getChanges: (threadId: string) => backend.getChanges(threadId),
     getFileDiff: (threadId: string, section: ChangeSection, path: string, untracked: boolean) => backend.getFileDiff(threadId, section, path, untracked),

@@ -80,12 +80,13 @@ const folded = (path: string) => path.normalize("NFC").toLowerCase();
 /**
  * The start of a text file a message links to, for the Mac and for paired devices. The file must
  * be a regular, non-executable file with a text extension and no secret-looking name
- * (canPreviewLocalText), reached without symlinks, inside one of `roots` (the home folder, the
- * worktrees folder, projects and threads' folders) with no hidden folder or file below that root,
- * and outside ~/Library, which holds keychains, cookies and app data. A hard link is refused too,
- * since it can give a secret file an innocent name.
+ * (canPreviewLocalText), reached without symlinks, inside the home folder, the worktrees folder or
+ * one of `roots` (projects and threads' folders) with no hidden folder or file below it. Below the
+ * home folder, only the worktrees folder may be inside a hidden one, and nothing may be in
+ * ~/Library, which holds keychains, cookies and app data. A hard link is refused too, since it can
+ * give a secret file an innocent name.
  */
-export async function previewLocalFile(url: unknown, places: { home: string; roots: string[] }): Promise<TextPreview> {
+export async function previewLocalFile(url: unknown, places: { home: string; worktrees: string; roots: string[] }): Promise<TextPreview> {
   const path = localLinkPath(url);
   if (!path) throw new Error("Invalid local link.");
   if (!canPreviewLocalText(path)) throw new Error(BLOCKED);
@@ -94,15 +95,19 @@ export async function previewLocalFile(url: unknown, places: { home: string; roo
   // A symlink along the way changes the real path. The filesystem's own spelling of a name (its
   // case or Unicode form) doesn't count, and every check below runs on the real path.
   if (folded(real) !== folded(path) || !canPreviewLocalText(real)) throw new Error(BLOCKED);
-  const home = await realpath(places.home).catch(() => places.home);
-  if (below(home, real)?.[0].toLowerCase() === "library") throw new Error(BLOCKED);
-  const roots = await Promise.all([...new Set([home, ...places.roots])].map((root) => realpath(root).catch(() => null)));
-  const allowed = roots.some((root) => {
-    const parts = root ? below(root, real) : null;
-    return parts !== null && parts.every((part) => !part.startsWith("."));
-  });
-  if (!allowed) throw new Error(BLOCKED);
+  const resolve = (root: string) => realpath(root).catch(() => null);
+  const home = (await resolve(places.home)) ?? places.home;
+  const worktrees = await resolve(places.worktrees);
+  const inHome = below(home, real);
+  if (inHome?.[0].toLowerCase() === "library") throw new Error(BLOCKED);
+  const visible = (parts: string[] | null) => parts !== null && parts.every((part) => !part.startsWith("."));
+  // A project in a hidden folder of the home (~/.config, say) holds credentials; nimis's own
+  // worktrees folder, hidden by default, doesn't.
+  if (inHome && !visible(inHome) && !(worktrees && visible(below(worktrees, real)))) throw new Error(BLOCKED);
+  const roots = await Promise.all([...new Set([places.worktrees, ...places.roots])].map(resolve));
+  if (!visible(inHome) && !roots.some((root) => root && visible(below(root, real)))) throw new Error(BLOCKED);
   return readTextPreview(real, (info) => {
+    if (info.isDirectory()) throw new Error("This is a folder, not a file.");
     if (!info.isFile() || info.mode & 0o111 || info.nlink > 1) throw new Error(BLOCKED);
   });
 }

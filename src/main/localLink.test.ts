@@ -73,7 +73,7 @@ describe("previewing linked local text files", () => {
   let home: string;
   let project: string;
   const url = (path: string) => pathToFileURL(path).href;
-  const preview = (path: string, roots: string[] = []) => previewLocalFile(url(path), { home, roots });
+  const preview = (path: string, roots: string[] = [], worktrees = join(home, ".nimis", "worktrees")) => previewLocalFile(url(path), { home, worktrees, roots });
 
   beforeEach(async () => {
     // Real paths, since the temporary folder sits behind a symlink on macOS.
@@ -92,8 +92,12 @@ describe("previewing linked local text files", () => {
     const worktree = join(home, ".nimis", "worktrees", "app", "feature");
     await mkdir(worktree, { recursive: true });
     await writeFile(join(worktree, "notes.md"), "notes");
-    await expect(preview(join(worktree, "notes.md"))).rejects.toThrow("can't be previewed");
-    await expect(preview(join(worktree, "notes.md"), [join(home, ".nimis", "worktrees")])).resolves.toMatchObject({ text: "notes" });
+    await expect(preview(join(worktree, "notes.md"), [], join(home, "elsewhere"))).rejects.toThrow("can't be previewed");
+    await expect(preview(join(worktree, "notes.md"))).resolves.toMatchObject({ text: "notes" });
+    // A project in a hidden folder of the home doesn't open what's in it.
+    await mkdir(join(home, ".config", "gh"), { recursive: true });
+    await writeFile(join(home, ".config", "gh", "hosts.yml"), "oauth_token: x");
+    await expect(preview(join(home, ".config", "gh", "hosts.yml"), [join(home, ".config")])).rejects.toThrow("can't be previewed");
     await writeFile(join(project, "plan.md"), "plan");
     await expect(preview(join(project, "plan.md"))).rejects.toThrow("can't be previewed");
     await expect(preview(join(project, "plan.md"), [project])).resolves.toMatchObject({ text: "plan" });
@@ -153,18 +157,21 @@ describe("previewing linked local text files", () => {
     const caseInsensitive = (await realpath(join(home, "Documents", "readme.md")).catch(() => null)) !== null;
     if (caseInsensitive) await expect(preview(join(home, "Documents", "readme.md"))).resolves.toMatchObject({ text: "readme" });
     await expect(preview(join(home, "Documents", "Cafe\u0301.md"))).resolves.toMatchObject({ text: "café" });
+    // Spelled with the Kelvin sign, a secret name slips past the name check; its real name doesn't.
+    await writeFile(join(home, "Documents", "kubeconfig.yaml"), "token: x");
+    if (caseInsensitive) await expect(preview(join(home, "Documents", "\u212Aubeconfig.yaml"))).rejects.toThrow("can't be previewed");
   });
 
   it("refuses folders, pipes, binary files and missing files", async () => {
     await mkdir(join(home, "folder.md"));
     execFileSync("mkfifo", [join(home, "pipe.txt")]);
     await writeFile(join(home, "image.json"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0]));
-    await expect(preview(join(home, "folder.md"))).rejects.toThrow("can't be previewed");
+    await expect(preview(join(home, "folder.md"))).rejects.toThrow("This is a folder");
     await expect(preview(join(home, "pipe.txt"))).rejects.toThrow("can't be previewed");
     await expect(preview(join(home, "image.json"))).rejects.toThrow("isn't UTF-8 text");
     await expect(preview(join(home, "missing.md"))).rejects.toThrow("Can't find");
     for (const input of [null, "https://example.org/a.md", "file://host/a.md", "file:///a/../b.md", "file:///a.md?x"]) {
-      await expect(previewLocalFile(input, { home, roots: [] })).rejects.toThrow("Invalid local link");
+      await expect(previewLocalFile(input, { home, worktrees: home, roots: [] })).rejects.toThrow("Invalid local link");
     }
   });
 });
