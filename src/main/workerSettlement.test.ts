@@ -151,6 +151,9 @@ it("is held only by open work the worker implements, not by what it reviews or w
   expect(await t.inspect()).toBeTruthy();
   t.store.saveLink(link("octo/demo#7", { role: "reviewing" }));
   expect(await t.inspect()).toBeTruthy();
+  // Re-reviewing that PR on each push, which settling would stop.
+  t.store.saveLink(link("octo/demo#7", { role: "reviewing", reviewHead: "" }));
+  expect(await t.inspect()).toBeUndefined();
 });
 
 it("ends an assignment when the worker takes on work as it runs, not when it links a PR it reviews", async () => {

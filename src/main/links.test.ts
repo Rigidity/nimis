@@ -555,10 +555,24 @@ describe("mergeLink", () => {
     expect(mergeLink(record({ source: "agent" }), { ...pr, role: "implementing", upgrades: true }, "auto", fresh).change).toBeNull();
   });
 
-  it("never brings back a removed link on its own, but adding it by hand does", () => {
-    const removed = record({ dismissed: true });
+  it("never brings back a link a person removed on its own, but adding it by hand does", () => {
+    const removed = record({ dismissed: true, source: "user" });
     expect(mergeLink(removed, { ...pr, role: "implementing", title: "x" }, "auto", fresh)).toEqual({ record: removed, change: null });
+    expect(mergeLink(removed, { ...pr, role: "implementing", upgrades: true }, "auto", fresh)).toEqual({ record: removed, change: null });
     expect(mergeLink(removed, pr, "agent", fresh)).toMatchObject({ change: "added", record: { dismissed: false, source: "agent", role: "reviewing" } });
+  });
+
+  it("brings back a link nimis removed itself only once the thread shows it works on it", () => {
+    const status = { head: "a", checks: null, failed: [], running: 0, review: null, unresolved: 0 };
+    const removed = record({ dismissed: true, source: "auto", reviewHead: "x", pr: status });
+    // A mention, a read or a sighting with no sign of work leaves it removed.
+    expect(mergeLink(removed, { ...pr, role: "implementing" }, "auto", fresh).change).toBeNull();
+    expect(mergeLink(removed, { ...pr, existingOnly: true, title: "T" }, "auto", fresh).change).toBeNull();
+    expect(mergeLink(removed, { ...pr, role: "reviewing", upgrades: true }, "auto", fresh).change).toBeNull();
+    // Merged, edited or opened from its branch: back, as implementing, looked at afresh.
+    const back = mergeLink(removed, { ...pr, role: "implementing", upgrades: true, state: "merged" }, "auto", fresh);
+    expect(back).toMatchObject({ change: "added", record: { dismissed: false, role: "implementing", source: "auto", state: "merged", pr: null } });
+    expect(back.record?.reviewHead).toBeUndefined();
   });
 
   it("fills in facts from any source: a PR that was an issue, a URL, a title and state", () => {

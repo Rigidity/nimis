@@ -101,6 +101,7 @@ import { measureFolder } from "./disk";
 import { mapLimit } from "@shared/mapLimit";
 import {
   type Detection,
+  findJiraSite,
   type FoundLink,
   githubLink,
   type LinkContext,
@@ -3008,7 +3009,7 @@ export class Backend {
   private sendRecorded(threadId: string, text: string, attachments: MessageAttachment[], uuid: string, steer: boolean): void {
     // A message mentions work as often as it asks for it, so it links nothing (see linksInPrompt); it
     // can still teach nimis the Jira site. nimis's own notes quote CI output, which can name anything.
-    if (!isNimisNote(text) && this.getSettings().autoLink) this.learnJiraSite(linksInPrompt(text).jiraSite);
+    if (!isNimisNote(text) && this.getSettings().autoLink) this.learnJiraSite(findJiraSite(text));
     // Waiting to be resumed after a restart: the resume sends it along with the rest.
     const held = this.resumes.get(threadId)?.held;
     if (held) held.push({ text, uuid, ...withAttachments(attachments) });
@@ -4413,7 +4414,8 @@ export class Backend {
   /**
    * A delegated worker that finished its one turn and can be settled once its owner reviewed it. Not
    * while it's implementing anything still open (a PR, an issue, a ticket whose state isn't known to be
-   * done): that work isn't finished. What it only reviews, or work that's merged or closed, doesn't hold it.
+   * done): that work isn't finished. Nor while it re-reviews a PR on each push, which settling would
+   * stop. Work it only reviews otherwise, or that's merged or closed, doesn't hold it.
    */
   private finishedAssignment(owner: string, id: string) {
     const assignment = this.assignments.get(id);
@@ -4422,7 +4424,8 @@ export class Backend {
     if (!assistant?.assistant || assistant.permissionMode === "plan") return;
     const t = this.store.getThread(id);
     if (!t || t.parentId !== owner || t.status !== "idle" || t.error || t.settledAt !== null || t.snoozedUntil !== null
-      || !autoSettles(t, this.getSettings()) || t.branch !== assignment.branch || !t.worktreePath || t.cwd !== t.worktreePath || t.links.some(l => l.role === "implementing" && !DONE_STATES.has(l.state))
+      || !autoSettles(t, this.getSettings()) || t.branch !== assignment.branch || !t.worktreePath || t.cwd !== t.worktreePath
+      || t.links.some(l => (l.role === "implementing" && !DONE_STATES.has(l.state)) || l.reviewHead !== undefined)
       || this.goals.current?.jobs.some(job => job.threadId === id) || this.goals.current?.owner === id || this.store.watching(id).length
       || this.store.watchersOf(id).some(w => w.threadId !== owner)
       || this.listSchedules().some(s => s.threadId === id || this.store.scheduleDelegation(s.id)?.owner === id)) return;

@@ -229,6 +229,9 @@ describe("Store", () => {
           ticket: "Do https://acme.atlassian.net/browse/CLD-1, see https://github.com/o/r/pull/3",
           implement: "Fix the parser. It's like o/r#6.",
           silent: null,
+          inline: withSenderNote("Like the change in `https://github.com/o/r/pull/1`, please review https://github.com/o/r/pull/2.", "16ba5570"),
+          spelled: "Review https://www.github.com/o/r.git/pull/05 please",
+          issue: "Look over https://github.com/o/r/issues/12 and say what's missing.",
         },
         [
           link("review", "o/r#5"),
@@ -244,6 +247,10 @@ describe("Store", () => {
           link("implement", "o/r#8"),
           link("implement", "o/r#99"),
           link("silent", "o/r#11"),
+          link("inline", "o/r#2"),
+          link("inline", "o/r#1"),
+          link("spelled", "o/r#5"),
+          link("issue", "o/r#12", { kind: "github-issue", url: "https://github.com/o/r/issues/12" }),
         ],
       );
       const store = new Store(file);
@@ -253,11 +260,31 @@ describe("Store", () => {
       expect(live(store, "ticket")).toEqual([]);
       expect(live(store, "implement")).toEqual([]);
       expect(live(store, "silent")).toEqual([]);
+      // A URL in inline code is an example, as the prompt fallback read it.
+      expect(live(store, "inline")).toEqual(["o/r#2 reviewing auto"]);
+      expect(live(store, "spelled")).toEqual(["o/r#5 reviewing auto"]);
+      expect(live(store, "issue")).toEqual(["o/r#12 reviewing auto"]);
       // Removed as the user removing them would be: kept, so detection doesn't link them again, with no re-review.
       expect(store.findLink("review", "o/r#4")).toMatchObject({ dismissed: true });
       expect(store.findLink("review", "o/r#4")!.reviewHead).toBeUndefined();
       expect(store.findLink("review", "o/r#4")!.updatedAt).toBeGreaterThan(1);
       expect(store.findLink("review", "o/r#10")).toMatchObject({ dismissed: false, reviewHead: "def" });
+    });
+
+    it("reads past events it can't parse, and a first message with no text", () => {
+      const file = oldDatabase({ odd: null, deep: null }, [link("odd", "o/r#4"), link("deep", "o/r#5")]);
+      const db = new DatabaseSync(file);
+      let deep = '"z"';
+      for (let i = 0; i < 1100; i++) deep = `[${deep}]`;
+      // Ahead of each thread's events, as if stored first.
+      db.prepare("INSERT INTO events (thread_id, seq, at, json) VALUES (?, 0, 0, ?)").run("odd", '{"kind":"user","text":');
+      db.prepare("INSERT INTO events (thread_id, seq, at, json) VALUES (?, -1, 0, ?)").run("odd", '{"kind":"user","text":{"not":"text"}}');
+      db.prepare("INSERT INTO events (thread_id, seq, at, json) VALUES (?, 0, 0, ?)").run("deep", `{"kind":"user","text":"Review https://github.com/o/r/pull/5","deep":${deep}}`);
+      db.close();
+      const store = new Store(file);
+      expect(live(store, "odd")).toEqual([]);
+      // Too deep for SQLite's JSON functions: not read as the first message, so the next one counts.
+      expect(live(store, "deep")).toEqual([]);
     });
 
     it("runs once, and keeps a copy of the database as it was", () => {

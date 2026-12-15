@@ -11,7 +11,7 @@ import { FakeTitler } from "../sandbox/fakeTitler";
 import { commit, isAlive, makeBackend, makeClone, makeProject, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
 import { Backend, type BackendOptions, projectPath, threadModel } from "./backend";
 import { GitHubUnavailable } from "./github";
-import { type FoundLink, githubLink, parseGitHubRef } from "./links";
+import { type FoundLink, githubLink, type LinkRecord, parseGitHubRef } from "./links";
 import { withSenderNote } from "@shared/threadRefs";
 import { NIMIS_NOTE } from "./prActivity";
 import { threadLinkFor } from "../renderer/src/linkView";
@@ -2935,6 +2935,23 @@ describe("links", () => {
     expect(t.linkedEvents()).toEqual(["octo/demo#12", "octo/demo#13", "DEMO-7"]);
   });
 
+  it("brings back a link nimis removed itself once the thread opens the PR, but not one the user removed", async () => {
+    const t = await linked();
+    const removed = (ref: string, source: "auto" | "user"): LinkRecord => ({
+      id: ref, threadId: t.thread, kind: "github-pr", ref, url: `https://github.com/${ref.replace("#", "/pull/")}`, role: "reviewing", source,
+      title: null, state: "open", pr: null, createdAt: 1, updatedAt: 1, dismissed: true,
+    });
+    // As the cleanup of reviewing links from reads left them.
+    t.store.saveLink(removed("octo/demo#13", "auto"));
+    await send(t, "link"); // Opens octo/demo#13 with gh pr create.
+    expect(t.refs()).toContain("octo/demo#13 implementing auto");
+    const other = await linked();
+    other.store.saveLink({ ...removed("octo/demo#13", "user"), threadId: other.thread });
+    await send(other, "link");
+    expect(other.refs()).not.toContain("octo/demo#13 implementing auto");
+    expect(other.store.findLink(other.thread, "octo/demo#13")).toMatchObject({ dismissed: true, source: "user" });
+  });
+
   it("links an issue the thread develops as implementing, not ones it reads, files or edits", async () => {
     const t = await linked("triage");
     expect(t.refs()).toEqual(["octo/demo#31 implementing auto"]);
@@ -3105,7 +3122,8 @@ describe("link status and auto-settle", () => {
     /**
      * The automatic links nimis's earlier detection made from what a message mentions ("fix PR #1",
      * "review other/lib#5"): issues until GitHub says otherwise, reviewing if the message says review.
-     * nimis no longer makes these, but databases still hold them, so these tests start from them.
+     * nimis no longer makes these. Links of this shape can still come from older databases (the
+     * cleanup migration only removes the reviewing ones) or from a person, so these tests start from them.
      */
     const mentioned = (id: string, text: string) => {
       const role = /\breview/i.test(text) ? "reviewing" : "implementing";
@@ -3313,7 +3331,7 @@ describe("link status and auto-settle", () => {
     const t = await ghProject();
     const id = await t.start();
     const branch = t.thread(id)!.branch!;
-    // The user mentions a PR GitHub doesn't have yet, then someone opens it from the branch outside nimis.
+    // The thread holds a reviewing link to a PR GitHub doesn't have yet, then someone opens it from the branch outside nimis.
     await t.send(id, "review PR #1");
     expect(t.link(id, "acme/app#1")).toMatchObject({ kind: "github-issue", role: "reviewing", source: "auto" });
     const pr = t.github.openPr(branch, "Add retries");

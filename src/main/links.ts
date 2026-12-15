@@ -1,6 +1,6 @@
 // Finding the GitHub issues and PRs and Jira tickets a thread works on or reviews, and deciding how a
 // new sighting changes a link the thread already has. Pure functions, so they're tested on their own;
-// the backend feeds them user messages, tool calls with their results, and branch names.
+// the backend feeds them new threads' prompts, tool calls with their results, and branch names.
 
 import { stripVTControlCharacters } from "node:util";
 export { githubLink, parseGitHubRef } from "@shared/links";
@@ -9,7 +9,7 @@ import type { GitHubState, LinkKind, LinkRole, LinkSource, PrStatus, ThreadLink 
 import { parseSenderNote } from "@shared/threadRefs";
 import type { Remote } from "./git";
 
-/** A link as found in a message, tool call or target typed by hand, before it's stored. */
+/** A link as found in a prompt, tool call, branch name or target typed by hand, before it's stored. */
 export interface FoundLink {
   kind: LinkKind;
   ref: string;
@@ -17,8 +17,9 @@ export interface FoundLink {
   /** Left out by a target typed by hand without a role. */
   role?: LinkRole;
   /**
-   * The thread made or changed the item (`gh pr create`, `gh pr edit`, a merge), which is strong
-   * enough to upgrade nimis's own "reviewing" link to "implementing". A mention or a read isn't.
+   * The thread made or changed the item (`gh pr create`, `gh pr edit`, a merge, its branch's PR), which
+   * is strong enough to upgrade nimis's own "reviewing" link to "implementing", or to bring back a link
+   * nimis itself removed (see mergeLink). A read never is (see existingOnly).
    */
   upgrades?: boolean;
   /**
@@ -188,8 +189,8 @@ function sentenceAround(text: string, at: number): [number, number] {
  * an agent's prompt names is usually related or background work, so it isn't linked; an agent that
  * wants more links makes them itself (create_thread's `links`, the link tool).
  *
- * Text the user typed links nothing: a message mentions work as often as it asks for it, so a
- * mention says nothing about what the thread does. Either way the Jira site a URL names is learnt.
+ * A prompt the user typed links nothing: it mentions work as often as it asks for it. Either way
+ * the Jira site a URL names is learnt.
  */
 export function linksInPrompt(text: string): Detection {
   const sent = parseSenderNote(text);
@@ -198,18 +199,17 @@ export function linksInPrompt(text: string): Detection {
   if (!sent) return { links: [], jiraSite };
   // Code is quoted material (an example URL, a log, a command), not what the message asks for.
   const prose = withoutCode(body);
-  const urls: { at: number; link: FoundLink }[] = [];
   const github = FIRST_GITHUB_URL.exec(prose);
-  if (github) urls.push({ at: github.index, link: { ...githubUrlLink(github), role: "implementing" } });
   const jira = FIRST_JIRA_URL.exec(prose);
-  if (jira) urls.push({ at: jira.index, link: { ...jiraUrlLink(jira), role: "implementing" } });
-  const first = urls.reduce<(typeof urls)[number] | null>((a, b) => (a && a.at < b.at ? a : b), null);
-  if (!first) return { links: [], jiraSite };
-  // An agent's prompt is long and structured, so only the sentence with the link says what it's for.
-  // "Review" counts only outside URLs, and "ready for review" says what to make, not to review.
-  const reviewing = blank(blank(prose, URLS), READY_FOR_REVIEW);
-  if (first.link.kind === "github-pr" && REVIEW_WORD.test(reviewing.slice(...sentenceAround(prose, first.at)))) first.link.role = "reviewing";
-  return { links: [first.link], jiraSite };
+  if (github && (!jira || github.index < jira.index)) {
+    const link: FoundLink = { ...githubUrlLink(github), role: "implementing" };
+    // An agent's prompt is long and structured, so only the sentence with the link says what it's for.
+    // "Review" counts only outside URLs, and "ready for review" says what to make, not to review.
+    const reviewing = blank(blank(prose, URLS), READY_FOR_REVIEW);
+    if (link.kind === "github-pr" && REVIEW_WORD.test(reviewing.slice(...sentenceAround(prose, github.index)))) link.role = "reviewing";
+    return { links: [link], jiraSite };
+  }
+  return { links: jira ? [{ ...jiraUrlLink(jira), role: "implementing" }] : [], jiraSite };
 }
 
 /** A Jira key's project, uppercase ("CLD" for "cld-12"). */
@@ -658,8 +658,9 @@ function githubMcpLinks(tool: string, input: Record<string, unknown>, result: st
  * How a link found again (or added by hand) changes what the thread has. Facts (a "#12" turning out
  * to be a PR, a URL, a title or state) are filled in from any source. Beyond that, nimis's own
  * detection ("auto") only adds new links and, on a sign that the thread made or changed the item
- * (`upgrades`), upgrades an auto link from reviewing to implementing; it never downgrades, never
- * touches a link the user or an agent set, and never brings back one that was removed. A user or
+ * (`upgrades`), upgrades an auto link from reviewing to implementing, or brings back as implementing
+ * one nimis itself removed; it never downgrades, never touches a link the user or an agent set, and
+ * never brings back one they removed. A user or
  * agent adding it takes it over: it's theirs, with their role if they gave one, and back if it was
  * removed. `change` is "added" for a new or revived link, null if nothing changed. A sighting that
  * only fills in details (`existingOnly`) changes nothing without a link to fill in: `record` is null.
@@ -670,7 +671,7 @@ export function mergeLink(
   source: LinkSource,
   fresh: { id: string; threadId: string; now: number },
 ): { record: LinkRecord | null; change: "added" | "updated" | null } {
-  if (found.existingOnly && (!existing || existing.dismissed)) return { record: existing ?? null, change: null };
+  if (found.existingOnly && !existing) return { record: null, change: null };
   if (!existing) {
     return {
       record: {
@@ -691,7 +692,10 @@ export function mergeLink(
       change: "added",
     };
   }
-  if (source === "auto" && existing.dismissed) return { record: existing, change: null };
+  // Removed by a person, it stays removed. Removed by nimis itself (a link it no longer makes, or one
+  // GitHub didn't know), it comes back once the thread shows it works on it.
+  const revives = existing.dismissed && existing.source === "auto" && found.upgrades && found.role === "implementing";
+  if (source === "auto" && existing.dismissed && !revives) return { record: existing, change: null };
   const next: LinkRecord = { ...existing };
   if (found.kind === "github-pr" && existing.kind === "github-issue") {
     next.kind = "github-pr";
@@ -702,7 +706,11 @@ export function mergeLink(
   if (found.state) next.state = found.state;
   // Kept as it was when GitHub says the same, so an unchanged status isn't a change.
   if (found.pr !== undefined && JSON.stringify(found.pr) !== JSON.stringify(existing.pr)) next.pr = found.pr;
-  if (source === "auto") {
+  if (revives) {
+    next.role = "implementing";
+    next.dismissed = false;
+    if (found.pr === undefined) next.pr = null;
+  } else if (source === "auto") {
     if (found.upgrades && existing.source === "auto" && existing.role === "reviewing" && found.role === "implementing") next.role = "implementing";
   } else {
     next.source = source;

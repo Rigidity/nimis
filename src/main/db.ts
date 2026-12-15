@@ -460,15 +460,25 @@ export function neutralizeEvents(db: DatabaseSync): void {
   }
 }
 
-/** Fenced code blocks in Markdown, to their closing fence or the end. Frozen for DISMISS_INCIDENTAL_REVIEWS. */
-const REVIEW_PROMPT_CODE = /^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|(?![\s\S]))/gm;
-/** A GitHub issue or PR URL (group 1 "owner/repo", group 3 the number) or a Jira one. Frozen for DISMISS_INCIDENTAL_REVIEWS. */
-const REVIEW_PROMPT_URL = /https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/(pull|issues)\/(\d+)|https?:\/\/[^\s/?#]+(?:\/[^\s?#]*?)?\/browse\/[A-Za-z][A-Za-z0-9_]+-\d+/i;
+// What DISMISS_INCIDENTAL_REVIEWS reads a prompt with, frozen as links.ts had them when it shipped:
+// fenced code blocks, inline code spans and the URLs in them, and GitHub issue or PR URLs (group 1
+// "owner/repo", group 3 the number) and Jira ones.
+const REVIEW_PROMPT_CODE_BLOCK = /^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|(?![\s\S]))/gm;
+const REVIEW_PROMPT_CODE_SPAN = /(`+)(?!`)(?:(?!\n[ \t]*\n)[\s\S])*?[^`]\1(?!`)/g;
+const REVIEW_PROMPT_URLS = /\bhttps?:\/\/\S+/g;
+const REVIEW_PROMPT_GITHUB_URL = /https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/(pull|issues)\/(\d+)/i;
+const REVIEW_PROMPT_JIRA_URL = /(https?:\/\/[^\s/?#]+(?:\/[^\s?#]*?)?)\/browse\/([A-Za-z][A-Za-z0-9_]+-\d+)(?![\w-])/;
+
+/** A prompt as the link fallback read it: with code blocks, and URLs in inline code, blanked out. */
+function reviewPromptProse(text: string): string {
+  const blank = (match: string) => " ".repeat(match.length);
+  return text.replace(REVIEW_PROMPT_CODE_BLOCK, blank).replace(REVIEW_PROMPT_CODE_SPAN, (span) => span.replace(REVIEW_PROMPT_URLS, blank));
+}
 
 /**
  * DISMISS_INCIDENTAL_REVIEWS's data step: marks each live "reviewing" link nimis made on its own as
  * removed, unless it's what the thread was started for: the first issue, PR or ticket URL, outside
- * code, in the thread's first message, which is where a prompt names it (and the one link nimis took
+ * code (blocks, and URLs in inline code), in the thread's first message, which is where a prompt names it (and the one link nimis took
  * from a prompt another thread's agent sent). Links a user or agent set, and implementing ones, stay.
  */
 export function dismissIncidentalReviews(db: DatabaseSync): void {
@@ -484,9 +494,11 @@ export function dismissIncidentalReviews(db: DatabaseSync): void {
     const row = firstMessage.get(threadId) as Row | undefined;
     try {
       const text: unknown = row ? JSON.parse(row.json as string).text : null;
-      const m = typeof text === "string" ? REVIEW_PROMPT_URL.exec(text.replace(REVIEW_PROMPT_CODE, " ")) : null;
+      const prose = typeof text === "string" ? reviewPromptProse(text) : "";
+      const github = REVIEW_PROMPT_GITHUB_URL.exec(prose);
+      const jira = REVIEW_PROMPT_JIRA_URL.exec(prose);
       // A ticket's URL first means the prompt was about the ticket, not a GitHub item.
-      if (m?.[1]) found = `${m[1].replace(/\.git$/, "")}#${Number(m[3])}`.toLowerCase();
+      if (github && (!jira || github.index < jira.index)) found = `${github[1].replace(/\.git$/, "")}#${Number(github[3])}`.toLowerCase();
     } catch {
       // A message that can't be read names nothing.
     }
