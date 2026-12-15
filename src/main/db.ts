@@ -1477,6 +1477,24 @@ export class Store {
     return { threadId, seq, at, event };
   }
 
+  /** A committed Hold must never leave a ship grant active, even after a crash. */
+  recordUserAnswer(threadId: string, answer: Extract<ThreadEvent, { kind: "user-answer" }>, holds: ReadonlySet<string>) {
+    this.db.exec("BEGIN");
+    try {
+      const event = this.appendEvent(threadId, answer);
+      const changed = holds.size > 0 && this.db.prepare(`UPDATE work_grants
+        SET ended_at = ?, end_reason = 'the user chose Hold', end_message_id = ?
+        WHERE ended_at IS NULL AND mode = 'ship' AND thread_id = ?
+          AND work_id IN (SELECT value FROM json_each(?))`)
+        .run(event.at, answer.uuid, threadId, JSON.stringify([...holds])).changes > 0;
+      this.db.exec("COMMIT");
+      return { event, changed };
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
   /** The seq of the thread's latest event, 0 with none. */
   lastEventSequence(threadId: string): number {
     return Number(this.db.prepare("SELECT MAX(seq) AS seq FROM events WHERE thread_id = ?").get(threadId)?.seq ?? 0);

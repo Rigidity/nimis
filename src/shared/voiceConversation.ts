@@ -376,9 +376,8 @@ export class VoiceConversation {
       case "auto-settled":
       case "worktree-removed":
       case "new-session":
-        return;
       case "user-answer":
-        break;
+        return;
       default: {
         const unhandled: never = event;
         return unhandled;

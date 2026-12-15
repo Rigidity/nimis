@@ -5490,11 +5490,12 @@ export class Backend {
       const choices = questions.map(({ question }, i) => ({
         question, answer: checked[question], ...(explicit && { workId: items[i]?.id }),
       }));
-      const event = this.appendEvent(threadId, { kind: "user-answer", uuid: id, choices });
+      const { event, changed } = this.store.recordUserAnswer(threadId, { kind: "user-answer", uuid: id, choices }, holds);
       const turn = this.shipAnswers.get(threadId);
       turn?.clear();
-      for (const workId of holds) this.tracker.endGrants({ workId, mode: "ship" }, "the user chose Hold", id);
-      if (event && explicit && turn && turn === pending.answerTurn && this.inTurn(threadId) && !this.interrupted.has(threadId)) {
+      this.publishEvent(event);
+      if (changed) this.emit({ type: "tracker-changed" });
+      if (explicit && turn && turn === pending.answerTurn && this.inTurn(threadId) && !this.interrupted.has(threadId)) {
         for (const item of items) {
           if (item?.mode === "normal" && !holds.has(item.id)) turn.set(item.id, { seq: event.seq, uuid: id, item });
         }

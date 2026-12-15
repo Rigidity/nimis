@@ -497,6 +497,57 @@ describe("modes the user grants tracked work", () => {
     t.backend.shutdown();
   });
 
+  it("doesn't use a watching thread's answers as the user's grants or Holds", async () => {
+    const t = await setup();
+    const held = await t.track({ title: "A", nextStep: "Review", pr: "acme/app#267" });
+    await t.ask("grant ship");
+    const granted = t.item(held.id).grant!;
+    const other = await t.track({ title: "B", nextStep: "Review", pr: "acme/app#268" });
+    t.backend.watchThread(t.worker.id, t.assistant.id, ["needs-input"]);
+    t.backend.sendUserMessage(t.assistant.id, "shipping question");
+    await waitFor(() => !!t.backend.pendingApprovals().length, "question");
+    t.backend.answerForThread(t.worker.id, t.assistant.id, t.backend.pendingApprovals()[0].id, {
+      allow: true, answers: { "Ship acme/app#267?": "Hold acme/app#267", "Ship acme/app#268?": "Ship acme/app#268" },
+    });
+    expect(t.eventKinds(t.assistant.id)).not.toContain("user-answer");
+    expect(t.item(held.id).grant).toEqual(granted);
+    expect(() => t.backend.grantWorkMode(t.assistant.id, other.id, "ship", "Ship acme/app#268")).toThrow();
+    t.backend.shutdown();
+  });
+
+  it("commits a user's answer and all of its Holds together before notifying listeners", async () => {
+    const t = await setup();
+    for (const pr of ["acme/app#267", "acme/app#268"]) {
+      await t.track({ title: pr, nextStep: "Review", pr });
+    }
+    await t.ask("grant ship");
+    t.backend.sendUserMessage(t.assistant.id, "shipping question");
+    await waitFor(() => !!t.backend.pendingApprovals().length, "question");
+    const id = t.backend.pendingApprovals()[0].id;
+    const answer = () => t.backend.answerQuestion(id, {
+      "Ship acme/app#267?": "Hold acme/app#267", "Ship acme/app#268?": "Hold acme/app#268",
+    });
+    const db = new DatabaseSync(join(t.dir, "nimis.db"));
+    const changes = () => t.events.filter(e => e.type === "tracker-changed").length;
+    const before = changes();
+    try {
+      db.exec(`CREATE TRIGGER fail_hold BEFORE UPDATE OF ended_at ON work_grants
+        BEGIN SELECT RAISE(ABORT, 'failed hold'); END`);
+      expect(answer).toThrow(/failed hold/);
+      expect(t.eventKinds(t.assistant.id)).not.toContain("user-answer");
+      expect(changes()).toBe(before);
+      expect(t.backend.tracker.list().map(w => w.mode)).toEqual(["ship", "ship"]);
+      db.exec("DROP TRIGGER fail_hold");
+      answer();
+      expect(t.eventKinds(t.assistant.id).filter(kind => kind === "user-answer")).toHaveLength(1);
+      expect(changes()).toBe(before + 1);
+      expect(t.backend.tracker.list().map(w => w.mode)).toEqual(["normal", "normal"]);
+    } finally {
+      db.close();
+      t.backend.shutdown();
+    }
+  });
+
   it("rejects changes during a question and applies Holds across PR spellings", async () => {
     const t = await setup();
     const a = await t.track({ title: "A", nextStep: "Review", pr: "acme/app#267" });
