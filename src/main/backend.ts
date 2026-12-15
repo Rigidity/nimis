@@ -2146,7 +2146,7 @@ export class Backend {
       && !this.resumes.has(id) && !this.compacting.has(id)
       && !this.forcing.has(id) && this.canTakeNote(t)
       && this.getSettings().providers.includes(t.provider) && this.getSettings().assistantRotationPercent === percent
-      && !this.store.watching(id, true).some(w => this.hasPendingApproval(w.threadId));
+      && !t.watchedThreadIds?.some(worker => this.hasPendingApproval(worker));
   }
 
   /** A live, successful answer is the only trigger. Never scan old usage on launch. */
@@ -4079,23 +4079,12 @@ export class Backend {
     return { thread: t, branch: assignment.branch, end: assignment.end };
   }
 
-  // listMessageEvents skips tools and their results. Text before more work
-  // (or accompanying a tool call) is progress, not a final answer.
-  private finalReply(id: string, end: number | undefined) {
-    const last = this.store.listMessageEvents(id, 1)[0];
-    if (last?.event.kind !== "reply" || !end || last.seq >= end || last.event.blocks.some(b => b.type === "tool")) return;
-    // Codex may end successfully after commentary alone. Missing or unfamiliar
-    // phases cannot prove completion. Claude replies have no phase.
-    if (last.event.phase !== "final_answer" && (last.event.phase !== undefined || this.store.getThread(id)?.provider !== "claude")) return;
-    return replyText(last.event).trim() && this.store.onlyUsageBetween(id, last.seq, end) ? last.seq : undefined;
-  }
-
   /** Only a full get_thread during the reporting turn offers a one-turn review token. */
   reviewWorker(owner: string, id: string): string | undefined {
     const pending = this.pending.get(owner);
     if (pending?.length !== 1) return;
     const assignment = this.finishedAssignment(owner, id);
-    if (!assignment || !this.finalReply(id, assignment.end)) return;
+    if (!assignment || !this.store.finalReply(id, assignment.end)) return;
     const token = randomUUID();
     this.workerReviews.set(id, { turn: pending[0].uuid, token });
     return token;
@@ -4115,7 +4104,7 @@ export class Backend {
     const reviews = this.workerReviews;
     this.workerReviews = new Map();
     if (!turn || !this.quietForSettlement(owner)) return;
-    const report = this.finalReply(owner, end);
+    const report = this.store.finalReply(owner, end);
     if (!report) return;
     for (const [id, review] of reviews) {
       if (review.turn !== turn || review.confirmedAfter === undefined || report <= review.confirmedAfter) continue;
@@ -5826,10 +5815,11 @@ export class Backend {
     const now = this.now();
     if ([route.blockedSince, route.passSince].some(start => start !== undefined && now - start >= 30 * 60_000)) return stall();
     const wait = () => { route.blockedSince ??= now; };
+    // A numbered observation can establish the baseline before the branch
+    // lookup confirms ownership. Only the latter can trigger automatic work.
+    if (link?.pr && this.awaitingConflict(id, route.parent, route.ref)) route.baseline = { ...route.baseline, conflicts: link.pr.conflicts };
     if (!link?.pr?.head) return wait();
     if (link.source === "auto" && !ownPrs.has(link.ref.toLowerCase())) return wait();
-    // Establish this field even if unrelated activity has to wait for idle.
-    if (this.awaitingConflict(id, route.parent, route.ref)) route.baseline = { ...route.baseline, conflicts: link.pr.conflicts };
     const before = route.baseline;
     // Watchers may have heard a result while this worker was busy. Carry
     // only the worker's own last delivered outcome through a rerun.
@@ -5972,11 +5962,11 @@ export class Backend {
     if (thread.status === "error") return { kind: "failed", error: thread.error, settled };
     if (cutShort || this.lastTurnStopped.has(thread.id)) return { kind: "stopped", settled };
     // Its last message, if that's a reply: a turn that ended without one (on a tool call, say) has nothing to quote.
-    const last = this.store.listMessageEvents(thread.id, 1).at(-1)?.event;
-    const lastReply = replyText(last) || null;
+    const last = this.store.listMessageEvents(thread.id, 1)[0];
+    const lastReply = replyText(last?.event) || null;
     // A marker in commentary or before a tool call cannot suppress a handoff.
     if (this.prRoutes.get(thread.id)?.automatic && lastReply?.trim() === ROUTINE_PR_REPLY
-        && !this.finalReply(thread.id, this.store.successfulTurnEnd(thread.id))) {
+        && !this.store.finalReply(thread.id, this.store.lastSuccessfulEnd(thread.id), last)) {
       return { kind: "finished", lastReply: null, settled };
     }
     return { kind: "finished", lastReply, settled };

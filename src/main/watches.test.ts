@@ -188,6 +188,8 @@ describe("delegated PR follow-up", () => {
   it.each(["parent", "worker"] as const)("waits for known mergeability after %s reopens without delaying reviews", async endpoint => {
     const t = await assigned();
     const id = t[endpoint];
+    const other = await t.start();
+    t.backend.watchThread(other, t.worker, ["pr"]);
     await t.backend.settleThread(id);
     t.github.setStatus("acme/app", 1, { conflicts: null });
     t.backend.unsettleThread(id);
@@ -201,6 +203,15 @@ describe("delegated PR follow-up", () => {
     await t.refresh();
     await waitFor(() => t.results(t.worker).length === 2 && t.idle(t.worker), "review while unknown");
     t.github.setStatus("acme/app", 1, { conflicts: true });
+    if (endpoint === "parent") {
+      // Number lookup answers first. Branch ownership is checked on the next poll.
+      const link = t.thread(t.worker)!.links.find(l => l.ref === ref)!;
+      t.store.saveLink({ ...t.store.getLink(link.id)!, source: "auto" });
+      t.store.updateThread(t.worker, { branch: "topic" });
+      t.github.get("acme/app", 1)!.head = "topic";
+      await t.backend.refreshLinks(t.worker, true);
+      await waitFor(() => t.notes(other).length === 1 && t.idle(other), "active watcher sees conflict");
+    }
     await t.refresh();
     expect(t.userTexts(t.worker)).toHaveLength(2);
     expect(t.notes(t.parent).join(" ")).not.toContain("now conflicts");
@@ -210,6 +221,7 @@ describe("delegated PR follow-up", () => {
     await t.refresh();
     expect(t.userTexts(t.worker)).toHaveLength(3);
     await waitFor(() => t.notes(t.parent).some(n => n.includes("now conflicts")), "future conflict");
+    await waitFor(() => t.notes(other).length === (endpoint === "parent" ? 2 : 1), "other watcher sees future conflict");
     t.backend.shutdown();
   });
 
