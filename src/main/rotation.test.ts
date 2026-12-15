@@ -440,6 +440,28 @@ describe("automatic assistant handoff", () => {
     t.backend.shutdown();
   });
 
+  it("delivers later restrictions with the verified grant on the first New session input only", async () => {
+    const t = await setup();
+    t.metric.tokens = 10;
+    await t.backend.setPermissionMode(t.id, "bypassPermissions");
+    await nimisMcp(t.backend, t.id).call("track_work", { title: "Fix login", nextStep: "Review" });
+    t.backend.sendUserMessage(t.id, "grant ship");
+    await t.done(1);
+    t.backend.sendUserMessage(t.id, "Wait until Friday");
+    await t.done(2);
+    await t.backend.startNewSession(t.id);
+    await waitFor(() => t.backend.getEvents(t.id).some(e => e.event.kind === "user" && e.event.welcome)
+      && t.statusOf(t.id) === "idle", "welcome turn");
+    expect(t.sent.at(-1)).toContain("mode ship, granted");
+    expect(t.sent.at(-1)).toContain("> Wait until Friday");
+    const count = t.results(t.id).length;
+    t.send("next");
+    await t.done(count + 1);
+    expect(t.sent.at(-1)).toContain("mode ship, granted");
+    expect(t.sent.at(-1)).not.toContain("Wait until Friday");
+    await t.backend.shutdown();
+  });
+
   it("applies direct Holds in a report turn without pending chat messages", async () => {
     const t = await setup();
     await t.backend.setPermissionMode(t.id, "bypassPermissions");

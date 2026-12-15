@@ -5460,16 +5460,16 @@ export class Backend {
   answerQuestion(id: string, answers: QuestionAnswers): void {
     const pending = this.approvals.get(id);
     if (!pending) throw new Error("This question was already answered or cancelled.");
-    if (!questionsIn(pending.request.toolName, pending.request.input)) throw new Error("This approval isn't a question.");
+    const questions = questionsIn(pending.request.toolName, pending.request.input);
+    if (!questions) throw new Error("This approval isn't a question.");
     const checked = checkAnswers(pending.request.input, answers);
     // Only this entry point is a direct user answer. Watchers go straight to settleApproval.
-    const { threadId, input } = pending.request;
+    const { threadId } = pending.request;
     const snapshot = pending.askedAbout;
     if (snapshot) {
-      const questions = questionsIn(pending.request.toolName, input)!;
       // Never split a joined multi-select or infer a target from the assistant's wording.
       // Require a separate explicit answer for each PR, with no free-form caveats in the batch.
-      const current = this.tracker.list();
+      let current: TrackedWork[] | undefined;
       const holds = new Set<string>();
       const items = questions.map(q => {
         const pr = /^Ship (.+)\?$/.exec(q.question)?.[1];
@@ -5480,6 +5480,7 @@ export class Backend {
         const matches = (w: TrackedWork) => prIdentity(w.pr) === prIdentity(pr);
         if (checked[q.question] === labels.hold) {
           // A Hold applies to the entire PR, even when duplicate items make a grant ambiguous.
+          current ??= this.tracker.list();
           for (const w of current.filter(matches)) holds.add(w.id);
           return null;
         }
