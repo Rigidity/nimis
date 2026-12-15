@@ -1,9 +1,6 @@
-import { conversationBrief, subscribeConversationThread } from "./conversation";
-import { replyBrief } from "@shared/brief";
-import type { ReplyHeadline } from "@shared/types";
 import { useCodexModels } from "./codexModels";
 import { AlertCircle, Bot, ChevronRight, CircleStop, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, XCircle, type LucideIcon } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { modelLabel, providerLabel } from "@shared/providers";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, SESSION_OUTLIVED_QUIT, type StoredEvent } from "@shared/types";
@@ -341,7 +338,6 @@ export const Timeline = memo(function Timeline({
   agentPanel,
   title,
   readAloud,
-  compactReplies: compact,
   collapseToolCalls,
 }: {
   threadId: string;
@@ -349,7 +345,6 @@ export const Timeline = memo(function Timeline({
   title: string;
   /** Whether replies can be read aloud (on in Settings). */
   readAloud: boolean;
-  compactReplies: ReplyHeadline | null | undefined;
   collapseToolCalls: boolean;
   /** What the thread's agent is called ("Claude", "Codex"). */
   agent: string;
@@ -449,7 +444,6 @@ export const Timeline = memo(function Timeline({
       openAgent,
       orphanApprovals: placed.orphans,
       forkAnchors,
-      compact,
       readAnchors,
       title,
       forksAt: forksByReply(forks),
@@ -457,7 +451,7 @@ export const Timeline = memo(function Timeline({
       onOpenThread,
       onOpenLocal,
     };
-  }, [collapseToolCalls, toolOverrides, revealed, threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, compact, readAnchors, title, forks, onFork, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
+  }, [collapseToolCalls, toolOverrides, revealed, threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
 
   // The first row mounted. Opening a long thread used to build every message and tool call in it at
   // once, freezing the window for a second or more; only the latest rows go in at first, and the
@@ -601,7 +595,6 @@ type Ctx = {
   /** The rows a fork can start after (the last block of a turn's last reply), with the reply's seq. */
   forkAnchors: Map<string, number>;
   /** The rows Read aloud is offered under (the last block of a turn's last reply), with the reply. */
-  compact: ReplyHeadline | null | undefined;
   readAnchors: Map<string, TurnReply>;
   /** The thread's title, for Read aloud. */
   title: string;
@@ -704,11 +697,7 @@ const ItemList = memo(function ItemList({
         return (
           <Message key={item.key} from="assistant" className="group/reply max-w-full" data-seq={Number.parseInt(item.key, 10)}>
             <MessageContent className="w-full">
-              {ctx.compact === undefined ? (
-                <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{item.text}</MessageResponse>
-              ) : (
-                <CompactReply threadId={ctx.threadId} row={item.key} text={item.text} headline={ctx.compact && item.key === `${ctx.compact.seq}.0` ? ctx.compact.text : undefined} />
-              )}
+              <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{item.text}</MessageResponse>
             </MessageContent>
             {(forkSeq !== undefined || reply) && <ReplyActions seq={forkSeq} reply={reply} ctx={ctx} />}
           </Message>
@@ -917,21 +906,5 @@ function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
       </ConversationContent>
       <ConversationScrollButton />
     </Conversation>
-  );
-}
-
-function CompactReply({ threadId, row, text, headline }: { threadId: string; row: string; text: string; headline: string | undefined }) {
-  const heard = useSyncExternalStore(subscribeConversationThread, () => conversationBrief(threadId, row));
-  const [expanded, setExpanded] = useState(false);
-  const brief = useMemo(() => heard ?? replyBrief(text, headline).brief, [heard, text, headline]);
-  return (
-    <>
-      {brief && !expanded ? <p className="whitespace-pre-line">{brief}</p> : <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{text}</MessageResponse>}
-      {brief && (
-        <Button type="button" variant="link" size="xs" className="self-start px-0" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-          {expanded ? "Show brief" : "Show full reply"}
-        </Button>
-      )}
-    </>
   );
 }

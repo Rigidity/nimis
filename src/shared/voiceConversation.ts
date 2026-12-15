@@ -73,7 +73,6 @@ export interface ConversationService {
 
 export interface ConversationOptions {
   briefFirst?: boolean;
-  onBrief?: (seq: number, text: string) => void;
   onMore?: (available: boolean) => void;
   input: AudioInput;
   output: AudioOutput;
@@ -176,7 +175,7 @@ export class VoiceConversation {
     // A second reply can arrive before the model answers. Finish the previous
     // brief locally first, so its questions aren't skipped or played out of order.
     this.pendingBrief?.(null);
-    const { brief, rest, spoken, required } = replyBrief(text, undefined, this.options.speechContext?.());
+    const { brief, rest, spoken, required } = replyBrief(text, this.options.speechContext?.());
     const generate = this.options.service.brief;
     if (!brief || !generate || seq === undefined) {
       this.remember(brief ? rest : "");
@@ -191,7 +190,6 @@ export class VoiceConversation {
       this.pendingBrief = undefined;
       if (discard) return;
       const summary = answer && readSpokenBrief(answer, required);
-      this.options.onBrief?.(seq, summary || brief);
       this.say(speechPieces(summary || brief));
     };
     const timer = setTimeout(() => finish(null), BRIEF_WAIT_MS);
