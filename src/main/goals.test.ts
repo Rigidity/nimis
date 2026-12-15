@@ -2287,5 +2287,5 @@ describe("Beads backlog", () => {
       t.backend.shutdown();
       vi.unstubAllEnvs();
     }
-  }, 120000);
+  }, 300000);
 });

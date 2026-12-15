@@ -67,7 +67,7 @@ export function beadEnv(root: string): NodeJS.ProcessEnv {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(BEADS_|BD_|GIT_|DOLT_)/.test(key)));
   return { ...env, GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
     BD_NO_PUSH: process.env.BD_NO_PUSH, BD_DISABLE_METRICS: "1", BD_NO_REMOTE_ADOPT: "1", BD_DOLT_AUTO_PUSH: "false",
-    BEADS_DIR: join(root, ".beads"), BD_ROUTING_MODE: "explicit", BD_ROUTING_DEFAULT: ".", GIT_TERMINAL_PROMPT: "0" };
+    BD_DOLT_SHARED_SERVER: "false", BEADS_DIR: join(root, ".beads"), BD_ROUTING_MODE: "explicit", BD_ROUTING_DEFAULT: ".", GIT_TERMINAL_PROMPT: "0" };
 }
 
 function gitOptions(root: string) {
@@ -122,6 +122,11 @@ export async function initializeBeads(project: () => Project, confirmation: Bead
       } catch {
         throw new Error("Beads setup failed. Check write access and inspect .beads and local Git settings for partial changes before retrying.");
       }
+      // A higher-priority .gitignore negation can override info/exclude.
+      const local = [".beads", ".beads/config.yaml", ".beads/metadata.json"];
+      const ignored = await git(root, "check-ignore", "--", ...local).catch(() => "");
+      if (ignored !== local.join("\n"))
+        throw new Error("Partial setup. Check Git ignore rules before staging changes. Beads files may be visible to Git.");
       const problem = setupProblem(join(root, ".beads"));
       if (problem) throw new Error(problem);
     } finally {

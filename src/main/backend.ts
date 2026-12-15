@@ -1689,8 +1689,7 @@ export class Backend {
     return project;
   }
 
-  beadAccess(self: string) {
-    const thread = this.store.getThread(self);
+  beadAccess(self: string, thread = this.store.getThread(self)) {
     const project = thread && !thread.assistant ? this.store.getProject(thread.projectId) : undefined;
     return project && !project.assistant && (project.beads === "read" || project.beads === "write") ? project : undefined;
   }

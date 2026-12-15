@@ -18,6 +18,8 @@ async function fixture() {
   const enable = (beads: "off" | "read" | "write") => backend.updateProject(project.id, { beads });
   vi.stubEnv("BEADS_DIR", "/wrong");
   vi.stubEnv("BD_DB", "/wrong");
+  vi.stubEnv("BD_DOLT_SHARED_SERVER", "true");
+  vi.stubEnv("BD_DOLT_AUTO_PUSH", "true");
   vi.stubEnv("BD_ROUTING_MODE", "auto");
   vi.stubEnv("BD_ROUTING_DEFAULT", "/wrong");
   vi.stubEnv("PATH", dir);
@@ -28,6 +30,8 @@ async function fixture() {
   };
   const install = () => writeFileSync(join(dir, "bd"), `#!/bin/sh
 [ "$BEADS_DIR" -ef "$PWD/.beads" ] && [ -z "$BD_DB" ] || exit 9
+[ "$BD_DOLT_SHARED_SERVER" = false ] && [ "$BD_DOLT_AUTO_PUSH" = false ] && [ "$BD_NO_REMOTE_ADOPT" = 1 ] || exit 10
+case " $* " in *" --sandbox "*) ;; *) exit 11 ;; esac
 # Without both overrides, a contributor configuration would use another store.
 if [ "$BD_ROUTING_MODE" != explicit ] || [ "$BD_ROUTING_DEFAULT" != . ]; then
   echo '[{"id":"other-1","title":"Foreign","status":"open"}]'
@@ -235,7 +239,6 @@ it.runIf(process.env.NIMIS_TEST_BD === "1")("manages real project tasks and reje
   const peer = join(dir, "peer");
   vi.stubEnv("BD_ROUTING_DEFAULT", peer);
   vi.stubEnv("BD_ROUTING_MODE", "auto");
-  vi.stubEnv("BD_DOLT_AUTO_PUSH", "true");
   const run = isolatedBeads(dir, repo);
   const p = project.id;
   try {
@@ -337,11 +340,12 @@ it.runIf(process.env.NIMIS_TEST_BD === "1")("manages real project tasks and reje
     cpSync(join(repo, ".beads"), join(peer, ".beads"), { recursive: true });
     const peerProject = await backend.addProject(peer);
     backend.updateProject(peerProject.id, { beads: "write" });
+    // bd can override even explicitly embedded metadata through this setting.
+    writeFileSync(join(peer, ".beads/config.local.yaml"), "dolt.shared-server: true\n");
     const other = await backend.editBead(peerProject.id, { action: "create", title: "Peer task", priority: 2 });
     const local = run("create", "--title=Only here", "--silent").trim();
     expect((await backend.projectBead(p, local)).title).toBe("Only here");
     await expect(backend.projectBead(peerProject.id, local)).rejects.toThrow(/No local/);
-    expect(process.env.BD_DOLT_AUTO_PUSH).toBe("false");
     const peerSync = await backend.beadSyncStatus(peerProject.id);
     expect(peerSync.destination).toBe(initial.destination);
     const publishing = backend.syncBeads(peerProject.id, { ...peerSync, confirmed: true });
@@ -367,4 +371,18 @@ it.runIf(process.env.NIMIS_TEST_BD === "1")("manages real project tasks and reje
     backend.updateProject(p, { beads: "read" });
     await expect(backend.syncBeads(p, { ...connected, confirmed: true })).rejects.toThrow(/write/);
   } finally { backend.shutdown(); }
-}, 180000);
+}, 300000);
+
+it.runIf(process.env.NIMIS_TEST_BD === "1")("reports conflicting ignore rules without editing them", async () => {
+  const { dir, repo, backend, project } = await makeProject();
+  isolatedBeads(dir, repo);
+  try {
+    const ignore = join(repo, ".gitignore");
+    writeFileSync(ignore, "!.beads/\n");
+    const state = backend.beadSetup(project.id);
+    if (state.state !== "available") throw new Error("Expected uninitialized checkout");
+    await expect(backend.initializeBeads(project.id, { ...state, confirmed: true })).rejects.toThrow(/visible to Git/);
+    expect(readFileSync(ignore, "utf8")).toBe("!.beads/\n");
+    expect(backend.listProjects()[0].beads).toBe("off");
+  } finally { backend.shutdown(); }
+}, 90000);

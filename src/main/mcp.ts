@@ -539,7 +539,8 @@ export function nimisMcp(backend: Backend, threadId: string, inspectOnly = false
   const entries = Object.entries(TOOLS) as [NimisToolName, ToolDef<z.ZodRawShape>][];
   return {
     server: () => {
-      const access = backend.beadAccess(threadId)?.beads;
+      const thread = backend.getThread(threadId);
+      const access = thread && backend.beadAccess(threadId, thread)?.beads;
       return {
         name: NIMIS_SERVER,
         instructions: INSTRUCTIONS,
@@ -551,7 +552,7 @@ export function nimisMcp(backend: Backend, threadId: string, inspectOnly = false
           if (name === "record_bead") return inspectOnly && !!backend.goals.worker(threadId)?.bead && access === "write";
           if (!(name in beads)) return true;
           return !!access && (name !== "change_bead" || access === "write");
-        }).filter(([name, d]) => (!inspectOnly || d.readOnly || name === "record_bead") && (name !== "goal_delivery_status" || inspectOnly) && (!["notify_user", "complete_worker", "get_goal", "propose_goal", "pause_goal"].includes(name) || backend.getThread(threadId)?.assistant)).map(([name, d]) => ({
+        }).filter(([name, d]) => (!inspectOnly || d.readOnly || name === "record_bead") && (name !== "goal_delivery_status" || inspectOnly) && (!["notify_user", "complete_worker", "get_goal", "propose_goal", "pause_goal"].includes(name) || thread?.assistant)).map(([name, d]) => ({
           name,
           description: d.description,
           shape: d.shape,
