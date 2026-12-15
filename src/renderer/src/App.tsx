@@ -409,7 +409,9 @@ function SidebarThreadRow(props: {
   ) : (
     props.trailing && <span className={cn("ml-auto shrink-0 text-[11px] tabular-nums text-muted-foreground/70", hideOnHover)}>{props.trailing}</span>
   );
-  const changes = totals?.files ? totals : null;
+  const recentRow = props.projectName !== undefined;
+  // On narrow Recent rows, leave the status line room for the project, links and approval badge.
+  const counts = totals?.files ? <ChangeCounts totals={totals} className="gap-0.5 text-[10.5px] opacity-75 dark:opacity-100" /> : null;
   const provider = providerLabel(thread.provider);
   return (
     <div className="group/row relative">
@@ -418,7 +420,7 @@ function SidebarThreadRow(props: {
           <button
             className={cn(
               "relative flex w-full flex-col gap-px rounded-md py-1 pr-2 pl-6.5 text-left hover:bg-sidebar-accent hover:text-sidebar-foreground group-hover/row:bg-sidebar-accent",
-              props.projectName !== undefined && "pl-2",
+              recentRow && "@container pl-2",
               props.dimmed ? "text-sidebar-foreground/55" : "text-sidebar-foreground/75",
               props.attention && "text-sidebar-foreground",
               props.active && "bg-sidebar-accent text-sidebar-foreground",
@@ -437,8 +439,9 @@ function SidebarThreadRow(props: {
             <span className="flex h-5.5 w-full min-w-0 items-center gap-2.5">
               {props.icon}
               <ThreadTitle thread={thread} titling={props.titling} className={cn("min-w-0 flex-1", props.attention && "font-medium")} />
+              {recentRow && counts && <span className="shrink-0 @[260px]:hidden">{counts}</span>}
             </span>
-            <span className={cn("flex h-4.5 w-full min-w-0 items-center gap-2 pl-5.5", props.projectName !== undefined && "gap-1", action && !trailing && "pr-5")}>
+            <span className={cn("flex h-4.5 w-full min-w-0 items-center gap-2 pl-5.5", recentRow && "gap-1", action && !trailing && "pr-5")}>
               <img
                 src={thread.provider === "claude" ? claudeLogo : openaiLogo}
                 alt={provider}
@@ -446,12 +449,19 @@ function SidebarThreadRow(props: {
                 draggable={false}
                 className={cn("size-3.5 shrink-0", thread.provider === "codex" && "opacity-75 dark:invert")}
               />
-              {props.projectName !== undefined && (
-                <span className="max-w-2/5 truncate rounded bg-sidebar-accent px-1.5 text-[10.5px] leading-4 text-muted-foreground" title={props.projectName}>
+              {recentRow && (
+                <span
+                  className={cn(
+                    "max-w-2/5 truncate rounded bg-sidebar-accent px-1.5 text-[10.5px] leading-4 text-muted-foreground",
+                    thread.links.length > 0 && "max-w-1/3",
+                    thread.links.length > 0 && counts && "@[260px]:max-w-1/4",
+                  )}
+                  title={props.projectName}
+                >
                   {props.projectName}
                 </span>
               )}
-              {changes && <ChangeCounts totals={changes} className="gap-0.5 text-[10.5px] opacity-75 dark:opacity-100" />}
+              {recentRow && counts ? <span className="hidden shrink-0 @[260px]:block">{counts}</span> : counts}
               <RowLinks links={thread.links} repo={props.repo} />
               {trailing}
             </span>
