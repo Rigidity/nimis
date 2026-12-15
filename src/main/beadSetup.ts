@@ -137,6 +137,12 @@ export async function previewBeads(project: Project) {
   }
 }
 
+function remoteHistory(root: string, target: string) {
+  return git(root, "ls-remote", "--refs", "--", target, "refs/dolt/data").catch(() => {
+    throw new Error("Cannot reach the project remote. Check your connection and Git access.");
+  });
+}
+
 const sharedFiles = [".gitignore", "README.md", "config.yaml", "metadata.json", "issues.jsonl", "hooks"];
 
 async function checkSharedFiles(root: string) {
@@ -164,7 +170,7 @@ async function sharedSetup(root: string, home: string, cli: string, prefix: stri
     const tracked = await git(root, "ls-files", "--", ".beads/metadata.json", ".beads/config.yaml");
     if (tracked !== ".beads/config.yaml\n.beads/metadata.json" || await origin(root) !== target)
       throw new Error("Expected tracked Beads configuration and the reviewed Git origin.");
-    const history = await git(root, "ls-remote", "--refs", "--", target, "refs/dolt/data").catch(() => "");
+    const history = await remoteHistory(root, target);
     if (!history) throw new Error("Cannot find Beads history at origin. Check access or run bd doctor. JSONL exports may be stale.");
     await mkdir(source, { mode: 0o700 });
     await writeFile(join(source, "metadata.json"), JSON.stringify({ backend: "dolt", database: "dolt", dolt_mode: "embedded", dolt_database: prefix }));
@@ -192,9 +198,6 @@ async function sharedSetup(root: string, home: string, cli: string, prefix: stri
     for (const hook of hooks) await chmod(join(source, "hooks", hook), 0o644);
     await mkdir(dest, { mode: 0o700 });
     for (const name of sharedFiles) await copy(name);
-    const exclude = join(root, ".git/info/exclude");
-    await mkdir(join(root, ".git/info"), { recursive: true });
-    await appendFile(exclude, "\n/.beads.gate.lock\n");
     for (const name of ["AGENTS.md", "CLAUDE.md"]) {
       if (!file(join(root, name)) && !await git(root, "ls-files", "--", name))
         await writeFile(join(root, name), await readFile(join(stage, name)), { flag: "wx" });
@@ -209,8 +212,20 @@ async function sharedSetup(root: string, home: string, cli: string, prefix: stri
   try {
     const data = join(incoming, "embeddeddolt");
     await cp(join(source, "embeddeddolt"), data, { recursive: true });
-    const problem = inspectStore(dest);
-    if (typeof problem !== "object" || problem.prefix !== prefix) throw new Error("Beads setup changed during installation.");
+    // bd normalizes hyphens in the database name but preserves them in issue IDs.
+    const pending = inspectStore(dest);
+    const metadata = JSON.parse(await readFile(join(source, "metadata.json"), "utf8"));
+    if (typeof pending !== "object" || pending.prefix !== metadata.dolt_database) throw new Error("Beads setup changed during installation.");
+    if (target) check();
+    const info = join(root, ".git/info");
+    const exclude = join(info, "exclude");
+    if (!await git(root, "check-ignore", "--", ".beads.gate.lock").catch(() => "")) {
+      const entry = file(exclude);
+      if ((file(info) && !file(info)?.isDirectory()) || (entry && (!entry.isFile() || entry.nlink !== 1n)))
+        throw new Error("Check .git/info/exclude before setup.");
+      await mkdir(info, { recursive: true });
+      await appendFile(exclude, "\n/.beads.gate.lock\n");
+    }
     await rename(data, join(dest, "embeddeddolt"));
   } finally {
     await rm(incoming, { recursive: true, force: true });
@@ -368,9 +383,7 @@ export async function syncProject(project: () => Project, confirmation?: BeadSyn
   if (confirmation.confirmed !== true || confirmation.destination !== target || confirmation.store !== store || confirmation.connected !== status.connected)
     throw new Error("Sync settings changed. Review the destination again.");
   check();
-  const history = await git(root, "ls-remote", "--refs", "--", target, "refs/dolt/data").catch(() => {
-    throw new Error("Cannot reach the project remote. Check your connection and Git access.");
-  });
+  const history = await remoteHistory(root, target);
   if (!status.connected) {
     if (history) throw new Error("This remote already has Beads data. Reconcile the two databases with bd before connecting.");
     // bd 1.4.0 writes and commits config.yaml (including unrelated staged

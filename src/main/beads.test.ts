@@ -2,7 +2,7 @@ import { isolatedBeads } from "../test/isolatedBeads";
 import { cpSync, existsSync, unlinkSync, symlinkSync, mkdirSync, statSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { makeProject, sh, waitFor } from "../test/helpers";
+import { makeProject, makeRepo, sh, waitFor } from "../test/helpers";
 import { Beads, taskDigest } from "./beads";
 import { beadSetup } from "./beadSetup";
 import { nimisMcp } from "./mcp";
@@ -496,7 +496,9 @@ it.runIf(process.env.NIMIS_TEST_BD === "1")("reports conflicting ignore rules wi
 }, 90000);
 
 it.runIf(process.env.NIMIS_TEST_BD === "1")("shares a project and restores fresh clones from Dolt over a stale export", async () => {
-  const { dir, repo, backend, project } = await makeProject();
+  const { dir, backend } = await makeProject();
+  const repo = makeRepo(join(dir, "example-team"));
+  const project = await backend.addProject(repo);
   isolatedBeads(dir, repo);
   const remote = join(dir, "remote.git");
   sh(repo, "clone", "--bare", ".", remote);
@@ -532,16 +534,18 @@ it.runIf(process.env.NIMIS_TEST_BD === "1")("shares a project and restores fresh
   const history = sh(remote, "rev-parse", "refs/dolt/data");
   await backend.initializeBeads(peer.id, restore);
   expect(sh(remote, "rev-parse", "refs/dolt/data")).toBe(history);
-  expect(sh(clone, "diff", "HEAD")).toBe("");
+  expect(sh(clone, "status", "--porcelain", "-uall")).toBe("");
   expect((await backend.beadSetup(peer.id)).state).toBe("initialized");
   backend.updateProject(peer.id, { beads: "write" });
   expect((await backend.projectBead(peer.id, old.id)).status).toBe("closed");
   expect(await backend.projectBeads(peer.id, "ready")).toMatchObject([{ id: task.id }]);
+  expect(sh(clone, "status", "--porcelain", "-uall")).toBe("");
   expect((await backend.beadSyncStatus(peer.id)).connected).toBe(true);
   const beads = new Beads(() => ({ ...peer, beads: "write" }));
   await beads.mutate({ action: "claim", id: task.id }, "fixture");
   await beads.mutate({ action: "close", id: task.id }, "fixture");
   expect((await beads.show(task.id)).status).toBe("closed");
+  expect(sh(clone, "status", "--porcelain", "-uall")).not.toContain(".beads.gate.lock");
 }, 180000);
 
 it("rejects a changed origin before restoring tracked embedded metadata", async () => {

@@ -110,7 +110,7 @@ export function BeadSetupPanel({ project, browse }: { project: Project; browse: 
             <div className="space-y-3">
               {confirm === "restore" && status?.state === "clone" ? <>
                 <p className="font-mono">{status.destination}</p>
-                <p>Download refs/dolt/data into {project.path}/.beads for {status.prefix}. Leaves tracked files alone. Nothing is pushed or imported from JSONL.</p>
+                <p>Download refs/dolt/data into {project.path}/.beads for {status.prefix}. Adds a local Git exclude for .beads.gate.lock if needed. Leaves tracked files alone. Nothing is pushed or imported from JSONL.</p>
               </> : confirm === "shared" && status?.state === "available" ? <>
                 <p className="font-mono">{project.path}</p>
                 <p>Create a local database and shareable .beads files with prefix {status.prefix}-. Automatic JSONL exports can include private task details. Review before committing.</p>
