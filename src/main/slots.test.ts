@@ -1,0 +1,182 @@
+import { describe, expect, it } from "vitest";
+import { SLOT_AGING_MS, type SlotAsk, SlotQueue } from "./slots";
+
+function setUp(limit: number | null = 1) {
+  const clock = { now: 1_000_000, limit };
+  const queue = new SlotQueue(() => clock.limit, () => clock.now);
+  const granted: string[] = [];
+  const refused: string[] = [];
+  /** Requests a slot for `threadId`; records the thread in `granted` or `refused` as that happens. */
+  const ask = (threadId: string, ask: Partial<SlotAsk> = {}, signal?: AbortSignal) => {
+    const p = queue.request(threadId, { label: `${threadId} build`, resource: null, interactive: false, ...ask }, signal);
+    p.then(() => granted.push(threadId), () => refused.push(threadId));
+    return p;
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  const idOf = (threadId: string) => {
+    const s = queue.state();
+    return [...s.held, ...s.waiting].find((e) => e.threadId === threadId)!.slotId;
+  };
+  return { clock, queue, granted, refused, ask, settle, idOf };
+}
+
+describe("SlotQueue", () => {
+  it("refuses requests while slots are off", async () => {
+    const { ask } = setUp(null);
+    await expect(ask("a")).rejects.toThrow(/off/);
+  });
+
+  it("grants up to the limit and the next on release, failure or the turn ending", async () => {
+    const { queue, granted, ask, settle, idOf } = setUp(2);
+    void ask("a");
+    void ask("b");
+    void ask("c");
+    void ask("d");
+    await settle();
+    expect(granted).toEqual(["a", "b"]);
+    expect(queue.state().waiting.map((w) => [w.threadId, w.position, w.reason])).toEqual([
+      ["c", 1, "2 of 2 slots in use"],
+      ["d", 2, "2 of 2 slots in use"],
+    ]);
+    expect(queue.release("a", idOf("a"))).toBe(true);
+    await settle();
+    expect(granted).toEqual(["a", "b", "c"]);
+    // Its turn ended (finished, failed or stopped) without releasing.
+    queue.releaseThread("b");
+    await settle();
+    expect(granted).toEqual(["a", "b", "c", "d"]);
+    expect(queue.state().waiting).toEqual([]);
+  });
+
+  it("keeps a granted slot when the call is cancelled afterwards, and refuses an already cancelled one", async () => {
+    const { queue, ask, settle } = setUp(1);
+    const cancel = new AbortController();
+    await ask("a", {}, cancel.signal);
+    cancel.abort();
+    await settle();
+    expect(queue.state().held).toHaveLength(1);
+    await expect(ask("b", {}, cancel.signal)).rejects.toThrow();
+    expect(queue.state().waiting).toEqual([]);
+  });
+
+  it("lets release_slot withdraw the thread's own waiting request", async () => {
+    const { queue, refused, ask, settle, idOf } = setUp(1);
+    void ask("a");
+    void ask("b");
+    await settle();
+    expect(queue.release("a", idOf("b"))).toBe(false);
+    expect(queue.release("b", idOf("b"))).toBe(true);
+    await settle();
+    expect(refused).toEqual(["b"]);
+  });
+
+  it("only lets a thread release its own slot", async () => {
+    const { queue, ask, settle, idOf } = setUp(1);
+    void ask("a");
+    await settle();
+    expect(queue.release("b", idOf("a"))).toBe(false);
+    expect(queue.state().held).toHaveLength(1);
+  });
+
+  it("refuses a second slot for a thread that holds or waits for one", async () => {
+    const { ask, settle } = setUp(1);
+    void ask("a");
+    void ask("b");
+    await settle();
+    await expect(ask("a")).rejects.toThrow(/already holds/);
+    await expect(ask("b")).rejects.toThrow(/already waits/);
+  });
+
+  it("withdraws a waiting request when its call is cancelled, and refuses waiters when the turn ends", async () => {
+    const { queue, granted, refused, ask, settle } = setUp(1);
+    void ask("a");
+    const cancel = new AbortController();
+    const b = ask("b", {}, cancel.signal);
+    void ask("c");
+    await settle();
+    cancel.abort();
+    await expect(b).rejects.toThrow(/withdrawn/);
+    queue.withdrawWaiting("c");
+    await settle();
+    expect(refused).toEqual(["b", "c"]);
+    queue.releaseThread("a");
+    await settle();
+    expect(granted).toEqual(["a"]);
+    expect(queue.state()).toEqual({ limit: 1, held: [], waiting: [] });
+  });
+
+  it("keeps an exclusive resource to one holder, letting others past it", async () => {
+    const { queue, granted, ask, settle, idOf } = setUp(3);
+    void ask("a", { resource: "ios-simulator" });
+    void ask("b", { resource: "ios-simulator" });
+    void ask("c");
+    await settle();
+    expect(granted).toEqual(["a", "c"]);
+    expect(queue.state().waiting[0]).toMatchObject({ threadId: "b", reason: '"ios-simulator" is in use by thread a' });
+    queue.release("a", idOf("a"));
+    await settle();
+    expect(granted).toEqual(["a", "c", "b"]);
+  });
+
+  it("puts interactive requests first, and lets older background ones catch up", async () => {
+    const { clock, queue, granted, ask, settle, idOf } = setUp(1);
+    void ask("holder");
+    await settle();
+    void ask("background");
+    clock.now += 1000;
+    void ask("interactive", { interactive: true });
+    await settle();
+    expect(queue.state().waiting.map((w) => w.threadId)).toEqual(["interactive", "background"]);
+    clock.now += SLOT_AGING_MS;
+    // Both rank as interactive now; the older goes first.
+    expect(queue.state().waiting.map((w) => w.threadId)).toEqual(["background", "interactive"]);
+    queue.release("holder", idOf("holder"));
+    await settle();
+    expect(granted).toEqual(["holder", "background"]);
+  });
+
+  it("puts the latest prioritized request first", async () => {
+    const { clock, queue, ask, settle, idOf } = setUp(1);
+    void ask("holder");
+    void ask("oldest");
+    void ask("middle");
+    void ask("newest");
+    await settle();
+    queue.prioritize(idOf("oldest"));
+    clock.now += 1000;
+    queue.prioritize(idOf("newest"));
+    expect(queue.state().waiting.map((w) => w.threadId)).toEqual(["newest", "oldest", "middle"]);
+  });
+
+  it("moves a prioritized request to the front", async () => {
+    const { queue, granted, ask, settle, idOf } = setUp(1);
+    void ask("holder");
+    void ask("first", { interactive: true });
+    void ask("later");
+    await settle();
+    expect(queue.prioritize(idOf("later"))).toBe(true);
+    expect(queue.state().waiting[0]).toMatchObject({ threadId: "later", prioritized: true, position: 1 });
+    expect(queue.prioritize(idOf("holder"))).toBe(false);
+    queue.releaseThread("holder");
+    await settle();
+    expect(granted).toEqual(["holder", "later"]);
+  });
+
+  it("follows the limit as the user changes it, refusing waiters when slots are turned off", async () => {
+    const { clock, queue, granted, refused, ask, settle } = setUp(1);
+    void ask("a");
+    void ask("b");
+    void ask("c");
+    await settle();
+    clock.limit = 2;
+    queue.limitChanged();
+    await settle();
+    expect(granted).toEqual(["a", "b"]);
+    clock.limit = null;
+    queue.limitChanged();
+    await settle();
+    expect(refused).toEqual(["c"]);
+    // Holders keep theirs until they release them.
+    expect(queue.state().held).toHaveLength(2);
+  });
+});
