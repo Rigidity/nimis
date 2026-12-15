@@ -7538,7 +7538,7 @@ export class Backend {
     }
     let changed = false;
     for (const [owner, group] of byOwner) if (this.makeTracker(owner).expireInvalid(group)) changed = true;
-    return changed ? this.store.listTrackedWork(closed) : items;
+    return this.withAssistantHolds(changed ? this.store.listTrackedWork(closed) : items);
   }
 
   /** Add tracking events without narrowing an existing subscription. */

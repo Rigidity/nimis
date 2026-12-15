@@ -1167,6 +1167,8 @@ it("scopes a Decisions confirmation to the unchanged PR and the answering assist
     pr: { conflicts, head: "abc", review: null, unresolved: 0, checks: "passing", failed: [], running: 0 },
   });
   link(false);
+  const ordinary = t.backend.trackerFor(t.worker.id).track({ title: pr, pr, nextStep: "Check", waitingOnUser: true }).item;
+  expect(() => t.backend.shipDecision({ ...target, id: ordinary.id, updatedAt: ordinary.updatedAt })).toThrow(/changed/);
   expect(() => t.backend.shipDecision(target)).toThrow(/hold/);
   t.backend.changeAssistantMemory(saved.version, { action: "delete", id: saved.entries[0].id });
   link(true);
