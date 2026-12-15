@@ -82,7 +82,11 @@ const autoReadEnabled = () => player.getState().prefs.autoRead;
  * turned off in Settings.
  */
 export function useReadAloudCleanup(threads: readonly Thread[], settings: Settings | null): void {
-  useEffect(() => player.keepOnly(new Set(threads.map((t) => t.id))), [threads]);
+  useEffect(() => {
+    player.keepOnly(new Set(threads.map((t) => t.id)));
+    // Replies name PRs by number; the threads' links know their titles.
+    player.setThreads(threads);
+  }, [threads]);
   const autoRead = useSyncExternalStore(player.subscribe, autoReadEnabled);
   const warm = settings?.readAloud === true && autoRead;
   useEffect(() => {

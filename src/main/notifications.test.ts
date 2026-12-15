@@ -75,9 +75,9 @@ describe("notifications", () => {
     expect(t.statusOf(created.id)).toBe("running");
     expect(n!.open).toBe(false);
     await waitFor(() => t.statusOf(created.id) === "idle", "the turn to finish");
-    // Then it finished, which is a notification of its own.
+    // Then it finished, which is a notification of its own, saying what the reply did in a line.
     await waitFor(() => t.shown.length === 2, "the finished notification");
-    expect(t.shown[1]!.spec).toMatchObject({ subtitle: t.project.name, body: "Finished.", actions: ["Open"] });
+    expect(t.shown[1]!.spec).toMatchObject({ subtitle: t.project.name, body: "There's a README.md here and nothing else.", actions: ["Open"] });
     t.backend.renameThread(created.id, "Looked around");
     expect(t.shown[1]!.open).toBe(true);
     expect(t.eventKinds(created.id)).not.toContain("denied");
@@ -94,7 +94,7 @@ describe("notifications", () => {
     // Then the turn finishes, with a notification of its own and nothing else open.
     await waitFor(() => t.statusOf(created.id) === "idle", "the turn to finish");
     await waitFor(() => t.shown.length === 2, "the finished notification");
-    expect(t.open().map((n) => n.spec.body)).toEqual(["Finished."]);
+    expect(t.open().map((n) => n.spec.body)).toEqual(["OK, I won't run that."]);
   });
 
   it("stopping a thread waiting for an approval takes its notification away, and says it finished", async () => {
@@ -113,7 +113,7 @@ describe("notifications", () => {
     const t = await withNotifier();
     const created = await thread(t, "hello", "bypassPermissions");
     await waitFor(() => t.shown.length === 1, "the notification");
-    expect(t.shown[0]!.spec).toMatchObject({ title: t.thread(created.id)!.title, body: "Finished.", actions: ["Open"] });
+    expect(t.shown[0]!.spec).toMatchObject({ title: t.thread(created.id)!.title, body: "You said: hello", actions: ["Open"] });
     t.shown[0]!.action(0);
     t.shown[0]!.click();
     expect(t.opened).toEqual([created.id, created.id]);
@@ -179,7 +179,7 @@ describe("notifications", () => {
     // Working again: the old one is out of date.
     expect(t.shown[0]!.open).toBe(false);
     await waitFor(() => t.shown.length === 2, "the next notification");
-    expect(t.open().map((n) => n.spec.body)).toEqual(["Finished."]);
+    expect(t.open().map((n) => n.spec.body)).toEqual(["You said: hello"]);
   });
 
   it("a thread's deletion takes its notification away", async () => {

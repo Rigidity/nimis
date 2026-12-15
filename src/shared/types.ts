@@ -305,6 +305,18 @@ export interface Thread {
   assistant: boolean;
   /** Active direct watches, in watch order. Only present on the assistant. */
   watchedThreadIds?: string[];
+  /** The agent's latest reply in one short line (see src/shared/headline.ts), or null before its first. */
+  headline: ReplyHeadline | null;
+}
+
+/** A reply in one short line, for a notification or a glance, with the full reply a tap away in its thread. */
+export interface ReplyHeadline {
+  /** The reply's seq. */
+  seq: number;
+  /** Empty when the reply has no prose to take one from by rule (it's all a table or code). */
+  text: string;
+  /** By rule, at once, or rewritten by the utility model (Settings.modelHeadlines). */
+  source: "rule" | "model";
 }
 
 /** What the user picks when setting up the assistant (see NimisApi.createAssistant). */
@@ -845,6 +857,12 @@ export interface Settings {
   resumeOnLaunch: boolean;
   /** Assistant only. null disables automatic rotation. */
   assistantRotationPercent: number | null;
+  /**
+   * Have the utility model write the headline of each of the assistant's replies (shown in its
+   * notifications and on hover), in place of the first sentence nimis picks out by rule. Off by
+   * default: it's one small call per reply, which counts toward the utility model's usage.
+   */
+  modelHeadlines: boolean;
   /**
    * The Jira site tickets open on, like "https://acme.atlassian.net", or "" while unknown. nimis
    * fills it in from the first Atlassian URL it sees.

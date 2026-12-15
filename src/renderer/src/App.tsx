@@ -386,6 +386,7 @@ function SidebarThreadRow(props: {
   );
   const changes = totals?.files ? totals : null;
   const provider = providerLabel(thread.provider);
+  const glance = props.attention && thread.status === "idle" ? thread.headline?.text : null;
   return (
     <div className="group/row relative">
       <ContextMenu>
@@ -424,6 +425,8 @@ function SidebarThreadRow(props: {
               <RowLinks links={thread.links} repo={props.repo} />
               {trailing}
             </span>
+            {/* Until it's opened, what a thread that stopped said, in a line: often all the user needs to see. */}
+            {glance && <span className="line-clamp-2 w-full pl-5.5 text-[11px] leading-snug text-sidebar-foreground/70">{glance}</span>}
           </button>
         </ContextMenuTrigger>
         {/* Don't hand focus back to the row: Rename replaces it with a field that needs the focus. */}
@@ -623,7 +626,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
       icon={<ThreadStatusIcon indicator={indicator} />}
       trailing={trailing}
       attention={attention}
-      tooltip={[t.title, indicatorLabel(t.status, indicator, tasks), t.status === "error" ? t.error : null, linksLine(t.links, repo)]}
+      tooltip={[t.title, t.headline?.text ?? null, indicatorLabel(t.status, indicator, tasks), t.status === "error" ? t.error : null, linksLine(t.links, repo)]}
       menu={
         <>
           <ContextMenuItem onSelect={() => actions.rename(t.id)}>
@@ -702,7 +705,7 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
       dimmed
       icon={<AlarmClock className="size-3 shrink-0 text-muted-foreground/60" />}
       trailing={wake}
-      tooltip={[t.title, `${STATUS[t.status].label} · ${wakeLong}`, linksLine(t.links, repo)]}
+      tooltip={[t.title, t.headline?.text ?? null, `${STATUS[t.status].label} · ${wakeLong}`, linksLine(t.links, repo)]}
       menu={
         <>
           <ContextMenuItem onSelect={() => void unsnoozeThread(t.id)}>
@@ -761,7 +764,7 @@ const SettledThreadRow = memo(function SettledThreadRow({
       dimmed
       icon={blocked ? <TriangleAlert className="size-3 shrink-0 text-warning" /> : <CircleCheck className="size-3 shrink-0 text-muted-foreground/60" />}
       trailing={blocked ? null : cleanup}
-      tooltip={[t.title, blocked ? `Not cleaned up: ${blocked}` : cleanupLong, linksLine(t.links, repo)]}
+      tooltip={[t.title, t.headline?.text ?? null, blocked ? `Not cleaned up: ${blocked}` : cleanupLong, linksLine(t.links, repo)]}
       menu={
         <>
           <ContextMenuItem onSelect={() => void unsettleThread(t.id)}>
@@ -3179,6 +3182,15 @@ function SettingsView({
                   value={String(draft.assistantRotationPercent ?? "off")}
                   onChange={(v) => set("assistantRotationPercent", v === "off" ? null : Number(v))}
                 />
+              </SettingRow>
+              <SettingRow
+                id="model-headlines"
+                title="Write headlines with the utility model"
+                description="Each of the assistant’s replies gets a one-line headline for notifications and glances. Nimis picks one out by rule at once; this has the utility model write a better one."
+                details={<p>One small call per reply, which counts toward the utility model’s usage. The rule’s headline shows until the model’s is ready, and stays if the call fails.</p>}
+                compact
+              >
+                <Checkbox id="model-headlines" checked={draft.modelHeadlines} onCheckedChange={(v) => set("modelHeadlines", v === true)} />
               </SettingRow>
             </Card>
             {assistant && <VoiceShortcutCard />}

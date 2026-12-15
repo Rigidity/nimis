@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { shortenPaths, speakableText, speechPieces } from "./speakable";
+import { prTitleLookup, shortenPaths, speakableText, speechContext, speechPieces, speechThreads, toSpeech } from "./speakable";
 
 describe("speakableText", () => {
   it("summarizes code blocks and reads the table between them", () => {
@@ -196,5 +196,144 @@ describe("speechPieces", () => {
 
   it("has no pieces for no text", () => {
     expect(speechPieces("")).toEqual([]);
+  });
+});
+
+const link = (ref: string, title: string | null, kind = "github-pr") => ({ kind, ref, title });
+
+describe("speech with context", () => {
+  const prTitle = prTitleLookup([
+    { links: [link("org/app#244", "Editable assistant memory"), link("org/app#245", "A very long title that goes on and on well past what anyone wants to hear read")] },
+    { links: [link("org/app#12", null), link("org/lib#7", "Fix the parser"), link("org/app#7", "Issue seven", "github-issue")] },
+  ]);
+
+  it("says a linked PR's title after its number, from a link, a URL or the text", () => {
+    expect(speakableText("Merged [#244](https://github.com/org/app/pull/244).", { prTitle })).toBe("Merged pull request 244, Editable assistant memory.");
+    expect(speakableText("See https://github.com/org/app/pull/244 for it.", { prTitle })).toBe("See pull request 244, Editable assistant memory, for it.");
+    expect(speakableText("PR #244 is ready", { prTitle })).toBe("pull request 244, Editable assistant memory, is ready.");
+    expect(speakableText("Both #244 and #9 are open.", { prTitle })).toBe("Both pull request 244, Editable assistant memory, and #9 are open.");
+  });
+
+  it("keeps only the number for a long title, an unknown one, or a number two repositories share", () => {
+    expect(speakableText("PR #245 too.", { prTitle })).toBe("pull request 245 too.");
+    expect(speakableText("PR #12 too.", { prTitle })).toBe("pull request 12 too.");
+    // org/lib#7 is a PR, but org/app#7 is an issue: a bare #7 could be either.
+    expect(speakableText("PR #7 and #7.", { prTitle })).toBe("pull request 7 and #7.");
+    expect(speakableText("[#7](https://github.com/org/lib/pull/7).", { prTitle })).toBe("pull request 7, Fix the parser.");
+  });
+
+  it("speaks the same without a context as before", () => {
+    expect(speakableText("PR #244 and #244.")).toBe("pull request 244 and #244.");
+  });
+
+  it("toSpeech gives the text and its pieces, marking where paragraphs start", () => {
+    const speech = toSpeech("First thing.\n\nSecond paragraph about PR #244.", { prTitle });
+    expect(speech.text).toBe("First thing.\n\nSecond paragraph about pull request 244, Editable assistant memory.");
+    expect(speech.pieces).toEqual(["First thing.", "Second paragraph about pull request 244, Editable assistant memory."]);
+    expect([...speech.paragraphStarts]).toEqual([1]);
+  });
+});
+
+describe("speakable hashes, code, emoji and lists", () => {
+  it("says commit hashes and IDs as what they are", () => {
+    expect(speakableText("Pushed commit 65b8b0c to main.")).toBe("Pushed commit to main.");
+    expect(speakableText("It landed in `3e6decf4a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6`.")).toBe("It landed in a commit.");
+    expect(speakableText("Compare 65b8b0c..3e6decf.")).toBe("Compare a range of commits.");
+    expect(speakableText("Thread 1fc85777-f491-43f9-8df8-2c293b8a1317 asked.")).toBe("Thread an ID asked.");
+  });
+
+  it("leaves words, numbers and mixed-case identifiers alone", () => {
+    expect(speakableText("It took 1234567 ms; deadbeef stays, as does Abc1234f.")).toBe("It took 1234567 ms; deadbeef stays, as does Abc1234f.");
+  });
+
+  it("says a call without its parentheses, and long or symbol-heavy code as some code", () => {
+    expect(speakableText("Call `speakableText()` then run `npm test`.")).toBe("Call speakableText then run npm test.");
+    expect(speakableText("It does `if (a) { b(); }` there.")).toBe("It does some code there.");
+    expect(speakableText(`Then \`${"a + b ".repeat(11)}\`.`)).toBe("Then some code.");
+  });
+
+  it("drops emoji", () => {
+    expect(speakableText("✅ Tests pass 🚀 and 👨‍👩‍👧 too.")).toBe("Tests pass and too.");
+  });
+
+  it("introduces a long list and cuts a very long one short", () => {
+    const list = (n: number) => Array.from({ length: n }, (_, i) => `- Item ${i + 1}`).join("\n");
+    expect(speakableText(list(3))).toBe("Item 1.\n\nItem 2.\n\nItem 3.");
+    expect(speakableText(list(4)).split("\n\n")[0]).toBe("Four items:");
+    const long = speakableText(`Changes:\n\n${list(11)}\n\nThat's all.`).split("\n\n");
+    expect(long).toEqual(["Changes:", "Eleven items:", "Item 1.", "Item 2.", "Item 3.", "Item 4.", "Item 5.", "Item 6.", "And five more, on screen.", "That's all."]);
+  });
+
+  it("reads nested lists in full, without their own count", () => {
+    const md = ["- One", "  - a", "  - b", "  - c", "  - d", "- Two"].join("\n");
+    expect(speakableText(md)).toBe("One.\n\na.\n\nb.\n\nc.\n\nd.\n\nTwo.");
+  });
+});
+
+describe("speech context edge cases", () => {
+  const prTitle = prTitleLookup([{ links: [link("org/nimis#244", "Editable assistant memory")] }]);
+
+  it("never gives a linked PR's title to an issue or a number in another repository", () => {
+    expect(speakableText("Upstream issue #244 in rust-lang/rust is unrelated.", { prTitle })).toBe("Upstream issue #244 in rust-lang/rust is unrelated.");
+    expect(speakableText("See #244 in rust-lang/rust.", { prTitle })).toBe("See #244 in rust-lang/rust.");
+    expect(speakableText("PR #244 in other/repo too.", { prTitle })).toBe("pull request 244 in other/repo too.");
+    expect(speakableText("rust-lang/rust#244 is theirs.", { prTitle })).toBe("rust-lang/rust#244 is theirs.");
+    expect(speakableText("Our #244 is ours.", { prTitle })).toBe("Our pull request 244, Editable assistant memory, is ours.");
+  });
+
+  it("doesn't take colors, digests, build metadata or numbers for commits", () => {
+    for (const text of ["Use #ff0000ff here.", "It's 1920e10 big.", "Pull sha256:deadbeef12345678 now.", "Ship 2.0.0+abc1234 today.", "Open src/abc1234def.ts now."]) {
+      expect(speakableText(text)).not.toContain("commit");
+    }
+    expect(speakableText("Merged as 65b8b0c.")).toBe("Merged as a commit.");
+  });
+
+  it("knows the PRs of the thread, its parent, the threads it started and the ones it watches", () => {
+    const t = (id: string, parentId: string | null = null, watchedThreadIds?: string[]) => ({ id, parentId, watchedThreadIds });
+    const threads = [t("a", null, ["w"]), t("child", "a"), t("w"), t("other"), t("parent"), t("b", "parent")];
+    expect(speechThreads(threads, "a").map((x) => x.id)).toEqual(["a", "child", "w"]);
+    expect(speechThreads(threads, "b").map((x) => x.id)).toEqual(["parent", "b"]);
+    expect(speechThreads(threads, "gone")).toEqual([]);
+  });
+});
+
+describe("speech context, links and long text", () => {
+  const prTitle = prTitleLookup([{ links: [link("acme/nimis#244", "Editable assistant memory")] }]);
+
+  it("reads a PR's title as written, without the rules for the reply's own text", () => {
+    const titles = prTitleLookup([{ links: [link("acme/app#12", "Fix #7 after abc1234f"), link("acme/app#7", "Something else"), link("acme/app#42", "Bump actions/setup-node/v4")] }]);
+    expect(speakableText("PR #12 is up, and so is PR #42.", { prTitle: titles })).toBe("pull request 12, Fix #7 after abc1234f, is up, and so is pull request 42, Bump actions/setup-node/v4.");
+    expect(speakableText("PR https://github.com/acme/app/pull/12 too.", { prTitle: titles })).toBe("pull request 12, Fix #7 after abc1234f, too.");
+  });
+
+  it("knows a repository named like a file is a repository", () => {
+    const appTitle = prTitleLookup([{ links: [link("acme/app#22", "Fix the audio")] }]);
+    expect(speakableText("#22 in vercel/next.js is open.", { prTitle: appTitle })).toBe("#22 in next.js is open.");
+    expect(speakableText("PR 22 from socket.io/socket.io is unrelated.", { prTitle: appTitle })).toBe("pull request 22 from socket.io is unrelated.");
+  });
+
+  it("reads a number linked to an issue or another tracker as it is", () => {
+    expect(speakableText("Filed [#244](https://github.com/other/repo/issues/244) for it.", { prTitle })).toBe("Filed #244 for it.");
+    expect(speakableText("Upstream bug: [#244](https://gitlab.com/x/y/-/issues/244)", { prTitle })).toBe("Upstream bug: #244.");
+  });
+
+  it("builds a context for a thread from the threads it's about", () => {
+    const threads = [
+      { id: "a", parentId: null, links: [link("acme/nimis#244", "Editable assistant memory")] },
+      { id: "b", parentId: null, links: [link("acme/other#245", "Elsewhere")] },
+    ];
+    expect(speakableText("PR #244 and PR #245.", speechContext(threads, "a"))).toBe("pull request 244, Editable assistant memory, and pull request 245.");
+  });
+
+  it("reads mixed-case identifiers as they are, after commit too", () => {
+    expect(speakableText("Commit 65b8b0c, then commit Abc1234f.")).toBe("Commit, then commit Abc1234f.");
+  });
+
+  it("shortens paths in long text without slowing down on long runs", () => {
+    const start = performance.now();
+    shortenPaths("a".repeat(40_000));
+    speakableText("a.".repeat(20_000));
+    expect(performance.now() - start).toBeLessThan(500);
+    expect(shortenPaths("see src/main/speech.ts:42 and ./a/b.ts")).toBe("see speech.ts and b.ts");
   });
 });

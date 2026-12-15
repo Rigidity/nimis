@@ -1,19 +1,83 @@
-import type { Heading, Nodes, Paragraph, PhrasingContent, Table, TableRow } from "mdast";
+import type { Heading, Nodes, Paragraph, PhrasingContent, Root, Table, TableRow } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
 import { parseFragment, type DefaultTreeAdapterTypes } from "parse5";
 import { GITHUB_URL_TARGET } from "./links";
 
-/** Parse the complete reply before either the voice shortcut or Read aloud splits it for speech. */
-export function speakableText(markdown: string): string {
-  const root = fromMarkdown(markdown, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
+/**
+ * What speech knows beyond the reply's own text. Every field is optional: without it, a reply is
+ * still spoken, only less naturally ("pull request 42" rather than its title).
+ */
+export interface SpeechContext {
+  /**
+   * The title of pull request `number` in `repo` ("owner/name"), or in whichever repository has one
+   * by that number when `repo` isn't known (see prTitleLookup); undefined when it isn't known.
+   */
+  prTitle?: (number: number, repo?: string) => string | undefined;
+}
+
+/** A reply's markdown as a syntax tree, GitHub's flavour (tables, autolinks), as replies render. */
+export function parseReply(markdown: string): Root {
+  return fromMarkdown(markdown, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
+}
+
+/** A reply as speech: the text (see speakableText), cut into the pieces it's spoken in (see speechPieces). */
+export interface Speech {
+  text: string;
+  pieces: string[];
+  /** The indexes of the pieces that start a paragraph (after the first), where skipping back stops. */
+  paragraphStarts: Set<number>;
+}
+
+/**
+ * A markdown reply as speech, for anything that speaks it: Read aloud, the voice shortcut, and live
+ * voice conversation. Pure and fast (no model), so speaking can start at once.
+ */
+export function toSpeech(markdown: string, context: SpeechContext = {}): Speech {
+  const text = speakableText(markdown, context);
+  const paragraphStarts = new Set<number>();
+  const pieces = speechPieces(text, (index) => paragraphStarts.add(index));
+  return { text, pieces, paragraphStarts };
+}
+
+/** The most items of a list read aloud: a longer one is cut short, saying how many more there are. */
+const LIST_SPOKEN = 6;
+/** The longest list read in full. */
+const LIST_MAX = 8;
+/** A list this long or longer is introduced with how many items it has. */
+const LIST_ANNOUNCE = 4;
+/** The most words of a PR title said in place of its number; a longer one keeps only the number. */
+const PR_TITLE_WORDS = 12;
+
+const NUMBER_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+const countWord = (n: number) => NUMBER_WORDS[n] ?? String(n);
+
+/**
+ * A markdown reply as plain text to speak: tables row by row, code blocks and long code as what they
+ * are, links as their text or site, PRs by number (and title, when `context` knows it), commit hashes
+ * and IDs as what they are, paths as file names, long lists cut short. Parse the complete reply.
+ */
+export function speakableText(markdown: string, context: SpeechContext = {}): string {
+  const root = parseReply(markdown);
   // A reference link may precede its definition. Collect blocks before rendering their labels.
   const definitions = new Map<string, string>();
   const blocks: (string | Heading | Paragraph | Table)[] = [];
+  let listDepth = 0;
 
   function visit(node: Nodes): void {
     switch (node.type) {
+      case "list": {
+        const items = node.children.length;
+        const top = listDepth === 0;
+        if (top && items >= LIST_ANNOUNCE) blocks.push(`${countWord(items).replace(/^\w/, (c) => c.toUpperCase())} items:`);
+        const read = top && items > LIST_MAX ? node.children.slice(0, LIST_SPOKEN) : node.children;
+        listDepth++;
+        read.forEach(visit);
+        listDepth--;
+        if (read.length < items) blocks.push(`And ${countWord(items - read.length)} more, on screen.`);
+        break;
+      }
       case "heading":
       case "paragraph":
       case "table":
@@ -39,18 +103,18 @@ export function speakableText(markdown: string): string {
   return blocks
     .flatMap((block) => {
       if (typeof block === "string") return block;
-      return block.type === "table" ? tableRows(block, definitions) : inline(block.children, definitions);
+      return block.type === "table" ? tableRows(block, definitions, context) : inline(block.children, definitions, context);
     })
-    .map((text) => sentence(text.replace(/\s+/g, " ")))
+    .map((text) => sentence(text.replace(EMOJI, "").replace(/\s+/g, " ")))
     .filter(Boolean)
     .join("\n\n");
 }
 
 // Keep every nonempty row as a separate, skippable paragraph. Read each value with its own
 // column heading so empty cells never shift a comparison and long tables need no column recap.
-function tableRows(table: Table, definitions: ReadonlyMap<string, string>): string[] {
+function tableRows(table: Table, definitions: ReadonlyMap<string, string>, context: SpeechContext): string[] {
   // Paths can be the only difference between rows, or between Before and After.
-  const cells = (row: TableRow) => row.children.map((cell) => inline(cell.children, definitions, "table").trim());
+  const cells = (row: TableRow) => row.children.map((cell) => inline(cell.children, definitions, context, "table").trim());
   const [header, ...rows] = table.children;
   const headings = cells(header);
   const spoken: string[] = [];
@@ -100,16 +164,31 @@ function htmlText(node: DefaultTreeAdapterTypes.Node): string {
 }
 
 // Join prose across formatting boundaries (PR **#42**), keeping code out of pronunciation rules.
-function inline(nodes: PhrasingContent[], definitions: ReadonlyMap<string, string>, context: "prose" | "table" = "prose"): string {
-  const paths = (text: string) => context === "table" ? text : shortenPaths(text);
+function inline(nodes: PhrasingContent[], definitions: ReadonlyMap<string, string>, context: SpeechContext, where: "prose" | "table" = "prose"): string {
+  const paths = (text: string) => where === "table" ? text : shortenPaths(text);
+  // A PR named by a URL or link is known to be in its repository; one named only by number isn't.
+  // What it's spoken as stands in the text as a placeholder until the rules below have run, so a
+  // title's own "#7", hashes and slashes are read as written.
+  const spokenPulls: string[] = [];
+  const pull = (number: string, repo?: string) => `\uE000${spokenPulls.push(pullRequest(number, repo, context)) - 1}\uE001`;
   let result = "";
   let prose = "";
+  // A number said to be in another repository ("#12 in org/other") isn't the linked PR of that number.
+  const elsewhere = (text: string, end: number) => /^\s+(?:in|on|of|from|at)\s+[\w.-]+\/[\w.-]+/i.test(text.slice(end));
+  const numbered = (n: string, text: string, offset: number, length: number) => elsewhere(text, offset + length) ? `pull request ${n}` : pull(n);
+  // Paths are shortened last, so a repository named like a file ("in vercel/next.js") still says where a number is.
   function flush() {
-    result += prose
-      .replace(/\b(?:PR|pull request)\s+(?=pull request \d+\b)/gi, "")
-      .replace(/\b(?:PR|pull request)\s*#\s*(\d+)\b/gi, "pull request $1")
-      .replace(/\bPR\s+(\d+)\b/g, "pull request $1")
-      .replace(/\s*(?:→|->|=>)\s*/g, " to ");
+    result += paths(hashes(prose)
+      .replace(/\b(?:PR|pull request)\s+(?=\uE000)/gi, "")
+      .replace(/\b(?:PR|pull request)\s*#\s*(\d+)\b/gi, (whole, n: string, offset: number, text: string) => numbered(n, text, offset, whole.length))
+      .replace(/\bPR\s+(\d+)\b/g, (whole, n: string, offset: number, text: string) => numbered(n, text, offset, whole.length))
+      // A bare number is an issue as often as a PR: only one the context knows as a PR is read as one,
+      // and never one the text calls an issue or puts in another repository.
+      .replace(/(?<![\w&/])#(\d+)\b/g, (whole, n: string, offset: number, text: string) => {
+        if (/\b(?:issues?|tickets?|bugs?)\s*$/i.test(text.slice(0, offset)) || elsewhere(text, offset + whole.length)) return whole;
+        return context.prTitle?.(Number(n)) ? pull(n) : whole;
+      })
+      .replace(/\s*(?:→|->|=>)\s*/g, " to ")).replace(/\uE000(\d+)\uE001/g, (_, i: string) => spokenPulls[Number(i)]!);
     prose = "";
   }
 
@@ -139,16 +218,15 @@ function inline(nodes: PhrasingContent[], definitions: ReadonlyMap<string, strin
     switch (node.type) {
       case "text":
         // GFM leaves addresses without a scheme or www prefix as plain text.
-        prose += paths(node.value.replace(/(?<![\w.-])github\.com\/[^\s)]+/gi, (token) => {
+        prose += node.value.replace(/(?<![\w.-])github\.com\/[^\s)]+/gi, (token) => {
           const url = token.replace(/[.,;:!?]+$/, "");
-          const pull = githubPull(url);
-          return pull ? `pull request ${pull}${token.slice(url.length)}` : token;
-        }));
+          const target = githubPull(url);
+          return target ? `${pull(target.number, target.repo)}${token.slice(url.length)}` : token;
+        });
         break;
       case "inlineCode":
         flush();
-        // Shorten standalone paths, never fragments of expressions, URLs or globs.
-        result += /^[\w.@~/-]+(?::\d+(?::\d+)?)?$/.test(node.value) ? paths(node.value) : node.value;
+        result += spokenCode(node.value, paths);
         break;
       case "image":
       case "imageReference":
@@ -163,12 +241,20 @@ function inline(nodes: PhrasingContent[], definitions: ReadonlyMap<string, strin
         while (child && "children" in child && child.children.length === 1) child = child.children[0];
         if (child?.type === "text") {
           if (/^(?:https?:\/\/|www\.)\S+$/i.test(child.value)) {
-            prose += address(child.value);
+            const target = githubPull(child.value);
+            prose += target ? pull(target.number, target.repo) : address(child.value);
             break;
           }
           const url = node.type === "link" ? node.url : definitions.get(node.identifier);
-          if (url && /^#\d+$/.test(child.value) && githubPull(url)) {
-            prose += `pull request ${child.value.slice(1)}`;
+          const target = url ? githubPull(url) : undefined;
+          if (target && /^#\d+$/.test(child.value)) {
+            prose += pull(child.value.slice(1), target.repo);
+            break;
+          }
+          // A number linked to something else (an issue, another tracker) is that, not a linked PR.
+          if (url && !target && /#\d/.test(child.value)) {
+            flush();
+            result += child.value;
             break;
           }
         }
@@ -185,14 +271,62 @@ function inline(nodes: PhrasingContent[], definitions: ReadonlyMap<string, strin
   return result;
 }
 
-function githubPull(url: string): string | undefined {
+function githubPull(url: string): { repo: string; number: string } | undefined {
   const match = GITHUB_URL_TARGET.exec(/^https?:\/\//i.test(url) ? url : `https://${url}`);
-  return match?.[3].toLowerCase() === "pull" ? match[4] : undefined;
+  return match?.[3].toLowerCase() === "pull" ? { repo: `${match[1]}/${match[2].replace(/\.git$/, "")}`, number: match[4] } : undefined;
 }
 
+/**
+ * Pull request `number` as spoken: its title after its number when the context knows a short enough
+ * one ("pull request 42, Fix the audio,"), else just the number.
+ */
+function pullRequest(number: string, repo: string | undefined, context: SpeechContext): string {
+  const title = context.prTitle?.(Number(number), repo)?.replace(/\s+/g, " ").trim().replace(/[.,;:!?]+$/, "");
+  if (!title || title.split(" ").length > PR_TITLE_WORDS) return `pull request ${number}`;
+  return `pull request ${number}, ${title},`;
+}
+
+/** Emoji and other pictographs, which a voice either skips or names awkwardly ("rocket"). */
+const EMOJI = /\p{Extended_Pictographic}\uFE0F?(?:\u200D\p{Extended_Pictographic}\uFE0F?)*/gu;
+const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+/**
+ * A commit hash: 7 to 40 lowercase hex digits with both a digit and a letter, so words and numbers
+ * stay, and not a number in scientific notation (1920e10). Not part of something else either: a
+ * color (#ff0000ff), a digest (sha256:…), build metadata (+abc1234), a path or an address. Mixed
+ * case is an identifier.
+ */
+const SHA = String.raw`(?<![#:+@/\\.\w-])(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])(?!\d+e\d+\b)[0-9a-f]{7,40}`;
+const SHA_RANGE = new RegExp(String.raw`${SHA}\.{2,3}[0-9a-f]{7,40}\b`, "g");
+const SHA_ALONE = new RegExp(String.raw`(\b[Cc]ommits?\s+)?${SHA}\b(?![.:/@-]\w)`, "g");
+
+/**
+ * `text` with commit hashes and UUIDs said as what they are: a string of letters and digits means
+ * nothing heard, and takes a while to say. "commit 65b8b0c" is just "commit"; a hash elsewhere is "a commit".
+ */
+function hashes(text: string): string {
+  return text
+    .replace(UUID, "an ID")
+    .replace(SHA_RANGE, "a range of commits")
+    .replace(SHA_ALONE, (_, commit: string | undefined) => (commit ? commit.trimEnd() : "a commit"));
+}
+
+/**
+ * Inline code as spoken: a standalone path shortened (never a fragment of an expression, a URL or a
+ * glob), a hash or ID as what it is, a call without its empty parentheses, and anything long or full
+ * of symbols as "some code", since it can't be followed by ear.
+ */
+function spokenCode(code: string, paths: (text: string) => string): string {
+  const value = code.trim();
+  if (/^[\w.@~/-]+(?::\d+(?::\d+)?)?$/.test(value)) return hashes(paths(value));
+  const call = /^([\w.$]+)\(\)$/.exec(value);
+  if (call) return call[1];
+  const symbols = value.match(/[(){}[\]<>=;|&$\\^`]/g)?.length ?? 0;
+  if (value.length > 60 || symbols >= 3) return "some code";
+  return hashes(value);
+}
+
+/** How a bare address that isn't a PR is said: by its site. */
 function address(url: string): string {
-  const pull = githubPull(url);
-  if (pull) return `pull request ${pull}`;
   try {
     const parsed = new URL(/^www\./i.test(url) ? `https://${url}` : url);
     return `a link to ${parsed.hostname.replace(/^www\./i, "")}`;
@@ -208,7 +342,8 @@ function address(url: string): string {
  * "and/or" and dates stay.
  */
 export function shortenPaths(text: string): string {
-  return text.replace(/(?:~|\.{1,2})?\/?(?:[\w.@-]+\/)+[\w.@-]+(?::\d+(?::\d+)?)?/g, (path) => {
+  // Starting only where a run of path characters starts, so a long run without a slash is passed over at once.
+  return text.replace(/(?<![\w.@~/-])(?:~|\.{1,2})?\/?(?:[\w.@-]+\/)+[\w.@-]+(?::\d+(?::\d+)?)?/g, (path) => {
     const bare = path.replace(/:\d+(?::\d+)?$/, "");
     const parts = bare.split("/").filter(Boolean);
     const name = parts.at(-1)!;
@@ -222,7 +357,8 @@ export function shortenPaths(text: string): string {
 
 /** `text` as a sentence: ending in punctuation, so the voice pauses after it. */
 function sentence(text: string): string {
-  const trimmed = text.trim();
+  // A PR's title before the end of a sentence, or before other punctuation, leaves a stray comma.
+  const trimmed = text.replace(/,(\s*[.,;:!?)])/g, "$1").replace(/,\s*$/, "").trim();
   if (!trimmed) return "";
   return /[.!?:;…]["')\]]*$/.test(trimmed) ? trimmed : `${trimmed}.`;
 }
@@ -277,4 +413,54 @@ function splitLong(sentence: string): string[] {
   }
   if (rest) pieces.push(rest);
   return pieces;
+}
+
+/** What speech knows for a reply in `threadId`: the titles of the PRs it's likely to mention. */
+export function speechContext(threads: readonly SpeechThread[], threadId: string): SpeechContext {
+  return { prTitle: prTitleLookup(speechThreads(threads, threadId)) };
+}
+
+/** What speechContext needs of a thread. */
+export interface SpeechThread {
+  id: string;
+  parentId: string | null;
+  watchedThreadIds?: string[];
+  links: readonly { kind: string; ref: string; title: string | null }[];
+}
+
+/**
+ * The threads whose linked PRs a reply in `threadId` is likely to talk about: its own, the thread
+ * that started it, the ones it started, and the ones it watches (the assistant's workers).
+ */
+export function speechThreads<T extends { id: string; parentId: string | null; watchedThreadIds?: string[] }>(threads: readonly T[], threadId: string): T[] {
+  const self = threads.find((t) => t.id === threadId);
+  if (!self) return [];
+  const watched = new Set(self.watchedThreadIds ?? []);
+  return threads.filter((t) => t.id === threadId || t.id === self.parentId || t.parentId === threadId || watched.has(t.id));
+}
+
+/**
+ * A SpeechContext.prTitle that knows the PRs linked to `threads`, the ones a reply is likely to talk
+ * about. A number alone (no repository) only finds a PR when no other linked PR or issue in another
+ * repository has that number, so it never says the wrong PR's title.
+ */
+export function prTitleLookup(threads: Iterable<{ links: readonly { kind: string; ref: string; title: string | null }[] }>): SpeechContext["prTitle"] {
+  const byRef = new Map<string, string>();
+  const byNumber = new Map<number, Set<string>>();
+  for (const thread of threads) {
+    for (const link of thread.links) {
+      const match = /^(.+)#(\d+)$/.exec(link.ref);
+      if (!match || (link.kind !== "github-pr" && link.kind !== "github-issue")) continue;
+      const key = `${match[1].toLowerCase()}#${match[2]}`;
+      const repos = byNumber.get(Number(match[2])) ?? new Set();
+      repos.add(match[1].toLowerCase());
+      byNumber.set(Number(match[2]), repos);
+      if (link.kind === "github-pr" && link.title?.trim() && !byRef.has(key)) byRef.set(key, link.title.trim());
+    }
+  }
+  return (number, repo) => {
+    if (repo) return byRef.get(`${repo.toLowerCase()}#${number}`);
+    const repos = byNumber.get(number);
+    return repos?.size === 1 ? byRef.get(`${[...repos][0]}#${number}`) : undefined;
+  };
 }

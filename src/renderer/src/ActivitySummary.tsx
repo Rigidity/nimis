@@ -24,12 +24,14 @@ function Stat({ n, noun }: { n: number; noun: string }) {
   );
 }
 
-function ThreadRow({ thread, project, detail, onOpen }: { thread: Thread; project: Project | undefined; detail: ReactNode; onOpen: () => void }) {
+function ThreadRow(props: { thread: Thread; project: Project | undefined; detail: ReactNode; onOpen: () => void; headline?: string | null }) {
+  const { thread, project, detail, onOpen, headline } = props;
   return (
     <button className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent" onClick={onOpen}>
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate text-xs font-medium">{thread.title}</span>
         {project && <span className="truncate text-[11px] text-muted-foreground">{project.name}</span>}
+        {headline && <span className="line-clamp-2 text-[11px] text-foreground/80">{headline}</span>}
       </span>
       {detail}
     </button>
@@ -110,7 +112,15 @@ export function ActivitySummary(props: {
           <section className="mb-1">
             <div className="px-2 pt-1.5 pb-1 text-[11px] font-medium text-muted-foreground">Needs you</div>
             {a.attention.map((t) => (
-              <ThreadRow key={t.id} thread={t} project={projectsById.get(t.projectId)} onOpen={() => openThread(t.id)} detail={<AttentionBadge thread={t} />} />
+              <ThreadRow
+                key={t.id}
+                thread={t}
+                project={projectsById.get(t.projectId)}
+                onOpen={() => openThread(t.id)}
+                detail={<AttentionBadge thread={t} />}
+                // What it said as it finished; one waiting for an approval or that failed is about that, not its last reply.
+                headline={t.status === "idle" ? t.headline?.text : null}
+              />
             ))}
           </section>
         )}

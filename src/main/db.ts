@@ -27,6 +27,7 @@ import type {
   Thread,
   ThreadEvent,
   ThreadLink,
+  ReplyHeadline,
   ThreadStatus,
   TitleSource,
   Workspace,
@@ -348,6 +349,8 @@ export const MIGRATIONS = [
   `ALTER TABLE threads ADD COLUMN rotation_checkpoint TEXT;`,
   `ALTER TABLE projects ADD COLUMN beads TEXT NOT NULL DEFAULT 'off' CHECK (beads IN ('off','read','write'));
    ALTER TABLE threads ADD COLUMN bead_id TEXT;`,
+  // The agent's latest reply in one short line (ReplyHeadline as JSON).
+  `ALTER TABLE threads ADD COLUMN headline TEXT;`,
 ];
 
 /**
@@ -550,6 +553,16 @@ function parseForkOrigin(json: unknown): ForkOrigin | null {
   }
 }
 
+function parseHeadline(json: unknown): ReplyHeadline | null {
+  if (typeof json !== "string") return null;
+  try {
+    const h = JSON.parse(json) as Partial<ReplyHeadline>;
+    return typeof h.seq === "number" && typeof h.text === "string" && (h.source === "rule" || h.source === "model") ? { seq: h.seq, text: h.text, source: h.source } : null;
+  } catch {
+    return null;
+  }
+}
+
 function toThread(r: Row, links: ThreadLink[]): Thread {
   return {
     id: r.id as string,
@@ -582,6 +595,7 @@ function toThread(r: Row, links: ThreadLink[]): Thread {
     parentId: (r.parent_id as string | null) ?? null,
     autoSettle: r.auto_settle === 1 ? true : r.auto_settle === 0 ? false : null,
     assistant: r.assistant === 1,
+    headline: parseHeadline(r.headline),
   };
 }
 
@@ -618,7 +632,7 @@ function toQueued(r: Row): StoredQueuedMessage {
 }
 
 // A thread's provider is fixed when it's created, so it isn't one of the columns an update can change.
-const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "watchedThreadIds">, string> = {
+const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "watchedThreadIds" | "headline">, string> = {
   title: "title",
   beadId: "bead_id",
   titleSource: "title_source",
@@ -823,7 +837,7 @@ export class Store {
   }
 
   /** Adds the thread above its project's other threads, not settled. Returns it as stored. */
-  insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked" | "snoozedUntil" | "links" | "attentionAt" | "forkedFrom" | "parentId" | "autoSettle" | "assistant"> & {
+  insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked" | "snoozedUntil" | "links" | "attentionAt" | "forkedFrom" | "parentId" | "autoSettle" | "assistant" | "headline"> & {
     forkedFrom?: ForkOrigin | null;
     parentId?: string | null;
     assistant?: boolean;
@@ -910,6 +924,30 @@ export class Store {
     }
     this.db.prepare(`UPDATE threads SET ${sets.join(", ")} WHERE id = ?`).run(...values, id);
     return this.getThread(id);
+  }
+
+  /**
+   * Sets the thread's headline, unless it already has one for a later reply. Leaves updatedAt alone:
+   * a headline is about a reply already counted, not new activity. Returns whether it was set.
+   */
+  setHeadline(id: string, headline: ReplyHeadline): boolean {
+    const result = this.db
+      .prepare("UPDATE threads SET headline = ? WHERE id = ? AND (headline IS NULL OR NOT json_valid(headline) OR coalesce(json_extract(headline, '$.seq'), -1) <= ?)")
+      .run(JSON.stringify(headline), id, headline.seq);
+    return Number(result.changes) > 0;
+  }
+
+  /** Replaces the thread's headline with another for the same reply, if it still has that reply's. */
+  replaceHeadline(id: string, headline: ReplyHeadline): boolean {
+    const result = this.db
+      .prepare("UPDATE threads SET headline = ? WHERE id = ? AND json_valid(headline) AND json_extract(headline, '$.seq') = ?")
+      .run(JSON.stringify(headline), id, headline.seq);
+    return Number(result.changes) > 0;
+  }
+
+  /** Takes the thread's headline away. Returns whether it had one. */
+  clearHeadline(id: string): boolean {
+    return Number(this.db.prepare("UPDATE threads SET headline = NULL WHERE id = ? AND headline IS NOT NULL").run(id).changes) > 0;
   }
 
   /** Puts the thread above its project's other threads. */

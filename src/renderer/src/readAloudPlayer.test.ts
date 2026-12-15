@@ -79,6 +79,19 @@ describe("ReadAloudPlayer", () => {
     vi.restoreAllMocks();
   });
 
+  it("says the titles of the PRs linked to the thread being read, and no other's", async () => {
+    const { player, spoken } = makePlayer();
+    const pr = (ref: string, title: string) => ({ kind: "github-pr", ref, title });
+    player.setThreads([
+      { id: "t", parentId: null, links: [pr("org/app#244", "Fix the audio")] },
+      { id: "elsewhere", parentId: null, links: [pr("other/x#245", "Not this one")] },
+    ]);
+    player.read(reply(1, "PR #244 and PR #245 are open."));
+    await tick();
+    expect(spoken[0]!.text).toBe("pull request 244, Fix the audio, and pull request 245 are open.");
+    player.stop();
+  });
+
   it("interrupts the current reply and holds existing and arriving replies through recording", async () => {
     const { player, audio } = makePlayer();
     player.read(reply(1, "First."), { queue: true });

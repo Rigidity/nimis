@@ -54,6 +54,8 @@ export interface FakeRunnerOptions {
  * - "apierror" ends the turn with an API error (subtype "success" with is_error, like a rate limit)
  * - "crash"    ends the whole session with an error, like a CLI that dies
  * - "long"     streams a long markdown reply, to test streaming and scrolling
+ * - "codeonly" replies with a code block and nothing else, which has no headline by rule
+ * - "silent"   finishes the turn without replying
  * - "essay"    streams a reply five times as long, with a code block in each part, to measure how
  *              the window keeps up with a long stream
  * - "link"     reviews PR octo/demo#12 (`gh pr view`), has a subagent view octo/other#99 (which must
@@ -940,6 +942,10 @@ export class FakeRunner implements AgentRunner {
         this.assistant([{ type: "text", text: reply }]);
       } else if (isNimisNote(text) && text.endsWith("reply exactly PR_FOLLOWING.")) {
         this.assistant([{ type: "text", text: this.followUpReply }]);
+      } else if (lower.includes("codeonly")) {
+        this.assistant([{ type: "text", text: "```sh\nnpm test\n```" }]);
+      } else if (lower.includes("silent")) {
+        // Nothing to say.
       } else if (!lower.includes("fail") && !lower.includes("apierror")) {
         // A fork's first reply says what it carries on from, as a real session would know it.
         const fork = this.forkedFrom ? ` (carrying on from session ${this.forkedFrom.sessionId}, after message ${this.forkedFrom.messageUuid})` : "";

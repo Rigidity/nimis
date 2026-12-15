@@ -86,7 +86,7 @@ describe("the backend service", () => {
     const thread = await finishedThread(t);
     await waitFor(() => t.notifications.size === 1, "the notification");
     const [id, spec] = [...t.notifications][0]!;
-    expect(spec).toMatchObject({ threadId: thread.id, body: "Finished.", actions: ["Open"] });
+    expect(spec).toMatchObject({ threadId: thread.id, body: "You said: hello", actions: ["Open"] });
     expect(t.asked).toContain("bounce");
 
     t.service.notificationClicked(id);

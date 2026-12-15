@@ -17,7 +17,7 @@ npm run sandbox        # real Claude Code sessions; new threads default to Haiku
 - Vite hot reload works for UI changes. Restart the sandbox after changing backend code (`src/main`, `src/sandbox`).
 - Remote access (Settings) works here too, serving the sandbox's UI on its own port with pairing, so the whole flow can be tried in a browser. Its settings and paired devices are in the sandbox's database, not the app's. Hot reload doesn't reach pages opened through it (the console shows the WebSocket refused); reload them by hand.
 
-With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTitler.ts`), which takes about a second and uses the first few words of the latest message (as many as Name length allows), and the first three for the branch. The fake agent (`src/sandbox/fakeRunner.ts`) acts like a claude.ai plan login, reporting usage limits as turns run. Start it with `npm run sandbox:fake -- --api-key` to act like an API key login instead, which reports no plan usage. It reacts to words in each message:
+With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTitler.ts`), which takes about a second and uses the first few words of the latest message (as many as Name length allows), and the first three for the branch. With "Write headlines with the utility model" on (Settings → Assistant), the same fake writes the assistant's headlines too, as "Model: " and the rule's headline. The fake agent (`src/sandbox/fakeRunner.ts`) acts like a claude.ai plan login, reporting usage limits as turns run. Start it with `npm run sandbox:fake -- --api-key` to act like an API key login instead, which reports no plan usage. It reacts to words in each message:
 
 | Word in the message | What the fake agent does |
 | --- | --- |
@@ -33,6 +33,8 @@ With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTi
 | `apierror` | Ends the turn with an API error, the way a rate limit or overload does. |
 | `crash` | Ends the whole session with an error, like a Claude Code process that dies. |
 | `long` | Streams a long markdown reply, for testing streaming and scrolling. |
+| `codeonly` | Replies with a code block and nothing else, which has no headline by rule. |
+| `silent` | Finishes the turn without replying. |
 | `essay` | Streams a reply five times as long, with a code block and a table in each part, for measuring how the window keeps up with a long stream. |
 | `link` | Reviews PR octo/demo#12 with `gh pr view`, has a subagent read octo/other#99 (not linked: subagents' reads aren't the thread's), opens PR octo/demo#13 with `gh pr create`, and reads Jira ticket DEMO-7 through the Atlassian MCP, which also teaches nimis the Jira site. Each call needs approval in "Ask before tools" mode. |
 | `triage` | Reads issue octo/demo#15 with `gh issue view`, files two issues with `gh issue create`, edits one with `gh issue edit`, comments on #15 with `gh issue comment` and makes a branch for octo/demo#31 with `gh issue develop`. nimis links #15 as reviewing and #31 as implementing, and nothing else. Each call needs approval in "Ask before tools" mode. |
@@ -50,6 +52,7 @@ With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTi
 | `autocompact` | The context fills up partway through the turn: the session compacts it by itself, as Claude Code does near the limit, and carries on. |
 | `bigcontext` | Makes the conversation's context about 140k tokens, past the size at which nimis suggests compacting a thread that has been idle for an hour (its prompt cache has expired). To see the notice without waiting an hour, move the thread's events back two hours in the sandbox's database with `node -e 'new (require("node:sqlite").DatabaseSync)(".sandbox/nimis.db").exec("update events set at = at - 7200000")'` (use your `--dir` folder if you gave one), then reload the page and open the thread. |
 | `notitle` | Makes the fake title model fail when it names the thread. |
+| `noheadline` | Makes the fake utility model fail when it writes the assistant's headline (with "Write headlines with the utility model" on), so the rule's headline stays. |
 | `quiet` | Moves no usage limit by a whole point, so Claude Code sends no usage report for the turn. Every other completed turn adds 4 points to the 5-hour limit and 1 to the weekly one. |
 | `burn` | Adds 30 points to the weekly limit instead of 1, to reach the weekly usage at which nimis stops Claude Code's threads (see Settings). The weekly limit starts at 15% and starts over once a turn would take it past 100%, so a third `burn` wraps it round: set the threshold below where two land (75%), or follow them with ordinary turns. |
 | anything else | Echoes the message back, with `[image]` for each attached image and the paths of attached files. |

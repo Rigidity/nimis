@@ -124,7 +124,8 @@ import { changeMemory, getMemory, memoryContext } from "./memory";
 import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
 import type { PreferenceChange } from "@shared/assistantPreferences";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
-import { speakableText } from "@shared/speakable";
+import { speakableText, speechContext } from "@shared/speakable";
+import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline } from "@shared/headline";
 import { addToWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
 import { beadSetup, beadStoreKey, initializeBeads } from "./beadSetup";
 import { Beads, beadEdit, taskDigest, type BeadChange } from "./beads";
@@ -422,6 +423,7 @@ function checkSnoozeMinutes(value: unknown): number[] {
 
 export const DEFAULT_SETTINGS: Settings = {
   assistantRotationPercent: 75,
+  modelHeadlines: false,
   providers: [DEFAULT_PROVIDER],
   branchPrefix: "nimis/",
   worktreesDir: join(homedir(), ".nimis", "worktrees"),
@@ -829,6 +831,10 @@ export class Backend {
    * that begins before then was already on its way when the user pressed Stop, so it's stopped too.
    */
   private stoppedWaits = new Map<string, number>();
+  /** Each thread's latest reply of its own in the turn running now, for its headline once the turn ends. */
+  private turnReply = new Map<string, { seq: number; text: string }>();
+  /** The model headline being written for each thread's latest reply (Settings.modelHeadlines). */
+  private headlineCalls = new Map<string, AbortController>();
   /** Threads that just stopped working, to check once whatever stopped them has finished (see update). */
   private attentionChecks = new Set<string>();
   private queuesAwaitingReport = new Set<string>();
@@ -1096,6 +1102,8 @@ export class Backend {
    * resumes them.
    */
   private endTurnWithError(threadId: string, text: string, keep: string[] = []): void {
+    // Like a failed turn's, a cut-off turn's passing remarks aren't where the thread got to.
+    this.dropTurnHeadline(threadId);
     const closes = (unansweredMessages(this.store.listEvents(threadId)) ?? []).map((m) => m.uuid).filter((uuid) => !keep.includes(uuid));
     this.appendEvent(threadId, { kind: "error", text, ...(closes.length ? { closes } : {}) });
   }
@@ -1483,7 +1491,10 @@ export class Backend {
     for (const thread of this.store.listThreads()) {
       const id = thread.id;
       // A branch name already suggested still names a worktree being set up.
-      if (titles) this.cancelTitling(id, true);
+      if (titles) {
+        this.cancelTitling(id, true);
+        this.cancelHeadline(id);
+      }
       if (thread.provider !== stop.provider) continue;
       if (this.rotation?.id === id) this.rotation.controller.abort();
       if (this.resumes.has(id)) {
@@ -1544,6 +1555,7 @@ export class Backend {
       ...settings,
       relaunchPolicy: RELAUNCH_POLICIES.find(o => o.value === settings.relaunchPolicy)?.value ?? "ask",
       wakeAlarms: settings.wakeAlarms === true,
+      modelHeadlines: settings.modelHeadlines === true,
       providers,
       // "" meant "Claude Code's default", which is no longer offered. A model of a provider that's off gives way to one that's on.
       defaultModel: enabledModel(settings.defaultModel || DEFAULT_SETTINGS.defaultModel, providers, "defaultModel"),
@@ -1576,6 +1588,7 @@ export class Backend {
     if (rotation !== undefined && rotation !== null && !(Number.isInteger(rotation) && rotation >= 1 && rotation <= 100)) {
       throw new Error("Assistant rotation must be a whole percentage from 1 to 100, or off.");
     }
+    if (patch.modelHeadlines !== undefined && typeof patch.modelHeadlines !== "boolean") throw new Error("Model headlines are either on or off.");
     const hours = patch.cleanUpSettledAfterHours;
     if (hours !== undefined && !(typeof hours === "number" && Number.isFinite(hours) && hours > 0)) {
       throw new Error("The cleanup delay must be a positive number of hours.");
@@ -1644,6 +1657,7 @@ export class Backend {
     if (typeof patch.readAloud === "boolean") this.emit({ type: "read-aloud-enabled", enabled: patch.readAloud });
     if (jiraSite) this.fillJiraUrls(jiraSite);
     if (stopAt !== undefined) this.updateUsageStop();
+    if (patch.modelHeadlines === false) this.cancelAllHeadlines();
     if (patch.autoTitle === false) {
       for (const [id, call] of this.titling) if (!call.force) this.cancelTitling(id);
     }
@@ -2107,7 +2121,7 @@ export class Backend {
     const turn = new Promise<{ ok: boolean; reply: string }>((resolve) => (ended = resolve));
     const end = (ok: boolean) => {
       this.eventFollowers.delete(follow);
-      ended({ ok, reply: speakableText(reply) });
+      ended({ ok, reply: speakableText(reply, speechContext(this.store.listThreads(), assistant.id)) });
     };
     const follow = (threadId: string, event: ThreadEvent) => {
       if (threadId !== assistant.id) return;
@@ -2155,7 +2169,10 @@ export class Backend {
       clearTimeout(giveUp);
       const { ntfyTopic, ntfyToken } = this.getSettings();
       if (!ntfyTopic) return;
-      await sendNtfy(ntfyTopic, ntfyToken, { title: "Assistant", message: clip(voiceAnswer(late), VOICE_PUSH_CHARS) }, this.options.fetch).catch((err: unknown) =>
+      // The headline is the notification's first line, which is all a locked phone (or a glance) shows.
+      // Its turn has ended, so the thread's headline is this reply's (cleared for a turn that failed).
+      const title = this.store.getThread(assistant.id)?.headline?.text || "Assistant";
+      await sendNtfy(ntfyTopic, ntfyToken, { title, message: clip(voiceAnswer(late), VOICE_PUSH_CHARS) }, this.options.fetch).catch((err: unknown) =>
         console.warn(`[nimis] Couldn't send the assistant's reply to the phone: ${errorMessage(err)}`),
       );
     });
@@ -3503,11 +3520,16 @@ export class Backend {
     const reporting = record.kind === "turn-end" && own && this.workerReviews.size > 0 && this.store.getThread(threadId)?.assistant;
     const messages = reporting && this.pending.get(threadId);
     const reportTurn = messages && messages.length === 1 ? messages[0].uuid : undefined;
+    // Before the turn's end is reported, so a notification about it has its headline.
+    const rewrite = own && record.kind === "turn-end" ? this.endTurnHeadline(threadId, record.ok) : null;
     if (record.kind === "turn-end") this.onTurnEnd(threadId, record);
+    // After it, so the turn's usage isn't taken for overlapping the headline call (see usageInFlight).
+    if (rewrite) void this.writeModelHeadline(threadId, rewrite.seq, rewrite.text);
     if (record.kind === "task") this.trackTask(threadId, record);
     if (record.kind === "turn-end") this.setCompacting(threadId, false);
     // Late output from a session winding down can arrive after its thread is deleted, images and all.
     const stored = this.appendEvent(threadId, this.withSavedImages(threadId, record));
+    if (stored && own && record.kind === "reply") this.headlineReply(threadId, stored.seq, record);
     // Where the thread's code was as the turn ended, for a fork from it to start from.
     if (stored && record.kind === "turn-end" && record.ok) void this.recordTurnCommit(threadId, stored.seq);
     // Subagents (reviewers, explorers) read plenty of PRs and tickets that aren't the thread's.
@@ -3663,7 +3685,9 @@ export class Backend {
    * named while its turn runs.
    */
   private usageInFlight(provider: ProviderId, threadId: string, finishing: "turn" | "title"): boolean {
-    if (this.utilityModel().provider === provider && [...this.titling.keys()].some((id) => id !== threadId || finishing === "turn")) return true;
+    // The utility model's calls: titles, and headlines (see writeModelHeadline).
+    const utilityCalls = [...this.titling.keys(), ...this.headlineCalls.keys()];
+    if (this.utilityModel().provider === provider && utilityCalls.some((id) => id !== threadId || finishing === "turn")) return true;
     return [...this.reportingSessions].some((id) => {
       const thread = (id !== threadId || finishing === "title") && this.store.getThread(id);
       return thread && thread.provider === provider && isBusy(thread.status);
@@ -4187,6 +4211,86 @@ export class Backend {
     return Math.max(0, total - unanswered);
   }
 
+  /**
+   * Gives a reply of the thread's own agent its headline by rule, at once, so a notification about
+   * the turn it ends has it (see src/shared/headline.ts).
+   */
+  private headlineReply(threadId: string, seq: number, reply: Extract<AgentRecord, { kind: "reply" }>): void {
+    const text = replyText(reply, "\n\n").trim();
+    if (!text) return;
+    this.turnReply.set(threadId, { seq, text });
+    // A reply with no prose (a table, a code block) has no headline by rule, but it's still the
+    // latest: nothing said before it stands in for it. The model may still write one.
+    if (this.store.setHeadline(threadId, { seq, text: replyHeadline(text), source: "rule" })) this.emitThread(threadId);
+  }
+
+  /**
+   * A turn of the thread's own agent ended. One that finished on its own keeps its last reply's
+   * headline, which the model may rewrite. Any other (stopped or failed: its last words were on the
+   * way somewhere), or one with no reply, clears it, so nothing shows words from before it or a
+   * passing remark as where the thread got to. Returns the reply whose headline the model may rewrite.
+   */
+  private endTurnHeadline(threadId: string, ok: boolean): { seq: number; text: string } | null {
+    const reply = this.turnReply.get(threadId);
+    if (reply && ok) {
+      this.turnReply.delete(threadId);
+      // An earlier turn's model headline, still being written, is out of date.
+      this.cancelHeadline(threadId);
+      return reply;
+    }
+    this.dropTurnHeadline(threadId);
+    return null;
+  }
+
+  /** The turn in progress ended without finishing on its own: the thread has no headline until the next. */
+  private dropTurnHeadline(threadId: string): void {
+    this.turnReply.delete(threadId);
+    this.cancelHeadline(threadId);
+    if (this.store.clearHeadline(threadId)) this.emitThread(threadId);
+  }
+
+  /**
+   * Has the utility model rewrite the headline of the assistant's reply at `seq`, the last of a turn
+   * that finished, when Settings.modelHeadlines is on. The rule's headline stays until it's ready, and
+   * whenever the call fails; a later reply's headline is never replaced by this one's.
+   */
+  private async writeModelHeadline(threadId: string, seq: number, text: string): Promise<void> {
+    const thread = this.store.getThread(threadId);
+    const utility = this.utilityModel();
+    if (!thread?.assistant || !this.getSettings().modelHeadlines || !this.titler.complete || this.quitting || this.stopped(utility.provider)) return;
+    const abort = new AbortController();
+    this.headlineCalls.set(threadId, abort);
+    try {
+      let answer: TitleReply;
+      try {
+        answer = await this.titler.complete(HEADLINE_PROMPT, headlineInput(text), abort.signal, utility);
+      } catch (err) {
+        // A call that failed or was cancelled may still have used some of the plan.
+        this.countTitleCost(threadId, utility.provider, null);
+        if (!abort.signal.aborted) console.warn(`[nimis] Couldn't write a headline for the assistant's reply: ${errorMessage(err)}`);
+        return;
+      }
+      this.countTitleCost(threadId, utility.provider, answer.costUsd);
+      const headline = readHeadline(answer.text);
+      if (abort.signal.aborted || !headline) return;
+      // Only over its own reply's headline: never one cleared since, or a later reply's.
+      if (this.store.replaceHeadline(threadId, { seq, text: headline, source: "model" })) this.emitThread(threadId);
+    } finally {
+      if (this.headlineCalls.get(threadId) === abort) this.headlineCalls.delete(threadId);
+    }
+  }
+
+  /** Cancels the model headline being written for the thread, if one is. */
+  private cancelHeadline(threadId: string): void {
+    this.headlineCalls.get(threadId)?.abort();
+    this.headlineCalls.delete(threadId);
+  }
+
+  private cancelAllHeadlines(): void {
+    for (const abort of this.headlineCalls.values()) abort.abort();
+    this.headlineCalls.clear();
+  }
+
   private cancelTitling(threadId: string, keepBranchName = false): void {
     this.retitleAfter.delete(threadId);
     // The branch follows a name the user sets, and a deleted or settled thread needs none.
@@ -4598,6 +4702,8 @@ export class Backend {
   private async deleteThreadNow(threadId: string, removeWorktreeToo: boolean): Promise<{ keptBranch: string | null }> {
     // A thread on its way out needs no name, and a worktree waiting for one shouldn't hold up the delete.
     this.cancelTitling(threadId);
+    this.cancelHeadline(threadId);
+    this.turnReply.delete(threadId);
     // Stop setup first, so it can't create a worktree or write events after this returns.
     await this.cancelSetup(threadId);
     const thread = this.mustThread(threadId);
@@ -5175,10 +5281,11 @@ export class Backend {
       setup.abort.abort();
     }
     for (const id of [...this.runners.keys()]) this.stopRunner(id);
-    // Cancelled title calls never report their cost.
+    // Cancelled title and headline calls never report their cost.
     const utility = this.utilityModel().provider;
-    if (this.titling.size && this.usage[utility]) this.turnCutOff(utility);
+    if ((this.titling.size || this.headlineCalls.size) && this.usage[utility]) this.turnCutOff(utility);
     for (const { abort } of this.titling.values()) abort.abort();
+    this.cancelAllHeadlines();
     this.retitleAfter.clear();
     // A clean quit: whatever was resumed automatically can be resumed again at the next start.
     this.autoResumed.clear();
