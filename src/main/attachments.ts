@@ -2,6 +2,8 @@
 // message with attachments into what the session is sent.
 
 import { type AttachmentInput, base64Bytes, MAX_ATTACHMENTS, MAX_INLINE_UPLOAD_BYTES, type MessageAttachment } from "@shared/types";
+import { rmSync } from "node:fs";
+import { dirname } from "node:path";
 import type { ImageFiles } from "./images";
 import type { AgentInput } from "./runner";
 
@@ -47,9 +49,12 @@ export function saveAttachments(images: ImageFiles | null, threadId: string, inp
   if (inputs.length > MAX_ATTACHMENTS) throw new Error(`A message can have at most ${MAX_ATTACHMENTS} attachments.`);
   if (!images) throw new Error("Attachments can't be saved here.");
   // Checked before anything is written, so a refused message leaves nothing behind.
+  const staged = new Set<string>();
   const uploads = inputs.map((input) => {
     if (input?.kind === "staged") {
       if (typeof input.name !== "string" || !images.uploadReady(input.upload)) throw new Error(`${typeof input.name === "string" && input.name ? input.name : "A file"} didn't finish uploading. Attach it again.`);
+      if (staged.has(input.upload)) throw new Error("The same upload is attached twice.");
+      staged.add(input.upload);
       return input;
     }
     if (input?.kind !== "upload") {
@@ -66,15 +71,10 @@ export function saveAttachments(images: ImageFiles | null, threadId: string, inp
   });
   // Images the message keeps count against what it can send as images, then new ones in order.
   let imageBudget = MAX_MESSAGE_IMAGES_BASE64 - uploads.reduce((n, a) => n + (a.kind === "image" ? images.base64Length(threadId, a.file) : 0), 0);
-  return uploads.map((input): MessageAttachment => {
-    if (input.kind === "staged") {
-      const name = input.name.trim() || "file";
-      try {
-        return { kind: "file", name, ...images.takeUpload(threadId, input.upload, name) };
-      } catch (err) {
-        throw new Error(`Couldn't save ${name}: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
+  const saved = uploads.map((input): MessageAttachment | null => {
+    // Staged uploads are taken last (below), so if saving another attachment fails they're still
+    // uploads, for the composer to delete, not files left in the thread's folder.
+    if (input.kind === "staged") return null;
     if (input.kind !== "upload") return input;
     const name = input.name.trim() || "file";
     // Whatever type it was given: a picture goes as one by what its bytes are, and anything else as a file.
@@ -92,6 +92,24 @@ export function saveAttachments(images: ImageFiles | null, threadId: string, inp
       throw new Error(`Couldn't save ${name}: ${err instanceof Error ? err.message : String(err)}`);
     }
   });
+  const taken: string[] = [];
+  try {
+    return uploads.map((input, i): MessageAttachment => {
+      if (input.kind !== "staged") return saved[i]!;
+      const name = input.name.trim() || "file";
+      try {
+        const file = images.takeUpload(threadId, input.upload, name);
+        taken.push(file.path);
+        return { kind: "file", name, ...file };
+      } catch (err) {
+        throw new Error(`Couldn't save ${name}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
+  } catch (err) {
+    // Nothing will refer to the ones already moved.
+    for (const path of taken) rmSync(dirname(path), { recursive: true, force: true });
+    throw err;
+  }
 }
 
 function sameAttachment(a: MessageAttachment, b: unknown): boolean {

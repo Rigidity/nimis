@@ -139,6 +139,22 @@ describe("staged uploads", () => {
     expect(() => saveAttachments(files, "t2", [{ kind: "staged", name: "again.log", upload: id, size: 6 }])).toThrow(/didn't finish uploading/);
   });
 
+  it("leaves an upload to attach again when another attachment can't be saved, and refuses one listed twice", () => {
+    const { dir, images: files } = images();
+    const id = stage(files, "big");
+    vi.spyOn(files, "saveFile").mockImplementation(() => {
+      throw new Error("ENOSPC");
+    });
+    expect(() => saveAttachments(files, "t1", [{ kind: "staged", name: "big.log", upload: id, size: 3 }, text("small.txt", "x")])).toThrow(/ENOSPC/);
+    expect(files.uploadReady(id)).toBe(true);
+    expect(existsSync(join(dir, "t1", "files", id))).toBe(false);
+    vi.restoreAllMocks();
+    expect(() => saveAttachments(files, "t1", [{ kind: "staged", name: "a", upload: id, size: 3 }, { kind: "staged", name: "b", upload: id, size: 3 }])).toThrow(/attached twice/);
+    expect(files.uploadReady(id)).toBe(true);
+    // In order, whichever were saved first.
+    expect(saveAttachments(files, "t1", [{ kind: "staged", name: "big.log", upload: id, size: 3 }, text("small.txt", "x")]).map((a) => a.name)).toEqual(["big.log", "small.txt"]);
+  });
+
   it("attaches an empty file", () => {
     const { images: files } = images();
     const [file] = saveAttachments(files, "t1", [{ kind: "staged", name: "empty", upload: stage(files, ""), size: 0 }]);

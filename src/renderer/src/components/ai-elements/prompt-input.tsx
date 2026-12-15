@@ -434,7 +434,8 @@ export const PromptInputActionAddAttachments = ({
 
 export type PromptInputMessage = {
   text: string;
-  files: FileUIPart[];
+  // nimis: with the file itself, for its contents to be read a piece at a time.
+  files: (FileUIPart & { source?: File })[];
 };
 
 export type PromptInputProps = Omit<
@@ -713,16 +714,16 @@ export const PromptInput = ({
       form.reset();
     }
 
-    // nimis: files are handed over with their blob: URLs, which stay good until the submit finishes
-    // and removes them, rather than read into data: URLs, so a big one is never held in memory whole
-    // (see sendWithComposerFiles). Only the files sent are removed: sending a big one takes a while,
+    // nimis: files are handed over as they are (with their blob: URLs, which stay good until the
+    // submit finishes and removes them), rather than read into data: URLs, so a big one is never held
+    // in memory whole (see sendWithComposerFiles). Only the files sent are removed: sending a big one takes a while,
     // and one pasted in meanwhile stays for the next message.
     const sentIds = files.map((f) => f.id);
     const clearSent = () => {
       for (const id of sentIds) remove(id);
     };
-    Promise.resolve(files.map(({ id: _id, source: _source, ...item }) => item))
-      .then((convertedFiles: FileUIPart[]) => {
+    Promise.resolve(files.map(({ id: _id, ...item }) => item))
+      .then((convertedFiles: PromptInputMessage["files"]) => {
         try {
           const result = onSubmit({ text, files: convertedFiles }, event);
 

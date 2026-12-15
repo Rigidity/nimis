@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import { ATTACHMENT_LIMIT_TEXT, type AttachmentUpload, isShownImageType, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS } from "@shared/types";
 import { Progress } from "@/components/ui/progress";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { PromptInputButton, PromptInputHeader, type PromptInputProps, usePromptInputAttachments } from "@/components/ai-elements/prompt-input";
+import { PromptInputButton, PromptInputHeader, type PromptInputMessage, type PromptInputProps, usePromptInputAttachments } from "@/components/ai-elements/prompt-input";
 import { fileSize, type PendingFile, pendingUploads, sendWithUploads, type UploadProgress } from "./attachmentFiles";
 import { AttachedFile, RemoveButton } from "./Attachments";
 import { ImageLightbox, Thumbnail } from "./ToolImages";
@@ -25,17 +25,18 @@ export const COMPOSER_ATTACHMENT_PROPS = {
  * files copied in pieces, reporting how far it's got, and images too big to send as images scaled
  * down unless Settings.resizeImages is off. If sending fails, the copied files are deleted.
  */
-export function sendWithComposerFiles<T>(files: FileUIPart[], onProgress: (progress: UploadProgress) => void, send: (uploads: AttachmentUpload[]) => Promise<T>): Promise<T> {
+export function sendWithComposerFiles<T>(files: PromptInputMessage["files"], onProgress: (progress: UploadProgress) => void, send: (uploads: AttachmentUpload[]) => Promise<T>): Promise<T> {
   return sendWithUploads(
     window.nimis,
     async () => {
       // Nothing copied yet: reading files and resizing images can take a moment.
       if (files.length) onProgress({ sent: 0, total: 0 });
+      // The file itself, read a piece at a time; its URL only when there's no file, which reads it whole.
       const pending = await Promise.all(
         files.map(async (f): Promise<PendingFile> => {
           const name = f.filename || "file";
           try {
-            return { blob: await (await fetch(f.url)).blob(), name, mediaType: f.mediaType || "" };
+            return { blob: f.source ?? (await (await fetch(f.url)).blob()), name, mediaType: f.mediaType || "" };
           } catch {
             throw new Error(`Couldn't read ${name}.`);
           }

@@ -294,24 +294,34 @@ function QueueEditor({
       cancelStaged(window.nimis, copied.current.splice(0));
     };
   }, []);
+  /** Bytes files still being read may send inline, so files added meanwhile count them too. */
+  const reserved = useRef(0);
   const add = (files: File[]) => {
     if (!files.length) return;
     const fitting = files.filter((f) => f.size <= MAX_ATTACHMENT_BYTES);
     if (fitting.length < files.length) toast.error(ATTACHMENT_LIMIT_TEXT.size);
     setReading((n) => n + 1);
     const pending = fitting.map((f) => ({ blob: f, name: f.name, mediaType: f.type }));
-    void pendingUploads(pending, { api: window.nimis, inlineBytes: inlineBytesOf(attachments) }).finally(() => setReading((n) => n - 1)).then(
-      (uploads) => {
-        // Closed while they were copied: nothing will save them.
-        if (!open.current) return cancelStaged(window.nimis, uploads);
-        for (const u of uploads) if (u.kind === "staged") copied.current.push(u.upload);
-        onAttachmentsChange((current) => {
-          if (current.length + uploads.length > MAX_ATTACHMENTS) toast.error(ATTACHMENT_LIMIT_TEXT.count);
-          return [...current, ...uploads].slice(0, MAX_ATTACHMENTS);
-        });
-      },
-      (err: unknown) => toast.error(err instanceof Error ? err.message : String(err)),
-    );
+    const reserving = fitting.reduce((n, f) => n + f.size, 0);
+    const inlineBytes = inlineBytesOf(attachments) + reserved.current;
+    reserved.current += reserving;
+    void pendingUploads(pending, { api: window.nimis, inlineBytes })
+      .finally(() => {
+        reserved.current -= reserving;
+        setReading((n) => n - 1);
+      })
+      .then(
+        (uploads) => {
+          // Closed while they were copied: nothing will save them.
+          if (!open.current) return cancelStaged(window.nimis, uploads);
+          for (const u of uploads) if (u.kind === "staged") copied.current.push(u.upload);
+          onAttachmentsChange((current) => {
+            if (current.length + uploads.length > MAX_ATTACHMENTS) toast.error(ATTACHMENT_LIMIT_TEXT.count);
+            return [...current, ...uploads].slice(0, MAX_ATTACHMENTS);
+          });
+        },
+        (err: unknown) => toast.error(err instanceof Error ? err.message : String(err)),
+      );
   };
   const remove = (index: number) => {
     const removed = attachments[index];
