@@ -2627,8 +2627,14 @@ function RenameOpenThreadsButton() {
   );
 }
 
-const projectEdits = new Map<string, Autosave<Project>>();
+/** CLEANUP_DELAYS for a select, plus the current delay when it was set outside them (through the API), so it's still shown. */
+function delayOptions(hours: number): { value: number; label: string }[] {
+  if (CLEANUP_DELAYS.some((d) => d.value === hours)) return CLEANUP_DELAYS;
+  // The cleanup delay may be any positive number of hours, not only whole minutes.
+  return [...CLEANUP_DELAYS, { value: hours, label: Number.isInteger(hours * 60) ? snoozeLabel(hours * 60) : `${hours} hours` }];
+}
 
+const projectEdits = new Map<string, Autosave<Project>>();
 
 function ProjectSettings({
   syncProject,
@@ -3002,11 +3008,7 @@ function SettingsView({
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      {(CLEANUP_DELAYS.some((d) => d.value === draft.cleanUpSettledAfterHours)
-                        ? CLEANUP_DELAYS
-                        : // A delay set outside these options (through the API) is still shown, in hours.
-                          [...CLEANUP_DELAYS, { value: draft.cleanUpSettledAfterHours, label: `${draft.cleanUpSettledAfterHours} hours` }]
-                      ).map((d) => (
+                      {delayOptions(draft.cleanUpSettledAfterHours).map((d) => (
                         <SelectItem key={d.value} value={String(d.value)}>
                           After {d.label}
                         </SelectItem>
@@ -3026,11 +3028,7 @@ function SettingsView({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {(CLEANUP_DELAYS.some((d) => d.value === draft.suggestSettlingAfterHours)
-                      ? CLEANUP_DELAYS
-                      : // A length set outside these options (through the API) is still shown.
-                        [...CLEANUP_DELAYS, { value: draft.suggestSettlingAfterHours, label: snoozeLabel(draft.suggestSettlingAfterHours * 60) }]
-                    ).map((d) => (
+                    {delayOptions(draft.suggestSettlingAfterHours).map((d) => (
                       <SelectItem key={d.value} value={String(d.value)}>
                         After {d.label}
                       </SelectItem>
