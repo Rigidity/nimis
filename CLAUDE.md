@@ -4,18 +4,28 @@ An Electron + React desktop orchestrator for Claude Code. README.md covers the f
 
 ## Testing UI changes
 
-Don't launch the Electron app (`npm run dev`, `npm start` or `electron` directly) to check your work: it opens windows on the user's desktop. Use the browser sandbox instead:
+Use the [browser sandbox](src/sandbox/README.md). Never launch or relaunch Electron to check work on the user's desktop.
 
-1. Start `npm run sandbox:fake` in the background. Use `npm run sandbox` only when the change depends on real Claude Code behavior, because it spends tokens.
-2. Drive the URL it prints (`http://127.0.0.1:4791`, or the next free port when another sandbox holds that one) with an agent browser. If it says the data folder is in use, another sandbox from this checkout is running: use its URL, or start one with its own folder: `npm run sandbox:fake -- --dir .sandbox-<name>`. The fake agent's trigger words (`tool`, `tools`, `question`, `agent`, `background`, `slow`, `fail`, `apierror`, `crash`, `long`, `essay`, `codeonly`, `silent`) are listed in the [browser sandbox guide](src/sandbox/README.md).
-3. Restart the sandbox after changing anything under `src/main` or `src/sandbox`. Renderer changes hot-reload.
-4. Stop the sandbox and close your browser tab when you're done. Stop it by the port it printed (`lsof -ti tcp:<port> -sTCP:LISTEN | xargs kill`; with several sandboxes running, 4791 may be another checkout's) or by the PID you started; never with `pkill -f` or `killall` on a word like `sandbox`, `electron` or `vite`. `pkill -f` matches the whole command line, and every Chromium-based app the user has open (VS Code, Chrome, 1Password, Docker Desktop...) runs helpers with `--enable-sandbox` on theirs, so `pkill -f sandbox` kills them all.
+**Screenshots and visual review** (including local checks, before/after comparisons and review fixes) require real application data and models through normal app paths. This rule leaves unit tests, mocks, fixtures and nonvisual checks alone. Keep using `npm run sandbox:fake` for scripted functional checks in a separate folder.
+
+1. From the checkout being reviewed, start a fresh sandbox for each revision. Check that startup prints `agent: real Claude Code` and your temporary data path. Open the printed loopback URL in a clean browser context.
+
+   ```sh
+   review_dir=$(mktemp -d) && NIMIS_FAKE_AGENT=0 npm run sandbox -- --dir "$review_dir"
+   ```
+
+2. Use the disposable local demo repository. Never open or copy the user's database, sessions or projects. The folder isolates sandbox state, but tools can still use host credentials and settings. Keep remote access off. Avoid live integrations, pushes, notifications, scheduled work and destructive actions.
+3. Drive the UI so the normal backend and store produce the state. For example, inspect Settings without sending a message. For generated content, use the actual provider and model being reviewed, including utility models where relevant. Only run authorized sessions within budget (even naming can spend tokens). Use a short, non-sensitive prompt in a mode that asks before tools and decline unnecessary actions.
+4. Inspect the rendered page and capture it with the outer browser. The sandbox's own browser tools use a stand-in even in real mode and return placeholder screenshots. Never stage evidence with scripted triggers, fixtures, mock responses, database edits, injected events or DOM changes. Inspect images locally for secrets, private text, paths and account details before saving to git or sharing. Recapture safely or omit unsafe images.
+5. Record the revision, flow, model if used and states actually seen. If credentials, cost, safety or host limitations prevent coverage, name each missing state and why in the PR and report. Distinguish code inspection and scripted checks from visual verification. Never substitute synthetic evidence.
+
+For either sandbox mode, restart after changing `src/main` or `src/sandbox`. Renderer changes hot-reload. Close the tab and stop only your own server by PID or Ctrl-C. Never use broad `pkill` or `killall` matches. Remove only temporary data you created after shutdown.
 
 ## Screenshots in PRs
 
-A PR that changes what the UI looks like or how it behaves (anything under `src/renderer` that shows up on screen) must have screenshots in its description, so the reviewer can see the change without checking out the branch. Refactors with no visible effect don't need them; say so in the description instead.
+A PR that changes what the UI looks like or how it behaves (anything under `src/renderer` that shows up on screen) must include screenshots of safely reachable states and disclose any gaps in its description, so the reviewer can see the change without checking out the branch. Refactors with no visible effect don't need them; say so in the description instead.
 
-- Take them in the browser sandbox while you test, with the fake agent, at a realistic window size. Show each changed screen or state (an open menu, an error, an empty state), not only the default view. For changes to existing UI, add a before shot from `origin/main` next to the after shot. For styling changes, show both light and dark (toggle the `dark` class on `<html>`).
+- Follow the real sandbox procedure above at a realistic window size. Show each changed screen or state (an open menu, an error, an empty state), not only the default view. For changes to existing UI, add a before shot from `origin/main` next to the after shot. For styling changes, show both light and dark (use browser emulation of `prefers-color-scheme`).
 - Crop or size them so the change is easy to find, and give each one a short caption saying what it shows.
 - GitHub has no API for attaching images, and the repo is private, so commit them to an orphan branch named after the PR branch with a `-screenshots` suffix, keeping them out of the PR's own history:
 
