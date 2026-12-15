@@ -191,30 +191,15 @@ const TRACKED_WORK = `CREATE TABLE tracked_work (
    DELETE FROM settings WHERE key IN ('assistantGoal.v1', 'assistantGoalProposal.v1', 'goalGrant.v1', 'revokedGoalGrant.v1',
      'assistantGoalStop.v1', 'goalQueueHolds.v1', 'goalWorkerStops.v1');`;
 
-/** Schema migrations, in order. Append new ones; never edit one that has shipped. */
 /**
  * Assistant goals started their workers with a placeholder title ("Issue #12", "Beads <id>" or the
- * start of a task) passed as the user's own title, which turned automatic naming off for them. This
- * hands naming back for workers still showing exactly the placeholder their goal gave them, known by
- * the assignment the goal sent as their first message. Renaming never stores the title a thread
- * already has, so one still showing its placeholder wasn't renamed by the user.
+ * start of a task) passed as the user's own title, which turned automatic naming off for them. Its
+ * data step, releaseGoalPlaceholderTitles, hands naming back to workers still showing exactly that
+ * placeholder. Part of a shipped migration once released: don't edit.
  */
-export const RELEASE_GOAL_PLACEHOLDER_TITLES = `UPDATE threads SET title_source = 'prompt', titled_at_turn = 0
-   WHERE title_source = 'user' AND assistant = 0 AND parent_id IS NOT NULL
-     AND EXISTS (
-       SELECT 1 FROM (
-         SELECT json_extract(e.json, '$.text') AS text FROM events e
-         WHERE e.thread_id = threads.id AND json_extract(e.json, '$.kind') = 'user'
-         ORDER BY e.seq LIMIT 1
-       ) AS first
-       WHERE (substr(first.text, 1, 13) = 'Work only on ' AND substr(threads.title, 1, 7) = 'Issue #'
-               AND instr(first.text, '#' || substr(threads.title, 8) || ' in this repository.') > 0)
-          OR (threads.bead_id IS NOT NULL AND threads.title = 'Beads ' || threads.bead_id
-               AND instr(first.text, 'Your only assignment is Beads task ' || threads.bead_id || '. ') = 1)
-          OR (substr(first.text, 1, 9) = 'Outcome: ' AND threads.title <> ''
-               AND instr(first.text, char(10) || 'Your only assignment: ' || threads.title) > 0)
-     );`;
+export const RELEASE_GOAL_PLACEHOLDER_TITLES = `-- Goal placeholder titles, v1 (data step: releaseGoalPlaceholderTitles)`;
 
+/** Schema migrations, in order. Append new ones; never edit one that has shipped. */
 export const MIGRATIONS = [
   `CREATE TABLE projects (
      id TEXT PRIMARY KEY,
@@ -667,6 +652,46 @@ export function dismissIncidentalReviews(db: DatabaseSync): void {
 }
 
 /**
+ * The placeholder title the goal launcher gave a worker, worked out from the assignment it sent as the
+ * worker's first message (goals.ts's assignment, in each shape it shipped in), or null for a message
+ * that isn't one. Frozen as the launcher was: "Issue #<n>", "Beads <id>", or the first 80 characters
+ * of a general task, trimmed as createThread trimmed a title.
+ */
+export function goalPlaceholderTitle(firstMessage: string): string | null {
+  const issue = /^Work only on [^\s#]*#(\d+) in this repository\./.exec(firstMessage);
+  if (issue) return `Issue #${issue[1]}`;
+  const bead = /^Your only assignment is Beads task (.+?)\. Read it with show_bead\./.exec(firstMessage);
+  if (bead) return `Beads ${bead[1]}`.trim();
+  const general = /^Outcome: [\s\S]*?\nYour only assignment: ([\s\S]*?)\n(?:Builds on verified prerequisite work: |Constraints: )/.exec(firstMessage);
+  if (general) return general[1].slice(0, 80).trim() || null;
+  return null;
+}
+
+/**
+ * RELEASE_GOAL_PLACEHOLDER_TITLES's data step: gives a goal worker (a thread another thread started,
+ * not the assistant) whose title counts as the user's back to automatic naming, if its title is still
+ * exactly the placeholder its assignment gave it. Renaming never stores the title a thread already
+ * has, so a worker still showing its placeholder wasn't renamed by the user; any other title stays.
+ */
+export function releaseGoalPlaceholderTitles(db: DatabaseSync): void {
+  const candidates = db.prepare("SELECT id, title FROM threads WHERE title_source = 'user' AND assistant = 0 AND parent_id IS NOT NULL").all() as Row[];
+  const firstMessage = db.prepare(
+    `SELECT json FROM events WHERE thread_id = ? AND json_valid(json) AND json_extract(json, '$.kind') = 'user' ORDER BY seq LIMIT 1`,
+  );
+  const release = db.prepare("UPDATE threads SET title_source = 'prompt', titled_at_turn = 0 WHERE id = ?");
+  for (const thread of candidates) {
+    const row = firstMessage.get(thread.id as string) as Row | undefined;
+    let text: unknown = null;
+    try {
+      text = row ? JSON.parse(row.json as string).text : null;
+    } catch {
+      // A message that can't be read isn't an assignment.
+    }
+    if (typeof text === "string" && goalPlaceholderTitle(text) === thread.title) release.run(thread.id as string);
+  }
+}
+
+/**
  * Migrations that rewrite data as well, which SQL alone can't: by the migration's SQL, the step run
  * after it in the same transaction. The database is copied beside itself first (see Store), since
  * the rewrite can't be undone.
@@ -675,6 +700,7 @@ const DATA_STEPS = new Map<string, (db: DatabaseSync) => void>([
   [NEUTRAL_EVENTS, neutralizeEvents],
   [DISMISS_INCIDENTAL_REVIEWS, dismissIncidentalReviews],
   [TRACKED_WORK, () => {}],
+  [RELEASE_GOAL_PLACEHOLDER_TITLES, releaseGoalPlaceholderTitles],
 ]);
 
 /** How many of the most recent matching messages a search looks at. */

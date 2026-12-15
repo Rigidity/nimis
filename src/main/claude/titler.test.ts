@@ -36,6 +36,7 @@ describe("ClaudeTitler", () => {
       lookups: [],
       todos: [],
       otherTools: [],
+      implementing: [],
     };
     const reply = await new ClaudeTitler().generate(context, new AbortController().signal, { model: "claude-haiku-5-5" });
     expect(reply.text).toBe("NAME: Named\nBRANCH: named");

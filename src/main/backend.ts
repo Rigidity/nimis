@@ -4169,7 +4169,7 @@ export class Backend {
     }
     const turns = this.completedTurns(thread);
     // A changed scope is checked once a turn has shown what the new work is.
-    if (!titleDue(thread, turns) && !(this.scopeChanged.has(threadId) && turns > 0 && thread.titleSource !== "user")) return Promise.resolve();
+    if (!titleDue(thread, turns) && !(this.scopeChanged.has(threadId) && turns > 0)) return Promise.resolve();
     return this.retitle(threadId, false).then(
       () => {},
       (err) => console.warn(`[nimis] Couldn't name thread ${threadId}: ${errorMessage(err)}`),

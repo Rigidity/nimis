@@ -104,6 +104,16 @@ describe("renderTitlePrompt", () => {
     expect(fresh).not.toContain("KEEP");
     expect(fresh).not.toContain("<files_changed>");
     expect(renderTitlePrompt({ ...base, allowKeep: true })).toContain('currently named "Current"');
+    expect(fresh).not.toContain("<implementing>");
+  });
+
+  it("lists the work the thread implements, not what it only reviews", () => {
+    const link = (ref: string, role: "implementing" | "reviewing", title: string | null) =>
+      ({ id: ref, threadId: thread.id, kind: "github-pr", ref, url: null, role, source: "auto", title, state: "open", pr: null, createdAt: 0, updatedAt: 0 }) as Thread["links"][number];
+    const linked = { ...thread, links: [link("o/r#6", "implementing", "Fix the login loop"), link("o/r#5", "reviewing", "Other"), link("o/r#7", "implementing", null)] };
+    const ctx = buildTitleContext(linked, "nimis", stored([user("hello")]), true, 4);
+    expect(ctx.implementing).toEqual(["o/r#6: Fix the login loop", "o/r#7"]);
+    expect(renderTitlePrompt(ctx)).toContain("<implementing>\n- o/r#6: Fix the login loop\n- o/r#7\n</implementing>");
   });
 });
 

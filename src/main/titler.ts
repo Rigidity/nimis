@@ -40,6 +40,8 @@ export interface TitleContext {
   todos: { content: string; status: string }[];
   /** Other tools used (MCP tools, for example), by name. */
   otherTools: string[];
+  /** The issues, PRs and tickets the thread implements, like a PR it opened: "ref: title". */
+  implementing: string[];
 }
 
 /** The title model's raw reply, which parseTitleReply turns into a title, and what the call cost. */
@@ -186,6 +188,7 @@ export function buildTitleContext(
     lookups: [],
     todos: [],
     otherTools: [],
+    implementing: (thread.links ?? []).filter((l) => l.role === "implementing").map((l) => (l.title ? `${l.ref}: ${l.title}` : l.ref)),
   };
 
   /** Every entry after the first message; trimmed to the budget below. */
@@ -285,6 +288,7 @@ export function renderTitlePrompt(ctx: TitleContext): string {
   if (ctx.tasks.length) section("subagent_tasks", list(ctx.tasks));
   if (ctx.lookups.length) section("searches", list(ctx.lookups));
   if (ctx.otherTools.length) section("other_tools_used", ctx.otherTools.join(", "));
+  if (ctx.implementing.length) section("implementing", list(ctx.implementing));
 
   parts.push(
     ctx.allowKeep
