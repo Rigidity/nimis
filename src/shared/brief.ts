@@ -17,25 +17,30 @@ export function replyBrief(full: string, headline?: string, context?: SpeechCont
   // Keep each prompt and its list together by occurrence. An option may
   // itself sound like an instruction, or two lists may use the same prompt.
   const parts = blocks.flatMap(({ text, depth }) => text.split(SENTENCE_END).map((line) => ({ line, depth })));
-  const lines = parts.map((part) => part.line);
   const urgent: string[] = [];
   const requests: string[] = [];
-  const other: string[] = [];
+  const lines: string[] = [];
   for (let i = 0; i < parts.length; i++) {
     const { line, depth } = parts[i]!;
     const hasOptions = (parts[i + 1]?.depth ?? 0) > depth;
     const label = /^(?:blockers?|urgent|action required|blocking issue|decision (?:needed|required))[.:]?$/i.test(line);
-    const action = PRIORITY.test(line) && (!label || hasOptions) && !/\b(?:no blockers?|not blocked)\b/i.test(line);
+    const followsDecision = i > 0 && parts[i - 1]!.depth === depth && /^decision (?:needed|required)[.:]?$/i.test(parts[i - 1]!.line);
+    const action = followsDecision || (PRIORITY.test(line) && (!label || hasOptions) && !/\b(?:no blockers?|not blocked)\b/i.test(line));
     if (!action && !/[?？؟]/.test(line)) {
-      other.push(line);
+      lines.push(line);
       continue;
     }
     const group = /\b(?:urgent|blockers?|blocked|blocking issue)\b/i.test(line) && action ? urgent : requests;
     group.push(line);
+    const next = parts[i + 1];
+    if (next?.depth === depth && /^(?:options|choices)[.:]?$/i.test(next.line) && (parts[i + 2]?.depth ?? 0) > depth) {
+      group.push(next.line);
+      i++;
+    }
     while ((parts[i + 1]?.depth ?? 0) > depth) group.push(parts[++i]!.line);
   }
   const required = [...urgent, ...requests];
-  if (required.length) return { ...base, required, brief: required.join("\n"), rest: other.join("\n") };
+  if (required.length) return { ...base, required, brief: required.join("\n"), rest: lines.join("\n") };
 
   const lead = headline || replyHeadline(root);
   // A table can have rows to say but no headline. A rewritten model headline may

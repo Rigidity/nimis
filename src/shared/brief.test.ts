@@ -69,3 +69,8 @@ it("keeps repeated prompts and option text in order even when an option sounds l
   const { required } = replyBrief(detail + "\n\nWhich target?\n- Deploy to London\n- Choose Sydney for lower cost\n\nWhich target?\n- Oslo\n- Paris");
   expect(required).toEqual(["Which target?", "Deploy to London.", "Choose Sydney for lower cost.", "Which target?", "Oslo.", "Paris."]);
 });
+
+it("preserves a decision paragraph and a question with a separate options label", () => {
+  expect(replyBrief(detail + "\n\n## Decision needed\nPick London or Sydney before I proceed.").required).toContain("Pick London or Sydney before I proceed.");
+  expect(replyBrief(detail + "\n\nWhich region?\n\nOptions:\n- London\n- Sydney").required).toEqual(["Which region?", "Options:", "London.", "Sydney."]);
+});

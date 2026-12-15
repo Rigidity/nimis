@@ -1010,7 +1010,7 @@ describe("model-written speech", () => {
     try {
       let resolve!: (text: string) => void;
       const model = new Promise<string>((done) => (resolve = done));
-      const { conversation: c, spoken } = setup({ brief: () => model }, true, undefined, true);
+      const { conversation: c, spoken, output } = setup({ brief: () => model }, true, undefined, true);
       await c.start();
       c.onEvent(reply(long), 12);
       expect(c.status).toBe("thinking");
@@ -1019,10 +1019,53 @@ describe("model-written speech", () => {
       resolve("Late answer.");
       await vi.advanceTimersByTimeAsync(1);
       expect(spoken).toHaveLength(1);
+      output.finish();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(c.more()).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      while (output.busy) {
+        output.finish();
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      expect(
+        output.played
+          .slice(1)
+          .map((w) => w.slice(4))
+          .join(" "),
+      ).toBe(long.trim());
       c.stop();
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("keeps speech ordered when two model answers arrive in reverse", async () => {
+    const pending = new Map<number, (text: string) => void>();
+    const { conversation: c, output } = setup({ brief: (seq) => new Promise((resolve) => pending.set(seq, resolve)) }, true, undefined, true);
+    await c.start();
+    c.onEvent(reply(long + "Should I deploy?"), 12);
+    c.onEvent(reply(long), 13);
+    pending.get(13)!("The build is green.");
+    pending.get(12)!("Should I deploy? This is late.");
+    await flush();
+    while (output.busy) {
+      output.finish();
+      await flush();
+    }
+    expect(output.played).toEqual(["wav:Should I deploy?", "wav:The build is green."]);
+    expect(c.more()).toBe(true);
+    await flush();
+    while (output.busy) {
+      output.finish();
+      await flush();
+    }
+    expect(
+      output.played
+        .slice(2)
+        .map((w) => w.slice(4))
+        .join(" "),
+    ).toBe(long.trim());
+    c.stop();
   });
 
   it.each(["barge", "stop", "message", "more"])("discards pending speech after %s", async (action) => {
