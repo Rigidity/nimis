@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
@@ -414,6 +415,9 @@ describe("modes the user grants tracked work", () => {
     const grant = t.item(b.id).grant!;
     t.backend.endWorkGrant(grant.id);
     expect(t.store.getGrant(grant.id)).toMatchObject({ endReason: "the user ended it in Settings" });
+    // The assistant hears, since its session still has the message that granted it.
+    await waitFor(() => t.userTexts(t.assistant.id).some((text) => text.includes(`ended the ship mode on tracked work ${b.id}`))
+      && t.statusOf(t.assistant.id) === "idle", "end note");
     await t.ask("grant walkthrough");
     const last = t.item(b.id).grant!;
     await t.backend.startNewSession(t.assistant.id);
@@ -515,7 +519,11 @@ describe("modes the user grants tracked work", () => {
     t.store.rotateAssistant(t.assistant.id, thread.sessionId!, end, "the seed");
     t.backend["afterCompaction"](t.assistant.id, end);
     expect(t.store.continuity(t.assistant.id)).toMatchObject({ pending: true, summary: "the seed" });
-    await t.ask("after the seed");
+    // The turn carrying it compacts: a note quoting that turn's message takes its place, still pending.
+    await t.ask("hold it after all, autocompact");
+    expect(t.store.continuity(t.assistant.id)).toMatchObject({ pending: true, kind: "compaction", summary: expect.stringMatching(/\[user\]\n> hold it after all, autocompact/) });
+    await t.ask("after the note");
+    expect(t.store.continuity(t.assistant.id)?.pending).toBeFalsy();
     // When they don't all fit, the grant ends, and the assistant hears so.
     for (const c of ["a", "b", "c"]) await t.ask(c.repeat(7000));
     await t.ask("/compact");
@@ -672,6 +680,8 @@ describe("retiring assistant goals", () => {
     const store = new Store(file);
     store.enqueue({ id: "q", threadId: "a", text: "queued behind the cut-off turn", attachments: [], createdAt: 1 });
     const t = await makeBackend(dir);
+    // The migration deletes the goals' stored state, so the database was copied first.
+    expect(existsSync(`${file}.before-migration-${MIGRATIONS.length}`)).toBe(true);
     if (provider === "codex") {
       expect(t.backend.getQueue("a")).toMatchObject({ paused: expect.anything(), items: [{ text: "queued behind the cut-off turn" }] });
       expect(t.thread("a")).toMatchObject({ sessionId: null, status: "idle" });

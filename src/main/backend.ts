@@ -6213,7 +6213,17 @@ export class Backend {
 
   /** The user ends a grant from Settings. */
   endWorkGrant(grantId: string): void {
-    this.tracker.endGrants({ id: grantId }, "the user ended it in Settings");
+    const [ended] = this.tracker.endGrants({ id: grantId }, "the user ended it in Settings");
+    const item = ended && this.store.getTrackedWork(ended.workId);
+    const assistant = this.store.getAssistantThread();
+    // As if they'd said so: the session still has the message that granted it.
+    if (item && assistant) {
+      try {
+        this.deliverMessage(assistant.id, `${NIMIS_NOTE} The user ended the ${ended.mode} mode on tracked work ${item.id} "${item.title}" in Settings. Treat it as if they'd told you to stop: their message granting it no longer counts, so withdraw it from any thread you passed it to and hold anything it would have allowed until they say otherwise.`, { unsnooze: false, note: true });
+      } catch (err) {
+        console.warn(`[nimis] Couldn't tell the assistant about an ended grant: ${errorMessage(err)}`);
+      }
+    }
   }
 
   /** The messages the user wrote themselves (see deliverMessage's fromUser) that the thread's current turn answers, oldest first. */

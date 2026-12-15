@@ -89,6 +89,101 @@ const GRANT_REPLACED = "a newer grant replaced it";
 /** Why an automatic handoff ended a grant (see Backend.maybeRotate). */
 export const HANDOFF_ENDED_GRANT = "too much conversation followed it to carry it over an automatic handoff safely";
 
+/**
+ * The assistant's tracker (see TrackedWork), which replaces assistant goals, and the modes the user
+ * granted its items (see WorkGrant). Goals are retired here: each unfinished goal task becomes an
+ * open item waiting on the user, tracking its workers, which stay ordinary threads with their
+ * branches untouched; a cancelled goal's tasks come over already dropped. No goal authority becomes a
+ * grant. RETIRED_WORKERS_KEY lists every worker, so the next start doesn't resume one or send it
+ * queued messages (see Backend's constructor). Then the goal's stored state goes. Queued messages
+ * learn whether the user typed them (see StoredQueuedMessage.fromUser).
+ * Its data step only backs the database up first, since it deletes the goals' stored state.
+ */
+const TRACKED_WORK = `CREATE TABLE tracked_work (
+     id TEXT PRIMARY KEY,
+     title TEXT NOT NULL,
+     done_when TEXT NOT NULL DEFAULT '',
+     next_step TEXT NOT NULL DEFAULT '',
+     thread_ids TEXT NOT NULL DEFAULT '[]',
+     pr TEXT,
+     waiting_on_user INTEGER NOT NULL DEFAULT 0,
+     status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','done','dropped')),
+     outcome TEXT,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL,
+     progress_at INTEGER NOT NULL,
+     nudged_at INTEGER,
+     nudges INTEGER NOT NULL DEFAULT 0,
+     closed_at INTEGER
+   );
+   CREATE INDEX tracked_work_status ON tracked_work(status, updated_at);
+   CREATE TABLE work_grants (
+     id TEXT PRIMARY KEY,
+     work_id TEXT NOT NULL REFERENCES tracked_work(id) ON DELETE CASCADE,
+     mode TEXT NOT NULL CHECK (mode IN ('walkthrough','ship')),
+     thread_id TEXT NOT NULL,
+     message_id TEXT NOT NULL,
+     message_seq INTEGER NOT NULL,
+     quote TEXT NOT NULL,
+     in_reply_to TEXT,
+     granted_at INTEGER NOT NULL,
+     ended_at INTEGER,
+     end_reason TEXT,
+     end_message_id TEXT
+   );
+   CREATE INDEX work_grants_work ON work_grants(work_id, ended_at);
+   ALTER TABLE queued_messages ADD COLUMN from_user INTEGER NOT NULL DEFAULT 0;
+   CREATE TEMP TABLE goal_jobs AS
+     SELECT goal.value AS goal, job.value AS job,
+       (SELECT json_group_array(t.id) FROM threads t WHERE t.id = job.value ->> '$.threadId'
+          OR (json_type(job.value, '$.attempts') = 'array' AND t.id IN (SELECT a.value FROM json_each(job.value, '$.attempts') a))) AS workers
+     FROM settings goal, json_each(goal.value, '$.jobs') job
+     WHERE goal.key = 'assistantGoal.v1' AND json_valid(goal.value) AND json_type(goal.value, '$.jobs') = 'array'
+       AND job.type = 'object';
+   -- A Beads task the goal claimed stays claimed until someone releases it, worker or not.
+   ALTER TABLE goal_jobs ADD COLUMN claimed INTEGER;
+   UPDATE goal_jobs SET claimed = coalesce(json_type(job, '$.bead.claimDigest') = 'text', 0) OR json_type(job, '$.bead.revision') IS NOT NULL;
+   INSERT INTO tracked_work (id, title, done_when, next_step, thread_ids, waiting_on_user, status, outcome,
+       created_at, updated_at, progress_at, closed_at)
+     SELECT 'w' || lower(hex(randomblob(4))),
+       substr(coalesce(
+         CASE WHEN json_type(job, '$.bead.id') = 'text' THEN 'Beads ' || (job ->> '$.bead.id') END,
+         CASE WHEN json_type(goal, '$.general.tasks') = 'array' AND json_type(job, '$.issue') = 'integer' AND (job ->> '$.issue') >= 1
+           THEN json_extract(goal, '$.general.tasks[' || ((job ->> '$.issue') - 1) || ']') END,
+         CASE WHEN json_type(goal, '$.general') = 'object' THEN goal ->> '$.scope' END,
+         CASE WHEN goal ->> '$.repo' <> '' AND json_type(job, '$.issue') = 'integer' THEN (goal ->> '$.repo') || '#' || (job ->> '$.issue') END,
+         'Goal task'), 1, 200),
+       substr(coalesce(goal ->> '$.general.criteria', goal ->> '$.beads.criteria', goal ->> '$.scope', ''), 1, 1000),
+       'Former assistant goal task' || CASE WHEN job ->> '$.state' IS NOT NULL THEN ' (' || (job ->> '$.state') || ')' ELSE '' END
+         || '. Goals were removed and any publishing authority they gave has ended. Ask the user whether to continue, ship or drop it.'
+         || CASE WHEN json_type(job, '$.bead.id') = 'text' THEN ' Its Beads task may still be claimed by the goal.' ELSE '' END,
+       workers, 1,
+       CASE WHEN goal ->> '$.state' = 'cancelled' AND NOT claimed THEN 'dropped' ELSE 'open' END,
+       CASE WHEN goal ->> '$.state' = 'cancelled' AND NOT claimed THEN 'Its goal was cancelled before goals were removed.' END,
+       coalesce(job ->> '$.startedAt', CAST(unixepoch('subsec') * 1000 AS INTEGER)),
+       CAST(unixepoch('subsec') * 1000 AS INTEGER),
+       CAST(unixepoch('subsec') * 1000 AS INTEGER),
+       CASE WHEN goal ->> '$.state' = 'cancelled' AND NOT claimed THEN CAST(unixepoch('subsec') * 1000 AS INTEGER) END
+     FROM goal_jobs
+     WHERE coalesce(job ->> '$.state', '') NOT IN ('verified', 'excluded')
+       AND (json_array_length(workers) > 0 OR claimed OR (goal ->> '$.state' IN ('active', 'paused', 'exhausted') AND job ->> '$.state' = 'waiting'));
+   INSERT INTO settings (key, value)
+     SELECT '${RETIRED_WORKERS_KEY}', ids FROM (
+       SELECT json_group_array(id) AS ids, count(*) AS n FROM (
+         SELECT w.value AS id FROM goal_jobs, json_each(goal_jobs.workers) w
+         UNION SELECT h.value FROM settings s, json_each(s.value) h
+           WHERE s.key IN ('goalQueueHolds.v1', 'goalWorkerStops.v1') AND json_valid(s.value) AND json_type(s.value) = 'array'
+       ) WHERE id IN (SELECT id FROM threads)
+     ) WHERE n > 0;
+   INSERT INTO settings (key, value) SELECT '${GOAL_WORKER_NOTICE_KEY}', value FROM settings WHERE key = '${RETIRED_WORKERS_KEY}';
+   DROP TABLE goal_jobs;
+   -- A resumed Codex thread keeps the tools it started with, which were the goal tools: the first start
+   -- moves the assistant to a fresh session (see Backend.freshCodexAssistant).
+   INSERT INTO settings (key, value) SELECT '${FRESH_CODEX_KEY}', json_group_array(id) FROM threads
+     WHERE assistant = 1 AND provider = 'codex' AND session_id IS NOT NULL HAVING count(*) > 0;
+   DELETE FROM settings WHERE key IN ('assistantGoal.v1', 'assistantGoalProposal.v1', 'goalGrant.v1', 'revokedGoalGrant.v1',
+     'assistantGoalStop.v1', 'goalQueueHolds.v1', 'goalWorkerStops.v1');`;
+
 /** Schema migrations, in order. Append new ones; never edit one that has shipped. */
 export const MIGRATIONS = [
   `CREATE TABLE projects (
@@ -381,97 +476,7 @@ export const MIGRATIONS = [
   `ALTER TABLE schedules ADD COLUMN briefing INTEGER NOT NULL DEFAULT 0;
    ALTER TABLE schedules ADD COLUMN briefed_at INTEGER;`,
   `ALTER TABLE projects ADD COLUMN collapsed INTEGER NOT NULL DEFAULT 0;`,
-  // The assistant's tracker (see TrackedWork), which replaces assistant goals, and the modes the user
-  // granted its items (see WorkGrant). Goals are retired here: each unfinished goal task becomes an
-  // open item waiting on the user, tracking its workers, which stay ordinary threads with their
-  // branches untouched; a cancelled goal's tasks come over already dropped. No goal authority becomes a
-  // grant. RETIRED_WORKERS_KEY lists every worker, so the next start doesn't resume one or send it
-  // queued messages (see Backend's constructor). Then the goal's stored state goes. Queued messages
-  // learn whether the user typed them (see StoredQueuedMessage.fromUser).
-  `CREATE TABLE tracked_work (
-     id TEXT PRIMARY KEY,
-     title TEXT NOT NULL,
-     done_when TEXT NOT NULL DEFAULT '',
-     next_step TEXT NOT NULL DEFAULT '',
-     thread_ids TEXT NOT NULL DEFAULT '[]',
-     pr TEXT,
-     waiting_on_user INTEGER NOT NULL DEFAULT 0,
-     status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','done','dropped')),
-     outcome TEXT,
-     created_at INTEGER NOT NULL,
-     updated_at INTEGER NOT NULL,
-     progress_at INTEGER NOT NULL,
-     nudged_at INTEGER,
-     nudges INTEGER NOT NULL DEFAULT 0,
-     closed_at INTEGER
-   );
-   CREATE INDEX tracked_work_status ON tracked_work(status, updated_at);
-   CREATE TABLE work_grants (
-     id TEXT PRIMARY KEY,
-     work_id TEXT NOT NULL REFERENCES tracked_work(id) ON DELETE CASCADE,
-     mode TEXT NOT NULL CHECK (mode IN ('walkthrough','ship')),
-     thread_id TEXT NOT NULL,
-     message_id TEXT NOT NULL,
-     message_seq INTEGER NOT NULL,
-     quote TEXT NOT NULL,
-     in_reply_to TEXT,
-     granted_at INTEGER NOT NULL,
-     ended_at INTEGER,
-     end_reason TEXT,
-     end_message_id TEXT
-   );
-   CREATE INDEX work_grants_work ON work_grants(work_id, ended_at);
-   ALTER TABLE queued_messages ADD COLUMN from_user INTEGER NOT NULL DEFAULT 0;
-   CREATE TEMP TABLE goal_jobs AS
-     SELECT goal.value AS goal, job.value AS job,
-       (SELECT json_group_array(t.id) FROM threads t WHERE t.id = job.value ->> '$.threadId'
-          OR (json_type(job.value, '$.attempts') = 'array' AND t.id IN (SELECT a.value FROM json_each(job.value, '$.attempts') a))) AS workers
-     FROM settings goal, json_each(goal.value, '$.jobs') job
-     WHERE goal.key = 'assistantGoal.v1' AND json_valid(goal.value) AND json_type(goal.value, '$.jobs') = 'array'
-       AND job.type = 'object';
-   -- A Beads task the goal claimed stays claimed until someone releases it, worker or not.
-   ALTER TABLE goal_jobs ADD COLUMN claimed INTEGER;
-   UPDATE goal_jobs SET claimed = coalesce(json_type(job, '$.bead.claimDigest') = 'text', 0) OR json_type(job, '$.bead.revision') IS NOT NULL;
-   INSERT INTO tracked_work (id, title, done_when, next_step, thread_ids, waiting_on_user, status, outcome,
-       created_at, updated_at, progress_at, closed_at)
-     SELECT 'w' || lower(hex(randomblob(4))),
-       substr(coalesce(
-         CASE WHEN json_type(job, '$.bead.id') = 'text' THEN 'Beads ' || (job ->> '$.bead.id') END,
-         CASE WHEN json_type(goal, '$.general.tasks') = 'array' AND json_type(job, '$.issue') = 'integer' AND (job ->> '$.issue') >= 1
-           THEN json_extract(goal, '$.general.tasks[' || ((job ->> '$.issue') - 1) || ']') END,
-         CASE WHEN json_type(goal, '$.general') = 'object' THEN goal ->> '$.scope' END,
-         CASE WHEN goal ->> '$.repo' <> '' AND json_type(job, '$.issue') = 'integer' THEN (goal ->> '$.repo') || '#' || (job ->> '$.issue') END,
-         'Goal task'), 1, 200),
-       substr(coalesce(goal ->> '$.general.criteria', goal ->> '$.beads.criteria', goal ->> '$.scope', ''), 1, 1000),
-       'Former assistant goal task' || CASE WHEN job ->> '$.state' IS NOT NULL THEN ' (' || (job ->> '$.state') || ')' ELSE '' END
-         || '. Goals were removed and any publishing authority they gave has ended. Ask the user whether to continue, ship or drop it.'
-         || CASE WHEN json_type(job, '$.bead.id') = 'text' THEN ' Its Beads task may still be claimed by the goal.' ELSE '' END,
-       workers, 1,
-       CASE WHEN goal ->> '$.state' = 'cancelled' AND NOT claimed THEN 'dropped' ELSE 'open' END,
-       CASE WHEN goal ->> '$.state' = 'cancelled' AND NOT claimed THEN 'Its goal was cancelled before goals were removed.' END,
-       coalesce(job ->> '$.startedAt', CAST(unixepoch('subsec') * 1000 AS INTEGER)),
-       CAST(unixepoch('subsec') * 1000 AS INTEGER),
-       CAST(unixepoch('subsec') * 1000 AS INTEGER),
-       CASE WHEN goal ->> '$.state' = 'cancelled' AND NOT claimed THEN CAST(unixepoch('subsec') * 1000 AS INTEGER) END
-     FROM goal_jobs
-     WHERE coalesce(job ->> '$.state', '') NOT IN ('verified', 'excluded')
-       AND (json_array_length(workers) > 0 OR claimed OR (goal ->> '$.state' IN ('active', 'paused', 'exhausted') AND job ->> '$.state' = 'waiting'));
-   INSERT INTO settings (key, value)
-     SELECT '${RETIRED_WORKERS_KEY}', ids FROM (
-       SELECT json_group_array(id) AS ids, count(*) AS n FROM (
-         SELECT w.value AS id FROM goal_jobs, json_each(goal_jobs.workers) w
-         UNION SELECT h.value FROM settings s, json_each(s.value) h
-           WHERE s.key IN ('goalQueueHolds.v1', 'goalWorkerStops.v1') AND json_valid(s.value) AND json_type(s.value) = 'array'
-       ) WHERE id IN (SELECT id FROM threads)
-     ) WHERE n > 0;
-   INSERT INTO settings (key, value) SELECT '${GOAL_WORKER_NOTICE_KEY}', value FROM settings WHERE key = '${RETIRED_WORKERS_KEY}';
-   DROP TABLE goal_jobs;
-   -- A resumed Codex thread keeps the tools it started with, which were the goal tools: the first start
-   -- moves the assistant to a fresh session (see Backend.freshCodexAssistant).
-   INSERT INTO settings (key, value) SELECT '${FRESH_CODEX_KEY}', json_group_array(id) FROM threads
-     WHERE assistant = 1 AND provider = 'codex' AND session_id IS NOT NULL HAVING count(*) > 0;
-   DELETE FROM settings WHERE key IN ('assistantGoal.v1', 'assistantGoalProposal.v1', 'goalGrant.v1', 'revokedGoalGrant.v1',
-     'assistantGoalStop.v1', 'goalQueueHolds.v1', 'goalWorkerStops.v1');`,
+  TRACKED_WORK,
 ];
 
 /**
@@ -632,6 +637,7 @@ export function dismissIncidentalReviews(db: DatabaseSync): void {
 const DATA_STEPS = new Map<string, (db: DatabaseSync) => void>([
   [NEUTRAL_EVENTS, neutralizeEvents],
   [DISMISS_INCIDENTAL_REVIEWS, dismissIncidentalReviews],
+  [TRACKED_WORK, () => {}],
 ]);
 
 /** How many of the most recent matching messages a search looks at. */
@@ -1111,7 +1117,7 @@ export class Store {
     }
   }
 
-  continuity(id: string): { seq: number; summary: string; pending?: boolean } | null {
+  continuity(id: string): { seq: number; summary: string; pending?: boolean; kind?: "compaction" } | null {
     const json = this.db.prepare("SELECT assistant_continuity FROM threads WHERE id = ?").get(id)?.assistant_continuity;
     return typeof json === "string" ? JSON.parse(json) : null;
   }
@@ -1123,8 +1129,8 @@ export class Store {
   noteAfterCompaction(id: string, seq: number, note: string, replace: boolean): void {
     // An undelivered compaction note gives way to the newer one, which quotes at least as much. With
     // `replace`, whatever is pending was delivered in the turn that just compacted, so it's gone too.
-    this.db.prepare(`UPDATE threads SET assistant_continuity = ? WHERE id = ? AND assistant = 1
-      AND (?4 OR assistant_continuity IS NULL OR json_extract(assistant_continuity, '$.pending') IS NULL
+    this.db.prepare(`UPDATE threads SET assistant_continuity = ?1 WHERE id = ?2 AND assistant = 1
+      AND (?3 OR assistant_continuity IS NULL OR json_extract(assistant_continuity, '$.pending') IS NULL
         OR json_extract(assistant_continuity, '$.kind') = 'compaction')`)
       .run(JSON.stringify({ seq, summary: note, pending: true, kind: "compaction" }), id, replace ? 1 : 0);
   }
