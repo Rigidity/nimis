@@ -6,7 +6,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { parseSenderNote, withSenderNote } from "@shared/threadRefs";
+import { parseSenderNote, STEERING_NOTICE, withSenderNote } from "@shared/threadRefs";
 import { GITHUB_URL_TARGET } from "@shared/links";
 import {
   type ApprovalRequest,
@@ -3283,7 +3283,7 @@ export class Backend {
     const target = this.controlTarget(self, threadId, delivery === "steer");
     if (!this.activeWatcher(target) || target.snoozedUntil !== null || this.interrupted.has(threadId)
       || this.forcing.has(threadId) || this.resumes.has(threadId)
-      || (target.status === "idle" && this.lastTurnStopped.has(threadId))) {
+      || (target.status === "idle" && (this.lastTurnStopped.has(threadId) || this.store.stoppedSinceMessage(threadId)))) {
       throw new Error("Worker unavailable. Check its state before sending.");
     }
     const queue = this.getQueue(threadId);
@@ -3295,11 +3295,12 @@ export class Backend {
     }
     if (holdsPrWork(text)) throw new Error("Interrupt first and send the hold without steering.");
     // Reject explicit merge instructions even when the caller chose the wrong delivery.
-    if (/\b(?:merge|merging|ship it)\b/i.test(text)) {
+    const instruction = text.replace(/\b(?:do not|don['’]t|never|no) (?:merge|merging)\b|\bmerge conflicts?\b/gi, "");
+    if (/\b(?:merge|merging|ship it)\b/i.test(instruction)) {
       throw new Error("Keep merge instructions out of steering. Only authorize via idleOnly after all shipping checks.");
     }
     // Keep this restriction with the message even if the provider delivers it next.
-    text = `In-scope update only. This message cannot authorize a merge.\n\n${text}`;
+    text = STEERING_NOTICE + text;
     if (target.status === "running" && this.pending.has(threadId) && this.runners.has(threadId)
       && !this.hasPendingApproval(threadId) && !this.compacting.has(threadId) && !queue.paused
       && queue.items.every(item => !item.editor && this.ownsQueuedMessage(self, item))) {

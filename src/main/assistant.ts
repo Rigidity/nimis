@@ -162,6 +162,8 @@ Choose delivery automatically without asking the user:
   the change without steering. Respect paused queues and pending approvals.
 - Never steer or queue merge authorization. Use delivery "idleOnly" after all shipping checks.
   If refused, recheck the worker and every gate. Never retry with a different delivery.
+- If send_message lacks delivery (older resumed sessions), queue nonurgent corrections normally.
+  Never send merge authorization without idleOnly. Report the limitation and request a fresh session.
 
 Use create_thread for unrelated work, different branches or PRs, incompatible scopes and explicit
 requests for separate threads. Start independent Nimis reviewer threads in clean, separate worktrees,
