@@ -4,6 +4,7 @@ import type { OpenTarget } from "./openIn";
 import { type ModelChoice, type ProviderId, providerLabel } from "./providers";
 import type { ScheduleWhen } from "./schedule";
 import type { PromptTemplate, TemplateInput } from "./templates";
+import type { TrackedWork } from "./tracker";
 import type { MainPerfStats } from "./perf";
 
 export type PermissionMode = "default" | "acceptEdits" | "auto" | "plan" | "bypassPermissions";
@@ -613,7 +614,8 @@ export type ThreadEvent =
    * `uuid` is the one sent to the session with it, which comes back in the result that answers it.
    * `attachments` are the images and files sent with it; `text` can be empty when there are some.
    */
-  | { kind: "user"; text: string; uuid?: string; attachments?: MessageAttachment[]; welcome?: true }
+  /** `fromUser`: the user typed or spoke it into Nimis themselves (see WorkGrant); unset for anything a thread, schedule or Nimis sent. */
+  | { kind: "user"; text: string; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; fromUser?: true }
   /** The session started (or resumed): its id, to resume it later, and the model it reported. */
   | { kind: "session"; sessionId: string; model: string | null }
   /**
@@ -861,7 +863,7 @@ export interface Settings {
   cleanUpSettledAfterHours: number;
   /** Pick up threads that were working when nimis quit, without waiting for a message. */
   resumeOnLaunch: boolean;
-  /** Assistant only. null disables automatic rotation. */
+  /** Assistant only: the context percentage at which it hands off to a fresh session. null turns automatic handoff off. */
   assistantRotationPercent: number | null;
   /**
    * Have the utility model write the headline of each of the assistant's replies (shown in its
@@ -893,6 +895,8 @@ export interface Settings {
   alertSound: boolean;
   /** Allow explicit wake requests through nimis MCP. */
   wakeAlarms: boolean;
+  /** Minutes tracked work may sit with nothing moving before Nimis nudges the assistant about it; 0 never. */
+  trackerNudgeMinutes: number;
   /** Bounce the Dock icon (flash the taskbar button elsewhere) when a thread needs the user while nimis is in the background. */
   alertBounce: boolean;
   /**
@@ -1503,8 +1507,9 @@ export type BackendEvent =
   | { type: "relaunch-updated"; state: RelaunchState }
   | { type: "queue-updated"; queue: ThreadQueue }
   /** A schedule was added, changed, run or removed: every schedule, as listSchedules gives them. */
-  | { type: "goal-changed" }
   | { type: "schedules-changed"; schedules: Schedule[] }
+  /** The assistant's tracked work changed (see listTrackedWork). */
+  | { type: "tracker-changed" }
   /** A thread's browser page changed, opened (it had none) or closed (null). Not persisted. */
   | { type: "browser-updated"; threadId: string; state: BrowserState | null }
   /** A thread's change totals were counted again (and differ), or it no longer has any to show (null). Not persisted. */
@@ -1854,13 +1859,6 @@ export interface NimisApi {
   /** Sets how wide the thread's page lays out. */
   setBrowserViewport(threadId: string, viewport: BrowserViewport): Promise<void>;
 
-  getGoalGrant(): Promise<import("./goals").GoalGrant>;
-  setGoalGrant(policy: import("./goals").GoalPolicy | null, revision: string): Promise<void>;
-  getGoal(): Promise<import("./goals").AssistantGoal | null>;
-  goalBeads(projectId: string): Promise<{ ready: Bead[]; blocked: Bead[] }>;
-  getGoalProposal(): Promise<import("./goals").GoalProposal | null>;
-  startGoal(input: import("./goals").GoalInput, changeId: string | undefined, expectedRevision: string | null, review: import("./goals").GoalProposalReview | null, access: import("./goals").GoalAccess): Promise<void>;
-  controlGoal(id: string, action: import("./goals").GoalAction, revision: string, issue?: number): Promise<void>;
   /** Every schedule, soonest next run first; paused and finished ones last. */
   listSchedules(): Promise<Schedule[]>;
   createSchedule(input: ScheduleInput): Promise<Schedule>;
@@ -1872,6 +1870,12 @@ export interface NimisApi {
   /** Runs it now, as if it had come due, leaving its next run as it was. Resolves with the thread it started or wrote to. */
   runScheduleNow(id: string): Promise<Thread>;
 
+  /** The assistant's open tracked work, oldest first, then the latest `closed` closed items. */
+  listTrackedWork(closed: number): Promise<TrackedWork[]>;
+  /** Closes an open tracked item as dropped by the user, and tells the assistant. */
+  dropTrackedWork(id: string): Promise<void>;
+  /** Ends a mode the user granted a tracked item (see WorkGrant). */
+  endWorkGrant(id: string): Promise<void>;
   getSettings(): Promise<Settings>;
   /** Whether each provider's agent is installed on the machine running nimis. */
   providerStatus(includeModels?: boolean): Promise<ProviderStatus[]>;

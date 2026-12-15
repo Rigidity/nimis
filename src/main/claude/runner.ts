@@ -137,7 +137,7 @@ export class ClaudeRunner implements AgentRunner {
     // A fork's first session continues its parent's, cut off after the reply it was forked from, as a
     // session of its own (whose transcript is kept under the fork's folder); later ones resume that.
     const fork = !thread.sessionId ? thread.forkedFrom : null;
-    const prompt = sessionPrompt(thread, hooks.goalInstructions);
+    const prompt = sessionPrompt(thread);
     const q = query({
       prompt: this.queue,
       options: {
@@ -168,7 +168,7 @@ export class ClaudeRunner implements AgentRunner {
               hookSpecificOutput: {
                 hookEventName: "PreToolUse",
                 permissionDecision: "deny",
-                permissionDecisionReason: "Only the main agent can use this turn's goal authorization.",
+                permissionDecisionReason: "Only the main agent, answering the user's message, can record what the user granted.",
               },
             }],
           }],

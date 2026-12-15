@@ -157,6 +157,23 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it("keeps the assistant's PR follow-up through tracking, a quiet-work nudge and a drop note", async () => {
+    let clock = Date.now();
+    const t = await assigned(true, () => clock);
+    const before = t.backend.prFollowUp(t.worker);
+    expect(before).toMatchObject({ remaining: 3 });
+    const { item } = t.backend.tracker.track({ title: "Fix it", nextStep: "Wait for CI", threadIds: [t.worker] });
+    expect(t.backend.prFollowUp(t.worker)).toEqual(before);
+    clock += 3 * 60 * 60_000;
+    t.backend.nudgeQuietWork();
+    await waitFor(() => t.userTexts(t.parent).some((text) => text.includes("Tracked work has gone quiet")) && t.idle(t.parent), "nudge");
+    expect(t.backend.prFollowUp(t.worker)).toEqual(before);
+    t.backend.dropTrackedWork(item.id);
+    await waitFor(() => t.userTexts(t.parent).some((text) => text.includes("dropped tracked work")) && t.idle(t.parent), "drop note");
+    expect(t.backend.prFollowUp(t.worker)).toEqual(before);
+    t.backend.shutdown();
+  });
+
   it("requires all escalation events and preserves the previous watch on rejection", async () => {
     const t = await assigned();
     for (const omitted of events) {
@@ -339,44 +356,6 @@ describe("delegated PR follow-up", () => {
     expect(result.error).toBe(true);
     expect(t.userTexts(t.worker)).toHaveLength(1);
     t.backend.shutdown();
-  });
-
-  it.each(["controller", "job"])("leaves a goal %s to its own coordinator", async kind => {
-    const t = await assigned();
-    const goals = t.backend.goals;
-    // Only the ownership snapshot is needed. No goal engine or dispatch.
-    goals.current = {
-      state: "active",
-      owner: kind === "controller" ? t.parent : "another",
-      jobs: kind === "job" ? [{ threadId: t.worker, state: "working" }] : [],
-    } as NonNullable<typeof goals.current>;
-    try {
-      expect((await t.watch()).error).toBe(true);
-      t.github.setStatus("acme/app", 1, { checks: "failing", running: 0 });
-      await t.refresh();
-      expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
-      expect(t.userTexts(t.worker)).toHaveLength(1);
-      expect(t.queued(t.worker)).toEqual([]);
-    } finally {
-      goals.current = null;
-      t.backend.shutdown();
-    }
-  });
-
-  it.each(["cancelled", "exhausted"] as const)("allows unrelated assistant delegation once the %s goal has stopped", async state => {
-    const t = await assigned(true);
-    const goals = t.backend.goals;
-    goals.current = {
-      state, owner: t.parent, jobs: [{ threadId: "other", state: "working" }],
-    } as NonNullable<typeof goals.current>;
-    try {
-      expect((await t.watch()).error).toBe(true);
-      goals.current.jobs = [];
-      expect((await t.watch()).error).toBe(false);
-    } finally {
-      goals.current = null;
-      t.backend.shutdown();
-    }
   });
 
   it("rejects delegation by another watcher without affecting the original route", async () => {

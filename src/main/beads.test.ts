@@ -79,18 +79,6 @@ it("previews the SQL-safe prefix bd uses for numeric checkout names", async () =
   expect(beadSetup({ ...project, path })).toMatchObject({ state: "available", prefix: "bd_2026-app" });
 });
 
-it("rejects restored criteria even with unchanged assignee and row revision", async () => {
-  const t = await fixture();
-  t.init();
-  t.install();
-  const task = { id: "app-1", title: "First", status: "in_progress", assignee: "worker", revision: "-42" };
-  const bd = new Beads(() => ({ ...t.project, beads: "write" }), taskDigest(task));
-  vi.spyOn(Beads.prototype, "show").mockResolvedValue({ ...task, acceptance_criteria: "Restored" });
-  await expect(bd.owned(task.id, task.assignee, task.revision)).rejects.toThrow(/changed/);
-  await expect(bd.closeVerified(task.id, task.assignee, task.revision)).rejects.toThrow(/changed/);
-  expect(existsSync(t.log)).toBe(false);
-});
-
 it.each(["close", "remove_dependency"])("holds the store from show through %s against queued clients", async action => {
   const t = await fixture();
   t.init();
@@ -120,7 +108,7 @@ it("excludes other Nimis commands from the final blocker check through closure",
   t.install();
   const bd = new Beads(() => ({ ...t.project, beads: "write" }));
   writeFileSync(t.log + ".hold", "");
-  const close = bd.closeVerified("app-1", "worker", "-42");
+  const close = bd.mutate({ action: "close", id: "app-1" }, t.thread.id);
   try {
     await waitFor(() => existsSync(t.log) && t.commands().includes("blocked --flags"), "flag check");
     const queued = bd.list("ready");
@@ -140,7 +128,7 @@ it("aborts a queued ownership check without letting a later command overtake the
   const bd = new Beads(project);
   const first = bd.list("ready");
   const controller = new AbortController();
-  const queued = bd.owned("app-1", "worker", "1", controller.signal);
+  const queued = bd.show("app-1", controller.signal);
   controller.abort();
   await expect(queued).rejects.toMatchObject({ name: "AbortError" });
   project.mockClear();
@@ -205,7 +193,6 @@ it("binds worktree calls to the project, claims for the caller and preserves edg
   expect(t.commands()).not.toContain("update");
   expect(t.backend.getThread(t.thread.id)?.beadId).toBeNull();
   const claim = { action: "claim", id: "app-1" };
-  expect((await nimisMcp(t.backend, t.thread.id, true).call("change_bead", { change: claim })).isError).toBe(true);
   expect((await t.tools.call("change_bead", { change: claim }, { signal: AbortSignal.abort() })).isError).toBe(true);
   expect((await mutate(claim)).isError).toBeFalsy();
   expect(t.backend.getThread(t.thread.id)?.beadId).toBe("app-1");
@@ -219,13 +206,6 @@ it("binds worktree calls to the project, claims for the caller and preserves edg
   expect(t.commands()).not.toMatch(/^dep /m);
   const duplicate = await mutate({ action: "add_dependency", id: "app-1", dependsOn: "app-2" });
   expect(duplicate.content[0].text).toContain("unchanged");
-  const bd = t.backend.beads(t.thread.id);
-  vi.spyOn(bd, "owned").mockResolvedValue({
-    id: "app-1", title: "First", status: "in_progress", revision: "-42",
-    dependencies: [{ id: "app-2", dependency_type: "blocks", status: "closed" }],
-  });
-  expect(await bd.record("app-1", "worker", "-42", { action: "depends_on", dependsOn: "app-2" })).toBe("app-2");
-  expect(t.commands()).not.toMatch(/^dep /m);
   const cycle = await mutate({ action: "add_dependency", id: "app-2", dependsOn: "app-1" });
   expect(cycle.isError).toBe(true);
   expect(cycle.content[0].text).toContain("dependency cycle");

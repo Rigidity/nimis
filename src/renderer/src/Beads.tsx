@@ -26,24 +26,6 @@ function TaskList({ thread }: { thread: Thread }) {
   const [tasks, setTasks] = useState<Bead[]>();
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
-  const [reserved, setReserved] = useState<boolean>();
-  useEffect(() => {
-    let version = 0;
-    const update = async () => {
-      const current = ++version;
-      try {
-        const goal = await window.nimis.getGoal();
-        if (current === version) setReserved(!!goal?.beads && goal.state !== "cancelled" && goal.jobs.some(j => j.threadId === thread.id));
-      } catch (error) {
-        if (current === version) { setReserved(undefined); showError(error); }
-      }
-    };
-    void update();
-    const off = window.nimis.onEvent(event => {
-      if (event.type === "goal-changed" || event.type === "resync") void update();
-    });
-    return () => { version++; off(); };
-  }, [thread.id, refresh]);
   useEffect(() => {
     let active = true;
     setTasks(undefined);
@@ -82,7 +64,7 @@ function TaskList({ thread }: { thread: Thread }) {
           tasks.map(task => (
             <div key={task.id} className="flex items-center gap-2 py-2">
               <div className="min-w-0 flex-1"><BeadSummary task={task} /></div>
-              {reserved === false && thread.beadId !== task.id && <Button size="xs" variant="outline" disabled={saving} onClick={() => link(task.id)}>
+              {thread.beadId !== task.id && <Button size="xs" variant="outline" disabled={saving} onClick={() => link(task.id)}>
                 {thread.beadId ? "Replace link" : "Link"}
               </Button>}
             </div>
@@ -90,8 +72,7 @@ function TaskList({ thread }: { thread: Thread }) {
       </div>
       <div className="flex items-center justify-between gap-2 border-t pt-2 text-xs text-muted-foreground">
         <span className="min-w-0 wrap-anywhere">{thread.beadId ? "Linked to " + thread.beadId : "Linking a task doesn’t claim it."}</span>
-        {reserved && thread.beadId && <span className="shrink-0">Goal assignment</span>}
-        {reserved === false && thread.beadId && <Button size="xs" variant="ghost" disabled={saving} onClick={() => link(null)}>Unlink</Button>}
+        {thread.beadId && <Button size="xs" variant="ghost" disabled={saving} onClick={() => link(null)}>Unlink</Button>}
       </div>
     </>
   );

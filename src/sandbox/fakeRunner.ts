@@ -4,10 +4,11 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { BROWSER_TOOL_PREFIX, type EffortLevel, type ForkOrigin, isCompactCommand, type PermissionMode, type PrStatus, type Thread } from "@shared/types";
 import { PATCH_TOOL } from "@shared/tools";
-import { claudeEvents } from "../main/claude/events";
+import { liveClaudeEvents } from "../main/claude/events";
 import { isNimisNote } from "@shared/watchNote";
 import { BRIEFING_CONTEXT_START } from "../main/briefing";
 import { RESUME_NUDGE, type Transcript } from "../main/resume";
+import { HANDOFF_INCOMING } from "../main/rotation";
 import type { AgentInput, AgentRunner, RunnerHooks, SafetyCheck } from "../main/runner";
 import type { NimisToolName } from "../main/mcp";
 import type { FakeGitHub, FakeItem } from "./fakeGitHub";
@@ -25,6 +26,13 @@ export interface FakeRunnerOptions {
    * do. False leaves only the session's running total, as older ones do. Default true.
    */
   turnCost?: boolean;
+  /**
+   * When set, a "background" command finishes when the promise this returns resolves (or is stopped),
+   * not after its usual time: for tests that need it running until they say.
+   */
+  backgroundRuns?: () => Promise<void>;
+  /** Whether a finished background command is reported in a turn of the session's own. Default: always. */
+  reportsBackground?: () => boolean;
   /** The fake GitHub the "openpr", "mergepr" and "closepr" triggers work in. Without one, they fail. */
   github?: FakeGitHub;
   /** Where the "browse" trigger points the browser. Default: the sandbox's demo page on its default port. */
@@ -128,7 +136,11 @@ export class FakeRunner implements AgentRunner {
   private totalCost = 0;
   /** How big the conversation's context is, in tokens: what the fake's replies report it sent. */
   private contextTokens = FAKE_BASE_CONTEXT;
+  /** Turns the session's messages into events, pairing each turn's last request with the context window. */
+  private events = liveClaudeEvents();
   private timeScale: number;
+  private backgroundRuns?: () => Promise<void>;
+  private reportsBackground: () => boolean;
   private plan: boolean;
   private reportsTurnCost: boolean;
   private github: FakeGitHub | undefined;
@@ -141,7 +153,6 @@ export class FakeRunner implements AgentRunner {
 
   /** The thread's worktree, if it has one: the fake Edit really changes README.md there, so the changes panel has something to show. */
   private worktree: string | null;
-  private readonly provider: Thread["provider"];
 
   constructor(
     thread: Thread,
@@ -151,11 +162,12 @@ export class FakeRunner implements AgentRunner {
     this.sessionId = thread.sessionId ?? randomUUID();
     this.forkedFrom = thread.sessionId ? null : thread.forkedFrom;
     this.worktree = thread.worktreePath;
-    this.provider = thread.provider;
     this.mode = thread.permissionMode;
     this.effort = thread.effort;
     this.model = thread.model;
     this.timeScale = options.timeScale ?? 1;
+    this.backgroundRuns = options.backgroundRuns;
+    this.reportsBackground = options.reportsBackground ?? (() => true);
     this.plan = options.plan ?? true;
     this.reportsTurnCost = options.turnCost ?? true;
     this.github = options.github;
@@ -163,9 +175,13 @@ export class FakeRunner implements AgentRunner {
     this.browseUrl = options.browseUrl ?? "http://127.0.0.1:4791/browser-demo/";
   }
 
+  /** The advisory context the last message came with (the assistant's tracked work, memory, preferences). */
+  private lastContext?: string;
+
   send(input: AgentInput, uuid: string, priority?: "next"): void {
     // Attached images read as "[image]", so the echo shows they arrived.
     const text = [...input.images.map(() => "[image]"), input.text].filter(Boolean).join("\n");
+    this.lastContext = input.preferences;
     this.queue.push({ text, uuid, priority });
     void this.drain();
   }
@@ -245,7 +261,7 @@ export class FakeRunner implements AgentRunner {
   /** Sends a message as Claude Code would, through the same adapter the real runner uses. */
   private emit(message: Record<string, unknown>): void {
     if (this.stopped) return;
-    for (const event of claudeEvents({ uuid: randomUUID(), session_id: this.sessionId, ...message })) this.hooks.onEvent(event);
+    for (const event of this.events({ uuid: randomUUID(), session_id: this.sessionId, ...message })) this.hooks.onEvent(event);
   }
 
   private assistant(content: Record<string, unknown>[], parentToolUseId: string | null = null, fields: Record<string, unknown> = {}): void {
@@ -253,7 +269,7 @@ export class FakeRunner implements AgentRunner {
     // cached. The message Claude Code makes up for a failed request sent nothing.
     const usage = parentToolUseId || fields.error ? undefined : { input_tokens: 3, cache_read_input_tokens: this.contextTokens - 400, cache_creation_input_tokens: 397, output_tokens: 120 };
     if (usage) this.contextTokens += 520;
-    this.emit({ type: "assistant", parent_tool_use_id: parentToolUseId, message: { role: "assistant", content, ...(usage && { usage }) }, ...fields });
+    this.emit({ type: "assistant", parent_tool_use_id: parentToolUseId, message: { role: "assistant", model: FAKE_MODEL, content, ...(usage && { usage }) }, ...fields });
   }
 
   /** Summarizes the conversation, as Claude Code's compaction does: reports it's compacting, then where it compacted. */
@@ -462,7 +478,11 @@ export class FakeRunner implements AgentRunner {
     this.tasks.set(taskId, { taskId, toolUseId, abort, background: true });
     this.emit({ type: "system", subtype: "task_started", task_id: taskId, tool_use_id: toolUseId, description, task_type: "local_bash", is_backgrounded: true });
     const startedAt = Date.now();
-    void delay(ms * this.timeScale, abort.signal)
+    const runs = this.backgroundRuns;
+    void (runs ? new Promise<void>((resolve, reject) => {
+      abort.signal.addEventListener("abort", () => reject(new Error("stopped")), { once: true });
+      void runs().then(resolve);
+    }) : delay(ms * this.timeScale, abort.signal))
       .then(
         () => "completed" as const,
         () => "stopped" as const,
@@ -473,7 +493,7 @@ export class FakeRunner implements AgentRunner {
         this.emit({ type: "system", subtype: "task_updated", task_id: taskId, patch: { status: status === "completed" ? "completed" : "killed", end_time: Date.now() } });
         const summary = status === "completed" ? `Background command "${description}" completed (exit code 0)` : `Background command "${description}" was stopped`;
         this.emit({ type: "system", subtype: "task_notification", task_id: taskId, tool_use_id: toolUseId, status, output_file: `/tmp/fake/${taskId}.output`, summary, duration_ms: Date.now() - startedAt });
-        if (status === "completed") await this.reportInOwnTurn(`The background command "${description}" finished: every benchmark ran within 2% of the last run.`);
+        if (status === "completed" && this.reportsBackground()) await this.reportInOwnTurn(`The background command "${description}" finished: every benchmark ran within 2% of the last run.`);
       });
     return `Command running in background with ID: ${taskId}. Output is being written to: /tmp/fake/${taskId}.output`;
   }
@@ -510,9 +530,11 @@ export class FakeRunner implements AgentRunner {
       });
     // nimis's own notes (a PR's checks failed, say) get a plain echo, whatever trigger words they happen to contain.
     // A briefing's context (see briefingContext) quotes other threads, whose words would set off triggers here.
-    const lower = isNimisNote(text) ? "" : text.split(BRIEFING_CONTEXT_START)[0].toLowerCase();
+    // After an automatic handoff, Nimis's seed comes ahead of the message itself (see continueConversation).
+    const incoming = isNimisNote(text) && text.includes(HANDOFF_INCOMING) ? text.slice(text.lastIndexOf(HANDOFF_INCOMING) + HANDOFF_INCOMING.length) : text;
+    const lower = isNimisNote(incoming) ? "" : incoming.split(BRIEFING_CONTEXT_START)[0].toLowerCase();
     // Except news that a thread it watches waits for approvals: it approves them, as a coordinator would.
-    const approvals = isNimisNote(text) ? [...text.matchAll(/\(([\w-]+)\) is waiting for approval (\S+) to use/g)].map((m) => ({ threadId: m[1]!, approvalId: m[2]! })) : [];
+    const approvals = isNimisNote(incoming) ? [...incoming.matchAll(/\(([\w-]+)\) is waiting for approval (\S+) to use/g)].map((m) => ({ threadId: m[1]!, approvalId: m[2]! })) : [];
     let steps = 1;
     const costBefore = this.totalCost;
     const result = (fields: Record<string, unknown>) => {
@@ -524,6 +546,8 @@ export class FakeRunner implements AgentRunner {
         ...(this.reportsTurnCost ? { model_usage_since_last_result: { "fake-agent": { costUSD: this.totalCost - costBefore } } } : {}),
         user_message_uuid: uuids.at(-1),
         user_message_uuids: uuids,
+        // Its context window, so a turn's end says how full the context is (see the assistant's handoff).
+        modelUsage: { [FAKE_MODEL]: { contextWindow: FAKE_CONTEXT_WINDOW } },
         ...fields,
       });
     };
@@ -628,43 +652,81 @@ export class FakeRunner implements AgentRunner {
         }
         await wait(300);
         this.assistant([{ type: "text", text: "Approved." }]);
-      } else if (lower.trim() === "please start the proposed goal") {
-        const context = await this.hooks.nimis.call("current_thread", {});
-        const proposal = JSON.parse(context.content[0].text).agentGoals?.proposal;
-        const input = { proposalRevision: proposal?.revision };
+      } else if (isNimisNote(incoming) && incoming.includes("Tracked work has gone quiet")) {
+        // A nudge about quiet tracked work: look at the list, as the assistant would.
         const id = `toolu_${randomUUID().slice(0, 8)}`;
-        this.assistant([{ type: "tool_use", id, name: "mcp__nimis__start_goal", input }]);
-        await callTool(id, "mcp__nimis__start_goal", input, () => this.hooks.nimis.call("start_goal", input));
-      } else if (lower.startsWith("call start_goal once")) {
-        const id = `toolu_${randomUUID().slice(0, 8)}`;
-        this.assistant([{ type: "tool_use", id, name: "mcp__nimis__start_goal", input: {} }]);
-        await callTool(id, "mcp__nimis__start_goal", {}, () => this.hooks.nimis.call("start_goal", {}));
-      } else if (lower.startsWith("your only assignment is beads task ")) {
-        const text = "REVIEW: Both examples ran successfully in the sandbox.";
-        if (this.provider === "codex") {
-          this.hooks.onEvent({ type: "record", event: { kind: "reply", phase: "final_answer", blocks: [{ type: "text", text }] } });
-        } else this.assistant([{ type: "text", text }]);
-      } else if (lower.trim() === "draft goal" || lower.trim() === "draft plan" || lower.startsWith("draft beads goal ")) {
+        this.assistant([{ type: "tool_use", id, name: "mcp__nimis__list_work", input: {} }]);
+        let count = 0;
+        await callTool(id, "mcp__nimis__list_work", {}, async () => {
+          const listed = await this.hooks.nimis.call("list_work", {});
+          if (!listed.isError) count = (JSON.parse(listed.content[0].text) as unknown[]).length;
+          return listed;
+        });
+        await wait(300);
+        this.assistant([{ type: "text", text: `Following up on ${count} tracked ${count === 1 ? "item" : "items"} that went quiet.` }]);
+      } else if (lower.startsWith("track ")) {
+        steps++;
+        const task = incoming.trim().slice("track ".length).trim() || "Check the README";
         const projects = await this.hooks.nimis.call("list_projects", {});
-        const project = JSON.parse(projects.content[0].text)[0];
+        const project = (JSON.parse(projects.content[0].text) as { id: string }[])[0];
         if (!project) throw new Error("Add a sandbox project first.");
-        const input = { input: {
-          projectId: project.id, repo: "", scope: "Check the onboarding guide", issues: [], exclude: [],
-          ...(lower.startsWith("draft beads goal ")
-            ? { beads: { ids: lower.trim().split(/\s+/).slice(3), criteria: "Show the commands and results" } }
-            : lower.trim() === "draft plan"
-              ? { general: { constraints: "Keep examples intact", criteria: "Show the commands and results",
-                  tasks: ["Run the setup tool", "Check the examples", "Decide the docs layout", "Publish the guide"], needs: [[], [], [], [1, 2]] } }
-              : { general: { constraints: "Keep examples intact", criteria: "Show the commands and results", tasks: ["Run the setup tool", "Check the examples"] } }),
-          slots: lower.trim() === "draft plan" ? 3 : 1, limit: lower.trim() === "draft plan" ? 6 : 2, minutes: 15, native: false,
-        } };
-        const id = `toolu_${randomUUID().slice(0, 8)}`;
-        this.assistant([{ type: "tool_use", id, name: "mcp__nimis__propose_goal", input }]);
-        await callTool(id, "mcp__nimis__propose_goal", input, () => this.hooks.nimis.call("propose_goal", input));
-      } else if (lower.startsWith("outcome:") && (lower.includes("your only assignment: check the examples") || lower.includes("your only assignment: publish the guide"))) {
-        this.assistant([{ type: "text", text: "REVIEW: Both sample commands ran successfully in the sandbox." }]);
-      } else if (lower.startsWith("outcome:") && lower.includes("your only assignment: decide the docs layout")) {
-        this.assistant([{ type: "text", text: "Both layouts work with the current examples.\nDECISION: Should the guide be one page, or one page per example?" }]);
+        const create = { project: project.id, prompt: task, title: task.slice(0, 60), workspace: "worktree", watch: ["finished", "failed"] };
+        const createId = `toolu_${randomUUID().slice(0, 8)}`;
+        this.assistant([{ type: "tool_use", id: createId, name: "mcp__nimis__create_thread", input: create }]);
+        let threadId: string | undefined;
+        await callTool(createId, "mcp__nimis__create_thread", create, async () => {
+          const created = await this.hooks.nimis.call("create_thread", create);
+          if (!created.isError) threadId = (JSON.parse(created.content[0].text) as { id: string }).id;
+          return created;
+        });
+        if (!threadId) {
+          this.assistant([{ type: "text", text: "I couldn't start a thread for that." }]);
+        } else {
+          const track = { title: task.slice(0, 120), nextStep: "Check its result when it finishes.", doneWhen: "The thread reports back and its result is checked.", threadIds: [threadId] };
+          const trackId = `toolu_${randomUUID().slice(0, 8)}`;
+          this.assistant([{ type: "tool_use", id: trackId, name: "mcp__nimis__track_work", input: track }]);
+          let tracked = false;
+          await callTool(trackId, "mcp__nimis__track_work", track, async () => {
+            const result = await this.hooks.nimis.call("track_work", track);
+            tracked = !result.isError;
+            return result;
+          });
+          await wait(300);
+          this.assistant([{ type: "text", text: !tracked ? "I started it, but couldn't track it." : `I started a thread for "${task}" and I'm tracking it.` }]);
+        }
+      } else if (lower.trim() === "trackedwork") {
+        // What Nimis listed ahead of this message, so the sandbox shows the per-turn list arrived.
+        const rows = (this.lastContext ?? "").split("\n").filter((line) => line.startsWith("- "));
+        this.assistant([{ type: "text", text: rows.length ? `Tracked work I was shown:\n${rows.join("\n")}` : "I wasn't shown any tracked work." }]);
+      } else if (/^grant (ship|walkthrough)\b/.test(lower.trim()) || lower.trim() === "stop shipping") {
+        // The user's message gives (or withdraws) a mode for every open item, as "ship them all" would.
+        const grant = lower.trim().startsWith("grant") ? /^grant (\w+)/.exec(lower.trim())![1] : null;
+        const listed = await this.hooks.nimis.call("list_work", {});
+        const items = listed.isError ? [] : (JSON.parse(listed.content[0].text) as { id: string }[]);
+        const calls = grant ? items.map((item) => ({ name: "grant_work_mode" as const, input: { id: item.id, mode: grant, words: incoming.trim().slice(0, 300) } as Record<string, unknown> })) : [{ name: "end_work_mode" as const, input: { mode: "ship" } as Record<string, unknown> }];
+        const failures: string[] = [];
+        for (const call of calls) {
+          const id = `toolu_${randomUUID().slice(0, 8)}`;
+          this.assistant([{ type: "tool_use", id, name: `mcp__nimis__${call.name}`, input: call.input }]);
+          await callTool(id, `mcp__nimis__${call.name}`, call.input, async () => {
+            const result = await this.hooks.nimis.call(call.name, call.input);
+            if (result.isError) failures.push(result.content[0].text);
+            return result;
+          });
+        }
+        await wait(300);
+        this.assistant([{ type: "text", text: failures.length ? `Nimis refused: ${failures[0]}` : grant ? `Recorded "${grant}" for ${items.length} tracked ${items.length === 1 ? "item" : "items"}.` : "Stopped shipping." }]);
+      } else if (lower.trim() === "closework") {
+        const listed = await this.hooks.nimis.call("list_work", {});
+        const items = listed.isError ? [] : (JSON.parse(listed.content[0].text) as { id: string }[]);
+        for (const item of items) {
+          const input = { id: item.id, status: "done", outcome: "Checked: the thread finished its task." };
+          const id = `toolu_${randomUUID().slice(0, 8)}`;
+          this.assistant([{ type: "tool_use", id, name: "mcp__nimis__close_work", input }]);
+          await callTool(id, "mcp__nimis__close_work", input, () => this.hooks.nimis.call("close_work", input));
+        }
+        await wait(300);
+        this.assistant([{ type: "text", text: `Closed ${items.length} tracked ${items.length === 1 ? "item" : "items"}.` }]);
       } else if (/\bnotify\b/.test(lower)) {
         steps++;
         const call = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { routine: true, title: "Parser done", message: "The parser fix is merged; nothing needs you.", priority: "default" } };
@@ -981,7 +1043,7 @@ export class FakeRunner implements AgentRunner {
           this.emit({ type: "stream_event", parent_tool_use_id: null, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: chunk } } });
         }
         this.assistant([{ type: "text", text: reply }]);
-      } else if (isNimisNote(text) && text.endsWith("reply exactly PR_FOLLOWING.")) {
+      } else if (isNimisNote(incoming) && incoming.endsWith("reply exactly PR_FOLLOWING.")) {
         this.assistant([{ type: "text", text: this.followUpReply }]);
       } else if (lower.includes("codeonly")) {
         this.assistant([{ type: "text", text: "```sh\nnpm test\n```" }]);
@@ -1025,6 +1087,9 @@ export class FakeRunner implements AgentRunner {
 
 /** The fake's context before any conversation: the system prompt, tools and CLAUDE.md. */
 const FAKE_BASE_CONTEXT = 14_000;
+/** The model the fake's replies say they came from, and its context window: `bigcontext` fills 70% of it. */
+const FAKE_MODEL = "fake-agent";
+const FAKE_CONTEXT_WINDOW = 200_000;
 
 /** A sub-agent the fake runs. */
 interface FakeTask {

@@ -10,8 +10,12 @@ import type { SessionChild } from "./sessionProcesses";
 import type { Transcript } from "./resume";
 import { ASSISTANT_INSTRUCTIONS } from "./assistant";
 
-// Only the active parent turn may use these tools under its goal authority.
-export const TURN_BOUND_TOOLS: readonly string[] = ["start_goal", "goal_delivery_status", "record_bead"] satisfies NimisToolName[];
+/**
+ * Tools that act on the user's message the current turn answers (see Backend.grantWorkMode). Only the
+ * main agent, in the turn itself, may call them: never a sub-agent (they share the MCP server), a
+ * Codex child thread, or a call that arrives after its turn moved on.
+ */
+export const TURN_BOUND_TOOLS: readonly string[] = ["grant_work_mode"] satisfies NimisToolName[];
 
 /** The thread events a session produces, which the backend stores as they come. */
 export type AgentRecord = Extract<ThreadEvent, { kind: "session" | "reply" | "tool-results" | "compacted" | "task" | "turn-end" }>;
@@ -87,14 +91,11 @@ export interface ToolServer {
 }
 
 export interface RunnerHooks {
-  goalInstructions?: string;
   /**
    * The assistant's quick-lookup helper's model (see lookupAgent), when it gets one: the utility model,
    * when that's a Claude model. Runners that can't run it as a sub-agent ignore it.
    */
   lookupModel?: string;
-  /** Only the first assignment in an isolated Codex worker can opt in. */
-  nativeGoal?: (engine: string) => void;
   onEvent(event: AgentEvent): void;
   /** Asks the user to approve a tool call; resolves with their decision. */
   requestApproval(
@@ -206,8 +207,7 @@ export type TranscriptReader = (thread: Pick<Thread, "provider" | "sessionId" | 
  * What nimis tells a session on top of its agent's own instructions: how the assistant works (see
  * ASSISTANT_INSTRUCTIONS), and where a fork works now (see forkPrompt).
  */
-export function sessionPrompt(thread: Pick<Thread, "cwd" | "branch" | "forkedFrom" | "assistant">, goalInstructions?: string): string | undefined {
-  if (goalInstructions) return goalInstructions;
+export function sessionPrompt(thread: Pick<Thread, "cwd" | "branch" | "forkedFrom" | "assistant">): string | undefined {
   const parts = [...(thread.assistant ? [ASSISTANT_INSTRUCTIONS] : []), ...(thread.forkedFrom ? [forkPrompt(thread, thread.forkedFrom)] : [])];
   return parts.length ? parts.join("\n\n") : undefined;
 }
