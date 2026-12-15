@@ -75,16 +75,56 @@ function voiceModel(backend: Backend): SpeechModel {
   return model;
 }
 
-/**
- * The text Whisper is given ahead of a recording, which steers its spelling toward these words: the
- * vocabulary from Settings, then the project's and thread's names. Whisper reads only the last 224
- * tokens or so of it, so it's kept short, and the vocabulary goes first so it's never cut.
- */
+// Prefer identifiers and proper names to ordinary title prose. Project names bypass this filter.
+const commonTitleWords = new Set(
+  "add all and are assistant build change check clean create delete docs enable fix for from how improve into make new now off open project pull refactor remove rename request review run set show support test tests the this thread update use voice when with".split(" "),
+);
+
+function assistantPrompt(backend: Backend, id: string, vocabulary: string): string {
+  // Each UTF-8 byte costs at most one Whisper token. Leave room for a leading space.
+  // Settings is user-supplied and stays intact even if it alone exceeds the window.
+  let remaining = 223 - Buffer.byteLength(vocabulary);
+  const seen = new Set(vocabulary.toLowerCase().split(",").map((term) => term.trim()));
+  const names: string[] = [];
+  const words: string[] = [];
+  function add(value: string, target: string[]) {
+    const term = value.trim();
+    const key = term.toLowerCase();
+    const cost = Buffer.byteLength(term) + (vocabulary || names.length || words.length ? 2 : 0);
+    if (!term || seen.has(key) || cost > remaining) return;
+    remaining -= cost;
+    seen.add(key);
+    target.push(term);
+  }
+
+  add("Assistant", names);
+  for (const project of backend.listProjects()) add(project.name, names);
+
+  if (remaining < 4) return [vocabulary, ...names].filter(Boolean).join(", ");
+  const work = backend.listThreads()
+    .filter((t) => t.parentId === id && t.settledAt === null)
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+  titles: for (const thread of work) {
+    for (const title of [thread.title, ...thread.links.map((link) => link.title)]) {
+      for (const word of title?.match(/[\p{L}\p{N}]+(?:[_-][\p{L}\p{N}]+)*/gu) ?? []) {
+        if (words.length >= 8 || remaining < 4) break titles;
+        if (word.length < 2 || commonTitleWords.has(word.toLowerCase())) continue;
+        if (/\p{L}/u.test(word) && /[\p{Lu}\p{N}_-]/u.test(word)) add(word, words);
+      }
+    }
+  }
+  // Reserve room for names first and keep them at the end Whisper retains.
+  return [vocabulary, ...words, ...names].filter(Boolean).join(", ");
+}
+
 export function speechPrompt(backend: Backend, context: SpeechContext = {}): string {
   const thread = context.threadId ? backend.getThread(context.threadId) : null;
+  const vocabulary = backend.getSettings().voiceVocabulary.trim();
+  if (thread?.assistant) return assistantPrompt(backend, thread.id, vocabulary);
+
   const projectId = context.projectId ?? thread?.projectId;
   const project = projectId ? backend.listProjects().find((p) => p.id === projectId) : undefined;
-  const parts = [backend.getSettings().voiceVocabulary.trim(), project?.name, thread?.title].filter((s): s is string => !!s?.trim());
+  const parts = [vocabulary, project?.name, thread?.title].filter((s): s is string => !!s?.trim());
   return parts.join(", ").slice(0, 600);
 }
 

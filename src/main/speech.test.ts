@@ -348,6 +348,47 @@ describe("voice input through the API", () => {
     expect(speechPrompt(backend, { threadId: thread.id })).toHaveLength(600);
   });
 
+  it("prompts the assistant with distinct active work terms and reserves the suffix for project names", async () => {
+    const { backend, store, handlers, project, dir } = await setup();
+    const assistant = await backend.createAssistant({});
+    store.updateProject(project.id, { name: "Nimis" });
+    store.insertProject({ id: "sage", name: "Sage", path: join(dir, "sage"), setupScript: "", createdAt: 1 });
+    await backend.updateSettings({ voiceVocabulary: " Tailwind, SQLite " });
+    for (const [id, title, parentId] of [
+      ["worker", "Fix Beads for Nimis and chia_rs", assistant.id],
+      ["old", "Remove OldName", assistant.id],
+      ["other", "Add Unrelated", null],
+    ] as const) {
+      store.insertThread({ ...assistant, id, title, parentId, projectId: project.id, assistant: false });
+    }
+    store.updateThread("old", { settledAt: 1 });
+    for (const [kind, title] of [["github-pr", "Use Rue with BEADS"], ["github-issue", "Update Coinset and sqlite"]] as const) {
+      store.saveLink({
+        id: kind, threadId: "worker", kind, ref: kind, title, url: null, role: "implementing", source: "agent",
+        state: "open", pr: null, createdAt: 1, updatedAt: 1, dismissed: false,
+      });
+    }
+    const context = { threadId: assistant.id };
+    const prompt = speechPrompt(backend, context);
+    expect(prompt).toMatch(/^Tailwind, SQLite, Beads, chia_rs, Rue, Coinset, Assistant, /);
+    expect(prompt.split(", ").slice(7).sort()).toEqual(["Nimis", "Sage"]);
+    expect(await handlers.transcribe(encodePcm16(new Float32Array(10)), context)).toContain(prompt);
+    expect(speechPrompt(backend, { threadId: "worker" })).toBe("Tailwind, SQLite, Nimis, Fix Beads for Nimis and chia_rs");
+
+    store.updateThread("worker", { updatedAt: 1 });
+    store.updateThread("old", { settledAt: null, updatedAt: 2, title: "Kokoro Whisper Vite Vitest TypeScript" });
+    const suffix = prompt.slice(prompt.indexOf(", Assistant"));
+    expect(speechPrompt(backend, context)).toBe(
+      "Tailwind, SQLite, Kokoro, Whisper, Vite, Vitest, TypeScript, Beads, chia_rs, Rue" + suffix,
+    );
+
+    const vocabulary = "é".repeat(99);
+    await backend.updateSettings({ voiceVocabulary: vocabulary });
+    expect(speechPrompt(backend, context)).toBe(vocabulary + suffix);
+    await backend.updateSettings({ voiceVocabulary: vocabulary.repeat(4) });
+    expect(speechPrompt(backend, context)).toBe(vocabulary.repeat(4));
+  });
+
   it("prepares the chosen model, and refuses while voice input is off", async () => {
     const { backend, handlers, states } = await setup();
     await handlers.prepareSpeech();
