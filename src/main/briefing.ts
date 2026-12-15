@@ -3,11 +3,24 @@
 // with links rather than reading every thread. GitHub details are only as fresh as nimis's last look,
 // and the text says so, so a briefing can tell "unknown" from "nothing changed".
 
+import { parseSenderNote, withSenderNote } from "@shared/threadRefs";
 import { needsAttention, type Thread, type ThreadLink } from "@shared/types";
 import { clip } from "./assistant";
 
 /** How the context starts, so the fake agent can tell it from the prompt it follows. */
 export const BRIEFING_CONTEXT_START = "From Nimis: what it recorded in this project for the briefing.";
+/**
+ * A message without the briefing context in it (see briefingContext), keeping the note saying which
+ * thread sent it, if any: what to detect the thread's own links in.
+ */
+export function withoutBriefingContext(text: string): string {
+  const at = text.indexOf(BRIEFING_CONTEXT_START);
+  if (at < 0) return text;
+  const sent = parseSenderNote(text);
+  const own = text.slice(0, at).trimEnd();
+  return sent ? withSenderNote(own, sent.senderId) : own;
+}
+
 /** With no previous briefing, the first covers this long. */
 export const FIRST_BRIEFING_WINDOW_MS = 24 * 60 * 60_000;
 /** At most this many threads are listed; the rest are counted. */

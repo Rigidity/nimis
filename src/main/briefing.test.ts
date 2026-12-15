@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import { replyText, type ScheduleInput, type Thread, type ThreadLink } from "@shared/types";
 import { join } from "node:path";
 import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
-import { briefingContext, MAX_LISTED_THREADS, STALE_GITHUB_MS } from "./briefing";
+import { withSenderNote } from "@shared/threadRefs";
+import { briefingContext, MAX_LISTED_THREADS, STALE_GITHUB_MS, withoutBriefingContext } from "./briefing";
+import { linksInPrompt } from "./links";
 
 const HOUR = 3_600_000;
 const NOW = Date.UTC(2026, 11, 15, 14);
@@ -73,6 +75,20 @@ describe("briefing context", () => {
     const text = briefingContext({ projectName: "nimis", since: NOW - HOUR, now: NOW, github: fresh, time, threads });
     expect(text.match(/\(thread t\d+\)/g)).toHaveLength(MAX_LISTED_THREADS);
     expect(text).toContain("… and 5 more.");
+  });
+});
+
+describe("a briefing's own links", () => {
+  it("come from its prompt, not the issues and PRs its context lists", () => {
+    const context = briefingContext({ projectName: "nimis", since: null, now: NOW, github: fresh, time, threads: [thread({ updatedAt: NOW, links: [pr({ url: "https://github.com/o/r/pull/12" })] })] });
+    const prompt = `Brief me about https://github.com/o/r/issues/7\n\n${context}`;
+    expect(context).toContain("https://github.com/o/r/pull/12");
+    expect(withoutBriefingContext(prompt)).toBe("Brief me about https://github.com/o/r/issues/7");
+    expect(withoutBriefingContext("plain")).toBe("plain");
+    // A schedule another thread made keeps its sender's note, which is what lets its link count.
+    const links = linksInPrompt(withoutBriefingContext(withSenderNote(prompt, "t1"))).links;
+    expect(links.map((l) => l.ref)).toEqual(["o/r#7"]);
+    expect(linksInPrompt(withoutBriefingContext(withSenderNote(`Brief me.\n\n${context}`, "t1"))).links).toEqual([]);
   });
 });
 
@@ -360,16 +376,4 @@ describe("briefing schedules", () => {
     t.backend.shutdown();
   });
 
-  it("doesn't link the issues and PRs its context lists to the briefing's thread", async () => {
-    const t = await setUp();
-    const work = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
-    await t.backend.addLink(work.id, "https://github.com/octo/demo/pull/42");
-    await waitFor(() => t.idle(work.id), "the work");
-    const thread = await t.backend.runScheduleNow(t.backend.createSchedule(t.input({ prompt: "Brief me about https://github.com/octo/demo/issues/7" })).id);
-    expect(t.userText(thread.id).text).toContain("octo/demo#42");
-    await waitFor(() => t.idle(thread.id), "the briefing");
-    await waitFor(() => t.thread(thread.id)!.links.length > 0, "the prompt's own link");
-    expect(t.thread(thread.id)!.links.map((l) => l.ref)).toEqual(["octo/demo#7"]);
-    t.backend.shutdown();
-  });
 });

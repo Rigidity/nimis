@@ -131,7 +131,7 @@ import { CodeLookup } from "./codeLookup";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText, speechContext } from "@shared/speakable";
 import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline } from "@shared/headline";
-import { BRIEFING_CONTEXT_START, briefingContext } from "./briefing";
+import { briefingContext, withoutBriefingContext } from "./briefing";
 import { addToWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
 import { beadSetup, beadStoreKey, initializeBeads } from "./beadSetup";
 import { Beads, beadEdit, taskDigest, type BeadChange } from "./beads";
@@ -2158,7 +2158,7 @@ export class Backend {
     // Links the creator gave take the place of what detection would find in the prompt.
     if (explicitLinks) this.saveLinks(id, explicitLinks, "agent");
     // A briefing's context lists other threads' issues and PRs, which aren't this thread's.
-    else if (!bindGoal) this.detectLinks(id, () => linksInPrompt(prompt.split(BRIEFING_CONTEXT_START)[0]));
+    else if (!bindGoal) this.detectLinks(id, () => linksInPrompt(withoutBriefingContext(prompt)));
     if (fork) this.appendEvent(id, { kind: "setup", stream: "info", text: fork.note });
 
     if (thread.workspace === "worktree") {
