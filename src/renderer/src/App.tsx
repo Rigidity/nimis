@@ -797,7 +797,6 @@ export function App() {
   const narrow = useNarrow();
   /** The sidebar thread whose name is being edited. */
   const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   /** Projects whose settled threads are shown; they're folded away by default. */
   const [settledOpen, setSettledOpen] = useState<Set<string>>(new Set());
   /** Projects whose snoozed threads are shown; they're folded away by default. */
@@ -924,14 +923,13 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  const toggleIn = (set: typeof setCollapsed) => (id: string) =>
+  const toggleIn = (set: typeof setSettledOpen) => (id: string) =>
     set((s) => {
       const next = new Set(s);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
-  const toggle = toggleIn(setCollapsed);
   const toggleSettled = toggleIn(setSettledOpen);
   const toggleSnoozed = toggleIn(setSnoozedOpen);
   const toggleStarted = toggleIn(setStartedOpen);
@@ -1162,7 +1160,7 @@ export function App() {
             const showSnoozed = snoozedOpen.has(p.id);
             // Most recently settled first.
             const settledThreads = projectThreads.filter((t) => t.settledAt !== null).sort((a, b) => b.settledAt! - a.settledAt!);
-            const open = !collapsed.has(p.id);
+            const open = !p.collapsed;
             const showSettled = settledOpen.has(p.id);
             // Folded away, the project shows how many of its threads are waiting on the user.
             const waiting = open ? 0 : activeThreads.filter((t) => waitingOnUser(t, isSeen, tasks[t.id])).length;
@@ -1216,7 +1214,7 @@ export function App() {
               >
                 {acceptsProject && dropTarget?.id === p.id && <DropLine place={dropTarget.place} />}
                 <div className="group flex items-center rounded-md hover:bg-sidebar-accent" draggable onDragStart={(e) => startDrag(e, { kind: "project", id: p.id })} onDragEnd={endDrag}>
-                  <button className="flex h-7.5 min-w-0 flex-1 items-center gap-1.5 px-1.5 text-left font-medium text-sidebar-foreground/80" onClick={() => toggle(p.id)} title={p.path}>
+                  <button className="flex h-7.5 min-w-0 flex-1 items-center gap-1.5 px-1.5 text-left font-medium text-sidebar-foreground/80" onClick={() => window.nimis.updateProject(p.id, { collapsed: open }).catch(showError)} title={p.path}>
                     <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground/60 transition-transform", open && "rotate-90")} />
                     <span className="truncate">{p.name}</span>
                     {waiting > 0 && (

@@ -17,7 +17,7 @@ import type {
   LinkRole,
   NimisApi,
   PermissionMode,
-  Project,
+  ProjectPatch,
   QueuedMessagePatch,
   RemoteAccessPatch,
   QueueSend,
@@ -127,7 +127,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     syncBeads: (projectId, confirmation) => backend.syncBeads(projectId, confirmation),
     listBeads: (threadId: string, view: BeadView) => backend.listBeads(threadId, view),
     linkBead: (threadId, id, ifUnlinkedIn) => backend.linkBead(threadId, id, undefined, ifUnlinkedIn),
-    updateProject: (id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads">>) => backend.updateProject(id, patch),
+    updateProject: (id: string, patch: ProjectPatch) => backend.updateProject(id, patch),
     removeProject: (id: string) => backend.removeProject(id),
     reorderProjects: (ids: string[]) => backend.reorderProjects(ids),
 

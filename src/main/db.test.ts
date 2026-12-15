@@ -14,6 +14,27 @@ describe("Store", () => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
+  it("migrates projects expanded and remembers collapse only for the lifetime of each project", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+    dirs.push(dir);
+    const file = join(dir, "nimis.db");
+    const before = MIGRATIONS.findIndex((m) => m.includes("ADD COLUMN collapsed"));
+    const old = new Store(file, MIGRATIONS.slice(0, before));
+    const project = { id: "p", name: "demo", path: "/demo", setupScript: "", createdAt: 1 };
+    old.insertProject(project);
+
+    const store = new Store(file);
+    expect(store.getProject("p")).toMatchObject({ ...project, collapsed: false });
+    store.updateProject("p", { collapsed: true });
+    store.insertProject({ ...project, id: "q", path: "/other" });
+    store.reorderProjects(["q", "p"]);
+
+    const reopened = new Store(file);
+    expect(reopened.listProjects().map(p => [p.id, p.collapsed])).toEqual([["q", false], ["p", true]]);
+    reopened.deleteProject("p");
+    expect(reopened.insertProject({ ...project, id: "new" }).collapsed).toBe(false);
+  });
+
   it("commits without waiting on an fsync each time", () => {
     const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
     dirs.push(dir);

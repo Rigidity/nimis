@@ -17,6 +17,7 @@ import type {
   PermissionMode,
   PrStatus,
   Project,
+  ProjectPatch,
   QueuedMessage,
   Schedule,
   SearchHit,
@@ -363,6 +364,7 @@ export const MIGRATIONS = [
   // Briefing schedules (see Schedule.briefing), and when each last ran for the next one's changes.
   `ALTER TABLE schedules ADD COLUMN briefing INTEGER NOT NULL DEFAULT 0;
    ALTER TABLE schedules ADD COLUMN briefed_at INTEGER;`,
+  `ALTER TABLE projects ADD COLUMN collapsed INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 /**
@@ -543,6 +545,7 @@ function toProject(r: Row): Project {
     beads: r.beads as Project["beads"],
     setupScript: r.setup_script as string,
     position: r.position as number,
+    collapsed: r.collapsed === 1,
     createdAt: r.created_at as number,
     // Not stored; the Backend fills it in.
     githubRepo: null,
@@ -817,7 +820,7 @@ export class Store {
   }
 
   /** Adds the project below every other one. Returns it as stored. */
-  insertProject(p: Omit<Project, "position" | "githubRepo" | "assistant"> & { assistant?: boolean }): Project {
+  insertProject(p: Omit<Project, "collapsed" | "position" | "githubRepo" | "assistant"> & { assistant?: boolean }): Project {
     // Named only for the assistant's, so tests that play an older schema forward can still add projects.
     const assistant = p.assistant ? { column: ", assistant", value: ", 1" } : { column: "", value: "" };
     this.db
@@ -857,7 +860,8 @@ export class Store {
     }
   }
 
-  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads">>): void {
+  updateProject(id: string, patch: ProjectPatch): void {
+    if (patch.collapsed !== undefined) this.db.prepare("UPDATE projects SET collapsed = ? WHERE id = ?").run(patch.collapsed ? 1 : 0, id);
     if (patch.name !== undefined) this.db.prepare("UPDATE projects SET name = ? WHERE id = ?").run(patch.name, id);
     if (patch.beads !== undefined) this.db.prepare("UPDATE projects SET beads = ? WHERE id = ?").run(patch.beads, id);
     if (patch.setupScript !== undefined)

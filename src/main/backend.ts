@@ -31,6 +31,7 @@ import {
   type PlanUsage,
   type TurnUsage,
   type Project,
+  type ProjectPatch,
   type QueuedMessagePatch,
   type QueueSend,
   type Schedule,
@@ -2012,7 +2013,7 @@ export class Backend {
     return result;
   }
 
-  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads">>): Project {
+  updateProject(id: string, patch: ProjectPatch): Project {
     this.store.updateProject(id, patch);
     const goal = this.goals.current;
     if (goal?.beads && goal.projectId === id && patch.beads !== undefined && patch.beads !== "write") {
