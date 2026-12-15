@@ -7611,7 +7611,7 @@ export class Backend {
 
   /** Ends the matching grants (all of them without `id` or `mode`), citing the user's message this turn answers, if any. */
   endWorkMode(owner: string, match: { id?: string; mode?: GrantMode }): WorkGrant[] {
-    const source = this.userMessagesInTurn(owner).at(-1)?.uuid ?? null;
+    const source = this.userMessagesInTurn(owner, "withdrawal").at(-1);
     return this.trackerFor(owner).endGrants({ workId: match.id, mode: match.mode }, source ? "the user narrowed or withdrew it" : "the owner ended it", source);
   }
 
@@ -7630,14 +7630,15 @@ export class Backend {
     if (ended) this.notifyWorkOwner(item, `${NIMIS_NOTE} The user ended the ${ended.mode} mode on tracked work ${item.id} "${item.title}" in Settings. Treat it as if they'd told you to stop: their message granting it no longer counts, so withdraw it from any thread you passed it to and hold anything it would have allowed until they say otherwise.`);
   }
 
-  /** The messages the user wrote themselves (see deliverMessage's fromUser) that the thread's current turn answers, oldest first. */
-  private userMessagesInTurn(threadId: string): { uuid: string; text: string }[] {
+  /** Direct messages this turn answers, oldest first. An edited hold can only withdraw authority. */
+  private userMessagesInTurn(threadId: string, purpose: "direct" | "withdrawal" = "direct"): { uuid: string; text: string }[] {
     const thread = this.store.getThread(threadId);
     // pending alone would do; inTurn states the rule outright, should pending ever outlive a turn.
     if (!thread || !this.inTurn(threadId) || this.interrupted.has(threadId)) return [];
     return (this.pending.get(threadId) ?? []).flatMap(({ uuid }) => {
       const message = this.store.userMessage(threadId, uuid);
-      return message?.fromUser ? [{ uuid, text: message.text }] : [];
+      const editedHold = purpose === "withdrawal" && message?.directEdit && holdsPrWork(message.text);
+      return message && (message.fromUser || editedHold) ? [{ uuid, text: message.text }] : [];
     });
   }
 

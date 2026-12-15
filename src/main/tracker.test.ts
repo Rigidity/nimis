@@ -428,17 +428,21 @@ it("accepts a fresh instruction queued after a stop has been received", async ()
   t.backend.shutdown();
 });
 
-it("accepts newer queued consent when processing a stop ends a live grant", async () => {
+it.each([false, true])("accepts newer queued consent when a stop ends a live grant (edited %s)", async edited => {
   const t = await setup();
   const id = t.assistant.id;
   const item = await t.track({ title: "docs", nextStep: "review" });
   await t.ask("grant ship");
   const first = t.item(item.id).grant!;
   t.backend.sendUserMessage(id, "slow");
-  t.backend.sendUserMessage(id, "stop shipping");
+  if (edited) {
+    t.backend.sendMessage(id, "review docs", t.worker.id);
+    t.backend.updateQueuedMessage(t.store.listQueue(id)[0].id, { editor: "window", text: "stop shipping" });
+  } else t.backend.sendUserMessage(id, "stop shipping");
+  const stopId = t.store.listQueue(id)[0].id;
   t.backend.sendUserMessage(id, "grant ship again");
   await waitFor(() => !t.store.listQueue(id).length && t.statusOf(id) === "idle", "queue drained");
-  expect(t.store.getGrant(first.id)?.endedAt).not.toBeNull();
+  expect(t.store.getGrant(first.id)).toMatchObject({ endMessageId: stopId, endReason: "the user narrowed or withdrew it" });
   expect(t.item(item.id).grant?.quote).toBe("grant ship again");
   t.backend.shutdown();
 });

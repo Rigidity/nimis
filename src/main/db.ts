@@ -2097,12 +2097,12 @@ export class Store {
   }
 
   /** A message in the thread's log by its uuid: the user's own when `fromUser`. */
-  userMessage(threadId: string, uuid: string): { seq: number; text: string; fromUser: boolean; welcome: boolean; blockedGrant?: "ship" | "all" } | undefined {
+  userMessage(threadId: string, uuid: string): { seq: number; text: string; fromUser: boolean; welcome: boolean; directEdit?: boolean; blockedGrant?: "ship" | "all" } | undefined {
     const row = this.db.prepare(`SELECT seq, json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'
       AND json_extract(json, '$.uuid') = ?`).get(threadId, uuid) as Row | undefined;
     if (!row) return undefined;
     const event = JSON.parse(row.json as string) as Extract<ThreadEvent, { kind: "user" }>;
-    return { seq: row.seq as number, text: event.text, fromUser: event.fromUser === true, blockedGrant: event.blockedGrant, welcome: event.welcome === true };
+    return { seq: row.seq as number, text: event.text, fromUser: event.fromUser === true, directEdit: event.directEdit, blockedGrant: event.blockedGrant, welcome: event.welcome === true };
   }
 
   /** The message at `seq` in the thread's log, if that event is one: read by its key, for checking grants often. */
