@@ -518,6 +518,9 @@ export const MIGRATIONS = [
      WITH RECURSIVE held(id) AS (
        SELECT DISTINCT thread_id FROM events WHERE json_valid(json) AND
          json_extract(json, '$.kind') = 'user' AND lower(trim(json_extract(json, '$.text'))) IN ('hold shipping','stop shipping')
+       UNION SELECT t.id FROM tracked_work w, json_each(w.thread_ids) j JOIN threads t ON t.id = j.value
+         WHERE w.pr IS NULL AND (w.status = 'dropped' OR w.id IN (SELECT work_id FROM work_grants WHERE end_reason IN
+           ('the user chose Hold', 'the user ended it in Settings', 'the user narrowed or withdrew it')))
        UNION SELECT threads.id FROM threads JOIN held ON threads.parent_id = held.id
      ) SELECT id FROM held;
    INSERT OR IGNORE INTO conflict_resolution(pr, paused)
@@ -525,6 +528,12 @@ export const MIGRATIONS = [
        AND thread_id IN (SELECT thread_id FROM conflict_holds);
    INSERT OR IGNORE INTO settings(key, value)
      SELECT 'resolveConflicts', 'false' FROM settings WHERE key='notifyPrActivity' AND value='false';
+   INSERT OR IGNORE INTO conflict_resolution(pr, paused)
+     SELECT pr_key(substr(c.value ->> '$.answer', 6)), 1
+       FROM events e, json_each(CASE WHEN json_valid(e.json) THEN e.json END, '$.choices') c
+       WHERE json_valid(e.json) AND e.json ->> '$.kind' = 'user-answer' AND c.type = 'object'
+         AND c.value ->> '$.answer' GLOB 'Hold */*#*'
+         AND c.value ->> '$.question' = 'Ship ' || substr(c.value ->> '$.answer', 6) || '?';
    INSERT OR IGNORE INTO conflict_resolution(pr, paused)
      SELECT pr_key(pr), 1 FROM tracked_work WHERE pr IS NOT NULL AND
        (status = 'dropped' OR id IN (SELECT work_id FROM work_grants WHERE end_reason IN
@@ -1420,8 +1429,9 @@ export class Store {
   }
 
   inheritConflictHold(id: string, ref: string): void {
-    this.db.prepare(`INSERT OR IGNORE INTO conflict_resolution(pr, paused)
-      SELECT pr_key(?), 1 FROM conflict_holds WHERE thread_id = ?`).run(ref, id);
+    this.db.prepare(`INSERT INTO conflict_resolution(pr, paused)
+      SELECT pr_key(?), 1 FROM conflict_holds WHERE thread_id = ?
+      ON CONFLICT(pr) DO UPDATE SET paused = 1`).run(ref, id);
   }
 
   conflictOwners(ref: string): string[] {

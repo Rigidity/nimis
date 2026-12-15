@@ -5982,7 +5982,8 @@ export class Backend {
     if (worker.parentId && (!parent || !this.conflictReady(parent) || !permissionWithin(worker.permissionMode, parent.permissionMode))) return;
     const state = link.conflictResolution;
     if (state?.paused || state?.blocked || state?.attempts === 3) return;
-    if (this.store.listThreads().some(t => t.id !== id && t.cwd === path && (isBusy(t.status) || this.hasActiveTasks(t.id)))) return;
+    const checkout = diskPathKey(path);
+    if (this.store.listThreads().some(t => t.id !== id && (isBusy(t.status) || this.hasActiveTasks(t.id)) && diskPathKey(t.cwd) === checkout)) return;
     const related = this.store.listTrackedWork().filter(w => prIdentity(w.pr) === prIdentity(ref) || w.threadIds.includes(id));
     if (related.some(w => w.waitingOnUser || (w.pr && prIdentity(w.pr) !== prIdentity(ref)))) return;
     if (!target || !status.head || risk || worker.cwd !== path || this.store.conflictOwners(ref).length !== 1 || worker.worktreePath !== snapshot.worktreePath
@@ -6035,7 +6036,7 @@ export class Backend {
     if (link.role === role && link.source === source) return;
     this.changedDuringCheck?.add(threadId);
     this.conflictRevision++;
-    if (role === "implementing") this.store.inheritConflictHold(threadId, link.ref);
+    if (role === "implementing" && link.role !== role) this.store.inheritConflictHold(threadId, link.ref);
     if (role !== "implementing" && this.prRoutes.get(threadId)?.linkId === linkId) this.prRoutes.delete(threadId);
     this.store.saveLink({ ...link, role, source, reviewHead: role === "reviewing" ? link.reviewHead : undefined, updatedAt: Date.now() });
     this.emitThread(threadId);
@@ -6086,7 +6087,10 @@ export class Backend {
       if (!record) return [];
       if (change) {
         this.store.saveLink(record);
-        if (record.kind === "github-pr" && record.role === "implementing") this.store.inheritConflictHold(threadId, record.ref);
+        if (record.kind === "github-pr" && record.role === "implementing" &&
+            (existing?.kind !== "github-pr" || existing.dismissed || existing.role !== "implementing")) {
+          this.store.inheritConflictHold(threadId, record.ref);
+        }
         if (record.role !== "implementing" && this.prRoutes.get(threadId)?.linkId === record.id) this.prRoutes.delete(threadId);
         changed = true;
         this.changedDuringCheck?.add(`${threadId} ${record.ref.toLowerCase()}`);
@@ -6333,7 +6337,12 @@ export class Backend {
     // Looked at again now: in flux only if GitHub still says so.
     for (const id of only ?? [...this.inFlux]) this.inFlux.delete(id);
     const revision = this.conflictRevision;
-    const idle = new Map(threads.filter(t => t.status === "idle").map(t => [t.id, this.store.lastEventSequence(t.id)]));
+    const idle = new Map<string, number>();
+    if (this.getSettings().resolveConflicts) {
+      for (const t of threads) {
+        if (t.status === "idle" && (asked.get(t.id)?.branchRepo || t.links.some(pollable))) idle.set(t.id, this.store.lastEventSequence(t.id));
+      }
+    }
     const conflicts: [Thread, ThreadLink][] = [];
     const answers = new Map<string, GitHubAnswer>();
     const changed = (this.changedDuringCheck = new Set());
@@ -6404,10 +6413,10 @@ export class Backend {
           }
         }
       }
-      const unchanged = idle.get(threadId) === this.store.lastEventSequence(threadId);
       const notes = this.prNotes(thread, fresh, ownPrs);
       let saved: ThreadLink[] = [];
       if (fresh.length) {
+        const unchanged = fresh.some(f => f.pr?.conflicts === true) && idle.get(threadId) === this.store.lastEventSequence(threadId);
         saved = this.saveLinks(threadId, fresh, "auto");
         this.watchPrChanges(thread, saved, ownPrs);
         for (const link of saved) {
