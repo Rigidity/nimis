@@ -1712,6 +1712,8 @@ const ThreadView = memo(function ThreadView({
   }, [browser.known, panels.shown, tab]);
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  /** The header's More button, where the focus goes back to when Delete's confirmation closes. */
+  const moreButton = useRef<HTMLButtonElement>(null);
   const [removeWorktree, setRemoveWorktree] = useState(true);
   const [removing, setRemoving] = useState(false);
   const jiraSite = settings?.jiraSite ?? "";
@@ -1835,7 +1837,7 @@ const ThreadView = memo(function ThreadView({
                 <span className="truncate">{thread.branch}</span>
               </span>
             ) : (
-              <span className="flex items-center gap-1.5" title="Runs in the project folder, not a worktree">
+              <span className="flex items-center gap-1.5" title={`Runs in the project folder, not a worktree: ${thread.cwd}`}>
                 <HardDrive />
                 Project folder
               </span>
@@ -1891,6 +1893,7 @@ const ThreadView = memo(function ThreadView({
           fork={capabilities(thread.provider).fork && !thread.assistant ? (latestForkPoint === null ? null : () => forkAt(latestForkPoint)) : undefined}
           onRename={() => setRenaming(true)}
           onDelete={() => setDeleting(true)}
+          triggerRef={moreButton}
         />
       </header>
 
@@ -1983,7 +1986,12 @@ const ThreadView = memo(function ThreadView({
       )}
 
       <AlertDialog open={deleting} onOpenChange={setDeleting}>
-        <AlertDialogContent>
+        <AlertDialogContent
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            moreButton.current?.focus();
+          }}
+        >
           <AlertDialogHeader>
             <AlertDialogTitle>Delete this thread?</AlertDialogTitle>
             <AlertDialogDescription>"{thread.title}" and its history will be removed from Nimis.</AlertDialogDescription>
@@ -2098,6 +2106,7 @@ function ThreadMenu({
   fork,
   onRename,
   onDelete,
+  triggerRef,
 }: {
   thread: Thread;
   titling: boolean;
@@ -2106,9 +2115,10 @@ function ThreadMenu({
   fork: (() => void) | null | undefined;
   onRename: () => void;
   onDelete: () => void;
+  triggerRef: RefObject<HTMLButtonElement | null>;
 }) {
-  // Rename and Delete put the focus in a field or a dialog. They wait for the menu to close, or it
-  // would take the focus back and then hand it to its button.
+  // Rename and Delete put the focus in a field or a dialog, so they wait until the menu has handed
+  // the focus back to its button; otherwise the menu would take it back from them as it closed.
   const afterClose = useRef<(() => void) | null>(null);
   const away = (action: () => void) => () => {
     afterClose.current = action;
@@ -2118,7 +2128,7 @@ function ThreadMenu({
       <Tooltip>
         <TooltipTrigger asChild>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon-sm" aria-label="More actions" className="no-drag text-muted-foreground">
+            <Button ref={triggerRef} variant="ghost" size="icon-sm" aria-label="More actions" className="no-drag text-muted-foreground">
               <Ellipsis />
             </Button>
           </DropdownMenuTrigger>
@@ -2128,20 +2138,22 @@ function ThreadMenu({
       <DropdownMenuContent
         align="end"
         className="w-56"
-        onCloseAutoFocus={(e) => {
+        onCloseAutoFocus={() => {
           const action = afterClose.current;
           afterClose.current = null;
-          if (!action) return;
-          e.preventDefault();
-          action();
+          // Radix focuses the button only once this handler returns.
+          if (action) requestAnimationFrame(action);
         }}
       >
         <DropdownMenuItem onSelect={away(onRename)} disabled={removing}>
           <Pencil /> Rename
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => void regenerateTitle(thread.id)} disabled={titling || removing}>
-          <Sparkles /> Regenerate name
-        </DropdownMenuItem>
+        {/* The assistant keeps its name. */}
+        {!thread.assistant && (
+          <DropdownMenuItem onSelect={() => void regenerateTitle(thread.id)} disabled={titling || removing}>
+            <Sparkles /> Regenerate name
+          </DropdownMenuItem>
+        )}
         {fork !== undefined && (
           <DropdownMenuItem onSelect={() => fork?.()} disabled={fork === null || removing}>
             <GitFork /> {fork === null ? "Fork (once a turn has finished)" : "Fork from the latest reply"}
