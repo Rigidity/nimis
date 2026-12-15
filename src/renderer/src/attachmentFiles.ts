@@ -33,6 +33,50 @@ export interface UploadProgress {
 }
 
 /**
+ * Sends in flight from each composer (by its draft key), and how far copying their files has got.
+ * Kept outside the composer, so one opened again while its last send is still copying (the user
+ * switched threads and back) shows the progress and holds the next send back until that one's done.
+ */
+export class SendsInFlight {
+  private sends = new Map<string, UploadProgress | null>();
+  private listeners = new Set<() => void>();
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  /** Undefined when nothing is being sent, null until copying starts. */
+  get(key: string): UploadProgress | null | undefined {
+    return this.sends.get(key);
+  }
+
+  /** Starts a send, or returns false if the last one from this composer hasn't finished. */
+  start(key: string): boolean {
+    if (this.sends.has(key)) return false;
+    this.set(key, null);
+    return true;
+  }
+
+  progress(key: string, progress: UploadProgress): void {
+    if (this.sends.has(key)) this.set(key, progress);
+  }
+
+  finish(key: string): void {
+    if (this.sends.delete(key)) this.listeners.forEach((l) => l());
+  }
+
+  private set(key: string, value: UploadProgress | null): void {
+    this.sends.set(key, value);
+    this.listeners.forEach((l) => l());
+  }
+}
+
+export const sendsInFlight = new SendsInFlight();
+
+/**
  * Files the user attached as uploads (see prepareUploads), with images too big to send as images
  * scaled down unless Settings.resizeImages is off. Settings are only read when an image needs it.
  */

@@ -2,13 +2,13 @@ import { decodePreview, PREVIEW_BYTES } from "@shared/textPreview";
 import { Paperclip, Upload } from "lucide-react";
 import type { FileUIPart } from "ai";
 import { toast } from "sonner";
-import { type FormEvent, type RefObject, useEffect, useRef, useState } from "react";
+import { type FormEvent, type RefObject, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { ATTACHMENT_LIMIT_TEXT, type AttachmentUpload, isShownImageType, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS } from "@shared/types";
 import { Progress } from "@/components/ui/progress";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { PromptInputButton, PromptInputHeader, type PromptInputMessage, type PromptInputProps, usePromptInputAttachments } from "@/components/ai-elements/prompt-input";
-import { fileSize, type PendingFile, pendingUploads, sendWithUploads, type UploadProgress } from "./attachmentFiles";
+import { fileSize, type PendingFile, pendingUploads, sendsInFlight, sendWithUploads, type UploadProgress } from "./attachmentFiles";
 import { AttachedFile, RemoveButton } from "./Attachments";
 import { ImageLightbox, Thumbnail } from "./ToolImages";
 
@@ -21,7 +21,7 @@ export const COMPOSER_ATTACHMENT_PROPS = {
 } satisfies Partial<PromptInputProps>;
 
 /**
- * Sends a message with the composer's files (by their blob: URLs) as uploads for `window.nimis`: big
+ * Sends a message with the composer's files as uploads for `window.nimis`: big
  * files copied in pieces, reporting how far it's got, and images too big to send as images scaled
  * down unless Settings.resizeImages is off. If sending fails, the copied files are deleted.
  */
@@ -31,27 +31,12 @@ export function sendWithComposerFiles<T>(files: PromptInputMessage["files"], onP
     async () => {
       // Nothing copied yet: reading files and resizing images can take a moment.
       if (files.length) onProgress({ sent: 0, total: 0 });
-      // The file itself, read a piece at a time; its URL only when there's no file, which reads it whole.
-      const pending = await Promise.all(
-        files.map(async (f): Promise<PendingFile> => {
-          const name = f.filename || "file";
-          try {
-            return { blob: f.source ?? (await (await fetch(f.url)).blob()), name, mediaType: f.mediaType || "" };
-          } catch {
-            throw new Error(`Couldn't read ${name}.`);
-          }
-        }),
-      );
+      // The file itself, read a piece at a time rather than whole.
+      const pending = files.map((f): PendingFile => ({ blob: f.source, name: f.filename || "file", mediaType: f.mediaType || "" }));
       return pendingUploads(pending, { api: window.nimis, onProgress });
     },
     send,
   );
-}
-
-/** Progress for a composer's upload: what to show, a callback for composerUploads, and a reset for when it's done. */
-export function useUploadProgress(): { progress: UploadProgress | null; onProgress: (progress: UploadProgress) => void; reset: () => void } {
-  const [progress, setProgress] = useState<UploadProgress | null>(null);
-  return { progress, onProgress: setProgress, reset: () => setProgress(null) };
 }
 
 /** Whether the composer this is in holds any attachments. */
@@ -66,7 +51,8 @@ export function useHasAttachments(): boolean {
 export function ComposerAttachments({ progress }: { progress?: UploadProgress | null }) {
   const attachments = usePromptInputAttachments();
   const [open, setOpen] = useState<{ url: string; name: string } | null>(null);
-  if (!attachments.files.length) return null;
+  // Progress without files: a send from before the composer was opened again is still copying.
+  if (!attachments.files.length && !progress) return null;
   return (
     <PromptInputHeader className="px-3 pt-3 pb-0">
       {progress && (
@@ -180,27 +166,27 @@ export function AttachButton({ disabled }: { disabled?: boolean }) {
 }
 
 /**
- * Keeps a composer from sending twice. PromptInput reads its files before it calls onSubmit, which
- * takes a moment for big ones, with the draft still showing. From the submit until `done`, further
- * submits are dropped and `sending` is true, for the composer to disable its Send button.
+ * A composer's send (`key` is its draft key), from the submit until it's done: whether one is in
+ * flight, how far copying its files has got, and a submit handler that holds a second send back
+ * meanwhile. It outlives the composer, so opening the thread again mid-copy still shows it.
  */
-export function useSendGuard(): { sending: boolean; onSubmitCapture: (e: FormEvent) => void; done: () => void } {
-  const [sending, setSending] = useState(false);
-  const busy = useRef(false);
+export function useComposerSend(key: string): {
+  sending: boolean;
+  progress: UploadProgress | null;
+  onSubmitCapture: (e: FormEvent) => void;
+  onProgress: (progress: UploadProgress) => void;
+  done: () => void;
+} {
+  const state = useSyncExternalStore(sendsInFlight.subscribe, () => sendsInFlight.get(key));
   return {
-    sending,
+    sending: state !== undefined,
+    progress: state ?? null,
     onSubmitCapture: (e) => {
-      if (busy.current) {
-        e.preventDefault();
-        e.stopPropagation();
-        return;
-      }
-      busy.current = true;
-      setSending(true);
+      if (sendsInFlight.start(key)) return;
+      e.preventDefault();
+      e.stopPropagation();
     },
-    done: () => {
-      busy.current = false;
-      setSending(false);
-    },
+    onProgress: (progress) => sendsInFlight.progress(key, progress),
+    done: () => sendsInFlight.finish(key),
   };
 }

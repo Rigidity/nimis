@@ -155,6 +155,25 @@ describe("staged uploads", () => {
     expect(saveAttachments(files, "t1", [{ kind: "staged", name: "big.log", upload: id, size: 3 }, text("small.txt", "x")]).map((a) => a.name)).toEqual(["big.log", "small.txt"]);
   });
 
+  it("removes the uploads it already moved when moving a later one fails", () => {
+    const { dir, images: files } = images();
+    const first = stage(files, "one");
+    const second = stage(files, "two");
+    const take = files.takeUpload.bind(files);
+    vi.spyOn(files, "takeUpload").mockImplementation((threadId, id, name) => {
+      if (id === second) throw new Error("EXDEV");
+      return take(threadId, id, name);
+    });
+    expect(() =>
+      saveAttachments(files, "t1", [
+        { kind: "staged", name: "one.log", upload: first, size: 3 },
+        { kind: "staged", name: "two.log", upload: second, size: 3 },
+      ]),
+    ).toThrow(/EXDEV/);
+    vi.restoreAllMocks();
+    expect(existsSync(join(dir, "t1", "files", first))).toBe(false);
+  });
+
   it("attaches an empty file", () => {
     const { images: files } = images();
     const [file] = saveAttachments(files, "t1", [{ kind: "staged", name: "empty", upload: stage(files, ""), size: 0 }]);

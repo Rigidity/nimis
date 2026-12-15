@@ -4,7 +4,6 @@ import { CodexModels, useModelDiscovery, useCodexModels } from "./codexModels";
 import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Inbox, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { createContext, type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import type { FileUIPart } from "ai";
 import {
   type ApprovalRequest,
   CLEANUP_DELAYS,
@@ -69,7 +68,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Shimmer } from "@/components/ai-elements/shimmer";
-import { PromptInput, PromptInputBody, PromptInputFooter, PromptInputSubmit, PromptInputTextarea, PromptInputTools } from "@/components/ai-elements/prompt-input";
+import { PromptInput, PromptInputBody, PromptInputFooter, type PromptInputMessage, PromptInputSubmit, PromptInputTextarea, PromptInputTools } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
 import { agentName, capabilities, enabledModel, modelGroups, PROVIDER_IDS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import { showError } from "./errors";
@@ -107,7 +106,7 @@ import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs"
 import { ancestorIds, descendants, nestThreads, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachedFile } from "./Attachments";
 import { fileSize } from "./attachmentFiles";
-import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, sendWithComposerFiles, useHasAttachments, useSendGuard, useUploadProgress } from "./ComposerAttachments";
+import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, sendWithComposerFiles, useComposerSend, useHasAttachments } from "./ComposerAttachments";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Autosave, useEdits } from "./settingsDraft";
 import { AutosaveStatus } from "./AutosaveStatus";
@@ -1590,8 +1589,7 @@ const Composer = memo(function Composer({
   dropZone: RefObject<HTMLElement | null>;
 }) {
   const [draft, setDraft] = useDraft(threadDraftKey(threadId));
-  const guard = useSendGuard();
-  const upload = useUploadProgress();
+  const guard = useComposerSend(threadDraftKey(threadId));
   /** In a hands-free conversation with the assistant, which takes the microphone from dictation meanwhile. */
   const conversing = useInConversation(threadId);
   const focusComposer = () => textareaRef.current?.focus({ preventScroll: true });
@@ -1615,14 +1613,14 @@ const Composer = memo(function Composer({
   };
 
   // Rejects when it fails, so the composer keeps the attachments to try again.
-  const send = async (files: FileUIPart[]) => {
+  const send = async (files: PromptInputMessage["files"]) => {
     try {
       const text = [...quotes.map(quoteBlock), draft.trim()].filter(Boolean).join("\n\n");
       if (!text && !files.length) return;
       setDraft("");
       removeQuotes(quotes);
       try {
-        await sendWithComposerFiles(files, upload.onProgress, (uploads) => window.nimis.sendMessage(threadId, text, uploads));
+        await sendWithComposerFiles(files, guard.onProgress, (uploads) => window.nimis.sendMessage(threadId, text, uploads));
       } catch (err) {
         // Back where it was, ahead of anything typed since (the user may have switched threads and back while it was sending).
         const since = drafts.get(threadDraftKey(threadId));
@@ -1631,7 +1629,6 @@ const Composer = memo(function Composer({
         throw err;
       }
     } finally {
-      upload.reset();
       guard.done();
     }
   };
@@ -1643,7 +1640,7 @@ const Composer = memo(function Composer({
       {fillDialog}
       <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => send(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
         <ComposerDropZone zone={dropZone} disabled={!canSend || guard.sending} />
-        <ComposerAttachments progress={upload.progress} />
+        <ComposerAttachments progress={guard.progress} />
         {quotes.length > 0 && (
           <div className="flex max-h-28 w-full flex-wrap gap-2 overflow-y-auto px-3 pt-3 pb-1">
             {quotes.map((quote, index) => (
@@ -2422,8 +2419,7 @@ function NewThread({
   }, [requested, request]);
   const reply = useForkReply(parent?.id, fork?.seq);
   // Set from the submit on, while the files are read and the thread is made.
-  const { sending: submitting, ...guard } = useSendGuard();
-  const upload = useUploadProgress();
+  const { sending: submitting, ...guard } = useComposerSend(draftKey);
   const page = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const focusPrompt = () => promptRef.current?.focus({ preventScroll: true });
@@ -2452,11 +2448,11 @@ function NewThread({
   }, [request]);
 
   // Rejects when it fails, so the composer keeps the attachments to try again.
-  const submit = async (files: FileUIPart[]) => {
+  const submit = async (files: PromptInputMessage["files"]) => {
     try {
       if (!prompt.trim()) return;
       if (fork && !parent) throw new Error("The thread to fork has been deleted.");
-      const created = await sendWithComposerFiles(files, upload.onProgress, (attachments) => window.nimis.createThread({
+      const created = await sendWithComposerFiles(files, guard.onProgress, (attachments) => window.nimis.createThread({
         projectId: project.id,
         prompt,
         attachments,
@@ -2474,7 +2470,6 @@ function NewThread({
       showError(err);
       throw err;
     } finally {
-      upload.reset();
       guard.done();
     }
   };
@@ -2511,7 +2506,7 @@ function NewThread({
         <UsageStopBanner provider={provider} usage={usage} stopPercent={settings.usageStopPercent} />
         <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
           <ComposerDropZone zone={page} disabled={submitting} />
-          <ComposerAttachments progress={upload.progress} />
+          <ComposerAttachments progress={guard.progress} />
           <PromptInputBody>
             <PromptInputTextarea ref={promptRef} autoFocus className="min-h-30" placeholder={fork ? "What to do differently from here…" : "Describe the task…"} value={prompt} readOnly={submitting} onChange={(e) => setPrompt(e.target.value)} />
           </PromptInputBody>

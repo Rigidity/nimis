@@ -435,7 +435,7 @@ export const PromptInputActionAddAttachments = ({
 export type PromptInputMessage = {
   text: string;
   // nimis: with the file itself, for its contents to be read a piece at a time.
-  files: (FileUIPart & { source?: File })[];
+  files: (FileUIPart & { source: File })[];
 };
 
 export type PromptInputProps = Omit<

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { MAX_IMAGE_BYTES, MAX_INLINE_UPLOAD_BYTES, UPLOAD_CHUNK_BYTES } from "@shared/types";
-import { blobBase64, cancelStaged, fileSize, fitImage, inlineBytesOf, MAX_INLINE_MESSAGE_BYTES, type PendingFile, pendingUploads, prepareUploads, sendWithUploads, type UploadApi } from "./attachmentFiles";
+import { blobBase64, cancelStaged, fileSize, fitImage, inlineBytesOf, MAX_INLINE_MESSAGE_BYTES, type PendingFile, pendingUploads, prepareUploads, SendsInFlight, sendWithUploads, type UploadApi } from "./attachmentFiles";
 
 /** An UploadApi that keeps what it's sent, failing the chunk call `failAt` if given. */
 function fakeApi(failAt?: number) {
@@ -177,5 +177,32 @@ describe("fileSize", () => {
     expect(fileSize(820)).toBe("820 B");
     expect(fileSize(14 * 1024)).toBe("14 KB");
     expect(fileSize(3.2 * 1024 * 1024)).toBe("3.2 MB");
+  });
+});
+
+describe("SendsInFlight", () => {
+  it("holds a composer's next send back until its last one is done, and keeps its progress meanwhile", () => {
+    const sends = new SendsInFlight();
+    const changed = vi.fn();
+    const unsubscribe = sends.subscribe(changed);
+    expect(sends.get("thread:a")).toBeUndefined();
+    expect(sends.start("thread:a")).toBe(true);
+    expect(sends.get("thread:a")).toBeNull();
+    // Another submit from the same composer, as from one opened again mid-copy, is refused.
+    expect(sends.start("thread:a")).toBe(false);
+    // Other composers aren't held back.
+    expect(sends.start("thread:b")).toBe(true);
+    sends.progress("thread:a", { sent: 4, total: 10 });
+    expect(sends.get("thread:a")).toEqual({ sent: 4, total: 10 });
+    sends.finish("thread:a");
+    expect(sends.get("thread:a")).toBeUndefined();
+    // Progress after it's done (a late callback) doesn't bring it back.
+    sends.progress("thread:a", { sent: 10, total: 10 });
+    expect(sends.get("thread:a")).toBeUndefined();
+    expect(sends.start("thread:a")).toBe(true);
+    expect(changed).toHaveBeenCalledTimes(5);
+    unsubscribe();
+    sends.finish("thread:a");
+    expect(changed).toHaveBeenCalledTimes(5);
   });
 });
