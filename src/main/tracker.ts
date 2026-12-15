@@ -177,6 +177,11 @@ export class Tracker {
     if (source.threadId !== this.host.assistantId()) throw new Error("Only the assistant's own conversation can grant a mode.");
     const message = this.store.userMessage(source.threadId, source.messageId);
     if (!message?.fromUser) throw new Error(NOT_FROM_USER);
+    // Once ended, a grant comes back only from a newer message: an End in Settings, a withdrawal or a
+    // rescoping can't be undone by granting again from the message it came from.
+    if (this.store.grantEndedSince(id, message.seq)) {
+      throw new Error("A mode granted from this message, or a later one, has ended on this item. Only a new message from the user can grant it again.");
+    }
     if (clip(message.text, Infinity).length > QUOTE) {
       throw new Error(`That message is too long to quote whole on the item (over ${QUOTE} characters). Ask the user to give the mode in a short message of its own.`);
     }

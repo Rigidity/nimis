@@ -456,6 +456,45 @@ describe("modes the user grants tracked work", () => {
     t.backend.shutdown();
   });
 
+  it("tells the assistant its grants stand when the user hasn't written since them", async () => {
+    const t = await setup();
+    await t.track({ title: "Login fix", nextStep: "Merge" });
+    await t.ask("grant ship");
+    await t.ask("autocompact please", false);
+    const note = t.store.continuity(t.assistant.id)?.summary;
+    expect(note).toContain("The user hasn't written since the oldest granted mode.");
+    expect(note).not.toContain("Nothing is left granted");
+    t.backend.shutdown();
+  });
+
+  it("never grants again from a message whose grant ended", async () => {
+    const t = await setup();
+    const item = await t.track({ title: "Docs", nextStep: "Merge" });
+    t.backend.sendUserMessage(t.assistant.id, "slow: ship the docs item");
+    await waitFor(() => t.statusOf(t.assistant.id) === "running", "busy");
+    const grant = () => t.backend.grantWorkMode(t.assistant.id, item.id, "ship", "ship the docs item");
+    // Ended in Settings, withdrawn, or rescoped away: the same message can't bring it back.
+    t.backend.endWorkGrant(grant().grant!.id);
+    expect(grant).toThrow(/Only a new message from the user/);
+    expect(t.item(item.id).grant).toBeNull();
+    const other = await t.track({ title: "Guide", nextStep: "Merge" });
+    t.backend.grantWorkMode(t.assistant.id, other.id, "ship", "ship the docs item");
+    t.backend.endWorkMode(t.assistant.id, { id: other.id });
+    expect(() => t.backend.grantWorkMode(t.assistant.id, other.id, "ship", "ship the docs item")).toThrow(/Only a new message/);
+    // Replacing one grant with another from the same message isn't an end.
+    const third = await t.track({ title: "API", nextStep: "Merge" });
+    t.backend.grantWorkMode(t.assistant.id, third.id, "ship", "ship the docs item");
+    t.backend.grantWorkMode(t.assistant.id, third.id, "walkthrough", "ship the docs item");
+    expect(t.backend.grantWorkMode(t.assistant.id, third.id, "ship", "ship the docs item").grant).toMatchObject({ mode: "ship" });
+    await t.track({ id: third.id, title: "API v2" });
+    expect(() => t.backend.grantWorkMode(t.assistant.id, third.id, "ship", "ship the docs item")).toThrow(/Only a new message/);
+    await waitFor(() => t.statusOf(t.assistant.id) === "idle", "turn ends");
+    // A new message can.
+    expect(await t.ask("grant ship")).toMatch(/^Recorded/);
+    expect(t.item(item.id).grant).toMatchObject({ quote: "grant ship" });
+    t.backend.shutdown();
+  });
+
   it("carries the user's messages since a grant over a compaction, ending grants they don't fit", async () => {
     const t = await setup();
     const item = await t.track({ title: "Login fix", nextStep: "Merge" });
@@ -465,8 +504,18 @@ describe("modes the user grants tracked work", () => {
     await t.ask("/compact");
     expect(t.store.continuity(t.assistant.id)).toMatchObject({ pending: true, summary: expect.stringMatching(/compacted.*end_work_mode.*\[user\]\n> hold the login fix until I've looked/s) });
     expect(t.item(item.id).grant?.id).toBe(first.id);
+    // Compacting again in the turn that carries the note: a new note replaces it, quoting the newest message too.
+    await t.ask("autocompact now");
+    expect(t.store.continuity(t.assistant.id)).toMatchObject({ pending: true, summary: expect.stringMatching(/hold the login fix.*\[user\]\n> autocompact now/s) });
     await t.ask("next");
     expect(t.store.continuity(t.assistant.id)?.pending).toBeFalsy();
+    // A handoff's seed still waiting is left as it is.
+    const thread = t.thread(t.assistant.id)!;
+    const end = t.store.lastSeq(t.assistant.id);
+    t.store.rotateAssistant(t.assistant.id, thread.sessionId!, end, "the seed");
+    t.backend["afterCompaction"](t.assistant.id, end);
+    expect(t.store.continuity(t.assistant.id)).toMatchObject({ pending: true, summary: "the seed" });
+    await t.ask("after the seed");
     // When they don't all fit, the grant ends, and the assistant hears so.
     for (const c of ["a", "b", "c"]) await t.ask(c.repeat(7000));
     await t.ask("/compact");

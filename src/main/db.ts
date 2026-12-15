@@ -83,6 +83,9 @@ export const GOAL_WORKER_NOTICE_KEY = "goalWorkerNotice";
 /** A Codex assistant to move to a fresh session on the first start after goals were retired. */
 export const FRESH_CODEX_KEY = "freshCodexAssistant";
 
+/** Why a grant ended when the item was given another. */
+const GRANT_REPLACED = "a newer grant replaced it";
+
 /** Why an automatic handoff ended a grant (see Backend.maybeRotate). */
 export const HANDOFF_ENDED_GRANT = "too much conversation followed it to carry it over an automatic handoff safely";
 
@@ -1115,12 +1118,15 @@ export class Store {
 
   /**
    * Puts `note` ahead of the assistant's next message, on the session it has (see
-   * Backend.afterCompaction). A handoff's seed already waiting is left as it is.
+   * Backend.afterCompaction). A handoff's seed still waiting is left as it is: it quotes the same.
    */
-  noteAfterCompaction(id: string, seq: number, note: string): void {
+  noteAfterCompaction(id: string, seq: number, note: string, replace: boolean): void {
+    // An undelivered compaction note gives way to the newer one, which quotes at least as much. With
+    // `replace`, whatever is pending was delivered in the turn that just compacted, so it's gone too.
     this.db.prepare(`UPDATE threads SET assistant_continuity = ? WHERE id = ? AND assistant = 1
-      AND (assistant_continuity IS NULL OR json_extract(assistant_continuity, '$.pending') IS NULL)`)
-      .run(JSON.stringify({ seq, summary: note, pending: true }), id);
+      AND (?4 OR assistant_continuity IS NULL OR json_extract(assistant_continuity, '$.pending') IS NULL
+        OR json_extract(assistant_continuity, '$.kind') = 'compaction')`)
+      .run(JSON.stringify({ seq, summary: note, pending: true, kind: "compaction" }), id, replace ? 1 : 0);
   }
 
   acknowledgeContinuity(id: string): void {
@@ -1688,7 +1694,7 @@ export class Store {
   grantWork(g: WorkGrant): void {
     this.db.exec("BEGIN");
     try {
-      this.endGrants({ workId: g.workId }, g.grantedAt, "a newer grant replaced it", g.messageId);
+      this.endGrants({ workId: g.workId }, g.grantedAt, GRANT_REPLACED, g.messageId);
       this.db.prepare(`INSERT INTO work_grants (id, work_id, mode, thread_id, message_id, message_seq, quote, in_reply_to, granted_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(g.id, g.workId, g.mode, g.threadId, g.messageId, g.messageSeq, g.quote, g.inReplyTo, g.grantedAt);
@@ -1711,6 +1717,12 @@ export class Store {
   }
 
   /** A grant, active or ended. */
+  /** Whether a grant on the item, from the message at `seq` or a later one, has ended, other than by another grant replacing it. */
+  grantEndedSince(workId: string, seq: number): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM work_grants WHERE work_id = ? AND message_seq >= ? AND ended_at IS NOT NULL
+      AND end_reason IS NOT ? LIMIT 1`).get(workId, seq, GRANT_REPLACED);
+  }
+
   getGrant(id: string): WorkGrant | undefined {
     const row = this.db.prepare("SELECT * FROM work_grants WHERE id = ?").get(id) as Row | undefined;
     return row ? toGrant(row) : undefined;

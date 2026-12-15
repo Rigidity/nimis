@@ -6137,7 +6137,10 @@ export class Backend {
     const earlier = userMessagesSince(this.store.userMessagesBetween(id, since, seq));
     const ending = grants.filter(g => g.messageSeq < earlier.missed);
     for (const g of ending) this.tracker.endGrants({ id: g.id }, "too much conversation followed it to carry it over a compaction safely");
-    this.store.noteAfterCompaction(id, seq, compactionSeed(ending.length < grants.length ? earlier.text : "", ending));
+    // A note or seed the compacting turn carried was summarized away with the rest: the new one replaces it,
+    // and the turn's end mustn't count it as delivered.
+    const carried = this.continuityMessage.delete(id);
+    this.store.noteAfterCompaction(id, seq, compactionSeed(earlier.text, ending, grants.length - ending.length), carried);
   }
 
   /**
