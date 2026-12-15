@@ -11,7 +11,7 @@ import { type BackendService, type MainHost, startBackend } from "./backendServi
 import type { NotificationSpec } from "./notifications";
 
 /** The backend service as the backend process runs it, with a main process that records what it's asked. */
-function start() {
+function start(wrap: (backend: Backend) => void = () => {}) {
   const dir = tempDir();
   const asked: string[] = [];
   const notifications = new Map<string, NotificationSpec>();
@@ -32,13 +32,16 @@ function start() {
   const service: BackendService = startBackend(
     { userData: dir, appPath: dir, runRoot: join(dir, "run"), mainPid: 4242, rendererUrl: null, rendererDir: dir, launchedFor: null },
     main,
-    (store, emit, options) =>
-      new Backend(store, emit, (thread, hooks) => new FakeRunner(thread, hooks, { timeScale: 0.02 }), new FakeTitler({ timeScale: 0.02, costUsd: 0 }), new FakeGitHub(), {
+    (store, emit, options) => {
+      const backend = new Backend(store, emit, (thread, hooks) => new FakeRunner(thread, hooks, { timeScale: 0.02 }), new FakeTitler({ timeScale: 0.02, costUsd: 0 }), new FakeGitHub(), {
         ...options,
         readTranscript: readFakeTranscript,
         githubPollIntervalMs: 0,
         countChangesOnStart: false,
-      }),
+      });
+      wrap(backend);
+      return backend;
+    },
   );
   services.push(service);
   const events: BackendEvent[] = [];
@@ -115,6 +118,23 @@ describe("the backend service", () => {
     await t.service.shutdown();
     services.splice(services.indexOf(t.service), 1);
     expect(t.notifications.size).toBe(0);
+  });
+
+  it("finishes shutting down only once the backend has stopped its sessions' processes", async () => {
+    let stopped!: () => void;
+    const t = start((backend) => {
+      const shutdown = backend.shutdown.bind(backend);
+      backend.shutdown = () => shutdown().then(() => new Promise<void>((resolve) => (stopped = resolve)));
+    });
+    let done = false;
+    const shutdown = t.service.shutdown().then(() => (done = true));
+    services.splice(services.indexOf(t.service), 1);
+    await waitFor(() => stopped !== undefined, "the backend's shutdown");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(done).toBe(false);
+    stopped();
+    await shutdown;
+    expect(done).toBe(true);
   });
 
   it("asks the main process for the folder to add as a project", async () => {

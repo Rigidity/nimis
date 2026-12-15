@@ -85,6 +85,25 @@ function setup(
 }
 
 describe("CodexRunner", () => {
+  it("hands the app server's process to the backend to record", async () => {
+    const server = new FakeCodexServer();
+    const track = vi.fn();
+    let given: RunnerHooks["track"];
+    const hooks: RunnerHooks = {
+      onEvent: () => {},
+      onExit: () => {},
+      requestApproval: async (_name, input) => ({ allow: true, input }),
+      nimis: { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) },
+      track,
+    };
+    const runner = new CodexRunner(thread, hooks, (_cwd, t) => {
+      given = t;
+      return server;
+    }, async () => []);
+    expect(given).toBe(track);
+    await runner.stop();
+  });
+
   it.each(["codex", "other"])("records the initial %s reading only for the main limit", async (limitId) => {
     const primary = { usedPercent: 40, windowDurationMins: 10080 };
     const server = new FakeCodexServer({ "account/rateLimits/read": () => ({ rateLimits: { limitId, primary } }) });

@@ -274,15 +274,19 @@ void backend.resumeInterrupted();
 void remote.start(calls as CallTable);
 
 const shutdown = () => {
-  backend.shutdown();
+  const sessionsStopped = backend.shutdown();
   // whisper-server is a process of its own, which would outlive the sandbox with its model loaded.
   speech.close();
   readAloud.close();
   void remote.stop();
   for (const res of clients) res.end();
   void vite.close();
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 1000).unref();
+  // Once the sessions' processes have stopped (see Backend.shutdown), so a real agent's don't outlive the sandbox.
+  void sessionsStopped.finally(() => {
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 1000).unref();
+  });
+  setTimeout(() => process.exit(0), 10_000).unref();
 };
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);

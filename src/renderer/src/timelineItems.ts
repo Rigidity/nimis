@@ -53,7 +53,7 @@ export type Item =
    * nimis restarted during the turn and picked it up again. `lostTasks` are the background tasks the
    * restart ended; with `turnEnded`, no turn was cut off and the thread was resumed only for them.
    */
-  | { kind: "resumed"; key: string; lostTasks?: LostTask[]; turnEnded?: boolean }
+  | { kind: "resumed"; key: string; lostTasks?: LostTask[]; turnEnded?: boolean; leftover?: boolean }
   /**
    * Claude Code compacted the conversation: summarized it to make room, by itself (`auto`) or when
    * asked to. `preTokens` and `postTokens` are the context's size before and after, if known.
@@ -213,7 +213,13 @@ export function buildTimeline(events: StoredEvent[]): Timeline {
         stopped = true;
         break;
       case "resumed":
-        items.push({ kind: "resumed", key, ...(event.lostTasks?.length ? { lostTasks: event.lostTasks } : {}), ...(event.turnEnded ? { turnEnded: true } : {}) });
+        items.push({
+          kind: "resumed",
+          key,
+          ...(event.lostTasks?.length ? { lostTasks: event.lostTasks } : {}),
+          ...(event.turnEnded ? { turnEnded: true } : {}),
+          ...(event.leftover ? { leftover: true } : {}),
+        });
         break;
       case "linked":
         items.push({ kind: "linked", key, link: event.link });

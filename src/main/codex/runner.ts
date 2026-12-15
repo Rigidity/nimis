@@ -192,7 +192,7 @@ export class CodexRunner implements AgentRunner {
     this.exitedPromise = new Promise((resolve) => (this.resolveExited = resolve));
     let conn: CodexConnection;
     try {
-      conn = new CodexConnection(transport(thread.cwd));
+      conn = new CodexConnection(transport(thread.cwd, hooks.track));
     } catch (err) {
       // No Codex to run: the session ends at once, saying why.
       this.ready = Promise.resolve(null);

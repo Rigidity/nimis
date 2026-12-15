@@ -503,6 +503,9 @@ export function parseSnoozeLength(text: string): number | null {
   return minutes >= 1 && minutes <= MAX_SNOOZE_MINUTES ? minutes : null;
 }
 
+/** Said when a session outlived a restart: it kept working unseen until the next nimis stopped it (see sessionProcesses.ts). */
+export const SESSION_OUTLIVED_QUIT = "Its session kept running after Nimis quit, until Nimis stopped it on starting again.";
+
 /**
  * A background task (a command run with `run_in_background`, a background sub-agent, a workflow…) that
  * a thread's session was running when nimis quit, which ended it.
@@ -669,8 +672,9 @@ export type ThreadEvent =
    * started by itself). `resends` are the messages the session never received, sent again after it.
    * `lostTasks` are the background tasks the restart ended, which the hidden message named.
    * `turnEnded` means no turn was cut off: the thread was resumed only because it lost those tasks.
+   * `leftover` means the session outlived the restart, working unseen until the new nimis stopped it.
    */
-  | { kind: "resumed"; uuid?: string; covers: string[]; resends?: string[]; lostTasks?: LostTask[]; turnEnded?: true }
+  | { kind: "resumed"; uuid?: string; covers: string[]; resends?: string[]; lostTasks?: LostTask[]; turnEnded?: true; leftover?: true }
   /**
    * Plan usage as the turn whose result follows it ended. Only for claude.ai plans, not API keys.
    * `shares` estimates how much of each window's limit the turn itself used, by window id, for

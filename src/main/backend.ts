@@ -138,7 +138,7 @@ import { Beads, beadEdit, taskDigest, type BeadChange } from "./beads";
 import { COMPLETE_WORKER_TOOL, isScheduleMutation, nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import type { PromptTemplate, TemplateInput } from "@shared/templates";
-import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, type ProviderUsage, type TaskEvent, type TaskType, MIN_VIEWPORT_WIDTH } from "@shared/types";
+import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, type ProviderUsage, SESSION_OUTLIVED_QUIT, type TaskEvent, type TaskType, MIN_VIEWPORT_WIDTH } from "@shared/types";
 import { type Awaitable, type BrowserHost, browserPartition } from "./browser";
 import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
@@ -147,11 +147,12 @@ import { ChangeTracker } from "./changes";
 import type { AttentionReason, ChangeSection, ChangeTotals, DiskWorktree, PrStatus, ProviderStatus, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
 import { checkAnswers, DISMISSED_BY_THREAD, questionsIn, type QuestionAnswers } from "@shared/questions";
-import type { AgentEvent, AgentRecord, AgentRunner, ApprovalDecision, RunnerFactory, SafetyCheck, TranscriptReader } from "./runner";
+import { type AgentEvent, type AgentRecord, type AgentRunner, type ApprovalDecision, deferredRunner, type RunnerFactory, type RunnerHooks, type SafetyCheck, type TranscriptReader } from "./runner";
 import { createRunner as providerRunner, ProviderTitler, readTranscript } from "./providers";
 import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProviders, isProviderId, modelFits, modelLabel, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import type { RelaunchTarget, Relauncher } from "./relaunch";
-import { commandOf, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
+import { type ProcessSystem, type SessionRecord, SessionProcesses, type SweepResult } from "./sessionProcesses";
+import { commandOf, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { applyPlanUsage, type Calibration, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
 
 
@@ -171,6 +172,10 @@ function calibrationKey(provider: ProviderId): string {
  * One still listed at the next start means nimis didn't quit cleanly during it (see resumeInterrupted).
  */
 const AUTO_RESUMED_KEY = "autoResumed";
+/** The agent processes sessions run in, so a start can stop what an earlier nimis left running (see sessionProcesses.ts). */
+const SESSION_PROCESSES_KEY = "sessionProcesses";
+/** How long quitting lets sessions stop by themselves before their processes are signalled. */
+const SESSION_STOP_GRACE_MS = 1_500;
 /** Queue pauses survive both a clean quit and a backend crash. */
 const QUEUE_PAUSES_KEY = "queuePauses";
 const GOAL_QUEUE_HOLDS = "goalQueueHolds.v1";
@@ -281,6 +286,8 @@ const OWN_TURN_WAIT_MS = 30_000;
 
 const QUIT_MID_TURN = "Nimis quit during this turn.";
 const QUIT_WITH_TASKS = "Nimis quit while this thread's background tasks were running, which ended them.";
+/** Why a thread cut off by a quit wasn't resumed: the session nimis left running may still be (see SessionProcesses.sweep). */
+const UNCLEARED_NOTE = "It wasn't resumed automatically because Nimis couldn't make sure its earlier session had stopped, which may still be working in its folder. Check for it before sending a message to carry on.";
 const QUIT_MID_COMPACT = "Nimis quit while the conversation was being compacted. Compact it again if it didn't finish.";
 /**
  * How many times in a row a thread is resumed after a restart only for background tasks the restart
@@ -419,6 +426,8 @@ export interface BackendOptions {
   countChangesOnStart?: boolean;
   /** Restarting nimis itself, where the host can (see relaunch.ts). Without it, relaunchApp fails. */
   relauncher?: AppRelauncher;
+  /** How the sessions' processes are seen and signalled; tests pass a fake process table. */
+  processSystem?: ProcessSystem;
   wake?: (request: WakeRequest, accepted: () => void) => Promise<WakeResult>;
   /** How notifications reach ntfy; tests and the sandbox catch them instead. */
   fetch?: typeof fetch;
@@ -758,6 +767,12 @@ export class Backend {
   /** Schedules and PR checks can add messages before the host confirms this launch. */
   private startupQueues: Set<string>;
   private recovery?: Promise<void>;
+  /** Threads whose session an earlier nimis left running until this start stopped it, for the resume note. */
+  private stillRunning = new Set<string>();
+  /** The agent processes this start's sessions run in, and what earlier starts left running. */
+  private processes: SessionProcesses;
+  /** Stopping what earlier starts left running (see SessionProcesses.sweep). */
+  private leftovers: Promise<SweepResult>;
   /**
    * PR links with news a thread couldn't be told yet (it was setting up, say), by link id: the status
    * that news is measured from. Kept in memory, so a restart forgets it.
@@ -902,6 +917,15 @@ export class Backend {
   ) {
     this.phoneDigest = new PhoneDigest(store, () => this.getSettings(), () => this.now(), options.fetch);
     this.githubAsker = new GitHubAsker(github, () => this.now());
+    this.processes = new SessionProcesses({
+      load: () => store.getValue<SessionRecord[]>(SESSION_PROCESSES_KEY) ?? [],
+      save: (records) => store.setSetting(SESSION_PROCESSES_KEY, records),
+    }, options.processSystem);
+    // Before anything is resumed (see recoverWork): two sessions must never work in one thread at once.
+    this.leftovers = this.processes.sweep().catch((err) => {
+      console.warn(`[nimis] Couldn't stop the sessions an earlier Nimis left running: ${errorMessage(err)}`);
+      return { stopped: new Set<string>(), uncleared: new Set<string>() };
+    });
     this.images = options.imagesDir ? new ImageFiles(options.imagesDir) : null;
     this.sizes = new SizeCache(() => this.now());
     this.changes = new ChangeTracker(store, emit, options.changesDelayMs);
@@ -1187,7 +1211,8 @@ export class Backend {
 
   /** What a thread waiting to be resumed says it was cut off by, if it's not resumed after all. */
   private quitNote(threadId: string): string {
-    return this.resumes.get(threadId)?.lost?.turnEnded ? QUIT_WITH_TASKS : QUIT_MID_TURN;
+    const note = this.resumes.get(threadId)?.lost?.turnEnded ? QUIT_WITH_TASKS : QUIT_MID_TURN;
+    return this.stillRunning.has(threadId) ? `${note} ${SESSION_OUTLIVED_QUIT}` : note;
   }
 
   /** The thread is no longer waiting to be resumed. */
@@ -1243,6 +1268,15 @@ export class Backend {
 
   private async recoverWork(): Promise<void> {
     if (this.quitting) return;
+    const { stopped, uncleared } = await this.leftovers;
+    this.stillRunning = stopped;
+    if (this.quitting) return;
+    // Its earlier session may still be working: resuming would put a second one in the thread.
+    for (const threadId of uncleared) {
+      if (!this.resumes.has(threadId)) continue;
+      this.startupQueues.delete(threadId);
+      this.abandonResume(threadId, `${this.quitNote(threadId)} ${UNCLEARED_NOTE}`, false);
+    }
     this.store.setSetting(RELAUNCH_KEY, null);
     // Idle queues share the launch delay with interrupted turns. Paused queues need
     // no slot, and an explicit Resume can release them at any time.
@@ -1346,6 +1380,7 @@ export class Backend {
     // background sub-agent was waiting for an approval, say): only its background tasks were lost.
     const turnEnded = !!lost && (lost.turnEnded || (!plan.covers.length && !ownTurn));
     const resends = plan.resend.map((m) => m.uuid);
+    const leftover = this.stillRunning.has(threadId);
     const lostTasks = lost?.tasks.map(({ toolUseId, ...t }): LostTask => {
       const command = toolUseId && t.type === "command" ? commandOf(events, toolUseId) : undefined;
       return { ...t, ...(command ? { command } : {}) };
@@ -1357,8 +1392,10 @@ export class Backend {
       ...(resends.length ? { resends } : {}),
       ...(lostTasks ? { lostTasks } : {}),
       ...(turnEnded ? { turnEnded: true as const } : {}),
+      ...(leftover ? { leftover: true as const } : {}),
     });
     let note = lostTasks ? lostTasksNote(lostTasks, turnEnded) : RESUME_NUDGE;
+    if (leftover) note += `\n\n${LEFTOVER_NOTE}`;
     if (this.relaunched?.record.threadId === threadId) {
       note += `\n\n${relaunchedNote(this.relaunched.record, this.relaunched.fellBack)}`;
       this.relaunched = null;
@@ -3565,7 +3602,7 @@ export class Backend {
       // A home set up before nimis told the assistant how to work has the old briefing, which said less.
       if (thread.assistant) refreshBriefing(thread.cwd);
       const goal = this.goals.worker(threadId) ? this.goals.current : null;
-      const created: AgentRunner = (runner = this.createRunner(thread, {
+      const hooks: RunnerHooks = {
         onEvent: (event) => {
           if (!thread.assistant || this.runners.get(threadId) === created) this.onAgentEvent(threadId, event);
         },
@@ -3585,6 +3622,7 @@ export class Backend {
             ? Promise.resolve({ allow: true, input })
             : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly || !!this.goals.worker(threadId)),
         browser: this.options.browser && browserTools(threadId, thread.projectId, this.options.browser),
+        track: (child) => this.processes.track(child, threadId, thread.provider),
         onExit: (error) => {
           // A session stopped earlier can finish exiting after a new one has started; leave that one be.
           if ((this.runners.has(threadId) || this.handoffs.has(threadId)) && this.runners.get(threadId) !== created) return;
@@ -3612,7 +3650,11 @@ export class Backend {
             this.update(threadId, { status: "idle" });
           }
         },
-      }));
+      };
+      // An earlier nimis's session for the thread may still be running until the startup sweep has stopped it.
+      const created: AgentRunner = (runner = this.processes.awaitingSweep(threadId)
+        ? deferredRunner(this.leftovers, () => this.createRunner(thread, hooks), hooks.onExit)
+        : this.createRunner(thread, hooks));
       if (goal) this.inspectionOnly.add(created);
       this.runners.set(threadId, created);
     }
@@ -5506,7 +5548,12 @@ export class Backend {
     return `Nimis is relaunching into ${prepared.label}.`;
   }
 
-  shutdown(): void {
+  /**
+   * Stops everything as nimis quits. Resolves once every session's process, and everything those
+   * processes started, has exited (see stopSessions), so none keeps working in a thread the next
+   * nimis resumes.
+   */
+  shutdown(): Promise<void> {
     this.phoneDigest.close();
     this.goals.close();
     this.checkpointGoalStops();
@@ -5555,7 +5602,7 @@ export class Backend {
       setup.kill.abort();
       setup.abort.abort();
     }
-    for (const id of [...this.runners.keys()]) this.stopRunner(id);
+    const sessionsStopped = this.stopSessions();
     // Cancelled title and headline calls never report their cost.
     const utility = this.utilityModel().provider;
     if ((this.titling.size || this.headlineCalls.size) && this.usage[utility]) this.turnCutOff(utility);
@@ -5565,6 +5612,25 @@ export class Backend {
     // A clean quit: whatever was resumed automatically can be resumed again at the next start.
     this.autoResumed.clear();
     this.store.setSetting(AUTO_RESUMED_KEY, []);
+    return sessionsStopped;
+  }
+
+  /**
+   * Stops every session for the quit, then whatever their processes still run (Claude Code closes its
+   * process only a while after its session, and neither it nor Codex stops everything it started),
+   * escalating to SIGKILL.
+   */
+  private async stopSessions(): Promise<void> {
+    // Taken first: once a session's process has exited, what it started can't be traced to it.
+    const snapshot = await this.processes.snapshot().catch((err) => {
+      console.warn(`[nimis] Couldn't list the sessions' processes: ${errorMessage(err)}`);
+      return [];
+    });
+    const stopped = Promise.all(
+      [...this.runners.keys()].map((id) => this.stopRunner(id).catch((err) => console.warn(`[nimis] Couldn't stop thread ${id}'s session: ${errorMessage(err)}`))),
+    );
+    await Promise.race([stopped, sleep(SESSION_STOP_GRACE_MS, undefined, { ref: false })]);
+    await this.processes.stopAll(snapshot).catch((err) => console.warn(`[nimis] Couldn't stop the sessions' processes: ${errorMessage(err)}`));
   }
 
   // Links

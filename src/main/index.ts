@@ -62,7 +62,11 @@ const browser = new ElectronBrowserHost(
 const runRoot = defaultRunRoot();
 /** How long a new nimis waits for the one it replaces to finish quitting and let go of the lock. */
 const LOCK_WAIT_MS = 5_000;
-/** How long quitting waits for the backend to stop its sessions before exiting anyway. */
+/**
+ * How long quitting waits for the backend to stop its sessions before exiting anyway. Stopping them
+ * takes up to about six seconds (see Backend.stopSessions); whatever is still running past this is
+ * stopped by the next start (see SessionProcesses.sweep).
+ */
 const SHUTDOWN_WAIT_MS = 10_000;
 /** The app icon. Used by the window and by the development Dock icon. */
 const iconFile = () => join(app.getAppPath(), "assets/icon-512.png");
@@ -438,7 +442,9 @@ function markReady(): void {
 }
 
 // `npm run relaunch` asks nimis to quit this way; quit as from the menu, so threads resume in the next one.
-process.on("SIGTERM", () => app.quit());
+// So does Ctrl-C on `npm run dev`, or a closed terminal: sessions run in process groups of their own,
+// which those signals don't reach, so nimis stops them on the way out.
+for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, () => app.quit());
 
 app.whenReady().then(async () => {
   if (!(await locked)) {

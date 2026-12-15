@@ -4,7 +4,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { createPortal } from "react-dom";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { modelLabel, providerLabel } from "@shared/providers";
-import { type ApprovalRequest, BROWSER_TOOL_PREFIX, type StoredEvent } from "@shared/types";
+import { type ApprovalRequest, BROWSER_TOOL_PREFIX, SESSION_OUTLIVED_QUIT, type StoredEvent } from "@shared/types";
 import { QUESTION_TOOL, questionsIn } from "@shared/questions";
 import { PATCH_TOOL, patchText, toolLabel, toolSummary } from "@shared/tools";
 import { parseSenderNote, toolThreadId } from "@shared/threadRefs";
@@ -781,6 +781,7 @@ const ItemList = memo(function ItemList({
                 Ended: {lost}
               </p>
             )}
+            {item.leftover && <p className="text-center text-muted-foreground">{SESSION_OUTLIVED_QUIT}</p>}
           </div>
         );
       }
