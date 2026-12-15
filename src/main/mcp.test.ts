@@ -152,6 +152,7 @@ describe("nimis MCP server", () => {
       "edit_queued",
       "remove_queued",
       "move_queued",
+      "resume_queue",
       "stop_task",
       "watch_thread",
       "unwatch_thread",

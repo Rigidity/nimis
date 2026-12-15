@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { withSenderNote } from "@shared/threadRefs";
 import { FakeRunner } from "../sandbox/fakeRunner";
-import { makeProject, waitFor } from "../test/helpers";
+import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
 import { nimisMcp, type NimisToolName } from "./mcp";
 
@@ -128,4 +128,118 @@ it("fails closed on cancelled calls, plan mode and a more privileged recipient",
   await t.backend.setPermissionMode(t.threadId, "plan");
   expect((await t.tools.call("remove_queued", args)).isError).toBe(true);
   expect(t.queue().items).toHaveLength(1);
+});
+
+async function interruptedQueue(scenario: "assistant" | "mixed" | "cross-project" | "other-stop" | "worker" = "worker") {
+  const t = await makeProject({ fake: { timeScale: 1 } });
+  const assistant = scenario === "assistant";
+  const caller = assistant
+    ? await t.backend.createAssistant({ permissionMode: "acceptEdits" })
+    : await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local" });
+  if (assistant) t.backend.sendMessage(caller.id, "slow");
+  const project = scenario === "cross-project" ? await t.backend.addProject(makeRepo(t.dir + "/other")) : t.project;
+  const { id: threadId } = await t.backend.createThread({ projectId: project.id, prompt: "slow", workspace: "local", permissionMode: caller.permissionMode });
+  const tools = nimisMcp(t.backend, caller.id);
+  const call = async (name: NimisToolName, args = {}) => {
+    const result = await tools.call(name, { threadId, ...args });
+    expect(result.isError, result.content[0].text).toBeFalsy();
+    return result.content[0].text;
+  };
+  const first = JSON.parse(await call("send_message", { text: "one" }));
+  if (scenario === "mixed") t.backend.sendUserMessage(threadId, "private");
+  const last = JSON.parse(await call("send_message", { text: "two" }));
+  if (scenario === "other-stop") {
+    const other = await t.backend.createThread({ projectId: project.id, prompt: "slow", workspace: "local" });
+    expect((await nimisMcp(t.backend, other.id).call("interrupt_thread", { threadId })).isError).toBeFalsy();
+  } else await call("interrupt_thread");
+  await waitFor(() => t.statusOf(threadId) === "idle", "interrupted");
+  const inspect = async () => JSON.parse(await call("get_queue"));
+  const snapshot = await inspect();
+  expect(snapshot.paused).toBe(true);
+  expect(snapshot.revision).not.toBe(last.revision);
+  return { ...t, threadId, caller, tools, call, inspect, first, last, revision: snapshot.revision };
+}
+
+it("lets the assistant recover its paused messages across projects and deliver the edited message once", async () => {
+  const { caller, threadId, tools, call, first, last, revision, inspect, backend } = await interruptedQueue("assistant");
+  expect((await tools.call("resume_queue", { threadId, revision: last.revision })).isError).toBe(true);
+  const moved = JSON.parse(await call("move_queued", { revision, messageId: first.messageId, neighborId: last.messageId }));
+  const edited = JSON.parse(await call("edit_queued", { ...moved, text: "updated" }));
+  const removed = JSON.parse(await call("remove_queued", { ...edited, messageId: last.messageId }));
+  expect(await inspect()).toMatchObject({ paused: true, revision: removed.revision, items: [{ id: first.messageId }] });
+  await call("resume_queue", { revision: removed.revision });
+  expect(await inspect()).toMatchObject({ paused: false, revision: null, items: [] });
+  expect((await tools.call("resume_queue", { threadId, revision: removed.revision })).isError).toBe(true);
+  expect(backend.getEvents(threadId).filter(({ event }) => event.kind === "user" && event.text === withSenderNote("updated", caller.id))).toHaveLength(1);
+});
+
+it("does not resume mixed queues or let another caller take over the pause", async () => {
+  const { backend, project, threadId, tools, revision, first } = await interruptedQueue("mixed");
+  const other = await backend.createThread({ projectId: project.id, prompt: "slow", workspace: "local" });
+  const args = { threadId, revision };
+  expect((await tools.call("resume_queue", args)).isError).toBe(true);
+  expect((await nimisMcp(backend, other.id).call("remove_queued", { ...args, messageId: first.messageId })).isError).toBe(true);
+  expect((await tools.call("remove_queued", { ...args, messageId: first.messageId })).isError).toBeFalsy();
+  expect(backend.getQueue(threadId).paused).toBeTruthy();
+});
+
+it("a later manual Stop revokes resume and another interrupt cannot reclaim it", async () => {
+  const { backend, threadId, tools, inspect, call, first, statusOf } = await interruptedQueue();
+  for (const manual of [true, false]) {
+    expect(await call("send_message", { text: "slow" })).toBe("Sent.");
+    if (manual) await backend.interruptThread(threadId);
+    else await call("interrupt_thread");
+    await waitFor(() => statusOf(threadId) === "idle", "stopped");
+    const args = { threadId, revision: (await inspect()).revision };
+    expect((await tools.call("resume_queue", args)).isError).toBe(true);
+    expect((await tools.call("remove_queued", { ...args, messageId: first.messageId })).isError).toBe(true);
+    expect((await inspect()).paused).toBe(true);
+  }
+});
+
+it.each(["cross-project", "other-stop"] as const)("denies even the message owner under %s restrictions", async scenario => {
+  const { threadId, tools, first, last, revision, inspect, statusOf } = await interruptedQueue(scenario);
+  const args = { threadId, revision, messageId: first.messageId };
+  expect((await tools.call("edit_queued", { ...args, text: "overwrite" })).isError).toBe(true);
+  expect((await tools.call("remove_queued", args)).isError).toBe(true);
+  expect((await tools.call("move_queued", { ...args, neighborId: last.messageId })).isError).toBe(true);
+  expect((await tools.call("resume_queue", { threadId, revision })).isError).toBe(true);
+  expect(await inspect()).toMatchObject({ paused: true, revision, items: [{ id: first.messageId }, { id: last.messageId }] });
+  expect(statusOf(threadId)).toBe("idle");
+});
+
+it("honors a manual Stop that arrives just after the interrupt finished", async () => {
+  const { backend, threadId, tools, inspect, revision } = await interruptedQueue();
+  await backend.interruptThread(threadId);
+  const fresh = await inspect();
+  expect((await tools.call("resume_queue", { threadId, revision: fresh.revision })).isError).toBe(true);
+  expect(fresh.revision).not.toBe(revision);
+  expect((await inspect()).paused).toBe(true);
+});
+
+it("lets a same-project worker resume both owned messages in order", async () => {
+  const { backend, threadId, call, revision, first, last, statusOf } = await interruptedQueue();
+  await call("resume_queue", { revision });
+  expect(backend.getQueue(threadId).items.map(m => m.id)).toEqual([last.messageId]);
+  await waitFor(() => statusOf(threadId) === "idle" && !backend.getQueue(threadId).items.length, "both delivered");
+  const sent = backend.getEvents(threadId).flatMap(({ event }) => event.kind === "user" ? [event.uuid] : []);
+  expect(sent.slice(1)).toEqual([first.messageId, last.messageId]);
+});
+
+it("restores a paused queue with a new revision but no agent authority", async () => {
+  const t = await interruptedQueue();
+  const { threadId, caller } = t;
+  await t.backend.interruptThread(caller.id);
+  await waitFor(() => t.statusOf(caller.id) === "idle", "caller idle");
+  t.backend.shutdown();
+  const { backend } = await makeBackend(t.dir);
+  backend.sendMessage(caller.id, "slow");
+  const tools = nimisMcp(backend, caller.id);
+  const snapshot = JSON.parse((await tools.call("get_queue", { threadId })).content[0].text);
+  expect(snapshot).toMatchObject({ paused: true, revision: expect.any(String) });
+  expect(snapshot.revision).not.toBe(t.revision);
+  const args = { threadId, revision: snapshot.revision };
+  expect((await tools.call("resume_queue", args)).isError).toBe(true);
+  expect((await tools.call("edit_queued", { ...args, messageId: t.first.messageId, text: "replace" })).isError).toBe(true);
+  expect(backend.getQueue(threadId).paused).toBeTruthy();
 });

@@ -98,10 +98,10 @@ export function inspectionTools(def: DefineTool) {
         if (!message || message.from !== "assistant") throw new Error();
         return replyPage(message.text, threadId, seq, offset);
       }),
-    get_queue: read("Inspect pause state and queued IDs in delivery order, without drafts. Continue with nextOffset.",
+    get_queue: read("Inspect pause state, current revision and queued IDs in delivery order, without drafts. Continue with nextOffset.",
       page, (backend, { threadId, limit = 10, offset = 0 }) => {
         const queue = backend.inspectQueue(threadId, limit + 1, offset);
-        return { paused: queue.paused, ...slice(queue.items, limit, offset) };
+        return { paused: queue.paused, revision: queue.revision, ...slice(queue.items, limit, offset) };
       }),
     list_tasks: read("List active tasks with taskId, toolUseId when available and background status. Continue with nextOffset.",
       page, (backend, { threadId, limit = 10, offset = 0 }) =>
