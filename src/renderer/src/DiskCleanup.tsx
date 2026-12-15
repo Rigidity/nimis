@@ -23,7 +23,7 @@ import { type BulkKind, bulkTargets, byProject, missingWorktrees, removable, tot
 import { mapLimit } from "@shared/mapLimit";
 import { STATUS, TONE } from "./status";
 
-/** How many worktrees are measured at once. */
+/** How many worktrees are asked for at once; the backend measures at most two at a time either way. */
 const MEASURE_AT_ONCE = 3;
 
 type Sizes = Record<string, WorktreeSize | "failed">;
@@ -311,7 +311,7 @@ function WorktreeRow({
                 {w.thread.title}
               </button>
               {w.thread.settled ? (
-                <Badge className="rounded bg-muted px-1.5 py-px text-[10px] text-muted-foreground">Settled</Badge>
+                <SettledBadge />
               ) : (
                 <Badge className={cn("rounded px-1.5 py-px text-[10px]", TONE[STATUS[w.thread.status].tone].badge)}>{STATUS[w.thread.status].label}</Badge>
               )}
@@ -369,6 +369,11 @@ function WorktreeRow({
       </Tooltip>
     </li>
   );
+}
+
+/** The chip that marks a settled thread in the storage lists. */
+export function SettledBadge({ className }: { className?: string }) {
+  return <Badge className={cn("rounded bg-muted px-1.5 py-px text-[10px] text-muted-foreground", className)}>Settled</Badge>;
 }
 
 function capitalize(text: string): string {

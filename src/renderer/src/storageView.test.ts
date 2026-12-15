@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Project, StorageBucket, StorageSize, ThreadStorage } from "@shared/types";
-import { bucketShares, buildLabel, largestThreads, measuredLabel, projectTotals, sizeLabel, visibleBuckets } from "./storageView";
+import { bucketShares, buildLabel, largestThreads, measuredLabel, projectTotals, sizeLabel, stopMeasuring, visibleBuckets } from "./storageView";
 
 const MB = 1024 ** 2;
 const size = (bytes: number, more: Partial<StorageSize> = {}): StorageSize => ({ bytes, buildBytes: 0, measuring: false, partial: false, failed: false, measuredAt: Date.now(), ...more });
@@ -75,5 +75,18 @@ describe("largestThreads", () => {
     const list = [thread("a", "p", 30), thread("b", "p", 20), thread("c", "p", 0), thread("d", "p", 0, { measuring: true })];
     expect(largestThreads(list, 2).map((t) => t.threadId)).toEqual(["a", "b"]);
     expect(largestThreads(list, 10).map((t) => t.threadId)).toEqual(["a", "b", "d"]);
+  });
+});
+
+describe("stopMeasuring", () => {
+  it("stops everything in a report spinning", () => {
+    const busy = size(1, { measuring: true });
+    const stopped = stopMeasuring({
+      threads: [{ threadId: "a", projectId: "p", worktree: busy, images: busy, total: busy }],
+      buckets: [{ id: "worktrees", label: "", description: "", path: null, size: busy }],
+      total: busy,
+    });
+    const flags = [stopped.total, stopped.buckets[0].size, stopped.threads[0].worktree!, stopped.threads[0].images, stopped.threads[0].total].map((s) => s.measuring);
+    expect(flags).toEqual([false, false, false, false, false]);
   });
 });

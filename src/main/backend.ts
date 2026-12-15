@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -558,9 +558,18 @@ function diskPathKey(path: string): string {
   return join(realPath(dirname(path)), basename(path));
 }
 
-/** A folder's key in the storage cache: the same folder however its path is written. */
+/**
+ * A folder's key in the storage cache: the same folder however its path is written, and a new one when
+ * the folder is made again (a new thread's worktree where a removed one was), so it isn't given the old size.
+ */
 function folderKey(path: string): string {
-  return `folder:${diskPathKey(path)}`;
+  let inode = "";
+  try {
+    inode = `:${statSync(path).ino}`;
+  } catch {
+    // Gone: it won't be measured.
+  }
+  return `folder:${diskPathKey(path)}${inode}`;
 }
 
 /** A folder in use (see Backend.usedPaths): its diskPathKey, and the thread using it (null for a project's own). */
@@ -4977,23 +4986,22 @@ export class Backend {
     const projects = this.store.listProjects();
     if ("threadId" in scope) this.mustThread(scope.threadId);
     if ("projectId" in scope && !projects.some((p) => p.id === scope.projectId)) throw new Error("No such project.");
-    const allThreads = this.store.listThreads();
-    const threads = allThreads.filter((t) => all || ("threadId" in scope ? t.id === scope.threadId : t.projectId === scope.projectId));
+    const threads = this.store.listThreads().filter((t) => all || ("threadId" in scope ? t.id === scope.threadId : t.projectId === scope.projectId));
     const settings = this.getSettings();
     /** The cache keys this report reads, so the rest can be forgotten. */
-    const used = new Set<string>();
+    const keys = new Set<string>();
 
     /** A folder's size, cached by its path. */
     const folder = (path: string): StorageSize => {
       const key = folderKey(path);
-      used.add(key);
-      return storageSize(this.sizes.get(key, () => measureFolder(path), { refresh }), (size) => size);
+      keys.add(key);
+      return storageSize(this.sizes.get(key, () => measureFolder(path), { refresh }));
     };
 
     // The data folder is measured as a whole: it holds every thread's images as well as the rest.
     const { dataDir, runDir } = this.options;
     const data = dataDir
-      ? (used.add("data"),
+      ? (keys.add("data"),
         this.sizes.get("data", () => measureDataDir(dataDir, [settings.worktreesDir, ...(runDir ? [runDir] : []), ...projects.map((p) => p.path)]), { refresh }))
       : null;
     const dataPart = (bytes: (d: DataDirSize) => number): StorageSize => (data ? storageSize(data, (d) => ({ bytes: bytes(d), buildBytes: 0 })) : NO_SIZE);
@@ -5014,12 +5022,9 @@ export class Backend {
       return { threads: threadStorage, buckets: [], total: addSizes([...worktrees.values(), images]) };
     }
 
-    // Git checkouts in the worktrees folder that no project or thread uses, or is inside of.
-    const inUse = this.usedPaths().map((u) => u.key);
-    const orphans = worktreeFolders(settings.worktreesDir).filter((p) => {
-      const key = diskPathKey(p);
-      return !inUse.some((u) => u === key || u.startsWith(key + sep) || key.startsWith(u + sep));
-    });
+    // Git checkouts in the worktrees folder that no project or thread uses, holds or is inside of.
+    const inUse = this.usedPaths();
+    const orphans = worktreeFolders(settings.worktreesDir).filter((p) => !usedByOthers(p, null, inUse) && !inUse.some((u) => diskPathKey(p).startsWith(u.key + sep)));
     const assistantHome = projects.find((p) => p.assistant)?.path;
     const buckets: StorageBucket[] = [
       bucket("worktrees", settings.worktreesDir, addSizes([...worktrees.values()])),
@@ -5038,7 +5043,7 @@ export class Backend {
     ];
     buckets.sort((a, b) => b.size.bytes - a.size.bytes);
     // Forget what's no longer there: removed worktrees, deleted threads.
-    this.sizes.retain(used);
+    this.sizes.retain(keys);
     return { threads: threadStorage, buckets, total: addSizes(buckets.map((b) => b.size)) };
   }
 

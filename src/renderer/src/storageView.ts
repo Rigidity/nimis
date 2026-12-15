@@ -1,4 +1,4 @@
-import type { Project, StorageBucket, StorageSize, ThreadStorage } from "@shared/types";
+import type { Project, StorageBucket, StorageReport, StorageSize, ThreadStorage } from "@shared/types";
 import { addSizes } from "@shared/storageSize";
 import { fileSize } from "./attachmentFiles";
 import { timeAgoPhrase } from "./time";
@@ -61,4 +61,14 @@ export function largestThreads(threads: ThreadStorage[], limit: number): ThreadS
 /** The buckets worth listing: leaves out ones measured as empty (voice models never downloaded, say). */
 export function visibleBuckets(buckets: StorageBucket[]): StorageBucket[] {
   return buckets.filter((b) => b.size.bytes > 0 || b.size.partial);
+}
+
+/** The report with nothing in it being measured: for when asking for a newer one failed, so nothing spins for good. */
+export function stopMeasuring(report: StorageReport): StorageReport {
+  const stop = (size: StorageSize): StorageSize => ({ ...size, measuring: false });
+  return {
+    threads: report.threads.map((t) => ({ ...t, worktree: t.worktree && stop(t.worktree), images: stop(t.images), total: stop(t.total) })),
+    buckets: report.buckets.map((b) => ({ ...b, size: stop(b.size) })),
+    total: stop(report.total),
+  };
 }

@@ -12,15 +12,15 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { fileSize } from "./attachmentFiles";
-import { DiskCleanupCard, RemovalNotes } from "./DiskCleanup";
-import { showError } from "./errors";
-import { bucketShares, buildLabel, largestThreads, measuredLabel, projectTotals, sizeLabel, STORAGE_POLL_MS, visibleBuckets } from "./storageView";
+import { DiskCleanupCard, RemovalNotes, SettledBadge } from "./DiskCleanup";
+import { errorText, showError } from "./errors";
+import { bucketShares, buildLabel, largestThreads, measuredLabel, projectTotals, sizeLabel, STORAGE_POLL_MS, stopMeasuring, visibleBuckets } from "./storageView";
+import { useMinuteTick } from "./time";
 
 /** Each bucket's color in the bar and its key. Every bucket is labeled too, so color is never the only cue. */
 const BUCKET_COLORS: Record<StorageBucketId, string> = {
@@ -38,33 +38,53 @@ const BUCKET_COLORS: Record<StorageBucketId, string> = {
 /** How many threads the lists show. */
 const LARGEST = 8;
 
+/** A storage report as a view has it (see useStorage). */
+interface Storage {
+  /** The latest report, or null before the first arrives. */
+  report: StorageReport | null;
+  /** Why the latest request failed, or null. */
+  error: string | null;
+  /** Measures everything in the scope again. */
+  refresh: () => void;
+  /** Asks again without measuring again: what's measured lately comes from the cache, and removed folders drop out. */
+  reload: () => void;
+}
+
 /**
  * The storage report for `scope`, asked for while `enabled`: again every STORAGE_POLL_MS while some
- * of it is being measured, and at once, measuring everything again, on `refresh()`.
+ * of it is being measured. A failed request stops the asking, until Refresh.
  */
-export function useStorage(scope: StorageScope, enabled = true): { report: StorageReport | null; refresh: () => void } {
+export function useStorage(scope: StorageScope, enabled = true): Storage {
   const [report, setReport] = useState<StorageReport | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const key = JSON.stringify(scope);
   /** Bumped by each request, so an older answer (or one after the scope changed) is dropped. */
   const latest = useRef(0);
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
+  // "Measured 5m ago" moves on while the view stays open.
+  useMinuteTick();
 
   const ask = useCallback((refresh: boolean) => {
     const id = ++latest.current;
     window.nimis
       .getStorage(scopeRef.current, refresh)
-      .then((r) => id === latest.current && setReport(r))
+      .then((r) => {
+        if (id !== latest.current) return;
+        setReport(r);
+        setError(null);
+      })
       .catch((err) => {
         if (id !== latest.current) return;
-        showError(err);
-        // Stop asking, and let Refresh try again, rather than show "Calculating…" for good.
-        setReport((r) => r && { ...r, total: { ...r.total, measuring: false } });
+        setError(errorText(err));
+        // What's on screen can't be on its way any more: no spinners, and no more polling.
+        setReport((r) => r && stopMeasuring(r));
       });
   }, []);
 
   useEffect(() => {
     setReport(null);
+    setError(null);
     if (!enabled) return;
     ask(false);
     return () => void latest.current++;
@@ -77,7 +97,28 @@ export function useStorage(scope: StorageScope, enabled = true): { report: Stora
     return () => clearTimeout(timer);
   }, [enabled, report, ask]);
 
-  return { report, refresh: useCallback(() => ask(true), [ask]) };
+  return { report, error, refresh: useCallback(() => ask(true), [ask]), reload: useCallback(() => ask(false), [ask]) };
+}
+
+/** Refresh, spinning while anything is being measured; it can't be used until the first answer or a failure. */
+function RefreshButton({ storage: { report, error, refresh } }: { storage: Storage }) {
+  const measuring = report?.total.measuring ?? false;
+  return (
+    <Button variant="outline" size="sm" onClick={refresh} disabled={measuring || (!report && !error)}>
+      <RefreshCw className={cn(measuring && "animate-spin")} /> Refresh
+    </Button>
+  );
+}
+
+/** Before the first report: "Calculating…", or why it couldn't be had. */
+function Placeholder({ error, className }: { error: string | null; className?: string }) {
+  return error ? (
+    <p className={cn("text-sm text-destructive", className)}>Couldn't get disk usage: {error}</p>
+  ) : (
+    <p className={cn("flex items-center gap-2 text-sm text-muted-foreground", className)}>
+      <LoaderCircle className="size-4 animate-spin" /> Calculating…
+    </p>
+  );
 }
 
 /** A size, with a spinner while it's being measured; with `build`, how much is build output below it. */
@@ -94,7 +135,8 @@ function Size({ size, build, className }: { size: StorageSize; build?: boolean; 
 }
 
 /** The card's header: what it's for, the total, when it was measured, and Refresh. */
-function StorageHeader({ title, description, report, refresh }: { title: string; description: string; report: StorageReport | null; refresh: () => void }) {
+function StorageHeader({ title, description, storage }: { title: string; description: string; storage: Storage }) {
+  const { report, error } = storage;
   const measured = report && measuredLabel(report.total);
   return (
     <div className="flex items-start gap-6 px-4.5 py-4">
@@ -108,10 +150,9 @@ function StorageHeader({ title, description, report, refresh }: { title: string;
             {measured && <span className="text-muted-foreground"> · {measured}</span>}
           </p>
         )}
+        {report && error && <p className="mt-1 text-xs text-destructive">Couldn't update: {error}</p>}
       </div>
-      <Button variant="outline" size="sm" onClick={refresh} disabled={!report || report.total.measuring}>
-        <RefreshCw className={cn(report?.total.measuring && "animate-spin")} /> Refresh
-      </Button>
+      <RefreshButton storage={storage} />
     </div>
   );
 }
@@ -127,7 +168,7 @@ function ThreadList({ items, threads, onOpenThread }: { items: ThreadStorage[]; 
             <button type="button" className="min-w-0 flex-1 truncate text-left hover:underline" onClick={() => onOpenThread(s.threadId)}>
               {thread?.title ?? "Thread"}
             </button>
-            {thread?.settledAt != null && <Badge className="shrink-0 rounded bg-muted px-1.5 py-px text-[10px] text-muted-foreground">Settled</Badge>}
+            {thread?.settledAt != null && <SettledBadge className="shrink-0" />}
             <Size size={s.total} build />
           </li>
         );
@@ -141,30 +182,27 @@ function ThreadList({ items, threads, onOpenThread }: { items: ThreadStorage[]; 
  * project's threads and the largest threads. Measures when shown, in the background.
  */
 function StorageOverviewCard({
-  report,
-  refresh,
+  storage,
   projects,
   threads,
   onOpenThread,
   onOpenProject,
 }: {
-  report: StorageReport | null;
-  refresh: () => void;
+  storage: Storage;
   projects: Project[];
   threads: Thread[];
   onOpenThread: (threadId: string) => void;
   onOpenProject: (projectId: string) => void;
 }) {
+  const { report } = storage;
   const shares = report ? bucketShares(report.buckets) : [];
   const perProject = report ? projectTotals(report.threads, projects) : [];
   const largest = report ? largestThreads(report.threads, LARGEST) : [];
   return (
     <Card className="gap-0 py-0">
-      <StorageHeader title="Disk usage" description="What Nimis keeps on this computer. Measured in the background and kept for 10 minutes." report={report} refresh={refresh} />
+      <StorageHeader title="Disk usage" description="What Nimis keeps on this computer. Measured in the background and kept for 10 minutes." storage={storage} />
       {!report ? (
-        <p className="flex items-center gap-2 border-t px-4.5 py-4 text-sm text-muted-foreground">
-          <LoaderCircle className="size-4 animate-spin" /> Calculating…
-        </p>
+        <Placeholder error={storage.error} className="border-t px-4.5 py-4" />
       ) : (
         <>
           <div className="border-t px-4.5 py-3">
@@ -224,7 +262,7 @@ function StorageOverviewCard({
   );
 }
 
-/** Settings' Storage section: the overview, then the worktrees that can be removed, which measures it again after a removal. */
+/** Settings' Storage section: the overview, then the worktrees that can be removed, which update the overview when they go. */
 export function StorageSettings({
   projects,
   threads,
@@ -236,11 +274,11 @@ export function StorageSettings({
   onOpenThread: (threadId: string) => void;
   onOpenProject: (projectId: string) => void;
 }) {
-  const { report, refresh } = useStorage({ all: true });
+  const storage = useStorage({ all: true });
   return (
     <>
-      <StorageOverviewCard report={report} refresh={refresh} projects={projects} threads={threads} onOpenThread={onOpenThread} onOpenProject={onOpenProject} />
-      <DiskCleanupCard projects={projects} onOpenThread={onOpenThread} onRemoved={refresh} />
+      <StorageOverviewCard storage={storage} projects={projects} threads={threads} onOpenThread={onOpenThread} onOpenProject={onOpenProject} />
+      <DiskCleanupCard projects={projects} onOpenThread={onOpenThread} onRemoved={storage.reload} />
     </>
   );
 }
@@ -257,16 +295,16 @@ export function ProjectStorageCard({
   onOpenThread: (threadId: string) => void;
   onOpenStorage: () => void;
 }) {
-  const { report, refresh } = useStorage({ projectId: project.id });
-  const largest = report ? largestThreads(report.threads, LARGEST) : [];
+  const storage = useStorage({ projectId: project.id });
+  const largest = storage.report ? largestThreads(storage.report.threads, LARGEST) : [];
   return (
     <Card className="gap-0 py-0">
       <StorageHeader
         title="Disk usage"
         description="This project's threads: their worktrees, with dependencies and build output, and their images. The project's own folder isn't counted."
-        report={report}
-        refresh={refresh}
+        storage={storage}
       />
+      {!storage.report && storage.error && <Placeholder error={storage.error} className="border-t px-4.5 py-3" />}
       {largest.length > 0 && (
         <div className="border-t px-4.5 py-3">
           <ThreadList items={largest} threads={threads} onOpenThread={onOpenThread} />
@@ -297,7 +335,8 @@ export function ThreadStorageDialog({
   onOpenChange: (open: boolean) => void;
   onOpenStorage: () => void;
 }) {
-  const { report, refresh } = useStorage({ threadId: thread.id }, open);
+  const storage = useStorage({ threadId: thread.id }, open);
+  const { report } = storage;
   const [confirming, setConfirming] = useState(false);
   const [removing, setRemoving] = useState(false);
   const own = report?.threads[0];
@@ -310,7 +349,7 @@ export function ThreadStorageDialog({
     try {
       const { keptBranch } = await window.nimis.removeDiskWorktree(worktreePath);
       toast.success(keptBranch ? `Removed the worktree. Kept the branch ${keptBranch}: it has commits that aren't merged.` : "Removed the worktree.");
-      refresh();
+      storage.reload();
     } catch (err) {
       showError(err);
     }
@@ -326,9 +365,7 @@ export function ThreadStorageDialog({
             <DialogDescription>What this thread keeps on disk. Measured in the background and kept for 10 minutes.</DialogDescription>
           </DialogHeader>
           {!own ? (
-            <p className="flex items-center gap-2 text-sm text-muted-foreground">
-              <LoaderCircle className="size-4 animate-spin" /> Calculating…
-            </p>
+            <Placeholder error={storage.error} />
           ) : (
             <dl className="grid grid-cols-[1fr_auto] gap-y-2.5 text-sm [&>dd]:pl-4">
               <dt>
@@ -357,18 +394,16 @@ export function ThreadStorageDialog({
           )}
           {own && (
             <p className="text-xs text-muted-foreground">
-              {measuredLabel(own.total) ?? ""}
-              {own.worktree && thread.settledAt === null && <>{measuredLabel(own.total) ? " · " : ""}Settle the thread to be able to remove its worktree.</>}
+              {[measuredLabel(own.total), own.worktree && thread.settledAt === null && "Settle the thread to be able to remove its worktree."].filter(Boolean).join(" · ")}
             </p>
           )}
+          {own && storage.error && <p className="text-xs text-destructive">Couldn't update: {storage.error}</p>}
           <DialogFooter className="gap-2 sm:justify-between">
             <Button variant="ghost" size="sm" onClick={() => (onOpenChange(false), onOpenStorage())}>
               <HardDrive /> All storage
             </Button>
             <div className="flex gap-2">
-              <Button variant="outline" size="sm" onClick={refresh} disabled={!report || report.total.measuring}>
-                <RefreshCw className={cn(report?.total.measuring && "animate-spin")} /> Refresh
-              </Button>
+              <RefreshButton storage={storage} />
               {canRemove && (
                 <Button variant="outline" size="sm" className="text-destructive" disabled={removing} onClick={() => setConfirming(true)}>
                   <Trash2 /> Remove worktree…

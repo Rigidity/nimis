@@ -10,7 +10,7 @@ import type { StorageBucket, StorageBucketId, StorageSize, WorktreeSize } from "
 import { du, duSizes } from "./disk";
 
 /** How long a measurement is good for before asking for it measures it again. */
-export const STORAGE_MAX_AGE_MS = 10 * 60_000;
+const STORAGE_MAX_AGE_MS = 10 * 60_000;
 
 /** How many folders are measured at once. */
 const MEASURE_AT_ONCE = 2;
@@ -130,7 +130,7 @@ export class SizeCache {
  * A cached measurement as a StorageSize, through `bytes` for what to count of it: nothing counted
  * while it has never been measured, and partial when the latest attempt failed.
  */
-export function storageSize<T>(cached: Cached<T>, bytes: (value: T) => WorktreeSize): StorageSize {
+export function storageSize<T>(cached: Cached<T>, bytes: (value: T) => WorktreeSize = (value) => value as WorktreeSize): StorageSize {
   const size = cached.value === null ? null : bytes(cached.value);
   return {
     bytes: size?.bytes ?? 0,
@@ -234,7 +234,7 @@ function safeDirs(dir: string): string[] {
 }
 
 /** What each bucket is, for the UI. */
-export const BUCKETS: Record<StorageBucketId, { label: string; description: string }> = {
+const BUCKETS: Record<StorageBucketId, { label: string; description: string }> = {
   worktrees: { label: "Thread worktrees", description: "Each worktree thread's checkout, with its installed dependencies and build output." },
   orphans: { label: "Other worktree folders", description: "Folders in the worktrees folder that no thread uses: worktrees left behind by deleted threads, say." },
   images: { label: "Images and attachments", description: "Screenshots and images from tool calls, and files attached to messages. Deleted with their thread." },
