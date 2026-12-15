@@ -127,7 +127,7 @@ import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoff
 import { speakableText } from "@shared/speakable";
 import { addToWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
 import { beadSetup, beadStoreKey, initializeBeads } from "./beadSetup";
-import { Beads, beadEdit, type BeadChange } from "./beads";
+import { Beads, beadEdit, taskDigest, type BeadChange } from "./beads";
 import { COMPLETE_WORKER_TOOL, isScheduleMutation, nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import type { PromptTemplate, TemplateInput } from "@shared/templates";
@@ -1818,8 +1818,9 @@ export class Backend {
     return this.projectTasks(projectId).browse(view);
   }
 
-  projectBead(projectId: string, id: string) {
-    return this.projectTasks(projectId).show(id);
+  async projectBead(projectId: string, id: string) {
+    const task = await this.projectTasks(projectId).show(id);
+    return { ...task, digest: taskDigest(task) };
   }
 
   editBead(projectId: string, input: BeadEdit) {

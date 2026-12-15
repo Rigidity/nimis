@@ -23,7 +23,7 @@ const versioned = { id, revision: z.string().regex(/^-?\d+$/) };
 export const beadEdit = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("create"), ...fields }),
   z.strictObject({ action: z.literal("edit"), ...versioned, ...fields }),
-  z.strictObject({ action: z.literal("close"), ...versioned }),
+  z.strictObject({ action: z.literal("close"), ...versioned, digest: z.string().length(64) }),
 ]);
 
 const query = z.enum(BEAD_VIEWS);
@@ -235,7 +235,7 @@ export class Beads {
       return issue.parse(await this.run(["create", "--repo=.", "--title=" + op.title, "--priority=" + op.priority, "--actor=nimis-user"], undefined, true));
     }
     const task = await this.show(op.id);
-    if (task.revision !== op.revision || task.status === "closed")
+    if (task.revision !== op.revision || task.status === "closed" || (op.action === "close" && taskDigest(task) !== op.digest))
       throw new Error("Task changed or closed. Refresh and review it again.");
     if (op.action === "close") return this.closeRow(op.id, "nimis-user", op.revision);
     const result = await this.run(["update", op.id, "--title=" + op.title, "--priority=" + op.priority,

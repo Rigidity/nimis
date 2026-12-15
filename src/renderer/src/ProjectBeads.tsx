@@ -100,7 +100,7 @@ function Task({ project, task, saved }: { project: Project; task?: Bead; saved: 
         <p>Close {task.id} in Beads? Linked threads will stay open.</p>
         <div className="flex gap-2">
           <Button size="sm" variant="outline" disabled={busy} onClick={() => setClosing(false)}>Cancel</Button>
-          <Button size="sm" disabled={busy} onClick={() => save({ action: "close", id: task.id, revision: task.revision! })}>Confirm close</Button>
+          <Button size="sm" disabled={busy} onClick={() => save({ action: "close", id: task.id, revision: task.revision!, digest: task.digest! })}>Confirm close</Button>
         </div>
       </div> : <>
         <label className="space-y-1">Title<Input disabled={busy} maxLength={300} value={title} onChange={e => setTitle(e.target.value)} /></label>
@@ -110,7 +110,7 @@ function Task({ project, task, saved }: { project: Project; task?: Bead; saved: 
           <Button size="sm" disabled={!dirty || busy || !title.trim()} onClick={() => save(task
             ? { action: "edit", id: task.id, revision: task.revision!, ...fields }
             : { action: "create", ...fields })}>{task ? "Save task" : "Create task"}</Button>
-          {task && <Button size="sm" variant="outline" disabled={busy || dirty} onClick={() => setClosing(true)}>Close task</Button>}
+          {task?.digest && <Button size="sm" variant="outline" disabled={busy || dirty} onClick={() => setClosing(true)}>Close task</Button>}
         </div>
       </>)}
     {task && <div className="space-y-2 border-t pt-3">

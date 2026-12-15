@@ -2001,7 +2001,7 @@ describe("Beads backlog", () => {
       t.backend.updateProject(project.id, { beads: "write" });
       const peer = await t.backend.createThread({ projectId: project.id, prompt: "peer", workspace: "local" });
       await expect(t.backend.changeBead(peer.id, { action: "close", id: row.id })).rejects.toThrow(/goal/);
-      await expect(t.backend.editBead(project.id, { action: "close", id: row.id, revision: "-8" })).rejects.toThrow(/goal/);
+      await expect(t.backend.editBead(project.id, { action: "close", id: row.id, revision: "-8", digest: "0".repeat(64) })).rejects.toThrow(/goal/);
       await expect(t.backend.editBead(input.projectId, { action: "edit", id: row.id, revision: "-8", title: "Changed", priority: 3 })).rejects.toThrow(/goal/);
       const checkSync = async () => {
         for (const id of [input.projectId, project.id]) {

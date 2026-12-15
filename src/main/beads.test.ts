@@ -237,7 +237,12 @@ it("protects project task writes, stale revisions and existing thread links", as
   t.enable("write");
   await t.backend.editBead(p, edit);
   expect(t.commands()).toContain("update app-1 --title=New title --priority=1 --if-revision=-42");
-  await t.backend.editBead(p, { action: "close", id: edit.id, revision: "-42" });
+  const task = await t.backend.projectBead(p, edit.id);
+  const close = { action: "close", id: edit.id, revision: "-42", digest: task.digest } as const;
+  const prior = taskDigest({ ...task, acceptance_criteria: "Original criteria" });
+  await expect(t.backend.editBead(p, { ...close, digest: prior })).rejects.toThrow(/changed/);
+  expect(t.commands()).not.toContain("--status=closed");
+  await t.backend.editBead(p, close);
   expect(t.commands()).toContain("update app-1 --status=closed --if-revision=-42 --actor=nimis-user");
   expect(t.backend.getThread(t.thread.id)?.beadId).toBe(edit.id);
 });
@@ -347,10 +352,10 @@ it.runIf(process.env.NIMIS_TEST_BD === "1")("manages real project tasks and reje
     const edit = { action: "edit", id, revision: first.revision!, title: "Check every example", priority: 1 } as const;
     await backend.editBead(p, edit);
     await expect(backend.editBead(p, { ...edit, title: "Stale" })).rejects.toThrow(/changed/);
-    await expect(backend.editBead(p, { action: "close", id, revision: first.revision! })).rejects.toThrow(/changed/);
+    await expect(backend.editBead(p, { action: "close", id, revision: first.revision!, digest: first.digest })).rejects.toThrow(/changed/);
     const updated = await backend.projectBead(p, id);
     expect(updated).toMatchObject({ id, title: edit.title, priority: 1, status: "open" });
-    await backend.editBead(p, { action: "close", id, revision: updated.revision! });
+    await backend.editBead(p, { action: "close", id, revision: updated.revision!, digest: updated.digest });
     expect((await backend.projectBead(p, id)).status).toBe("closed");
     const remoteData = () => sh(remote, "for-each-ref", "refs/dolt/data");
     // Simulate an existing project that tracks config alongside staged work.

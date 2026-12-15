@@ -179,9 +179,10 @@ export type BeadList = "recent" | "ready" | "blocked";
 export type BeadEdit =
   | { action: "create"; title: string; priority: number }
   | { action: "edit"; id: string; revision: string; title: string; priority: number }
-  | { action: "close"; id: string; revision: string };
+  | { action: "close"; id: string; revision: string; digest: string };
 
 export interface Bead {
+  digest?: string;
   issue_type?: string;
   pinned?: boolean;
   ephemeral?: boolean;
