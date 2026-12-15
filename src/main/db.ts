@@ -1826,10 +1826,10 @@ export class Store {
 
   /** Queued messages only enter the log at dispatch. Unmarked inputs
    * (including schedules, delegated turns and legacy rows) stay reportable. */
-  latestInputFromUser(threadId: string, after = -1): boolean {
+  directInputAt(threadId: string): number | null {
     const row = this.db.prepare(`SELECT at, json_extract(json, '$.fromUser') AS direct FROM events
       WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user' ORDER BY seq DESC LIMIT 1`).get(threadId);
-    return row?.direct === 1 && Number(row.at) > after;
+    return row?.direct === 1 ? Number(row.at) : null;
   }
 
   /** A message in the thread's log by its uuid: the user's own when `fromUser`. */

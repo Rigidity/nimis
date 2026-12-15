@@ -674,7 +674,7 @@ export class Backend {
   private tasks = new Map<string, Map<string, Task>>();
   /** A background report has no input of its own. The task can finish
    * during another turn and wait for that turn to finish before reporting. */
-  private pendingReports = new Map<string, boolean[]>();
+  private pendingReports = new Map<string, boolean>();
   private reportOrigins = new Map<string, { direct: boolean; announced?: true }>();
   /**
    * Messages sent to each thread's session that no result has answered yet, with how many of the
@@ -3600,11 +3600,9 @@ export class Backend {
         this.clearOwnTurnWait(threadId);
         this.noticeOwnTurn(threadId);
         if (first && this.ownTurns.has(threadId)) {
-          this.reportOrigins.delete(threadId);
-          const reports = this.pendingReports.get(threadId);
-          const direct = reports?.shift();
+          const direct = this.pendingReports.get(threadId) ?? this.reportOrigins.get(threadId)?.direct;
           if (direct !== undefined) this.reportOrigins.set(threadId, { direct });
-          if (!reports?.length) this.pendingReports.delete(threadId);
+          this.pendingReports.delete(threadId);
         }
         this.stopIfStoppedWait(threadId);
         return;
@@ -3980,9 +3978,9 @@ export class Backend {
     }
     const ended = before?.get(event.taskId);
     if (reported && before && ended?.active && inBackground(before, ended)) {
-      const reports = this.pendingReports.get(threadId) ?? [];
-      reports.push(ended.direct);
-      this.pendingReports.set(threadId, reports);
+      // Providers may combine or omit reports, and the report has no task
+      // id. Treat an ambiguous group as direct until a new origin is known.
+      this.pendingReports.set(threadId, ended.direct || this.pendingReports.get(threadId) === true);
     }
     this.setTasks(threadId, tasks, reported);
   }
@@ -6821,7 +6819,7 @@ export class Backend {
   private directTurn(threadId: string, news?: WatchNews): boolean {
     const agent = news && "approvalId" in news ? this.approvals.get(news.approvalId)?.request.agentId : undefined;
     const task = agent ? this.tasks.get(threadId)?.get(agent) : undefined;
-    return task?.direct ?? this.reportOrigins.get(threadId)?.direct ?? this.store.latestInputFromUser(threadId);
+    return task?.direct ?? this.reportOrigins.get(threadId)?.direct ?? (this.store.directInputAt(threadId) !== null);
   }
 
   private hasDelegatedTasks(threadId: string): boolean {
@@ -7112,7 +7110,6 @@ export class Backend {
       // The thread that stopped or settled it knows.
       const news = this.turnNews(thread, cutShort);
       this.tellWatchers(threadId, news, stoppedBy);
-      this.reportOrigins.delete(threadId);
       const route = this.prRoutes.get(threadId);
       if (route?.automatic) {
         route.automatic = false;

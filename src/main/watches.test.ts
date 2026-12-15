@@ -14,12 +14,12 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const ALL = [...WATCH_EVENTS];
 
 /** A project whose origin is acme/app on a fake GitHub, with one local thread (the watcher) that has finished its first turn. */
-async function setUp(watchBatchMs: number | null = 20, now?: () => number, backgroundRuns?: () => Promise<void>) {
+async function setUp(watchBatchMs: number | null = 20, now?: () => number, backgroundRuns?: () => Promise<void>, reportsBackground?: () => boolean) {
   const github = new FakeGitHub({ repo: "acme/app" });
   const dir = tempDir();
   const { clone } = makeClone(dir);
   sh(clone, "config", "remote.origin.gh-resolved", "acme/app");
-  const t = await makeBackend(dir, { github, fake: { backgroundRuns }, backend: { watchBatchMs: watchBatchMs ?? undefined, now } });
+  const t = await makeBackend(dir, { github, fake: { backgroundRuns, reportsBackground }, backend: { watchBatchMs: watchBatchMs ?? undefined, now } });
   const project = await t.backend.addProject(clone);
   const idle = (id: string) => t.statusOf(id) === "idle" && !t.backend.getQueue(id).items.length;
   /** A local thread, finished with its first turn. */
@@ -47,14 +47,31 @@ async function setUp(watchBatchMs: number | null = 20, now?: () => number, backg
 }
 
 describe("direct turns on watched threads", () => {
-  async function watchedWorker(backgroundRuns?: () => Promise<void>, mode?: Thread["permissionMode"]) {
-    const t = await setUp(5, undefined, backgroundRuns);
+  async function watchedWorker(backgroundRuns?: () => Promise<void>, mode?: Thread["permissionMode"], reportsBackground?: () => boolean) {
+    const t = await setUp(5, undefined, backgroundRuns, reportsBackground);
     const assistant = (await t.backend.createAssistant({ permissionMode: "auto" })).id;
     const worker = await t.start("hello", mode);
     t.backend.watchThread(assistant, worker, ALL);
     t.backend.watchThread(t.self, worker, ALL);
     return { ...t, worker, assistant };
   }
+
+  it("does not attribute a direct report to an earlier task that produced no report", async () => {
+    const releases: (() => void)[] = [];
+    let reports = false;
+    const t = await watchedWorker(() => new Promise(resolve => releases.push(resolve)), undefined, () => reports);
+    const { worker, assistant } = t;
+    t.backend.sendMessage(worker, "background", assistant);
+    await waitFor(() => t.idle(worker), "delegated task");
+    t.backend.sendUserMessage(worker, "background");
+    await waitFor(() => t.idle(worker) && releases.length === 2, "direct task");
+    releases[0]();
+    await waitFor(() => t.backend.liveTasks()[worker].taskIds.length === 1, "silent completion");
+    reports = true;
+    releases[1]();
+    await waitFor(() => t.notes(t.self).join("").includes("benchmark"), "other watcher");
+    expect(t.notes(assistant)).toEqual([]);
+  });
 
   it("reports the intervening assignment only once when a direct task stops silently", async () => {
     const t = await watchedWorker(() => new Promise(() => {}));
@@ -138,7 +155,8 @@ describe("direct turns on watched threads", () => {
     await waitFor(() => t.idle(worker), "personal reply");
     t.backend.sendMessage(worker, "delegated slow", assistant);
     t.backend.sendUserMessage(worker, "another personal message");
-    const answer = t.backend["requestApproval"](worker, "Bash", {}, "call", undefined, new AbortController().signal, "child");
+    t.backend["trackTask"](worker, { kind: "task", change: "started", taskId: "nested", parentTaskId: "child", type: "agent" });
+    const answer = t.backend["requestApproval"](worker, "Bash", {}, "call", undefined, new AbortController().signal, "nested");
     const request = t.backend.pendingApprovals().find(a => a.threadId === worker)!;
     await waitFor(() => t.notes(t.self).join("").includes(request.id), "subagent approval");
     t.backend.resolveApproval(request.id, true);
