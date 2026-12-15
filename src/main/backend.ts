@@ -139,7 +139,7 @@ import { Beads, beadEdit, taskDigest, type BeadChange } from "./beads";
 import { COMPLETE_WORKER_TOOL, isScheduleMutation, nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import type { PromptTemplate, TemplateInput } from "@shared/templates";
-import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, type ProviderUsage, SESSION_OUTLIVED_QUIT, type TaskEvent, type TaskType, MIN_VIEWPORT_WIDTH } from "@shared/types";
+import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, type ProviderUsage, SESSION_OUTLIVED_QUIT, type TaskEvent, type TaskType, MIN_VIEWPORT_WIDTH, THREAD_GROUP_NAME_MAX } from "@shared/types";
 import { type Awaitable, type BrowserHost, browserPartition } from "./browser";
 import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
@@ -260,12 +260,9 @@ function fallbackBranchName(thread: Pick<Thread, "title" | "titleSource">, promp
 /** How long creating a thread waits to learn the project's GitHub repository before going ahead without it. */
 const REPO_LOOKUP_WAIT_MS = 2000;
 
-/** The longest name a thread group can have. */
-const GROUP_NAME_MAX = 60;
-
 /** A thread group's name as given, trimmed and on one line; throws if that leaves nothing. */
 function groupName(name: string): string {
-  const trimmed = String(name).replace(/\s+/gu, " ").trim().slice(0, GROUP_NAME_MAX).trim();
+  const trimmed = String(name).replace(/\s+/gu, " ").trim().slice(0, THREAD_GROUP_NAME_MAX).trim();
   if (!trimmed) throw new Error("Give the group a name.");
   return trimmed;
 }
@@ -2131,11 +2128,17 @@ export class Backend {
     return thread;
   }
 
-  /** Moves the thread, and the threads it started that shared its group, so they stay nested under it. */
+  /** Moves the thread, and the threads it started in its project that shared its group, so they stay nested under it. */
   private moveToGroup(threadId: string, groupId: string | null): void {
-    const from = this.mustThread(threadId).groupId;
-    const family = this.store.descendants(threadId).map((d) => d.id).filter((id) => this.store.getThread(id)?.groupId === from);
-    this.store.setThreadGroup([threadId, ...family], groupId);
+    const thread = this.mustThread(threadId);
+    const family = this.store.descendants(threadId).filter((d) => d.projectId === thread.projectId && d.groupId === thread.groupId);
+    this.store.setThreadGroup([threadId, ...family.map((d) => d.id)], groupId);
+  }
+
+  /** The group a thread started by `fromThread` in `projectId` goes in: next to it in the sidebar, if it's in the same project. */
+  private startedGroup(fromThread: string | undefined, projectId: string): string | null {
+    const parent = fromThread ? this.store.getThread(fromThread) : undefined;
+    return parent?.projectId === projectId ? parent.groupId : null;
   }
 
   getEvents(threadId: string): StoredEvent[] {
@@ -2245,8 +2248,7 @@ export class Backend {
       createdAt: now,
       updatedAt: now,
       parentId: fromThread ?? null,
-      // Next to the thread that started it, in the sidebar.
-      groupId: fromThread ? (this.store.getThread(fromThread)?.groupId ?? null) : null,
+      groupId: this.startedGroup(fromThread, project.id),
     });
     // Watched from the start, so no news is missed.
     if (fromThread && watch.length) this.store.setWatch(fromThread, id, watch, now);

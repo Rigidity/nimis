@@ -45,6 +45,32 @@ describe("Store", () => {
     expect(store.getThread("c")!.parentId).toBeNull();
   });
 
+  it("adds thread groups to an existing database, leaving its threads ungrouped, and ungroups threads whose group is deleted", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+    dirs.push(dir);
+    const file = join(dir, "nimis.db");
+    const old = new DatabaseSync(file);
+    const before = MIGRATIONS.findIndex((m) => m.includes("CREATE TABLE thread_groups"));
+    for (const m of MIGRATIONS.slice(0, before)) old.exec(m);
+    old.exec(`PRAGMA user_version = ${before}`);
+    old.exec("INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'p', '/p', 0)");
+    old.exec("INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at) VALUES ('t', 'p', 't', 'idle', '/tmp', 'default', 0, 0)");
+    old.close();
+
+    const store = new Store(file);
+    expect(store.getThread("t")!.groupId).toBeNull();
+    expect(store.getProject("p")!.groups).toEqual([]);
+    const group = store.insertThreadGroup({ id: "g", projectId: "p", name: "Release", createdAt: 1 });
+    expect(group).toEqual({ id: "g", projectId: "p", name: "Release", position: 1, collapsed: false, createdAt: 1 });
+    store.setThreadGroup(["t"], "g");
+    expect(store.listProjects()[0].groups.map((g) => g.id)).toEqual(["g"]);
+    expect(store.getThread("t")!.groupId).toBe("g");
+    store.deleteThreadGroup("g");
+    expect(store.getThread("t")!.groupId).toBeNull();
+    // A group can't point at a project that isn't there.
+    expect(() => store.insertThreadGroup({ id: "x", projectId: "missing", name: "x", createdAt: 1 })).toThrow(/FOREIGN KEY/);
+  });
+
   it("gives threads from before headlines none, and reads a damaged one as none", () => {
     const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
     dirs.push(dir);

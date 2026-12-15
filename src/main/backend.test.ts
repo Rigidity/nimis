@@ -2174,6 +2174,16 @@ describe("thread groups", () => {
     // Removing the project removes its groups.
     await t.backend.removeProject(other.id);
     expect(t.store.getThreadGroup(elsewhere.id)).toBeUndefined();
+
+    // The assistant is pinned above the projects, in a project of its own.
+    const { id: assistant } = await t.backend.createAssistant({ permissionMode: "default" });
+    const home = t.thread(assistant)!.projectId;
+    const mine = t.backend.createThreadGroup(t.project.id, "Mine");
+    expect(() => t.backend.createThreadGroup(home, "x")).toThrow(/assistant/);
+    expect(() => t.backend.setThreadGroup(assistant, mine.id)).toThrow(/assistant/);
+    expect(() => t.backend.createThreadGroup(t.project.id, "x", assistant)).toThrow(/assistant/);
+    expect(t.backend.listProjects().find((p) => p.id === home)!.groups).toEqual([]);
+    expect(t.thread(assistant)!.groupId).toBeNull();
   });
 
   it("moves the threads a thread started along with it, and puts new ones in its group", async () => {
@@ -2199,6 +2209,16 @@ describe("thread groups", () => {
     const started = await t.backend.createThread({ projectId: t.project.id, prompt: "started", workspace: "local" }, parent.id);
     expect(started).toMatchObject({ parentId: parent.id, groupId: group.id });
     await waitFor(() => t.statusOf(started.id) === "idle", "the started thread's first turn");
+
+    // One started in another project goes in none of its groups, and doesn't follow its parent's moves.
+    const second = await t.backend.addProject(makeRepo(join(t.dir, "second")));
+    const away = await t.backend.createThread({ projectId: second.id, prompt: "away", workspace: "local" }, parent.id);
+    expect(away).toMatchObject({ parentId: parent.id, groupId: null });
+    await waitFor(() => t.statusOf(away.id) === "idle", "the other project's thread's first turn");
+    t.backend.setThreadGroup(parent.id, null);
+    t.backend.setThreadGroup(parent.id, other.id);
+    expect(t.thread(started.id)!.groupId).toBe(other.id);
+    expect(t.thread(away.id)!.groupId).toBeNull();
   });
 });
 

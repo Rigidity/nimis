@@ -183,31 +183,31 @@ export function useBackendState() {
   /** Replaces one project's groups locally, ahead of the backend's refresh. */
   const setGroups = (projectId: string, change: (groups: ThreadGroup[]) => ThreadGroup[]) =>
     setProjects((ps) => ps.map((p) => (p.id === projectId ? { ...p, groups: change(p.groups) } : p)));
-  /** On a failed change, shows what the backend has again. */
-  const reload = (err: unknown) => {
-    void Promise.all([window.nimis.listProjects(), window.nimis.listThreads()]).then(([ps, ts]) => {
-      setProjects(ps);
-      setThreads(ts);
-    });
+  /** On a failed change to projects or their groups, shows what the backend has again. */
+  const restoreProjects = (err: unknown): never => {
+    void window.nimis.listProjects().then(setProjects);
     throw err;
   };
 
   /** Shows one project's groups in this order right away, then saves it. */
   const reorderThreadGroups = (projectId: string, ids: string[]) => {
     setGroups(projectId, (gs) => gs.map((g) => ({ ...g, position: ids.indexOf(g.id) + 1 })).sort(bySidebarOrder));
-    return window.nimis.reorderThreadGroups(projectId, ids).catch(reload);
+    return window.nimis.reorderThreadGroups(projectId, ids).catch(restoreProjects);
   };
 
   /** Folds or unfolds a group right away, then saves it. */
   const foldThreadGroup = (group: ThreadGroup, collapsed: boolean) => {
     setGroups(group.projectId, (gs) => gs.map((g) => (g.id === group.id ? { ...g, collapsed } : g)));
-    return window.nimis.updateThreadGroup(group.id, { collapsed }).catch(reload);
+    return window.nimis.updateThreadGroup(group.id, { collapsed }).catch(restoreProjects);
   };
 
   /** Shows a thread in the group (or none) right away, then saves it; the threads it started follow with the backend's refresh. */
   const setThreadGroup = (threadId: string, groupId: string | null) => {
     setThreads((ts) => ts.map((t) => (t.id === threadId ? { ...t, groupId } : t)));
-    return window.nimis.setThreadGroup(threadId, groupId).catch(reload);
+    return window.nimis.setThreadGroup(threadId, groupId).catch((err: unknown) => {
+      void window.nimis.listThreads().then(setThreads);
+      throw err;
+    });
   };
 
   return {

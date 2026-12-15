@@ -2,7 +2,7 @@
 
 import { Folder, FolderMinus, FolderPlus } from "lucide-react";
 import { type FormEvent, useRef, useState } from "react";
-import type { Thread, ThreadGroup } from "@shared/types";
+import { THREAD_GROUP_NAME_MAX, type Thread, type ThreadGroup } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { ContextMenuCheckboxItem, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger } from "@/components/ui/context-menu";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -96,7 +96,7 @@ function GroupNameForm({ request, onDone }: { request: GroupNameRequest; onDone:
             : "Groups gather related threads in the sidebar, like a PR stack or a release. Drag threads in, or use Move to group."}
         </DialogDescription>
       </DialogHeader>
-      <Input aria-label="Group name" placeholder="Release" autoFocus maxLength={60} value={name} onChange={(e) => setName(e.target.value)} />
+      <Input aria-label="Group name" placeholder="Release" autoFocus maxLength={THREAD_GROUP_NAME_MAX} value={name} onChange={(e) => setName(e.target.value)} />
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onDone}>
           Cancel

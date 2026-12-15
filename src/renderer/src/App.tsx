@@ -96,14 +96,14 @@ import { useAttentionAlerts, useWindowFocused } from "./alerts";
 import { Badge } from "@/components/ui/badge";
 import { AttentionBadge, STATUS, TONE } from "./status";
 import { INDICATOR_TEXT, indicatorLabel, ThreadStatusIcon, threadIndicator } from "./ThreadStatusIcon";
-import { type DropPlace, moveId } from "./reorder";
+import type { DropPlace } from "./reorder";
 import { CUSTOM_APP, type OpenApps, openPresets } from "@shared/openIn";
 import { OpenInMenuItems } from "./OpenIn";
 import { QueuePanel } from "./QueuePanel";
 import { drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
 import { ancestorIds, descendants, nestThreads, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
-import { groupThreads, shownGroup } from "./groupView";
+import { dropChange, type DropSpot, groupThreads, shownGroup, type SidebarDrag } from "./groupView";
 import { GroupNameDialog, type GroupNameRequest, MoveToGroupSubmenu } from "./ThreadGroups";
 import { AttachedFile } from "./Attachments";
 import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, composerUploads, useHasAttachments, useSendGuard } from "./ComposerAttachments";
@@ -317,10 +317,10 @@ function ModelRadioGroups({ value, onChange, providers = PROVIDER_IDS }: { value
 }
 
 /** What's being dragged in the sidebar. A thread can only move among its own project's threads. */
-type Dragging = { kind: "project"; id: string } | { kind: "thread"; id: string; projectId: string } | { kind: "group"; id: string; projectId: string };
+type Dragging = SidebarDrag;
 
 /** Where a dragged item would land: before or after the item with this id, or into the group with this id. */
-type DropTarget = { id: string; place: DropPlace | "into" };
+type DropTarget = { id: string; place: DropSpot };
 
 /** The line to show on the item with this id, if the drag would land beside it. */
 function lineAt(target: DropTarget | null, id: string): DropPlace | null {
@@ -1077,34 +1077,22 @@ export function App() {
     return thread ? shownGroup(thread, groups) : null;
   };
 
-  /**
-   * What dropping `dragging` on `targetId` (on the half at `place`) would change: its order among its
-   * siblings, and for a thread dropped among another group's threads, its group. Null if nothing.
-   */
-  const dropChange = (item: Dragging, targetId: string, place: DropPlace) => {
-    const ids = siblingIds(item);
-    const order = moveId(ids, item.id, targetId, place);
-    const group = item.kind === "thread" ? groupOf(targetId) : null;
-    const regroup = item.kind === "thread" && group !== groupOf(item.id);
-    return order !== ids || regroup ? { order: order !== ids ? order : null, group: regroup ? group : undefined } : null;
-  };
-
-  /** Accepts the drag over `targetId` if `accepts`, marking where it would land when that changes anything. */
-  const dragOver = (e: DragEvent<HTMLElement>, targetId: string, accepts: boolean) => {
+  /** Accepts the drag over `targetId` if `accepts`, marking where it would land when that changes anything. A thread over a group's header goes `into` it. */
+  const dragOver = (e: DragEvent<HTMLElement>, targetId: string, accepts: boolean, into = false) => {
     if (!dragging || !accepts) return;
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = "move";
-    const place = dropPlace(e);
-    const next = dropChange(dragging, targetId, place) ? { id: targetId, place } : null;
+    const place: DropSpot = into ? "into" : dropPlace(e);
+    const next = dropChange(dragging, targetId, place, siblingIds(dragging), groupOf) ? { id: targetId, place } : null;
     if (next?.id !== dropTarget?.id || next?.place !== dropTarget?.place) setDropTarget(next);
   };
 
-  const drop = (e: DragEvent<HTMLElement>, targetId: string, accepts: boolean) => {
+  const drop = (e: DragEvent<HTMLElement>, targetId: string, accepts: boolean, into = false) => {
     if (!dragging || !accepts) return;
     e.preventDefault();
     e.stopPropagation();
-    const change = dropChange(dragging, targetId, dropPlace(e));
+    const change = dropChange(dragging, targetId, into ? "into" : dropPlace(e), siblingIds(dragging), groupOf);
     if (change?.order) {
       const saved =
         dragging.kind === "project"
@@ -1118,25 +1106,8 @@ export function App() {
     endDrag();
   };
 
-  /** A thread dropped on a group's header goes into the group; a group dropped there goes before or after it. */
-  const groupDragOver = (e: DragEvent<HTMLElement>, group: ThreadGroup) => {
-    if (dragging?.kind === "group") return dragOver(e, group.id, dragging.projectId === group.projectId);
-    if (dragging?.kind !== "thread" || dragging.projectId !== group.projectId) return;
-    e.preventDefault();
-    e.stopPropagation();
-    e.dataTransfer.dropEffect = "move";
-    // The header is the target, not a place beside it, so there's no line: it's highlighted instead.
-    const next = groupOf(dragging.id) !== group.id ? { id: group.id, place: "into" as const } : null;
-    if (next?.id !== dropTarget?.id || next?.place !== dropTarget?.place) setDropTarget(next);
-  };
-  const groupDrop = (e: DragEvent<HTMLElement>, group: ThreadGroup) => {
-    if (dragging?.kind === "group") return drop(e, group.id, dragging.projectId === group.projectId);
-    if (dragging?.kind !== "thread" || dragging.projectId !== group.projectId) return;
-    e.preventDefault();
-    e.stopPropagation();
-    if (groupOf(dragging.id) !== group.id) setThreadGroup(dragging.id, group.id).catch(showError);
-    endDrag();
-  };
+  /** A group's header takes the project's threads, into the group, and its other groups, before or after it. */
+  const groupAccepts = (group: ThreadGroup) => (dragging?.kind === "thread" || dragging?.kind === "group") && dragging.projectId === group.projectId;
 
   // The rows' actions keep one identity for the app's lifetime, so the memoized rows skip
   // re-rendering; the drag handlers they call are this render's, read through a ref.
@@ -1390,8 +1361,8 @@ export function App() {
                               startDrag(e, { kind: "group", id: g.id, projectId: p.id });
                             },
                             onDragEnd: endDrag,
-                            onDragOver: (e) => groupDragOver(e, g),
-                            onDrop: (e) => groupDrop(e, g),
+                            onDragOver: (e) => dragOver(e, g.id, groupAccepts(g), dragging?.kind === "thread"),
+                            onDrop: (e) => drop(e, g.id, groupAccepts(g), dragging?.kind === "thread"),
                           }}
                           onToggle={() => void foldThreadGroup(g, !g.collapsed).catch(showError)}
                           onRename={() => setGroupNaming({ kind: "rename", group: g })}
