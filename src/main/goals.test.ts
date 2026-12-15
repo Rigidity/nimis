@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { findOnPath } from "./commands";
 import { Beads } from "./beads";
 import { workerCeiling } from "@shared/goals";
@@ -1328,7 +1328,15 @@ describe("Beads backlog", () => {
       const other = await t.backend.createThread({ projectId: input.projectId, prompt: "other", workspace: "local" });
       await expect(t.backend.changeBead(other.id, { action: "close", id: row.id })).rejects.toThrow(/goal/);
       await expect(t.backend.changeBead(id, { action: "claim", id: "demo-3" })).rejects.toThrow(/goal/);
+      const alias = join(t.dir, "alias");
+      mkdirSync(join(t.dir, "clone", ".beads"));
+      symlinkSync(join(t.dir, "clone"), alias);
+      const project = await t.backend.addProject(alias);
+      t.backend.updateProject(project.id, { beads: "write" });
+      const peer = await t.backend.createThread({ projectId: project.id, prompt: "peer", workspace: "local" });
+      await expect(t.backend.changeBead(peer.id, { action: "close", id: row.id })).rejects.toThrow(/goal/);
       expect(mutation).not.toHaveBeenCalled();
+      expect(() => t.goals.propose({ ...input, scope: "different" }, g.id)).toThrow(/scope/);
       await t.goals.control(g.id, "verify", g.revision, 1);
       expect(close).toHaveBeenCalledOnce();
       expect(g.jobs[0].state).toBe("verified");
@@ -1396,8 +1404,14 @@ exec /usr/bin/env -i HOME="${home}" PATH="/opt/homebrew/bin:/usr/local/bin:/usr/
       const claims = await Promise.allSettled([bd.reserve(race, "worker-a"), bd.reserve(race, "worker-b")]);
       expect(claims.filter(c => c.status === "fulfilled")).toHaveLength(1);
       const before = task(race);
-      run("update", race, "--title=Scope changed externally");
-      await expect(bd.closeVerified(race, before.assignee, before.revision)).rejects.toThrow(/changed/);
+      const owned = bd.owned.bind(bd);
+      vi.spyOn(bd, "owned").mockImplementationOnce(async (...args) => {
+        const checked = await owned(...args);
+        run("update", race, "--title=Scope changed externally");
+        return checked;
+      });
+      await expect(bd.closeVerified(race, before.assignee, before.revision)).rejects.toThrow(/failed/);
+      expect(task(race).title).toBe("Scope changed externally");
       expect(task(race).status).toBe("in_progress");
       run("dep", "add", second, first);
       const input = plan(t.input.projectId, [second, first]);
@@ -1438,6 +1452,16 @@ exec /usr/bin/env -i HOME="${home}" PATH="/opt/homebrew/bin:/usr/local/bin:/usr/
       await expect(t.goals.control(g.id, "verify", g.revision, 1)).rejects.toThrow(/blocked/);
       expect(task(second).status).toBe("in_progress");
       expect(g.jobs[0].state).toBe("review");
+
+      // An ordinary thread closing the last step must not auto-close a protected root.
+      const child = run("create", "--title=Another", "--parent=" + root, "--no-inherit-labels", "--silent").trim();
+      const ordinary = await t.backend.createThread({ projectId: input.projectId, prompt: "ordinary", workspace: "local" });
+      t.goals.start(plan(input.projectId, [root]), undefined, g.revision);
+      const next = t.goals.current!;
+      await t.goals.control(next.id, "pause", next.revision);
+      await t.backend.changeBead(ordinary.id, { action: "close", id: child });
+      expect(task(child).status).toBe("closed");
+      expect(task(root).status).toBe("open");
     } finally {
       t.backend.shutdown();
       vi.unstubAllEnvs();

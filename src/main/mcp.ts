@@ -316,7 +316,7 @@ const TOOLS = {
     },
   }),
   propose_goal: def({
-    description: "Draft a goal for review in Settings → Assistant. No execution. Supply changeId for changes, keeping assigned items. General goals use repo empty string, empty issues and exclude, scope as outcome and general with constraints, criteria and tasks (empty for one worker or independent tasks in order). GitHub backlogs use owner/repo and issue numbers. For Beads use empty repo, issues and exclude, plus beads with ids (1–50 exact user-selected task IDs) and criteria. Discoveries never expand the selection. updates permits assistant news turns.",
+    description: "Draft a goal for review in Settings → Assistant. No execution. Supply changeId for changes, keeping assigned items. General goals use repo empty string, empty issues and exclude, scope as outcome and general with constraints, criteria and tasks (empty for one worker or independent tasks in order). GitHub backlogs use owner/repo and issue numbers. For Beads use empty repo, issues and exclude, plus beads with ids (1–50 exact user-selected task IDs) and criteria. Beads edits may append IDs only. Keep existing project, IDs in order, scope and criteria. Discoveries never expand the selection. updates permits assistant news turns.",
     shape: { input: goalDefinition, changeId: z.string().min(1).optional() },
     run: ({ backend, self, call }, { input, changeId }) => {
       if (!backend.getThread(self)?.assistant || call.signal?.aborted) throw new Error("Assistant only.");

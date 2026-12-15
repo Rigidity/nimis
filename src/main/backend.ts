@@ -119,7 +119,7 @@ import type { PreferenceChange } from "@shared/assistantPreferences";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText } from "@shared/speakable";
 import { addToWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
-import { Beads, type BeadChange } from "./beads";
+import { Beads, beadStoreKey, type BeadChange } from "./beads";
 import { COMPLETE_WORKER_TOOL, isScheduleMutation, nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import type { PromptTemplate, TemplateInput } from "@shared/templates";
@@ -1701,7 +1701,9 @@ export class Backend {
       const project = this.beadAccess(self);
       if (project?.beads !== "write") throw new Error("Beads writes are disabled in this project.");
       const goal = this.goals.current;
-      if (goal?.beads && goal.projectId === project.id && goal.state !== "cancelled") {
+      const owner = goal?.beads && this.store.getProject(goal.projectId);
+      if (goal?.beads && owner && goal.state !== "cancelled" &&
+          (goal.projectId === project.id || beadStoreKey(owner.path) === beadStoreKey(project.path))) {
         const locked = goal.jobs.some(j => j.threadId === self);
         if ((input.action === "claim" && locked) || ("id" in input && goal.beads.ids.includes(input.id)))
           throw new Error("The Beads goal owns this assignment. Use the goal report.");

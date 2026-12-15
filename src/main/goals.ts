@@ -44,6 +44,13 @@ export const definition = z.union([
   }),
 ]);
 
+function checkBeadEdit(prior: AssistantGoal, data: GoalInput) {
+  if (!!prior.beads !== !!data.beads || (prior.beads && (prior.projectId !== data.projectId ||
+      prior.scope !== data.scope || prior.beads.criteria !== data.beads?.criteria ||
+      prior.beads.ids.some((value, i) => data.beads?.ids[i] !== value))))
+    throw new Error("Keep the Beads scope, criteria and existing IDs in order. Append IDs or start a new goal.");
+}
+
 // Internal recovery data only. Proposals and goal snapshots never supply it.
 type StoredGoal = Omit<AssistantGoal, "access"> & {
   /** Absent in reports predating human access selection. */
@@ -267,6 +274,7 @@ export class Goals {
   propose(input: GoalInput, changeId?: string) {
     const data = definition.parse(input);
     if (changeId && this.current?.id !== changeId) throw new Error("Goal changed.");
+    if (changeId && this.current) checkBeadEdit(this.current, data);
     this.store.setSetting(GOAL_PROPOSAL_KEY, { revision: randomUUID(), input: data, changeId });
     this.host.changed();
   }
@@ -301,9 +309,7 @@ export class Goals {
       if (id) job.bead = { id, actor: "nimis-goal-" + randomUUID() };
     }
     if (prior) {
-      if (!!prior.beads !== !!data.beads || (prior.beads && (prior.scope !== data.scope ||
-          prior.beads.criteria !== data.beads?.criteria || prior.beads.ids.some((value, i) => data.beads?.ids[i] !== value))))
-        throw new Error("Keep the Beads scope, criteria and existing IDs in order. Append IDs or start a new goal.");
+      checkBeadEdit(prior, data);
       if (prior.projectId !== data.projectId || prior.repo !== data.repo || prior.owner !== owner.id)
         throw new Error("Keep the same project and goal template.");
       // A blank list assigns the outcome itself. Compare the actual assignment

@@ -78,12 +78,18 @@ export function beadTools(def: DefineTool) {
 // Nimis command in the same checkout. Never cache authorization across the wait.
 const pending = new Map<string, Promise<void>>();
 
+// Symlink and case aliases of a checkout share both the lock and protected IDs.
+export function beadStoreKey(path: string) {
+  const stat = lstatSync(join(path, ".beads"), { bigint: true, throwIfNoEntry: false });
+  return stat ? stat.dev + ":" + stat.ino : path;
+}
+
 // Resolve access immediately before each spawn, including after asynchronous validation.
 export class Beads {
   constructor(private project: () => Project) {}
 
   private async run(args: string[], signal?: AbortSignal, write = false): Promise<unknown> {
-    const key = this.project().path;
+    const key = beadStoreKey(this.project().path);
     const previous = pending.get(key);
     let release!: () => void;
     const next = new Promise<void>(resolve => { release = resolve; });
@@ -210,12 +216,17 @@ export class Beads {
 
   async closeVerified(value: string, actor: string, revision: string) {
     await this.owned(value, actor, revision);
+    await this.closeRow(value, actor, revision, undefined, ["--if-status=in_progress", "--if-assignee=" + actor]);
+  }
+
+  private async closeRow(value: string, actor: string, revision: string, signal?: AbortSignal, guards: string[] = []) {
     // bd close can also close a molecule root outside the user's selection.
     // A guarded status update changes only the selected row and respects blockers.
-    const result = await this.run(["update", value, "--status=closed", "--if-status=in_progress",
-      "--if-assignee=" + actor, "--if-revision=" + revision, "--actor=" + actor], undefined, true);
-    if (!z.array(issue).parse(result).some(row => row.id === value && row.status === "closed"))
-      throw new Error("Beads did not confirm closure. Inspect the task before retrying.");
+    const result = await this.run(["update", value, "--status=closed", ...guards,
+      "--if-revision=" + revision, "--actor=" + actor], signal, true);
+    const closed = z.array(issue).parse(result).find(row => row.id === value && row.status === "closed");
+    if (!closed) throw new Error("Beads did not confirm closure. Inspect the task before retrying.");
+    return closed;
   }
 
   async record(value: string, actor: string, revision: string, input: Discovery, signal?: AbortSignal) {
@@ -248,7 +259,12 @@ export class Beads {
       return run("dep", op.action === "add_dependency" ? "add" : "remove", op.id, op.dependsOn);
     }
     await this.local([op.id], signal);
-    const result = op.action === "claim" ? await run("update", op.id, "--claim") : await run("close", op.id);
+    if (op.action === "close") {
+      const task = await this.showLocal(op.id, signal);
+      if (!task.revision) throw new Error("Beads did not return a revision. Check the CLI version.");
+      return this.closeRow(op.id, "nimis-" + thread, task.revision, signal);
+    }
+    const result = await run("update", op.id, "--claim");
     const updated = z.array(issue).parse(result).find(row => row.id === op.id);
     if (!updated) throw new Error("Beads did not confirm the change. Verify state before retrying.");
     return updated;

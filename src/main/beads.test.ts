@@ -33,10 +33,11 @@ fi
 echo "$@" >> "${log}"
 case "$1" in
 ready) echo '[{"id":"_app-1.1","title":"Child","status":"open","dependencies":[{"issue_id":"_app-1.1","depends_on_id":"app-1","type":"parent-child"}]}]' ;;
-show|list) echo '[{"id":"app-1","title":"First","status":"open","dependencies":[{"id":"app-2","dependency_type":"blocks"}]},{"id":"app-2","title":"Second","status":"open","dependencies":[{"id":"app-1","dependency_type":"parent-child"}]}]' ;;
+show|list) echo '[{"id":"app-1","title":"First","status":"open","revision":"-42","dependencies":[{"id":"app-2","dependency_type":"blocks"}]},{"id":"app-2","title":"Second","status":"open","dependencies":[{"id":"app-1","dependency_type":"parent-child"}]}]' ;;
 blocked) echo '[{"id":"app-1","title":"First","status":"open","blocked_by":["app-2"]}]' ;;
 create) echo '{"id":"app-3","title":"Third","status":"open"}' ;;
-update|close)
+update)
+  if [ "$3" = --status=closed ]; then echo '[{"id":"app-1","title":"First","status":"closed"}]'; exit; fi
   if [ "$2" = app-2 ]; then echo "already claimed" >&2; exit 1; fi
   echo '[{"id":"app-1","title":"First","status":"in_progress"}]' ;;
 dep)
@@ -118,5 +119,5 @@ it("binds worktree calls to the project, claims for the caller and preserves edg
   expect((await mutate({ action: "create", title: "--help" })).isError).toBeFalsy();
   expect(t.commands()).toContain("create --repo=. --title=--help");
   expect((await mutate({ action: "close", id: "app-1" })).isError).toBeFalsy();
-  expect(t.commands()).toContain("close app-1");
+  expect(t.commands()).toContain("update app-1 --status=closed --if-revision=-42");
 });
