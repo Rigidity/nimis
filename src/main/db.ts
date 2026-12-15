@@ -530,7 +530,6 @@ function watchEvents(json: unknown): Omit<ThreadWatch, "threadId"> {
     // Ignore an unreadable watch.
   }
   return { events: [] };
-
 }
 
 /** A stored link as the API shows it. */

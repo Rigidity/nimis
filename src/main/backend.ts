@@ -312,6 +312,11 @@ interface PrNote {
 const OPEN_STATES = new Set<string | null>(["open", "draft"]);
 const DONE_STATES = new Set<string | null>(["merged", "closed"]);
 
+const ROUTINE_PR_REPLY = "PR_FOLLOWING";
+function routinePrReply(news: WatchNews): boolean {
+  return news.kind === "finished" && !news.settled && news.lastReply?.trim() === ROUTINE_PR_REPLY;
+}
+
 const WATCH_AUTHOR = Symbol("watch news");
 
 interface WatchItem {
@@ -592,6 +597,7 @@ export class Backend {
    * is empty; a session may answer several queued messages with one result.
    */
   private pending = new Map<string, (Pick<Unanswered, "uuid" | "userMessages"> & {
+    superseded?: boolean;
     restartRequested?: "available" | "claimed";
     goalStart?: { kind: "command"; request: GoalRequest } | { kind: "grant"; turn: GoalTurn };
     startedGoal?: string;
@@ -2649,7 +2655,7 @@ export class Backend {
     if (isCompactCommand(trimmed) && !capabilities(thread.provider).compact) throw new Error(`${providerLabel(thread.provider)} threads can't be compacted.`);
     this.checkUsageStop(thread.provider, fromThread);
     const attachments = saveAttachments(this.images, threadId, uploads);
-    if (!how.watch) this.cancelPrRoutes(threadId);
+    if (!how.watch && !how.direct) this.cancelPrRoutes(threadId);
     if (thread.assistant && how.direct) {
       for (const message of this.pending.get(threadId) ?? []) delete message.restartRequested;
     }
@@ -2959,6 +2965,7 @@ export class Backend {
   /** Takes a message off the queue and sends it (see sendNow). */
   private dispatchQueued(item: StoredQueuedMessage, steer = false): void {
     const { threadId, text, attachments, id } = item;
+    if (this.queueAuthors.get(id) !== WATCH_AUTHOR) this.cancelPrRoutes(threadId);
     // Keep the queue id as the message uuid for recovery and askAssistant.
     const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...withAttachments(attachments) });
     this.forgetQueuedItem(item);
@@ -3195,7 +3202,7 @@ export class Backend {
         this.continuityMessage.set(threadId, uuid);
       }
     }
-    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages, assignment }]);
+    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), { uuid, userMessages, assignment, superseded: steer || SHIPPING_HOLD.test(text.trim()) }]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
     // Apply only at dispatch, after authorization checks and outside persisted user messages.
@@ -5567,17 +5574,20 @@ export class Backend {
   }
 
   private cancelPrRoutes(id: string): void {
+    // A tool call from the old turn can arrive after a hold has been queued.
+    for (const message of this.pending.get(id) ?? []) message.superseded = true;
     this.prRoutes.delete(id);
     for (const [child, route] of this.prRoutes) if (route.parent === id) this.prRoutes.delete(child);
   }
 
   private canFollowPr(parent: Thread, worker: Thread): boolean {
     const goal = this.goals.current;
+    const providers = this.getSettings().providers;
     return worker.parentId === parent.id && !worker.assistant && parent.permissionMode !== "plan"
       && permissionWithin(worker.permissionMode, parent.permissionMode)
-      && [parent, worker].every(t => this.mayHearNews(t.id) && !this.lastTurnStopped.has(t.id)
+      && [parent, worker].every(t => this.activeWatcher(t) && !this.interrupted.has(t.id) && !this.lastTurnStopped.has(t.id)
         && t.status !== "error" && !this.pendingStops.has(t.id) && !this.goalWorkerStops.has(t.id)
-        && this.getSettings().providers.includes(t.provider)
+        && providers.includes(t.provider)
         && !this.inspectionSession(t) && !goal?.jobs.some(job => job.threadId === t.id) && !(goal && goalControllers(goal).includes(t.id)));
   }
 
@@ -5636,14 +5646,17 @@ export class Backend {
       "Only within existing scope, resolve conflicts and failures, address feedback, retest, repeat required full review and independent re-review, and push only if already authorized. " +
       "On passing checks continue only the assigned next step. Never merge or infer approval. End your turn without polling. " +
       "Report blockers, decisions, holds, stalls, changed scope or permissions, tested revisions for shipping, review handoffs and verified completion normally. " +
-      "Only for routine progress requiring no coordination reply exactly PR_FOLLOWING.";
+      `Only for routine progress requiring no coordination reply exactly ${ROUTINE_PR_REPLY}.`;
     try {
       this.sendNow(id, text, []);
-    } catch {
-      stall();
+    } catch (err) {
+      this.prRoutes.delete(id);
+      void this.stopRunner(id);
+      const error = errorMessage(err);
+      this.endTurnWithError(id, error);
+      this.update(id, { status: "error", error });
     }
   }
-
 
   /**
    * Has `watcherId` watch `watchedId` for these kinds of news (in place of any it watched for before):
@@ -5668,6 +5681,9 @@ export class Backend {
     const follow = options.followPr === undefined ? undefined : linked(options.followPr);
     if (options.continueOnPass && !follow) throw new Error("Choose followPr first.");
     if (follow && (!this.canFollowPr(parent, worker) || !this.runners.has(watcherId)
+        || this.pending.get(watcherId)?.some(message => message.superseded)
+        || worker.status !== "idle" || this.hasActiveTasks(watchedId)
+        || [watcherId, watchedId].some(id => this.store.listQueue(id).length || this.queuePaused.has(id) || this.handoffs.has(id))
         || !OPEN_STATES.has(follow.state) || !follow.pr?.head || follow.role !== "implementing"
         || !["finished", "stopped", "failed", "needs-input", "pr"].every(e => events.some(event => event === e))))
       throw new Error("Follow only your active implementing child after verifying an open PR. Watch finished, failed, stopped, needs-input and pr.");
@@ -5762,9 +5778,9 @@ export class Backend {
     for (const { threadId: watcherId, verbosePr } of watchers) {
       const route = this.prRoutes.get(threadId);
       if ("head" in news && verbosePr && verbosePr !== news.ref) continue;
-      if (route?.parent === watcherId && !verbosePr) {
+      if (route?.parent === watcherId && verbosePr !== route.ref) {
         if (news.kind === "pr" && news.change === "conflicts" && route.ref === news.ref) continue;
-        if (news.kind === "finished" && route.automatic && !news.settled && news.lastReply?.trim() === "PR_FOLLOWING") continue;
+        if (route.automatic && routinePrReply(news)) continue;
       }
       let batch = this.watchNews.get(watcherId);
       if (!batch) {
@@ -5806,7 +5822,11 @@ export class Backend {
   /** Not a watcher that's done: settled, being deleted, or settling once its turn ends or its PRs are (see autoSettle). */
   private mayHearNews(watcherId: string): boolean {
     const watcher = this.store.getThread(watcherId);
-    return !!watcher && watcher.settledAt === null && !this.deleting.has(watcherId) && !this.settleAfterTurn.has(watcherId) && !this.settleWaiting.has(watcherId);
+    return !!watcher && this.activeWatcher(watcher);
+  }
+
+  private activeWatcher({ id, settledAt }: Thread): boolean {
+    return settledAt === null && !this.deleting.has(id) && !this.settleAfterTurn.has(id) && !this.settleWaiting.has(id);
   }
 
   private sendWatchNews(watcherId: string): void {
@@ -5990,7 +6010,7 @@ export class Backend {
       const route = this.prRoutes.get(threadId);
       if (route?.automatic) {
         route.automatic = false;
-        if (news.kind !== "finished" || news.lastReply?.trim() !== "PR_FOLLOWING") this.prRoutes.delete(threadId);
+        if (!routinePrReply(news)) this.prRoutes.delete(threadId);
       }
       // A snoozed one is left alone until it wakes, which calls the user over then.
       if (!this.mayCallOver(thread)) return;

@@ -104,6 +104,7 @@ export interface FakeRunnerOptions {
  * and the other modes don't ask.
  */
 export class FakeRunner implements AgentRunner {
+  followUpReply = "PR_FOLLOWING";
   private sessionId: string;
   private mode: PermissionMode;
   /** The level the fake was told to use; it doesn't change what the fake does. */
@@ -929,7 +930,7 @@ export class FakeRunner implements AgentRunner {
         }
         this.assistant([{ type: "text", text: reply }]);
       } else if (isNimisNote(text) && text.endsWith("reply exactly PR_FOLLOWING.")) {
-        this.assistant([{ type: "text", text: "PR_FOLLOWING" }]);
+        this.assistant([{ type: "text", text: this.followUpReply }]);
       } else if (!lower.includes("fail") && !lower.includes("apierror")) {
         // A fork's first reply says what it carries on from, as a real session would know it.
         const fork = this.forkedFrom ? ` (carrying on from session ${this.forkedFrom.sessionId}, after message ${this.forkedFrom.messageUuid})` : "";

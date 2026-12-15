@@ -76,6 +76,7 @@ describe("delegated PR follow-up", () => {
     await refresh();
     expect(t.userTexts(worker)).toHaveLength(1);
     await waitFor(() => t.notes(parent).length === 1 && t.idle(parent), "other PR conflict");
+    await t.watch({ verbosePr: "acme/app#2" });
     for (const [i, change] of [
       { conflicts: true }, { checks: "failing" as const, running: 0 }, { unresolved: 1 },
     ].entries()) {
@@ -121,9 +122,64 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it.each([false, true])("prevents a superseded parent from restoring follow-up (steer=%s)", async steer => {
+    const t = await assigned();
+    t.backend.sendMessage(t.parent, "slow");
+    await t.backend.sendUserMessage(t.parent, "hold shipping");
+    if (steer) await t.backend.sendQueuedMessage(t.backend.getQueue(t.parent).items[0].id, "steer");
+    expect((await t.watch()).error).toBe(true);
+    expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
+    t.backend.shutdown();
+  });
+
+  it("reports a synchronous start failure and releases the worker", async () => {
+    const t = await assigned();
+    vi.spyOn(t.runners.at(-1)!, "send").mockImplementationOnce(() => { throw new Error("runner broke"); });
+    t.github.setStatus("acme/app", 1, { conflicts: true });
+    await t.refresh();
+    await waitFor(() => t.notes(t.parent).some(n => n.includes("runner broke")), "failure report");
+    expect(t.statusOf(t.worker)).toBe("error");
+    expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
+    t.backend.shutdown();
+  });
+
+  it("keeps blockers visible and ends delegation even if the reply mentions the marker", async () => {
+    const t = await assigned();
+    t.runners.at(-1)!.followUpReply = "Blocked on approval. Cannot report PR_FOLLOWING";
+    t.github.setStatus("acme/app", 1, { unresolved: 1 });
+    await t.refresh();
+    await waitFor(() => t.notes(t.parent).length === 1, "blocker");
+    expect(t.notes(t.parent)[0]).toContain("Blocked on approval");
+    expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
+    t.github.setStatus("acme/app", 1, { unresolved: 2 });
+    await t.refresh();
+    expect(t.userTexts(t.worker)).toHaveLength(2);
+    t.backend.shutdown();
+  });
+
+  it("escalates a stalled wait once and ignores a late pass", async () => {
+    const t = await assigned();
+    let now = Date.now();
+    vi.spyOn(t.backend as unknown as { now(): number }, "now").mockImplementation(() => now);
+    await t.watch({ continueOnPass: true });
+    await t.refresh();
+    now += 30 * 60_000 - 1;
+    await t.refresh();
+    expect(t.backend.prFollowUp(t.worker)).toBeDefined();
+    now++;
+    await t.refresh();
+    expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
+    t.github.setStatus("acme/app", 1, { checks: "passing", running: 0 });
+    await t.refresh();
+    await waitFor(() => t.notes(t.parent).length === 1, "stalled");
+    expect(t.userTexts(t.worker)).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
   it.each(["unwatch", "role", "hold", "stop", "settle", "permission", "restart"])("doesn't wake after %s", async action => {
     const t = await assigned();
     const { backend, worker, parent, github } = t;
+    await backend.updateSettings({ notifyPrActivity: true });
     let active = t;
     if (action === "unwatch") backend.unwatchThread(parent, worker);
     if (action === "role") {
@@ -144,6 +200,8 @@ describe("delegated PR follow-up", () => {
     await active.backend.refreshLinks(worker);
     expect(active.backend.prFollowUp(worker)).toBeUndefined();
     expect(active.results(worker)).toHaveLength(1);
+    expect(active.backend.getEvents(worker).filter(e => e.event.kind === "user")).toHaveLength(1);
+    expect(active.queued(worker)).toEqual([]);
     expect(active.idle(worker)).toBe(true);
     active.backend.shutdown();
   });
