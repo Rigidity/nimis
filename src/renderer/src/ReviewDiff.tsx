@@ -10,7 +10,7 @@ export interface Display {
   dark: boolean;
 }
 type Side = "old" | "next";
-type PickLine = (side: Side, line: number, extend: boolean) => void;
+type PickLine = (side: Side, line: number, extend: boolean, contextLine?: number) => void;
 const text = (s: string) => s.replace(/\r?\n$/, "");
 const CHUNK = 60;
 
@@ -154,7 +154,7 @@ const Chunk = memo(function Chunk({
         <button
           title="Select line · Shift-click for range"
           className="flex shrink-0 gap-1 hover:bg-accent"
-          onClick={(e) => pick(quoteSide, quoteLine, e.shiftKey)}
+          onClick={(e) => pick(side, n, e.shiftKey, quoteSide !== side ? quoteLine : undefined)}
         >
           {split ? (
             gutter(n)
@@ -169,7 +169,7 @@ const Chunk = memo(function Chunk({
         <code
           className={cn("flex-1", wrap ? "whitespace-pre-wrap [overflow-wrap:anywhere]" : "whitespace-pre")}
           onClick={(e) => {
-            if (window.getSelection()?.isCollapsed) pick(quoteSide, quoteLine, e.shiftKey);
+            if (window.getSelection()?.isCollapsed) pick(side, n, e.shiftKey, quoteSide !== side ? quoteLine : undefined);
           }}
         >
           {highlighted(text(raw), tokens[side]?.get(n), marks)}
@@ -232,11 +232,17 @@ export const ReviewDiff = memo(function ReviewDiff({
   }, [input]);
   const oldPath = input.since && input.viewed !== null ? path : (previousPath ?? path);
   const pick = useCallback(
-    (side: Side, n: number, extend: boolean) => {
+    (side: Side, n: number, extend: boolean, contextLine?: number) => {
       if (!result) return;
       const { model } = result;
       const first = extend && anchor.current?.side === side ? anchor.current.n : n;
       anchor.current = { side, n: first };
+      // Keep the physical gutter as the anchor even when a single unchanged
+      // line is quoted from its equivalent location on the new side.
+      if (first === n && contextLine !== undefined) {
+        select([{ path, start: contextLine, removed: false, lines: [text(model.next[contextLine - 1])] }]);
+        return;
+      }
       const start = Math.min(n, first);
       const removed = side === "old";
       select([{ path: removed ? oldPath : path, start, removed, lines: model[side].slice(start - 1, Math.max(n, first)).map(text) }]);

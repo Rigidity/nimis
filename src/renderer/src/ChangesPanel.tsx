@@ -155,7 +155,7 @@ interface Pending {
 }
 // A paired request can still be in flight when the user closes and reopens
 // Changes. Keep its submission state with the draft until it settles.
-const emptyBatch = { pending: [] as Pending[], busy: false };
+const emptyBatch = { pending: [] as Pending[], busy: false, error: "" };
 const drafts = new Map<string, typeof emptyBatch>();
 const listeners = new Set<() => void>();
 function subscribe(listener: () => void) {
@@ -164,8 +164,8 @@ function subscribe(listener: () => void) {
     listeners.delete(listener);
   };
 }
-function updateBatch(id: string, pending: Pending[], busy = false) {
-  if (pending.length) drafts.set(id, { pending, busy });
+function updateBatch(id: string, pending: Pending[], busy = false, error = "") {
+  if (pending.length) drafts.set(id, { pending, busy, error });
   else drafts.delete(id);
   for (const listener of listeners) listener();
 }
@@ -215,13 +215,13 @@ export function ChangesPanel({
   const [overrides, override] = useState<Record<string, boolean>>({});
   const [dark, theme] = useState(document.documentElement.classList.contains("dark"));
   const [selection, select] = useState<DiffQuote[]>([]);
-  const { pending, busy } = useSyncExternalStore(subscribe, () => drafts.get(id) ?? emptyBatch);
+  const pendingCount = useSyncExternalStore(subscribe, () => drafts.get(id)?.pending.length ?? 0);
   const [edit, editor] = useState(false);
 
   const list = useRef<HTMLDivElement>(null);
   const mobile = !onPlacement || (viaHttp() && !["localhost", "127.0.0.1"].includes(location.hostname));
   const display = useMemo(() => ({ split: split && !mobile, wrap, dark }), [split, mobile, wrap, dark]);
-  const save = (items: Pending[]) => updateBatch(id, items);
+
   useEffect(() => {
     const observer = new MutationObserver(() => theme(document.documentElement.classList.contains("dark")));
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
@@ -414,82 +414,13 @@ export function ChangesPanel({
           <label>
             <input type="checkbox" checked={only} onChange={() => restrict(!only)} /> Changed since viewed only
           </label>
-          {pending.length > 0 && (
+          {pendingCount > 0 && (
             <button className="ml-auto font-medium text-info" onClick={() => editor(!edit)}>
-              Pending ({pending.length})
+              Pending ({pendingCount})
             </button>
           )}
         </div>
-        {selection.length > 0 && (
-          <div className="flex items-center gap-2 border-b bg-muted px-2 py-1">
-            <span className="min-w-0 flex-1 truncate">{selection.map(quoteLabel).join(", ")}</span>
-            <Button
-              size="sm"
-              onClick={() => {
-                onQuote(selection);
-                select([]);
-              }}
-            >
-              Quote
-            </Button>
-            <Button
-              size="sm"
-              disabled={busy}
-              onClick={() => {
-                save([...pending, { quotes: selection, body: "", source }]);
-                editor(true);
-                select([]);
-              }}
-            >
-              Comment
-            </Button>
-            <button onClick={() => select([])}>×</button>
-          </div>
-        )}
-        {edit && pending.length > 0 && (
-          <div className="max-h-[40%] overflow-y-auto border-b p-2">
-            {pending.map((p, i) => (
-              <div key={i} className="mb-2">
-                <button disabled={busy} className="float-right text-destructive" onClick={() => save(pending.filter((x) => x !== p))}>
-                  Discard
-                </button>
-                <details>
-                  <summary className="cursor-pointer break-all">{p.quotes.map(quoteLabel).join(", ")}</summary>
-                  <pre className="whitespace-pre-wrap">{p.quotes.map(quoteBlock).join("\n")}</pre>
-                </details>
-                <textarea
-                  className="mt-1 w-full rounded border p-2"
-                  disabled={busy}
-                  placeholder="Leave a comment"
-                  value={p.body}
-                  onChange={(e) => save(pending.map((x) => (x === p ? { ...p, body: e.target.value } : x)))}
-                />
-              </div>
-            ))}
-            <Button
-              size="sm"
-              disabled={busy || pending.some((p) => !p.body.trim())}
-              onClick={async () => {
-                if (drafts.get(id)?.busy) return;
-                updateBatch(id, pending, true);
-                try {
-                  await window.nimis.sendMessage(
-                    id,
-                    "Review comments\n\n" +
-                      pending.map((p) => (p.source ? p.source + "\n" : "") + p.quotes.map(quoteBlock).join("\n") + "\n" + p.body).join("\n\n"),
-                  );
-                  save([]);
-                  editor(false);
-                } catch (e) {
-                  save(pending);
-                  report(errorText(e));
-                }
-              }}
-            >
-              Send {pending.length} to thread
-            </Button>
-          </div>
-        )}
+        <ReviewComments {...{ id, selection, select, source, edit, editor, onQuote }} />
         <div ref={list} className="min-h-0 flex-1 overflow-y-auto pointer-coarse:overscroll-none">
           {(problem || (!source && error)) && <p className="break-all p-3 text-destructive">{problem || error}</p>}
           {remote?.warning && <p className="p-2 text-warning">{remote.warning}</p>}
@@ -717,4 +648,104 @@ function FileRow({
       save(false);
     }
   }
+}
+
+function ReviewComments({
+  id,
+  selection,
+  select,
+  source,
+  edit,
+  editor,
+  onQuote,
+}: {
+  id: string;
+  selection: DiffQuote[];
+  select: (q: DiffQuote[]) => void;
+  source: string;
+  edit: boolean;
+  editor: (value: boolean) => void;
+  onQuote: (q: DiffQuote[]) => void;
+}) {
+  const { pending, busy, error } = useSyncExternalStore(subscribe, () => drafts.get(id) ?? emptyBatch);
+  const save = (items: Pending[]) => updateBatch(id, items);
+  return (
+    <>
+      {" "}
+      {selection.length > 0 && (
+        <div className="flex items-center gap-2 border-b bg-muted px-2 py-1">
+          <span className="min-w-0 flex-1 truncate">{selection.map(quoteLabel).join(", ")}</span>
+          <Button
+            size="sm"
+            onClick={() => {
+              onQuote(selection);
+              select([]);
+            }}
+          >
+            Quote
+          </Button>
+          <Button
+            size="sm"
+            disabled={busy}
+            onClick={() => {
+              save([...pending, { quotes: selection, body: "", source }]);
+              editor(true);
+              select([]);
+            }}
+          >
+            Comment
+          </Button>
+          <button onClick={() => select([])}>×</button>
+        </div>
+      )}
+      {edit && pending.length > 0 && (
+        <div className="max-h-[40%] overflow-y-auto border-b p-2">
+          {error && (
+            <p role="alert" className="text-destructive">
+              {error}
+            </p>
+          )}
+          {pending.map((p, i) => (
+            <div key={i} className="mb-2">
+              <button disabled={busy} className="float-right text-destructive" onClick={() => save(pending.filter((x) => x !== p))}>
+                Discard
+              </button>
+              <details>
+                <summary className="cursor-pointer break-all">{p.quotes.map(quoteLabel).join(", ")}</summary>
+                <pre className="whitespace-pre-wrap">{p.quotes.map(quoteBlock).join("\n")}</pre>
+              </details>
+              <textarea
+                className="mt-1 w-full rounded border p-2"
+                disabled={busy}
+                placeholder="Leave a comment"
+                value={p.body}
+                onChange={(e) => save(pending.map((x) => (x === p ? { ...p, body: e.target.value } : x)))}
+              />
+            </div>
+          ))}
+          <Button
+            size="sm"
+            disabled={busy || pending.some((p) => !p.body.trim())}
+            onClick={async () => {
+              if (drafts.get(id)?.busy) return;
+              updateBatch(id, pending, true);
+              try {
+                await window.nimis.sendMessage(
+                  id,
+                  "Review comments\n\n" +
+                    pending.map((p) => (p.source ? p.source + "\n" : "") + p.quotes.map(quoteBlock).join("\n") + "\n" + p.body).join("\n\n"),
+                );
+                save([]);
+                editor(false);
+              } catch (e) {
+                updateBatch(id, pending, false, errorText(e));
+              }
+            }}
+          >
+            Send {pending.length} to thread
+          </Button>
+        </div>
+      )}
+    </>
+  );
 }
