@@ -702,7 +702,7 @@ export class Backend {
    */
   private pending = new Map<string, (Pick<Unanswered, "uuid" | "userMessages"> & {
     superseded?: boolean;
-    changedChildren?: Set<string>;
+    changedWorkers?: Set<string>;
     restartRequested?: "available" | "claimed";
   })[]>();
   /** Threads whose current turn the user stopped; their error result is expected, not a failure. */
@@ -3301,9 +3301,7 @@ export class Backend {
     if (delivery === "idleOnly") {
       // Settings revocations are queued as notes, not direct user input.
       // Require an empty sender queue too, including across pauses and restarts.
-      const pending = this.pending.get(self);
-      if (!pending?.length || pending.some(message => message.superseded || message.changedChildren?.has(threadId))
-        || this.store.listQueue(self).length) {
+      if (!this.pending.get(self)?.length || this.decisionSuperseded(self, threadId) || this.store.listQueue(self).length) {
         throw new Error("Not sent. Process outstanding instructions and recheck authorization.");
       }
       if (target.status !== "idle" || this.inTurn(threadId) || queue.paused || queue.items.length || this.hasActiveTasks(threadId)) {
@@ -6706,11 +6704,18 @@ export class Backend {
   private cancelPrRoutes(id: string, parent = this.store.getThread(id)?.parentId): void {
     // A tool call from the old turn can arrive after a hold has been queued.
     for (const message of this.pending.get(id) ?? []) message.superseded = true;
-    if (parent) {
-      for (const message of this.pending.get(parent) ?? []) (message.changedChildren ??= new Set()).add(id);
+    // The assistant can reuse a worker it didn't create. Its current decision
+    // about that worker goes stale even if the worker finishes the update first.
+    for (const owner of new Set([parent, this.store.getAssistantThread()?.id])) {
+      if (!owner || owner === id) continue;
+      for (const message of this.pending.get(owner) ?? []) (message.changedWorkers ??= new Set()).add(id);
     }
     this.prRoutes.delete(id);
     for (const [child, route] of this.prRoutes) if (route.parent === id) this.prRoutes.delete(child);
+  }
+
+  private decisionSuperseded(owner: string, worker: string): boolean {
+    return this.pending.get(owner)?.some(message => message.superseded || message.changedWorkers?.has(worker)) ?? false;
   }
 
   private canFollowPr(parent: Thread, worker: Thread): boolean {
@@ -6971,7 +6976,7 @@ export class Backend {
     if (follow && [watchedId, watchedId + ":" + watcherId].some(key => this.uncheckedSinceSettled.get(key)?.has(follow.ref.toLowerCase())))
       throw new Error("Wait for a successful PR refresh after reopening before assigning follow-up.");
     if (follow && (!this.canFollowPr(parent, worker) || !this.runners.has(watcherId)
-        || this.pending.get(watcherId)?.some(message => message.superseded || message.changedChildren?.has(watchedId))
+        || this.decisionSuperseded(watcherId, watchedId)
         || worker.status !== "idle" || this.hasActiveTasks(watchedId)
         || [watcherId, watchedId].some(id => this.store.listQueue(id).length || this.queuePaused.has(id) || this.handoffs.has(id))
         || !OPEN_STATES.has(follow.state) || !follow.pr?.head || follow.role !== "implementing"

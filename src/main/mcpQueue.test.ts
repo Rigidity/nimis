@@ -210,6 +210,19 @@ it("blocks idleOnly if the assistant receives a hold before dispatch", async () 
   expect(t.backend.getQueue(t.senderId).items[0].text).toBe("stop shipping");
 });
 
+it("invalidates an in-flight decision after a reused worker handles a direct hold", async () => {
+  const t = await steeringFixture();
+  const result = { type: "result", subtype: "success", is_error: false };
+  feedSdk(t.backend, t.threadId, result);
+  expect(t.backend.getThread(t.threadId)?.parentId).toBeNull();
+  t.backend.sendUserMessage(t.threadId, "stop shipping");
+  feedSdk(t.backend, t.threadId, result);
+  expect(t.statusOf(t.threadId)).toBe("idle");
+  expect(t.queue().items).toHaveLength(0);
+  expect((await t.send("authorize", "idleOnly")).isError).toBe(true);
+  expect(t.dispatch).toHaveBeenCalledTimes(1);
+});
+
 it.each(["end grant", "drop work"])("blocks idleOnly on a Settings revocation (%s)", async action => {
   const t = await steeringFixture();
   const result = { type: "result", subtype: "success", is_error: false };
@@ -221,7 +234,10 @@ it.each(["end grant", "drop work"])("blocks idleOnly on a Settings revocation (%
   const grant = t.backend.grantWorkMode(t.senderId, item.id, "ship", "ship this change").grant!;
   if (action === "end grant") t.backend.endWorkGrant(grant.id);
   else t.backend.dropTrackedWork(item.id);
-  expect(t.backend.getQueue(t.senderId).items).toHaveLength(1);
+  const [notice] = t.backend.getQueue(t.senderId).items;
+  expect((await t.send("authorize", "idleOnly")).isError).toBe(true);
+  t.backend.removeQueuedMessage(notice.id);
+  expect(t.backend.getQueue(t.senderId).items).toHaveLength(0);
   expect((await t.send("authorize", "idleOnly")).isError).toBe(true);
   expect(t.dispatch).not.toHaveBeenCalled();
   expect(t.queue().items).toHaveLength(0);
