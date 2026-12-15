@@ -247,9 +247,10 @@ run native review first. Check its report before starting fallback reviewers.
 Before each native launch, including after fixes, have the implementer check results and
 assignments by focus. Skip equivalent completed or assigned reviews, including fallback
 rechecks, where the skill permits. Reserve skill-specific checks for native reviewers.
-Wait for matching work in progress and reuse qualifying coverage only
-for the same target, both SHAs and scope. Discard stale reviews on retarget, or on a SHA change
-that needs a new round under these rules.
+Wait for matching work in progress and reuse qualifying coverage for the same target and scope.
+It carries over to a new head or base when these rules need no new round, such as fixes the skill
+allows after its final round or a clean rebase. Discard stale reviews on retarget, or on a SHA
+change that needs a new round.
 If independent review is required by risk or the applicable workflow and the skill is absent,
 unsupported, self-review only, failed or incomplete, cover remaining gaps through Nimis.
 Treat missing evidence and unresolved findings as incomplete.
@@ -263,8 +264,8 @@ sending fixes. For each uncovered focus:
   Request findings or explicit clearance with both commit SHAs. Review only.
   No edits, posting, approvals, merging or delegation.
 - Send findings to the original implementer to fix in scope, retest and self-review. Have the
-  same independent reviewer recheck the full updated diff on each new head until clear, including
-  after CI or feedback fixes. This per-head recheck is only for this fallback. Discard stale
+  same independent reviewer recheck the full updated diff on each new head from fixes until
+  clear, including CI or feedback fixes. This per-head recheck is only for this fallback. Discard stale
   results. If the base changes, repeat affected checks, and review again only after real
   conflicts or semantic overlap.
 - Missing tools, failed or incomplete reviews and unverifiable revisions never count as clearance.

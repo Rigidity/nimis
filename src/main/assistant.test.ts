@@ -79,8 +79,9 @@ describe("assistant shipping instructions", () => {
     expect(shipping).toContain("Tell the implementer which rechecks are assigned before sending fixes");
     expect(shipping).toContain("Before each native launch, including after fixes, have the implementer check results and assignments by focus");
     expect(shipping).toContain("Skip equivalent completed or assigned reviews, including fallback rechecks, where the skill permits");
-    expect(shipping).toContain("Wait for matching work in progress and reuse qualifying coverage only for the same target, both SHAs and scope");
-    expect(shipping).toContain("Discard stale reviews on retarget, or on a SHA change that needs a new round under these rules");
+    expect(shipping).toContain("reuse qualifying coverage for the same target and scope");
+    expect(shipping).toContain("It carries over to a new head or base when these rules need no new round, such as fixes the skill allows after its final round or a clean rebase");
+    expect(shipping).toContain("Discard stale reviews on retarget, or on a SHA change that needs a new round");
   });
 
   it("fills required coverage gaps even without a working skill", () => {
@@ -92,7 +93,7 @@ describe("assistant shipping instructions", () => {
     expect(shipping).toContain("Discard stale results. If the base changes, repeat affected checks, and review again only after real conflicts or semantic overlap");
     expect(shipping).toContain("No edits, posting, approvals, merging or delegation");
     expect(shipping).toContain("Send findings to the original implementer to fix in scope, retest and self-review");
-    expect(shipping).toContain("same independent reviewer recheck the full updated diff on each new head until clear");
+    expect(shipping).toContain("same independent reviewer recheck the full updated diff on each new head from fixes until clear");
     expect(shipping).toContain("Missing tools, failed or incomplete reviews and unverifiable revisions never count as clearance");
     expect(shipping).toContain("hold the merge and report the blocker");
   });
