@@ -10,12 +10,18 @@ const git = (...args) => execFileSync("git", ["--no-replace-objects", ...args], 
 for (const id of [base, head]) {
   if (git("cat-file", "-t", id).trim() !== "commit") throw new Error("Expected a commit.");
 }
-git("merge-base", "--is-ancestor", base, head);
+try {
+  git("merge-base", "--is-ancestor", base, head);
+} catch (error) {
+  if (error.status !== 1) throw error;
+  console.error("Candidate does not include the trusted base. Verify both revisions, update the branch and rerun with the new head.");
+  process.exit(1);
+}
 const paths = [
   "scripts/check-mcp-guard.mjs", "src/main/mcp*.ts", "src/main/scheduleTools.ts", "src/main/beads.ts",
-  ...["assistant", "beads", "codeLookup", "proactive", "relaunchTool", "rotation", "schedules",
-    "scheduleTools", "tracker", "watches", "workerSettlement"].map(name => `src/main/${name}.test.ts`),
-  "src/test/setup.ts", "src/test/helpers.ts", "src/sandbox/fakeRunner.ts",
+  // Git's default pathspec also matches nested suites, including provider runners.
+  // A hand-maintained list silently omits new authorization tests.
+  "src/main/*.test.ts", "src/test", "src/sandbox/fakeRunner.ts",
   "package.json", "vitest.config.*", "renderer.vite.ts", "tsconfig.node.json",
   "AGENTS.md", "CLAUDE.md", "MCP-PARITY.md", ".claude/skills/review-loop", ".github",
 ];
