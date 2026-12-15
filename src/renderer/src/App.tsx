@@ -902,7 +902,7 @@ export function App() {
     if (!shortcut) return;
     e.preventDefault();
     // Not over a confirmation that's waiting for an answer, like Delete thread's.
-    if (document.querySelector("[role=alertdialog]")) return;
+    if (document.querySelector("[role=alertdialog], [role=dialog][aria-busy=true]")) return;
     if (shortcut === "palette") return setPaletteOpen((open) => !open);
     setPaletteOpen(false);
     if (shortcut === "settings") setView({ kind: "settings" });

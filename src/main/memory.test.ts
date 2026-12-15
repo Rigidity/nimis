@@ -88,3 +88,16 @@ it("links workers only within their project and keeps the scope in context", asy
   expect(context).not.toContain(other.id);
   backend.shutdown();
 });
+
+it("charges rejected files against the read budget", async () => {
+  const { backend } = await makeBackend(tempDir());
+  const a = await backend.createAssistant({});
+  const dir = join(a.cwd, "notes");
+  mkdirSync(dir);
+  for (let i = 0; i < 8; i++) writeFileSync(join(dir, i + ".md"), Buffer.alloc(64000, 255));
+  writeFileSync(join(dir, "z.md"), "last");
+  expect(backend.getAssistantMemory()).toMatchObject({ skipped: true, entries: [] });
+  unlinkSync(join(dir, "0.md"));
+  expect(backend.getAssistantMemory().entries[0].source?.text).toBe("last");
+  backend.shutdown();
+});

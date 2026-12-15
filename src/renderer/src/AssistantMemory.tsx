@@ -20,7 +20,7 @@ export function AssistantMemory({ openThread }: { openThread: (id: string) => vo
       <DialogTrigger className="no-drag flex items-center gap-1.5 font-medium text-foreground hover:underline">
         <BookOpen />Memory
       </DialogTrigger>
-      <DialogContent showCloseButton={!busy} className="flex max-h-[92dvh] min-w-0 flex-col gap-3 p-4 sm:max-w-2xl sm:p-6">
+      <DialogContent aria-busy={busy} showCloseButton={!busy} className="flex max-h-[92dvh] min-w-0 flex-col gap-3 p-4 sm:max-w-2xl sm:p-6">
         <DialogTitle>Assistant memory</DialogTitle>
         <DialogDescription className="text-xs leading-relaxed">
           Context for the next assistant turn. Notes never authorize actions. Editing or deleting a note cannot change live work or lift a hold. Keep permissions out of notes.
@@ -47,10 +47,13 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
       .catch(e => setError(errorText(e)));
   }, []);
 
+  const threadById = useMemo(() => new Map(threads.map(t => [t.id, t])), [threads]);
   const linksByEntry = useMemo(() => new Map(memory?.entries.map(({ id, note, source }) => {
     const text = note?.text ?? (source?.overridden ? "" : source?.text ?? "");
-    return [id, threads.filter(t => t.id === note?.threadId || text.includes(t.id))] as const;
-  })), [memory, threads]);
+    const ids = new Set(text.toLowerCase().match(/\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b/g));
+    if (note?.threadId) ids.add(note.threadId);
+    return [id, [...ids]] as const;
+  })), [memory]);
 
   async function save(change: MemoryChange) {
     if (!memory || busy) return;
@@ -146,7 +149,7 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
         {entries.map(entry => {
           const { id, note, source } = entry;
           const excluded = source?.overridden && !note;
-          const links = linksByEntry.get(id) ?? [];
+          const links = (linksByEntry.get(id) ?? []).flatMap(key => threadById.get(key) ?? []);
           return <article key={id} className="space-y-2 rounded-lg border p-3 [overflow-wrap:anywhere]">
             <div className="text-xs font-medium text-muted-foreground">
               {note && [projectName(note.projectId), note.category, note.when].filter(Boolean).join(" · ")}
