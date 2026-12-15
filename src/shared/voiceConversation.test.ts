@@ -507,6 +507,24 @@ describe("VoiceConversation", () => {
     expect(said.slice(-4)).toEqual(["And three more, on screen.", "There's one more thing to do.", "Then ship it, as before.", "Ship it."]);
   });
 
+  it("doesn't say again pieces that read differently once a PR's title is known partway through", async () => {
+    let title: string | undefined;
+    const { conversation, output } = setup({}, true, () => ({ prTitle: (n) => (n === 42 ? title : undefined) }));
+    await conversation.start();
+    const text = "Here is a status update for today.\n\nI looked at #42 this morning and it was fine.\n\nThe tests on #42 all pass now, every one.\n\nCI is green across the whole board.\n\nNext I'll merge it.";
+    conversation.onPartial(text.slice(0, text.indexOf("Next") + 4));
+    title = "Faster builds";
+    conversation.onEvent(reply(text));
+    for (let i = 0; i < 10; i++) {
+      await flush();
+      output.finish();
+    }
+    const said = output.played.map((wav) => wav.slice(4));
+    expect(said.filter((piece) => piece.startsWith("CI is green"))).toHaveLength(1);
+    expect(said.at(-1)).toBe("Next I'll merge it.");
+    expect(said).toHaveLength(5);
+  });
+
   it("carries on by count when none of what was said is in the reply any more", async () => {
     const { conversation, spoken } = setup({}, true, () => ({ prTitle: (n) => (n === 7 ? "Faster builds" : undefined) }));
     await conversation.start();

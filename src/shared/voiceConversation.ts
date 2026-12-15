@@ -327,9 +327,14 @@ export class VoiceConversation {
   private sayFrom(pieces: string[]): void {
     const queued = this.message.queued;
     let from = -1;
+    // Queued pieces passed over since the last found: each moves where the next is expected along one.
+    let gone = 0;
     for (const text of queued) {
       const at = pieces.indexOf(text, from + 1);
-      if (at >= 0 && at <= from + 1 + SHIFT_REACH) from = at;
+      if (at >= 0 && at <= from + 1 + gone + SHIFT_REACH) {
+        from = at;
+        gone = 0;
+      } else gone++;
     }
     const fresh = pieces.slice(from < 0 ? queued.length : from + 1);
     queued.push(...fresh);
