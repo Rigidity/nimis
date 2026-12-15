@@ -177,6 +177,9 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
           <Button size="sm" variant="outline" disabled={busy} onClick={() => control(active ? "pause" : "resume")}>{active ? "Pause" : "Resume"}</Button>
           <Button size="sm" variant="outline" disabled={busy} onClick={() => control("cancel")}>Cancel goal</Button>
         </>}
+        {goal?.beads && goal.state === "exhausted" && !editing && (
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => control("cancel")}>Cancel goal</Button>
+        )}
         {(!goal || ended) && !editing && <Button size="sm" variant="outline" onClick={() => edit()}>New goal</Button>}
         {editable && !editing && <Button size="sm" variant="outline" onClick={() => edit(goal, goal.id)}>Edit goal</Button>}
       </div>
@@ -268,7 +271,7 @@ export function GoalsCard({ assistant, projects, open, defaultMode }: { defaultM
         <p>Worker limits · {workerModeLabel(access.permissionMode, goal.provider)} · {publishingLabels[access.publishing]} · Never merge</p>
         {goal.beads && <>
           <p className="break-words">Beads · Done when {goal.beads.criteria}</p>
-          <p className="text-xs text-muted-foreground">Check the evidence against every criterion before verifying. Verification closes the linked task. Stopping leaves claims intact for manual review.</p>
+          <p className="text-xs text-muted-foreground">{goal.state !== "cancelled" && "Check the evidence against every criterion before verifying. Verification closes the linked task. "}Cancelling unlocks tasks and thread links in Nimis. Beads claims stay intact for manual review.</p>
         </>}
         {goal.general && <>
           <p className="break-words">Constraints · {goal.general.constraints}</p>

@@ -1340,11 +1340,43 @@ describe("Beads backlog", () => {
       await expect(t.backend.changeBead(peer.id, { action: "close", id: row.id })).rejects.toThrow(/goal/);
       expect(mutation).not.toHaveBeenCalled();
       expect(() => t.goals.propose({ ...input, scope: "different" }, g.id)).toThrow(/scope/);
-      await t.goals.control(g.id, "verify", g.revision, 1);
+      await t.goals.control(g.id, "pause", g.revision);
+      for (const ids of [["demo-1"], ["demo-2", "demo-1"]]) {
+        expect(() => t.goals.start(plan(input.projectId, ids), g.id, g.revision)).toThrow(/scope/);
+      }
+      const original = structuredClone(g.jobs);
+      const expanded = plan(input.projectId, [...input.beads.ids, "demo-3"]);
+      expanded.slots = 1;
+      scoped.mockResolvedValue(new Map(expanded.beads.ids.map(id => [id, { ...row, id }])));
+      t.goals.start(expanded, g.id, g.revision);
+      const next = t.goals.current!;
+      expect(next.jobs.slice(0, 2)).toEqual(original);
+      expect(next.jobs[2].bead?.id).toBe("demo-3");
+      await waitFor(() => !!next.reason, "waiting after edit");
+      await t.goals.control(next.id, "verify", next.revision, 1);
       expect(close).toHaveBeenCalledOnce();
-      expect(g.jobs[0].state).toBe("verified");
-      await waitFor(() => !!g.jobs[1].threadId && t.workers.has(g.jobs[1].threadId), "newly ready worker");
-      expect(g.jobs.filter(j => j.threadId)).toHaveLength(2);
+      expect(next.jobs[0].state).toBe("verified");
+      await waitFor(() => !!next.jobs[1].threadId && t.workers.has(next.jobs[1].threadId), "newly ready worker");
+      expect(next.jobs.filter(j => j.threadId)).toHaveLength(2);
+    } finally { t.backend.shutdown(); vi.restoreAllMocks(); }
+  });
+
+  it("rechecks the claimed revision after setup and spends nothing on stale work", async () => {
+    const t = await fixture(false);
+    const input = plan(t.input.projectId, ["demo-1"]);
+    const row = { id: "demo-1", title: "Example", status: "open" };
+    vi.spyOn(Beads.prototype, "scoped").mockResolvedValue(new Map([[row.id, row]]));
+    vi.spyOn(Beads.prototype, "readyIds").mockResolvedValue(new Set([row.id]));
+    vi.spyOn(Beads.prototype, "reserve").mockResolvedValue({ ...row, revision: "-12", status: "in_progress" });
+    const check = vi.spyOn(Beads.prototype, "owned").mockRejectedValue(new Error("Claim changed during setup"));
+    try {
+      t.backend.updateProject(input.projectId, { beads: "write" });
+      t.goals.start(input);
+      const g = t.goals.current!;
+      await waitFor(() => g.state === "paused" && g.jobs[0].state === "blocked", "stale setup");
+      expect(check).toHaveBeenCalledWith(row.id, g.jobs[0].bead!.actor, "-12");
+      expect(t.thread(g.jobs[0].threadId!)?.error).toContain("Claim changed");
+      expect(t.sends).toEqual([]);
     } finally { t.backend.shutdown(); vi.restoreAllMocks(); }
   });
 
