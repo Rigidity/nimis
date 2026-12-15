@@ -820,6 +820,7 @@ export class Backend {
   private stoppedWaits = new Map<string, number>();
   /** Threads that just stopped working, to check once whatever stopped them has finished (see update). */
   private attentionChecks = new Set<string>();
+  private queuesAwaitingReport = new Set<string>();
 
   private images: ImageFiles | null;
   private changes: ChangeTracker;
@@ -3019,6 +3020,13 @@ export class Backend {
     if (isBusy(thread.status) || isSettingUp(thread.status) || thread.settledAt !== null || this.resumes.has(threadId) || this.deleting.has(threadId)) return;
     const head = this.store.listQueue(threadId)[0];
     if (!head || this.queueEditing.has(head.id) || this.stopped(thread.provider)) return;
+    // Preserve the automatic handoff before another watch report starts a turn.
+    // The queue still needs resuming if delegation ends while tasks finish.
+    if (this.prRoutes.get(threadId)?.automatic && (this.attentionChecks.has(threadId) || this.hasActiveTasks(threadId))) {
+      this.queuesAwaitingReport.add(threadId);
+      return;
+    }
+    this.queuesAwaitingReport.delete(threadId);
     try {
       this.checkCanSend(thread);
     } catch (err) {
@@ -4162,6 +4170,7 @@ export class Backend {
     // Settling isn't activity, so the thread keeps its age. A settled thread isn't snoozed: it stays settled.
     this.update(threadId, { settledAt: this.now(), cleanupBlocked: null, snoozedUntil: null, attentionAt: null, updatedAt: thread.updatedAt });
     if (thread.snoozedUntil !== null) this.scheduleWake();
+    this.queuesAwaitingReport.delete(threadId);
     this.suspendWatches(threadId);
     this.pauseQueue(threadId, QUEUE_PAUSED.settled);
     await this.stopRunner(threadId);
@@ -4465,6 +4474,7 @@ export class Backend {
     this.store.deleteThread(threadId);
     this.cleanupTried.delete(threadId);
     this.settleWaiting.delete(threadId);
+    this.queuesAwaitingReport.delete(threadId);
     const count = this.uncheckedSinceSettled.size;
     for (const key of this.uncheckedSinceSettled.keys()) {
       if (key.split(":").includes(threadId)) this.uncheckedSinceSettled.delete(key);
@@ -5951,7 +5961,7 @@ export class Backend {
   private tellWatchers(threadId: string, news: WatchNews, except?: string): void {
     if (this.launching || this.quitting) return;
     const event = newsEvent(news);
-    const watchers = this.store.watchersOf(threadId).filter(({ threadId: id, events }) =>
+    const watchers = this.store.watchersOf(threadId, true).filter(({ threadId: id, events }) =>
       id !== except && events.includes(event) && this.mayHearNews(id),
     );
     if (!watchers.length) return;
@@ -6205,6 +6215,10 @@ export class Backend {
       if (route?.automatic) {
         route.automatic = false;
         if (!routinePrReply(news)) this.prRoutes.delete(threadId);
+      }
+      if (this.queuesAwaitingReport.delete(threadId)) {
+        this.drainQueue(threadId);
+        if (this.inTurn(threadId)) return;
       }
       // A snoozed one is left alone until it wakes, which calls the user over then.
       if (!this.mayCallOver(thread)) return;

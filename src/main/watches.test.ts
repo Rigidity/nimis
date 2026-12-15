@@ -376,6 +376,22 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it("keeps the automatic handoff when a reviewer report is queued behind it", async () => {
+    const t = await assigned();
+    const reviewer = await t.start();
+    t.backend.watchThread(t.worker, reviewer, ["finished"]);
+    for (const runner of t.runners) runner.followUpReply = "Blocked on approval";
+    t.github.setStatus("acme/app", 1, { unresolved: 1 });
+    await t.refresh();
+    t.backend["deliverWatchNews"](t.worker, [watchLine(t.thread(reviewer)!, { kind: "finished", lastReply: "reviewed" })]);
+    expect(t.queued(t.worker)).toHaveLength(1);
+    await waitFor(() => t.results(t.worker).length === 3 && t.idle(t.worker), "review update processed");
+    await waitFor(() => t.notes(t.parent).length > 0, "parent report");
+    expect(t.notes(t.parent).join(" ")).toContain("Blocked on approval");
+    expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
+    t.backend.shutdown();
+  });
+
   it("keeps blockers visible and ends delegation even if the reply mentions the marker", async () => {
     const t = await assigned();
     t.runners.at(-1)!.followUpReply = "Blocked on approval. Cannot report PR_FOLLOWING";
@@ -580,7 +596,13 @@ describe("suspended watches", () => {
     expect(u.backend.unwatchThread(t.self, t.worker)).toBe(true);
     expect(u.queued(t.self)).toEqual([saved, expect.stringContaining(other)]);
     expect(u.queued(t.self)[1]).not.toContain(t.worker);
+    await u.backend.settleThread(t.self);
     u.backend.shutdown();
+    const v = await makeBackend(t.dir, { github: t.github });
+    v.backend.unsettleThread(t.self);
+    expect(v.queued(t.self)).toEqual([saved]);
+    expect(v.results(t.self)).toHaveLength(1);
+    v.backend.shutdown();
   });
 
   it("suppresses a dormant watcher's catch-up only for that watcher", async () => {
