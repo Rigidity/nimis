@@ -70,6 +70,7 @@ Rules for the name:
 - Start with a verb when the thread is changing something ("Add", "Fix", "Refactor", "Speed up"), or use a noun phrase when it's a question or an investigation ("Why CI fails on Windows").
 - The conversation is in order, so the end shows what the thread is doing now. If the recent messages are mostly about a different task than the first one, the thread has moved on: name the current task. A brief detour that the thread then returned from doesn't count.
 - Don't mention the project name, the branch, the agent, "thread" or "task". No quotes, emoji, or trailing punctuation.
+- Don't put issue, PR or ticket numbers in the name ("#154", "PR 1607", "CLD-1234", "owner/repo#12"): say what the work is instead, from the request, the agent's work or the titles under <implementing>. Only when nothing at all says what the work is about (a bare "look at #42" and no more) may the name use the number, as in "Look at issue #42".
 
 Also suggest a git branch name for the work: 1 to ${BRANCH_WORDS} lowercase words joined by hyphens, at most ${BRANCH_CHARS} characters, naming the core of the task even more tersely than the name ("fix-login-loop", "titler-length"). No prefix, slashes or issue numbers unless the user gave one.
 
@@ -292,7 +293,7 @@ export function renderTitlePrompt(ctx: TitleContext): string {
 
   parts.push(
     ctx.allowKeep
-      ? `The thread is currently named "${ctx.currentTitle}". Compare it with your NOW line. If it still describes that and fits the length rule, keep it: don't reword it for style or swap in synonyms, since the user is used to it. If NOW is a different task, or the name is wrong, misleading or too long, replace it. To keep it, write NAME: KEEP (and still give a BRANCH line).`
+      ? `The thread is currently named "${ctx.currentTitle}". Compare it with your NOW line. If it still describes that and fits the length rule, keep it: don't reword it for style or swap in synonyms, since the user is used to it. If NOW is a different task, or the name is wrong, misleading, too long, or an issue, PR or ticket number where the thread now shows what the work is, replace it. To keep it, write NAME: KEEP (and still give a BRANCH line).`
       : "Name the thread.",
   );
   return parts.join("\n\n");

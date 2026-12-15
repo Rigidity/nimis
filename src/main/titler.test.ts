@@ -195,6 +195,15 @@ describe("titleSystemPrompt", () => {
     expect(titleSystemPrompt(2)).toContain("1 or 2 words");
     expect(titleSystemPrompt(4)).toContain("BRANCH: <the branch name>");
   });
+
+  it("keeps issue, PR and ticket numbers out of names unless nothing else describes the work", () => {
+    const prompt = titleSystemPrompt(4);
+    expect(prompt).toContain(`Don't put issue, PR or ticket numbers in the name ("#154", "PR 1607", "CLD-1234", "owner/repo#12")`);
+    expect(prompt).toContain('Only when nothing at all says what the work is about (a bare "look at #42" and no more) may the name use the number');
+    // A name that's only a number is replaced once the thread shows what the work is, not kept.
+    const base = buildTitleContext({ ...thread, title: "Issue #42" }, "nimis", stored([user("look at #42")]), true, 4);
+    expect(renderTitlePrompt(base)).toContain("an issue, PR or ticket number where the thread now shows what the work is, replace it");
+  });
 });
 
 describe("titleDue", () => {
