@@ -1,55 +1,26 @@
 import { FolderOpen, SquareCode, SquareTerminal } from "lucide-react";
 import type { ReactNode } from "react";
 import { ContextMenuItem, ContextMenuSeparator } from "@/components/ui/context-menu";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { type OpenApps, openLabel, type OpenTarget } from "@shared/openIn";
-import type { Thread } from "@shared/types";
 import { openThreadIn } from "./threadActions";
-
 
 const ICONS: Record<OpenTarget, ReactNode> = { editor: <SquareCode />, terminal: <SquareTerminal />, finder: <FolderOpen /> };
 
-/** One of the thread header's open buttons: an icon, and the folder's name on the project folder's Finder button. */
-function OpenButton({ thread, target, apps, children }: { thread: Thread; target: OpenTarget; apps: OpenApps | null; children?: ReactNode }) {
-  const text = openLabel(target, apps);
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button className="flex items-center gap-1.5 hover:text-foreground" aria-label={text} onClick={() => openThreadIn(thread.id, target, apps)}>
-          {ICONS[target]}
-          {children}
-        </button>
-      </TooltipTrigger>
-      <TooltipContent>
-        {text}: {thread.cwd}
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
-/** The thread header's buttons that open its folder (worktree or project folder) in Finder, the editor and the terminal. */
-export function OpenInButtons({ thread, apps, folderName }: { thread: Thread; apps: OpenApps | null; folderName?: string }) {
-  return (
-    // From a phone too: they open on the Mac's screen.
-    <span className="flex items-center gap-2.5">
-      <OpenButton thread={thread} target="finder" apps={apps}>
-        {folderName}
-      </OpenButton>
-      <OpenButton thread={thread} target="editor" apps={apps} />
-      <OpenButton thread={thread} target="terminal" apps={apps} />
-    </span>
-  );
-}
-
-/** A sidebar row's right-click entries for opening the thread's folder, after a separator. */
-export function OpenInMenuItems({ threadId, apps }: { threadId: string; apps: OpenApps | null }) {
+/**
+ * The entries for opening a thread's folder (worktree or project folder) in the editor, the terminal
+ * and Finder, after a separator: in a sidebar row's right-click menu, or the thread header's More menu.
+ * From a phone too: they open on the Mac's screen.
+ */
+export function OpenInMenuItems({ threadId, apps, menu = "context", folder }: { threadId: string; apps: OpenApps | null; menu?: "context" | "dropdown"; folder?: string }) {
+  const [Item, Separator] = menu === "context" ? [ContextMenuItem, ContextMenuSeparator] : [DropdownMenuItem, DropdownMenuSeparator];
   return (
     <>
-      <ContextMenuSeparator />
+      <Separator />
       {(["editor", "terminal", "finder"] as const).map((target) => (
-        <ContextMenuItem key={target} onSelect={() => openThreadIn(threadId, target, apps)}>
+        <Item key={target} title={folder} onSelect={() => openThreadIn(threadId, target, apps)}>
           {ICONS[target]} {openLabel(target, apps)}
-        </ContextMenuItem>
+        </Item>
       ))}
     </>
   );

@@ -1,5 +1,5 @@
 import { CodexModels, useModelDiscovery, useCodexModels } from "./codexModels";
-import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, FileDiff, FileText, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, MessageSquare, MessageSquarePlus, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, Volume2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FileText, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, MessageSquare, MessageSquarePlus, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, Volume2, X } from "lucide-react";
 import { type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { FileUIPart } from "ai";
@@ -51,6 +51,9 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -90,7 +93,7 @@ import { AttentionBadge, STATUS, TONE } from "./status";
 import { INDICATOR_TEXT, indicatorLabel, ThreadStatusIcon, threadIndicator } from "./ThreadStatusIcon";
 import { type DropPlace, moveId } from "./reorder";
 import { CUSTOM_APP, type OpenApps, openPresets } from "@shared/openIn";
-import { OpenInButtons, OpenInMenuItems } from "./OpenIn";
+import { OpenInMenuItems } from "./OpenIn";
 import { QueuePanel } from "./QueuePanel";
 import { drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
@@ -194,10 +197,6 @@ function wakeText(thread: Thread, long = false): string {
   const left = thread.snoozedUntil! - Date.now();
   if (long) return `Back ${clockTime(thread.snoozedUntil!)}${left > 0 ? ` (in ${shortDuration(left)})` : ""}`;
   return left <= 0 ? "soon" : `in ${shortDuration(left)}`;
-}
-
-function basename(path: string): string {
-  return path.split("/").filter(Boolean).pop() ?? path;
 }
 
 /** A thread's title, shimmering while nimis generates a new one. */
@@ -1810,7 +1809,8 @@ const ThreadView = memo(function ThreadView({
           {renaming ? (
             <TitleInput thread={thread} onDone={() => setRenaming(false)} className="h-7 max-w-140 text-[15px] font-semibold" />
           ) : (
-            <div className="group flex h-7 min-w-0 items-center gap-1">
+            <div className="flex h-7 min-w-0 items-center">
+              {/* Rename and Regenerate name are also in the More menu, for the keyboard and touch. */}
               <h1
                 className="no-drag flex min-w-0 cursor-text text-[15px] font-semibold tracking-tight"
                 onDoubleClick={() => setRenaming(true)}
@@ -1818,14 +1818,6 @@ const ThreadView = memo(function ThreadView({
               >
                 <ThreadTitle thread={thread} titling={titling} />
               </h1>
-              <div className="no-drag flex shrink-0 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-                <IconButton label="Rename" onClick={() => setRenaming(true)} className="size-6 [&_svg]:size-3.5!">
-                  <Pencil />
-                </IconButton>
-                <IconButton label="Regenerate name" onClick={() => void regenerateTitle(thread.id)} disabled={titling} className="size-6 [&_svg]:size-3.5!">
-                  <Sparkles />
-                </IconButton>
-              </div>
             </div>
           )}
           <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-muted-foreground [&_svg]:size-3.25 [&_svg]:shrink-0">
@@ -1848,8 +1840,6 @@ const ThreadView = memo(function ThreadView({
                 Project folder
               </span>
             )}
-            {/* A worktree folder is named after its branch, so only the project folder needs a label. */}
-            <OpenInButtons thread={thread} apps={settings} folderName={thread.branch ? undefined : basename(thread.cwd)} />
             {changeTotals && changeTotals.files > 0 && (
               <button
                 className="no-drag flex items-center gap-1.5 hover:text-foreground"
@@ -1875,15 +1865,6 @@ const ThreadView = memo(function ThreadView({
           </div>
         </div>
         {panels.tabs.length > 1 && <ThreadTabs tabs={panels.tabs} shown={panels.shown} onShow={setTab} />}
-        {capabilities(thread.provider).fork && (
-          <IconButton
-            label={latestForkPoint === null ? "Fork (once a turn has finished)" : "Fork from the latest reply"}
-            onClick={() => latestForkPoint !== null && forkAt(latestForkPoint)}
-            disabled={latestForkPoint === null || removing}
-          >
-            <GitFork />
-          </IconButton>
-        )}
         {(["changes", "browser"] as const).map((id) => {
           const { action } = togglePanel(panelState, id);
           return (
@@ -1892,14 +1873,6 @@ const ThreadView = memo(function ThreadView({
             </IconButton>
           );
         })}
-        {thread.settledAt === null &&
-          (thread.snoozedUntil === null ? (
-            <SnoozeMenu thread={thread} settings={settings} disabled={removing || thread.status === "awaiting-approval"} />
-          ) : (
-            <IconButton label="Unsnooze thread" onClick={() => void unsnoozeThread(thread.id)} disabled={removing}>
-              <AlarmClockOff />
-            </IconButton>
-          ))}
         {thread.assistant ? null : thread.settledAt === null ? (
           <IconButton label="Settle thread" onClick={() => void settleThread(thread.id)} disabled={settingUp || removing}>
             <CircleCheck />
@@ -1909,9 +1882,16 @@ const ThreadView = memo(function ThreadView({
             <Undo2 />
           </IconButton>
         )}
-        <IconButton label="Delete thread" onClick={() => setDeleting(true)} disabled={removing} className="hover:bg-destructive/10 hover:text-destructive">
-          <Trash2 />
-        </IconButton>
+        <ThreadMenu
+          thread={thread}
+          titling={titling}
+          settings={settings}
+          removing={removing}
+          // Not the assistant, whose forks would be threads in its own project (see forkSeqs).
+          fork={capabilities(thread.provider).fork && !thread.assistant ? (latestForkPoint === null ? null : () => forkAt(latestForkPoint)) : undefined}
+          onRename={() => setRenaming(true)}
+          onDelete={() => setDeleting(true)}
+        />
       </header>
 
       {/* Kept mounted (its scroll, the composer's draft) while another tab hides it. Files dropped anywhere on it go to the composer. */}
@@ -2105,27 +2085,94 @@ function ForkLinks({ family, onOpenThread }: { family: ThreadFamily; onOpenThrea
   );
 }
 
-/** The header's Snooze button: a menu of the lengths from Settings. */
-function SnoozeMenu({ thread, settings, disabled }: { thread: Thread; settings: Settings | null; disabled: boolean }) {
+/**
+ * The header's More menu: the thread's less frequent actions, so the header keeps only the panels
+ * and Settle up front. `fork` is undefined where a thread can't be forked, null until it has a reply
+ * to fork from.
+ */
+function ThreadMenu({
+  thread,
+  titling,
+  settings,
+  removing,
+  fork,
+  onRename,
+  onDelete,
+}: {
+  thread: Thread;
+  titling: boolean;
+  settings: Settings | null;
+  removing: boolean;
+  fork: (() => void) | null | undefined;
+  onRename: () => void;
+  onDelete: () => void;
+}) {
+  // Rename and Delete put the focus in a field or a dialog. They wait for the menu to close, or it
+  // would take the focus back and then hand it to its button.
+  const afterClose = useRef<(() => void) | null>(null);
+  const away = (action: () => void) => () => {
+    afterClose.current = action;
+  };
   return (
     <DropdownMenu>
       <Tooltip>
         <TooltipTrigger asChild>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon-sm" aria-label="Snooze thread" className="text-muted-foreground" disabled={disabled}>
-              <AlarmClock />
+            <Button variant="ghost" size="icon-sm" aria-label="More actions" className="no-drag text-muted-foreground">
+              <Ellipsis />
             </Button>
           </DropdownMenuTrigger>
         </TooltipTrigger>
-        <TooltipContent>Snooze thread</TooltipContent>
+        <TooltipContent>More actions</TooltipContent>
       </Tooltip>
-      <DropdownMenuContent align="end" className="w-40">
-        <DropdownMenuLabel className="text-xs text-muted-foreground">Snooze for</DropdownMenuLabel>
-        {snoozeChoices(settings).map((m) => (
-          <DropdownMenuItem key={m} onSelect={() => void snoozeThread(thread.id, m)}>
-            {snoozeLabel(m)}
+      <DropdownMenuContent
+        align="end"
+        className="w-56"
+        onCloseAutoFocus={(e) => {
+          const action = afterClose.current;
+          afterClose.current = null;
+          if (!action) return;
+          e.preventDefault();
+          action();
+        }}
+      >
+        <DropdownMenuItem onSelect={away(onRename)} disabled={removing}>
+          <Pencil /> Rename
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => void regenerateTitle(thread.id)} disabled={titling || removing}>
+          <Sparkles /> Regenerate name
+        </DropdownMenuItem>
+        {fork !== undefined && (
+          <DropdownMenuItem onSelect={() => fork?.()} disabled={fork === null || removing}>
+            <GitFork /> {fork === null ? "Fork (once a turn has finished)" : "Fork from the latest reply"}
           </DropdownMenuItem>
-        ))}
+        )}
+        {/* A settled thread is already out of the way. */}
+        {thread.settledAt === null &&
+          (thread.snoozedUntil === null ? (
+            <DropdownMenuSub>
+              {/* A thread waiting for an approval can't go on without you, so it can't be snoozed. */}
+              <DropdownMenuSubTrigger className="data-[disabled]:pointer-events-none data-[disabled]:opacity-50" disabled={removing || thread.status === "awaiting-approval"}>
+                <AlarmClock /> Snooze
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="w-36">
+                {snoozeChoices(settings).map((m) => (
+                  <DropdownMenuItem key={m} onSelect={() => void snoozeThread(thread.id, m)}>
+                    {snoozeLabel(m)}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          ) : (
+            <DropdownMenuItem onSelect={() => void unsnoozeThread(thread.id)} disabled={removing}>
+              <AlarmClockOff /> Unsnooze
+            </DropdownMenuItem>
+          ))}
+        <OpenInMenuItems threadId={thread.id} apps={settings} menu="dropdown" folder={thread.cwd} />
+        <DropdownMenuSeparator />
+        <DropdownMenuItem variant="destructive" onSelect={away(onDelete)} disabled={removing}>
+          <Trash2 /> Delete thread…
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
