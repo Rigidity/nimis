@@ -47,13 +47,17 @@ async function setUp(watchBatchMs: number | null = 20, now?: () => number) {
 describe("delegated PR follow-up", () => {
   const events = ["finished", "failed", "stopped", "needs-input", "pr"];
   const ref = "acme/app#1";
-  async function assigned(assistant: boolean | "nested" = false, now?: () => number) {
+  async function assigned(assistant: boolean | "nested" | "voice" = false, now?: () => number) {
     const t = await setUp(20, now);
-    const parent = assistant === "nested" ? await t.child("coordinate", "bypassPermissions", []) : assistant ? (await t.backend.createAssistant({ permissionMode: "bypassPermissions" })).id : t.self;
-    if (assistant === "nested") await waitFor(() => t.idle(parent), "coordinator ready");
-    if (assistant === true) {
+    let parent = t.self;
+    if (assistant === true || assistant === "voice") {
+      parent = (await t.backend.createAssistant({ permissionMode: "bypassPermissions" })).id;
       t.backend.sendMessage(parent, "hello");
       await waitFor(() => t.idle(parent), "assistant ready");
+    }
+    if (assistant === "nested" || assistant === "voice") {
+      parent = (await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "coordinate" }, parent)).id;
+      await waitFor(() => t.idle(parent), "coordinator ready");
     }
     const worker = (await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "hello" }, parent)).id;
     await waitFor(() => t.results(worker).length === 1 && t.idle(worker), "handoff");
@@ -127,9 +131,33 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
-  it("withdraws nested assignments as soon as a coordinator gets a hold", async () => {
-    const t = await assigned("nested");
-    await t.backend.sendUserMessage(t.self, "stop shipping");
+  it("requires all escalation events and preserves the previous watch on rejection", async () => {
+    const t = await assigned();
+    for (const omitted of events) {
+      expect((await t.watch({ events: events.filter(e => e !== omitted) })).error).toBe(true);
+      expect(t.backend.watchesOf(t.worker).watchedBy).toEqual([{ threadId: t.parent, events }]);
+      expect(t.backend.prFollowUp(t.worker)?.remaining).toBe(3);
+    }
+    t.backend.shutdown();
+  });
+
+  it("escalates when the first refresh after sleep reports a late pass", async () => {
+    let now = Date.now();
+    const t = await assigned(false, () => now);
+    await t.watch({ continueOnPass: true });
+    await t.refresh();
+    now += 60 * 60_000;
+    t.github.setStatus("acme/app", 1, { checks: "passing", running: 0 });
+    await t.refresh();
+    expect(t.userTexts(t.worker)).toHaveLength(1);
+    expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
+    t.backend.shutdown();
+  });
+
+  it.each(["nested", "voice"] as const)("withdraws nested assignments on a %s hold", async source => {
+    const t = await assigned(source);
+    if (source === "voice") await t.backend.askAssistant("stop shipping");
+    else await t.backend.sendUserMessage(t.self, "stop shipping");
     t.github.setStatus("acme/app", 1, { conflicts: true });
     await t.refresh();
     expect(t.backend.prFollowUp(t.worker)).toBeUndefined();

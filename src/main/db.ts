@@ -933,6 +933,14 @@ export class Store {
     return (r?.commit_sha as string | undefined) ?? null;
   }
 
+  /** A shipping hold reaches nested coordinators without loading their timelines or links. */
+  descendants(id: string): { id: string; parentId: string }[] {
+    return this.db.prepare(`WITH RECURSIVE tree(id, parentId) AS (
+      SELECT id, parent_id FROM threads WHERE parent_id = ?
+      UNION SELECT t.id, t.parent_id FROM threads t JOIN tree ON t.parent_id = tree.id
+    ) SELECT id, parentId FROM tree`).all(id) as { id: string; parentId: string }[];
+  }
+
   /** The ids of the threads `id` started (see Thread.parentId). */
   childThreadIds(id: string): string[] {
     return (this.db.prepare("SELECT id FROM threads WHERE parent_id = ?").all(id) as Row[]).map((r) => r.id as string);

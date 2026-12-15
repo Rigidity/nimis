@@ -2533,14 +2533,7 @@ export class Backend {
     }
     const hold = SHIPPING_HOLD.test(text.trim());
     this.cancelPrRoutes(threadId);
-    if (hold) {
-      // A coordinator can have delegated through another project thread.
-      const descendants = new Set(this.store.childThreadIds(threadId));
-      for (const id of descendants) {
-        this.cancelPrRoutes(id);
-        for (const child of this.store.childThreadIds(id)) descendants.add(child);
-      }
-    }
+    if (hold) this.holdDescendantPrs(threadId);
     if (hold && this.store.getThread(threadId)?.assistant) {
       // A project chat may still be deciding what to publish. A grant has no
       // selected publishing level until invocation, so withdraw the whole turn.
@@ -2664,7 +2657,10 @@ export class Backend {
     if (isCompactCommand(trimmed) && !capabilities(thread.provider).compact) throw new Error(`${providerLabel(thread.provider)} threads can't be compacted.`);
     this.checkUsageStop(thread.provider, fromThread);
     const attachments = saveAttachments(this.images, threadId, uploads);
-    if (!how.watch && !how.direct) this.cancelPrRoutes(threadId, thread.parentId);
+    if (!how.watch && !how.direct) {
+      this.cancelPrRoutes(threadId, thread.parentId);
+      if (SHIPPING_HOLD.test(trimmed)) this.holdDescendantPrs(threadId);
+    }
     if (thread.assistant && how.direct) {
       for (const message of this.pending.get(threadId) ?? []) delete message.restartRequested;
     }
@@ -5605,6 +5601,10 @@ export class Backend {
     return { parent, ref, remaining, continueOnPass };
   }
 
+  private holdDescendantPrs(threadId: string): void {
+    for (const { id, parentId } of this.store.descendants(threadId)) this.cancelPrRoutes(id, parentId);
+  }
+
   private cancelPrRoutes(id: string, parent = this.store.getThread(id)?.parentId): void {
     // A tool call from the old turn can arrive after a hold has been queued.
     for (const message of this.pending.get(id) ?? []) message.superseded = true;
@@ -5638,16 +5638,15 @@ export class Backend {
       this.prRoutes.delete(id);
       this.tellWatchers(id, { kind: "pr", ref: route.ref, change: "stalled" });
     };
-    const wait = () => {
-      route.blockedSince ??= this.now();
-      if (this.now() - route.blockedSince >= 30 * 60_000) stall();
-    };
-    if (!worker || !parent || !this.canFollowPr(parent, worker)) return stall();
-    if (!link?.pr?.head) return wait();
-    if (!OPEN_STATES.has(link.state) || link.role !== "implementing") {
+    if (link && (!OPEN_STATES.has(link.state) || link.role !== "implementing")) {
       this.prRoutes.delete(id);
       return;
     }
+    if (!worker || !parent || !this.canFollowPr(parent, worker)) return stall();
+    const now = this.now();
+    if (route.blockedSince !== undefined && now - route.blockedSince >= 30 * 60_000) return stall();
+    const wait = () => { route.blockedSince ??= now; };
+    if (!link?.pr?.head) return wait();
     if (link.source === "auto" && !ownPrs.has(link.ref.toLowerCase())) return wait();
     const before = route.baseline;
     // Watchers may have heard a result while this worker was busy. Carry
