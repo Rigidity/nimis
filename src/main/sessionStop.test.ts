@@ -3,10 +3,12 @@
 // process table.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SESSION_OUTLIVED_QUIT } from "@shared/types";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { FakeProcesses, processRow } from "../test/fakeProcesses";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { LEFTOVER_NOTE, RESUME_NUDGE } from "./resume";
+import type { BackendOptions } from "./backend";
 import type { RunnerHooks } from "./runner";
 import type { SessionRecord } from "./sessionProcesses";
 
@@ -29,10 +31,14 @@ const child = (pid: number) => ({ pid, once: () => {} });
 type T = Awaited<ReturnType<typeof makeProject>>;
 
 const records = (t: { store: T["store"] }) => t.store.getValue<SessionRecord[]>("sessionProcesses") ?? [];
+const resumedEvents = (t: { backend: T["backend"] }, threadId: string) => t.backend.getEvents(threadId).flatMap((e) => (e.event.kind === "resumed" ? [e.event] : []));
 
-/** A thread busy in a slow turn whose session's process (100) is recorded. */
-async function busyThread(system: FakeProcesses) {
-  const first = await makeProject({ backend: { processSystem: system } });
+/**
+ * A thread busy in a slow turn whose session's process (100) is recorded. The fake agent runs at its
+ * normal speed, so the turn is still going when the next backend starts: nimis "crashed" during it.
+ */
+async function busyThread(system = new FakeProcesses(machine())) {
+  const first = await makeProject({ backend: { processSystem: system }, fake: { timeScale: 1 } });
   const thread = await first.backend.createThread({ projectId: first.project.id, prompt: "slow", workspace: "local" });
   await waitFor(() => first.statusOf(thread.id) === "running" && first.runners.length === 1, "the turn");
   (first.runners[0] as unknown as { hooks: RunnerHooks }).hooks.track!(child(100));
@@ -40,45 +46,67 @@ async function busyThread(system: FakeProcesses) {
   return { first, thread };
 }
 
-afterEach(() => vi.restoreAllMocks());
+/** The backend that starts after `first` crashed, with signals and sessions logged in order. */
+async function restart(first: T, system: FakeProcesses, backend: BackendOptions = {}) {
+  const order: string[] = [];
+  const signal = system.signal.bind(system);
+  system.signal = (pid, s) => {
+    if (s === "SIGTERM") order.push(`SIGTERM ${pid}`);
+    signal(pid, s);
+  };
+  const second = await makeBackend(first.dir, {
+    backend: { processSystem: system, ...backend },
+    runner: (t, hooks) => {
+      order.push("session");
+      return new FakeRunner(t, hooks, { timeScale: 0.02 });
+    },
+  });
+  return { second, order };
+}
+
+const finished: T[] = [];
+afterEach(async () => {
+  vi.restoreAllMocks();
+  // The "crashed" backends, whose slow turns are still going.
+  for (const t of finished.splice(0)) await t.backend.shutdown();
+});
 
 describe("stopping sessions' processes", () => {
   it("stops a session's processes, and what they started, before a quit finishes", async () => {
     const system = new FakeProcesses(machine().map((r) => (r.pid === 102 ? { ...r, ignoresTerm: true } : r)));
     const { first } = await busyThread(system);
-    let finished = false;
-    const quit = first.backend.shutdown().then(() => (finished = true));
-    expect(finished).toBe(false);
-    await quit;
-    expect(system.signalled("SIGTERM")).toEqual([100, 101, 102]);
+    // Stopping the session ends its process, which hands its shell to launchd: only a snapshot taken
+    // before can trace the shell and its dev server to the session.
+    const stop = FakeRunner.prototype.stop;
+    vi.spyOn(FakeRunner.prototype, "stop").mockImplementation(function (this: FakeRunner) {
+      system.rows.delete(100);
+      system.rows.set(101, { ...system.rows.get(101)!, ppid: 1 });
+      return stop.call(this);
+    });
+    await first.backend.shutdown();
+    expect(system.signalled("SIGTERM")).toEqual([101, 102]);
     expect(system.signalled("SIGKILL")).toEqual([102]);
     expect([...system.rows.keys()]).toEqual([1, 5, 10, 200]);
     expect(records(first)).toEqual([]);
   });
 
   it("stops what an earlier nimis left running before resuming its thread, and tells the session and the user", async () => {
-    const { first, thread } = await busyThread(new FakeProcesses(machine()));
+    const { first, thread } = await busyThread();
+    finished.push(first);
     // nimis crashes: nothing stops the session, which keeps working.
     const system = new FakeProcesses(machine());
-    const order: string[] = [];
-    const signal = system.signal.bind(system);
-    system.signal = (pid, s) => {
-      order.push(`${s} ${pid}`);
-      signal(pid, s);
-    };
+    const open = system.hold();
     const sent = vi.spyOn(FakeRunner.prototype, "send");
-    const second = await makeBackend(first.dir, {
-      backend: { processSystem: system },
-      runner: (t, hooks) => {
-        order.push("session");
-        return new FakeRunner(t, hooks, { timeScale: 0.02 });
-      },
-    });
-    await second.backend.resumeInterrupted();
-    expect(order).toEqual(["SIGTERM 100", "SIGCONT 100", "SIGTERM 101", "SIGCONT 101", "SIGTERM 102", "SIGCONT 102", "session"]);
+    const { second, order } = await restart(first, system);
+    const resumed = second.backend.resumeInterrupted();
+    await new Promise((r) => setTimeout(r, 50));
+    // Nothing is resumed while the process table is still being read.
+    expect(order).toEqual([]);
+    open();
+    await resumed;
+    expect(order).toEqual(["SIGTERM 100", "SIGTERM 101", "SIGTERM 102", "session"]);
     expect(system.rows.has(200)).toBe(true);
-    const resumed = second.backend.getEvents(thread.id).flatMap((e) => (e.event.kind === "resumed" ? [e.event] : []));
-    expect(resumed).toMatchObject([{ leftover: true }]);
+    expect(resumedEvents(second, thread.id)).toMatchObject([{ leftover: true }]);
     const note = sent.mock.calls[0][0].text;
     expect(note.startsWith(RESUME_NUDGE)).toBe(true);
     expect(note).toContain(LEFTOVER_NOTE);
@@ -87,16 +115,59 @@ describe("stopping sessions' processes", () => {
   });
 
   it("resumes a thread without the note when its earlier session had already exited", async () => {
-    const { first, thread } = await busyThread(new FakeProcesses(machine()));
+    const { first, thread } = await busyThread();
+    finished.push(first);
     // The session's process exited with nimis; only the user's own session runs.
     const system = new FakeProcesses(machine().filter((r) => r.pid < 100 || r.pid === 200));
     const sent = vi.spyOn(FakeRunner.prototype, "send");
-    const second = await makeBackend(first.dir, { backend: { processSystem: system } });
+    const { second } = await restart(first, system);
     await second.backend.resumeInterrupted();
     expect(system.signals).toEqual([]);
-    const resumed = second.backend.getEvents(thread.id).flatMap((e) => (e.event.kind === "resumed" ? [e.event] : []));
-    expect(resumed[0]).not.toHaveProperty("leftover");
+    expect(resumedEvents(second, thread.id)[0]).not.toHaveProperty("leftover");
     expect(sent.mock.calls[0][0].text).not.toContain(LEFTOVER_NOTE);
+    await second.backend.shutdown();
+  });
+
+  it("still resumes threads when the process table can't be read, without the note", async () => {
+    const { first, thread } = await busyThread();
+    finished.push(first);
+    const system = new FakeProcesses(machine());
+    system.list = () => Promise.reject(new Error("ps failed"));
+    const { second } = await restart(first, system);
+    await second.backend.resumeInterrupted();
+    expect(resumedEvents(second, thread.id)).toHaveLength(1);
+    expect(resumedEvents(second, thread.id)[0]).not.toHaveProperty("leftover");
+    // Kept for the next start to try again.
+    expect(records(second)).toHaveLength(1);
+    await second.backend.shutdown();
+  });
+
+  it("says the session kept running when the thread isn't resumed after all", async () => {
+    const { first, thread } = await busyThread();
+    finished.push(first);
+    // Nimis can't tell where the session stopped, so it leaves the thread for the user.
+    const { second } = await restart(first, new FakeProcesses(machine()), { readTranscript: async () => ({ received: new Set(), compactedAt: null }) });
+    await second.backend.resumeInterrupted();
+    const errors = second.backend.getEvents(thread.id).flatMap((e) => (e.event.kind === "error" ? [e.event.text] : []));
+    expect(errors.at(-1)).toContain(SESSION_OUTLIVED_QUIT);
+    await second.backend.shutdown();
+  });
+
+  it("holds a session started during the sweep until the earlier session has been stopped", async () => {
+    const { first, thread } = await busyThread();
+    finished.push(first);
+    const system = new FakeProcesses(machine());
+    const open = system.hold();
+    // Resuming on launch is off, so nothing waits for the sweep but the user's message.
+    await first.backend.updateSettings({ resumeOnLaunch: false });
+    const { second, order } = await restart(first, system);
+    second.backend.sendMessage(thread.id, "carry on");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(order).toEqual([]);
+    open();
+    await waitFor(() => order.includes("session"), "the session");
+    expect(order).toEqual(["SIGTERM 100", "SIGTERM 101", "SIGTERM 102", "session"]);
+    await waitFor(() => second.statusOf(thread.id) === "idle", "the turn");
     await second.backend.shutdown();
   });
 });

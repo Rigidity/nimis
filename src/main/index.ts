@@ -442,7 +442,9 @@ function markReady(): void {
 }
 
 // `npm run relaunch` asks nimis to quit this way; quit as from the menu, so threads resume in the next one.
-process.on("SIGTERM", () => app.quit());
+// So does Ctrl-C on `npm run dev`, or a closed terminal: sessions run in process groups of their own,
+// which those signals don't reach, so nimis stops them on the way out.
+for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, () => app.quit());
 
 app.whenReady().then(async () => {
   if (!(await locked)) {

@@ -166,6 +166,34 @@ export interface AgentRunner {
 
 export type RunnerFactory = (thread: Thread, hooks: RunnerHooks) => AgentRunner;
 
+/**
+ * A runner whose session starts only once `ready` settles (when an earlier nimis's session for the
+ * thread may still be running, until it's stopped), and takes calls meanwhile, passing them on in
+ * order. Stopped before then, it never starts. `failed` hears a session that couldn't be made.
+ */
+export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner, failed: (error: Error) => void): AgentRunner {
+  let stopped = false;
+  const real: Promise<AgentRunner | null> = ready.then(
+    () => (stopped ? null : make()),
+    () => (stopped ? null : make()),
+  );
+  real.catch((err) => failed(err instanceof Error ? err : new Error(String(err))));
+  const later = (call: (runner: AgentRunner) => Promise<void> | void) => real.then((runner) => (runner ? call(runner) : undefined));
+  return {
+    send: (input, uuid, priority) => void later((r) => r.send(input, uuid, priority)).catch(() => {}),
+    interrupt: () => later((r) => r.interrupt()),
+    setPermissionMode: (mode) => later((r) => r.setPermissionMode(mode)),
+    setEffort: (effort) => later((r) => r.setEffort(effort)),
+    setModel: (model) => later((r) => r.setModel(model)),
+    stopTask: (taskId) => later((r) => r.stopTask(taskId)),
+    backgroundTask: (toolUseId) => real.then((r) => r?.backgroundTask(toolUseId) ?? false),
+    stop() {
+      stopped = true;
+      return real.then((r) => r?.stop(), () => {});
+    },
+  };
+}
+
 /** Reads what a session's transcript shows it received; nothing if the transcript can't be found. */
 export type TranscriptReader = (thread: Pick<Thread, "provider" | "sessionId" | "cwd">) => Promise<Transcript>;
 

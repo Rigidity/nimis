@@ -1,24 +1,14 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { FakeProcesses as FakeSystem, processRow } from "../test/fakeProcesses";
+import { FakeProcesses, processRow } from "../test/fakeProcesses";
 import { isAlive, tempDir, waitFor, waitForPid } from "../test/helpers";
-import {
-  parsePs,
-  type ProcessRow,
-  processesOf,
-  realProcessSystem,
-  type SessionChild,
-  SessionProcesses,
-  type SessionRecord,
-  terminate,
-} from "./sessionProcesses";
+import { parsePs, ProcessIndex, type ProcessRow, realProcessSystem, SessionProcesses, type SessionRecord, terminate } from "./sessionProcesses";
 
 const T0 = "Mon Dec 14 23:00:00 2026";
-const row = (pid: number, ppid: number, pgid: number, started = T0, command = "x") => processRow(pid, ppid, pgid, started, command);
 const BEFORE = "Mon Dec 14 22:00:00 2026";
 const LATER = "Mon Dec 14 23:05:00 2026";
-
+const row = (pid: number, ppid: number, pgid: number, started = T0, command = "x") => processRow(pid, ppid, pgid, started, command);
 
 /**
  * nimis (5, its backend 10) runs a Claude Code session (100, leading its own group) with an MCP server
@@ -30,15 +20,17 @@ const machine = () => [
   row(5, 1, 5, BEFORE, "nimis"),
   row(10, 5, 5, BEFORE, "nimis helper"),
   row(11, 5, 5, BEFORE, "nimis renderer"),
-  row(100, 10, 100, T0, "claude --output-format stream-json"),
-  row(101, 100, 101, T0, "/bin/zsh -c npm run dev"),
-  row(102, 101, 101, T0, "node vite"),
+  row(100, 10, 100, T0, "claude"),
+  row(101, 100, 101, T0, "zsh"),
+  row(102, 101, 101, T0, "node"),
   row(103, 100, 100, T0, "mcp-server"),
-  row(104, 1, 101, LATER, "node watcher"),
+  row(104, 1, 101, LATER, "node"),
   row(200, 1, 200, T0, "claude"),
 ];
 
-const pids = (rows: ProcessRow[]) => rows.map((r) => r.pid).sort((a, b) => a - b);
+const pids = (rows: Iterable<ProcessRow>) => [...rows].map((r) => r.pid).sort((a, b) => a - b);
+const session = (pid: number, started = T0, extra: Partial<SessionRecord> = {}): SessionRecord => ({ launch: "before", pid, started, threadId: "t1", provider: "claude", ...extra });
+const processesOf = (record: SessionRecord, table: ProcessRow[], self = 10) => pids(new ProcessIndex(table, self).processesOf(record));
 
 /** Keeps records in memory, as the database would. */
 const memory = (records: SessionRecord[] = []) => ({ records, load() { return this.records; }, save(r: SessionRecord[]) { this.records = r; } });
@@ -52,53 +44,72 @@ const child = (pid: number) => {
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe("parsePs", () => {
-  it("reads pids, groups, start times and commands, padding and all", () => {
-    const out = "    1     0     1 Sat Dec  5 19:24:21 2026     /sbin/launchd\n  413   1   413 Sat Dec 12 19:32:25 2026 /bin/zsh -c echo  two  spaces\n\n";
+  it("reads pids, groups, start times and executables, padding and all", () => {
+    const out = "    1     0     1 Sat Dec  5 19:24:21 2026     /sbin/launchd\n  413   1   413 Sat Dec 12 19:32:25 2026 /bin/zsh\n\n";
     expect(parsePs(out)).toEqual([
       { pid: 1, ppid: 0, pgid: 1, started: "Sat Dec 5 19:24:21 2026", command: "/sbin/launchd" },
-      { pid: 413, ppid: 1, pgid: 413, started: "Sat Dec 12 19:32:25 2026", command: "/bin/zsh -c echo  two  spaces" },
+      { pid: 413, ppid: 1, pgid: 413, started: "Sat Dec 12 19:32:25 2026", command: "/bin/zsh" },
     ]);
+  });
+
+  it("reads the real process table, this process included", async () => {
+    const me = (await realProcessSystem.list()).find((r) => r.pid === process.pid);
+    expect(me).toMatchObject({ ppid: process.ppid });
+    expect(Number.isNaN(Date.parse(me!.started))).toBe(false);
   });
 });
 
-describe("processesOf", () => {
+describe("ProcessIndex.processesOf", () => {
   it("finds a running session process, its descendants and the groups they lead, and nothing else", () => {
-    expect(pids(processesOf({ pid: 100, started: T0 }, machine(), 10))).toEqual([100, 101, 102, 103, 104]);
+    expect(processesOf(session(100), machine())).toEqual([100, 101, 102, 103, 104]);
   });
 
   it("finds nothing when the pid belongs to another process now", () => {
-    expect(processesOf({ pid: 100, started: BEFORE }, machine(), 10)).toEqual([]);
+    expect(processesOf(session(100, BEFORE), machine())).toEqual([]);
   });
 
-  it("finds what a session process that has exited left in its group, but nothing older than it", () => {
+  it("finds nothing for a session process that exited, unless what it left was recorded then", () => {
     const table = machine().filter((r) => r.pid !== 100).map((r) => (r.ppid === 100 ? { ...r, ppid: 1 } : r));
-    table.push(row(105, 1, 100, BEFORE));
-    // The shell left the group, so without the session process to trace it through, it's out of reach.
-    expect(pids(processesOf({ pid: 100, started: T0 }, table, 10))).toEqual([103]);
+    expect(processesOf(session(100), table)).toEqual([]);
+    expect(processesOf(session(100, T0, { left: [{ pid: 103, started: T0 }] }), table)).toEqual([103]);
+    // Recorded as left, but since replaced by another process with the same pid.
+    expect(processesOf(session(100, T0, { left: [{ pid: 103, started: BEFORE }] }), table)).toEqual([]);
+  });
+
+  it("never finds a process group that took the pid of a session process after it and what it left had gone", () => {
+    // The user's own job: a leader that took pid 100 and exited, leaving members in its group.
+    const table = [...machine().filter((r) => ![100, 103].includes(r.pid)), row(300, 1, 100, LATER, "make"), row(301, 300, 100, LATER, "cc")];
+    expect(processesOf(session(100, T0, { left: [{ pid: 103, started: T0 }] }), table)).toEqual([]);
   });
 
   it("never finds this process or its ancestors, even recorded as a session", () => {
-    expect(processesOf({ pid: 5, started: BEFORE }, machine(), 10)).toEqual([]);
+    expect(processesOf(session(5, BEFORE), machine())).toEqual([]);
     // A session that started a nimis: that nimis's backend is left alone, along with its parents.
     const table = [...machine(), row(300, 1, 300, T0, "claude"), row(301, 300, 301, T0, "zsh")];
-    const self = table.find((r) => r.pid === 5)!;
-    self.ppid = 301;
-    expect(processesOf({ pid: 300, started: T0 }, table, 10)).toEqual([]);
+    table.find((r) => r.pid === 5)!.ppid = 301;
+    expect(processesOf(session(300), table)).toEqual([]);
+  });
+
+  it("never finds this process or its ancestors in a group a session's descendant leads", () => {
+    // A session's shell (101) started a nimis that went on in the shell's group, handed to launchd: that
+    // nimis (110), its backend (130) and its renderer (131) are left alone.
+    const table = [...machine().filter((r) => r.pid !== 5 && r.pid !== 10 && r.pid !== 11), row(110, 1, 101, LATER, "nimis"), row(130, 110, 101, LATER, "nimis helper"), row(131, 110, 101, LATER, "nimis renderer")];
+    expect(processesOf(session(100), table, 130)).toEqual([100, 101, 102, 103, 104]);
   });
 });
 
 describe("terminate", () => {
   it("sends SIGTERM, and SIGKILL to what ignores it", async () => {
-    const system = new FakeSystem([...machine().map((r) => (r.pid === 102 ? { ...r, ignoresTerm: true } : r))]);
-    await terminate(processesOf({ pid: 100, started: T0 }, await system.list(), 10), system);
+    const system = new FakeProcesses(machine().map((r) => (r.pid === 102 ? { ...r, ignoresTerm: true } : r)));
+    await terminate(new ProcessIndex(await system.list(), 10).processesOf(session(100)), system);
     expect(system.signalled("SIGTERM")).toEqual([100, 101, 102, 103, 104]);
     expect(system.signalled("SIGKILL")).toEqual([102]);
     expect(pids(await system.list())).toEqual([1, 5, 10, 11, 200]);
   });
 
   it("doesn't kill a process whose pid was reused after SIGTERM", async () => {
-    const system = new FakeSystem(machine());
-    const targets = processesOf({ pid: 100, started: T0 }, await system.list(), 10);
+    const system = new FakeProcesses(machine());
+    const targets = new ProcessIndex(await system.list(), 10).processesOf(session(100));
     const signal = system.signal.bind(system);
     system.signal = (pid, s) => {
       signal(pid, s);
@@ -108,22 +119,67 @@ describe("terminate", () => {
     expect(system.signalled("SIGKILL")).toEqual([]);
     expect(system.rows.has(102)).toBe(true);
   });
+
+  it("carries on past a process it can't signal and a table it can't read", async () => {
+    const system = new FakeProcesses(machine().map((r) => (r.pid === 103 ? { ...r, ignoresTerm: true } : r)));
+    const targets = new ProcessIndex(await system.list(), 10).processesOf(session(100));
+    const signal = system.signal.bind(system);
+    system.signal = (pid, s) => {
+      if (pid === 101) throw Object.assign(new Error("Operation not permitted"), { code: "EPERM" });
+      signal(pid, s);
+    };
+    let reads = 0;
+    const list = system.list.bind(system);
+    system.list = () => (++reads === 1 ? Promise.reject(new Error("ps failed")) : list());
+    await terminate(targets, system);
+    expect(pids(await system.list())).toEqual([1, 5, 10, 11, 101, 200]);
+    expect(system.signalled("SIGKILL")).toEqual([103]);
+  });
+
+  it("gives up waiting by the clock, however long reading the table takes", async () => {
+    const system = new FakeProcesses(machine().map((r) => (r.pid === 102 ? { ...r, ignoresTerm: true } : r)));
+    const list = system.list.bind(system);
+    // Each read takes a second.
+    system.list = () => {
+      system.clock += 1_000;
+      return list();
+    };
+    await terminate(new ProcessIndex(await list(), 10).processesOf(session(100)), system, 2_500);
+    // About 2.5s of grace and 1s after SIGKILL, overrun by one read each (counting polls instead would take 27s).
+    expect(system.clock).toBeLessThan(6_000);
+    expect(system.signalled("SIGKILL")).toEqual([102]);
+  });
 });
 
 describe("SessionProcesses", () => {
-  it("records a session's process with its start time, and forgets it once everything it ran has exited", async () => {
-    const system = new FakeSystem(machine());
+  it("records a session's process with its start time, and forgets it once nothing in its group runs", async () => {
+    const system = new FakeProcesses(machine());
     const storage = memory();
     const processes = new SessionProcesses(storage, system, "now");
     const c = child(100);
     processes.track(c, "t1", "claude");
     await flush();
-    expect(storage.records).toEqual([{ launch: "now", pid: 100, started: T0, threadId: "t1", provider: "claude" }]);
-    // The session process exits, but its group's MCP server still runs: kept.
+    expect(storage.records).toEqual([session(100, T0, { launch: "now" })]);
+    // The session process exits, but its group's MCP server still runs: that's recorded.
     system.rows.delete(100);
     c.exit();
     await flush();
-    expect(storage.records).toHaveLength(1);
+    expect(storage.records).toEqual([session(100, T0, { launch: "now", left: [{ pid: 103, started: T0 }] })]);
+    // At the next start, only that MCP server is stopped.
+    const next = new SessionProcesses(storage, system, "next");
+    await next.sweep();
+    expect(system.signalled("SIGTERM")).toEqual([103]);
+    expect(storage.records).toEqual([]);
+  });
+
+  it("forgets a session's process once it has exited with nothing left", async () => {
+    const system = new FakeProcesses(machine());
+    const storage = memory();
+    const processes = new SessionProcesses(storage, system, "now");
+    const c = child(100);
+    processes.track(c, "t1", "claude");
+    await flush();
+    system.rows.delete(100);
     system.rows.delete(103);
     c.exit();
     await flush();
@@ -131,7 +187,7 @@ describe("SessionProcesses", () => {
   });
 
   it("stops every session's processes for a quit, including what they started that has since been handed to launchd", async () => {
-    const system = new FakeSystem(machine().map((r) => (r.pid === 102 ? { ...r, ignoresTerm: true } : r)));
+    const system = new FakeProcesses(machine().map((r) => (r.pid === 102 ? { ...r, ignoresTerm: true } : r)));
     const storage = memory();
     const processes = new SessionProcesses(storage, system, "now");
     processes.track(child(100), "t1", "claude");
@@ -140,6 +196,9 @@ describe("SessionProcesses", () => {
     system.rows.delete(100);
     system.rows.set(101, { ...system.rows.get(101)!, ppid: 1 });
     system.rows.set(103, { ...system.rows.get(103)!, ppid: 1 });
+    // And another session starts after the snapshot.
+    system.rows.set(400, row(400, 10, 400, LATER));
+    processes.track(child(400), "t2", "claude");
     await processes.stopAll(snapshot);
     expect(pids(await system.list())).toEqual([1, 5, 10, 11, 200]);
     expect(system.signalled("SIGKILL")).toEqual([102]);
@@ -147,27 +206,39 @@ describe("SessionProcesses", () => {
   });
 
   it("stops what an earlier start left running, once, and leaves this start's sessions and everyone else's be", async () => {
-    const system = new FakeSystem([...machine(), row(400, 10, 400, LATER, "claude")]);
+    const system = new FakeProcesses([...machine(), row(400, 10, 400, LATER, "claude")]);
     const storage = memory([
-      { launch: "before", pid: 100, started: T0, threadId: "t1", provider: "claude" },
+      session(100),
       // Exited, its pid since taken by the user's own session: nothing to stop.
-      { launch: "before", pid: 200, started: BEFORE, threadId: "t2", provider: "codex" },
+      session(200, BEFORE, { threadId: "t2", provider: "codex" }),
     ]);
     const processes = new SessionProcesses(storage, system, "now");
     processes.track(child(400), "t3", "claude");
+    expect(processes.awaitingSweep("t1")).toBe(true);
+    expect(processes.awaitingSweep("t3")).toBe(false);
     expect([...(await processes.sweep())]).toEqual(["t1"]);
+    expect(processes.awaitingSweep("t1")).toBe(false);
     expect(system.signalled("SIGTERM")).toEqual([100, 101, 102, 103, 104]);
     expect(pids(await system.list())).toEqual([1, 5, 10, 11, 200, 400]);
-    expect(storage.records).toEqual([{ launch: "now", pid: 400, started: LATER, threadId: "t3", provider: "claude" }]);
+    expect(storage.records).toEqual([session(400, LATER, { launch: "now", threadId: "t3" })]);
     const calls = system.listCalls;
     await processes.sweep();
     expect(system.listCalls).toBe(calls);
   });
 
+  it("keeps an earlier start's records when it can't read the process table, for the next start to try again", async () => {
+    const system = new FakeProcesses(machine());
+    system.list = () => Promise.reject(new Error("ps failed"));
+    const storage = memory([session(100)]);
+    const processes = new SessionProcesses(storage, system, "now");
+    await expect(processes.sweep()).rejects.toThrow("ps failed");
+    expect(processes.awaitingSweep("t1")).toBe(false);
+    expect(storage.records).toEqual([session(100)]);
+  });
+
   it("keeps an earlier start's records until they're dealt with, even as this start records its own", async () => {
-    const system = new FakeSystem(machine());
-    const earlier = { launch: "before", pid: 100, started: T0, threadId: "t1", provider: "claude" as const };
-    const storage = memory([earlier]);
+    const system = new FakeProcesses(machine());
+    const storage = memory([session(100)]);
     const processes = new SessionProcesses(storage, system, "now");
     processes.track(child(200), "t2", "claude");
     await flush();
@@ -175,7 +246,7 @@ describe("SessionProcesses", () => {
   });
 
   it("doesn't look at the process table when nothing was left", async () => {
-    const system = new FakeSystem(machine());
+    const system = new FakeProcesses(machine());
     const processes = new SessionProcesses(memory(), system, "now");
     expect((await processes.sweep()).size).toBe(0);
     expect(await processes.snapshot()).toEqual([]);
@@ -184,35 +255,41 @@ describe("SessionProcesses", () => {
 });
 
 describe("SessionProcesses with real processes", () => {
-  const spawned: number[] = [];
-  afterEach(() => {
-    for (const pid of spawned.splice(0)) {
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch {}
+  /** What the tests started: direct children, and others by pid and start time, so cleanup never signals a reused pid. */
+  const children: ChildProcess[] = [];
+  const others: { pid: number; started: string }[] = [];
+  const startedAt = (pid: number) => {
+    try {
+      return execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } }).trim().replace(/\s+/g, " ");
+    } catch {
+      return null;
     }
+  };
+  afterEach(() => {
+    for (const c of children.splice(0)) c.kill("SIGKILL");
+    for (const { pid, started } of others.splice(0)) if (startedAt(pid) === started) process.kill(pid, "SIGKILL");
   });
 
   /**
    * A session process, started in its own group as the runners start them, that starts a child in a
    * group of its own which ignores SIGTERM (as a shell running a dev server might). Resolves with both.
    */
-  async function session(dir: string, name: string): Promise<{ root: SessionChild & { pid: number }; grandchild: number }> {
+  async function realSession(dir: string, name: string) {
     const pidFile = join(dir, `${name}.pid`);
     const grandchild = `process.on("SIGTERM", () => {}); require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);`;
     const root = `require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(grandchild)}], { detached: true, stdio: "ignore" }); setInterval(() => {}, 1000);`;
-    const child = spawn(process.execPath, ["-e", root], { detached: true, stdio: "ignore" });
-    spawned.push(child.pid!);
+    const c = spawn(process.execPath, ["-e", root], { detached: true, stdio: "ignore" });
+    children.push(c);
     const pid = await waitForPid(pidFile);
-    spawned.push(pid);
-    return { root: child as SessionChild & { pid: number }, grandchild: pid };
+    others.push({ pid, started: startedAt(pid)! });
+    return { root: c as ChildProcess & { pid: number }, grandchild: pid };
   }
 
   it("stops a session's process and what it started on quit, but not other processes", async () => {
     const dir = tempDir();
-    const { root, grandchild } = await session(dir, "a");
+    const { root, grandchild } = await realSession(dir, "a");
     const bystander = spawn("sleep", ["30"], { stdio: "ignore" });
-    spawned.push(bystander.pid!);
+    children.push(bystander);
     const storage = memory();
     const processes = new SessionProcesses(storage, realProcessSystem, "now");
     processes.track(root, "t1", "claude");
@@ -226,14 +303,14 @@ describe("SessionProcesses with real processes", () => {
 
   it("stops at the next start what an earlier one left running", async () => {
     const dir = tempDir();
-    const earlier = await session(dir, "earlier");
+    const earlier = await realSession(dir, "earlier");
     const storage = memory();
     const before = new SessionProcesses(storage, realProcessSystem, "before");
     before.track(earlier.root, "t1", "claude");
     await waitFor(() => storage.records.length === 1, "the record");
     // The earlier nimis crashes; this one starts a session of its own before sweeping.
     const now = new SessionProcesses(storage, realProcessSystem, "now");
-    const current = await session(dir, "now");
+    const current = await realSession(dir, "now");
     now.track(current.root, "t2", "claude");
     expect([...(await now.sweep())]).toEqual(["t1"]);
     await waitFor(() => !isAlive(earlier.root.pid) && !isAlive(earlier.grandchild), "the leftover processes to exit");

@@ -259,7 +259,7 @@ export function spawnClaudeCode(options: SpawnOptions, stderr: { tail: string },
 /** The SDK's exit error, with the end of Claude Code's stderr as the SDK adds it to the processes it starts. */
 export function withStderr(error: Error, tail: string): Error {
   const text = tail.trim();
-  if (!text || !/Claude Code process exited/.test(error.message) || error.message.includes("stderr:")) return error;
+  if (!text || !/Claude Code process (exited|terminated)/.test(error.message) || error.message.includes("stderr:")) return error;
   return new Error(`${error.message}. stderr: ${text}`);
 }
 

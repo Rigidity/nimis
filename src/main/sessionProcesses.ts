@@ -5,8 +5,8 @@
 // and start time. Quitting stops every recorded process and what it started, escalating from SIGTERM
 // to SIGKILL; a quit that didn't get that far (a crash, a forced exit) leaves the records behind, and
 // the next start stops whatever of them is still running before it resumes the threads. A process is
-// only ever signalled when it's provably one of these: the recorded pid with the recorded start time,
-// a descendant of it, or a member of a process group one of them leads. Nothing else on the machine
+// only ever signalled when it's provably one of these: a recorded pid with its recorded start time, a
+// descendant of one, or a member of a process group one of them leads. Nothing else on the machine
 // (the user's own Claude Code or Codex sessions, say) can match.
 //
 // Kept free of Electron and the backend, so it can be tested with a fake process table.
@@ -22,16 +22,20 @@ export interface ProcessRow {
   ppid: number;
   pgid: number;
   started: string;
+  /** Its executable, for logs. */
   command: string;
 }
 
+/** One particular process: a pid is only that process while it has the same start time. */
+export type ProcessRef = Pick<ProcessRow, "pid" | "started">;
+
 /** A session process nimis started, as recorded. `launch` is the nimis start (see SessionProcesses.launch) it belongs to. */
-export interface SessionRecord {
+export interface SessionRecord extends ProcessRef {
   launch: string;
-  pid: number;
-  started: string;
   threadId: string;
   provider: ProviderId;
+  /** Set once the session process has exited: the members of its process group still running then. */
+  left?: ProcessRef[];
 }
 
 /** What a session's process is to the registry: a child process, which says when it exits. */
@@ -47,7 +51,8 @@ export interface ProcessSystem {
   /** Sends a signal; a process that's already gone is ignored. */
   signal(pid: number, signal: NodeJS.Signals): void;
   sleep(ms: number): Promise<void>;
-  /** This process, and the processes it must never signal (its ancestors). */
+  now(): number;
+  /** This process: it and its ancestors are never signalled. */
   self: number;
 }
 
@@ -58,13 +63,13 @@ export interface SessionStorage {
 }
 
 /** How long stopped processes get to exit on SIGTERM before they're killed. */
-export const TERM_GRACE_MS = 3_000;
+export const TERM_GRACE_MS = 2_500;
 /** How long to wait for killed processes to be gone. */
 const KILL_WAIT_MS = 1_000;
 const POLL_MS = 100;
 
 /**
- * Parses `ps -A -o pid=,ppid=,pgid=,lstart=,command=` with LC_ALL=C. lstart is
+ * Parses `ps -A -o pid=,ppid=,pgid=,lstart=,comm=` with LC_ALL=C. lstart is
  * "Sat Dec  5 19:24:21 2026"; its spacing is normalised so the same start reads the same every time.
  */
 export function parsePs(output: string): ProcessRow[] {
@@ -72,7 +77,7 @@ export function parsePs(output: string): ProcessRow[] {
   for (const line of output.split("\n")) {
     const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d{1,2}\s+\d{1,2}:\d{2}:\d{2}\s+\d{4})\s+(.*)$/.exec(line);
     if (!m) continue;
-    rows.push({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), started: m[4].replace(/\s+/g, " "), command: m[5] });
+    rows.push({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), started: m[4].replace(/\s+/g, " "), command: m[5].trim() });
   }
   return rows;
 }
@@ -81,8 +86,8 @@ function listProcesses(): Promise<ProcessRow[]> {
   return new Promise((resolve, reject) => {
     execFile(
       "ps",
-      ["-A", "-ww", "-o", "pid=,ppid=,pgid=,lstart=,command="],
-      { env: { ...process.env, LC_ALL: "C" }, maxBuffer: 64 * 1024 * 1024, timeout: 10_000 },
+      ["-A", "-o", "pid=,ppid=,pgid=,lstart=,comm="],
+      { env: { ...process.env, LC_ALL: "C" }, maxBuffer: 16 * 1024 * 1024, timeout: 10_000 },
       (err, stdout) => (err ? reject(err) : resolve(parsePs(stdout))),
     );
   });
@@ -98,89 +103,144 @@ export const realProcessSystem: ProcessSystem = {
     }
   },
   sleep: (ms) => sleep(ms, undefined, { ref: false }),
+  now: () => Date.now(),
   self: process.pid,
 };
 
-/** When a start time from `ps` was, in ms; NaN if it can't be read. */
-const startMs = (started: string) => Date.parse(started);
+const same = (row: ProcessRow | undefined, ref: ProcessRef) => row?.started === ref.started;
 
-/**
- * The processes to stop for a recorded session process, from a snapshot of the process table:
- * - It's still running (same pid, same start time): it, its descendants, and every member of a
- *   process group that it or one of its descendants leads.
- * - It's gone, and no other process has its pid: the members of the process group it led (as nimis
- *   started it), which started no earlier than it did, and theirs in the same way. A pid can't be
- *   reused while a process group of that id still has members, so these are what it left running.
- * - Another process has its pid now: nothing.
- * Never this process or its ancestors, whatever the table says.
- */
-export function processesOf(record: Pick<SessionRecord, "pid" | "started">, table: ProcessRow[], self: number): ProcessRow[] {
-  const byPid = new Map(table.map((row) => [row.pid, row]));
-  const protectedPids = new Set<number>();
-  for (let pid: number | undefined = self; pid && !protectedPids.has(pid); pid = byPid.get(pid)?.ppid) protectedPids.add(pid);
-  protectedPids.add(1);
-  const children = new Map<number, ProcessRow[]>();
-  const members = new Map<number, ProcessRow[]>();
-  for (const row of table) {
-    children.set(row.ppid, [...(children.get(row.ppid) ?? []), row]);
-    members.set(row.pgid, [...(members.get(row.pgid) ?? []), row]);
+/** A snapshot of the process table, indexed to find what a session process runs. */
+export class ProcessIndex {
+  private byPid = new Map<number, ProcessRow>();
+  private children = new Map<number, ProcessRow[]>();
+  private members = new Map<number, ProcessRow[]>();
+  /** This process, its ancestors and launchd. */
+  private protectedPids = new Set<number>([1]);
+
+  constructor(table: ProcessRow[], self: number) {
+    for (const row of table) {
+      this.byPid.set(row.pid, row);
+      push(this.children, row.ppid, row);
+      push(this.members, row.pgid, row);
+    }
+    for (let pid: number | undefined = self; pid && !this.protectedPids.has(pid); pid = this.byPid.get(pid)?.ppid) this.protectedPids.add(pid);
   }
-  // A session process that's become one of these (an agent that started this nimis, say) is left alone, with all it runs.
-  if (protectedPids.has(record.pid)) return [];
-  const found = new Map<number, ProcessRow>();
-  const pending: ProcessRow[] = [];
-  const add = (row: ProcessRow) => {
-    if (found.has(row.pid) || protectedPids.has(row.pid)) return;
-    found.set(row.pid, row);
-    pending.push(row);
-  };
-  const root = byPid.get(record.pid);
-  if (root) {
-    if (root.started !== record.started) return [];
-    add(root);
-  } else {
-    const since = startMs(record.started);
-    if (Number.isNaN(since)) return [];
-    for (const row of members.get(record.pid) ?? []) if (startMs(row.started) >= since) add(row);
+
+  /** Whether the process is still running: the same pid with the same start time. */
+  running(ref: ProcessRef): boolean {
+    return same(this.byPid.get(ref.pid), ref);
   }
-  while (pending.length) {
-    const row = pending.pop()!;
-    for (const child of children.get(row.pid) ?? []) add(child);
-    // A group it leads: whatever it started there, even what has since been handed to another parent.
-    if (row.pgid === row.pid) for (const member of members.get(row.pid) ?? []) add(member);
+
+  /**
+   * The processes to stop for a recorded session process:
+   * - It's still running: it, its descendants, and every member of a process group that it or one of
+   *   its descendants leads.
+   * - It has exited: what was recorded as left in its group then (see SessionProcesses.release), if
+   *   still running, and theirs in the same way.
+   * Never this process, its ancestors, or anything found only through them.
+   */
+  processesOf(record: SessionRecord): ProcessRow[] {
+    if (this.protectedPids.has(record.pid)) return [];
+    const starts = this.running(record) ? [record] : this.byPid.has(record.pid) ? [] : (record.left ?? []);
+    const found = new Map<number, ProcessRow>();
+    const pending: ProcessRow[] = [];
+    const add = (row: ProcessRow) => {
+      if (found.has(row.pid) || this.protectedPids.has(row.pid)) return;
+      found.set(row.pid, row);
+      pending.push(row);
+    };
+    for (const ref of starts) {
+      const row = this.byPid.get(ref.pid);
+      if (row && same(row, ref)) add(row);
+    }
+    while (pending.length) {
+      const row = pending.pop()!;
+      for (const child of this.children.get(row.pid) ?? []) add(child);
+      // A group it leads: whatever it started there, even what has since been handed to another parent,
+      // but not what this nimis started there (a nimis that a session's shell started, say).
+      if (row.pgid === row.pid) for (const member of this.members.get(row.pid) ?? []) if (!this.underProtected(member, found)) add(member);
+    }
+    return [...found.values()];
   }
-  return [...found.values()];
+
+  /** Whether the process descends from this process or an ancestor of it, short of anything already found. */
+  private underProtected(row: ProcessRow, found: Map<number, ProcessRow>): boolean {
+    const seen = new Set<number>();
+    for (let pid = row.ppid; pid > 1 && !seen.has(pid); pid = this.byPid.get(pid)?.ppid ?? 0) {
+      if (found.has(pid)) return false;
+      if (this.protectedPids.has(pid)) return true;
+      seen.add(pid);
+    }
+    return false;
+  }
+
+  /** The members of the process group a session process led, after it exited, that started no earlier than it. */
+  leftInGroup(record: ProcessRef): ProcessRef[] {
+    const since = Date.parse(record.started);
+    return (this.members.get(record.pid) ?? [])
+      .filter((row) => !this.protectedPids.has(row.pid) && Date.parse(row.started) >= since)
+      .map(({ pid, started }) => ({ pid, started }));
+  }
+
+  /** Every process found for the records, by pid. */
+  processesOfAll(records: Iterable<SessionRecord>): Map<number, ProcessRow> {
+    const targets = new Map<number, ProcessRow>();
+    for (const record of records) for (const row of this.processesOf(record)) targets.set(row.pid, row);
+    return targets;
+  }
+}
+
+function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
 }
 
 /**
  * Stops processes found by processesOf: SIGTERM, then SIGKILL for any still running after
  * `graceMs`. A process counts as the same one only with the same pid and start time, so one that
- * exits and has its pid reused meanwhile is left alone. Resolves once they're gone (or a last wait
- * after SIGKILL ran out).
+ * exits and has its pid reused meanwhile is left alone. Resolves once they're gone, or a last wait
+ * after SIGKILL ran out. A process that can't be signalled, or a table that can't be read, doesn't
+ * stop it dealing with the rest.
  */
 export async function terminate(targets: ProcessRow[], system: ProcessSystem, graceMs = TERM_GRACE_MS): Promise<void> {
   if (!targets.length) return;
-  const survivors = async (): Promise<ProcessRow[]> => {
-    const now = new Map((await system.list()).map((row) => [row.pid, row]));
-    return targets.filter((t) => now.get(t.pid)?.started === t.started);
+  const signal = (t: ProcessRow, s: NodeJS.Signals) => {
+    try {
+      system.signal(t.pid, s);
+    } catch (err) {
+      console.warn(`[nimis] Couldn't send ${s} to ${t.command} (pid ${t.pid}): ${err instanceof Error ? err.message : String(err)}`);
+    }
   };
-  // Stopped processes (a shell suspended with ^Z, say) only act on SIGTERM once continued.
-  for (const t of targets) {
-    system.signal(t.pid, "SIGTERM");
-    system.signal(t.pid, "SIGCONT");
+  let left = targets;
+  /** Drops the ones that have exited (or whose pid is another process's now). */
+  const check = async () => {
+    try {
+      const index = new ProcessIndex(await system.list(), system.self);
+      left = left.filter((t) => index.running(t));
+    } catch {
+      // Not knowing which are left, it keeps all of them.
+    }
+  };
+  /** Waits until none is left or the deadline passes. */
+  const waitUntil = async (deadline: number) => {
+    while (left.length && system.now() < deadline) {
+      await system.sleep(POLL_MS);
+      await check();
+    }
+  };
+  // The targets may come from an earlier look at the table (see SessionProcesses.snapshot).
+  await check();
+  for (const t of left) {
+    signal(t, "SIGTERM");
+    // Stopped processes (a shell suspended with ^Z, say) only act on SIGTERM once continued.
+    signal(t, "SIGCONT");
   }
-  let left = await survivors();
-  for (let waited = 0; left.length && waited < graceMs; waited += POLL_MS) {
-    await system.sleep(POLL_MS);
-    left = await survivors();
-  }
+  await waitUntil(system.now() + graceMs);
   if (!left.length) return;
-  for (const t of left) system.signal(t.pid, "SIGKILL");
-  for (let waited = 0; left.length && waited < KILL_WAIT_MS; waited += POLL_MS) {
-    await system.sleep(POLL_MS);
-    left = await survivors();
-  }
-  if (left.length) console.warn(`[nimis] Processes still running after SIGKILL: ${left.map((t) => t.pid).join(", ")}`);
+  for (const t of left) signal(t, "SIGKILL");
+  await waitUntil(system.now() + KILL_WAIT_MS);
+  if (left.length) console.warn(`[nimis] Processes still running after SIGKILL: ${left.map((t) => `${t.command} (pid ${t.pid})`).join(", ")}`);
 }
 
 /** The session processes of one nimis start, and the leftovers of earlier ones. */
@@ -192,6 +252,7 @@ export class SessionProcesses {
   /** Start times being looked up for processes just started, so stopping waits for their records. */
   private recording = new Set<Promise<void>>();
   private sweeping: Promise<Set<string>> | null = null;
+  private swept = false;
 
   constructor(
     private storage: SessionStorage,
@@ -202,7 +263,7 @@ export class SessionProcesses {
     this.inherited = storage.load().filter((r) => r.launch !== launch);
   }
 
-  /** Records a session's process as it starts. Forgets it once it and everything it started have exited. */
+  /** Records a session's process as it starts. Forgets it once it and everything in its group have exited. */
   track(child: SessionChild, threadId: string, provider: ProviderId): void {
     const pid = child.pid;
     if (pid === undefined) return;
@@ -216,7 +277,7 @@ export class SessionProcesses {
         this.live.set(pid, { launch: this.launch, pid, started: row.started, threadId, provider });
         this.save();
       })
-      .catch((err) => console.warn(`[nimis] Couldn't record session process ${pid}: ${err instanceof Error ? err.message : String(err)}`))
+      .catch((err) => console.warn(`[nimis] Couldn't record session process ${pid}: ${errorText(err)}`))
       .finally(() => this.recording.delete(recorded));
     this.recording.add(recorded);
     child.once("exit", () => {
@@ -225,17 +286,23 @@ export class SessionProcesses {
     });
   }
 
-  /** A session's process exited: forgets it unless it left something running, which a stop or the next start deals with. */
+  /**
+   * A session's process exited. Its record is forgotten, unless members of its process group still
+   * run (its pid can't be reused until they've gone, so they're its own): those are recorded by pid
+   * and start time for a stop or the next start to deal with.
+   */
   private async release(pid: number): Promise<void> {
     const record = this.live.get(pid);
     if (!record) return;
+    let left: ProcessRef[];
     try {
-      if (processesOf(record, await this.system.list(), this.system.self).length) return;
+      left = new ProcessIndex(await this.system.list(), this.system.self).leftInGroup(record);
     } catch {
       return;
     }
     if (this.live.get(pid) !== record) return;
-    this.live.delete(pid);
+    if (left.length) this.live.set(pid, { ...record, left });
+    else this.live.delete(pid);
     this.save();
   }
 
@@ -243,40 +310,43 @@ export class SessionProcesses {
     try {
       this.storage.save([...this.inherited, ...this.live.values()]);
     } catch (err) {
-      console.warn(`[nimis] Couldn't save the session processes: ${err instanceof Error ? err.message : String(err)}`);
+      console.warn(`[nimis] Couldn't save the session processes: ${errorText(err)}`);
     }
+  }
+
+  /** Whether a session for the thread should wait for sweep() before it starts: an earlier start's may still run. */
+  awaitingSweep(threadId: string): boolean {
+    return !this.swept && this.inherited.some((r) => r.threadId === threadId);
   }
 
   /**
    * Stops what earlier nimis starts left running (see the top of this file), once. Resolves with the
    * threads that had a session still running. Without records it's done at once, without looking at
-   * the process table.
+   * the process table. If it fails, the records are kept for the next start to try again.
    */
   sweep(): Promise<Set<string>> {
-    return (this.sweeping ??= this.sweepOnce());
+    return (this.sweeping ??= this.sweepOnce().finally(() => (this.swept = true)));
   }
 
   private async sweepOnce(): Promise<Set<string>> {
     const stopped = new Set<string>();
     if (!this.inherited.length) return stopped;
-    const table = await this.system.list();
+    const index = new ProcessIndex(await this.system.list(), this.system.self);
     const targets = new Map<number, ProcessRow>();
     for (const record of this.inherited) {
-      const found = processesOf(record, table, this.system.self);
+      const found = index.processesOf(record);
       // Only a session process still running had its session working; what a gone one left is cleaned up quietly.
-      if (found.some((row) => row.pid === record.pid)) stopped.add(record.threadId);
-      if (found.length) console.warn(`[nimis] Stopping ${found.length} process(es) left running by thread ${record.threadId}'s ${record.provider} session from an earlier Nimis (pid ${record.pid}).`);
+      if (index.running(record) && found.length) stopped.add(record.threadId);
+      if (found.length) {
+        const names = [...new Set(found.map((row) => row.command.split("/").at(-1)))].join(", ");
+        console.warn(`[nimis] Stopping ${found.length} process(es) (${names}) left running by thread ${record.threadId}'s ${record.provider} session from an earlier Nimis.`);
+      }
       for (const row of found) targets.set(row.pid, row);
     }
     await terminate([...targets.values()], this.system);
     this.inherited = [];
     this.save();
     return stopped;
-  }
-
-  /** Whether anything is recorded for this start, or being recorded. */
-  get tracking(): boolean {
-    return this.live.size > 0 || this.recording.size > 0;
   }
 
   /**
@@ -286,10 +356,7 @@ export class SessionProcesses {
   async snapshot(): Promise<ProcessRow[]> {
     await Promise.all([...this.recording]);
     if (!this.live.size) return [];
-    const table = await this.system.list();
-    const targets = new Map<number, ProcessRow>();
-    for (const record of this.live.values()) for (const row of processesOf(record, table, this.system.self)) targets.set(row.pid, row);
-    return [...targets.values()];
+    return [...new ProcessIndex(await this.system.list(), this.system.self).processesOfAll(this.live.values()).values()];
   }
 
   /**
@@ -300,11 +367,16 @@ export class SessionProcesses {
     await Promise.all([...this.recording]);
     const targets = new Map(snapshot.map((row) => [row.pid, row]));
     if (this.live.size) {
-      const table = await this.system.list();
-      for (const record of this.live.values()) for (const row of processesOf(record, table, this.system.self)) targets.set(row.pid, row);
+      try {
+        for (const [pid, row] of new ProcessIndex(await this.system.list(), this.system.self).processesOfAll(this.live.values())) targets.set(pid, row);
+      } catch (err) {
+        console.warn(`[nimis] Couldn't list the sessions' processes: ${errorText(err)}`);
+      }
     }
     await terminate([...targets.values()], this.system, graceMs);
     this.live.clear();
     this.save();
   }
 }
+
+const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));

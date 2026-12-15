@@ -138,7 +138,7 @@ import { Beads, beadEdit, taskDigest, type BeadChange } from "./beads";
 import { COMPLETE_WORKER_TOOL, isScheduleMutation, nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import type { PromptTemplate, TemplateInput } from "@shared/templates";
-import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, type ProviderUsage, type TaskEvent, type TaskType, MIN_VIEWPORT_WIDTH } from "@shared/types";
+import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, type ProviderUsage, SESSION_OUTLIVED_QUIT, type TaskEvent, type TaskType, MIN_VIEWPORT_WIDTH } from "@shared/types";
 import { type Awaitable, type BrowserHost, browserPartition } from "./browser";
 import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
@@ -147,7 +147,7 @@ import { ChangeTracker } from "./changes";
 import type { AttentionReason, ChangeSection, ChangeTotals, DiskWorktree, PrStatus, ProviderStatus, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
 import { checkAnswers, DISMISSED_BY_THREAD, questionsIn, type QuestionAnswers } from "@shared/questions";
-import type { AgentEvent, AgentRecord, AgentRunner, ApprovalDecision, RunnerFactory, SafetyCheck, TranscriptReader } from "./runner";
+import { type AgentEvent, type AgentRecord, type AgentRunner, type ApprovalDecision, deferredRunner, type RunnerFactory, type RunnerHooks, type SafetyCheck, type TranscriptReader } from "./runner";
 import { createRunner as providerRunner, ProviderTitler, readTranscript } from "./providers";
 import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProviders, isProviderId, modelFits, modelLabel, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import type { RelaunchTarget, Relauncher } from "./relaunch";
@@ -286,8 +286,6 @@ const OWN_TURN_WAIT_MS = 30_000;
 
 const QUIT_MID_TURN = "Nimis quit during this turn.";
 const QUIT_WITH_TASKS = "Nimis quit while this thread's background tasks were running, which ended them.";
-/** Added when the session outlived that quit: it kept working until the next start stopped it (see SessionProcesses.sweep). */
-const STILL_RUNNING = "Its session kept running after Nimis quit, until Nimis stopped it on starting again.";
 const QUIT_MID_COMPACT = "Nimis quit while the conversation was being compacted. Compact it again if it didn't finish.";
 /**
  * How many times in a row a thread is resumed after a restart only for background tasks the restart
@@ -1212,7 +1210,7 @@ export class Backend {
   /** What a thread waiting to be resumed says it was cut off by, if it's not resumed after all. */
   private quitNote(threadId: string): string {
     const note = this.resumes.get(threadId)?.lost?.turnEnded ? QUIT_WITH_TASKS : QUIT_MID_TURN;
-    return this.stillRunning.has(threadId) ? `${note} ${STILL_RUNNING}` : note;
+    return this.stillRunning.has(threadId) ? `${note} ${SESSION_OUTLIVED_QUIT}` : note;
   }
 
   /** The thread is no longer waiting to be resumed. */
@@ -3595,7 +3593,7 @@ export class Backend {
       // A home set up before nimis told the assistant how to work has the old briefing, which said less.
       if (thread.assistant) refreshBriefing(thread.cwd);
       const goal = this.goals.worker(threadId) ? this.goals.current : null;
-      const created: AgentRunner = (runner = this.createRunner(thread, {
+      const hooks: RunnerHooks = {
         onEvent: (event) => {
           if (!thread.assistant || this.runners.get(threadId) === created) this.onAgentEvent(threadId, event);
         },
@@ -3643,7 +3641,11 @@ export class Backend {
             this.update(threadId, { status: "idle" });
           }
         },
-      }));
+      };
+      // An earlier nimis's session for the thread may still be running until the startup sweep has stopped it.
+      const created: AgentRunner = (runner = this.processes.awaitingSweep(threadId)
+        ? deferredRunner(this.leftovers, () => this.createRunner(thread, hooks), (error) => hooks.onExit(error))
+        : this.createRunner(thread, hooks));
       if (goal) this.inspectionOnly.add(created);
       this.runners.set(threadId, created);
     }
@@ -5607,22 +5609,18 @@ export class Backend {
   /**
    * Stops every session for the quit, then whatever their processes still run (Claude Code closes its
    * process only a while after its session, and neither it nor Codex stops everything it started),
-   * escalating to SIGKILL. Sessions are stopped at once when no process was recorded (the fake agent).
+   * escalating to SIGKILL.
    */
   private async stopSessions(): Promise<void> {
     // Taken first: once a session's process has exited, what it started can't be traced to it.
-    const snapshot = this.processes.tracking
-      ? await this.processes.snapshot().catch((err) => {
-          console.warn(`[nimis] Couldn't list the sessions' processes: ${errorMessage(err)}`);
-          return [];
-        })
-      : [];
+    const snapshot = await this.processes.snapshot().catch((err) => {
+      console.warn(`[nimis] Couldn't list the sessions' processes: ${errorMessage(err)}`);
+      return [];
+    });
     const stopped = Promise.all(
       [...this.runners.keys()].map((id) => this.stopRunner(id).catch((err) => console.warn(`[nimis] Couldn't stop thread ${id}'s session: ${errorMessage(err)}`))),
     );
-    let timer: NodeJS.Timeout | undefined;
-    await Promise.race([stopped, new Promise((resolve) => (timer = setTimeout(resolve, SESSION_STOP_GRACE_MS)))]);
-    clearTimeout(timer);
+    await Promise.race([stopped, sleep(SESSION_STOP_GRACE_MS, undefined, { ref: false })]);
     await this.processes.stopAll(snapshot).catch((err) => console.warn(`[nimis] Couldn't stop the sessions' processes: ${errorMessage(err)}`));
   }
 

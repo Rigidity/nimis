@@ -507,6 +507,9 @@ export function parseSnoozeLength(text: string): number | null {
  * A background task (a command run with `run_in_background`, a background sub-agent, a workflow…) that
  * a thread's session was running when nimis quit, which ended it.
  */
+/** Said when a session outlived a restart: it kept working unseen until the next nimis stopped it (see sessionProcesses.ts). */
+export const SESSION_OUTLIVED_QUIT = "Its session kept running after Nimis quit, until Nimis stopped it on starting again.";
+
 export interface LostTask {
   /** The session's id for the task. */
   id: string;
