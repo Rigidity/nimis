@@ -25,14 +25,21 @@ const change = z.discriminatedUnion("action", [
 const schema = z.strictObject({
   revision: z.int().nonnegative(),
   items: z.array(z.strictObject({ id, note: note.nullable(), hash: z.string().optional() })),
-  /** Commitments the user deleted, newest last, so the assistant can't record them again by id. */
-  cancelled: z.array(id).optional(),
 });
 type Saved = z.infer<typeof schema>;
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const key = (project: string) => "assistantMemory:" + project;
 const MAX_CHARS = 32000;
 const MAX_CANCELLED = 100;
+/**
+ * Commitments the user deleted, newest last, so the assistant can't record them again by id. Kept
+ * apart from the notes so they don't use the budget the user sees.
+ */
+const cancelledKey = (project: string) => "assistantMemoryCancelled:" + project;
+function cancelled(store: Store, project: string): string[] {
+  const result = z.array(id).safeParse(store.getValue(cancelledKey(project)) ?? []);
+  return result.success ? result.data : [];
+}
 /** A short fingerprint of a note, so an assistant update can tell the user changed it since. */
 const noteRevision = (value: unknown) => digest(value).slice(0, 12);
 
@@ -150,8 +157,10 @@ export function changeMemory(store: Store, version: string, input: MemoryChange)
     const { projectId, threadId } = edit.note;
     const project = projectId && store.getProject(projectId);
     const thread = threadId && store.getThread(threadId);
+    // A deleted conversation can stay linked, so the user can still correct its note.
+    const kept = threadId && !thread && threadId === previous?.note?.threadId;
     if ((projectId && (!project || project.assistant)) ||
-        (threadId && (!thread || (!thread.assistant && thread.projectId !== projectId)))) {
+        (threadId && !kept && (!thread || (!thread.assistant && thread.projectId !== projectId)))) {
       throw new Error("Choose a current project and matching conversation.");
     }
     saved.items.unshift({ id: edit.id ?? randomUUID(), note: edit.note, hash: text === undefined ? previous?.hash : digest(text) });
@@ -160,7 +169,7 @@ export function changeMemory(store: Store, version: string, input: MemoryChange)
   } else if (entry?.source) {
     saved.items.unshift({ id: entry.id, note: null, hash: text === undefined ? previous?.hash : digest(text) });
   } else if (entry?.note?.category === "Commitments") {
-    saved.cancelled = [...(saved.cancelled ?? []).filter(c => c !== entry.id), entry.id].slice(-MAX_CANCELLED);
+    store.setSetting(cancelledKey(assistant.projectId), [...cancelled(store, assistant.projectId).filter(c => c !== entry.id), entry.id].slice(-MAX_CANCELLED));
   }
   persist(store, assistant.projectId, saved, "Memory is full. Shorten the note or remove another entry.");
   return buildMemory(assistant.id, saved, scan);
@@ -179,12 +188,14 @@ export function recordCommitment(store: Store, caller: string, input: { id?: str
   const saved = read(store, assistant.projectId);
   const previous = input.id === undefined ? undefined : saved.items.find(i => i.id === input.id);
   if (input.id !== undefined) {
-    if (saved.cancelled?.includes(input.id)) throw new Error("The user cancelled this commitment. Don't record it again unless they ask you to.");
+    if (cancelled(store, assistant.projectId).includes(input.id)) throw new Error("The user cancelled this commitment. Don't record it again unless they ask you to.");
     if (!previous?.note || previous.hash || previous.note.category !== "Commitments") {
       throw new Error("This commitment no longer exists or isn't a commitment. The user may have removed it: ask them before recording it again.");
     }
+    if (input.revision === undefined) throw new Error("Pass the commitment's revision from memory, or from your last record_commitment result for it.");
+    // Without the current revision, so the assistant can't simply retry over a user's correction.
     if (input.revision !== noteRevision(previous.note)) {
-      throw new Error(`The user changed this commitment since you read it. Current: ${JSON.stringify({ revision: noteRevision(previous.note), note: previous.note })}. Respect their change, and ask them before changing it.`);
+      throw new Error("This commitment changed since that revision. If your own record_commitment call changed it this turn, use the revision it returned. Otherwise the user changed it: leave it as it is and ask them; memory with their change comes with the next message.");
     }
   } else {
     if (input.text === undefined) throw new Error("Describe the new commitment in text.");

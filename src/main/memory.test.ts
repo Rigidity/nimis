@@ -196,13 +196,15 @@ it("lets only the assistant record commitments and flags them stale against live
   expect(context).toMatch(/"stale":"Its conversation is idle, not running\."/);
 
   // An update needs the revision it read, so a correction the user made meanwhile survives.
-  expect(await text(a.id, { id, text: "Fix it", state: "done", next: "x" })).toMatch(/user changed this commitment/);
+  expect(await text(a.id, { id, text: "Fix it", state: "done", next: "x" })).toMatch(/Pass the commitment's revision/);
   const corrected = { ...entry.note!, text: "Fix the parser and the lexer", state: "blocked" as const };
   backend.changeAssistantMemory(backend.getAssistantMemory().version, { action: "save", id, note: corrected });
   const stale = await text(a.id, { id, revision, state: "running", next: "Worker is testing" });
-  expect(stale).toMatch(/user changed this commitment/);
+  expect(stale).toMatch(/changed since that revision/);
+  // The error leaves out the current revision, so the assistant can't retry straight over the user.
+  expect(stale).not.toMatch(/[\da-f]{12}/);
   expect(backend.getAssistantMemory().entries.find(e => e.id === id)?.note).toEqual(corrected);
-  revision = stale.match(/"revision":"(\w+)"/)![1];
+  revision = memoryContext(store, a.projectId).match(new RegExp(`"id":"${id}","revision":"(\\w+)"`))![1];
 
   // Waiting for the user's decision matches an idle thread. Leaving out text keeps the user's.
   [, , revision] = (await text(a.id, { id, revision, state: "waiting", next: "User picks an approach" })).match(/commitment (\S+), revision (\S+)\./)!;
@@ -212,10 +214,16 @@ it("lets only the assistant record commitments and flags them stale against live
 
   await backend.settleThread(worker.id);
   expect(memoryContext(store, a.projectId)).toContain("Its conversation is settled.");
+  expect(memoryContext(store, a.projectId)).toContain(`"conversation":{"status":"idle","settled":true}`);
   await backend.deleteThread(worker.id, false);
   context = memoryContext(store, a.projectId);
   expect(context).toContain(`"conversation":"missing"`);
   expect(context).toContain("Its conversation no longer exists.");
+  // The user can still correct it with the deleted conversation linked, but not link a new missing one.
+  const orphan = backend.getAssistantMemory().entries.find(e => e.id === id)!.note!;
+  backend.changeAssistantMemory(backend.getAssistantMemory().version, { action: "save", id, note: { ...orphan, state: "blocked" } });
+  expect(() => backend.changeAssistantMemory(backend.getAssistantMemory().version, { action: "save", id: null, note: { ...orphan } })).toThrow(/matching conversation/);
+  revision = memoryContext(store, a.projectId).match(new RegExp(`"id":"${id}","revision":"(\\w+)"`))![1];
 
   // Done never goes stale, and the user's other notes are untouched.
   await text(a.id, { id, revision, state: "done", next: "PR #1 merged" });
@@ -252,5 +260,21 @@ it("caps commitments, invalidates open dialogs and updates notes saved before co
   expect(await text({ text: "One more", state: "running", next: "x" })).toMatch(/at most 50/);
   const latest = memoryContext(store, a.projectId).match(/"id":"old","revision":"(\w+)"/)![1];
   expect(await text({ id: "old", revision: latest, state: "done", next: "Shipped and announced" })).toMatch(/Recorded/);
+  // Like a user's edit, the update moves to the top.
+  expect(backend.getAssistantMemory().entries[0].id).toBe("old");
+  backend.shutdown();
+});
+
+it("keeps the newest 100 cancelled commitments", async () => {
+  const { backend, store } = await makeBackend(tempDir());
+  const a = await backend.createAssistant({});
+  const cancelled = Array.from({ length: 100 }, (_, i) => `gone-${i}`);
+  const promise = { category: "Commitments" as const, text: "Promise", projectId: null, threadId: null, when: "", why: "" };
+  store.setSetting("assistantMemory:" + a.projectId, { revision: 1, items: [{ id: "last", note: promise }] });
+  store.setSetting("assistantMemoryCancelled:" + a.projectId, cancelled);
+  backend.changeAssistantMemory(backend.getAssistantMemory().version, { action: "delete", id: "last" });
+  expect(store.getValue("assistantMemoryCancelled:" + a.projectId)).toEqual([...cancelled.slice(1), "last"]);
+  // Out of the notes, so it doesn't use the budget the user sees.
+  expect(store.getValue("assistantMemory:" + a.projectId)).toEqual({ revision: 2, items: [] });
   backend.shutdown();
 });

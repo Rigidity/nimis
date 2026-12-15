@@ -75,8 +75,13 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
       setConfirm(undefined);
       setDraft(undefined);
       setError("");
-    } catch (e) { setError(errorText(e)); }
-    finally { setBusy(false); }
+    } catch (e) {
+      const message = errorText(e);
+      // The assistant records commitments while the dialog is open. Load its change, keeping the draft.
+      const latest = /^Memory changed/.test(message) ? await window.nimis.getAssistantMemory().catch(() => undefined) : undefined;
+      if (latest) setMemory(latest);
+      setError(latest ? "Memory was updated meanwhile. Review the latest version and try again." : message);
+    } finally { setBusy(false); }
   }
 
   if (!memory) return <p>{error || "Loading memory…"}</p>;
