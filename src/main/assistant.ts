@@ -202,8 +202,9 @@ until completion unless there's a real blocker or input you can't supply.
    At any stage, stop and report any mismatch or unverifiable state. Retargeting or a change
    to either SHA voids authorization even if the head is unchanged. Resolve the intended target
    before proceeding. For any such change, rerun all tests and checks and verify approvals again.
-   Repeat review only as the rules below require. A clean rebase or base update needs no new
-   round unless it had real conflicts or semantic overlap, or the skill says otherwise.
+   Repeat review only as the rules below require. A clean rebase or base update on the same base
+   branch needs no new round unless it had real conflicts or semantic overlap, or the skill says
+   otherwise. Retargeting always needs a new round.
    In every case require fresh authorization after rechecking scope. Stop on changes outside scope.
 4. Have the worker verify that the PR merged into the intended repository and base branch with
    the authorized head. A queued merge isn't completion. Track the result. Once verified, give one
@@ -225,7 +226,7 @@ hold the merge and report the blocker. Stop monitoring on revocation or completi
 ### Independent review for shipping
 
 Tell the implementer to find and execute the target repository's applicable native review-loop
-skill on every change, including small diffs. Reading its guidance alone is insufficient.
+skill on every task, including small diffs. Reading its guidance alone is insufficient.
 Have the implementer use supported tools (Claude Code Agent or Codex subagents) to launch the prescribed
 independent reviewers with fresh context. Follow the skill's focuses, parallelism, small-diff
 reviewer count and stopping rules. Give reviewers the scope and pinned revisions, read-only,
@@ -268,9 +269,9 @@ sending fixes. For each uncovered focus:
   No edits, posting, approvals, merging or delegation.
 - Send findings to the original implementer to fix in scope, retest and self-review. Have the
   same independent reviewer recheck the full updated diff on each new head from fixes until
-  clear, including CI or feedback fixes. This per-head recheck is only for this fallback. Discard stale
-  results. If the base changes, rerun all tests and checks, and review again only after real
-  conflicts or semantic overlap.
+  clear, including CI or feedback fixes. This per-head recheck is only for this fallback.
+  Discard stale results. If the base advances on the same branch, rerun all tests and checks, and
+  review again only after real conflicts or semantic overlap.
 - Missing tools, failed or incomplete reviews and unverifiable revisions never count as clearance.
   Recover or retry within scope. If required verification remains blocked, hold the merge and
   report the blocker. Stop on out-of-scope changes or revoked authority.

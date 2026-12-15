@@ -412,7 +412,7 @@ describe("assistant goals", () => {
       access: { permissionMode: "default", publishing: "deliver", target: "acme/demo" } });
     await waitFor(() => sends.length === 3, "worker");
     const { hooks, prompt } = workers.get(sends[2])!;
-    for (const rule of ["independent review", "Never self-approve", "live base SHA", "tested head SHA", "required approvals", "protections intact", "server-enforced head SHA", "goal_delivery_status", "review-loop skill", "missing, unsupported, failed, incomplete or self-review only", "Security, authentication, migrations and financial logic always need independent review", "later fix or conflict resolution touching them", "stopping rules decide when review is done", "clean rebase or base update needs no new round", "final round's SHAs and stop reason"]) {
+    for (const rule of ["independent review", "Never self-approve", "live base SHA", "tested head SHA", "required approvals", "protections intact", "server-enforced head SHA", "goal_delivery_status", "review-loop skill", "missing, unsupported, failed, incomplete or self-review only", "Security, authentication, migrations and financial logic always need independent review", "later fix or conflict resolution touching them", "stopping rules decide when review is done", "clean rebase or base update needs no new round", "final round's SHAs and stop reason", "whether independent fresh-context reviewers ran"]) {
       expect(hooks.goalInstructions).toContain(rule);
       expect(prompt).toContain(rule);
     }

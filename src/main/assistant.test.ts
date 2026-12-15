@@ -46,7 +46,7 @@ describe("assistant shipping instructions", () => {
 
   it("assigns the native loop to the implementer on both providers, even for small changes", () => {
     expect(shipping).toContain("Give the implementer the native review instructions below up front and on handoff");
-    expect(shipping).toContain("find and execute the target repository's applicable native review-loop skill on every change");
+    expect(shipping).toContain("find and execute the target repository's applicable native review-loop skill on every task, including small diffs");
     expect(shipping).toContain("Claude Code Agent or Codex subagents) to launch the prescribed independent reviewers with fresh context");
     expect(shipping).toContain("small-diff reviewer count and stopping rules");
     expect(shipping).toContain("verify findings, fix confirmed issues in scope and retest");
@@ -57,7 +57,7 @@ describe("assistant shipping instructions", () => {
     expect(shipping).toContain("The skill's rounds, focuses and stopping rules decide when review is done");
     expect(shipping).toContain("Don't ask for extra rounds after it stops cleanly");
     expect(shipping).toContain("Fixes after its final round, including CI and feedback fixes, don't reopen review when the skill allows them");
-    expect(shipping).toContain("A clean rebase or base update needs no new round unless it had real conflicts or semantic overlap, or the skill says otherwise");
+    expect(shipping).toContain("A clean rebase or base update on the same base branch needs no new round unless it had real conflicts or semantic overlap, or the skill says otherwise. Retargeting always needs a new round");
     expect(shipping).toContain("This per-head recheck is only for this fallback");
     expect(shipping).toContain("A fix or conflict resolution touching security, authentication, migrations or financial logic always needs independent review of the new head");
     expect(shipping).not.toContain("obtain independent re-review of the full updated diff after fixes");
@@ -92,7 +92,7 @@ describe("assistant shipping instructions", () => {
     expect(shipping).toContain("Start a separate reviewer thread in a clean worktree");
     expect(shipping).toContain("check out that exact head and examine the full diff against the base and the user's scope");
     expect(shipping).toContain("explicit clearance with both commit SHAs");
-    expect(shipping).toContain("Discard stale results. If the base changes, rerun all tests and checks, and review again only after real conflicts or semantic overlap");
+    expect(shipping).toContain("Discard stale results. If the base advances on the same branch, rerun all tests and checks, and review again only after real conflicts or semantic overlap");
     expect(instructions).toContain("Rerun all tests and checks for a changed base");
     expect(shipping).toContain("No edits, posting, approvals, merging or delegation");
     expect(shipping).toContain("Send findings to the original implementer to fix in scope, retest and self-review");
