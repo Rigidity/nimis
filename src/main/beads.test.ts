@@ -25,10 +25,14 @@ async function fixture() {
 [ "$BEADS_DIR" -ef "$PWD/.beads" ] && [ -z "$BD_DB" ] || exit 9
 echo "$@" >> "${log}"
 case "$1" in
-ready|show|list) echo '[{"id":"app-1","title":"First","status":"open","dependencies":[{"id":"app-2","dependency_type":"blocks"}]},{"id":"app-2","title":"Second","status":"open"}]' ;;
+ready) echo '[{"id":"app-1.1","title":"Child","status":"open","dependencies":[{"issue_id":"app-1.1","depends_on_id":"app-1","type":"parent-child"}]}]' ;;
+show|list) echo '[{"id":"app-1","title":"First","status":"open","dependencies":[{"id":"app-2","dependency_type":"blocks"}]},{"id":"app-2","title":"Second","status":"open"}]' ;;
 blocked) echo '[{"id":"app-1","title":"First","status":"open","blocked_by":["app-2"]}]' ;;
 create) echo '{"id":"app-3","title":"Third","status":"open"}' ;;
-update|close|dep) echo '{"ok":true}' ;;
+update|close)
+  if [ "$2" = app-2 ]; then echo '{"error":"already claimed"}' ; exit 1; fi
+  echo '[{"id":"app-1","title":"First","status":"in_progress"}]' ;;
+dep) echo '{"status":"added","issue_id":"app-1","depends_on_id":"app-2"}' ;;
 *) exit 1 ;;
 esac`, { mode: 0o755 });
   return { backend, thread, tools, enable, init, install, root, commands: () => readFileSync(log, "utf8") };
@@ -47,7 +51,7 @@ it("defaults off, diagnoses setup, limits read access and rechecks stale tools",
   t.init();
   await expect(ready()).rejects.toThrow(/find bd/);
   t.install();
-  expect(await ready()).toHaveLength(2);
+  expect(await ready()).toMatchObject([{ id: "app-1.1", dependencies: [{ id: "app-1", dependency_type: "parent-child" }] }]);
   expect(await t.backend.listBeads(t.thread.id, "blocked")).toMatchObject([{ blocked_by: ["app-2"] }]);
   expect(t.commands()).toContain("ready --limit=50 --json --readonly");
   await t.backend.linkBead(t.thread.id, "app-1");
@@ -80,6 +84,10 @@ it("binds worktree calls to the project, claims for the caller and preserves edg
   expect((await nimisMcp(t.backend, t.thread.id, true).call("change_bead", { change: claim })).isError).toBe(true);
   expect((await t.tools.call("change_bead", { change: claim }, { signal: AbortSignal.abort() })).isError).toBe(true);
   expect((await mutate(claim)).isError).toBeFalsy();
+  expect(t.backend.getThread(t.thread.id)?.beadId).toBe("app-1");
+  const conflict = await mutate({ action: "claim", id: "app-2" });
+  expect(conflict.isError).toBe(true);
+  expect(conflict.content[0].text).toContain("already claimed");
   expect(t.backend.getThread(t.thread.id)?.beadId).toBe("app-1");
   expect(t.commands()).toContain("update app-1 --claim --actor=nimis-" + t.thread.id);
   for (const action of ["add", "remove"]) {

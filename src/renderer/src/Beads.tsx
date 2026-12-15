@@ -69,7 +69,7 @@ function TaskList({ thread }: { thread: Thread }) {
                   {task.id} · {task.status}{task.priority != null && ` · P${task.priority}`}{task.assignee && ` · ${task.assignee}`}
                   {!!task.blocked_by?.length && <div>Blocked by {task.blocked_by.join(", ")}</div>}
                   {task.dependencies?.filter(d => d.dependency_type === "blocks").map(d =>
-                    <div key={d.id}>Depends on {d.id} · {d.status}</div>)}
+                    <div key={d.id}>Depends on {d.id}{d.status && ` · ${d.status}`}</div>)}
                 </div>
               </div>
               {thread.beadId !== task.id && <Button size="xs" variant="outline" disabled={saving} onClick={() => link(task.id)}>

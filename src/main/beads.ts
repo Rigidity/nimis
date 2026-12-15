@@ -9,11 +9,18 @@ import type { DefineTool } from "./mcp";
 const execute = promisify(execFile);
 const id = z.string().max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]*-[a-zA-Z0-9]+(?:\.\d+)*$/);
 const query = z.enum(["ready", "blocked", "linked"]);
+// Ready returns raw edges. Show embeds the related task instead.
+const dependency = z.union([
+  z.object({ depends_on_id: z.string(), type: z.string() }).transform(edge => ({
+    id: edge.depends_on_id, dependency_type: edge.type, status: undefined,
+  })),
+  z.object({ id: z.string(), dependency_type: z.string(), status: z.string().optional() }),
+]);
 const issue = z.object({
   id, title: z.string(), status: z.string(), priority: z.number().optional(),
   assignee: z.string().optional(), description: z.string().optional(),
   blocked_by: z.array(z.string()).nullish(),
-  dependencies: z.array(z.object({ id: z.string(), dependency_type: z.string().optional(), status: z.string().optional() })).nullish(),
+  dependencies: z.array(dependency).nullish(),
 });
 const change = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("create"), title: z.string().trim().min(1).max(300) }),
@@ -73,9 +80,16 @@ export class Beads {
         cwd: project.path, env: { ...env, BEADS_DIR: dir }, signal, timeout: 15000, maxBuffer: 2_000_000,
       }));
     } catch (error) {
-      const err = error as { code?: string; stderr?: string; killed?: boolean };
+      const err = error as { code?: string; stdout?: string; stderr?: string; killed?: boolean };
       if (err.code === "ENOENT") throw new Error("Cannot find bd. Make the Beads CLI available on Nimis's PATH.");
-      const detail = err.stderr?.trim().slice(0, 500) || (err.killed ? "timed out or cancelled" : err.code || "command failed");
+      let reason: string | undefined;
+      try {
+        const result = JSON.parse(err.stdout ?? "");
+        if (typeof result?.error === "string") reason = [result.error, result.hint].filter(Boolean).join(" ").slice(0, 500);
+      } catch {
+        // Older versions and process errors may only write stderr.
+      }
+      const detail = reason || err.stderr?.trim().slice(0, 500) || (err.killed ? "timed out or cancelled" : err.code || "command failed");
       throw new Error(`bd ${args[0]} failed (${detail}).${write ? " Verify state before retrying." : ""}`);
     }
     try {
@@ -103,6 +117,10 @@ export class Beads {
 
   async show(value: string, signal?: AbortSignal): Promise<Bead> {
     await this.local([value], signal);
+    return this.showLocal(value, signal);
+  }
+
+  private async showLocal(value: string, signal?: AbortSignal) {
     const rows = z.array(issue).parse(await this.run(["show", value], signal));
     const task = rows.find(row => row.id === value);
     if (!task) throw new Error("Beads did not return the requested task.");
@@ -117,7 +135,7 @@ export class Beads {
       if (op.id === op.dependsOn) throw new Error("A task cannot depend on itself.");
       await this.local([op.id, op.dependsOn], signal);
       if (op.action === "remove_dependency") {
-        const task = await this.show(op.id, signal);
+        const task = await this.showLocal(op.id, signal);
         if (!task.dependencies?.some(d => d.id === op.dependsOn && d.dependency_type === "blocks")) {
           throw new Error("No blocking dependency between these tasks.");
         }
@@ -125,6 +143,9 @@ export class Beads {
       return run("dep", op.action === "add_dependency" ? "add" : "remove", op.id, op.dependsOn);
     }
     await this.local([op.id], signal);
-    return op.action === "claim" ? run("update", op.id, "--claim") : run("close", op.id);
+    const result = op.action === "claim" ? await run("update", op.id, "--claim") : await run("close", op.id);
+    const updated = z.array(issue).parse(result).find(row => row.id === op.id);
+    if (!updated) throw new Error("Beads did not confirm the change. Verify state before retrying.");
+    return updated;
   }
 }

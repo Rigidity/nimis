@@ -523,26 +523,28 @@ export function nimisMcp(backend: Backend, threadId: string, inspectOnly = false
   const caller = (call: AgentToolCall): Caller => ({ backend, self: threadId, call });
   const entries = Object.entries(TOOLS) as [NimisToolName, ToolDef<z.ZodRawShape>][];
   return {
-    server: () => ({
-      name: NIMIS_SERVER,
-      instructions: INSTRUCTIONS,
-      // A relaunch builds for minutes and then waits for the user; Claude Code would move a call that
-      // long to the background, ending the turn before the answer.
-      keepInForeground: true,
-      // Assistant-only tools also check the caller at invocation.
-      tools: entries.filter(([name]) => {
-        if (!(name in beads)) return true;
-        const access = backend.beadAccess(threadId)?.beads;
-        return !!access && (name !== "change_bead" || access === "write");
-      }).filter(([name, d]) => (!inspectOnly || d.readOnly) && (!["notify_user", "complete_worker", "get_goal", "propose_goal", "pause_goal"].includes(name) || backend.getThread(threadId)?.assistant)).map(([name, d]) => ({
-        name,
-        description: d.description,
-        shape: d.shape,
-        readOnly: d.readOnly,
-        destructive: d.destructive,
-        run: (args, call) => runTool(d, caller(call ?? {}), args),
-      })),
-    }),
+    server: () => {
+      const access = backend.beadAccess(threadId)?.beads;
+      return {
+        name: NIMIS_SERVER,
+        instructions: INSTRUCTIONS,
+        // A relaunch builds for minutes and then waits for the user; Claude Code would move a call that
+        // long to the background, ending the turn before the answer.
+        keepInForeground: true,
+        // Assistant-only tools also check the caller at invocation.
+        tools: entries.filter(([name]) => {
+          if (!(name in beads)) return true;
+          return !!access && (name !== "change_bead" || access === "write");
+        }).filter(([name, d]) => (!inspectOnly || d.readOnly) && (!["notify_user", "complete_worker", "get_goal", "propose_goal", "pause_goal"].includes(name) || backend.getThread(threadId)?.assistant)).map(([name, d]) => ({
+          name,
+          description: d.description,
+          shape: d.shape,
+          readOnly: d.readOnly,
+          destructive: d.destructive,
+          run: (args, call) => runTool(d, caller(call ?? {}), args),
+        })),
+      };
+    },
     call: async (name, input, call = {}) => {
       const d: ToolDef<z.ZodRawShape> = TOOLS[name];
       if (inspectOnly && !d.readOnly) return errorResult("Goal workers may only inspect Nimis.");
