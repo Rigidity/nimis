@@ -1,8 +1,8 @@
 import { isolatedBeads } from "../test/isolatedBeads";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, symlinkSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { makeProject, waitFor } from "../test/helpers";
+import { makeProject, sh, waitFor } from "../test/helpers";
 import { Beads } from "./beads";
 import { nimisMcp } from "./mcp";
 
@@ -171,12 +171,66 @@ it("protects project task writes, stale revisions and existing thread links", as
   expect(t.backend.getThread(t.thread.id)?.beadId).toBe(edit.id);
 });
 
+it("requires explicit confirmation, a supported checkout and an installed CLI", async () => {
+  const t = await fixture();
+  const id = t.project.id;
+  const status = t.backend.beadSetup(id);
+  if (status.state !== "available") throw new Error("Expected uninitialized checkout");
+  expect(status.cli).toBeNull();
+  const confirm = { checkout: status.checkout, prefix: status.prefix, confirmed: true } as const;
+  await expect(t.backend.initializeBeads(id, confirm)).rejects.toThrow(/find bd/);
+  t.install();
+  await expect(t.backend.initializeBeads(id, { ...confirm, confirmed: false as true })).rejects.toThrow(/Review setup/);
+  await expect(t.backend.initializeBeads(id, { ...confirm, checkout: "stale" })).rejects.toThrow(/Review setup/);
+  expect(t.tools.server().tools.some(t => /setup|initialize|sync_beads/.test(t.name))).toBe(false);
+  expect(existsSync(t.root)).toBe(false);
+  symlinkSync(t.project.path, t.root);
+  expect(t.backend.beadSetup(id).state).toBe("unsupported");
+  await expect(t.backend.initializeBeads(id, confirm)).rejects.toThrow(/unavailable/);
+});
+
+it("rejects a linked checkout, protects existing ignore rules and reports CLI failure", async () => {
+  const { repo, dir, backend, project } = await makeProject();
+  sh(repo, "worktree", "add", "--detach", join(dir, "linked"), "HEAD");
+  const linked = await backend.addProject(join(dir, "linked"));
+  expect(backend.beadSetup(linked.id).state).toBe("unsupported");
+  const status = backend.beadSetup(project.id);
+  if (status.state !== "available") throw new Error("Expected uninitialized checkout");
+  const confirm = { checkout: status.checkout, prefix: status.prefix, confirmed: true } as const;
+  writeFileSync(join(dir, "bd"), '#!/bin/sh\nif [ "$1" = --version ]; then echo "bd version 1.4.0"; else exit 1; fi', { mode: 0o755 });
+  vi.stubEnv("PATH", dir + ":" + process.env.PATH);
+  writeFileSync(join(repo, ".gitignore"), "# Beads / Dolt files (added by bd init)");
+  await expect(backend.initializeBeads(project.id, confirm)).rejects.toThrow(/previous/);
+  writeFileSync(join(repo, ".gitignore"), "cache");
+  await expect(backend.initializeBeads(project.id, confirm)).rejects.toThrow(/partial/);
+  expect(backend.beadSetup(project.id).state).toBe("available");
+  expect(backend.listProjects()[0].beads).toBe("off");
+});
+
 it.runIf(process.env.NIMIS_TEST_BD === "1")("manages real project tasks and rejects stale edits", async () => {
   const { dir, repo, backend, project } = await makeProject();
-  const run = isolatedBeads(dir, repo);
+  isolatedBeads(dir, repo);
   const p = project.id;
   try {
-    run("init", "--skip-hooks", "--skip-agents", "--stealth", "--non-interactive", "--prefix=demo");
+    const remote = join(dir, "remote.git");
+    sh(repo, "clone", "--bare", ".", remote);
+    sh(repo, "remote", "add", "origin", remote);
+    writeFileSync(join(repo, "staged"), "keep");
+    sh(repo, "add", "staged");
+    const snapshot = () => [sh(repo, "rev-parse", "HEAD"), sh(repo, "write-tree"), sh(repo, "status", "--short")];
+    const before = snapshot();
+    const status = backend.beadSetup(p);
+    if (status.state !== "available") throw new Error("Expected uninitialized checkout");
+    const confirm = { checkout: status.checkout, prefix: status.prefix, confirmed: true } as const;
+    const init = backend.initializeBeads(p, confirm);
+    await expect(backend.initializeBeads(p, confirm)).rejects.toThrow(/started/);
+    await init;
+    await expect(backend.initializeBeads(p, confirm)).rejects.toThrow(/unavailable/);
+    expect(snapshot()).toEqual(before);
+    expect(backend.listProjects()[0].beads).toBe("off");
+    await expect(backend.beadSyncStatus(p)).rejects.toThrow(/write/);
+    expect(existsSync(join(repo, "AGENTS.md"))).toBe(false);
+    expect(existsSync(join(repo, ".git/hooks/pre-commit"))).toBe(false);
     expect(backend.beadSetup(p).state).toBe("initialized");
     backend.updateProject(p, { beads: "write" });
     const { id } = await backend.editBead(p, { action: "create", title: "Check examples", priority: 2 });
@@ -190,5 +244,26 @@ it.runIf(process.env.NIMIS_TEST_BD === "1")("manages real project tasks and reje
     expect(updated).toMatchObject({ id, title: edit.title, priority: 1, status: "open" });
     await backend.editBead(p, { action: "close", id, revision: updated.revision! });
     expect((await backend.projectBead(p, id)).status).toBe("closed");
+    const remoteData = () => sh(remote, "for-each-ref", "refs/dolt/data");
+    const initial = await backend.beadSyncStatus(p);
+    expect(initial.connected).toBe(false);
+    expect(remoteData()).toBe("");
+    await expect(backend.syncBeads(p, { ...initial, confirmed: true, destination: "wrong" })).rejects.toThrow(/changed/);
+    expect(remoteData()).toBe("");
+    await backend.syncBeads(p, { ...initial, confirmed: true });
+    const published = remoteData();
+    expect(published).toContain("refs/dolt/data");
+    const connected = await backend.beadSyncStatus(p);
+    expect(connected.connected).toBe(true);
+    await backend.editBead(p, { action: "create", title: "Later", priority: 1 });
+    expect(remoteData()).toBe(published);
+    await backend.syncBeads(p, { ...connected, confirmed: true });
+    expect(remoteData()).not.toBe(published);
+    expect(sh(remote, "rev-parse", "main")).toBe(before[0]);
+    expect(snapshot()).toEqual(before);
+    sh(repo, "remote", "set-url", "--push", "origin", join(dir, "other.git"));
+    await expect(backend.syncBeads(p, { ...connected, confirmed: true })).rejects.toThrow(/matching/);
+    backend.updateProject(p, { beads: "read" });
+    await expect(backend.syncBeads(p, { ...connected, confirmed: true })).rejects.toThrow(/write/);
   } finally { backend.shutdown(); }
 }, 120000);

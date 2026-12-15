@@ -173,6 +173,8 @@ export type BeadSetup = { cli: string | null } & (
   | { state: "available"; checkout: string; prefix: string }
   | { state: "unsupported"; reason: string }
 );
+export type BeadInit = { checkout: string; prefix: string; confirmed: true };
+export type BeadSync = { destination: string; connected: boolean; store: string };
 export type BeadList = "recent" | "ready" | "blocked";
 export type BeadEdit =
   | { action: "create"; title: string; priority: number }
@@ -1516,6 +1518,9 @@ export interface NimisApi {
    * one, the folder the user picks in the Mac's folder dialog. Null if they cancel the dialog.
    */
   addProject(path?: string): Promise<Project | null>;
+  initializeBeads(projectId: string, confirmation: BeadInit): Promise<void>;
+  beadSyncStatus(projectId: string): Promise<BeadSync>;
+  syncBeads(projectId: string, confirmation: BeadSync & { confirmed: true }): Promise<void>;
   beadSetup(projectId: string): Promise<BeadSetup>;
   projectBeads(projectId: string, view: BeadList): Promise<Bead[]>;
   projectBead(projectId: string, id: string): Promise<Bead>;

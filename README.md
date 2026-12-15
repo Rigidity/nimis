@@ -181,18 +181,26 @@ Run `npm run --silent efficiency` to print aggregate JSON from a read-only snaps
 - **Throughput** uses the first automatic settlement recording each distinct merged implementation PR. Cross-provider duplicates go to unknown. Only observations in the interval (start excluded, end included) whose implementing thread last returned a successful plan-stamped result in that interval qualify. Manual settlements and unlinked work are missed. Settlement can lag a merge. This measures recorded outcomes, without verifying authorship, checks or approvals.
 - **Weekly spans** use shared provider snapshots at their report times. Changed reset times, falling meters and missing or invalid readings break the series. Ratios require at least three percentage points of movement to limit rounding noise. Snapshots can be cached or partial, and shared usage includes concurrent and external work. Compare like workloads within a provider.
 
-## License
-
-[Apache License 2.0](LICENSE)
-
 ## Beads tasks
 
-For a trusted, standalone checkout already initialized with [Beads](https://github.com/steveyegge/beads), put `bd` on Nimis’s PATH and save **Project settings → Beads tasks**. Off is the default. Start a fresh thread to pick up newly available tools. Disabling access blocks subsequent calls from existing sessions too.
+In a trusted project's main checkout, open **Project settings → Beads tasks**. Install [Beads](https://github.com/steveyegge/beads) on the Mac if needed (`brew install beads`). In-app setup targets bd 1.4.0. Choose **Set up Beads**, review the checkout and confirm local setup. Existing databases need no setup.
+
+Local setup runs `bd init --stealth --non-interactive --skip-hooks --skip-agents` with a project prefix. It creates a local database, sets the local Beads role to maintainer and adds Git excludes including `.beads/`, `.dolt/`, `*.db`, `*.gate.lock*` and `.claude/settings.local.json`. It leaves staged files and commits alone. Inspect partial setup failures manually.
+
+Access defaults to **Off**. Choose an access level and save changes separately. Start a fresh project thread to pick up newly enabled tools. Disabling access blocks subsequent calls from existing sessions too.
 
 - **Read only** offers `list_beads` (ready, blocked or linked) and `show_bead` (full ID). Use **Beads** in the thread header to browse up to 50 tasks per list, refresh status and link one primary task. Linking via the UI or `link_bead` changes only Nimis. Unlinking or deleting a thread leaves the task alone.
 - **Read and write** adds `change_bead`. Ask an agent to create a task, claim it, close it or add/remove a blocking dependency. The task named by `id` waits for `dependsOn`. Claims use a per-thread actor and replace the primary link. Closing work is independent of shipping, settling threads and goals.
 
-All worktrees use the registered project folder. Register the main checkout with its own `.beads/metadata.json`. Redirects, local routes and `.beads/.env` are unsupported. Nimis uses the [v1.4.0 CLI contract](https://github.com/steveyegge/beads/blob/v1.4.0/docs/CLI_REFERENCE.md), never installs or initializes Beads, and uses `--readonly` for queries. Trust the CLI and repository configuration, including its database and hooks. These controls apply to Nimis tools. Separate shell access still follows the provider’s permissions.
+All worktrees use the registered project folder. Register the main checkout with its own `.beads/metadata.json`. Redirects, local routes and `.beads/.env` are unsupported. Nimis uses the [v1.4.0 CLI contract](https://github.com/steveyegge/beads/blob/v1.4.0/docs/CLI_REFERENCE.md), never installs Beads, and uses `--readonly` for queries. Trust the CLI and repository configuration, including its database and hooks. These controls apply to Nimis tools. Separate shell access still follows the provider’s permissions.
+
+Open **Project tasks** beside the project name to filter recent, ready or blocked tasks and link unlinked threads. With write access, create tasks, change titles and priorities, or confirm closure. Refresh to see external changes. Goal-owned tasks are protected.
+
+### Optional manual sync
+
+With Read and write saved, select **Turn on sync** in Project settings. Confirm the destination and check for private data first. This shares the full task history with the repository. Nimis connects to one matching Git origin and publishes the first history with `bd dolt push`. Subsequent **Sync now** actions pull and publish changes with `bd sync`. Each requires confirmation. There is no background schedule. Nimis disables automatic pushes for its ordinary task calls.
+
+Beads uses `refs/dolt/data` and can create a helper branch named `__dolt_remote_info__`. Normal Git pushes do not synchronize tasks. If an unconnected checkout already has a shared history on its remote, reconcile it with [the Beads CLI](https://github.com/steveyegge/beads/blob/v1.4.0/docs/getting-started/sync-setup.md) first. Check `bd dolt remote list` and verify both sides after a failed transfer. Sync was tested against disposable local Git remotes. GitHub transport is unverified.
 
 ### Use Beads as an assistant goal backlog
 
@@ -204,4 +212,8 @@ Open the worker and check its evidence before **Verify and close**. Only a succe
 
 Restart pauses Beads goals. Review worker threads and `bd show <id>` before resuming. Unstarted work is rechecked. Interrupted workers are never replayed, and stopping or replacing a goal does not release claims or delete work. Resolve uncertain writes, stale claims and interrupted tasks manually in Beads after inspecting the worktree. The CLI and Nimis have separate stores, so a command already started can still take effect after a stop or failed acknowledgement.
 
-To test against an installed bd 1.4.0, run `NIMIS_TEST_BD=1 npm test -- src/main/goals.test.ts -t "Beads backlog"`. This uses a disposable clone, isolated HOME and simulated workers.
+To test against an installed bd 1.4.0, run `NIMIS_TEST_BD=1 npm test -- src/main/beads.test.ts src/main/goals.test.ts`. This uses a disposable clone, isolated HOME and simulated workers.
+
+## License
+
+[Apache License 2.0](LICENSE)

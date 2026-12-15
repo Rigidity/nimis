@@ -1,0 +1,195 @@
+import { execFile } from "node:child_process";
+import { lstatSync, realpathSync } from "node:fs";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { promisify } from "node:util";
+import { z } from "zod";
+import type { BeadInit, BeadSetup, BeadSync, Project } from "@shared/types";
+import { findOnPath } from "./commands";
+
+const execute = promisify(execFile);
+const initializing = new Set<string>();
+
+function file(path: string) {
+  return lstatSync(path, { bigint: true, throwIfNoEntry: false });
+}
+
+export function setupProblem(dir: string) {
+  if (!file(dir)?.isDirectory()) return "Beads isn't initialized here. Use Project settings in the main checkout.";
+  if (["redirect", "routes.jsonl", ".env"].some(name => file(join(dir, name))))
+    return "Beads redirects, routes and .beads/.env overrides aren't supported. Use a standalone project.";
+  if (!file(join(dir, "metadata.json"))?.isFile()) return "Incomplete Beads setup. Inspect .beads and run bd doctor before continuing.";
+}
+
+// Opening settings only inspects the filesystem, even when access is off.
+export function beadSetup(project: Project): BeadSetup {
+  const cli = findOnPath("bd");
+  const root = project.path;
+  const git = file(join(root, ".git"));
+  if (!git?.isDirectory() || !file(root)?.isDirectory())
+    return { cli, state: "unsupported", reason: "Use the main checkout with its own .git directory." };
+  const checkout = git.dev + ":" + git.ino;
+  if (initializing.has(checkout)) return { cli, state: "initializing" };
+  const dir = join(root, ".beads");
+  if (file(dir)) {
+    const reason = setupProblem(dir);
+    return reason ? { cli, state: "unsupported", reason } : { cli, state: "initialized" };
+  }
+  const prefix = basename(root).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32).replace(/-$/, "") || "task";
+  return { cli, state: "available", checkout, prefix };
+}
+
+export function checkStore(project: Project) {
+  const problem = setupProblem(join(project.path, ".beads"));
+  if (problem) throw new Error(problem);
+  if (initializing.size && beadSetup(project).state === "initializing") throw new Error("Beads setup is still running.");
+}
+
+export function beadEnv(root: string): NodeJS.ProcessEnv {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(BEADS_|BD_|GIT_|DOLT_)/.test(key)));
+  return { ...env, BD_DISABLE_METRICS: "1", BD_NO_REMOTE_ADOPT: "1", BD_DOLT_AUTO_PUSH: "false",
+    BEADS_DIR: join(root, ".beads"), BD_ROUTING_MODE: "explicit", BD_ROUTING_DEFAULT: ".", GIT_TERMINAL_PROMPT: "0" };
+}
+
+function git(root: string, ...args: string[]) {
+  return execute("git", args, { cwd: root, env: beadEnv(root), timeout: 30000, maxBuffer: 1024 * 1024 })
+    .then(({ stdout }) => stdout.trim());
+}
+
+// bd init without --stealth commits the user's index. Even stealth can
+// remove a previously managed section from an existing .gitignore.
+async function checkCheckout(root: string) {
+  for (const path of [".git/config", ".git/info", ".git/info/exclude", ".gitignore", ".beads.gate.lock"]) {
+    const entry = file(join(root, path));
+    if (entry && !(path === ".git/info" ? entry.isDirectory() : entry.isFile() && entry.nlink === 1n))
+      throw new Error("Check " + path + " before setup. Expected an ordinary file or directory.");
+  }
+  const ignore = join(root, ".gitignore");
+  if (file(ignore) && (await readFile(ignore, "utf8")).includes("# Beads / Dolt files (added by bd init)"))
+    throw new Error("Found previous Beads rules in .gitignore. Inspect the existing setup first.");
+  if (await git(root, "rev-parse", "--is-inside-work-tree") !== "true" ||
+      await git(root, "rev-parse", "--show-prefix") || await git(root, "ls-files", "--", ".beads"))
+    throw new Error("Use a main checkout without tracked Beads files.");
+}
+
+export async function initializeBeads(project: () => Project, confirmation: BeadInit) {
+  const current = beadSetup(project());
+  if (current.state !== "available") throw new Error("Beads setup is unavailable or already started. Check setup again.");
+  const { checkout, prefix, cli } = current;
+  if (!cli) throw new Error("Cannot find bd. Install Beads first.");
+  if (confirmation?.confirmed !== true || confirmation.checkout !== checkout || confirmation.prefix !== prefix)
+    throw new Error("Checkout changed. Review setup again.");
+  // bd compares BEADS_DIR with its physical working directory to decide
+  // whether to add local excludes. These differ under /var on macOS.
+  const root = realpathSync(project().path);
+  initializing.add(checkout);
+  try {
+    await checkCheckout(root);
+    // Ignore user-level bd defaults, in particular sync.remote, during local setup.
+    const home = await mkdtemp(join(tmpdir(), "nimis-beads-"));
+    try {
+      const env = { ...beadEnv(root), HOME: home, XDG_CONFIG_HOME: home, GIT_CONFIG_NOSYSTEM: "1" };
+      const { stdout } = await execute(cli, ["--version"], { cwd: home, env, timeout: 5000 });
+      if (!/^bd version 1\.4\.0(?:\s|$)/.test(stdout)) throw new Error("In-app setup requires bd 1.4.0. Check your Beads installation.");
+      const repo = file(join(project().path, ".git"));
+      if (realpathSync(project().path) !== root || !repo?.isDirectory() || repo.dev + ":" + repo.ino !== checkout || file(join(root, ".beads")))
+        throw new Error("Checkout or Beads setup changed. Check setup again.");
+      try {
+        await execute(cli, ["init", "--non-interactive", "--stealth", "--skip-hooks", "--skip-agents", "--sandbox", "--prefix=" + prefix],
+          { cwd: root, env, timeout: 60000 });
+      } catch {
+        throw new Error("Beads setup failed. Check write access and inspect .beads and local Git settings for partial changes before retrying.");
+      }
+      const problem = setupProblem(join(root, ".beads"));
+      if (problem) throw new Error(problem);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  } finally {
+    initializing.delete(checkout);
+  }
+}
+
+// Show exactly one credential-free destination. Never send a remote URL
+// supplied by the renderer to Git or bd.
+function destination(url: string) {
+  if (/^git@[\w.-]+:[\w./-]+$/.test(url)) return "ssh://" + url.replace(":", "/");
+  if (/^https:\/\/[\w.-]+(:\d+)?\/[\w./-]+$/.test(url) ||
+      /^ssh:\/\/git@[\w.-]+(:\d+)?\/[\w./-]+$/.test(url)) return url;
+  if (/^(file:\/\/)?\/[\w./-]+$/.test(url)) return url.startsWith("/") ? "file://" + url : url;
+  throw new Error("Use an HTTPS or Git SSH origin without embedded credentials, or a local Git path.");
+}
+
+async function origin(root: string) {
+  const urls = await Promise.all([git(root, "remote", "get-url", "--all", "origin"),
+    git(root, "remote", "get-url", "--push", "--all", "origin")]).catch(() => {
+    throw new Error("Add a Git origin to this checkout to use sync.");
+  });
+  const target = destination(urls[0]);
+  if (urls[0] !== urls[1] || await git(root, "ls-remote", "--get-url", "--", target) !== target)
+    throw new Error("Sync requires a single matching fetch and push destination without URL rewrites.");
+  return target;
+}
+
+const remotes = z.array(z.object({ name: z.string(), url: z.string(), sql_url: z.string().optional(), status: z.string().optional() }));
+
+export async function syncProject(project: () => Project, confirmation?: BeadSync & { confirmed: true }): Promise<BeadSync> {
+  const first = project();
+  const root = first.path;
+  const cli = findOnPath("bd");
+  if (!cli) throw new Error("Install bd before syncing.");
+  const dir = file(join(root, ".beads"));
+  const store = dir?.dev + ":" + dir?.ino;
+  const check = () => {
+    const current = project();
+    checkStore(current);
+    const now = file(join(current.path, ".beads"));
+    if (current.path !== root || !now || now.dev + ":" + now.ino !== store)
+      throw new Error("Beads database changed. Review setup again.");
+  };
+  const command = async (args: string[], message: string) => {
+    check();
+    try {
+      const { stdout } = await execute(cli, [...args, "--json", "--sandbox"], { cwd: root, env: beadEnv(root), timeout: 60000 });
+      return stdout;
+    } catch (err) {
+      if (args[0] === "sync" && (err as { code?: number }).code === 2)
+        throw new Error("Beads found conflicting changes. Resolve them in bd before syncing again.");
+      throw new Error(message);
+    }
+  };
+  const target = await origin(root);
+  const url = "git+" + target;
+  const connected = async () => {
+    const output = await command(["dolt", "remote", "list", "--readonly"], "Unable to check Beads remotes. Check bd and the local database.");
+    const rows = remotes.parse(JSON.parse(output));
+    if (!rows.length) return false;
+    const [row] = rows;
+    if (rows.length !== 1 || row.name !== "origin" || row.url !== url || (row.sql_url && row.sql_url !== url) || (row.status && row.status !== "ok"))
+      throw new Error("Existing Beads remotes differ from this project’s origin. Review them with bd dolt remote list.");
+    return true;
+  };
+  const status = { destination: target, connected: await connected(), store };
+  if (!confirmation) return status;
+  if (confirmation.confirmed !== true || confirmation.destination !== target || confirmation.store !== store || confirmation.connected !== status.connected)
+    throw new Error("Sync settings changed. Review the destination again.");
+  check();
+  const history = await git(root, "ls-remote", "--refs", "--", target, "refs/dolt/data").catch(() => {
+    throw new Error("Cannot reach the project remote. Check your connection and Git access.");
+  });
+  if (!status.connected) {
+    if (history) throw new Error("This remote already has Beads data. Reconcile the two databases with bd before connecting.");
+    await command(["dolt", "remote", "add", "origin", url], "Could not connect Beads. Check Git access and refresh setup.");
+  }
+  if (!await connected() || await origin(root) !== target) throw new Error("Sync destination changed. Check Beads remotes.");
+  const failure = "Sync failed. Check Git access and bd status. Changes may have been applied. Refresh before retrying.";
+  if (history) {
+    const result = await command(["sync", "--remote", "origin"], failure);
+    if (JSON.parse(result)?.status !== "ok") throw new Error(failure);
+  } else {
+    const result = await command(["dolt", "push", "--remote", "origin", "--no-adopt"], failure);
+    if (!result.includes("Push complete.")) throw new Error(failure);
+  }
+  return { ...status, connected: true };
+}

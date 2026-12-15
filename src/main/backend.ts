@@ -10,6 +10,8 @@ import {
   type AttachmentUpload,
   type BeadView,
   type BeadEdit,
+  type BeadInit,
+  type BeadSync,
   type BeadList,
   type BackendEvent,
   type CodexHistory,
@@ -123,7 +125,8 @@ import type { PreferenceChange } from "@shared/assistantPreferences";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText } from "@shared/speakable";
 import { addToWatchNote, newsEvent, watchLine, watchNote, type WatchEvent, type WatchNews } from "./watches";
-import { Beads, beadEdit, beadSetup, beadStoreKey, type BeadChange } from "./beads";
+import { beadSetup, initializeBeads } from "./beadSetup";
+import { Beads, beadEdit, beadStoreKey, type BeadChange } from "./beads";
 import { COMPLETE_WORKER_TOOL, isScheduleMutation, nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import type { PromptTemplate, TemplateInput } from "@shared/templates";
@@ -1726,6 +1729,31 @@ export class Backend {
 
   beadSetup(projectId: string) {
     return beadSetup(this.beadProject(projectId));
+  }
+
+  initializeBeads(projectId: string, confirmation: BeadInit) {
+    return initializeBeads(() => this.beadProject(projectId), confirmation);
+  }
+
+  private syncTasks(projectId: string, writing: boolean) {
+    return new Beads(() => {
+      const project = this.beadProject(projectId);
+      if (project.beads !== "write") throw new Error("Save Read and write access before syncing.");
+      const goal = this.goals.current;
+      const owner = goal?.beads && this.store.getProject(goal.projectId);
+      if (writing && goal && owner && goal.state !== "cancelled" && beadStoreKey(owner.path) === beadStoreKey(project.path))
+        throw new Error("Finish reviewing and cancel the Beads goal before syncing.");
+      return project;
+    });
+  }
+
+  beadSyncStatus(projectId: string) {
+    return this.syncTasks(projectId, false).sync();
+  }
+
+  async syncBeads(projectId: string, confirmation: BeadSync & { confirmed: true }) {
+    if (!confirmation) throw new Error("Confirm the sync destination first.");
+    await this.syncTasks(projectId, true).sync(confirmation);
   }
 
   private projectTasks(projectId: string, edit?: BeadEdit) {

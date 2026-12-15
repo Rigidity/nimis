@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
 import { lstatSync } from "node:fs";
+import { beadEnv, checkStore, syncProject } from "./beadSetup";
 import { findOnPath } from "./commands";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { BEAD_VIEWS, type Bead, type BeadEdit, type BeadList, type BeadSetup, type Project } from "@shared/types";
+import { BEAD_VIEWS, type Bead, type BeadEdit, type BeadList, type BeadSync, type Project } from "@shared/types";
 import type { DefineTool } from "./mcp";
 
 const execute = promisify(execFile);
@@ -83,37 +84,6 @@ export function beadTools(def: DefineTool) {
   };
 }
 
-const initializing = new Set<string>();
-
-function file(path: string) {
-  return lstatSync(path, { bigint: true, throwIfNoEntry: false });
-}
-
-function setupProblem(dir: string) {
-  if (!file(dir)?.isDirectory()) return "Beads isn't initialized here. Use Project settings in the main checkout.";
-  if (["redirect", "routes.jsonl", ".env"].some(name => file(join(dir, name))))
-    return "Beads redirects, routes and .beads/.env overrides aren't supported. Use a standalone project.";
-  if (!file(join(dir, "metadata.json"))?.isFile()) return "Incomplete Beads setup. Inspect .beads and run bd doctor before continuing.";
-}
-
-// Opening settings only inspects the filesystem, even when access is off.
-export function beadSetup(project: Project): BeadSetup {
-  const cli = findOnPath("bd");
-  const root = project.path;
-  const git = file(join(root, ".git"));
-  if (!git?.isDirectory() || !file(root)?.isDirectory())
-    return { cli, state: "unsupported", reason: "Use the main checkout with its own .git directory." };
-  const checkout = git.dev + ":" + git.ino;
-  if (initializing.has(checkout)) return { cli, state: "initializing" };
-  const dir = join(root, ".beads");
-  if (file(dir)) {
-    const reason = setupProblem(dir);
-    return reason ? { cli, state: "unsupported", reason } : { cli, state: "initialized" };
-  }
-  const prefix = basename(root).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32).replace(/-$/, "") || "task";
-  return { cli, state: "available", checkout, prefix };
-}
-
 // Embedded Dolt takes an exclusive lock. A status refresh must not race another
 // Nimis command in the same checkout. Never cache authorization across the wait.
 const pending = new Map<string, Promise<void>>();
@@ -129,6 +99,14 @@ export class Beads {
   constructor(private project: () => Project) {}
 
   private async run(args: string[], signal?: AbortSignal, write = false): Promise<unknown> {
+    return this.exclusive(() => this.execute(args, signal, write), signal);
+  }
+
+  sync(confirmation?: BeadSync & { confirmed: true }) {
+    return this.exclusive(() => syncProject(this.project, confirmation));
+  }
+
+  private async exclusive<T>(action: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     const key = beadStoreKey(this.project().path);
     const previous = pending.get(key);
     let release!: () => void;
@@ -149,7 +127,7 @@ export class Beads {
           });
         });
       } else if (previous) await previous;
-      return await this.execute(args, signal, write);
+      return await action();
     } finally {
       release();
       void next.then(() => {
@@ -161,18 +139,16 @@ export class Beads {
   private async execute(args: string[], signal?: AbortSignal, write = false): Promise<unknown> {
     const project = this.project();
     if (write && project.beads !== "write") throw new Error("Beads is read only in this project.");
-    const dir = join(project.path, ".beads");
-    const problem = setupProblem(dir);
-    if (problem) throw new Error(problem);
-    if (initializing.size && beadSetup(project).state === "initializing") throw new Error("Beads setup is still running.");
+    checkStore(project);
     signal?.throwIfAborted();
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(BEADS_|BD_|GIT_|DOLT_)/.test(key)));
+    const cli = findOnPath("bd");
+    if (!cli) throw new Error("Cannot find bd. Make the Beads CLI available on Nimis's PATH.");
     let stdout: string;
     try {
-      ({ stdout } = await execute("bd", [...args, "--json", ...write ? [] : ["--readonly"]], {
+      ({ stdout } = await execute(cli, [...args, "--json", ...write ? [] : ["--readonly"], "--sandbox"], {
         cwd: project.path, signal, timeout: 15000, maxBuffer: 2_000_000,
         // BEADS_DIR alone still permits contributor and default repo routing from the DB.
-        env: { ...env, BD_DISABLE_METRICS: "1", BEADS_DIR: dir, BD_ROUTING_MODE: "explicit", BD_ROUTING_DEFAULT: "." },
+        env: beadEnv(project.path),
       }));
     } catch (error) {
       const err = error as { code?: string; stdout?: string; stderr?: string; killed?: boolean };
