@@ -26,6 +26,7 @@ import type {
   Settings,
   SpeechContext,
   SpeechModel,
+  StorageScope,
 } from "@shared/types";
 import { cachedCodexModels } from "./codex/models";
 import type { Backend } from "./backend";
@@ -201,7 +202,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     changeTotals: () => backend.changeTotals(),
 
     listDiskWorktrees: () => backend.listDiskWorktrees(),
-    measureWorktree: (path: string) => backend.measureWorktree(path),
+    measureWorktree: (path: string, refresh?: boolean) => backend.measureWorktree(path, refresh),
+    getStorage: (scope: StorageScope, refresh?: boolean) => backend.getStorage(scope, refresh),
     removeDiskWorktree: (path: string) => backend.removeDiskWorktree(path),
     pruneMissingWorktrees: () => backend.pruneMissingWorktrees(),
 

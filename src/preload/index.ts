@@ -108,6 +108,7 @@ const api: NimisApi = {
   changeTotals: call("changeTotals"),
   listDiskWorktrees: call("listDiskWorktrees"),
   measureWorktree: call("measureWorktree"),
+  getStorage: call("getStorage"),
   removeDiskWorktree: call("removeDiskWorktree"),
   pruneMissingWorktrees: call("pruneMissingWorktrees"),
   getBrowser: call("getBrowser"),

@@ -199,6 +199,7 @@ export function installHttpBridge(): void {
     changeTotals: fn("changeTotals"),
     listDiskWorktrees: fn("listDiskWorktrees"),
     measureWorktree: fn("measureWorktree"),
+    getStorage: fn("getStorage"),
     removeDiskWorktree: fn("removeDiskWorktree"),
     pruneMissingWorktrees: fn("pruneMissingWorktrees"),
     getBrowser: fn("getBrowser"),

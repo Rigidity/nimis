@@ -108,7 +108,7 @@ import { changedSettings, hasUnsavedSettings } from "./settingsDraft";
 import { addSnoozeLength } from "./snoozeLengths";
 import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow, SettingWarning } from "./FormParts";
 import { SchedulesView } from "./Schedules";
-import { DiskCleanupCard } from "./DiskCleanup";
+import { ProjectStorageCard, StorageSettings, ThreadStorageDialog } from "./Storage";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { OptionSelect, pillTrigger } from "./OptionSelect";
 import { useBackendState, useThreadEvents } from "./state";
@@ -900,6 +900,8 @@ export function App() {
   const newThreadFromTemplate = (projectId: string, templateId: string) =>
     setView({ kind: "new-thread", projectId, request: ++newThreadRequests.current, templateId });
   const openTemplateSettings = () => setView({ kind: "settings", section: "templates" });
+  // Stable: ThreadView is memoized.
+  const openStorageSettings = useCallback(() => setView({ kind: "settings", section: "disk" }), []);
   // Memoized, so the open thread's view only re-renders when they change.
   const threadSnippets = useMemo(() => templatesFor(templates, "snippet", currentThread?.projectId ?? null), [templates, currentThread?.projectId]);
 
@@ -1336,6 +1338,7 @@ export function App() {
             family={family}
             onFork={forkThread}
             onOpenThread={openThreadAt}
+            onOpenStorage={openStorageSettings}
             snippets={threadSnippets}
           />
         )}
@@ -1360,7 +1363,7 @@ export function App() {
         )}
         {view.kind === "project-beads" && currentProject && <ProjectBeads key={currentProject.id + currentProject.beads} project={currentProject}
           settings={() => setView({ kind: "project-settings", projectId: currentProject.id })} />}
-        {view.kind === "project-settings" && currentProject && <ProjectSettings key={view.projectId} project={currentProject} browse={() => setView({ kind: "project-beads", projectId: currentProject.id })} />}
+        {view.kind === "project-settings" && currentProject && <ProjectSettings key={view.projectId} project={currentProject} threads={threads} browse={() => setView({ kind: "project-beads", projectId: currentProject.id })} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} onOpenStorage={openStorageSettings} />}
         {view.kind === "schedules" && settings && (
           <SchedulesView
             projects={projects}
@@ -1381,6 +1384,7 @@ export function App() {
             section={view.section}
             onSection={(section) => setView({ kind: "settings", section })}
             onOpenThread={(threadId) => setView({ kind: "thread", threadId })}
+            onOpenProject={(projectId) => setView({ kind: "project-settings", projectId })}
             onOpenUsageHistory={() => setView({ kind: "usage-history", provider: settings?.providers[0] ?? "claude" })}
           />
         )}
@@ -1635,6 +1639,7 @@ const ThreadView = memo(function ThreadView({
   family,
   onFork,
   onOpenThread,
+  onOpenStorage,
   snippets,
 }: {
   thread: Thread;
@@ -1660,6 +1665,8 @@ const ThreadView = memo(function ThreadView({
   onFork: (projectId: string, threadId: string, seq: number) => void;
   /** Opens a thread, at a message if `seq` is given. */
   onOpenThread: (threadId: string, seq?: number) => void;
+  /** Opens Settings' storage section. */
+  onOpenStorage: () => void;
   /** The snippets offered in the thread's project. */
   snippets: PromptTemplate[];
 }) {
@@ -1738,6 +1745,7 @@ const ThreadView = memo(function ThreadView({
   }, [browser.known, panels.shown, tab]);
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [storageOpen, setStorageOpen] = useState(false);
   /** The header's More button, where the focus goes back to when Delete's confirmation closes. */
   const moreButton = useRef<HTMLButtonElement>(null);
   const [removeWorktree, setRemoveWorktree] = useState(true);
@@ -1920,6 +1928,7 @@ const ThreadView = memo(function ThreadView({
           fork={capabilities(thread.provider).fork && !thread.assistant ? (latestForkPoint === null ? null : () => forkAt(latestForkPoint)) : undefined}
           onRename={() => setRenaming(true)}
           onDelete={() => setDeleting(true)}
+          onStorage={() => setStorageOpen(true)}
           triggerRef={moreButton}
         />
       </header>
@@ -2014,6 +2023,7 @@ const ThreadView = memo(function ThreadView({
         </div>
       )}
 
+      <ThreadStorageDialog thread={thread} open={storageOpen} onOpenChange={setStorageOpen} onOpenStorage={onOpenStorage} />
       <AlertDialog open={deleting} onOpenChange={setDeleting}>
         <AlertDialogContent
           onCloseAutoFocus={(e) => {
@@ -2135,6 +2145,7 @@ function ThreadMenu({
   fork,
   onRename,
   onDelete,
+  onStorage,
   triggerRef,
 }: {
   thread: Thread;
@@ -2144,6 +2155,8 @@ function ThreadMenu({
   fork: (() => void) | null | undefined;
   onRename: () => void;
   onDelete: () => void;
+  /** Shows what the thread keeps on disk. */
+  onStorage: () => void;
   triggerRef: RefObject<HTMLButtonElement | null>;
 }) {
   // Rename and Delete put the focus in a field or a dialog, so they wait until the menu has handed
@@ -2210,6 +2223,9 @@ function ThreadMenu({
             </DropdownMenuItem>
           ))}
         <OpenInMenuItems threadId={thread.id} apps={settings} menu="dropdown" folder={thread.cwd} />
+        <DropdownMenuItem onSelect={away(onStorage)}>
+          <HardDrive /> Storage…
+        </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem variant="destructive" onSelect={away(onDelete)} disabled={removing}>
           <Trash2 /> Delete thread…
@@ -2540,7 +2556,19 @@ function SaveBar({ saved, onSave }: { saved: boolean; onSave: () => void }) {
   );
 }
 
-function ProjectSettings({ project, browse }: { project: Project; browse: () => void }) {
+function ProjectSettings({
+  project,
+  threads,
+  browse,
+  onOpenThread,
+  onOpenStorage,
+}: {
+  project: Project;
+  threads: Thread[];
+  browse: () => void;
+  onOpenThread: (threadId: string) => void;
+  onOpenStorage: () => void;
+}) {
   const [name, setName] = useState(project.name);
   // An unrelated save must not undo a permission change from another window.
   const [pendingBeads, setPendingBeads] = useState<Project["beads"]>();
@@ -2597,6 +2625,8 @@ function ProjectSettings({ project, browse }: { project: Project; browse: () => 
       </Card>
       <SaveBar saved={saved} onSave={save} />
 
+      <ProjectStorageCard project={project} threads={threads} onOpenThread={onOpenThread} onOpenStorage={onOpenStorage} />
+
       <Card className="gap-0 py-0">
         <div className="flex items-center gap-6 px-4.5 py-4">
           <div className="min-w-0 flex-1">
@@ -2639,7 +2669,7 @@ const SETTINGS_SECTIONS = [
   { id: "voice", label: "Voice input", icon: Mic, description: "Talk into the composer. Transcribed on this computer; recordings never leave it." },
   { id: "read-aloud", label: "Read aloud", icon: Volume2, description: "Hear replies, on this computer or your phone. Spoken on this computer; replies never leave it." },
   { id: "templates", label: "Templates", icon: FileText, description: "Prompts to start threads from, and snippets to insert into replies. Saved as you change them." },
-  { id: "disk", label: "Disk", icon: HardDrive, description: "The worktrees Nimis made, and the space they take." },
+  { id: "disk", label: "Storage", icon: HardDrive, description: "What Nimis keeps on disk, and the worktrees you can remove to free space." },
   { id: "remote-access", label: "Remote access", icon: Smartphone, description: "Use Nimis from your phone or another computer. Changes apply at once." },
 ] as const;
 
@@ -2695,6 +2725,7 @@ function SettingsView({
   section,
   onSection,
   onOpenThread,
+  onOpenProject,
   onOpenUsageHistory,
 }: {
   threads: Thread[];
@@ -2707,6 +2738,7 @@ function SettingsView({
   section?: SettingsSection;
   onSection: (section: SettingsSection | undefined) => void;
   onOpenThread: (threadId: string) => void;
+  onOpenProject: (projectId: string) => void;
   onOpenUsageHistory: () => void;
 }) {
   const [draft, setDraft] = useState(settings);
@@ -3169,7 +3201,7 @@ function SettingsView({
       case "templates":
         return <TemplatesSettings templates={templates} projects={projects.filter((p) => !p.assistant)} providers={settings.providers} />;
       case "disk":
-        return <DiskCleanupCard projects={projects} onOpenThread={onOpenThread} />;
+        return <StorageSettings projects={projects} threads={threads} onOpenThread={onOpenThread} onOpenProject={onOpenProject} />;
       case "remote-access":
         return <RemoteAccessCard />;
       case "assistant": {

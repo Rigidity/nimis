@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -98,6 +98,8 @@ import {
   type WorktreeEntry,
 } from "./git";
 import { measureFolder } from "./disk";
+import { bucket, type DataDirSize, measureDataDir, SizeCache, storageSize, worktreeFolders } from "./storage";
+import { addSizes, NO_SIZE } from "@shared/storageSize";
 import { mapLimit } from "@shared/mapLimit";
 import {
   type Detection,
@@ -141,7 +143,7 @@ import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
 import { agentInput, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
-import type { AttentionReason, ChangeSection, ChangeTotals, DiskWorktree, PrStatus, ProviderStatus, PruneResult, ThreadChanges, WorktreeSize } from "@shared/types";
+import type { AttentionReason, ChangeSection, ChangeTotals, DiskWorktree, PrStatus, ProviderStatus, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
 import { checkAnswers, DISMISSED_BY_THREAD, questionsIn, type QuestionAnswers } from "@shared/questions";
 import type { AgentEvent, AgentRecord, AgentRunner, ApprovalDecision, RunnerFactory, SafetyCheck, TranscriptReader } from "./runner";
@@ -401,6 +403,10 @@ export interface BackendOptions {
   findAgent?: (provider: ProviderId) => string | null;
   /** Where images from tool results are saved, a folder per thread. Without it they're dropped. */
   imagesDir?: string;
+  /** Nimis's data folder (the database, images, voice models, Electron's caches), for getStorage. Without it, only worktrees are counted. */
+  dataDir?: string;
+  /** Where relaunch builds go (see relaunch.ts), for getStorage. */
+  runDir?: string;
   /** Overrides COUNT_DELAY_MS, how long after a tool call a thread's changes are counted again. */
   changesDelayMs?: number;
   /** False skips counting every open worktree thread's changes at start; tests turn it off. */
@@ -550,6 +556,20 @@ class ThreadKeptError extends Error {
  */
 function diskPathKey(path: string): string {
   return join(realPath(dirname(path)), basename(path));
+}
+
+/**
+ * A folder's key in the storage cache: the same folder however its path is written, and a new one when
+ * the folder is made again (a new thread's worktree where a removed one was), so it isn't given the old size.
+ */
+function folderKey(path: string): string {
+  let inode = "";
+  try {
+    inode = `:${statSync(path).ino}`;
+  } catch {
+    // Gone: it won't be measured.
+  }
+  return `folder:${diskPathKey(path)}${inode}`;
 }
 
 /** A folder in use (see Backend.usedPaths): its diskPathKey, and the thread using it (null for a project's own). */
@@ -849,6 +869,8 @@ export class Backend {
   private queuesAwaitingReport = new Set<string>();
 
   private images: ImageFiles | null;
+  /** Sizes getStorage has measured (see storage.ts). */
+  private sizes: SizeCache;
   private changes: ChangeTracker;
   private scheduler: Scheduler;
   /** Tells the assistant what's new in the user's GitHub repositories (see proactive.ts). */
@@ -867,6 +889,7 @@ export class Backend {
     this.phoneDigest = new PhoneDigest(store, () => this.getSettings(), () => this.now(), options.fetch);
     this.githubAsker = new GitHubAsker(github, () => this.now());
     this.images = options.imagesDir ? new ImageFiles(options.imagesDir) : null;
+    this.sizes = new SizeCache(() => this.now());
     this.changes = new ChangeTracker(store, emit, options.changesDelayMs);
     for (const provider of PROVIDER_IDS) {
       const usage = store.getValue<PlanUsage>(usageKey(provider));
@@ -4950,11 +4973,80 @@ export class Backend {
     return found;
   }
 
-  /** See NimisApi.measureWorktree. */
-  async measureWorktree(path: string): Promise<WorktreeSize> {
+  /** See NimisApi.measureWorktree. Shares getStorage's cache, so the two cards in Settings measure each worktree once. */
+  async measureWorktree(path: string, refresh = false): Promise<WorktreeSize> {
     const { entry, missing } = await this.diskWorktree(path);
     if (missing) return { bytes: 0, buildBytes: 0 };
-    return measureFolder(entry.path);
+    return this.sizes.measure(folderKey(entry.path), () => measureFolder(entry.path), refresh);
+  }
+
+  /** See NimisApi.getStorage. */
+  getStorage(scope: StorageScope, refresh = false): StorageReport {
+    const all = "all" in scope;
+    const projects = this.store.listProjects();
+    if ("threadId" in scope) this.mustThread(scope.threadId);
+    if ("projectId" in scope && !projects.some((p) => p.id === scope.projectId)) throw new Error("No such project.");
+    const threads = this.store.listThreads().filter((t) => all || ("threadId" in scope ? t.id === scope.threadId : t.projectId === scope.projectId));
+    const settings = this.getSettings();
+    /** The cache keys this report reads, so the rest can be forgotten. */
+    const keys = new Set<string>();
+
+    /** A folder's size, cached by its path and inode (see folderKey), with that key. */
+    const measured = (path: string): { key: string; size: StorageSize } => {
+      const key = folderKey(path);
+      keys.add(key);
+      return { key, size: storageSize(this.sizes.get(key, () => measureFolder(path), { refresh })) };
+    };
+    const folder = (path: string): StorageSize => measured(path).size;
+
+    // The data folder is measured as a whole: it holds every thread's images as well as the rest.
+    const { dataDir, runDir } = this.options;
+    const data = dataDir
+      ? (keys.add("data"),
+        this.sizes.get("data", () => measureDataDir(dataDir, [settings.worktreesDir, ...(runDir ? [runDir] : []), ...projects.map((p) => p.path)]), { refresh }))
+      : null;
+    const dataPart = (bytes: (d: DataDirSize) => number): StorageSize => (data ? storageSize(data, (d) => ({ bytes: bytes(d), buildBytes: 0 })) : NO_SIZE);
+
+    /** Each worktree once, by its folderKey, for totals. */
+    const worktrees = new Map<string, StorageSize>();
+    const threadStorage: ThreadStorage[] = threads.map((t) => {
+      // A local thread has no worktree of its own: it runs in its project's folder, which isn't Nimis's to count.
+      const own = t.worktreePath && existsSync(t.worktreePath) ? measured(t.worktreePath) : null;
+      if (own) worktrees.set(own.key, own.size);
+      const worktree = own?.size ?? null;
+      const images = dataPart((d) => d.imagesByThread[t.id] ?? 0);
+      return { threadId: t.id, projectId: t.projectId, worktree, images, total: addSizes([...(worktree ? [worktree] : []), images]) };
+    });
+    threadStorage.sort((a, b) => b.total.bytes - a.total.bytes);
+
+    if (!all) {
+      const images = dataPart((d) => threads.reduce((n, t) => n + (d.imagesByThread[t.id] ?? 0), 0));
+      return { threads: threadStorage, buckets: [], total: addSizes([...worktrees.values(), images]) };
+    }
+
+    // Git checkouts in the worktrees folder that no project or thread uses, holds or is inside of.
+    const inUse = this.usedPaths();
+    const orphans = worktreeFolders(settings.worktreesDir).filter((p) => !usedByOthers(p, null, inUse) && !inUse.some((u) => diskPathKey(p).startsWith(u.key + sep)));
+    const assistantHome = projects.find((p) => p.assistant)?.path;
+    const buckets: StorageBucket[] = [
+      bucket("worktrees", settings.worktreesDir, addSizes([...worktrees.values()])),
+      ...(orphans.length ? [bucket("orphans", settings.worktreesDir, addSizes(orphans.map(folder)))] : []),
+      ...(dataDir
+        ? [
+            bucket("images", join(dataDir, "images"), dataPart((d) => d.images)),
+            bucket("database", join(dataDir, "nimis.db"), dataPart((d) => d.database)),
+            bucket("voice", join(dataDir, "models"), dataPart((d) => d.voice)),
+            bucket("read-aloud", join(dataDir, "models", "read-aloud"), dataPart((d) => d.readAloud)),
+            bucket("app", dataDir, dataPart((d) => d.app)),
+          ]
+        : []),
+      ...(runDir && existsSync(runDir) ? [bucket("relaunch", runDir, folder(runDir))] : []),
+      ...(assistantHome && existsSync(assistantHome) ? [bucket("assistant", assistantHome, folder(assistantHome))] : []),
+    ];
+    buckets.sort((a, b) => b.size.bytes - a.size.bytes);
+    // Forget what's no longer there: removed worktrees, deleted threads.
+    this.sizes.retain(keys);
+    return { threads: threadStorage, buckets, total: addSizes(buckets.map((b) => b.size)) };
   }
 
   /** See NimisApi.removeDiskWorktree. */

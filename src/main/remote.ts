@@ -166,6 +166,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean } = {
   revokeVoiceToken: true,
   listDiskWorktrees: true,
   measureWorktree: true,
+  getStorage: true,
   removeDiskWorktree: true,
   pruneMissingWorktrees: true,
   getUsageHistory: true,

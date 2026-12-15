@@ -23,7 +23,7 @@ import { type BulkKind, bulkTargets, byProject, missingWorktrees, removable, tot
 import { mapLimit } from "@shared/mapLimit";
 import { STATUS, TONE } from "./status";
 
-/** How many worktrees are measured at once. */
+/** How many worktrees are asked for at once; the backend measures at most two at a time either way. */
 const MEASURE_AT_ONCE = 3;
 
 type Sizes = Record<string, WorktreeSize | "failed">;
@@ -36,7 +36,16 @@ type Confirm = { kind: BulkKind | "one"; items: DiskWorktree[]; kept: number };
  * thread and whether they hold work, and actions to remove the ones no thread has or whose thread is
  * settled, and to prune the ones whose folders are gone. Scans only when asked to.
  */
-export function DiskCleanupCard({ projects, onOpenThread }: { projects: Project[]; onOpenThread: (threadId: string) => void }) {
+export function DiskCleanupCard({
+  projects,
+  onOpenThread,
+  onRemoved,
+}: {
+  projects: Project[];
+  onOpenThread: (threadId: string) => void;
+  /** After worktrees were removed or pruned, so the storage overview can measure again. */
+  onRemoved?: () => void;
+}) {
   const [list, setList] = useState<DiskWorktree[] | null>(null);
   const [sizes, setSizes] = useState<Sizes>({});
   const [scanning, setScanning] = useState(false);
@@ -46,13 +55,14 @@ export function DiskCleanupCard({ projects, onOpenThread }: { projects: Project[
   const scanId = useRef(0);
   useEffect(() => () => void scanId.current++, []);
 
-  const measure = async (items: DiskWorktree[], id: number) => {
+  /** Measures `items`; `refresh` measures them again rather than take what the storage overview measured lately. */
+  const measure = async (items: DiskWorktree[], id: number, refresh: boolean) => {
     await mapLimit(
       items.filter((w) => !w.missing),
       MEASURE_AT_ONCE,
       async ({ path }) => {
         if (id !== scanId.current) return;
-        const size = await window.nimis.measureWorktree(path).catch(() => "failed" as const);
+        const size = await window.nimis.measureWorktree(path, refresh).catch(() => "failed" as const);
         if (id === scanId.current) setSizes((s) => ({ ...s, [path]: size }));
       },
     );
@@ -72,6 +82,7 @@ export function DiskCleanupCard({ projects, onOpenThread }: { projects: Project[
       void measure(
         found.filter((w) => !known[w.path]),
         id,
+        remeasure,
       );
     } catch (err) {
       showError(err);
@@ -99,6 +110,7 @@ export function DiskCleanupCard({ projects, onOpenThread }: { projects: Project[
     if (failed.length) toast.error(`Not removed: ${failed.join("; ")}`);
     setWorking(false);
     void scan(false);
+    if (removed) onRemoved?.();
   };
 
   const prune = async () => {
@@ -106,6 +118,7 @@ export function DiskCleanupCard({ projects, onOpenThread }: { projects: Project[
     try {
       const { pruned } = await window.nimis.pruneMissingWorktrees();
       toast.success(pruned ? `git forgot ${worktreeCount(pruned)} whose folders were gone.` : "There was nothing to prune.");
+      if (pruned) onRemoved?.();
     } catch (err) {
       showError(err);
     }
@@ -209,6 +222,32 @@ function folderName(path: string): string {
   return path.split("/").filter(Boolean).at(-1) ?? path;
 }
 
+/**
+ * What removing worktrees does, for a confirm dialog: how much it frees, what happens to their
+ * settled threads (`settledThreads` of them), and to their branches and ignored files.
+ */
+export function RemovalNotes({ bytes, partial, settledThreads }: { bytes: number; partial: boolean; settledThreads: number }) {
+  return (
+    <>
+      {bytes > 0 && (
+        <p>
+          Frees {partial ? "at least " : "about "}
+          {fileSize(bytes)}.
+        </p>
+      )}
+      {settledThreads > 0 && (
+        <p>
+          {settledThreads === 1 ? "The thread stays" : "The threads stay"} settled, with {settledThreads === 1 ? "its" : "their"} history, but can't be replied to without a worktree.
+        </p>
+      )}
+      <p>
+        Removing never loses work: Nimis refuses if there are uncommitted changes. A branch is deleted with its worktree only if all its commits are merged; otherwise it's
+        kept. Files the project's <code>.gitignore</code> covers, such as build output and <code>.env</code> files, are deleted with the worktree.
+      </p>
+    </>
+  );
+}
+
 function ConfirmText({ confirm, sizes }: { confirm: Confirm; sizes: Sizes }) {
   const { kind, items, kept } = confirm;
   const { bytes, partial } = totalSize(items, sizes);
@@ -218,23 +257,12 @@ function ConfirmText({ confirm, sizes }: { confirm: Confirm; sizes: Sizes }) {
       : kind === "orphaned"
         ? `Remove ${worktreeCount(items.length)} without a thread?`
         : `Remove the worktrees of ${items.length} settled thread${items.length === 1 ? "" : "s"}?`;
-  const settledThreads = items.some((w) => w.thread);
   return (
     <AlertDialogHeader>
       <AlertDialogTitle>{title}</AlertDialogTitle>
       <AlertDialogDescription asChild>
         <div className="flex flex-col gap-2">
-          {bytes > 0 && (
-            <p>
-              Frees {partial ? "at least " : "about "}
-              {fileSize(bytes)}.
-            </p>
-          )}
-          {settledThreads && <p>The threads stay settled, with their history, but can't be replied to without a worktree.</p>}
-          <p>
-            A branch is deleted with its worktree only if all its commits are merged; otherwise it's kept. Files the project's <code>.gitignore</code> covers, such as build output
-            and <code>.env</code> files, are deleted with the worktree.
-          </p>
+          <RemovalNotes bytes={bytes} partial={partial} settledThreads={items.filter((w) => w.thread).length} />
           {kept > 0 && (
             <p>
               {kept === 1 ? "1 other is" : `${kept} others are`} left alone: removing {kept === 1 ? "it" : "them"} would lose work, or {kept === 1 ? "it can't" : "they can't"} be
@@ -283,7 +311,7 @@ function WorktreeRow({
                 {w.thread.title}
               </button>
               {w.thread.settled ? (
-                <Badge className="rounded bg-muted px-1.5 py-px text-[10px] text-muted-foreground">Settled</Badge>
+                <SettledBadge />
               ) : (
                 <Badge className={cn("rounded px-1.5 py-px text-[10px]", TONE[STATUS[w.thread.status].tone].badge)}>{STATUS[w.thread.status].label}</Badge>
               )}
@@ -341,6 +369,11 @@ function WorktreeRow({
       </Tooltip>
     </li>
   );
+}
+
+/** The chip that marks a settled thread in the storage lists. */
+export function SettledBadge({ className }: { className?: string }) {
+  return <Badge className={cn("rounded bg-muted px-1.5 py-px text-[10px] text-muted-foreground", className)}>Settled</Badge>;
 }
 
 function capitalize(text: string): string {
