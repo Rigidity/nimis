@@ -8,6 +8,7 @@ import { PROVIDER_IDS } from "@shared/providers";
 import { GRANT_KEY, GOAL_KEY, GOAL_PROPOSAL_KEY, type Store } from "./db";
 
 const STOP_KEY = "assistantGoalStop.v1";
+const SETTINGS = "from Settings → Assistant";
 type GoalStop = Pick<AssistantGoal, "id" | "revision" | "reason"> & { state: "paused" | "cancelled" };
 
 const accessSchema = z.strictObject({
@@ -490,15 +491,16 @@ export class Goals {
     this.wake();
   }
 
-  // Settings → Assistant, on the Mac or a paired device. The assistant hears about
-  // the user's own start or stop once, even with progress updates off. Its own tool
-  // calls, /goal and /pause-goal stay silent: it already knows.
+  // Settings → Assistant (on the Mac or a paired device) and /pause-goal, which
+  // never reaches the assistant's session. It hears about the user's own start or
+  // stop once, even with progress updates off. Its own tool calls and /goal turns
+  // stay silent: it already knows.
   startByUser(...args: Parameters<Goals["start"]>) {
     this.start(...args);
-    this.tellOwner("started");
+    this.tellOwner("started", SETTINGS);
   }
 
-  controlByUser(id: string, action: GoalAction, revision: string, issue?: number) {
+  controlByUser(id: string, action: GoalAction, revision: string, issue?: number, via = SETTINGS) {
     const g = this.current;
     const before = g?.state;
     this.byUser = action !== "verify";
@@ -506,18 +508,19 @@ export class Goals {
     // The state changes before control's first await. Stopping workers takes longer.
     try { done = this.control(id, action, revision, issue); }
     finally { this.byUser = false; }
-    if (g && g === this.current && g.id === id && g.state !== before) {
-      this.tellOwner(g.state === "active" ? "resumed" : g.state === "cancelled" ? "stopped" : "paused");
+    // Like progress updates, a stop never wakes an assistant muted by its own stop or recovery.
+    if (g && g === this.current && g.id === id && g.state !== before && (g.state === "active" || !this.muted)) {
+      this.tellOwner(g.state === "active" ? "resumed" : g.state === "cancelled" ? "stopped" : "paused", via);
     }
     return done;
   }
 
   // Fixed wording only, as with progress updates. Status for context, never a request.
-  private tellOwner(change: string) {
+  private tellOwner(change: string, via: string) {
     const g = this.current;
     if (!g) return;
     const where = g.repo || this.store.getProject(g.projectId)?.name || "an unavailable project";
-    this.host.news(g.owner, g.id, `${change} by the user from Settings → Assistant. ${where}. Delivery: ${publishingLabels[g.access.publishing]}.`);
+    this.host.news(g.owner, g.id, `${change} by the user ${via}. ${where}. Delivery: ${publishingLabels[g.access.publishing]}.`);
   }
 
   worker(id: string) {
