@@ -17,3 +17,28 @@ export function decodePreview(bytes: Uint8Array): TextPreview {
   if (text.includes("\0")) throw new Error("Not a text file.");
   return { text, truncated };
 }
+
+// Text, data and source files a message can link to. Formats that usually hold keys or
+// certificates (pem, key, p12, env...) aren't listed, so they never open.
+const LOCAL_TEXT = new Set(
+  ("txt text md markdown mdx rst adoc org log out csv tsv json jsonc json5 jsonl ndjson xml yaml yml toml " +
+    "diff patch sql graphql gql proto html htm css scss sass less svg tex bib " +
+    "js mjs cjs jsx ts mts cts tsx vue svelte astro py pyi rb rs go java kt kts scala swift m mm " +
+    "c h cc cpp cxx hpp hh cs fs ex exs erl hs ml lua php pl r dart zig nim nix sol move clvm " +
+    "sh bash zsh fish ps1 gradle cmake mk").split(" "),
+);
+
+/** Names that suggest secrets, whatever their extension: credentials.json, my-password.txt, secrets.yaml. */
+const SECRET_NAME = /secret|credential|passw|token|private[-_ ]?key|service[-_ ]?account|keystore|keychain|wallet|mnemonic|seed[-_ ]?phrase/i;
+
+/** Whether a linked local file may open as text: a listed extension, and nothing that looks secret. */
+export function canPreviewLocalText(path: string): boolean {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && LOCAL_TEXT.has(name.slice(dot + 1).toLowerCase()) && !SECRET_NAME.test(name);
+}
+
+/** Whether a local text file renders as Markdown. */
+export function isMarkdownPath(path: string): boolean {
+  return /\.(?:md|markdown|mdx)$/i.test(path);
+}

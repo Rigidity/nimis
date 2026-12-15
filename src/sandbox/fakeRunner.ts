@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { BROWSER_TOOL_PREFIX, type EffortLevel, type ForkOrigin, isCompactCommand, type PermissionMode, type PrStatus, type Thread } from "@shared/types";
 import { PATCH_TOOL } from "@shared/tools";
 import { claudeEvents } from "../main/claude/events";
@@ -55,6 +56,8 @@ export interface FakeRunnerOptions {
  * - "apierror" ends the turn with an API error (subtype "success" with is_error, like a rate limit)
  * - "crash"    ends the whole session with an error, like a CLI that dies
  * - "long"     streams a long markdown reply, to test streaming and scrolling
+ * - "localfiles" writes a Markdown file, a JSON file and a .env file into the thread's worktree and
+ *              links to them (and to README.md), to try previewing local text files from a reply
  * - "codeonly" replies with a code block and nothing else, which has no headline by rule
  * - "silent"   finishes the turn without replying
  * - "essay"    streams a reply five times as long, with a code block in each part, to measure how
@@ -957,6 +960,8 @@ export class FakeRunner implements AgentRunner {
         await this.compact("auto", wait);
         await wait(1500);
         this.assistant([{ type: "text", text: "Carrying on from the summary of the conversation so far." }]);
+      } else if (lower.includes("localfiles")) {
+        this.assistant([{ type: "text", text: localFilesReply(this.worktree) }]);
       } else if (lower.includes("long") || lower.includes("essay")) {
         const reply = lower.includes("essay") ? ESSAY_REPLY : LONG_REPLY;
         // Stream it in chunks like the real SDK's partial messages, then send the finished block.
@@ -1279,3 +1284,39 @@ const LONG_REPLY = [
 
 /** Five parts like LONG_REPLY, each with its own code block and table, for a long stream. */
 const ESSAY_REPLY = Array.from({ length: 5 }, (_, i) => LONG_REPLY.replace("## Plan", `## Part ${i + 1}`)).join("\n\n");
+
+const LOCAL_NOTES = `# Review notes
+
+Drafted while checking the **sandbox** build.
+
+## Findings
+
+- [x] Links open in a preview
+- [ ] Hidden files stay blocked
+
+| File | Status |
+| --- | --- |
+| \`notes.md\` | formatted |
+| \`data.json\` | plain text |
+
+\`\`\`ts
+export const ok = true;
+\`\`\`
+`;
+
+/** Writes files to link to into the worktree (only one nimis made), and a reply linking them. */
+function localFilesReply(worktree: string | null): string {
+  if (!worktree) return "localfiles needs a worktree thread: its files are written there.";
+  writeFileSync(join(worktree, "notes.md"), LOCAL_NOTES);
+  writeFileSync(join(worktree, "data.json"), JSON.stringify({ name: "demo", checks: ["typecheck", "test"], passing: true }, null, 2) + "\n");
+  writeFileSync(join(worktree, ".env"), "API_KEY=not-a-real-key\n");
+  const url = (name: string) => pathToFileURL(join(worktree, name)).href;
+  return [
+    "I wrote up what I found:",
+    "",
+    `- [Review notes](${url("notes.md")}) (Markdown)`,
+    `- [data.json](${url("data.json")})`,
+    `- [The README](${url("README.md")})`,
+    `- [The environment file](${url(".env")}), which stays blocked`,
+  ].join("\n");
+}

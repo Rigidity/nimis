@@ -193,6 +193,7 @@ export function installHttpBridge(): void {
     openAttachment: fn("openAttachment"),
     readAttachment: fn("readAttachment"),
     previewAttachment: fn("previewAttachment"),
+    previewLocalFile: fn("previewLocalFile"),
     getChanges: fn("getChanges"),
     getFileDiff: fn("getFileDiff"),
     changeTotals: fn("changeTotals"),

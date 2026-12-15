@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { canPreviewText, decodePreview, PREVIEW_BYTES } from "./textPreview";
+import { canPreviewLocalText, canPreviewText, decodePreview, isMarkdownPath, PREVIEW_BYTES } from "./textPreview";
 
 it("offers only text and Markdown extensions", () => {
   expect(["a.TXT", "b.Md", "c.markdown"].every(canPreviewText)).toBe(true);
@@ -15,4 +15,14 @@ it("distinguishes empty, exact and truncated previews without splitting characte
 
 it("rejects binary and malformed UTF-8", () => {
   for (const byte of [0, 255, 195]) expect(() => decodePreview(Uint8Array.of(byte))).toThrow();
+});
+
+it("opens linked text, data and source files, never secret-looking or key files", () => {
+  for (const path of ["/a/README.md", "/a/notes.TXT", "/a/data.json", "/a/run.log", "/a/main.rs", "/a/app.tsx", "/a/report.csv"]) expect(canPreviewLocalText(path), path).toBe(true);
+  for (const path of ["/a/.env", "/a/prod.env", "/a/id_rsa", "/a/server.pem", "/a/tls.key", "/a/cert.p12", "/a/README", "/a/.md", "/a/photo.png", "/a/app.exe",
+    "/a/credentials.json", "/a/client_secret.json", "/a/passwords.txt", "/a/token.txt", "/a/private-key.txt", "/a/service_account.json", "/a/wallet.json", "/a/mnemonic.txt"]) {
+    expect(canPreviewLocalText(path), path).toBe(false);
+  }
+  expect(isMarkdownPath("/a/README.MD")).toBe(true);
+  expect(isMarkdownPath("/a/notes.txt")).toBe(false);
 });

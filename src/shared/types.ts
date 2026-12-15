@@ -1722,6 +1722,12 @@ export interface NimisApi {
   readAttachment(threadId: string, path: string): Promise<string>;
   /** A bounded UTF-8 prefix of a text attachment. */
   previewAttachment(threadId: string, path: string): Promise<import("./textPreview").TextPreview>;
+  /**
+   * A bounded UTF-8 prefix of a local text file a message links to (a file: URL), on the Mac or a
+   * paired device. Refuses hidden, secret-looking, executable and symlinked files, anything outside
+   * the home folder and the projects' and threads' folders, and ~/Library.
+   */
+  previewLocalFile(url: string): Promise<import("./textPreview").TextPreview>;
 
   /**
    * What the thread has changed in its worktree (or, for a thread in the project folder, the

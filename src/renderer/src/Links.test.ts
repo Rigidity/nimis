@@ -68,3 +68,12 @@ it("handles reference links without enabling embedded local images", () => {
   expect(html).toContain("Mac app only");
   expect(html).not.toMatch(/<img|file:|nimis-local/);
 });
+
+it("offers linked text files as an in-app preview on every device, without a navigable URL", () => {
+  const html = renderToStaticMarkup(createElement(MessageResponse, { components: RESPONSE_COMPONENTS }, "[README.md](file:///Users/demo/Documents/README.md) [secret](file:///Users/demo/.env)"));
+  expect(html).toContain('title="/Users/demo/Documents/README.md"');
+  expect(html.match(/<button/g)).toHaveLength(1);
+  // A file that isn't text keeps the Mac-only note.
+  expect(html.match(/Mac app only/g)).toHaveLength(1);
+  expect(html).not.toMatch(/href=|file:/);
+});

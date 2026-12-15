@@ -33,6 +33,7 @@ With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTi
 | `apierror` | Ends the turn with an API error, the way a rate limit or overload does. |
 | `crash` | Ends the whole session with an error, like a Claude Code process that dies. |
 | `long` | Streams a long markdown reply, for testing streaming and scrolling. |
+| `localfiles` | In a worktree thread, writes `notes.md`, `data.json` and a `.env` into the worktree and replies with links to them and to `README.md`. Clicking one previews it (Markdown formatted); the `.env` link is refused. |
 | `codeonly` | Replies with a code block and nothing else, which has no headline by rule. |
 | `silent` | Finishes the turn without replying. |
 | `essay` | Streams a reply five times as long, with a code block and a table in each part, for measuring how the window keeps up with a long stream. |

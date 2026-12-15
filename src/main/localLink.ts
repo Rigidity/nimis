@@ -1,5 +1,8 @@
-import { lstat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open, realpath } from "node:fs/promises";
+import { relative, sep } from "node:path";
 import { localLinkPath } from "@shared/localLink";
+import { canPreviewLocalText, decodePreview, PREVIEW_BYTES, type TextPreview } from "@shared/textPreview";
 
 /** Only the primary renderer has the Mac preview capability, never its
  * subframes or a page running alongside it in the browser panel. */
@@ -29,4 +32,63 @@ export async function viewLocalLink(url: unknown, actions: { preview(path: strin
     return actions.preview(path);
   }
   throw new Error("Only folders and supported images can be viewed. Apps, executables and symbolic links are blocked.");
+}
+
+/**
+ * A bounded UTF-8 prefix of a file, opened without following a symlink in its last component.
+ * `check` sees the open file's stats before anything is read.
+ */
+export async function readTextPreview(path: string, check?: (info: import("node:fs").Stats) => void): Promise<TextPreview> {
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    check?.(await handle.stat());
+    const buffer = Buffer.alloc(PREVIEW_BYTES + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const { bytesRead } = await handle.read(buffer.subarray(length));
+      if (!bytesRead) break;
+      length += bytesRead;
+    }
+    return decodePreview(buffer.subarray(0, length));
+  } finally {
+    await handle.close();
+  }
+}
+
+const BLOCKED = "This file can't be previewed. Only text files in your home folder or your projects open, never hidden, secret-looking, executable or linked ones.";
+
+/** `path` below `root`, as its parts, or null when it isn't inside it. */
+function below(root: string, path: string): string[] | null {
+  const rel = relative(root, path);
+  if (!rel || rel.startsWith("..") || rel.startsWith(sep)) return null;
+  return rel.split(sep);
+}
+
+/**
+ * The start of a text file a message links to, for the Mac and for paired devices. The file must
+ * be a regular, non-executable file with a text extension and no secret-looking name
+ * (canPreviewLocalText), reached without symlinks, inside one of `roots` (the home folder, the
+ * worktrees folder, projects and threads' folders) with no hidden folder or file below that root,
+ * and outside ~/Library, which holds keychains, cookies and app data.
+ */
+export async function previewLocalFile(url: unknown, places: { home: string; roots: string[] }): Promise<TextPreview> {
+  const path = localLinkPath(url);
+  if (!path) throw new Error("Invalid local link.");
+  if (!canPreviewLocalText(path)) throw new Error(BLOCKED);
+  // Any symlink along the way (or a path the filesystem spells differently) changes the real path.
+  const real = await realpath(path).catch(() => null);
+  if (!real) throw new Error("Can't find or access this file on the Mac.");
+  if (real !== path) throw new Error(BLOCKED);
+  const home = await realpath(places.home).catch(() => places.home);
+  const library = below(home, real);
+  if (library && library[0].toLowerCase() === "library") throw new Error(BLOCKED);
+  const roots = await Promise.all([home, ...places.roots].map((root) => realpath(root).catch(() => null)));
+  const allowed = roots.some((root) => {
+    const parts = root ? below(root, real) : null;
+    return parts !== null && parts.every((part) => !part.startsWith("."));
+  });
+  if (!allowed) throw new Error(BLOCKED);
+  return readTextPreview(real, (info) => {
+    if (!info.isFile() || info.mode & 0o111) throw new Error(BLOCKED);
+  });
 }

@@ -1,7 +1,7 @@
 // The issues, PRs and tickets linked to a thread: chips in its header, pills on its sidebar
 // row, rows in its timeline, and chips for such URLs in messages. linkView.ts holds the logic.
 
-import { Check, ChevronDown, CircleCheck, CircleCheckBig, CircleDashed, CircleDot, Copy, ExternalLink, Eye, GitMerge, GitMergeConflict, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Hammer, MessageSquare, Plus, Ticket, UserRoundCheck, UserRoundX, X, type LucideIcon } from "lucide-react";
+import { Check, ChevronDown, CircleCheck, CircleCheckBig, CircleDashed, CircleDot, Copy, ExternalLink, Eye, FileText, GitMerge, GitMergeConflict, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Hammer, MessageSquare, Plus, Ticket, UserRoundCheck, UserRoundX, X, type LucideIcon } from "lucide-react";
 import { type ComponentProps, createContext, isValidElement, type ReactNode, useContext, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { defaultComponents, type ExtraProps } from "streamdown";
@@ -10,9 +10,12 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { MessageResponse } from "@/components/ai-elements/message";
 import { localLinkTarget } from "@/lib/markdownPlugins";
+import { canPreviewLocalText, isMarkdownPath } from "@shared/textPreview";
 import { cn } from "@/lib/utils";
 import { count } from "./activity";
+import { TextPreviewDialog } from "./Attachments";
 import { showError } from "./errors";
 import {
   CHECKS_LABEL,
@@ -423,6 +426,7 @@ function ResponseLink(props: ComponentProps<"a"> & ExtraProps) {
   const { jiraSites } = useContext(LinksContext);
   const local = localLinkTarget(props.href);
   if (local) {
+    if (canPreviewLocalText(local.path)) return <LocalTextLink url={local.url} path={local.path}>{props.children}</LocalTextLink>;
     const view = globalThis.window?.viewLocalLink;
     if (!view) return <span>{props.children} <span className="text-muted-foreground">(Mac app only)</span></span>;
     return (
@@ -442,6 +446,26 @@ function ResponseLink(props: ComponentProps<"a"> & ExtraProps) {
   if (!item) return <DefaultLink {...props} />;
   const plain = plainText(props.children);
   return <UrlChip item={item} text={plain !== null && writtenText(plain, item) === null ? null : props.children} />;
+}
+
+/**
+ * A link to a local text file: opens its start in a dialog, on the Mac and on a paired device alike,
+ * Markdown formatted. The backend decides which files may open (see previewLocalFile).
+ */
+function LocalTextLink({ url, path, children }: { url: string; path: string; children: ReactNode }) {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  return (
+    <TextPreviewDialog
+      title={name}
+      detail={path}
+      read={() => window.nimis.previewLocalFile(url)}
+      renderText={isMarkdownPath(path) ? (text) => <MessageResponse components={RESPONSE_COMPONENTS}>{text}</MessageResponse> : undefined}
+    >
+      <button type="button" className="cursor-pointer text-left underline underline-offset-2" title={path}>
+        {children} <FileText className="inline size-3.5 align-[-0.15em] text-muted-foreground" aria-hidden />
+      </button>
+    </TextPreviewDialog>
+  );
 }
 
 /**

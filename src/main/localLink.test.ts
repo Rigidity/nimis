@@ -1,9 +1,11 @@
-import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, realpath, symlink, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { tempDir } from "../test/helpers";
-import { externalLinkAllowed, localLinkSender, viewLocalLink } from "./localLink";
+import { externalLinkAllowed, localLinkSender, previewLocalFile, viewLocalLink } from "./localLink";
+import { PREVIEW_BYTES } from "@shared/textPreview";
 
 describe("Mac local links", () => {
   let dir: string;
@@ -63,6 +65,94 @@ describe("Mac local links", () => {
     for (const input of [null, {}, "https://example.org", "file://host/share", "file:////server", "file:relative", "file:///a%00.jpg",
       "file:///bad%", "file:///a?query", "file:///a#fragment", "file:///%2fhost", "file:///%5Cserver", "file:///%2e./file", "file:///a%0A.jpg"]) {
       await expect(viewLocalLink(input, actions)).rejects.toThrow("Invalid local link");
+    }
+  });
+});
+
+describe("previewing linked local text files", () => {
+  let home: string;
+  let project: string;
+  const url = (path: string) => pathToFileURL(path).href;
+  const preview = (path: string, roots: string[] = []) => previewLocalFile(url(path), { home, roots });
+
+  beforeEach(async () => {
+    // Real paths, since the temporary folder sits behind a symlink on macOS.
+    home = await realpath(tempDir());
+    project = await realpath(tempDir());
+    await mkdir(join(home, "Documents", "drafts"), { recursive: true });
+  });
+
+  it("reads Markdown, JSON, logs and source under the home folder and the given roots", async () => {
+    const files = ["Documents/drafts/README.md", "Documents/data.json", "Documents/run.log", "Documents/main.rs", "Documents/drafts/résumé #1.txt"];
+    for (const file of files) {
+      await writeFile(join(home, file), `contents of ${file}`);
+      await expect(preview(join(home, file))).resolves.toEqual({ text: `contents of ${file}`, truncated: false });
+    }
+    // A worktree under a hidden folder of the home opens through its own root.
+    const worktree = join(home, ".nimis", "worktrees", "app", "feature");
+    await mkdir(worktree, { recursive: true });
+    await writeFile(join(worktree, "notes.md"), "notes");
+    await expect(preview(join(worktree, "notes.md"))).rejects.toThrow("can't be previewed");
+    await expect(preview(join(worktree, "notes.md"), [join(home, ".nimis", "worktrees")])).resolves.toMatchObject({ text: "notes" });
+    await writeFile(join(project, "plan.md"), "plan");
+    await expect(preview(join(project, "plan.md"))).rejects.toThrow("can't be previewed");
+    await expect(preview(join(project, "plan.md"), [project])).resolves.toMatchObject({ text: "plan" });
+  });
+
+  it("keeps the size limit", async () => {
+    await writeFile(join(home, "big.log"), "x".repeat(PREVIEW_BYTES * 3));
+    const result = await preview(join(home, "big.log"));
+    expect(result.truncated).toBe(true);
+    expect(result.text).toHaveLength(PREVIEW_BYTES);
+  });
+
+  it("refuses hidden, secret-looking, executable, binary, linked and Library files", async () => {
+    const worktree = join(project, "wt");
+    await mkdir(join(home, ".ssh"));
+    await mkdir(join(home, "Library", "Application Support"), { recursive: true });
+    await mkdir(join(worktree, ".git"), { recursive: true });
+    const refused = [
+      join(home, ".ssh", "config.txt"),
+      join(home, ".notes.md"),
+      join(home, "Library", "Application Support", "notes.md"),
+      join(home, "Documents", "credentials.json"),
+      join(home, "Documents", "my-passwords.txt"),
+      join(home, "Documents", "github-token.txt"),
+      join(home, "Documents", "secrets.yaml"),
+      join(home, "Documents", "id_rsa"),
+      join(home, "Documents", "server.pem"),
+      join(home, "Documents", "prod.env"),
+      join(home, "Documents", "notes.pdf"),
+      join(worktree, ".env"),
+      join(worktree, ".git", "config.txt"),
+    ];
+    for (const file of refused) await writeFile(file, "SECRET=1");
+    await writeFile(join(home, "Documents", "run.sh"), "echo hi");
+    await chmod(join(home, "Documents", "run.sh"), 0o755);
+    refused.push(join(home, "Documents", "run.sh"));
+    // Symlinks, at the end or along the way, even to readable files.
+    await writeFile(join(home, "Documents", "plain.txt"), "plain");
+    await symlink(join(home, "Documents", "plain.txt"), join(home, "Documents", "alias.txt"));
+    await symlink(join(home, ".ssh"), join(home, "Documents", "ssh"));
+    await symlink(join(home, "Documents"), join(home, "Docs"));
+    refused.push(join(home, "Documents", "alias.txt"), join(home, "Documents", "ssh", "config.txt"), join(home, "Docs", "plain.txt"));
+    // Outside every root.
+    await writeFile(join(project, "outside.md"), "outside");
+    refused.push(join(project, "outside.md"));
+    for (const file of refused) await expect(preview(file, [worktree]), file).rejects.toThrow("can't be previewed");
+    await expect(preview(join(home, "Documents", "plain.txt"))).resolves.toMatchObject({ text: "plain" });
+  });
+
+  it("refuses folders, pipes, binary files and missing files", async () => {
+    await mkdir(join(home, "folder.md"));
+    execFileSync("mkfifo", [join(home, "pipe.txt")]);
+    await writeFile(join(home, "image.json"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0]));
+    await expect(preview(join(home, "folder.md"))).rejects.toThrow("can't be previewed");
+    await expect(preview(join(home, "pipe.txt"))).rejects.toThrow("can't be previewed");
+    await expect(preview(join(home, "image.json"))).rejects.toThrow();
+    await expect(preview(join(home, "missing.md"))).rejects.toThrow("Can't find");
+    for (const input of [null, "https://example.org/a.md", "file://host/a.md", "file:///a/../b.md", "file:///a.md?x"]) {
+      await expect(previewLocalFile(input, { home, roots: [] })).rejects.toThrow("Invalid local link");
     }
   });
 });

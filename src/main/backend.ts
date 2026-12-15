@@ -2003,6 +2003,11 @@ export class Backend {
     return this.images?.read(threadId, name) ?? null;
   }
 
+  /** Folders whose files a message's local links may preview besides the home folder: the worktrees folder, projects and threads' folders. */
+  localFileRoots(): string[] {
+    return [this.getSettings().worktreesDir, ...this.store.listProjects().map((p) => p.path), ...this.store.listThreads().map((t) => t.cwd)];
+  }
+
   /** The path of a file attached to one of the thread's messages; throws for any other path. */
   attachmentPath(threadId: string, path: string): string {
     const file = this.images?.attachedFile(threadId, path);
