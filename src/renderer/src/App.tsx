@@ -1040,11 +1040,17 @@ export function App() {
     for (const t of threadsToSettle(settleAsk.thread, threadsRef.current, withChildren)) void settleThreadNow(t.id);
   };
 
-  // Opening a thread nested under the threads that started it unfolds them, so its row shows.
+  // Opening a thread nested under the threads that started it unfolds them, so its row shows; and the group it's in, if that's folded.
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
   useEffect(() => {
     if (!openThreadId) return;
     const ancestors = ancestorIds(openThreadId, threadsRef.current);
     if (ancestors.length) setStartedOpen((s) => (ancestors.every((id) => s.has(id)) ? s : new Set([...s, ...ancestors])));
+    const thread = threadsRef.current.find((t) => t.id === openThreadId);
+    const groups = projectsRef.current.find((p) => p.id === thread?.projectId)?.groups ?? [];
+    const group = thread && thread.settledAt === null && thread.snoozedUntil === null ? groups.find((g) => g.id === shownGroup(thread, groups)) : undefined;
+    if (group?.collapsed) foldThreadGroup(group, false).catch(showError);
   }, [openThreadId]);
   const threadNav = useMemo(() => ({ threads, tasks, projects: allProjects, open: (threadId: string) => setView({ kind: "thread", threadId }) }), [threads, tasks, allProjects]);
 
@@ -1062,13 +1068,20 @@ export function App() {
     setDropTarget(null);
   };
 
-  /** The ids `item` is reordered among: every project, its project's groups, or its project's active (unsettled, unsnoozed) threads. */
+  /** The ids `item` is reordered among: every project, its project's groups, or its project's active threads (see threadOrder). */
   const siblingIds = (item: Dragging) =>
     item.kind === "project"
       ? projects.map((p) => p.id)
       : item.kind === "group"
         ? (projects.find((p) => p.id === item.projectId)?.groups.map((g) => g.id) ?? [])
-        : threads.filter((t) => t.projectId === item.projectId && t.settledAt === null && t.snoozedUntil === null).map((t) => t.id);
+        : threadOrder(item.projectId);
+
+  /** A project's active (unsettled, unsnoozed) threads' ids as the sidebar shows them: ungrouped first, then each group's. */
+  const threadOrder = (projectId: string) => {
+    const active = threads.filter((t) => t.projectId === projectId && t.settledAt === null && t.snoozedUntil === null);
+    const { ungrouped, groups } = groupThreads(active, projects.find((p) => p.id === projectId)?.groups ?? []);
+    return [...ungrouped, ...groups.flatMap((g) => g.threads)].map((t) => t.id);
+  };
 
   /** The group a thread shows in, or null. */
   const groupOf = (threadId: string) => {

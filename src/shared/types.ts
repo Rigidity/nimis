@@ -224,14 +224,14 @@ export interface Project {
   groups: ThreadGroup[];
 }
 
+/** The longest name a ThreadGroup can have; the backend cuts longer ones short. */
+export const THREAD_GROUP_NAME_MAX = 60;
+
 /**
  * A named, foldable group of a project's threads that the user made in the sidebar, like "Release".
  * Its active threads show under it; settled and snoozed ones still go to the project's Settled and
  * Snoozed groups, and come back to it when unsettled or woken.
  */
-/** The longest name a ThreadGroup can have; the backend cuts longer ones short. */
-export const THREAD_GROUP_NAME_MAX = 60;
-
 export interface ThreadGroup {
   id: string;
   projectId: string;
