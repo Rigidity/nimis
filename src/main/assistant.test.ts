@@ -127,6 +127,9 @@ describe("assistant shipping instructions", () => {
     expect(shipping).toContain("Verify the live PR matches the intended repository, PR number, base branch, tested base SHA and tested head SHA");
     expect(shipping).not.toContain("reviewed base SHA");
     expect(shipping).toContain("idle with no queued messages");
+    expect(shipping).toContain("Spell out all five values");
+    expect(shipping).toContain("Never bypass protections");
+    expect(instructions).toContain("No merge without your separate go-ahead for the exact repository, PR, base branch, base SHA and head SHA");
     expect(shipping).toContain("merge only that repository, PR number, base branch, base SHA and head SHA");
     expect(shipping).toContain("worker to recheck all five against the live PR and verify checks, approvals and protections immediately before merging");
     expect(shipping).toContain("Require a head match at merge time with protections intact");

@@ -113,7 +113,7 @@ describe("delegated PR follow-up", () => {
       await refresh();
       await waitFor(() => t.results(worker).length === i + 2 && t.idle(worker), "automatic turn");
       expect(t.userTexts(worker).at(-1)).toContain("Never merge");
-      expect(t.userTexts(worker).at(-1)).toContain("repeat review as the repository's review-loop skill and your instructions require");
+      expect(t.userTexts(worker).at(-1)).toContain("repeat review as the repository's review-loop skill and your instructions require (always independent review for changes touching security, authentication, migrations or financial logic)");
       if (!i) {
         expect((await t.watch()).error).toBe(false);
         expect(JSON.parse((await t.call("get_thread", { threadId: worker }, parent)).text).prFollowUp)
