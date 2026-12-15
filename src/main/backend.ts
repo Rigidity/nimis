@@ -3914,7 +3914,8 @@ export class Backend {
       // Adding the full list here would send it back to omitted threads.
       const tracker = this.makeTracker(currentThread.assistant ? null : threadId);
       const personal = currentThread.assistant ? memoryContext(this.store, currentThread.projectId) + (preferenceContext(this.store) ?? "") : "";
-      input.preferences = ((workNotice ?? "") + (nudge ? "" : tracker.context() ?? "") + personal) || undefined;
+      const withdrawal = workNotice?.trimEnd() === text ? "" : workNotice ?? "";
+      input.preferences = (withdrawal + (nudge ? "" : tracker.context() ?? "") + personal) || undefined;
     }
     runner.send(input, uuid, steer ? "next" : undefined);
   }
@@ -7517,6 +7518,9 @@ export class Backend {
     const owner = item.ownerId ? this.store.getThread(item.ownerId) : this.store.getAssistantThread();
     if (!owner) return;
     this.revokeShippingDecision(owner.id);
+    // Persist before dispatch. A turn already queued may run before this note,
+    // and the note's own turn may fail or compact away the withdrawal.
+    this.store.deferWorkNotice(owner.id, text);
     // Withdrawing authority must never reopen settled work or override a pause.
     if (owner.settledAt === null && !this.queuePaused.has(owner.id) && !this.lastTurnStopped.has(owner.id)
       && !this.store.stoppedSinceMessage(owner.id)) {
@@ -7527,7 +7531,6 @@ export class Backend {
         console.warn(`[nimis] Deferring tracked work notice: ${errorMessage(err)}`);
       }
     }
-    this.store.deferWorkNotice(owner.id, text);
   }
 
   /** Settings is the user's view across all owners. */

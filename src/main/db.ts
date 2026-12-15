@@ -1674,10 +1674,10 @@ export class Store {
     for (const row of rows) yield storedEvent(threadId, row as Row);
   }
 
-  /** The user's own messages in the thread after `after` and before `before`, newest first. */
+  /** User messages and edited queue entries that may contain restrictions after `after` and before `before`, newest first. */
   *userMessagesBetween(threadId: string, after: number, before: number): IterableIterator<StoredEvent> {
     const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? AND seq < ?
-      AND ((json_extract(json,'$.kind') = 'user' AND json_extract(json,'$.fromUser') = 1)
+      AND ((json_extract(json,'$.kind') = 'user' AND (json_extract(json,'$.fromUser') = 1 OR json_extract(json,'$.directEdit') = 1))
         OR json_extract(json,'$.kind') = 'user-answer')
       ORDER BY seq DESC`).iterate(threadId, after, before);
     for (const row of rows) yield storedEvent(threadId, row as Row);
@@ -2004,8 +2004,8 @@ export class Store {
   }
 
   /** Reject replay of messages predating reliable user provenance. */
-  eligibleGrantSource(id: string, seq: number): boolean {
-    return !!this.db.prepare("SELECT 1 FROM threads WHERE id = ? AND grants_after < ?").get(id, seq);
+  grantsAfter(id: string): number {
+    return Number(this.db.prepare("SELECT grants_after FROM threads WHERE id = ?").get(id)?.grants_after ?? Infinity);
   }
 
   /** Whether a grant on the item, from the message at `seq` or a later one, has ended, other than by another grant replacing it. */

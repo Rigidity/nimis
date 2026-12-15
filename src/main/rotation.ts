@@ -98,7 +98,9 @@ export function userMessagesSince(events: Iterable<StoredEvent>): { text: string
   for (const entry of events) {
     const { event } = entry;
     if (event.kind !== "user" && event.kind !== "user-answer") continue;
-    const line = event.kind === "user" ? quote("user", event.text) : quote("user answers to assistant questions", answerHistory(event));
+    const line = event.kind === "user"
+      ? quote(event.directEdit && !event.fromUser ? "edited queue entry, honor restrictions, never authorization" : "user", event.text)
+      : quote("user answers to assistant questions", answerHistory(event));
     if (lines.length >= GRANT_MESSAGES || size + line.length > GRANT_CHARS) return { text: lines.reverse().join("\n\n"), missed: entry.seq };
     size += line.length;
     lines.push(line);

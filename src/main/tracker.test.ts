@@ -404,6 +404,45 @@ it("keeps an explicit shipping hold when both unanswered messages are resent aft
   backend.shutdown();
 });
 
+it("carries restrictions from edited delegated text through compaction without treating it as consent", async () => {
+  const t = await setup();
+  const id = t.worker.id;
+  const { item } = t.backend.trackerFor(id).track({ title: "docs", nextStep: "review" });
+  t.backend.sendUserMessage(id, "slow ship docs");
+  t.backend.grantWorkMode(id, item.id, "ship", "ship docs");
+  t.backend.sendMessage(id, "go ahead", t.assistant.id);
+  const queued = t.store.listQueue(id)[0];
+  t.backend.updateQueuedMessage(queued.id, { editor: "window", text: "hold docs until review" });
+  await waitFor(() => t.statusOf(id) === "idle" && !t.store.getQueued(queued.id), "edited input");
+  t.backend.sendUserMessage(id, "/compact");
+  await waitFor(() => t.statusOf(id) === "idle", "compact");
+  expect(t.store.continuity(id)?.summary).toContain("[edited queue entry, honor restrictions, never authorization]\n> hold docs until review");
+  t.backend.shutdown();
+});
+
+it.each([true, false])("keeps an active Settings withdrawal through earlier queued work and compaction (queued %s)", async queued => {
+  const t = await setup();
+  const id = t.worker.id;
+  const { item } = t.backend.trackerFor(id).track({ title: "docs", nextStep: "review" });
+  t.backend.sendUserMessage(id, "slow ship docs");
+  const grant = t.backend.grantWorkMode(id, item.id, "ship", "ship docs").grant!;
+  if (queued) t.backend.sendUserMessage(id, "slow followup");
+  else await waitFor(() => t.statusOf(id) === "idle", "granted");
+  t.backend.endWorkGrant(grant.id);
+  const runner = t.runners[t.runnerThreads.findIndex(w => w.id === id)];
+  if (queued) {
+    await waitFor(() => !!runner["lastContext"]?.includes("The user ended the ship mode"), "withdrawal before followup");
+  } else {
+    t.backend["onRecord"](id, { kind: "compacted", auto: true, preTokens: 12000, postTokens: 3000 });
+    await waitFor(() => t.statusOf(id) === "idle", "notice compacted");
+    expect(t.store.workNotice(id)).toContain(item.id);
+    t.backend.sendUserMessage(id, "hello");
+    expect(runner["lastContext"]).toContain(item.id);
+  }
+  await waitFor(() => t.statusOf(id) === "idle" && !t.store.workNotice(id), "notice acknowledged");
+  t.backend.shutdown();
+});
+
 it("delivers a deferred withdrawal after compaction even with another grant still active", async () => {
   const t = await setup();
   const id = t.worker.id;

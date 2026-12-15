@@ -177,13 +177,13 @@ const TOOLS = {
     readOnly: true,
     run: ({ backend, self }, args) => {
       const thread = mustThread(backend, args.threadId);
-      const events = backend.recentMessageEvents(thread.id, args.compact ? 2 : RECENT_MESSAGES);
+      const events = thread.assistant && self !== thread.id ? [] : backend.recentMessageEvents(thread.id, args.compact ? 2 : RECENT_MESSAGES);
       const reply = replyText(events.at(-1)?.event);
       return {
         ...threadDetails(backend, thread, self),
         workspace: thread.workspace,
         queuedMessages: backend.getQueue(thread.id).items.length,
-        recentMessages: thread.assistant && self !== thread.id ? [] : recentMessages(events, args.compact),
+        recentMessages: recentMessages(events, args.compact),
         completionToken: !args.compact && reply.trim() && reply.length <= WHOLE_CHARS
           ? backend.reviewWorker(self, thread.id) : undefined,
       };

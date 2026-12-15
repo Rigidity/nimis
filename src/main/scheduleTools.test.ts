@@ -182,6 +182,10 @@ it("requires the user for cross-project schedules, then isolates ownership and r
   const created = t.call("create_schedule", args);
   t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
   const s = await created;
+  const replacement = t.call("update_schedule", { ...revision(s), input: { ...input, prompt: "replace" } });
+  t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
+  await expect(replacement).rejects.toThrow(/approve/);
+  expect(t.backend.listSchedules()[0]).toMatchObject({ prompt: input.prompt, updatedAt: s.updatedAt });
   expect((await t.call("list_schedules", { projectId })).schedules).toMatchObject([{ managed: true }]);
   const other = await t.thread();
   expect(t.backend.scheduleTools.listFor(other, projectId)).toEqual([]);
