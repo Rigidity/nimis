@@ -722,6 +722,8 @@ export interface ApprovalRequest {
   reason?: string;
   /** Set when a sub-agent made the call: its task id (the `task_id` of its task events). */
   agentId?: string;
+  /** When the call started waiting for the user (ms since the epoch). */
+  requestedAt?: number;
 }
 
 /**

@@ -187,7 +187,7 @@ export function useBackendState() {
         case "open-thread":
           break; // Handled by App.
         case "tracker-changed":
-          break; // Handled by TrackedWorkCard (TrackedWork.tsx).
+          break; // Handled by TrackedWorkCard (TrackedWork.tsx) and useTrackedWork (Decisions.tsx).
         case "schedules-changed":
           break; // Handled by useSchedules (Schedules.tsx).
         case "remote-access-updated":

@@ -378,10 +378,14 @@ describe("turns", () => {
   }
 
   it("allowing a tool call runs it, and the status follows the approval", async () => {
+    const before = Date.now();
     const t = await localThread("use a tool");
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
     expect(t.statusOf(t.created.id)).toBe("awaiting-approval");
     const [request] = t.backend.pendingApprovals();
+    // The Decisions page shows how long it has waited.
+    expect(request.requestedAt).toBeGreaterThanOrEqual(before);
+    expect(request.requestedAt).toBeLessThanOrEqual(Date.now());
     t.backend.resolveApproval(request.id, true);
     expect(t.statusOf(t.created.id)).toBe("running");
     await waitFor(() => t.statusOf(t.created.id) === "idle", "the turn to finish");
