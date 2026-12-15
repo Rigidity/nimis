@@ -1,7 +1,7 @@
 // Images and files attached to the user's messages: saving what the composer uploads, and turning a
 // message with attachments into what the session is sent.
 
-import { type AttachmentInput, base64Bytes, MAX_ATTACHMENTS, MAX_INLINE_UPLOAD_BYTES, type MessageAttachment } from "@shared/types";
+import { type AttachmentInput, base64Bytes, MAX_ATTACHMENTS, MAX_IMAGE_BYTES, MAX_INLINE_UPLOAD_BYTES, type MessageAttachment } from "@shared/types";
 import { rmSync } from "node:fs";
 import { dirname } from "node:path";
 import type { ImageFiles } from "./images";
@@ -11,7 +11,7 @@ import type { AgentInput } from "./runner";
  * The largest image sent to the session as an image, as base64: the Messages API refuses bigger
  * ones. A bigger image is attached as a file instead, which Claude can read (and Read scales down).
  */
-export const MAX_IMAGE_BASE64 = 5 * 1024 * 1024;
+export const MAX_IMAGE_BASE64 = (MAX_IMAGE_BYTES * 4) / 3;
 /**
  * The most image data one message sends as images, as base64, keeping the request well under the
  * Messages API's 32 MB. Images past it are attached as files.

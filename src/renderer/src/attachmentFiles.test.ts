@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { MAX_IMAGE_BYTES, MAX_INLINE_UPLOAD_BYTES, UPLOAD_CHUNK_BYTES } from "@shared/types";
-import { blobBase64, cancelStaged, fileSize, fitImage, inlineBytesOf, MAX_INLINE_MESSAGE_BYTES, type PendingFile, pendingUploads, prepareUploads, SendsInFlight, sendWithUploads, type UploadApi } from "./attachmentFiles";
+import { blobBase64, cancelStaged, fileSize, fitImage, inlineBytesOf, MAX_INLINE_MESSAGE_BYTES, type PendingFile, pendingUploads, prepareUploads, sendError, SendsInFlight, sendWithUploads, type UploadApi } from "./attachmentFiles";
 
 /** An UploadApi that keeps what it's sent, failing the chunk call `failAt` if given. */
 function fakeApi(failAt?: number) {
@@ -204,5 +204,14 @@ describe("SendsInFlight", () => {
     unsubscribe();
     sends.finish("thread:a");
     expect(changed).toHaveBeenCalledTimes(5);
+  });
+});
+
+describe("sendError", () => {
+  it("says to attach the files again only when the composer that held them was closed", () => {
+    const err = new Error("Error invoking remote method 'nimis:call': Error: The thread was deleted.");
+    expect(sendError(err, ["file"], { current: true }).message).toBe("The thread was deleted.");
+    expect(sendError(err, [], { current: false }).message).toBe("The thread was deleted.");
+    expect(sendError(err, ["file"], { current: false }).message).toBe("The thread was deleted. Attach the files again.");
   });
 });

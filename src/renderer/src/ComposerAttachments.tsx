@@ -39,6 +39,18 @@ export function sendWithComposerFiles<T>(files: PromptInputMessage["files"], onP
   );
 }
 
+/** Whether the component is still on screen, for work that outlives it. */
+export function useOpenRef(): RefObject<boolean> {
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => {
+      open.current = false;
+    };
+  }, []);
+  return open;
+}
+
 /** Whether the composer this is in holds any attachments. */
 export function useHasAttachments(): boolean {
   return usePromptInputAttachments().files.length > 0;

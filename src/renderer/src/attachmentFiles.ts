@@ -1,4 +1,5 @@
 import { type AttachmentInput, type AttachmentUpload, base64Bytes, isShownImageType, MAX_IMAGE_BYTES, MAX_INLINE_UPLOAD_BYTES, type NimisApi, UPLOAD_CHUNK_BYTES } from "@shared/types";
+import { errorText } from "./errors";
 
 /**
  * The most one message sends inline, in bytes, so its call stays well under remote access's 64 MB
@@ -30,6 +31,15 @@ export interface PrepareOptions {
 export interface UploadProgress {
   sent: number;
   total: number;
+}
+
+/**
+ * The error to show for a failed send. If the composer was closed and opened again while it was
+ * sending (see useComposerSend), the files it held are gone, so it says to attach them again.
+ */
+export function sendError(err: unknown, files: readonly unknown[], open: { readonly current: boolean }): Error {
+  const text = errorText(err);
+  return new Error(files.length && !open.current ? `${text} Attach the files again.` : text);
 }
 
 /**

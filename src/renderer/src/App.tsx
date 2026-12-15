@@ -105,8 +105,8 @@ import { drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } fro
 import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
 import { ancestorIds, descendants, nestThreads, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachedFile } from "./Attachments";
-import { fileSize } from "./attachmentFiles";
-import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, sendWithComposerFiles, useComposerSend, useHasAttachments } from "./ComposerAttachments";
+import { fileSize, sendError } from "./attachmentFiles";
+import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, sendWithComposerFiles, useComposerSend, useHasAttachments, useOpenRef } from "./ComposerAttachments";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Autosave, useEdits } from "./settingsDraft";
 import { AutosaveStatus } from "./AutosaveStatus";
@@ -1590,6 +1590,7 @@ const Composer = memo(function Composer({
 }) {
   const [draft, setDraft] = useDraft(threadDraftKey(threadId));
   const guard = useComposerSend(threadDraftKey(threadId));
+  const open = useOpenRef();
   /** In a hands-free conversation with the assistant, which takes the microphone from dictation meanwhile. */
   const conversing = useInConversation(threadId);
   const focusComposer = () => textareaRef.current?.focus({ preventScroll: true });
@@ -1625,7 +1626,7 @@ const Composer = memo(function Composer({
         // Back where it was, ahead of anything typed since (the user may have switched threads and back while it was sending).
         const since = drafts.get(threadDraftKey(threadId));
         setDraft(since.trim() ? `${text}\n\n${since}` : text);
-        showError(err);
+        showError(sendError(err, files, open));
         throw err;
       }
     } finally {
@@ -2420,6 +2421,7 @@ function NewThread({
   const reply = useForkReply(parent?.id, fork?.seq);
   // Set from the submit on, while the files are read and the thread is made.
   const { sending: submitting, ...guard } = useComposerSend(draftKey);
+  const open = useOpenRef();
   const page = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const focusPrompt = () => promptRef.current?.focus({ preventScroll: true });
@@ -2467,7 +2469,7 @@ function NewThread({
       if (drafts.get(draftKey) === prompt) setPrompt("");
       onCreated(created);
     } catch (err) {
-      showError(err);
+      showError(sendError(err, files, open));
       throw err;
     } finally {
       guard.done();
