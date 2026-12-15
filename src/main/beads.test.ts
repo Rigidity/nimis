@@ -70,7 +70,7 @@ esac`, { mode: 0o755 });
 }
 
 it("previews the SQL-safe prefix bd uses for numeric checkout names", async () => {
-  const { project, dir } = await fixture();
+  const { project, dir } = await makeProject();
   const path = join(dir, "2026-app");
   mkdirSync(join(path, ".git"), { recursive: true });
   expect(beadSetup({ ...project, path })).toMatchObject({ state: "available", prefix: "bd_2026-app" });
