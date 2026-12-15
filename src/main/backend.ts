@@ -70,7 +70,7 @@ import { forkPoints } from "@shared/forks";
 import { FRESH_CODEX_KEY, GOAL_WORKER_NOTICE_KEY, publicLink, RETIRED_WORKERS_KEY, type StoredQueuedMessage, type Store, type ThreadWatch } from "./db";
 import type { WakeRequest, WakeResult } from "./wake";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
-import { looseText, NOT_FROM_USER, ownWords, TRACKED_EVENTS, Tracker } from "./tracker";
+import { holdsPrWork, looseText, NOT_FROM_USER, ownWords, TRACKED_EVENTS, Tracker } from "./tracker";
 import { MAX_NUDGE_MINUTES, type GrantMode, type TrackedWork, type WorkGrant } from "@shared/tracker";
 import { AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesQuiet } from "./proactive";
 import { reviewKey, type ReviewRequest, type ReviewList } from "@shared/types";
@@ -3696,7 +3696,7 @@ export class Backend {
   /** Takes a message off the queue and sends it (see sendNow). */
   private dispatchQueued(item: StoredQueuedMessage, steer = false): void {
     const { threadId, text, attachments, id } = item;
-    if (this.queueAuthors.get(id) !== WATCH_AUTHOR) this.prInput(threadId, text);
+    if (this.queueAuthors.get(id) !== WATCH_AUTHOR) this.prInput(threadId, text, undefined, true);
     // checkAttention normally coalesces consecutive turns. Before a direct
     // follow-up takes over, preserve the assistant's preceding handoff.
     if ((item.fromUser || item.directEdit) && this.attentionChecks.has(threadId) && !this.hasDelegatedTasks(threadId)) {
@@ -7341,14 +7341,13 @@ export class Backend {
     return { parent, ref, remaining, continueOnPass: !!pass };
   }
 
-  private prInput(threadId: string, text: string, parent?: string | null): void {
-    const assistant = this.store.getAssistantThreadId();
-    this.cancelPrRoutes(threadId, parent, assistant);
-    // A mention blocks priority delivery, but only a direct hold cancels nested work.
+  private prInput(threadId: string, text: string, parent?: string | null, dispatch = false): void {
+    this.cancelPrRoutes(threadId, parent);
     if (!holdsPrWork(text)) return;
     this.holdConflicts(threadId);
     // A queued hold takes effect immediately, including for outstanding structured choices.
-    this.store.blockQueuedGrants(threadId, "ship");
+    // Dispatch can happen after the user has already queued a newer instruction.
+    if (!dispatch) this.store.blockQueuedGrants(threadId, "ship");
     this.shipAnswers.delete(threadId);
     for (const message of this.pending.get(threadId) ?? []) message.shippingHeld = true;
     for (const { id, parentId } of this.store.descendants(threadId)) this.cancelPrRoutes(id, parentId);

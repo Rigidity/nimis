@@ -2047,9 +2047,16 @@ export class Store {
       WHERE thread_id = ? AND from_user = 1 AND blocked_grant IS NOT 'all'`).run(scope, threadId);
   }
 
-  answeredSince(threadId: string, seq: number): boolean {
-    return !!this.db.prepare("SELECT 1 FROM events WHERE thread_id = ? AND seq > ? AND json_extract(json, '$.kind') = 'user-answer' LIMIT 1")
-      .get(threadId, seq);
+  // A provider can answer just the hold in a steered batch. On restart the
+  // older request replays alone, so check the persisted messages after it.
+  grantSupersededSince(threadId: string, seq: number, holds?: (text: string) => boolean): boolean {
+    const rows = this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND seq > ?
+      AND json_extract(json, '$.kind') IN ('user-answer', 'user')`).iterate(threadId, seq);
+    for (const row of rows) {
+      const event = JSON.parse(String(row.json)) as ThreadEvent;
+      if (event.kind === "user-answer" || (event.kind === "user" && holds?.(event.text))) return true;
+    }
+    return false;
   }
 
   getGrant(id: string): WorkGrant | undefined {

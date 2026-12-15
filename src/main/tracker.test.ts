@@ -415,18 +415,32 @@ it("rejects queued shipping consent after a later stop is steered ahead of it", 
   t.backend.shutdown();
 });
 
-it("keeps an explicit shipping hold when both unanswered messages are resent after restart", async () => {
+it("accepts a fresh instruction queued after a stop has been received", async () => {
+  const t = await setup();
+  const id = t.worker.id;
+  const { item } = t.backend.trackerFor(id).track({ title: "docs", nextStep: "review" });
+  t.backend.sendUserMessage(id, "slow");
+  t.backend.sendUserMessage(id, "hold shipping");
+  t.backend.sendUserMessage(id, "slow ship docs");
+  const queued = t.store.listQueue(id)[1];
+  await waitFor(() => !t.store.getQueued(queued.id), "fresh request dispatched");
+  expect(t.backend.grantWorkMode(id, item.id, "ship", "ship docs").mode).toBe("ship");
+  t.backend.shutdown();
+});
+
+it.each([false, true])("keeps an explicit shipping hold after restart (hold already answered %s)", async answered => {
   const t = await setup();
   const id = t.worker.id;
   const { item } = t.backend.trackerFor(id).track({ title: "docs", nextStep: "review" });
   for (const text of ["slow ship docs", "stop shipping"]) {
-    t.store.appendEvent(id, { kind: "user", text, uuid: crypto.randomUUID(), fromUser: true });
+    t.store.appendEvent(id, { kind: "user", text, uuid: text, fromUser: true });
   }
+  if (answered) t.store.appendEvent(id, { kind: "turn-end", ok: true, durationMs: 1, turns: 1, sessionCostUsd: null, answers: ["stop shipping"] });
   t.store.updateThread(id, { status: "running" });
   t.backend.shutdown();
   const { backend } = await makeBackend(t.dir);
   await backend.resumeInterrupted();
-  expect(() => backend.grantWorkMode(id, item.id, "ship", "ship docs")).toThrow(/hold/);
+  expect(() => backend.grantWorkMode(id, item.id, "ship", "ship docs")).toThrow(/hold|Only a new message/);
   backend.shutdown();
 });
 
@@ -557,20 +571,24 @@ it("retires legacy assistant watches and only the private rows of mixed news on 
 });
 
 it("upgrades populated assistant work and deletes only the ordinary owner's list", async () => {
-  const t = await setup();
-  const item = await t.track({ title: "docs", nextStep: "review" });
-  await t.ask("grant ship");
-  const grant = t.item(item.id).grant!;
-  const owner = t.worker.id;
-  t.store.appendEvent(owner, { kind: "user", uuid: crypto.randomUUID(), text: "slow ship docs", fromUser: true });
-  t.store.updateThread(owner, { status: "running" });
-  t.store.enqueue({ id: "legacy-edit", threadId: owner, text: "old", fromUser: true, attachments: [], createdAt: Date.now() });
-  t.backend.shutdown();
-  const db = new DatabaseSync(join(t.dir, "nimis.db"));
+  const dir = tempDir();
   const version = MIGRATIONS.findIndex(sql => sql.includes("ALTER TABLE tracked_work ADD COLUMN owner_id"));
-  db.exec(`ALTER TABLE work_grants DROP COLUMN ended_through; ALTER TABLE work_grants DROP COLUMN ended_queue; ALTER TABLE threads DROP COLUMN grants_after; ALTER TABLE queued_messages DROP COLUMN direct_edit; ALTER TABLE queued_messages DROP COLUMN blocked_grant; ALTER TABLE threads DROP COLUMN work_notice; DROP INDEX tracked_work_owner; ALTER TABLE tracked_work DROP COLUMN owner_id; PRAGMA user_version = ${version}`);
+  const legacy = new Store(join(dir, "nimis.db"), MIGRATIONS.slice(0, version));
+  const db = legacy["db"];
+  const owner = "worker";
+  db.prepare("INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'demo', ?, 1)").run(dir);
+  for (const id of [owner, "assistant"]) {
+    db.prepare(`INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at, assistant)
+      VALUES (?, 'p', ?, ?, ?, 'default', 1, 1, ?)`).run(id, id, id === owner ? "running" : "idle", dir, Number(id !== owner));
+  }
+  legacy.appendEvent("assistant", { kind: "user", uuid: "direct", text: "ship docs", fromUser: true });
+  db.exec(`INSERT INTO tracked_work (id, title, created_at, updated_at, progress_at) VALUES ('docs', 'docs', 1, 1, 1);
+    INSERT INTO work_grants (id, work_id, mode, thread_id, message_id, message_seq, quote, granted_at)
+    VALUES ('grant', 'docs', 'ship', 'assistant', 'direct', 1, 'ship docs', 1)`);
+  legacy.appendEvent(owner, { kind: "user", uuid: crypto.randomUUID(), text: "slow ship docs", fromUser: true });
+  legacy.enqueue({ id: "legacy-edit", threadId: owner, text: "old", fromUser: true, attachments: [], createdAt: Date.now() });
   db.close();
-  const { backend, store } = await makeBackend(t.dir);
+  const { backend, store } = await makeBackend(dir);
   expect(store.getQueued("legacy-edit")).toMatchObject({ directEdit: true });
   expect(store.getQueued("legacy-edit")?.fromUser).toBeFalsy();
   store.dequeue("legacy-edit");
@@ -586,7 +604,7 @@ it("upgrades populated assistant work and deletes only the ordinary owner's list
   await backend.deleteThread(owner, false);
   expect(store.getTrackedWork(own.id)).toBeUndefined();
   expect(store.getGrant(g.id)).toBeUndefined();
-  expect(backend.tracker.list()).toMatchObject([{ id: item.id, grant }]);
+  expect(backend.tracker.list()).toMatchObject([{ id: "docs", grant: { id: "grant", quote: "ship docs" } }]);
   backend.shutdown();
 });
 

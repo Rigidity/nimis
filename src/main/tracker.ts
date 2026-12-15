@@ -6,10 +6,15 @@ import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { isBusy, isSettingUp, type Thread, type ThreadEvent } from "@shared/types";
 import { GRANT_MODES, MAX_NUDGE_BACKOFF, MAX_OPEN_WORK, type GrantMode, type TrackedWork, type WorkGrant, type WorkStatus } from "@shared/tracker";
+import { parseSenderNote } from "@shared/threadRefs";
 import { shippingLabels } from "@shared/questions";
 import { NIMIS_NOTE } from "@shared/watchNote";
 import type { WatchEvent } from "./watches";
 import type { Store } from "./db";
+
+export function holdsPrWork(text: string): boolean {
+  return /^(?:stop shipping|hold shipping)$/i.test((parseSenderNote(text)?.text ?? text).trim());
+}
 
 /** What the assistant watches a tracked thread for, added to any watch it already has. */
 export const TRACKED_EVENTS: WatchEvent[] = ["finished", "failed", "stopped", "needs-input", "pr"];
@@ -215,7 +220,7 @@ export class Tracker {
     // instruction. Never use an older chat message to override it.
     if (("blockedGrant" in message && (message.blockedGrant === "all" || message.blockedGrant === mode))
       || this.store.grantEndedSince(id, source.threadId, message.seq, source.messageId)
-      || this.store.answeredSince(source.threadId, message.seq)) {
+      || this.store.grantSupersededSince(source.threadId, message.seq, mode === "ship" ? holdsPrWork : undefined)) {
       throw new Error("A mode granted from this message, or a later one, has ended on this item. Only a new message from the user can grant it again.");
     }
     if (clip(message.text, Infinity).length > QUOTE) {
